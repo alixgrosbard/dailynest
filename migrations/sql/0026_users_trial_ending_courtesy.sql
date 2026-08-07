@@ -1,0 +1,41 @@
+-- 0026_users_trial_ending_courtesy
+--
+-- Splits the card_on_file COURTESY notice off the two WARNING stamps added in
+-- 0014 (2026-08-07, the eleven-account entitlement incident).
+--
+-- Why a third column and not a reused one. The 4-days-out pass sends one of
+-- two very different emails, chosen at send time, and until now both stamped
+-- trial_ending_email_sent_at:
+--
+--   no_card      "your digests stop on <date> unless you add a card"
+--   card_on_file "on <date> the card you already have on file gets charged,
+--                 and your digest keeps arriving exactly as it has been"
+--
+-- Those columns are now READ AS EVIDENCE by the entitlement warning interlock
+-- (entitlement.should_skip_send): the gate may only stop a customer's digest
+-- if we can show we warned her first. The card_on_file copy is not a warning.
+-- It is the opposite, in writing. So a customer who was promised continuity,
+-- whose subscription later goes away (an involuntary card failure, or
+-- customer.subscription.deleted nulling stripe_subscription_id in billing.py),
+-- read as "properly warned" off that stamp and was cut off in silence — the
+-- exact shape of the incident the interlock exists to prevent. Column
+-- presence cannot distinguish "we told you it will stop" from "we told you it
+-- won't"; only separate columns can.
+--
+-- The zero-schema alternative — don't stamp at all for card_on_file — was
+-- rejected: the stamp is what makes the hourly sweep one-shot, so she would
+-- receive the courtesy notice every hour.
+--
+-- entitlement_warning_evidence reads ONLY the two 0014 columns and must never
+-- be widened to include this one.
+--
+-- Mirrors the inline SQLite migration in database.py:_init_db (try/except
+-- ALTER per the house pattern on the SQLite side).
+--
+-- Additive + nullable: existing rows unaffected, no backfill. Historical
+-- card_on_file sends therefore stay recorded in trial_ending_email_sent_at
+-- and are still readable as evidence; the recency + no-checkout bounds in
+-- entitlement_warning_evidence are what cover those rows (a customer with a
+-- stripe_customer_id is never treated as warned), not this column.
+-- IF NOT EXISTS keeps it idempotent.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS trial_ending_courtesy_sent_at TIMESTAMP;

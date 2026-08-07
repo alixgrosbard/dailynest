@@ -803,7 +803,8 @@ def _start_scheduler():
         )
         print("[Scheduler] Stale digest sweep started (every 5 min, threshold 10 min)")
 
-        # ============ DEMO-FUNNEL BRIEFING DISPATCH =====        # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
+        # ============ DEMO-FUNNEL BRIEFING DISPATCH ============
+        # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
         # day-2-after-signup. The actual time-window gating lives inside
         # demo_funnel.run_scheduled_sends() so we can run the tick on a
         # 15-min interval and still hit the 06:47 mark cleanly.
@@ -823,7 +824,8 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
-        # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) =====        # 20:00-20:29 user-local window gating, pilot allowlist, and the
+        # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
+        # 20:00-20:29 user-local window gating, pilot allowlist, and the
         # sms_moments idempotency claim all live inside run_moment_tick.
         # Dark until BOTH SMS_ENABLED and SMS_MOMENTS_ENABLED are set.
         # This tick is the ONLY caller — digest catch-up/rescue paths must
@@ -847,7 +849,8 @@ def _start_scheduler():
         print("[Scheduler] Right-moment SMS tick started (every 15 min, "
               "sends only 20:00-20:29 user-local, dark until flags set)")
 
-        # ============ NIGHTLY pending_events BACKFILL =====        # Heals child_history → pending_events orphans created during
+        # ============ NIGHTLY pending_events BACKFILL ============
+        # Heals child_history → pending_events orphans created during
         # the pre-012b328 silent-persistence-failure window. Reuses
         # find_orphans from scripts/backfill_pending_events_from_child_history.py
         # so the script and this cron stay in lockstep on the matching logic.
@@ -1018,7 +1021,8 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
-        # ============ MORNING QA REPORT =====        # The founder's ONE merged morning email: what the evening spot-check
+        # ============ MORNING QA REPORT ============
+        # The founder's ONE merged morning email: what the evening spot-check
         # found, what the overnight fixer handled (Production Log), and the
         # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
         # 23:45 UTC evening sweep persisted findings and the overnight fixer
@@ -1907,7 +1911,8 @@ def mothers_day_connect():
     return redirect(url_for('auth_login'))
 
 
-# ============ MOTHER'S DAY V2 (mock, not deployed yet) =====# Single source of truth for the offer end. Override via env for future
+# ============ MOTHER'S DAY V2 (mock, not deployed yet) ============
+# Single source of truth for the offer end. Override via env for future
 # campaigns. ISO-8601 with explicit -04:00 (EDT) so JS Date parses correctly
 # regardless of the viewer's local timezone.
 MOTHERS_DAY_OFFER_END_ISO = os.environ.get(
@@ -7134,8 +7139,10 @@ def pair_youre_in():
     return render_template('pair_youre_in.html')
 
 
-# ====================================================================# Mailed connect link (2026-07-31, email-first signup foundation)
-# ====================================================================# Signup on a phone frequently opens inside Instagram's in-app browser, where
+# ===========================================================================
+# Mailed connect link (2026-07-31, email-first signup foundation)
+# ===========================================================================
+# Signup on a phone frequently opens inside Instagram's in-app browser, where
 # Google OAuth can't see a saved password. So we mail her a link: tapping it
 # from the Mail app opens her REAL default browser, where Google signs her in
 # with one tap. Nothing has to be carried between browsers, because the
@@ -7259,8 +7266,10 @@ def connect_resend(token):
     return render_template('connect_sent.html', account_email=sent_to)
 
 
-# ====================================================================# Email-first signup (2026-07-31, Phase 2)
-# ====================================================================# The entrance moved. Signup used to open with Google OAuth, which inside
+# ===========================================================================
+# Email-first signup (2026-07-31, Phase 2)
+# ===========================================================================
+# The entrance moved. Signup used to open with Google OAuth, which inside
 # Instagram's in-app browser cannot see her saved Google password: she is
 # asked for a password she does not know, on a phone, and she leaves. Now she
 # types an address, adds her kids, picks a time, and connects Gmail LAST from
@@ -10538,7 +10547,8 @@ def on_deck_add_someone(item_kind, item_id):
     return redirect(confirm_url)
 
 
-# ============ FIX IT (kid + date editing from email) =====# The email-side edit affordance is rendered for all users. The routes
+# ============ FIX IT (kid + date editing from email) ============
+# The email-side edit affordance is rendered for all users. The routes
 # themselves accept any signed token.
 
 EDIT_PAGE_TEMPLATE = """
@@ -10984,7 +10994,8 @@ def fix_item_apply(item_kind, item_id):
         new_date=new_date_to_apply,
     )
 
-    # ============ Learning foundation hooks (gate-1 approved) =====    # C2: log one attribution_corrections row per field changed.
+    # ============ Learning foundation hooks (gate-1 approved) ============
+    # C2: log one attribution_corrections row per field changed.
     # A3: propagate kid corrections to extracted_entities + learned_senders.
     # Both are best-effort, fail-soft — the user-facing fix already committed.
     try:
@@ -13846,7 +13857,9 @@ def admin_unhide_critic_falsepos():
     (non-hidden, non-dismissed) sibling rows -> a phantom duplicate -> safe to
     un-hide. A genuine duplicate (token present in a live sibling) is left
     alone. Un-hide uses the existing db.unhide_event / db.unhide_action CRUD,
-    which stamp user_unhidden_at so the row is recovery-proof.
+    which stamp user_unhidden_at so the row is recovery-proof (with
+    source='machine', so the born-hide recovered-veto does not treat an admin
+    sweep as the parent's own keep — see database._keep_provenance_veto_enabled).
 
     Usage:
       /admin/unhide-critic-falsepos?key=...&user=<email>            -> dry run
@@ -13950,8 +13963,9 @@ def admin_unhide_critic_falsepos():
             found.append(entry)
             continue
         try:
-            ok = (db.unhide_event(uid, sid) if kind == 'event'
-                  else db.unhide_action(uid, sid))
+            ok = (db.unhide_event(uid, sid, source='machine')
+                  if kind == 'event'
+                  else db.unhide_action(uid, sid, source='machine'))
             entry['before'] = {'hidden': True}
             entry['after'] = {'hidden': not ok, 'unhidden': bool(ok)}
             if ok:
@@ -13984,7 +13998,9 @@ def admin_unhide_named_kid_floor():
     or family_noise) whose own title/task names EXACTLY ONE registered kid. A
     named kid is the strongest attribution signal, so such a hide is a false
     positive. Un-hide uses db.unhide_event / db.unhide_action, which stamp
-    user_unhidden_at so the row is recovery-proof.
+    user_unhidden_at so the row is recovery-proof (with source='machine', so the
+    born-hide recovered-veto does not treat an admin sweep as the parent's own
+    keep — see database._keep_provenance_veto_enabled).
 
     Usage:
       /admin/unhide-named-kid-floor?key=...&user=<email>            -> dry run
@@ -14087,8 +14103,9 @@ def admin_unhide_named_kid_floor():
             found.append(entry)
             continue
         try:
-            ok = (db.unhide_event(uid, sid) if kind == 'event'
-                  else db.unhide_action(uid, sid))
+            ok = (db.unhide_event(uid, sid, source='machine')
+                  if kind == 'event'
+                  else db.unhide_action(uid, sid, source='machine'))
             entry['before'] = {'hidden': True}
             entry['after'] = {'hidden': not ok, 'unhidden': bool(ok)}
             if ok:
@@ -14121,7 +14138,9 @@ def admin_unhide_judge_fulfill():
     fulfill signal (a form due, a closure, a costume/spirit day, packing/bus
     logistics, a performance/trip, an RSVP) — exactly what the floor would now
     refuse. Un-hide uses db.unhide_event / db.unhide_action, which stamp
-    user_unhidden_at so the row is recovery-proof.
+    user_unhidden_at so the row is recovery-proof (with source='machine', so the
+    born-hide recovered-veto does not treat an admin sweep as the parent's own
+    keep — see database._keep_provenance_veto_enabled).
 
     Scope is deliberately NARROW: ONLY 'judge_relevance' hides (NOT every floored
     reason, NOT marketing_sender / family_noise). Bare register-to-join
@@ -14243,8 +14262,9 @@ def admin_unhide_judge_fulfill():
             found.append(entry)
             continue
         try:
-            ok = (db.unhide_event(uid, sid) if kind == 'event'
-                  else db.unhide_action(uid, sid))
+            ok = (db.unhide_event(uid, sid, source='machine')
+                  if kind == 'event'
+                  else db.unhide_action(uid, sid, source='machine'))
             entry['before'] = {'hidden': True}
             entry['after'] = {'hidden': not ok, 'unhidden': bool(ok)}
             if ok:
@@ -23270,7 +23290,8 @@ def _admin_health_metrics(db) -> dict:
     return out
 
 
-# =====================================================# Acquisition Sources view
+# ============================================================
+# Acquisition Sources view
 # ----------------------------------------------------------------
 # A permanent /admin section that buckets every signup ever into
 # a normalized source label so we can see at a glance where users
@@ -28125,7 +28146,8 @@ def admin_camp_reparse():
                     'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
 
 
-# ===== Resumable fleet camp backfill (Option A) ==================# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
+# ===== Resumable fleet camp backfill (Option A) =========================
+# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
 # deploy restarts. build -> drain in chunks -> resume after any kill.
 _CAMP_BACKFILL_RUNNING = {'active': False}
 _CAMP_BACKFILL_LOCK = threading.Lock()
@@ -30197,8 +30219,11 @@ def admin_unhide_item():
     if not execute:
         return {'dry_run': True, 'user': user_email, 'kind': kind, 'row': row_d,
                 'note': 'add &execute=1 to unhide'}
-    ok = (db.unhide_event(uid, item_id) if kind == 'event'
-          else db.unhide_action(uid, item_id))
+    # source='machine': an admin un-hide is not the parent tapping Add, and the
+    # born-hide recovered-veto must not read it as one (KEEP_PROVENANCE_VETO_
+    # ENABLED). The row still becomes visible and still refuses a later re-hide.
+    ok = (db.unhide_event(uid, item_id, source='machine') if kind == 'event'
+          else db.unhide_action(uid, item_id, source='machine'))
     return {'dry_run': False, 'user': user_email, 'kind': kind, 'row': row_d,
             'unhidden': bool(ok),
             'note': ('' if ok else 'refused — row is dismissed, or already visible')}
@@ -30631,10 +30656,10 @@ def admin_grade_rescue_sweep():
                                 'old_child': attributed, 'new_child': new_attr})
                 if execute:
                     if kind == 'event':
-                        db.unhide_event(uid, r['id'])
+                        db.unhide_event(uid, r['id'], source='machine')
                         tbl, idc = 'pending_events', 'event_id'
                     else:
-                        db.unhide_action(uid, r['id'])
+                        db.unhide_action(uid, r['id'], source='machine')
                         tbl, idc = 'action_items', 'item_id'
                     with db._connection() as conn:
                         conn.execute(
@@ -30960,6 +30985,472 @@ def admin_hide_item():
             'note': ('' if ok else 'refused — row is dismissed / user-kept, or not found'
                      ' (add &force=1 to override a machine-stamped keep;'
                      ' a real dismissal still refuses)')}
+
+
+# ---------------------------------------------------------------------------
+# /admin/unforge-keeps — the 2026-08-03 forged-keep repair (ONE-SHOT).
+#
+# THE ALLOWLIST BELOW IS THE ENTIRE SAFETY PROPERTY OF THIS ENDPOINT.
+#
+# user_unhidden_at is the "the parent explicitly chose to keep this" credential.
+# Six places read it as authoritative, and one of them (get_user_unhidden_topics,
+# database.py) is the RECOVERED-VETO for the born-hide pass — a permanent
+# instruction never to bury anything resembling that title again, read live from
+# main.py and web_server.py on every digest.
+#
+# Two bulk admin operations forged that credential at scale. Measured from prod
+# 2026-08-06, by exact second:
+#     2026-08-03 00:27:02 — 290 events + 337 actions, 31/38 accounts
+#     2026-08-03 00:53:28 —  39 events +   0 actions, 12 accounts
+#     2026-08-03 00:53:29 — 720 events + 360 actions, 46/39 accounts
+#   totals: 1,049 events + 697 actions across 47 accounts.
+# There are ZERO other un-hide buckets on that date (checked for buckets of <=20
+# rows and found none), so no real parent keep lives on 2026-08-03.
+#
+# Scoping is by EXPLICIT SECOND-BUCKET, never by date and never by
+# "user_unhidden_at IS NOT NULL":
+#   * a date-scoped sweep would silently catch any genuine parent keep that
+#     lands on 2026-08-03 in some future re-run;
+#   * a bare NOT NULL sweep would destroy every real parent decision in the
+#     table.
+# Genuine parent un-hides on every other day run 1-14 rows, which is exactly
+# the population an allowlist protects and a predicate does not.
+#
+# The bucket key is the first 19 chars of user_unhidden_at with a 'T' separator
+# normalised to a space, so a stamp written as '2026-08-03T00:27:02' matches the
+# same second as one written '2026-08-03 00:27:02.123456'. Anything one second
+# either side of a listed bucket is out of scope, full stop.
+_FORGED_KEEP_BUCKETS = (
+    '2026-08-03 00:27:02',
+    '2026-08-03 00:53:28',
+    '2026-08-03 00:53:29',
+)
+
+# Default rows per call. 1,746 is the whole measured batch (1,049 events +
+# 697 actions), so the default shows
+# it in one dry run; the cap is the runaway guard.
+_UNFORGE_KEEPS_DEFAULT_LIMIT = 2000
+_UNFORGE_KEEPS_MAX_LIMIT = 5000
+
+
+def _unforge_keeps_enabled() -> bool:
+    """Default-OFF gate for /admin/unforge-keeps (UNFORGE_KEEPS_ENABLED). Off =
+    the route 404s like any unknown admin path, exactly as if it did not exist.
+    Read at call time so a Render env flip lands without a redeploy."""
+    return (os.environ.get('UNFORGE_KEEPS_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _unforge_bucket_expr(alias: str) -> str:
+    """The bucket key, as SQL. One definition, used by the count query, the
+    candidate query and the execute WHERE, so the three can never disagree."""
+    return f"substr(replace({alias}.user_unhidden_at, 'T', ' '), 1, 19)"
+
+
+@app.route('/admin/unforge-keeps')
+def admin_unforge_keeps():
+    """ONE-SHOT REPAIR: clear the FORGED "the parent kept this" credential that
+    two bulk admin operations stamped on 1,746 rows in three seconds on
+    2026-08-03. Founder-approved.
+
+    WHAT IT WRITES: `user_unhidden_at = NULL`, and NOTHING else — not
+    hidden_at, not hidden_reason, not dismissed_at, not resurrected_from. No
+    row is HIDDEN by this call. What is removed is a credential a machine
+    wrote in a parent's name, not an item.
+
+    WHAT THAT COSTS, STATED PLAINLY (do not soften this — an earlier draft of
+    this endpoint claimed "every row is exactly as visible after as before"
+    and that is FALSE for one class):
+
+      * TWO UNFLAGGED, LIVE READ-FILTERS exempt a row on the keep stamp alone —
+        `database.get_week_ahead_events` (~:8086) and
+        `get_open_action_items` (~:8717), both
+        `if row.get('user_unhidden_at') or not is_legal_boilerplate_task(...)`.
+        For a row whose title/task matches that detector, clearing the stamp
+        removes it from the NEXT SEND, immediately, with hidden_at still NULL —
+        so it is ALSO NOT in the Hidden footer (that footer reads
+        `hidden_at IS NOT NULL`). Not "later", not "recoverably". The dry run
+        counts this class per-row and in aggregate
+        (`legal_boilerplate` / `legal_boilerplate_visible`) — READ THAT NUMBER
+        BEFORE EXECUTING. Measured 0 on the 2026-08-03 batch; a future batch
+        may differ, which is exactly why the count is printed rather than
+        assumed.
+      * Every OTHER reader only changes future ELIGIBILITY, which is the point:
+        the rows stop being refused by mark_event_hidden / mark_action_hidden,
+        stop no-opping DEDUP_RESURRECT_MACHINE_HIDES, stop blocking
+        re-tombstoning, stop being immune to the dateless demotes, and stop
+        feeding the born-hide veto. The pipeline may hide one of them later on
+        its own merits, recoverably, into the Hidden footer.
+
+    WHY IT MATTERS: `user_unhidden_at` is read as authoritative in at least
+    twelve call sites — database.py (~678, 8086, 8717, 10494, 10532, 11235,
+    11243, 11383, 11446, 14494), digest_sender.py (three, behind
+    HIDE_AUTHORITY_ENABLED), plus family_filters.py, event_reconcile.py and
+    web_server.py. GREP FOR THE FIELD; do not trust that list, including this
+    one. Scoping the blast radius to a shorter hand-written list is how the
+    legal-boilerplate class above got missed the first time.
+
+    The worst of them is database.get_user_unhidden_topics, the RECOVERED-VETO
+    for the born-hide pass — called live from main.py and web_server.py, it
+    permanently instructs the pipeline never to bury anything resembling those
+    titles again. 1,746 forged rows means 1,746 permanent instructions no
+    parent ever gave.
+
+    SCOPE IS AN EXPLICIT SECOND-BUCKET ALLOWLIST (_FORGED_KEEP_BUCKETS above),
+    which IS the safety property here. Not a date: a date-scoped sweep would
+    silently catch a genuine keep that lands on 2026-08-03 in a future re-run.
+    Not `user_unhidden_at IS NOT NULL`: that would destroy every real parent
+    decision in the table. Genuine parent un-hides run 1-14 rows a day, and
+    2026-08-03 has no bucket outside the three listed.
+
+    REVERSIBLE, AND THE AUDIT SHARES THE CLEAR'S TRANSACTION: every cleared row
+    writes an editor_actions row (action='unforge_keep_stamp',
+    from_value = the EXACT previous user_unhidden_at value, which IS the undo)
+    with the SAME cursor, inside the SAME chunk transaction, BEFORE the commit.
+    A failed audit write therefore rolls the clear back with it — the row stays
+    forged and is reported, rather than being cleared with its undo record
+    silently lost behind a response that promises full restoration. That is
+    also why the audit is not db.log_editor_action here: that helper is
+    fail-soft by design and opens its own connection per row (~1,750 connect/
+    commit cycles on one gunicorn worker at the default limit).
+
+    Dry-run by default: no &execute=1, no writes, full candidate list returned.
+    Bounded + resumable: &limit=N (default 2000, max 5000), and a cleared row
+    leaves the population by construction, so re-calling drains the remainder.
+
+    Usage:
+      /admin/unforge-keeps?key=...                 -> dry run, full list + counts
+      /admin/unforge-keeps?key=...&limit=50        -> dry run, first 50
+      /admin/unforge-keeps?key=...&execute=1       -> clear user_unhidden_at only
+
+    Gated by UNFORGE_KEEPS_ENABLED (default OFF -> 404).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    if not _unforge_keeps_enabled():
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        limit = int(request.args.get('limit') or _UNFORGE_KEEPS_DEFAULT_LIMIT)
+    except (TypeError, ValueError):
+        return {'error': 'limit must be an integer'}, 400
+    limit = max(1, min(limit, _UNFORGE_KEEPS_MAX_LIMIT))
+
+    import sqlite3 as _sq
+    db = Database()
+    buckets = list(_FORGED_KEEP_BUCKETS)
+    marks = ','.join('?' for _ in buckets)
+    specs = (
+        ('event', 'pending_events', 'event_id', 'title'),
+        ('action', 'action_items', 'item_id', 'task'),
+    )
+
+    # THE ONE CLASS THAT LEAVES THE DIGEST IMMEDIATELY, counted before anything
+    # is written. Two unflagged live read-filters (database.py
+    # get_week_ahead_events ~:8086 and get_open_action_items ~:8717) exempt a
+    # row on the keep stamp ALONE:
+    #     if row.get('user_unhidden_at') or not is_legal_boilerplate_task(...)
+    # so clearing the stamp on a row whose title/task matches that detector
+    # drops it from the NEXT SEND with hidden_at still NULL — which also means
+    # it is NOT in the Hidden footer. Measured 0 on the 2026-08-03 batch, but
+    # "0 today" is only worth anything if it is a number on screen rather than
+    # an assumption, and the next batch may differ. Fail-open: if the detector
+    # cannot be imported or raises, the check reports 'unavailable' rather than
+    # breaking the dry run or silently reporting a comforting zero.
+    legal_check = 'ok'
+    _legal = None
+    try:
+        from family_filters import is_legal_boilerplate_task as _legal
+    except Exception as _lie:                           # noqa: BLE001
+        legal_check = f'unavailable: {str(_lie)[:120]}'
+
+    def _is_legal(text) -> bool:
+        if _legal is None:
+            return False
+        try:
+            return bool(_legal(text or ''))
+        except Exception:                               # noqa: BLE001
+            return False
+
+    counts = {'total': 0, 'events': 0, 'actions': 0}
+    by_bucket = {b: {'events': 0, 'actions': 0, 'total': 0, 'accounts': 0}
+                 for b in buckets}
+    bucket_accounts = {b: set() for b in buckets}
+    by_account = {}
+    candidates = []
+    legal_ids = set()            # (kind, id) of every boilerplate-matching row
+    legal_total = 0
+    legal_visible = 0            # the subset that is CURRENTLY RENDERING
+    legal_sample = []
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            for kind, table, idcol, titlecol in specs:
+                bexpr = _unforge_bucket_expr('t')
+                _kk = 'events' if kind == 'event' else 'actions'
+                # AGGREGATES FIRST, and UNBOUNDED. The per-bucket and
+                # per-account counts describe the WHOLE matched population, not
+                # the (possibly row-capped) candidate list below, so `remaining`
+                # and the review counts stay honest at any &limit.
+                for r in cur.execute(
+                        f"SELECT {bexpr} AS bucket, t.user_id AS user_id, "
+                        f"       u.email AS email, COUNT(*) AS n "
+                        f"FROM {table} t LEFT JOIN users u ON u.id = t.user_id "
+                        f"WHERE t.user_unhidden_at IS NOT NULL "
+                        f"  AND {bexpr} IN ({marks}) "
+                        f"GROUP BY bucket, t.user_id, u.email",
+                        buckets).fetchall():
+                    n = int(r['n'])
+                    counts['total'] += n
+                    counts[_kk] += n
+                    b = r['bucket']
+                    by_bucket[b][_kk] += n
+                    by_bucket[b]['total'] += n
+                    bucket_accounts[b].add(r['user_id'])
+                    label = r['email'] or f"(no user row: {r['user_id']})"
+                    a = by_account.setdefault(
+                        label, {'user': label, 'events': 0, 'actions': 0,
+                                'total': 0})
+                    a[_kk] += n
+                    a['total'] += n
+                # Boilerplate scan, also UNBOUNDED so the number is right at
+                # any &limit. Title/hidden_at/dismissed_at only — the decision
+                # number is the VISIBLE subset (hidden_at NULL, not dismissed),
+                # because those are the rows actually rendering today that the
+                # clear would drop on the next send.
+                if _legal is not None:
+                    for r in cur.execute(
+                            f"SELECT t.{idcol} AS id, t.{titlecol} AS title, "
+                            f"       t.hidden_at, t.dismissed_at "
+                            f"FROM {table} t "
+                            f"WHERE t.user_unhidden_at IS NOT NULL "
+                            f"  AND {bexpr} IN ({marks})", buckets).fetchall():
+                        if not _is_legal(r['title']):
+                            continue
+                        legal_ids.add((kind, r['id']))
+                        legal_total += 1
+                        _vis = (r['hidden_at'] is None
+                                and r['dismissed_at'] is None)
+                        if _vis:
+                            legal_visible += 1
+                        if len(legal_sample) < 25:
+                            legal_sample.append(
+                                {'kind': kind, 'id': r['id'],
+                                 'title': (r['title'] or '')[:120],
+                                 'currently_visible': _vis})
+                for r in cur.execute(
+                        f"SELECT t.{idcol} AS id, t.user_id AS user_id, "
+                        f"       u.email AS email, t.{titlecol} AS title, "
+                        f"       t.hidden_at, t.hidden_reason, t.dismissed_at, "
+                        f"       t.resurrected_from, t.user_unhidden_at, "
+                        f"       {bexpr} AS bucket "
+                        f"FROM {table} t LEFT JOIN users u ON u.id = t.user_id "
+                        f"WHERE t.user_unhidden_at IS NOT NULL "
+                        f"  AND {bexpr} IN ({marks}) "
+                        f"ORDER BY t.user_unhidden_at, t.{idcol} "
+                        f"LIMIT ?", buckets + [limit]).fetchall():
+                    row = dict(r)
+                    row['kind'] = kind
+                    row['user'] = row.pop('email', None) or ''
+                    row['legal_boilerplate'] = (
+                        None if _legal is None
+                        else ((kind, row['id']) in legal_ids))
+                    candidates.append(row)
+    except Exception as e:                              # noqa: BLE001
+        return {'error': f'candidate scan failed: {str(e)[:300]}'}, 500
+
+    for b in buckets:
+        by_bucket[b]['accounts'] = len(bucket_accounts[b])
+    all_accounts = set()
+    for b in buckets:
+        all_accounts |= bucket_accounts[b]
+    counts['accounts'] = len(all_accounts)
+
+    # Each table was capped separately, so the combined list is re-sorted and
+    # truncated to ONE row_cap. Without this, &limit=50 could return 100 rows
+    # and `remaining` would be wrong.
+    candidates.sort(key=lambda c: (str(c['user_unhidden_at']), c['kind'],
+                                   str(c['id'])))
+    candidates = candidates[:limit]
+
+    resp = {
+        'flag': 'UNFORGE_KEEPS_ENABLED',
+        'buckets': buckets,
+        'scope_note': (
+            'Scoped by EXPLICIT second-bucket allowlist, never by date and '
+            'never by "user_unhidden_at IS NOT NULL". A row one second outside '
+            'a listed bucket is out of scope. This allowlist is the safety '
+            'property: genuine parent keeps run 1-14 rows a day and must never '
+            'be touched.'),
+        'what_execute_does': (
+            'Sets user_unhidden_at = NULL on the matched rows and NOTHING '
+            'else. hidden_at, hidden_reason, dismissed_at and resurrected_from '
+            'are not written, and NO ROW IS HIDDEN by this call. It removes a '
+            'forged credential, not an item. It does NOT follow that every row '
+            'renders the same afterwards — read legal_boilerplate below, which '
+            'is the one class that disappears on the next send.'),
+        'immediate_effect_note': (
+            'ONE CLASS LEAVES THE DIGEST IMMEDIATELY. Two unflagged, live '
+            'read-filters (database.get_week_ahead_events ~:8086 and '
+            'get_open_action_items ~:8717) exempt a row on the keep stamp '
+            'ALONE: "if row.user_unhidden_at or not '
+            'is_legal_boilerplate_task(...)". For a row whose title/task '
+            'matches that detector, clearing the stamp removes it from the '
+            'NEXT SEND, with hidden_at still NULL — so it is NOT in the Hidden '
+            'footer either (that footer reads hidden_at IS NOT NULL). Not '
+            '"later", not "recoverably". legal_boilerplate_visible is the '
+            'number that decides whether this is safe to execute; at 0 the '
+            'class is empty on this batch.'),
+        'downstream_note': (
+            'Every OTHER reader only changes future eligibility, which is the '
+            'point: these rows stop being refused by mark_event_hidden / '
+            'mark_action_hidden, stop no-opping DEDUP_RESURRECT_MACHINE_HIDES, '
+            'stop blocking re-tombstoning, stop being immune to the dateless '
+            'demotes, and stop feeding the born-hide recovered-veto. The '
+            'pipeline may hide one of them later on its own merits — '
+            'recoverably, into the Hidden footer, like any other item. A '
+            'machine-written keep should never have been buying permanent '
+            'immunity in a parent\'s name.'),
+        'legal_boilerplate': {
+            'check': legal_check,
+            'matched': legal_total,
+            'visible': legal_visible,
+            'sample': legal_sample,
+            'note': ('matched = rows in the whole matched population whose '
+                     'title/task trips family_filters.is_legal_boilerplate_'
+                     'task. visible = the subset with hidden_at NULL and '
+                     'dismissed_at NULL, i.e. rendering today; those are the '
+                     'rows the clear silently drops from the next send. '
+                     'check="unavailable" means the detector could not be run '
+                     'and these numbers are NOT a clean bill of health.'),
+        },
+        'counts': counts,
+        'by_bucket': by_bucket,
+        'by_account': sorted(by_account.values(),
+                             key=lambda a: (-a['total'], a['user'])),
+        'counts_note': ('counts / by_bucket / by_account describe the WHOLE '
+                        'matched population; `candidates` is capped at '
+                        'row_cap, and execute only touches what is in '
+                        '`candidates`.'),
+        'candidates': candidates,
+        'row_cap': limit,
+        'capped': counts['total'] > len(candidates),
+        'remaining': max(0, counts['total'] - len(candidates)),
+    }
+    if not execute:
+        resp['dry_run'] = True
+        resp['note'] = ('nothing was written — review the candidate list, then '
+                        'add &execute=1')
+        return jsonify(resp), 200
+
+    from datetime import datetime as _dt, timezone as _tzone
+    run_started = _dt.now(_tzone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    cleared = 0
+    errors = 0
+    _by_kind = {'event': ('pending_events', 'event_id'),
+                'action': ('action_items', 'item_id')}
+    # Chunked so the single gunicorn worker never holds the SQLite write lock
+    # across the whole batch, and so the audit costs 9 connections at the
+    # default limit rather than ~1,750.
+    #
+    # THE UNDO RECORD SHARES THE CLEAR'S TRANSACTION. The editor_actions INSERT
+    # runs on the SAME cursor, before the commit, so the row and its undo
+    # commit together or not at all. db._connection() rolls back on exception,
+    # so a failed audit write un-does the clear it was supposed to make
+    # reversible -- the row stays forged and is REPORTED, instead of being
+    # cleared with its undo silently lost behind a response that promises full
+    # restoration. Deliberately NOT db.log_editor_action, which is fail-soft by
+    # design and opens its own connection per row.
+    #
+    # Fail-open ACROSS chunks (an error is counted and the remaining chunks
+    # still run), atomic WITHIN one: rows in a failed chunk stay in the
+    # population for the next call.
+    CHUNK = 200
+    for start in range(0, len(candidates), CHUNK):
+        batch = candidates[start:start + CHUNK]
+        done = set()                 # batch indexes that committed
+        try:
+            with db._connection() as conn:
+                cur = conn.cursor()
+                for i, c in enumerate(batch):
+                    table, idcol = _by_kind[c['kind']]
+                    bexpr = _unforge_bucket_expr(table)
+                    # The bucket predicate is re-checked INSIDE the UPDATE, so
+                    # a parent who genuinely re-kept the row between the scan
+                    # and this write (a new second, outside the allowlist)
+                    # wins the race and is not cleared.
+                    cur.execute(
+                        f"UPDATE {table} SET user_unhidden_at = NULL "
+                        f"WHERE {idcol} = ? AND user_id = ? "
+                        f"  AND user_unhidden_at IS NOT NULL "
+                        f"  AND {bexpr} IN ({marks})",
+                        [c['id'], c['user_id']] + buckets)
+                    if cur.rowcount <= 0:
+                        continue
+                    # from_value is the EXACT previous column value: this row
+                    # IS the undo. Same transaction as the UPDATE above.
+                    cur.execute(
+                        "INSERT INTO editor_actions "
+                        "(user_id, user_email, item_kind, item_id, action, "
+                        " from_value, to_value, reason_class) "
+                        "VALUES (?, ?, ?, ?, 'unforge_keep_stamp', ?, NULL, ?)",
+                        (c['user_id'], c['user'], c['kind'], str(c['id']),
+                         str(c['user_unhidden_at']), c['bucket']))
+                    done.add(i)
+                conn.commit()
+        except Exception as e:                          # noqa: BLE001
+            errors += 1
+            done = set()            # the whole chunk rolled back
+            print(f"[unforge-keeps] chunk failed, ROLLED BACK "
+                  f"(rows unchanged, no undo records lost): {e}")
+        # Only after the commit survives do we call anything cleared.
+        for i, c in enumerate(batch):
+            c['cleared'] = i in done
+            if c['cleared']:
+                print(f"[unforge-keeps] cleared {c['kind']}:{c['id']} "
+                      f"user={c['user']} bucket={c['bucket']} "
+                      f"{(c.get('title') or '')[:60]!r}")
+        cleared += len(done)
+
+    resp['dry_run'] = False
+    resp['cleared'] = cleared
+    resp['chunk_errors'] = errors
+    resp['chunk_errors_note'] = (
+        'a failed chunk is rolled back whole: its rows were NOT cleared, no '
+        'undo record was lost, and they remain in the population for a '
+        're-run. cleared counts only rows whose clear AND undo record both '
+        'committed.')
+    resp['run_started_utc'] = run_started
+    resp['undo'] = {
+        'audit_table': "editor_actions WHERE action = 'unforge_keep_stamp'",
+        'events': (
+            "UPDATE pending_events SET user_unhidden_at = ("
+            "SELECT from_value FROM editor_actions e WHERE "
+            "e.action='unforge_keep_stamp' AND e.item_kind='event' AND "
+            "e.item_id = pending_events.event_id ORDER BY e.id DESC LIMIT 1) "
+            "WHERE event_id IN (SELECT item_id FROM editor_actions WHERE "
+            "action='unforge_keep_stamp' AND item_kind='event' AND "
+            f"created_at >= '{run_started}');"),
+        'actions': (
+            "UPDATE action_items SET user_unhidden_at = ("
+            "SELECT from_value FROM editor_actions e WHERE "
+            "e.action='unforge_keep_stamp' AND e.item_kind='action' AND "
+            "e.item_id = action_items.item_id ORDER BY e.id DESC LIMIT 1) "
+            "WHERE item_id IN (SELECT item_id FROM editor_actions WHERE "
+            "action='unforge_keep_stamp' AND item_kind='action' AND "
+            f"created_at >= '{run_started}');"),
+        'note': ('Only user_unhidden_at was written, so these two statements '
+                 'restore the full pre-run state. user_unhidden_source is not '
+                 'restored because it was never touched: every row in the '
+                 '2026-08-03 batch predates that column and carries NULL, '
+                 'which reads as the parent\'s own keep either way.'),
+    }
+    return jsonify(resp), 200
 
 
 @app.route('/admin/review-wrong-date-orphans')
@@ -37464,7 +37955,8 @@ def _enum_flag_state(name, raw_set):
 # chain: effective only when the named sibling flag is also effective
 # (the red-team BLANK/PROGRAM gotcha, 2026-07-17 — a chained flag reads
 # "on" in Render while doing nothing).
-# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) =====# The founder-legible audit + seed + revoke endpoints for family_ledger.
+# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) ============
+# The founder-legible audit + seed + revoke endpoints for family_ledger.
 # All pure DB work (no Gmail, no AI) — safe inside the deploy freeze. The
 # lookback (Gmail + classifier) is the SEPARATE /admin/ledger/lookback.
 
@@ -38494,6 +38986,34 @@ _KNOWN_FLAGS = (
     #     site, so the flag alone never widens the audience.
     ('RENDER_MANIFEST_ENABLED', 'bool', None),
     ('SCAN_DISPOSITIONS_ENABLED', 'bool', None),
+    # FORGED KEEP-STAMP repair + guard (2026-08-07). Two independent flags,
+    # deliberately NOT chained: the repair is a one-shot cleanup of rows that
+    # already exist, the guard is a forward-only change to how the born-hide
+    # veto reads provenance. Either is useful without the other.
+    #   UNFORGE_KEEPS_ENABLED — gates /admin/unforge-keeps. OFF = the route
+    #     404s. The endpoint is dry-run by default and, on &execute=1, sets
+    #     user_unhidden_at = NULL on an EXPLICIT second-bucket allowlist
+    #     (web_server._FORGED_KEEP_BUCKETS: the three 2026-08-03 bulk
+    #     operations, 1,746 rows, 47 accounts) and writes nothing else — no
+    #     row is re-hidden. Reversible via editor_actions
+    #     (action='unforge_keep_stamp').
+    #     SUNSET: delete the route, this flag and _FORGED_KEEP_BUCKETS together
+    #     once the 2026-08-03 batch is cleared and verified. It is a one-shot
+    #     repair with no ongoing use.
+    #   KEEP_PROVENANCE_VETO_ENABLED — database.get_user_unhidden_topics (the
+    #     recovered-veto for the born-hide pass) counts only keeps whose
+    #     user_unhidden_source is 'user' or NULL. Machine sweeps now stamp
+    #     'machine', so a bulk un-hide can no longer forge a parent's keep into
+    #     a permanent never-bury-this instruction. OFF = today's behaviour; ON
+    #     is also byte-identical for every row that exists at deploy time
+    #     (their source is NULL, which reads as 'user'), so the two diverge
+    #     only as new machine un-hides accumulate.
+    #     SUNSET: once ON 2 clean weeks with no report of a legitimately
+    #     recovered item being re-buried, delete the flag and make the
+    #     provenance filter unconditional — the pre-fix reading (a machine
+    #     write speaking for the parent) has no defensible use.
+    ('UNFORGE_KEEPS_ENABLED', 'bool', None),
+    ('KEEP_PROVENANCE_VETO_ENABLED', 'bool', None),
     # B1 phase 2a (2026-08-07). CENSUS_BODY_CAPTURE_ENABLED — the parser's
     # main pass ALSO stores the EXACT parser-ready body it just built into
     # census_bodies, so a future grader judges extraction against the bytes
@@ -38539,6 +39059,59 @@ _KNOWN_FLAGS = (
     #     B7); until then it is a standing protection, not a rollout flag.
     ('QA_SELFCHECK_REPORTING_FIX', 'bool', None),
     ('QA_QUIET_WINDOW_GUARD', 'bool', None),
+    # Registered 2026-08-07 after the entitlement gate ran for SEVEN DAYS
+    # across ELEVEN accounts with nobody informed: no founder alert, no
+    # customer email (TRIAL_ENDING_EMAIL_ENABLED off + CRM_EMAILS_PAUSED on,
+    # trial_ending_email_sent_at NULL on all eleven), and eleven entries in
+    # the nightly QA report's "no digest sent recently (worth checking why)"
+    # list, because digest_qa did not know the gate existed. Three failures
+    # that had to line up; these two flags are the fix for all three.
+    #   ENTITLEMENT_WARN_INTERLOCK — the important one. The gate may only
+    #     stop a digest for a customer we can PROVE was warned first
+    #     (users.trial_ending_email_sent_at / _final_). No evidence -> the
+    #     digest goes out anyway and the override is recorded
+    #     (kind='digest_sent_unwarned_override'). Lives in
+    #     entitlement.should_skip_send, the single decision point, so
+    #     missed_digest_watchdog moves with it -- an account the interlock
+    #     keeps sending to must still raise a missed-digest alert if the
+    #     send then fails. Fail-open in the CUSTOMER'S favour at every step:
+    #     an unreadable row, a missing column or any error reads as "not
+    #     warned" = keep sending. Chained to the gate it constrains, so
+    #     /admin/flags reports effective:false when enforcement is off (it
+    #     governs nothing then).
+    #     SUNSET: the interlock is a PERMANENT safety property, not a
+    #     rollout; the flag is only the staging device. Once ON 2 clean
+    #     weeks with the roll-up below showing overrides behaving, delete
+    #     the flag and make the interlock unconditional. The pre-interlock
+    #     path -- cutting off a customer who was never told -- has no
+    #     legitimate use and should not survive as a rollback target.
+    #   ENTITLEMENT_SILENCE_VISIBILITY — reporting only, ONE flag for BOTH
+    #     halves on purpose: the founder's daily roll-up (morning_report
+    #     DIGESTS WITHHELD, one section naming the accounts, loud in the
+    #     SUBJECT on first fire and a few lines every day after) and
+    #     digest_qa's known-reason suppression (_known_silence_reason, the
+    #     6dae1e3 pattern extended, not a parallel mechanism). Splitting
+    #     them would allow the strictly-worse half-on state where the QA
+    #     mysteries are suppressed and no roll-up names them.
+    #     SUNSET: once ON 2 clean weeks with the roll-up matching
+    #     digest_quality_events and no gated account appearing as an
+    #     unexplained silence, delete the flag and make both unconditional.
+    #     Nothing here is customer-visible, so there is nothing to roll back
+    #     once it is trusted.
+    ('ENTITLEMENT_WARN_INTERLOCK', 'bool', 'ENTITLEMENT_ENFORCEMENT_ENABLED'),
+    ('ENTITLEMENT_SILENCE_VISIBILITY', 'bool', None),
+    # Gates the SEND of the founder's merged morning QA email
+    # (_morning_qa_report_tick above; the job still assembles and no-ops when
+    # off). Live in prod and unregistered until 2026-08-07 — an unverifiable
+    # flag on the email that several other things now depend on, which is the
+    # exact class this registry exists to end. Registration is reporting only;
+    # no call site changed. It matters beyond reporting because
+    # digest_qa._entitlement_silence_reason now READS it: the nightly report
+    # only stops listing gate-withheld accounts as mysteries while the
+    # morning roll-up that names them is actually sending.
+    #   SUNSET: none — this is the on/off switch for a founder-facing email,
+    #   a permanent operational control, not a rollout flag.
+    ('MORNING_REPORT_ENABLED', 'bool', None),
 )
 
 
@@ -38986,7 +39559,8 @@ def internal_error(e):
 
 
 # ============ CHILD HISTORY TIMELINE =====
-# ====================================================================# Calendar PDF upload — lets parents drop a school/camp/activity calendar PDF
+# ===========================================================================
+# Calendar PDF upload — lets parents drop a school/camp/activity calendar PDF
 # in and have AI extract every event. Review screen lets them check off
 # which to keep before writing to pending_events. Net result: the events
 # show up in their next digest's "Coming up this week / Looking ahead"
@@ -39961,8 +40535,10 @@ def admin_camp_milestone_provenance():
     }
 
 
-# ===================================================================# SMS — the "right-moment text" channel (dark: SMS_ENABLED gates all sending)
-# ===================================================================# Admin endpoints are ADMIN_KEY-gated (fail-closed) and INERT until called.
+# ==========================================================================
+# SMS — the "right-moment text" channel (dark: SMS_ENABLED gates all sending)
+# ==========================================================================
+# Admin endpoints are ADMIN_KEY-gated (fail-closed) and INERT until called.
 # The only path that ever sends a message is /admin/sms/test with execute=1.
 # Inbound webhook is Twilio-signature-validated (fail-closed).
 

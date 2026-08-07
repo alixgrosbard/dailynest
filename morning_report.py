@@ -26,6 +26,9 @@ Sections:
     TOPLINE          yesterday's quality pass rate + digest health deltas
                      (reused from digest_qa, not duplicated)
     FOUND LAST NIGHT the persisted QA findings from the last ~30 hours
+    DIGESTS WITHHELD accounts the entitlement gate cut off, and the ones the
+                     warning interlock kept sending to (flag-gated, silent
+                     when the gate did nothing)
     HANDLED OVERNIGHT Production Log rows dated yesterday-or-today (Notion)
     WAITING ON YOU   the verbatim contents of docs/qa/NEEDS_FOUNDER.md
     footer           where the full detail lives
@@ -666,6 +669,162 @@ def reported_by_customers_lines(db, today=None):
 
 
 # ---------------------------------------------------------------------------
+# DIGESTS WITHHELD — the entitlement gate's daily roll-up (2026-08-07)
+#
+# The gate (ENTITLEMENT_ENFORCEMENT_ENABLED) writes a digest_quality_events
+# row and NOTHING ELSE when it stops a customer's digest. It ran for seven
+# days across eleven accounts and nobody knew: 77 silent skips, no email to
+# the founder, no email to the customer. This is the missing alert.
+#
+# It lives HERE, in the founder's one merged morning email, rather than in
+# the evening QA send, for three reasons: this report is already a DAILY
+# ROLL-UP (77 per-skip emails is the failure mode we're avoiding); it already
+# reads digest_quality_events for the same window with the same fail-open
+# idiom; and digest_qa's evening report is silent on a clean night and,
+# per its own docstring, currently runs at a time it is not supposed to —
+# an alert nobody can distinguish from an absent email is not an alert.
+#
+# Gated by ENTITLEMENT_SILENCE_VISIBILITY (default OFF), the SAME flag that
+# teaches digest_qa about the gate, so the alert and the QA suppression can
+# never be half-on: suppressing the accounts from the QA mystery list while
+# the roll-up is dark would be strictly worse than today.
+# ---------------------------------------------------------------------------
+
+# Max accounts listed per group before collapsing to "+N more".
+_ENTITLEMENT_LINE_CAP = 15
+
+
+def entitlement_gate_state(db, today=None):
+    """What the entitlement gate did in the last ~2 days, as data.
+
+    Returns {'skipped': [...], 'overrides': [...]}, each entry
+    {'email','household','warned','warned_at'} deduped to ONE per account
+    (the gate already dedups to one row per account per local day; the
+    two-day window can still catch the same account twice).
+
+    Window is yesterday+today UTC, matching HANDLED OVERNIGHT: evening sends
+    fire around 23:00 UTC yesterday and morning sends land after this report
+    goes out, so "yesterday only" would under-report by design.
+
+    THERE IS NO 'FIRST FIRE' SIGNAL and that is deliberate (2026-08-07). The
+    first draft made the subject loud on the first day the gate ever fired.
+    Two things were wrong with it. It was off by one — the count was taken
+    strictly before the window's FIRST day, so yesterday's own rows did not
+    count and the alarm fired two mornings running. And it was already spent:
+    prod holds ~77 `digest_skipped_unentitled` rows from the incident, so the
+    counter can never be zero again and the loud path was dead code the day
+    it shipped. The loud signal is now the CONDITION, not the calendar: an
+    account cut off with no warning on record. That is true today, it is what
+    is actually wrong, and it goes quiet by itself when either the interlock
+    stops the unwarned cutoffs or the customers get warned.
+
+    Read-only, fails open to an empty state — this section can never block
+    the email.
+    """
+    empty = {'skipped': [], 'overrides': []}
+    try:
+        import entitlement
+        if not entitlement.silence_visibility_enabled():
+            return empty
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] entitlement import failed (fail-open): {e}")
+        return empty
+    if not hasattr(db, 'get_quality_events_for_days'):
+        return empty
+
+    today = today or datetime.utcnow().date()
+    days = [(today - timedelta(days=1)).isoformat(), today.isoformat()]
+    kinds = [entitlement.SKIP_KIND, entitlement.OVERRIDE_KIND]
+    try:
+        rows = db.get_quality_events_for_days(days, kinds)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] entitlement events read failed "
+              f"(fail-open): {e}")
+        return empty
+    if not rows:
+        return empty
+
+    def _household(detail):
+        m = re.search(r'household=(\S+)', detail or '')
+        return m.group(1) if m else ''
+
+    buckets = {entitlement.SKIP_KIND: {}, entitlement.OVERRIDE_KIND: {}}
+    for r in rows:
+        bucket = buckets.get(r.get('kind'))
+        if bucket is None:
+            continue
+        uid = r.get('user_id') or r.get('user_email') or ''
+        if uid in bucket:
+            continue                                  # newest row wins
+        hh = _household(r.get('detail'))
+        warned, warned_at = False, None
+        try:
+            # Pass the household — the interlock evaluates evidence over the
+            # HOUSEHOLD, and calling this without one reads a different row
+            # set, which would make the report disagree with the decision it
+            # is reporting on. (The disagreement was safe in direction, the
+            # roll-up over-reporting NEVER WARNED, but "one definition" has
+            # to be true rather than nearly true.) The household is already
+            # parsed out of `detail` above.
+            warned, warned_at = entitlement.warning_evidence(
+                db, r.get('user_id'), hh or None)
+        except Exception as e:                        # noqa: BLE001 — fail-open
+            print(f"[morning-report] warning-evidence read failed: {e}")
+        bucket[uid] = {
+            'email': r.get('user_email') or '',
+            'household': hh,
+            'warned': bool(warned),
+            'warned_at': (warned_at or '')[:10] or None,
+        }
+
+    return {'skipped': list(buckets[entitlement.SKIP_KIND].values()),
+            'overrides': list(buckets[entitlement.OVERRIDE_KIND].values())}
+
+
+def entitlement_gate_lines(state):
+    """Render the roll-up. Empty state renders NOTHING (a quiet day shows no
+    section at all, same rule as REPORTED BY CUSTOMERS) — steady state is a
+    handful of lines, not a page. Pure function of `state`."""
+    state = state or {}
+    skipped = state.get('skipped') or []
+    overrides = state.get('overrides') or []
+    if not skipped and not overrides:
+        return []
+
+    def _who(e):
+        who = _short_user(e.get('email') or '') or (e.get('household')
+                                                    or 'unknown account')
+        return who
+
+    lines = ['DIGESTS WITHHELD (ENTITLEMENT GATE)']
+    if skipped:
+        unwarned = [e for e in skipped if not e.get('warned')]
+        head = (f"  {len(skipped)} account"
+                f"{'s' if len(skipped) != 1 else ''} got no digest: trial "
+                f"expired, no subscription.")
+        lines.append(head)
+        if unwarned:
+            n = len(unwarned)
+            lines.append(f"  {n} of them {'was' if n == 1 else 'were'} NEVER "
+                         "warned (no trial-ending email on file).")
+        for e in skipped[:_ENTITLEMENT_LINE_CAP]:
+            note = (f"warned {e['warned_at']}" if e.get('warned_at')
+                    else ('warned' if e.get('warned') else 'NEVER WARNED'))
+            lines.append(f"  - {_who(e)}: withheld, trial expired, {note}")
+        if len(skipped) > _ENTITLEMENT_LINE_CAP:
+            lines.append(f"  ...and {len(skipped) - _ENTITLEMENT_LINE_CAP} more.")
+    if overrides:
+        lines.append(f"  Sent anyway (interlock): {len(overrides)} account"
+                     f"{'s' if len(overrides) != 1 else ''} the gate would "
+                     "have cut off with no warning first.")
+        for e in overrides[:_ENTITLEMENT_LINE_CAP]:
+            lines.append(f"  - {_who(e)}: unentitled, never warned, kept sending")
+        if len(overrides) > _ENTITLEMENT_LINE_CAP:
+            lines.append(f"  ...and {len(overrides) - _ENTITLEMENT_LINE_CAP} more.")
+    return lines
+
+
+# ---------------------------------------------------------------------------
 # WAITING ON YOU (docs/qa/NEEDS_FOUNDER.md)
 # ---------------------------------------------------------------------------
 
@@ -819,6 +978,15 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         print(f"[morning-report] customer-reports section failed (fail-open): {e}")
         reported_lines = []
 
+    # --- DIGESTS WITHHELD (entitlement gate; silent unless the flag is on
+    #     AND the gate actually did something) ---
+    try:
+        gate_state = entitlement_gate_state(db, today=today)
+        gate_lines = entitlement_gate_lines(gate_state)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] entitlement section failed (fail-open): {e}")
+        gate_state, gate_lines = {}, []
+
     # --- WAITING ON YOU ---
     waiting_lines = waiting_on_you_lines(needs_founder_path)
 
@@ -836,6 +1004,22 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         subj_lead = "all clear"
     subject = f"Morning QA - {subj_lead}, {n_waiting} waiting on you ({today_iso})"
 
+    # ONE entitlement condition is loud enough to take the subject line: a
+    # customer cut off with NO warning on record. Not "the gate fired" (that
+    # is policy working, and it gets a body section); not "the first time the
+    # gate ever fired" (prod already holds ~77 of those rows from the
+    # incident, so that alarm was spent before it shipped — see
+    # entitlement_gate_state). This one is true right now, names the actual
+    # defect, and goes quiet by itself the moment the interlock is on or the
+    # customers have been warned. It repeats daily until then, deliberately:
+    # same pressure model as the regression-checks cron.
+    n_unwarned = len([e for e in ((gate_state or {}).get('skipped') or [])
+                      if not e.get('warned')])
+    if n_unwarned:
+        subject = (f"Morning QA - {n_unwarned} customer"
+                   f"{'s' if n_unwarned != 1 else ''} cut off with no warning "
+                   f"({today_iso})")
+
     # --- Text body ---
     blocks = [f"Morning QA report - {today_iso}", ""]
     # REPEAT OFFENDERS sits ABOVE everything when non-empty — its presence is
@@ -852,6 +1036,8 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     blocks += school_drop_lines + [""]
     if backup_lines:
         blocks += backup_lines + [""]
+    if gate_lines:
+        blocks += gate_lines + [""]
     blocks += handled_lines + [""]
     if reported_lines:
         blocks += reported_lines + [""]

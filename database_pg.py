@@ -56,6 +56,13 @@ from database import (
     _row_signals,
     undated_event_persist_enabled,
     _hidden_footer_marketing_sql,
+    # Keep-stamp provenance (2026-08-07): one definition of the two values,
+    # the normaliser and the veto flag, shared with the SQLite side so the
+    # two backends can never disagree about what a keep means.
+    KEEP_SOURCE_USER,
+    KEEP_SOURCE_MACHINE,
+    _keep_source,
+    _keep_provenance_veto_enabled,
 )
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
@@ -2176,17 +2183,25 @@ class PostgresDatabase:
                 print(f"[DB] mark_event_hidden failed: {e}")
                 return False
 
-    def unhide_event(self, user_id: str, event_id: str) -> bool:
-        """Clear hidden_at/reason on an event."""
+    def unhide_event(self, user_id: str, event_id: str,
+                     source: str = KEEP_SOURCE_USER) -> bool:
+        """Clear hidden_at/reason on an event.
+
+        `source` mirrors database.Database.unhide_event: 'user' (a parent
+        tapped Add in the Hidden footer) or 'machine' (an admin sweep). The
+        signature must match, because the dual-write shim forwards
+        *args/**kwargs verbatim and a missing kwarg would TypeError into a
+        divergence, leaving the Postgres row hidden. Column added by alembic
+        revision 0026."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE pending_events
                        SET hidden_at = NULL, hidden_reason = NULL,
-                           user_unhidden_at = %s
+                           user_unhidden_at = %s, user_unhidden_source = %s
                        WHERE event_id = %s AND user_id = %s""",
-                    (datetime.now(), event_id, user_id),
+                    (datetime.now(), _keep_source(source), event_id, user_id),
                 )
                 return cursor.rowcount > 0
             except Exception as e:
@@ -2686,17 +2701,19 @@ class PostgresDatabase:
                 print(f"[DB] mark_action_hidden failed: {e}")
                 return False
 
-    def unhide_action(self, user_id: str, item_id: str) -> bool:
-        """Clear hidden_at/reason on an action item."""
+    def unhide_action(self, user_id: str, item_id: str,
+                      source: str = KEEP_SOURCE_USER) -> bool:
+        """Clear hidden_at/reason on an action item. Same `source` provenance
+        semantics as unhide_event."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE action_items
                        SET hidden_at = NULL, hidden_reason = NULL,
-                           user_unhidden_at = %s
+                           user_unhidden_at = %s, user_unhidden_source = %s
                        WHERE item_id = %s AND user_id = %s""",
-                    (datetime.now(), item_id, user_id),
+                    (datetime.now(), _keep_source(source), item_id, user_id),
                 )
                 return cursor.rowcount > 0
             except Exception as e:
@@ -7142,15 +7159,19 @@ class PostgresDatabase:
                     for e in out['events']:
                         cursor.execute(
                             "UPDATE pending_events SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = %s "
+                            "hidden_reason = NULL, user_unhidden_at = %s, "
+                            "user_unhidden_source = %s "
                             "WHERE event_id = %s AND user_id = %s",
-                            (datetime.now(), e['event_id'], e['user_id']))
+                            (datetime.now(), KEEP_SOURCE_MACHINE,
+                             e['event_id'], e['user_id']))
                     for a in out['actions']:
                         cursor.execute(
                             "UPDATE action_items SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = %s "
+                            "hidden_reason = NULL, user_unhidden_at = %s, "
+                            "user_unhidden_source = %s "
                             "WHERE item_id = %s AND user_id = %s",
-                            (datetime.now(), a['item_id'], a['user_id']))
+                            (datetime.now(), KEEP_SOURCE_MACHINE,
+                             a['item_id'], a['user_id']))
         except Exception as e:
             print(f"[DB] camp_unhide_sweep failed: {e}")
             out['error'] = str(e)[:300]
@@ -10171,13 +10192,14 @@ class PostgresDatabase:
                             continue
                         cur.execute(
                             "UPDATE action_items SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = %s "
+                            "hidden_reason = NULL, user_unhidden_at = %s, "
+                            "user_unhidden_source = %s "
                             "WHERE item_id = %s AND user_id = %s "
                             "  AND hidden_reason = 'judge_relevance' "
                             "  AND hidden_at IS NOT NULL "
                             "  AND dismissed_at IS NULL "
                             "  AND (done IS NULL OR done = 0)",
-                            (datetime.now(), rid, uid))
+                            (datetime.now(), KEEP_SOURCE_MACHINE, rid, uid))
                         if cur.rowcount > 0:
                             res['unhidden'] += 1
                             res['rows'].append(
@@ -10226,20 +10248,28 @@ class PostgresDatabase:
         return out
 
     def get_user_unhidden_topics(self, user_id: str) -> list:
+        """Twin of database.Database.get_user_unhidden_topics, including the
+        KEEP_PROVENANCE_VETO_ENABLED provenance filter (a NULL source is a row
+        stamped before the column existed and still reads as the parent's)."""
+        _prov = (" AND (user_unhidden_source IS NULL OR "
+                 f"user_unhidden_source = '{KEEP_SOURCE_USER}')"
+                 ) if _keep_provenance_veto_enabled() else ""
         out = []
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
                 cursor.execute(
-                    """SELECT title, child_name FROM pending_events
-                       WHERE user_id = %s AND user_unhidden_at IS NOT NULL""",
+                    f"""SELECT title, child_name FROM pending_events
+                        WHERE user_id = %s AND user_unhidden_at IS NOT NULL
+                        {_prov}""",
                     (user_id,))
                 for r in cursor.fetchall():
                     out.append({'title': r['title'], 'kid': r['child_name'],
                                 'kind': 'event'})
                 cursor.execute(
-                    """SELECT task, child_name FROM action_items
-                       WHERE user_id = %s AND user_unhidden_at IS NOT NULL""",
+                    f"""SELECT task, child_name FROM action_items
+                        WHERE user_id = %s AND user_unhidden_at IS NOT NULL
+                        {_prov}""",
                     (user_id,))
                 for r in cursor.fetchall():
                     out.append({'title': r['task'], 'kid': r['child_name'],

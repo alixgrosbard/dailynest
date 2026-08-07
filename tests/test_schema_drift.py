@@ -292,3 +292,38 @@ def test_known_column_divergences_are_still_real():
         f"{stale}. Remove them — either the migration landed or the SQLite "
         f"column is gone. Leaving stale exceptions lets real drift hide."
     )
+
+
+def test_no_duplicate_alembic_revision_ids():
+    """Two revision FILES declaring the same `revision` id makes
+    ScriptDirectory warn "Revision NNNN is present more than once" and return
+    two identical heads, after which `alembic upgrade head` cannot resolve and
+    the ENTIRE chain is unusable -- no pending column lands on Postgres.
+
+    Not hypothetical: two concurrent branches both numbered their new revision
+    0025 (2026-08-07). The column-parity guard above stays green straight
+    through it, because the .sql file exists; it simply can never be applied.
+    Renumber the newer one and point its down_revision at the older.
+
+    Deliberately a FILE SCAN, not ScriptDirectory: a feature branch can
+    legitimately carry a revision whose parent lands only at merge, which
+    makes the real revision map raise before it can tell us anything. Duplicate
+    ids are detectable either way, and duplicates are the failure class.
+    """
+    versions = os.path.join(os.path.dirname(__file__), '..', 'migrations',
+                            'versions')
+    seen = {}
+    for path in sorted(glob.glob(os.path.join(versions, '*.py'))):
+        with open(path) as f:
+            m = re.search(r"^revision(?::\s*str)?\s*=\s*['\"]([^'\"]+)['\"]",
+                          f.read(), re.M)
+        if m:
+            seen.setdefault(m.group(1), []).append(os.path.basename(path))
+
+    dupes = {rev: files for rev, files in seen.items() if len(files) > 1}
+    assert not dupes, (
+        f"duplicate alembic revision id(s): {dupes}. Two files claiming one id "
+        f"gives alembic two heads and makes `upgrade head` unresolvable, so "
+        f"NOTHING in the chain can be applied. Renumber the newer file "
+        f"(revision + down_revision + _SQL_PATH + its .sql name)."
+    )

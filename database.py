@@ -413,6 +413,44 @@ def _named_kid_hide_floor_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+# The two provenances written into pending_events/action_items
+# .user_unhidden_source. NULL (a row stamped before that column existed) is
+# read as USER everywhere, so the column is additive and never re-judges
+# history.
+KEEP_SOURCE_USER = 'user'
+KEEP_SOURCE_MACHINE = 'machine'
+
+
+def _keep_source(source) -> str:
+    """Normalise a caller-supplied provenance to one of the two known values.
+    Anything unrecognised is recorded as 'machine' — the conservative direction,
+    because the failure this column exists to stop is a non-parent write being
+    read as a parent's keep."""
+    s = (source or '').strip().lower()
+    return KEEP_SOURCE_USER if s == KEEP_SOURCE_USER else KEEP_SOURCE_MACHINE
+
+
+def _keep_provenance_veto_enabled() -> bool:
+    """Default-OFF flag (KEEP_PROVENANCE_VETO_ENABLED). ON =
+    `get_user_unhidden_topics` — the RECOVERED-VETO for the born-hide pass,
+    which permanently instructs the pipeline never to bury anything resembling
+    those titles again — counts only keeps whose provenance is a real parent
+    (`user_unhidden_source` = 'user' or NULL). A stamp written by an admin bulk
+    sweep ('machine') stops speaking for the parent.
+
+    OFF = today's behaviour exactly: every row with user_unhidden_at set feeds
+    the veto regardless of who wrote it. Because pre-existing rows carry a NULL
+    source and NULL reads as 'user', ON and OFF are also byte-identical on the
+    rows that exist at deploy time; they diverge only as new machine un-hides
+    accumulate.
+
+    Read at call time so a Render env flip lands on the next digest with no
+    redeploy."""
+    import os as _os
+    return (_os.environ.get('KEEP_PROVENANCE_VETO_ENABLED', '') or ''
+            ).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _reason_is_floored(reason: str) -> bool:
     """A hide reason is FLOORED (subject to the named-kid floor) when it is a
     grade/judge/duplicate/critic heuristic. EXCLUDES sender/source-class hides
@@ -1124,18 +1162,35 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
-            # TRIAL-ENDING NOTICE (2026-07-31). Two separate one-shot trackers
-            # for the pre-cutoff emails, same idiom as the two columns above:
-            #   trial_ending_email_sent_at       — the 4-days-out notice
-            #                                      (both card / no-card variants)
+            # TRIAL-ENDING NOTICE (2026-07-31). Separate one-shot trackers for
+            # the pre-cutoff emails, same idiom as the two columns above:
+            #   trial_ending_email_sent_at       — the 4-days-out WARNING
+            #                                      (no_card variant only)
             #   trial_ending_final_email_sent_at — the 1-day-out final nudge
             #                                      (no-card variant only)
+            #   trial_ending_courtesy_sent_at    — the 4-days-out card_on_file
+            #                                      COURTESY notice (2026-08-07)
+            #
+            # The third column exists because the first two are now READ AS
+            # EVIDENCE by the entitlement warning interlock, and the
+            # card_on_file variant is not evidence — its copy says the
+            # opposite: "your digest keeps arriving exactly as it has been"
+            # (email_service.py). Sharing a column meant a customer promised
+            # continuity, whose subscription later failed, read as
+            # "properly warned" and was cut off silently: the exact shape of
+            # the incident the interlock exists to prevent. Not stamping at
+            # all was the zero-schema alternative and it breaks the hourly
+            # one-shot dedup (she would get the courtesy note every hour).
             try:
                 cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_email_sent_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass  # Column already exists
             try:
                 cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_final_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_courtesy_sent_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
@@ -2586,6 +2641,33 @@ class Database:
                         print(f"[DB Migration] Added user_unhidden_at column to {table}")
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.user_unhidden_at warning: {e}")
+                # KEEP-STAMP PROVENANCE (2026-08-07). user_unhidden_at above is
+                # read as "the parent explicitly chose to keep this" at a
+                # dozen-plus call sites — GREP for the field, every short list
+                # of them written so far has been wrong. Among them:
+                # mark_*_hidden refuse it, the legal-boilerplate READ-FILTERS
+                # in get_week_ahead_events (~:8086) and get_open_action_items
+                # (~:8717) exempt it, DEDUP_RESURRECT_MACHINE_HIDES no-ops,
+                # re-tombstoning and the dateless demotes are blocked, and
+                # get_user_unhidden_topics is the recovered-veto for the
+                # born-hide pass. The problem: BULK
+                # ADMIN UN-HIDE SWEEPS stamp the same column a real parent click
+                # does, so the two are indistinguishable forever — 1,049 events
+                # + 697 actions across 47 accounts were forged that way in three
+                # seconds on 2026-08-03. This column records WHICH wrote it:
+                #   'user'    — a parent tapped Add in the Hidden footer.
+                #   'machine' — an admin sweep / remediation write.
+                # NULL = written before this column existed; treated as 'user'
+                # by every reader, so adding the column changes nothing for the
+                # rows already in the table.
+                try:
+                    cursor.execute(f"SELECT user_unhidden_source FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN user_unhidden_source TEXT")
+                        print(f"[DB Migration] Added user_unhidden_source column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.user_unhidden_source warning: {e}")
                 # DEDUP_RESURRECT_MACHINE_HIDES (2026-07-30 Aug 14 tombstone):
                 # when a dedup hit resurrects a machine-hidden row, the prior
                 # hidden_reason is preserved here for audit. NULL = the row was
@@ -10555,19 +10637,28 @@ class Database:
                 print(f"[DB] mark_action_hidden failed: {e}")
                 return False
 
-    def unhide_event(self, user_id: str, event_id: str) -> bool:
+    def unhide_event(self, user_id: str, event_id: str,
+                     source: str = KEEP_SOURCE_USER) -> bool:
         """Clear hidden_at/reason on an event. Used by the digest's
         Add button so the parent can re-include something the filter
-        wrongly hid."""
+        wrongly hid.
+
+        `source` records WHO recovered it — 'user' (the default: the footer Add
+        button, the only path a real parent can take) or 'machine' (an admin
+        sweep). It is written to user_unhidden_source and changes nothing else;
+        only the born-hide recovered-veto reads it, and only when
+        KEEP_PROVENANCE_VETO_ENABLED is on. Every non-parent caller must pass
+        source='machine' — the point of the column is that a bulk sweep can no
+        longer forge a parent's keep."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE pending_events
                        SET hidden_at = NULL, hidden_reason = NULL,
-                           user_unhidden_at = ?
+                           user_unhidden_at = ?, user_unhidden_source = ?
                        WHERE event_id = ? AND user_id = ?""",
-                    (datetime.now(), event_id, user_id),
+                    (datetime.now(), _keep_source(source), event_id, user_id),
                 )
                 conn.commit()
                 return cursor.rowcount > 0
@@ -10575,16 +10666,19 @@ class Database:
                 print(f"[DB] unhide_event failed: {e}")
                 return False
 
-    def unhide_action(self, user_id: str, item_id: str) -> bool:
+    def unhide_action(self, user_id: str, item_id: str,
+                      source: str = KEEP_SOURCE_USER) -> bool:
+        """Action-side twin of unhide_event, same `source` provenance
+        semantics."""
         with self._connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
                     """UPDATE action_items
                        SET hidden_at = NULL, hidden_reason = NULL,
-                           user_unhidden_at = ?
+                           user_unhidden_at = ?, user_unhidden_source = ?
                        WHERE item_id = ? AND user_id = ?""",
-                    (datetime.now(), item_id, user_id),
+                    (datetime.now(), _keep_source(source), item_id, user_id),
                 )
                 conn.commit()
                 return cursor.rowcount > 0
@@ -10965,11 +11059,12 @@ class Database:
                             continue
                         cur.execute(
                             f"UPDATE {table} SET hidden_at = NULL, "
-                            f"hidden_reason = NULL, user_unhidden_at = ? "
+                            f"hidden_reason = NULL, user_unhidden_at = ?, "
+                            f"user_unhidden_source = ? "
                             f"WHERE {idcol} = ? AND user_id = ? "
                             f"  AND hidden_reason = 'judge_relevance' "
                             f"  AND dismissed_at IS NULL",
-                            (datetime.now(), rid, uid))
+                            (datetime.now(), KEEP_SOURCE_MACHINE, rid, uid))
                         if cur.rowcount > 0:
                             res['unhidden'] += 1
                             res['rows'].append(
@@ -11148,13 +11243,14 @@ class Database:
                             continue
                         cur.execute(
                             "UPDATE action_items SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "hidden_reason = NULL, user_unhidden_at = ?, "
+                            "user_unhidden_source = ? "
                             "WHERE item_id = ? AND user_id = ? "
                             "  AND hidden_reason = 'judge_relevance' "
                             "  AND hidden_at IS NOT NULL "
                             "  AND dismissed_at IS NULL "
                             "  AND (done IS NULL OR done = 0)",
-                            (datetime.now(), rid, uid))
+                            (datetime.now(), KEEP_SOURCE_MACHINE, rid, uid))
                         if cur.rowcount > 0:
                             res['unhidden'] += 1
                             res['rows'].append(
@@ -11216,22 +11312,35 @@ class Database:
         veto for the born-hide pass: never re-bury something the parent pulled
         back. unhide_event/unhide_action NULL both hidden_at AND hidden_reason and
         stamp user_unhidden_at, so we key on user_unhidden_at ONLY (red-team F9).
-        Each carries title + kid + kind. Read-only, fail-safe -> []."""
+        Each carries title + kid + kind. Read-only, fail-safe -> [].
+
+        PROVENANCE (KEEP_PROVENANCE_VETO_ENABLED, default OFF): admin bulk
+        un-hide sweeps stamp the same column the parent's Add button does, so
+        a sweep could forge this veto at scale — 1,049 events + 697 actions
+        across 47 accounts, in three seconds, on 2026-08-03. With the flag ON
+        only a keep whose provenance is 'user' (or NULL, i.e. written before
+        the column existed) counts. OFF = the pre-2026-08-07 behaviour."""
         out = []
+        # A NULL source is a row stamped before the column existed; it keeps
+        # today's meaning so the guard never re-judges history.
+        _prov = (" AND (user_unhidden_source IS NULL OR user_unhidden_source = "
+                 f"'{KEEP_SOURCE_USER}')") if _keep_provenance_veto_enabled() else ""
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    """SELECT title, child_name FROM pending_events
-                       WHERE user_id = ? AND user_unhidden_at IS NOT NULL""",
+                    f"""SELECT title, child_name FROM pending_events
+                        WHERE user_id = ? AND user_unhidden_at IS NOT NULL
+                        {_prov}""",
                     (user_id,))
                 for r in cursor.fetchall():
                     out.append({'title': r['title'], 'kid': r['child_name'],
                                 'kind': 'event'})
                 cursor.execute(
-                    """SELECT task, child_name FROM action_items
-                       WHERE user_id = ? AND user_unhidden_at IS NOT NULL""",
+                    f"""SELECT task, child_name FROM action_items
+                        WHERE user_id = ? AND user_unhidden_at IS NOT NULL
+                        {_prov}""",
                     (user_id,))
                 for r in cursor.fetchall():
                     out.append({'title': r['task'], 'kid': r['child_name'],
@@ -14845,6 +14954,15 @@ class Database:
         if sent_column not in ('trial_ending_email_sent_at',
                                'trial_ending_final_email_sent_at'):
             raise ValueError(f"unexpected column {sent_column!r}")
+        # The 4-days-out pass is ONE pass that picks its variant at send time,
+        # but it now writes to one of TWO one-shot columns (warning vs
+        # card_on_file courtesy). Both must close the door or a card-on-file
+        # customer stays eligible and gets the courtesy note every hour. The
+        # 1-day pass is unaffected: it is no-card only, and a courtesy-only
+        # user is already excluded by its "the 4-day WARNING went out first"
+        # check in get_trial_ending_final_eligible_users.
+        extra = ('AND trial_ending_courtesy_sent_at IS NULL'
+                 if sent_column == 'trial_ending_email_sent_at' else '')
         now = now or datetime.now()
         horizon = now + timedelta(days=lead_days)
         # Date-prefix band, widened a day on each side; Python tightens it.
@@ -14858,13 +14976,15 @@ class Database:
                        stripe_customer_id, stripe_subscription_id,
                        digests_stopped_at, grandfathered,
                        trial_ending_email_sent_at,
-                       trial_ending_final_email_sent_at
+                       trial_ending_final_email_sent_at,
+                       trial_ending_courtesy_sent_at
                 FROM users
                 WHERE is_active = 1
                   AND onboarding_complete = 1
                   AND (grandfathered IS NULL OR grandfathered = 0)
                   AND trial_ends_at IS NOT NULL
                   AND {sent_column} IS NULL
+                  {extra}
                   AND substr(trial_ends_at, 1, 10) >= ?
                   AND substr(trial_ends_at, 1, 10) <= ?
             """, (lo, hi))
@@ -14907,10 +15027,19 @@ class Database:
             out.append(row)
         return out
 
-    def mark_trial_ending_email_sent(self, user_id: str, final: bool = False):
-        """Stamp the one-shot tracker for whichever notice just went out."""
-        col = ('trial_ending_final_email_sent_at' if final
-               else 'trial_ending_email_sent_at')
+    def mark_trial_ending_email_sent(self, user_id: str, final: bool = False,
+                                     courtesy: bool = False):
+        """Stamp the one-shot tracker for whichever notice just went out.
+
+        `courtesy=True` is the card_on_file variant and gets its OWN column.
+        It must never land in the two WARNING columns: those are read as
+        evidence by the entitlement interlock, and this email's copy promises
+        the digest keeps arriving. Callers pass the variant, not a guess."""
+        if courtesy:
+            col = 'trial_ending_courtesy_sent_at'
+        else:
+            col = ('trial_ending_final_email_sent_at' if final
+                   else 'trial_ending_email_sent_at')
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -15221,6 +15350,140 @@ class Database:
         except Exception as e:
             print(f"[DB] get_user_reported_events_for_day failed: {e}")
         return out
+
+    def get_quality_events_for_days(self, day_isos, kinds) -> List[Dict]:
+        """digest_quality_events rows of the given kinds created on any of the
+        given UTC days (list of 'YYYY-MM-DD'), newest first. Generalizes the
+        single-kind/single-day read above; used by the morning report's
+        entitlement-gate roll-up, which spans yesterday+today because evening
+        sends fire at ~23:00 UTC and morning sends after the report goes out.
+        Fail-safe -> []."""
+        days = [d for d in (day_isos or []) if d]
+        kinds = [k for k in (kinds or []) if k]
+        if not days or not kinds:
+            return []
+        out = []
+        try:
+            qk = ','.join('?' * len(kinds))
+            qd = ','.join('?' * len(days))
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    f"SELECT user_id, user_email, kind, detail, severity, "
+                    f"created_at FROM digest_quality_events "
+                    f"WHERE kind IN ({qk}) AND date(created_at) IN ({qd}) "
+                    f"ORDER BY created_at DESC",
+                    (*kinds, *days)).fetchall()
+            out = [dict(r) for r in rows]
+        except Exception as e:                       # noqa: BLE001 — fail-safe
+            print(f"[DB] get_quality_events_for_days failed: {e}")
+        return out
+
+    # A trial-ending notice stamped more than this long before the trial end
+    # it is supposed to be about is not evidence about THIS lapse. The notice
+    # goes out 4 days and 1 day ahead (TRIAL_ENDING_LEAD_DAYS), so 30 days is
+    # generous slack; what it excludes is a stamp left behind by a DIFFERENT,
+    # earlier trial end — e.g. deletion_flow pushing trial_ends_at out by a
+    # year, which would otherwise let a year-old email authorize a cutoff.
+    WARNING_EVIDENCE_MAX_LEAD_DAYS = 30
+
+    def entitlement_warning_evidence(self, user_id: str,
+                                     household_id=None) -> Dict:
+        """Evidence that we TOLD this customer their digests were about to
+        stop, before the entitlement gate stops them.
+
+        Returns {'warned': bool, 'at': iso-or-None, 'email': str-or-None}.
+        Evaluated across the household's ACTIVE members (or the single user
+        when no household_id is given) — the household is the billing unit
+        and the trial clock sits on whichever member's row carries it, so one
+        warned member is the household warned.
+
+        WHAT THIS ACTUALLY GUARANTEES, stated plainly because the interlock
+        depends on it: that Resend accepted a send of the no_card WARNING copy
+        to her address, recently, for the trial end that is lapsing now. NOT
+        that she read it. A hard bounce or a spam-folder landing still stamps;
+        closing that needs bounce webhooks we do not have. So this is
+        "we sent it", not "she knows" — the interlock buys the customer a
+        warning attempt, not certainty.
+
+        Only TWO columns count, and the third is deliberately excluded:
+        `trial_ending_courtesy_sent_at` is the card_on_file variant, whose
+        copy says "your digest keeps arriving exactly as it has been". That
+        is the OPPOSITE of a warning. Do not widen this read to include it.
+
+        A STAMP IS NOT AUTOMATICALLY EVIDENCE. `trial_ending_email_sent_at` is
+        one-shot and never cleared, so on its own it says "we once emailed her
+        about a trial ending", not "we warned her about the lapse that is
+        stopping her digest today". Two bounds, both of which narrow the
+        warned set (= more sending, the customer's favour):
+
+          1. RECENCY. The stamp must be no more than
+             WARNING_EVIDENCE_MAX_LEAD_DAYS before that member's CURRENT
+             trial_ends_at. A trial pushed out later leaves the old stamp
+             stranded far in the past, and it stops counting.
+          2. THE LAPSE MUST BE A PLAIN TRIAL EXPIRY. A member with a
+             stripe_customer_id has been through checkout, so if she is
+             unentitled today her subscription went away (billing.py nulls
+             stripe_subscription_id on cancellation) — a lapse the
+             trial-ending notice never spoke to. Her stamp is not evidence
+             about it, and she keeps receiving digests. That is deliberate:
+             a cancellation is customer-initiated and belongs to the billing
+             / dunning path, which owns telling her; it must not be laundered
+             into "she was warned" by a stamp from a different event months
+             earlier. This is the incident's own class (a silent cutoff
+             justified by something that was never about the cutoff) and it
+             is named here rather than left inside "the error paths are
+             covered". Cost of the choice: a cancelled customer keeps getting
+             digests until dunning handles her.
+
+        Read-only. Fail-safe -> None (unknown), which every caller must treat
+        as NOT warned; see entitlement.warning_evidence.
+        """
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cols = ("SELECT email, trial_ends_at, stripe_customer_id, "
+                        "trial_ending_email_sent_at, "
+                        "trial_ending_final_email_sent_at FROM users ")
+                if household_id:
+                    rows = conn.execute(
+                        cols + "WHERE household_id = ? AND is_active = 1",
+                        (household_id,)).fetchall()
+                else:
+                    rows = conn.execute(
+                        cols + "WHERE id = ?", (user_id,)).fetchall()
+        except Exception as e:                       # noqa: BLE001 — fail-safe
+            print(f"[DB] entitlement_warning_evidence failed for "
+                  f"{user_id}: {e}")
+            return None
+        best_at, best_email = None, None
+        for r in rows:
+            stamp = None
+            for col in ('trial_ending_email_sent_at',
+                        'trial_ending_final_email_sent_at'):
+                val = (r[col] or '').strip() if r[col] else ''
+                if val and (stamp is None or val > stamp):
+                    stamp = val
+            if not stamp:
+                continue
+            if (r['stripe_customer_id'] or '').strip():
+                print(f"[DB] warning stamp on {r['email']} ignored: the "
+                      f"account has been through checkout, so this lapse is "
+                      f"not the trial expiry that notice was about")
+                continue
+            ends = self._parse_naive_dt(r['trial_ends_at'])
+            sent = self._parse_naive_dt(stamp)
+            if ends is None or sent is None:
+                continue                     # unverifiable -> not evidence
+            if sent < ends - timedelta(days=self.WARNING_EVIDENCE_MAX_LEAD_DAYS):
+                print(f"[DB] warning stamp on {r['email']} ignored: sent "
+                      f"{stamp}, but the current trial ends {r['trial_ends_at']} "
+                      f"— too far apart to be about the same lapse")
+                continue
+            if best_at is None or stamp > best_at:
+                best_at, best_email = stamp, r['email']
+        return {'warned': best_at is not None, 'at': best_at,
+                'email': best_email}
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per
@@ -16893,15 +17156,19 @@ class Database:
                     for e in out['events']:
                         conn.execute(
                             "UPDATE pending_events SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "hidden_reason = NULL, user_unhidden_at = ?, "
+                            "user_unhidden_source = ? "
                             "WHERE event_id = ? AND user_id = ?",
-                            (datetime.now(), e['event_id'], e['user_id']))
+                            (datetime.now(), KEEP_SOURCE_MACHINE,
+                             e['event_id'], e['user_id']))
                     for a in out['actions']:
                         conn.execute(
                             "UPDATE action_items SET hidden_at = NULL, "
-                            "hidden_reason = NULL, user_unhidden_at = ? "
+                            "hidden_reason = NULL, user_unhidden_at = ?, "
+                            "user_unhidden_source = ? "
                             "WHERE item_id = ? AND user_id = ?",
-                            (datetime.now(), a['item_id'], a['user_id']))
+                            (datetime.now(), KEEP_SOURCE_MACHINE,
+                             a['item_id'], a['user_id']))
                     conn.commit()
         except Exception as e:
             print(f"[DB] camp_unhide_sweep failed: {e}")

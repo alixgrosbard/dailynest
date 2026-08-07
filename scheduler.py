@@ -430,11 +430,20 @@ class MultiUserScheduler:
         evaluated at HOUSEHOLD level (any entitled active member keeps the
         send) because a paired household's subscription can sit on either
         member's row.
+
+        THE WARNING INTERLOCK (2026-08-07): should_skip_send now refuses to
+        skip an account we cannot prove was warned first, so this returns
+        False for them and we record WHY the skip didn't happen — otherwise
+        an override would itself be silent.
         """
         try:
             import entitlement
             if not entitlement.should_skip_send(
                     self.db, primary_uid, household_id=household.get('id')):
+                entitlement.record_override_if_applicable(
+                    self.db, primary_uid,
+                    household_id=household.get('id'),
+                    timezone_str=household.get('timezone'))
                 return False
         except Exception as e:                    # noqa: BLE001 — fail-open
             print(f"[Scheduler] entitlement gate error for household "

@@ -205,6 +205,27 @@ def _known_silence_reason(u, row, today_str, db=None):
         exactly the class of bug this report exists to catch (the Morgan
         first-digest incident) and must never be exempted here -- only the
         genuinely-not-ready-yet case is.
+      - withheld_trial_expired_warned / withheld_trial_expired_not_warned
+        (2026-08-07, the 11-account incident): the entitlement gate
+        DELIBERATELY stopped this account's digest. Eleven of them rendered
+        here as "no digest sent recently (worth checking why)" / "has never
+        gotten a digest" for seven days -- one policy printed as eleven
+        mysteries, which is worse than useless because it teaches the reader
+        to skim the section. Gated on ENTITLEMENT_SILENCE_VISIBILITY, the
+        same flag as the founder's daily roll-up, so this can never suppress
+        an account the roll-up isn't naming.
+
+        AFFIRMATIVE evidence only: an actual digest_skipped_unentitled row
+        for THIS user inside the lookback window, never merely "this account
+        looks unentitled". A user who is unentitled but whose silence has
+        some other cause stays in the report where they belong.
+
+        The warned/not-warned split is carried in the reason string on
+        purpose: not-warned is the incident, and it is named as such in the
+        roll-up. It is still exempted here because it is EXPLAINED -- this
+        list is for silence with no known cause -- and because the interlock
+        (ENTITLEMENT_WARN_INTERLOCK) means a never-warned account should not
+        be being skipped at all.
     """
     pu = str(u.get('pause_until') or '').strip()
     if pu and pu[:10] >= today_str:
@@ -227,7 +248,70 @@ def _known_silence_reason(u, row, today_str, db=None):
                       f"(fail-open, treating as onboarded): {e}")
         if not onboarded:
             return 'not_yet_onboarded'
+    entitlement_reason = _entitlement_silence_reason(u, today_str, db)
+    if entitlement_reason:
+        return entitlement_reason
     return None
+
+
+# How far back a recorded entitlement skip still explains today's silence.
+# The gate writes at most one row per account per local day, so an account it
+# is actively withholding from stamps a fresh row daily; a week of grace
+# covers a paused scheduler or a cron gap without letting a months-old skip
+# excuse a new silence.
+_ENTITLEMENT_SILENCE_LOOKBACK_DAYS = 7
+
+
+def _morning_report_sending():
+    """MORNING_REPORT_ENABLED — is the founder's daily email actually going
+    out? Same literal read as the scheduler tick in web_server.py; there is
+    no shared helper to reuse and adding one would be a third writer.
+
+    This is a HARD PRECONDITION for the suppression below, not a nicety.
+    Removing a gated account from the nightly mystery list is only safe
+    because the morning roll-up names it instead. If that email is not
+    sending, the suppression would delete the founder's only signal, which
+    is the incident again with fewer steps. Enforcing it here makes the
+    coupling true rather than asserted in a comment. Fail-open (return
+    False) so any doubt keeps the account in the report."""
+    try:
+        v = (os.environ.get('MORNING_REPORT_ENABLED') or '').strip().lower()
+        return v in ('1', 'true', 'yes', 'on')
+    except Exception:                                 # noqa: BLE001 — fail-open
+        return False
+
+
+def _entitlement_silence_reason(u, today_str, db):
+    """'withheld_trial_expired_warned' / '..._not_warned' when the
+    entitlement gate is on record as having stopped THIS user's digest
+    recently, else None. Gated on ENTITLEMENT_SILENCE_VISIBILITY *and*
+    MORNING_REPORT_ENABLED (see above) and fully fail-open: any error,
+    either flag off, missing db or missing method returns None, which keeps
+    the account in the report."""
+    if db is None or not u.get('id'):
+        return None
+    try:
+        import entitlement
+        if not entitlement.silence_visibility_enabled():
+            return None
+        if not _morning_report_sending():
+            return None
+        since = (datetime.strptime(today_str, '%Y-%m-%d')
+                 - timedelta(days=_ENTITLEMENT_SILENCE_LOOKBACK_DAYS)
+                 ).strftime('%Y-%m-%d %H:%M:%S')
+        # has_quality_event_since returns None when the read itself failed --
+        # only an explicit True is affirmative evidence.
+        if db.has_quality_event_since(
+                u['id'], entitlement.SKIP_KIND, since) is not True:
+            return None
+        warned, _at = entitlement.warning_evidence(
+            db, u['id'], u.get('household_id'))
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[digest_qa] entitlement silence check failed "
+              f"(fail-open, still reporting): {e}")
+        return None
+    return ('withheld_trial_expired_warned' if warned
+            else 'withheld_trial_expired_not_warned')
 
 # Sonnet 4.6 pricing (per million tokens) for the cost line.
 _PRICE_IN_PER_M = 3.0
@@ -1210,8 +1294,10 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             if hh and role == "primary":
                 primary_recent_by_hh[hh] = (email, digest_date_label(sent_at))
         elif _known_silence_reason(u, row, today_str, db=db):
-            # Expected silence (paused / previewing / still onboarding) --
-            # never lands in the report at all, action item or Details.
+            # Expected silence (paused / previewing / still onboarding /
+            # withheld by the entitlement gate) -- never lands in the report
+            # at all, action item or Details. The gated ones are named
+            # instead in the morning report's DIGESTS WITHHELD roll-up.
             continue
         else:
             stale_candidates.append(
