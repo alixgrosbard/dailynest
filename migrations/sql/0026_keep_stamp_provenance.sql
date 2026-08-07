@@ -1,9 +1,11 @@
--- 0025_keep_stamp_provenance
+-- 0026_keep_stamp_provenance
 --
 -- Forged keep-stamp guard (2026-08-07).
 --
 -- user_unhidden_at is the "the parent explicitly chose to keep this"
--- credential, read as authoritative in six places: mark_event_hidden /
+-- credential, read as authoritative at a dozen-plus call sites (GREP for the
+-- field; every hand-written list of them so far has been short). Among them:
+-- mark_event_hidden /
 -- mark_action_hidden refuse the row outright, the legal-boilerplate filter is
 -- overridden, DEDUP_RESURRECT_MACHINE_HIDES no-ops, re-tombstoning is blocked,
 -- and get_user_unhidden_topics is the RECOVERED-VETO for the born-hide pass --

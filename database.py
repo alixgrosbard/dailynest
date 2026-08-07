@@ -2625,11 +2625,15 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.user_unhidden_at warning: {e}")
                 # KEEP-STAMP PROVENANCE (2026-08-07). user_unhidden_at above is
-                # read as "the parent explicitly chose to keep this" in six
-                # places (mark_*_hidden refuse it, the legal-boilerplate filter
-                # is overridden, DEDUP_RESURRECT_MACHINE_HIDES no-ops,
-                # re-tombstoning is blocked, and get_user_unhidden_topics is the
-                # recovered-veto for the born-hide pass). The problem: BULK
+                # read as "the parent explicitly chose to keep this" at a
+                # dozen-plus call sites — GREP for the field, every short list
+                # of them written so far has been wrong. Among them:
+                # mark_*_hidden refuse it, the legal-boilerplate READ-FILTERS
+                # in get_week_ahead_events (~:8086) and get_open_action_items
+                # (~:8717) exempt it, DEDUP_RESURRECT_MACHINE_HIDES no-ops,
+                # re-tombstoning and the dateless demotes are blocked, and
+                # get_user_unhidden_topics is the recovered-veto for the
+                # born-hide pass. The problem: BULK
                 # ADMIN UN-HIDE SWEEPS stamp the same column a real parent click
                 # does, so the two are indistinguishable forever — 1,049 events
                 # + 697 actions across 47 accounts were forged that way in three

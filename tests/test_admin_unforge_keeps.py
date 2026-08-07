@@ -1,26 +1,32 @@
 """/admin/unforge-keeps — clearing the FORGED "the parent kept this" credential.
 
-`user_unhidden_at` is read as authoritative in six places, worst of all by
-`database.get_user_unhidden_topics`, the recovered-veto for the born-hide pass:
-a stamp there permanently instructs the pipeline never to bury anything
-resembling that title again. Two bulk admin operations stamped 1,749 rows in
-three seconds on 2026-08-03 (measured: 1,049 events + 697 actions, 47 accounts).
+`user_unhidden_at` is read as authoritative at a dozen-plus call sites, worst
+of all by `database.get_user_unhidden_topics`, the recovered-veto for the
+born-hide pass: a stamp there permanently instructs the pipeline never to bury
+anything resembling that title again. Two bulk admin operations stamped 1,746
+rows (1,049 events + 697 actions, 47 accounts) in three seconds on 2026-08-03.
 
 What is pinned here:
   - scope is an EXPLICIT second-bucket allowlist: a row ONE SECOND either side
     of a listed bucket is never a candidate and is never written
   - a genuine parent keep on a different day is untouched
   - &execute=1 clears user_unhidden_at and PROVABLY leaves hidden_at,
-    hidden_reason, dismissed_at and resurrected_from untouched — nothing is
-    re-hidden
+    hidden_reason, dismissed_at and resurrected_from untouched — no row is
+    hidden by the call
+  - BUT the legal-boilerplate class DOES leave the digest on the next send,
+    because two unflagged live read-filters exempt a row on the keep stamp
+    alone. The dry run counts it; clearing such a row provably drops it from
+    get_open_action_items with hidden_at still NULL (so not in the Hidden
+    footer either). This is the claim an earlier draft got wrong.
   - dry-run (the default) writes nothing at all
-  - every cleared row writes a reversible editor_actions row whose from_value
-    is the exact previous stamp, and the response carries the undo SQL
+  - the undo record shares the clear's transaction: a failed audit write rolls
+    the clear back with it rather than losing the undo
   - bounded + resumable: &limit caps the write, `remaining` is honest, and
     repeated calls drain the batch
   - flag OFF 404s, bad/empty admin key 404s
   - the flag is registered in _KNOWN_FLAGS
 """
+import datetime as _dtmod
 import json
 import os
 import sqlite3
@@ -81,7 +87,8 @@ def _ev(db, eid, title, unhidden, uid=UID_A, hidden_at=HIDDEN_AT,
 
 
 def _ac(db, iid, task, unhidden, uid=UID_A, hidden_at=HIDDEN_AT,
-        reason='judge_relevance', dismissed=None, resurrected=None):
+        reason='judge_relevance', dismissed=None, resurrected=None,
+        deadline='2099-12-08'):
     with db._connection() as conn:
         conn.execute(
             """INSERT INTO action_items
@@ -89,7 +96,7 @@ def _ac(db, iid, task, unhidden, uid=UID_A, hidden_at=HIDDEN_AT,
                 hidden_reason, dismissed_at, user_unhidden_at,
                 resurrected_from)
                VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (iid, uid, task, 'Rosie', '2099-12-08', hidden_at, reason,
+            (iid, uid, task, 'Rosie', deadline, hidden_at, reason,
              dismissed, unhidden, resurrected))
         conn.commit()
 
@@ -280,11 +287,23 @@ def test_every_candidate_reports_the_review_fields(client, admin_key):
     assert 'dismissed_at' in row
 
 
-def test_response_says_plainly_that_nothing_is_re_hidden(client, admin_key):
+def test_response_states_the_write_without_overclaiming_visibility(client,
+                                                                   admin_key):
+    """The first draft of this endpoint said "every row is exactly as visible
+    after it as before". That is FALSE for the legal-boilerplate class (see
+    below), so the claim must not reappear."""
     out = _get(client, admin_key)
-    assert 'NOTHING IS RE-HIDDEN' in out['what_execute_does']
-    assert 'user_unhidden_at = NULL' in out['what_execute_does']
+    w = out['what_execute_does']
+    assert 'user_unhidden_at = NULL' in w
+    assert 'NO ROW IS HIDDEN' in w
+    assert 'exactly as visible' not in w
+    assert 'exactly as visible' not in out['downstream_note']
     assert 'allowlist' in out['scope_note']
+    # The immediate-effect carve-out has to be stated, not buried.
+    imm = out['immediate_effect_note']
+    assert 'NEXT SEND' in imm
+    assert 'NOT in the Hidden footer' in imm
+    assert 'legal_boilerplate_visible' in imm
 
 
 # --- dry run writes nothing -------------------------------------------------
@@ -388,6 +407,125 @@ def test_cleared_rows_stay_exactly_as_visible_as_before(client, admin_key,
     assert row[2] is None
 
 
+# --- the one class that leaves the digest immediately -----------------------
+#
+# database.get_week_ahead_events (~:8086) and get_open_action_items (~:8717)
+# both carry an UNFLAGGED, LIVE read-filter that exempts a row on the keep
+# stamp alone:
+#     if row.get('user_unhidden_at') or not is_legal_boilerplate_task(...)
+# so for a row whose title/task trips that detector, clearing the stamp removes
+# it from the NEXT SEND with hidden_at still NULL -- which also keeps it out of
+# the Hidden footer. Measured 0 on the real 2026-08-03 batch; these tests exist
+# so the next batch cannot be executed blind.
+
+LEGAL_TASK = 'Opt out of the arbitration agreement'
+LEGAL_TITLE = 'Abide by all copyright notices, trademark rules'
+# get_open_action_items only returns to-dos inside its 61-day horizon, so the
+# reproduction needs a real near-term deadline, not the far-future sentinel the
+# rest of these fixtures use.
+SOON = (_dtmod.date.today() + _dtmod.timedelta(days=10)).isoformat()
+
+
+def test_the_batch_under_test_has_no_boilerplate_rows(client, admin_key):
+    """The baseline: the main fixture is clean, exactly like the real batch."""
+    out = _get(client, admin_key)
+    lb = out['legal_boilerplate']
+    assert lb['check'] == 'ok'
+    assert lb['matched'] == 0 and lb['visible'] == 0
+    assert all(c['legal_boilerplate'] is False for c in out['candidates'])
+
+
+def test_a_boilerplate_row_is_counted_flagged_and_sampled(client, admin_key,
+                                                          seeded_db):
+    from database import Database
+    db = Database(seeded_db)
+    # Visible (hidden_at NULL) -- the realistic shape of a forged keep.
+    _ac(db, 'legal-visible', LEGAL_TASK, B1, hidden_at=None, reason=None,
+        deadline=SOON)
+    # Still hidden: matched, but not part of the number that decides.
+    _ev(db, 'legal-hidden', LEGAL_TITLE, B1)
+    out = _get(client, admin_key)
+    lb = out['legal_boilerplate']
+    assert lb['matched'] == 2
+    assert lb['visible'] == 1, 'only the rendering row is the decision number'
+    flags = {c['id']: c['legal_boilerplate'] for c in out['candidates']}
+    assert flags['legal-visible'] is True
+    assert flags['legal-hidden'] is True
+    assert flags['f-e1'] is False
+    sample = {s['id']: s for s in lb['sample']}
+    assert sample['legal-visible']['currently_visible'] is True
+    assert sample['legal-hidden']['currently_visible'] is False
+
+
+def test_clearing_a_boilerplate_keep_drops_it_from_the_next_send(
+        client, admin_key, seeded_db):
+    """The reviewer's reproduction, pinned. Before the clear the row is
+    returned by get_open_action_items; after, it is not -- with hidden_at,
+    hidden_reason and dismissed_at all still NULL, so it is not in the Hidden
+    footer either. This is the behaviour the response must not deny."""
+    from database import Database
+    db = Database(seeded_db)
+    _ac(db, 'legal-visible', LEGAL_TASK, B1, hidden_at=None, reason=None,
+        deadline=SOON)
+
+    before = {r['item_id'] for r in db.get_open_action_items(UID_A)}
+    assert 'legal-visible' in before, 'the keep stamp is what makes it render'
+
+    _get(client, admin_key, '&execute=1')
+
+    after = {r['item_id'] for r in db.get_open_action_items(UID_A)}
+    assert 'legal-visible' not in after
+    with sqlite3.connect(seeded_db) as conn:
+        row = conn.execute(
+            "SELECT hidden_at, hidden_reason, dismissed_at, user_unhidden_at "
+            "FROM action_items WHERE item_id='legal-visible'").fetchone()
+    assert row[:3] == (None, None, None), \
+        'nothing was hidden -- which is exactly why it is not in the footer'
+    assert row[3] is None
+
+
+def test_the_boilerplate_count_is_not_capped_by_limit(client, admin_key,
+                                                      seeded_db):
+    """The number that decides must be the whole population's, or a small
+    &limit would print a comforting zero."""
+    from database import Database
+    db = Database(seeded_db)
+    _ac(db, 'legal-visible', LEGAL_TASK, B3, hidden_at=None, reason=None,
+        deadline=SOON)
+    out = _get(client, admin_key, '&limit=1')
+    assert out['capped'] is True
+    assert out['legal_boilerplate']['matched'] == 1
+    assert out['legal_boilerplate']['visible'] == 1
+
+
+def test_the_check_fails_open_and_says_so(client, admin_key, seeded_db,
+                                          monkeypatch):
+    """A detector that cannot run must report 'unavailable', never a zero that
+    reads as a clean bill of health."""
+    import family_filters
+    monkeypatch.delattr(family_filters, 'is_legal_boilerplate_task')
+    out = _get(client, admin_key)
+    assert out['legal_boilerplate']['check'].startswith('unavailable')
+    assert out['legal_boilerplate']['matched'] == 0
+    assert 'NOT a clean bill of health' in out['legal_boilerplate']['note']
+    assert all(c['legal_boilerplate'] is None for c in out['candidates'])
+    # And it is still a working endpoint, not a 500.
+    assert out['counts']['total'] == 9
+
+
+def test_a_raising_detector_does_not_break_the_dry_run(client, admin_key,
+                                                       monkeypatch):
+    import family_filters
+
+    def _boom(_text):
+        raise RuntimeError('detector exploded')
+
+    monkeypatch.setattr(family_filters, 'is_legal_boilerplate_task', _boom)
+    out = _get(client, admin_key)
+    assert out['counts']['total'] == 9
+    assert out['legal_boilerplate']['matched'] == 0
+
+
 # --- reversibility ----------------------------------------------------------
 
 def test_every_clear_writes_a_reversible_editor_actions_row(client, admin_key,
@@ -405,6 +543,101 @@ def test_every_clear_writes_a_reversible_editor_actions_row(client, admin_key,
     assert by_id['f-e1'][4] == B1, 'reason_class carries the bucket'
     assert by_id['f-a1'][0] == 'action'
     assert out['undo']['audit_table'].endswith("'unforge_keep_stamp'")
+
+
+def test_a_failed_audit_write_rolls_the_clear_back_with_it(client, admin_key,
+                                                           seeded_db,
+                                                           monkeypatch):
+    """The undo record and the write it undoes commit together or not at all.
+    A fail-soft audit would leave rows cleared with no way back while the
+    response still hands over undo SQL claiming full restoration."""
+    import database as _dbmod
+    real_connect = _dbmod.sqlite3.connect
+    # A toggle rather than monkeypatch.undo(): undo() also reverts the
+    # admin_key fixture's setenv, which 404s the clean re-run below.
+    boom = [True]
+
+    class _Cur:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def execute(self, sql, *a, **kw):
+            if boom[0] and 'INSERT INTO editor_actions' in str(sql):
+                raise sqlite3.OperationalError('audit table exploded')
+            return self._inner.execute(sql, *a, **kw)
+
+    class _Conn:
+        def __init__(self, inner):
+            object.__setattr__(self, '_inner', inner)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def __setattr__(self, name, value):
+            # row_factory et al must reach the REAL connection, or the scan
+            # queries come back as tuples and the test fails for the wrong
+            # reason.
+            setattr(self._inner, name, value)
+
+        def cursor(self):
+            return _Cur(self._inner.cursor())
+
+        # Special methods are looked up on the TYPE, so __getattr__ never sees
+        # them; `with sqlite3.connect(...)` elsewhere in the process needs
+        # these explicitly.
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    def _connect(*a, **kw):
+        return _Conn(real_connect(*a, **kw))
+
+    before_stamps = _stamps(seeded_db)
+    before_state = _full_state(seeded_db)
+    monkeypatch.setattr(_dbmod.sqlite3, 'connect', _connect)
+    out = _get(client, admin_key, '&execute=1')
+
+    assert out['cleared'] == 0, 'nothing may count as cleared'
+    assert out['chunk_errors'] == 1
+    assert 'no undo record was lost' in out['chunk_errors_note']
+    assert all(c['cleared'] is False for c in out['candidates'])
+    # The rows are untouched: still forged, still in the population.
+    assert _stamps(seeded_db) == before_stamps
+    assert _full_state(seeded_db) == before_state
+    with sqlite3.connect(seeded_db) as conn:
+        n = conn.execute("SELECT count(*) FROM editor_actions "
+                         "WHERE action='unforge_keep_stamp'").fetchone()[0]
+    assert n == 0
+    # And a clean re-run still clears everything: the rows never left the
+    # population, so the failure cost nothing but a retry.
+    boom[0] = False
+    assert _get(client, admin_key, '&execute=1')['cleared'] == 9
+
+
+def test_the_audit_costs_one_connection_per_chunk_not_per_row(client,
+                                                              admin_key,
+                                                              monkeypatch):
+    """~1,750 connect/commit cycles in one request on the single gunicorn
+    worker was the other half of the fail-soft audit problem."""
+    import database as _dbmod
+    real_connect = _dbmod.sqlite3.connect
+    opened = []
+
+    def _connect(*a, **kw):
+        opened.append(1)
+        return real_connect(*a, **kw)
+
+    monkeypatch.setattr(_dbmod.sqlite3, 'connect', _connect)
+    out = _get(client, admin_key, '&execute=1')
+    assert out['cleared'] == 9
+    # 9 rows, chunk size 200 -> one scan connection + one write connection.
+    assert len(opened) <= 4, f'{len(opened)} connections opened'
 
 
 def test_the_undo_sql_restores_the_batch(client, admin_key, seeded_db):
@@ -460,9 +693,9 @@ def test_limit_is_clamped_and_a_bad_limit_is_refused(client, admin_key):
 
 
 def test_default_limit_covers_the_whole_measured_batch(client, admin_key):
-    """1,749 rows were forged; the default must show them in one dry run."""
+    """1,746 rows were forged; the default must show them in one dry run."""
     import web_server
-    assert web_server._UNFORGE_KEEPS_DEFAULT_LIMIT >= 1749
+    assert web_server._UNFORGE_KEEPS_DEFAULT_LIMIT >= 1746
     assert _get(client, admin_key)['row_cap'] == \
         web_server._UNFORGE_KEEPS_DEFAULT_LIMIT
 
