@@ -226,7 +226,17 @@ _GENERIC_LABELS = {'', 'family', 'unknown', 'both', 'none'}
 
 
 def _extracted_rows(parsed: dict) -> list:
-    """[(text, kid_value)] across every bucket."""
+    """[(match_text, kid_value, display_title)] across every bucket.
+
+    match_text includes the FIRST-SESSION-marked title (if any) PLUS the
+    original pre-mark title and description, concatenated -- a live run
+    surfaced this gap: FIRST_SESSION_MARKING (on in prod) retitles an
+    event to a generic "First day of {activity}" and stashes the real
+    original wording in description/_first_session_original_title. A
+    match on `['adult', 'ntt']` against ONLY the post-mark title is blind
+    to content that is still genuinely there, just relocated. This does
+    not change judging (still content-based), only where the bench looks
+    for the content."""
     out = []
     for key, fields in (('events', ('title',)),
                         ('action_items', ('task', 'title')),
@@ -235,12 +245,18 @@ def _extracted_rows(parsed: dict) -> list:
         for it in (parsed.get(key) or []):
             if not isinstance(it, dict):
                 continue
-            text = next((it.get(f) for f in fields
+            title = next((it.get(f) for f in fields
                          if (it.get(f) or '').strip()), '') or ''
+            if not title.strip():
+                continue
             kid = (it.get('child') if it.get('child') is not None
                    else it.get('child_name')) or ''
-            if text.strip():
-                out.append((text.strip(), str(kid).strip()))
+            match_text = ' '.join(filter(None, [
+                title,
+                it.get('_first_session_original_title') or '',
+                it.get('description') or '',
+            ]))
+            out.append((match_text.strip(), str(kid).strip(), title.strip()))
     return out
 
 
@@ -254,7 +270,7 @@ def _judge_item(spec: dict, rows: list) -> dict:
     dict with passed/reason/matched row."""
     tokens = [t.lower() for t in (spec.get('match') or [])]
     matched = next(
-        ((text, kid) for text, kid in rows
+        ((text, kid, title) for text, kid, title in rows
          if all(t in text.lower() for t in tokens)), None)
     if matched is None:
         if spec.get('require_extracted', True):
@@ -262,7 +278,7 @@ def _judge_item(spec: dict, rows: list) -> dict:
                     'reason': f'no extracted item matched {tokens}'}
         return {'passed': True, 'matched': None,
                 'reason': 'not extracted (allowed for this item)'}
-    text, kid_value = matched
+    text, kid_value, display_title = matched
     kids = _kids_in_value(kid_value)
     problems = []
     if spec.get('expect_family') and kids:
@@ -278,7 +294,7 @@ def _judge_item(spec: dict, rows: list) -> dict:
     if want_all and not set(want_all).issubset(kids):
         problems.append(f'expected ALL of {want_all}, got {kid_value!r}')
     return {'passed': not problems,
-            'matched': {'text': text[:100], 'kid': kid_value},
+            'matched': {'title': display_title[:100], 'kid': kid_value},
             'reason': '; '.join(problems) or 'ok'}
 
 
@@ -327,11 +343,20 @@ def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
                 else:
                     from main import load_config
                     from claude_parser import ClaudeParser
+                    from database import Database
                     config = load_config()
+                    # db + a synthetic user_id, matching real production
+                    # construction (forward_in._default_parser) -- the
+                    # synthetic user_id has no rows, so historical-entity
+                    # and sender-binding lookups return empty (no
+                    # contaminating context), but internal `if self.db and
+                    # self.user_id` gates behave as they do for a real
+                    # user instead of silently short-circuiting.
                     parser = ClaudeParser(
                         model=config.get('claude', {}).get(
                             'model', 'claude-sonnet-4-6'),
-                        known_children=case['children'])
+                        known_children=case['children'],
+                        user_id=f"bench-{case['name']}", db=Database())
                 parsed = parser.parse_emails([case['email']]) or {}
             except Exception as e:                    # noqa: BLE001
                 results.append({'case': case['name'], 'passed': False,
@@ -347,7 +372,9 @@ def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
                 'passed': all(v['passed'] for v in verdicts),
                 'items': verdicts,
                 'all_extracted': [
-                    {'text': t[:90], 'kid': k} for t, k in rows],
+                    {'title': title[:90], 'kid': k,
+                     'match_text': text[:200]}
+                    for text, k, title in rows],
             })
     finally:
         _restore_flag(prior)
