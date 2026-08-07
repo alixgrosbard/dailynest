@@ -1362,6 +1362,27 @@ def _dedicated_user_submitted_prompt_enabled() -> bool:
     return env_flag('SMS_DEDICATED_EXTRACTION_PROMPT', default_on=False)
 
 
+def _census_body_capture_enabled() -> bool:
+    """CENSUS_BODY_CAPTURE_ENABLED — default OFF, read at call time.
+
+    B1 phase 2 corpus. When ON (and the account is in
+    weekly_number.CONSENTED_ACCOUNTS), the parser's main pass ALSO stores the
+    exact parser-ready body it just built into census_bodies, so a future
+    grader can judge the parser's extraction against the bytes the parser
+    actually read rather than a re-fetch that may differ.
+
+    This retains CUSTOMER EMAIL CONTENT at rest, which is a materially larger
+    ask than the subject-and-sender rows scan_dispositions already keeps, so
+    the gate is deliberately two-part and the flag is the privacy control.
+
+    SUNSET: permanent kill switch. It never retires — it is the switch that
+    stops body retention, and there must always be one.
+
+    OFF = zero writes, zero extra work, byte-identical prompt text."""
+    from user_config import env_flag
+    return env_flag('CENSUS_BODY_CAPTURE_ENABLED', default_on=False)
+
+
 def _camp_recap_fold_enabled() -> bool:
     """Default-OFF flag (CAMP_RECAP_FOLD). On = when ONE camp-tier email yields
     >= 4 dated events (post FIX-A filtering), a camp-recap-specific pass folds
@@ -8615,12 +8636,33 @@ Return ONLY the JSON object, no other text."""
         can never drift (T3 text parity).
         """
         formatted = []
+        # Read the flag ONCE: on the OFF path (the default, and every
+        # environment that has not opted in) nothing is collected and the
+        # loop below is byte-for-byte what it was.
+        try:
+            census_rows = [] if _census_body_capture_enabled() else None
+        except Exception:
+            census_rows = None
         for i, email in enumerate(emails, 1):
             body, _truncated = self.prepare_email_body_for_prompt(email)
 
             sent_date = email.get('date', 'Unknown')
             sent_iso = self._email_date_to_iso(sent_date)
             sent_display = sent_iso if sent_iso else sent_date
+            # B1 phase 2a — census body capture (CENSUS_BODY_CAPTURE_ENABLED,
+            # default OFF, consented accounts only). Collect the EXACT body
+            # this prompt is about to carry, so a later grader judges the
+            # parser against the bytes the parser read. This is the one
+            # reason it must be captured HERE and not re-fetched later:
+            # link_fetcher splices live-fetched URL text into the body at scan
+            # time and the parser raises its own cap when it sees that marker,
+            # so a re-fetch of a changed or 404'd URL grades different text.
+            # Collected in the loop, flushed once below. Never raises.
+            if census_rows is not None:
+                census_rows.append((
+                    email.get('id') or email.get('gmail_id'),
+                    sent_display, email.get('subject'), email.get('sender'),
+                    body, _truncated))
             formatted.append(f"""
 --- EMAIL {i} ---
 From: {email.get('sender', 'Unknown')}
@@ -8630,7 +8672,49 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
 {body}
 --- END EMAIL {i} ---
 """)
+        self._maybe_capture_census_bodies(census_rows)
         return '\n'.join(formatted)
+
+    def _maybe_capture_census_bodies(self, rows) -> int:
+        """B1 phase 2a — flush this batch's parser-ready bodies to
+        census_bodies. Two gates, both required and checked HERE so no
+        caller can skip one: CENSUS_BODY_CAPTURE_ENABLED (default OFF, read
+        at call time) AND the account's email in
+        weekly_number.CONSENTED_ACCOUNTS. Consent is the hard boundary — an
+        account outside it writes NOTHING, flag or no flag.
+
+        Fully fail-open and fully silent on the OFF path: the flag is read
+        first, so an unconfigured environment does no work at all. A write
+        error can never affect a parse — this is instrumentation sitting
+        inside the prompt builder.
+
+        Note that sim_september / september_class_audit reach this function
+        with a SHADOW self.db, so their writes land in a throwaway file and
+        are discarded. Shadow runs cannot pollute the corpus.
+
+        Returns rows written (0 on any gate or error)."""
+        try:
+            if not rows or not _census_body_capture_enabled():
+                return 0
+            if not (self.db and self.user_id):
+                return 0
+            from weekly_number import CONSENTED_ACCOUNTS
+            email = (self.user_email or '').strip().lower()
+            if not email:
+                email = ((self.db.get_user(self.user_id) or {})
+                         .get('email') or '').strip().lower()
+            if email not in CONSENTED_ACCOUNTS:
+                return 0
+            batch = [(self.user_id, gid, sent_at, subject, sender, body,
+                      truncated)
+                     for (gid, sent_at, subject, sender, body, truncated)
+                     in rows if gid]
+            if not batch:
+                return 0
+            return self.db.log_census_bodies_batch(batch)
+        except Exception as e:
+            print(f"[census-bodies] capture skipped (non-fatal): {e}")
+            return 0
 
     @staticmethod
     def _email_date_to_iso(raw: str) -> str:

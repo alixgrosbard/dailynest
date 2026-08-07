@@ -2150,6 +2150,32 @@ Return ONLY the JSON, no other text."""
             return 0
         return self.db.log_scan_dispositions_batch(rows)
 
+    def _write_truncation_disposition(self, list_total: int,
+                                      hours_back=None) -> int:
+        """B1 phase 2a — record a MAX_FETCH truncation as a DB fact.
+
+        One row, gmail_id NULL (the whole point is that we never learned
+        which messages they were): disposition='truncated',
+        reason='max_fetch', tier=str(list_total). `subject` carries the
+        window so a reader can tell a daily scan's ceiling from a catch-up's.
+
+        Same two gates as _write_scan_dispositions — SCAN_DISPOSITIONS_ENABLED
+        (default OFF, read at call time) AND weekly_number.CONSENTED_ACCOUNTS.
+        A non-consented account writes NOTHING. Returns rows written."""
+        if not _scan_dispositions_enabled():
+            return 0
+        if not (self.user_id and self.db):
+            return 0
+        from weekly_number import CONSENTED_ACCOUNTS
+        email = ((self.db.get_user(self.user_id) or {}).get('email')
+                 or '').strip().lower()
+        if email not in CONSENTED_ACCOUNTS:
+            return 0
+        window = f'hours_back={hours_back}' if hours_back is not None else ''
+        return self.db.log_scan_dispositions_batch([(
+            self.user_id, None, 'truncated', 'max_fetch',
+            str(int(list_total)), None, window or None)])
+
     @staticmethod
     def _is_camp_sender(sender: str) -> bool:
         """True when the SENDER itself is a camp identity — a known booking
@@ -2735,6 +2761,23 @@ Return ONLY the JSON, no other text."""
                 f"hours_back={hours_back} catch_up={is_catch_up} "
                 f"order={'oldest-first' if is_catch_up else 'newest-first'}"
             )
+            # B1 phase 2a (2026-08-07): the log line above was the ENTIRE
+            # record of this. Render logs are not queryable, so a ceiling that
+            # two live accounts hit on EVERY daily 24h scan — losing 70-200
+            # emails a day, permanently, with no verdict row anywhere — was
+            # invisible to every instrument we have. Write one
+            # scan_dispositions row so truncation is a DB fact:
+            #   gmail_id=NULL, disposition='truncated', reason='max_fetch',
+            #   tier=str(list_total)
+            # Without this the census would claim full coverage over a
+            # truncated population and the grader's DEGRADED rail could never
+            # fire. Same append-only table, same consent gate, same flag, and
+            # it is already in the account-deletion cleanup. Fail-open.
+            try:
+                self._write_truncation_disposition(list_total, hours_back)
+            except Exception as _tr_e:
+                print(f"[Scanner] truncation disposition write failed "
+                      f"(non-fatal): {_tr_e}")
             if is_catch_up:
                 # Gmail returns newest-first; take the oldest MAX_FETCH so the
                 # at-risk tail (the mail a catch-up exists to recover) survives.
