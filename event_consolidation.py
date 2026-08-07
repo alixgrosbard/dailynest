@@ -811,6 +811,28 @@ def select_survivor(group, allow_series=False, reg_lowers=frozenset(),
                 _member_eids.append(_eid)
         if _member_eids:
             survivor['_series_member_event_ids'] = _member_eids
+    # B1 PROVENANCE (2026-08-07). A fold keeps ONE row's source_email_id — the
+    # base's — so every other member's source email becomes untraceable the
+    # moment the group collapses. The render manifest needs the whole set or a
+    # demand item that arrived behind a fold can never be matched back to the
+    # email it came from (census matching stage 1 is provenance, not title).
+    # Internal underscore field, read only by render_manifest.item_attrs;
+    # nothing renders it, so this is output-neutral. Same shape and same site
+    # as _series_member_event_ids above. Fail-open.
+    try:
+        _src_ids = []
+        for _r in [base] + list(all_folded):
+            for _f in ('source_email_id', 'gmail_id'):
+                _sv = (_r or {}).get(_f)
+                if _sv and str(_sv) not in _src_ids:
+                    _src_ids.append(str(_sv))
+            for _sv in ((_r or {}).get('_source_email_ids') or []):
+                if _sv and str(_sv) not in _src_ids:
+                    _src_ids.append(str(_sv))
+        if _src_ids:
+            survivor['_source_email_ids'] = _src_ids
+    except Exception:
+        pass
     # Folded facets (bus / packing) go ONLY into _folded_lines, which the renderer
     # shows as a discrete visible sub-line. We deliberately do NOT append them to
     # `description`: the why-subtitle renders one "actionable" sentence and would

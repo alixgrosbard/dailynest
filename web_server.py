@@ -74,8 +74,7 @@ app.url_map.strict_slashes = False
 ADMIN_ALERT_EMAIL = os.environ.get('ADMIN_ALERT_EMAIL', 'alixgrosbard@gmail.com')
 
 
-# ============ CASA SECURITY HARDENING ============
-
+# ============ CASA SECURITY HARDENING =====
 # Per-session CSRF token. Generated lazily and persisted in the Flask session.
 def _get_csrf_token() -> str:
     token = session.get('csrf_token')
@@ -103,8 +102,7 @@ def _reject_trace_methods():
         return Response('Method Not Allowed', status=405, mimetype='text/plain')
 
 
-# ============ REMEMBER-ME COOKIE (Safari ITP mitigation) ============
-
+# ============ REMEMBER-ME COOKIE (Safari ITP mitigation) =====
 # Why: Flask's session cookie is signed but lives in the same browser
 # storage that Safari ITP evicts ~weekly for cross-site-OAuth-derived
 # cookies. When eviction happens mid-flow, the user gets bounced through
@@ -805,8 +803,7 @@ def _start_scheduler():
         )
         print("[Scheduler] Stale digest sweep started (every 5 min, threshold 10 min)")
 
-        # ============ DEMO-FUNNEL BRIEFING DISPATCH ============
-        # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
+        # ============ DEMO-FUNNEL BRIEFING DISPATCH =====        # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
         # day-2-after-signup. The actual time-window gating lives inside
         # demo_funnel.run_scheduled_sends() so we can run the tick on a
         # 15-min interval and still hit the 06:47 mark cleanly.
@@ -826,8 +823,7 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
-        # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
-        # 20:00-20:29 user-local window gating, pilot allowlist, and the
+        # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) =====        # 20:00-20:29 user-local window gating, pilot allowlist, and the
         # sms_moments idempotency claim all live inside run_moment_tick.
         # Dark until BOTH SMS_ENABLED and SMS_MOMENTS_ENABLED are set.
         # This tick is the ONLY caller — digest catch-up/rescue paths must
@@ -851,8 +847,7 @@ def _start_scheduler():
         print("[Scheduler] Right-moment SMS tick started (every 15 min, "
               "sends only 20:00-20:29 user-local, dark until flags set)")
 
-        # ============ NIGHTLY pending_events BACKFILL ============
-        # Heals child_history → pending_events orphans created during
+        # ============ NIGHTLY pending_events BACKFILL =====        # Heals child_history → pending_events orphans created during
         # the pre-012b328 silent-persistence-failure window. Reuses
         # find_orphans from scripts/backfill_pending_events_from_child_history.py
         # so the script and this cron stay in lockstep on the matching logic.
@@ -1023,8 +1018,7 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
-        # ============ MORNING QA REPORT ============
-        # The founder's ONE merged morning email: what the evening spot-check
+        # ============ MORNING QA REPORT =====        # The founder's ONE merged morning email: what the evening spot-check
         # found, what the overnight fixer handled (Production Log), and the
         # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
         # 23:45 UTC evening sweep persisted findings and the overnight fixer
@@ -1164,8 +1158,7 @@ else:
     config = {}
 
 
-# ============ JINJA2 FILTERS ============
-
+# ============ JINJA2 FILTERS =====
 TIMEZONE_DISPLAY = {
     'America/New_York': 'Eastern Time',
     'America/Chicago': 'Central Time',
@@ -1296,8 +1289,7 @@ def format_datetime_filter(value):
     return f"{dt_local.strftime('%B')} {dt_local.day}, {dt_local.year} at {hour}:{dt_local.minute:02d} {period}"
 
 
-# ============ AUTHENTICATION ROUTES ============
-
+# ============ AUTHENTICATION ROUTES =====
 def _capture_attribution(landing_path: str = None):
     """Stash UTM params + referer + landing path into the session so
     create_user can persist them on signup. No-op if the user is
@@ -1915,8 +1907,7 @@ def mothers_day_connect():
     return redirect(url_for('auth_login'))
 
 
-# ============ MOTHER'S DAY V2 (mock, not deployed yet) ============
-# Single source of truth for the offer end. Override via env for future
+# ============ MOTHER'S DAY V2 (mock, not deployed yet) =====# Single source of truth for the offer end. Override via env for future
 # campaigns. ISO-8601 with explicit -04:00 (EDT) so JS Date parses correctly
 # regardless of the viewer's local timezone.
 MOTHERS_DAY_OFFER_END_ISO = os.environ.get(
@@ -3312,8 +3303,7 @@ def auth_test_flash():
     return redirect(url_for('index'))
 
 
-# ============ ONBOARDING ROUTES ============
-
+# ============ ONBOARDING ROUTES =====
 @app.route('/onboard')
 @login_required
 def onboard():
@@ -4303,8 +4293,7 @@ def onboard_plan():
     )
 
 
-# ============ SCAN PREVIEW ROUTES ============
-
+# ============ SCAN PREVIEW ROUTES =====
 @app.route('/scan-preview')
 @login_required
 def scan_preview():
@@ -4446,8 +4435,7 @@ def api_scan_override():
     return jsonify({'success': True})
 
 
-# ============ DASHBOARD & SETTINGS ROUTES ============
-
+# ============ DASHBOARD & SETTINGS ROUTES =====
 @app.route('/dashboard')
 @onboarding_required
 def dashboard():
@@ -7146,10 +7134,8 @@ def pair_youre_in():
     return render_template('pair_youre_in.html')
 
 
-# ===========================================================================
-# Mailed connect link (2026-07-31, email-first signup foundation)
-# ===========================================================================
-# Signup on a phone frequently opens inside Instagram's in-app browser, where
+# ====================================================================# Mailed connect link (2026-07-31, email-first signup foundation)
+# ====================================================================# Signup on a phone frequently opens inside Instagram's in-app browser, where
 # Google OAuth can't see a saved password. So we mail her a link: tapping it
 # from the Mail app opens her REAL default browser, where Google signs her in
 # with one tap. Nothing has to be carried between browsers, because the
@@ -7273,10 +7259,8 @@ def connect_resend(token):
     return render_template('connect_sent.html', account_email=sent_to)
 
 
-# ===========================================================================
-# Email-first signup (2026-07-31, Phase 2)
-# ===========================================================================
-# The entrance moved. Signup used to open with Google OAuth, which inside
+# ====================================================================# Email-first signup (2026-07-31, Phase 2)
+# ====================================================================# The entrance moved. Signup used to open with Google OAuth, which inside
 # Instagram's in-app browser cannot see her saved Google password: she is
 # asked for a password she does not know, on a phone, and she leaves. Now she
 # types an address, adds her kids, picks a time, and connects Gmail LAST from
@@ -8275,8 +8259,7 @@ def settings_delete_account():
     return resp
 
 
-# ============ BILLING ROUTES ============
-
+# ============ BILLING ROUTES =====
 @app.route('/billing/checkout', methods=['POST'])
 @onboarding_required
 def billing_checkout():
@@ -9399,8 +9382,7 @@ def digest_job_status(job_id):
     })
 
 
-# ============ CALENDAR CONFIRMATION ROUTES ============
-
+# ============ CALENDAR CONFIRMATION ROUTES =====
 # Keep the old inline templates for calendar confirmations (they work in emails)
 CONFIRM_TEMPLATE = """
 <!DOCTYPE html>
@@ -10031,8 +10013,7 @@ def undone_action(item_id):
 """)
 
 
-# ============ ON DECK assignment routes ============
-
+# ============ ON DECK assignment routes =====
 ASSIGN_CONFIRM_TEMPLATE = """
 <!DOCTYPE html>
 <html>
@@ -10557,8 +10538,7 @@ def on_deck_add_someone(item_kind, item_id):
     return redirect(confirm_url)
 
 
-# ============ FIX IT (kid + date editing from email) ============
-# The email-side edit affordance is rendered for all users. The routes
+# ============ FIX IT (kid + date editing from email) =====# The email-side edit affordance is rendered for all users. The routes
 # themselves accept any signed token.
 
 EDIT_PAGE_TEMPLATE = """
@@ -11004,8 +10984,7 @@ def fix_item_apply(item_kind, item_id):
         new_date=new_date_to_apply,
     )
 
-    # ============ Learning foundation hooks (gate-1 approved) ============
-    # C2: log one attribution_corrections row per field changed.
+    # ============ Learning foundation hooks (gate-1 approved) =====    # C2: log one attribution_corrections row per field changed.
     # A3: propagate kid corrections to extracted_entities + learned_senders.
     # Both are best-effort, fail-soft — the user-facing fix already committed.
     try:
@@ -23291,8 +23270,7 @@ def _admin_health_metrics(db) -> dict:
     return out
 
 
-# ============================================================
-# Acquisition Sources view
+# =====================================================# Acquisition Sources view
 # ----------------------------------------------------------------
 # A permanent /admin section that buckets every signup ever into
 # a normalized source label so we can see at a glance where users
@@ -23301,8 +23279,7 @@ def _admin_health_metrics(db) -> dict:
 # API cost). Bucketing logic prioritizes promo codes over UTM —
 # if a user redeemed a coupon, that's the ground-truth referral
 # relationship even if they also clicked through a paid ad first.
-# ============================================================
-
+# =====================================================
 def _acquisition_bucket(user: dict, billing_detail: dict) -> tuple:
     """Return (bucket_name, sub_source) for a single user.
 
@@ -24693,7 +24670,30 @@ def admin_qa_spot_check():
     ~8 sequential model calls (see the single-worker caveat). Pass &sync=1 to
     run inline and get the summary back (local/manual use).
 
+    QUIET-WINDOW GUARD (2026-08-07, behind QA_QUIET_WINDOW_GUARD, default
+    OFF). Founder directive 2026-07-29: until eval moves off the web worker,
+    grading runs ONLY in the gaps between digest send times. That move was
+    written into render.yaml as `30 7 * * *` and never took effect, because a
+    render.yaml edit ships nothing on this project (Render only reconciles
+    existing services on a Blueprint sync, which is not used here) — the live
+    cron has been firing at 23:45 UTC / 19:45 ET, inside the evening send
+    window, ever since. The guard therefore lives HERE rather than in the
+    yaml: it is self-enforcing regardless of what schedule the cron ends up
+    on. Outside the window it returns a 200 skip and logs the reason.
+    &force=1 bypasses it for on-demand founder/admin runs at any hour (same
+    idiom as /admin/lup/run-aggregator's force bypass), and says so loudly in
+    the log.
+
+    A 200 skip is NOT a success: cron_digest_qa.py reads status=='skipped'
+    and exits 1 so the Render cron goes red. This cron fires once a day at a
+    fixed hour, so a skip always means the schedule and the window disagree,
+    and run_digest_qa is already silent on clean nights — without the red
+    exit, "never graded" and "graded, all clean" look identical from outside.
+    Consequence for whoever flips the flag: hand-edit the Render schedule
+    FIRST, watch one real run land, then set QA_QUIET_WINDOW_GUARD=1.
+
     Usage: /admin/qa/spot-check?key=...   (&sync=1 to block + return summary)
+                                          (&force=1 to ignore the window)
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -24702,6 +24702,25 @@ def admin_qa_spot_check():
 
     from datetime import datetime as _dt
     today_iso = _dt.utcnow().strftime('%Y-%m-%d')
+
+    import digest_qa as _dqa
+    _force = request.args.get('force', '').strip().lower() in ('1', 'true', 'yes')
+    if _dqa._quiet_window_guard_enabled():
+        _now = _dt.utcnow()
+        _allowed, _reason = _dqa.quiet_window_state(_now)
+        if _force:
+            print(f"[admin/qa] FORCE: quiet-window guard BYPASSED by "
+                  f"&force=1. {_reason}")
+        elif not _allowed:
+            print(f"[admin/qa] SKIPPED (quiet-window guard): {_reason}")
+            return {
+                'status': 'skipped',
+                'reason': _reason,
+                'now_utc': _now.strftime('%H:%M'),
+                'window_utc': (f"{_dqa.QUIET_WINDOW_START_HOUR_UTC:02d}:00-"
+                               f"{_dqa.QUIET_WINDOW_END_HOUR_UTC:02d}:00"),
+                'override': 'add &force=1 to run anyway',
+            }, 200
 
     def _build_client():
         api_key = os.environ.get('ANTHROPIC_API_KEY')
@@ -24720,18 +24739,43 @@ def admin_qa_spot_check():
 
     def _regression_summary():
         # Bundle the daily system self-checks into the SAME email, so the
-        # founder gets one QA message, not two. Best-effort: if Notion is down
-        # we just omit this section rather than fail the whole run.
+        # founder gets one QA message, not two.
+        #
+        # 2026-08-07: this used to `return None` on ANY exception (Notion
+        # down, bad NOTION_API_KEY, an API change). digest_qa then coerced
+        # that to "0 failing", fired no founder action item, and skipped the
+        # section entirely — a total outage of the check system rendered as
+        # "Nothing needs you today ... Everything looked right." It now
+        # always returns a dict, carrying either the real result or the
+        # reason it could not be produced.
+        #
+        # `failing_checks` carries the per-check ERROR TEXT alongside the
+        # title, so the report can tell a check that is DEAD (schema rename
+        # -> 'no such column: x') from one that found 3 genuinely bad rows.
+        # _run_all_regression_checks already computes both; only the title
+        # used to survive the trip. Bounded so a monster repr can't bloat
+        # the founder email.
+        _ERR_MAX = 300
         try:
             checks, total, failing = _run_all_regression_checks()
             return {
                 'total': total,
                 'failing': failing,
                 'failing_titles': [c['title'] for c in checks if not c['healthy']],
+                'failing_checks': [
+                    {'title': c['title'],
+                     'count': c['count'],
+                     'error': ((c['error'] or '')[:_ERR_MAX] or None)}
+                    for c in checks if not c['healthy']
+                ],
+                'error': None,
             }
         except Exception as e:
-            print(f"[admin/qa] regression summary skipped: {e}")
-            return None
+            msg = f'{type(e).__name__}: {e}'[:_ERR_MAX]
+            print(f"[admin/qa] regression summary UNAVAILABLE (the self-check "
+                  f"system could not run): {msg}")
+            return {'total': None, 'failing': 0, 'failing_titles': [],
+                    'failing_checks': [], 'error': msg}
 
     def _work():
         from digest_qa import run_digest_qa
@@ -28081,8 +28125,7 @@ def admin_camp_reparse():
                     'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
 
 
-# ===== Resumable fleet camp backfill (Option A) =========================
-# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
+# ===== Resumable fleet camp backfill (Option A) ==================# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
 # deploy restarts. build -> drain in chunks -> resume after any kill.
 _CAMP_BACKFILL_RUNNING = {'active': False}
 _CAMP_BACKFILL_LOCK = threading.Lock()
@@ -37421,8 +37464,7 @@ def _enum_flag_state(name, raw_set):
 # chain: effective only when the named sibling flag is also effective
 # (the red-team BLANK/PROGRAM gotcha, 2026-07-17 — a chained flag reads
 # "on" in Render while doing nothing).
-# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) ============
-# The founder-legible audit + seed + revoke endpoints for family_ledger.
+# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) =====# The founder-legible audit + seed + revoke endpoints for family_ledger.
 # All pure DB work (no Gmail, no AI) — safe inside the deploy freeze. The
 # lookback (Gmail + classifier) is the SEPARATE /admin/ledger/lookback.
 
@@ -37786,6 +37828,24 @@ _KNOWN_FLAGS = (
     ('COLLECTIVE_KIDS_EXPANSION', 'bool', None),
     ('CAMP_WIDE_KIDS', 'bool', None),
     ('SHARED_CAMP_FANOUT', 'bool', None),
+    # Default OFF (claude_parser._activity_routing_age_bound_enabled). NARROWS
+    # the ACTIVITY ROUTING prompt clause: the match unit becomes the ITEM
+    # instead of the PROVIDER (an org a kid attends also runs teacher
+    # certification, 18+ divisions, member cocktail evenings, late screenings,
+    # galas and adult lectures), the clause's explicit anti-abstention command
+    # is dropped so the model may return "Family", and the ON branch also emits
+    # the per-kid grade roster the clause needs to judge "a child of that
+    # child's age" (the profiles block never emitted an age). Prompt-only, one
+    # line, OFF = byte-identical. NOT free: a row moved from a kid name to
+    # Family becomes eligible for family_filters.apply_family_noise_guard
+    # (FAMILY_NOISE_FILTER, on in prod, recoverable hides) and loses
+    # database._kid_scope_set's sibling-dedup disjointness. DO NOT FLIP on test
+    # green alone — every test is byte-level; a real-model bench must be green
+    # first (SMS_DEDICATED_EXTRACTION_PROMPT precedent). SUNSET: retire once ON
+    # two clean weeks measured on family_noise hide volume + the per-kid
+    # distribution on /admin/digest-audit, then delete the flag and the old
+    # clause together.
+    ('ACTIVITY_ROUTING_AGE_BOUND', 'bool', None),
     # render
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
@@ -37963,6 +38023,28 @@ _KNOWN_FLAGS = (
     # ON deliberately: the thing it guards only fires in place of an empty
     # email, so dark would mean the next new customer still gets the blank.
     ('QUIET_START_EMAIL', 'killsw', None),
+    # Default OFF (digest_sender._rerender_count_restore_enabled). The tier-4
+    # compact / tier-5 hard-fit re-render tiers call _generate_html_v2
+    # recursively, which RESETS BOTH survivor ledgers — _v2_rendered_op_rows
+    # AND the parallel _v2_rendered_op_items. On the keep-the-original branch
+    # the outer html was then paired with the DISCARDED inner render's
+    # ledgers. The ROW ledger is the one that ships a wrong value: the
+    # survivor scan counted compact row strings against the outer html,
+    # collapsing _v2_rendered_op_row_count toward zero with
+    # _v2_rendered_count_available still True — exactly the pair
+    # QUIET_START_EMAIL above reads, so a first-ever digest carrying real rows
+    # could be replaced by the quiet-start email. The ITEM ledger (read
+    # post-render by _v2_subject_lead's survivor screen under
+    # HIDE_AUTHORITY_ENABLED) is provenance-stale but measurably
+    # value-identical today, because no compact/hard-fit gate changes row
+    # SELECTION; it is restored under the same flag because the two are one
+    # survivor state and because that equality is today's property, not an
+    # invariant. Deliberately NOT chained to RENDER_MANIFEST_ENABLED
+    # (measurement gate, 3 consented accounts) — this is a fleet-wide
+    # customer-visible render path and must roll back on its own. Sunset:
+    # retire once ON 2 clean weeks with no subject_count_mismatch regression;
+    # then delete the flag and make both restores unconditional.
+    ('RERENDER_COUNT_RESTORE_ENABLED', 'bool', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
     ('TODO_SURFACE', 'killsw', None),
     # surface kill switches (fleet-wide since 2026-07-15; =0 restores old UI).
@@ -38275,6 +38357,19 @@ _KNOWN_FLAGS = (
     # clean result on those pairs proves nothing.
     ('BACKFILL_PROVENANCE_CARRY', 'bool', None),
     ('BACKFILL_TITLE_PARITY', 'bool', None),
+    # WRONG_DATE fix Cause A (2026-08-04). Read in
+    # scripts/backfill_pending_events_from_child_history.decide_orphan_route,
+    # which BOTH the nightly cron (web_server.py:914) and the hand-run script
+    # call. OFF, every orphan routes to a dated EVENT (the old behavior that
+    # resurrected unattributable child_history content as fake dated events);
+    # ON, an orphan with no traceable source routes to a plain to-do instead.
+    # Registered 2026-08-07: it shipped wired-in-but-unregistered, so
+    # /admin/flags could not report it at all and its live state was
+    # unverifiable — the same shape as SESSION_START_WEEKEND_ABSTAIN, which
+    # sat unverifiable for weeks for exactly this reason. Registration is
+    # reporting only; it does not change the flag's value or any behavior.
+    # Sunset: retire with the flag when the to-do route becomes the default.
+    ('BACKFILL_TODO_NOT_EVENT', 'bool', None),
     # Undated-to-do survival pair (2026-08-03). Both are the plain default-OFF
     # truthy idiom (env_flag(..., default_on=False)) at their single read
     # sites, so both are 'bool'. Registered LATE, and that is the point: they
@@ -38399,6 +38494,51 @@ _KNOWN_FLAGS = (
     #     site, so the flag alone never widens the audience.
     ('RENDER_MANIFEST_ENABLED', 'bool', None),
     ('SCAN_DISPOSITIONS_ENABLED', 'bool', None),
+    # B1 phase 2a (2026-08-07). CENSUS_BODY_CAPTURE_ENABLED — the parser's
+    # main pass ALSO stores the EXACT parser-ready body it just built into
+    # census_bodies, so a future grader judges extraction against the bytes
+    # the parser read rather than a re-fetch that can differ (link_fetcher
+    # splices live URL text in at scan time). Default OFF, read at call time,
+    # and ALSO scoped to weekly_number.CONSENTED_ACCOUNTS at the write site —
+    # the flag alone never widens the audience. Guards live in
+    # database.log_census_bodies_batch: 12,000-char per-row cap, 42-day
+    # prune on the write path, and a 120 MB total budget that REFUSES writes
+    # loudly rather than filling the 1 GB disk.
+    # SUNSET: permanent kill switch. This is the privacy control on retaining
+    # customer email CONTENT at rest; it never retires.
+    ('CENSUS_BODY_CAPTURE_ENABLED', 'bool', None),
+    # Nightly QA reporting path (2026-08-07). Both default OFF, read at call
+    # time, independent of each other (one is what the email says, the other
+    # is when it runs — a rollback of either must not touch the other).
+    #   QA_SELFCHECK_REPORTING_FIX — the "System self-checks" section could
+    #     not distinguish "all checks pass" from "the check system is
+    #     broken". Verified against the real 2026-08-06 send: no section at
+    #     all, and the email led with "Everything looked right." Three holes,
+    #     all in the reporting path, one flag: a summary that COULD NOT BE
+    #     PRODUCED now surfaces as its own line + a founder action item
+    #     instead of coercing to 0-failing silence; per-check error text now
+    #     survives so a DEAD check (schema rename -> 'no such column') reads
+    #     differently from one that found 3 bad rows; and the 10-item slice
+    #     now says "...and N more" (86 checks are registered).
+    #     SUNSET: pure bug fix. Once ON 2 clean weeks with the section
+    #     rendering and matching /admin/regression-checks, delete the flag
+    #     and both legacy branches in digest_qa._selfcheck_section_lines.
+    #   QA_QUIET_WINDOW_GUARD — /admin/qa/spot-check refuses to grade outside
+    #     02:00-08:00 UTC (minus 07:15-07:50, the in-process SQLite backup),
+    #     returning a 200 skip that cron_digest_qa.py turns into exit 1.
+    #     &force=1 bypasses. The band was MEASURED 2026-08-07 off every active
+    #     user's digest_time converted to their own timezone — the 01:00-10:00
+    #     asserted at weekly_number.py:1133-1135 is wrong at both ends (one
+    #     send at 01:00, one at 09:00). Built in the ENDPOINT, not
+    #     render.yaml, because the 2026-07-29 move to the quiet window was
+    #     written into the yaml and never took effect.
+    #     DO NOT FLIP THIS BEFORE the Render cron schedule is hand-edited off
+    #     23:45 UTC: the guard would refuse every nightly run, and the founder
+    #     cannot tell an absent QA email from a clean one.
+    #     SUNSET: retire when eval moves off the web worker (convergence plan
+    #     B7); until then it is a standing protection, not a rollout flag.
+    ('QA_SELFCHECK_REPORTING_FIX', 'bool', None),
+    ('QA_QUIET_WINDOW_GUARD', 'bool', None),
 )
 
 
@@ -38494,13 +38634,34 @@ def admin_manifest_status():
         limit = 30
     db = Database()
     rows = db.get_recent_render_manifests(limit=limit)
+    # B1 phase 2a: op_row_count is the renderer's OWN body-true operational
+    # row count. A mismatch against manifest_row_count means an operational
+    # row producer exists that nobody stamped with a marker — the standing
+    # automatic assertion that catches the NEXT unmarked producer without
+    # anyone remembering to look. NULL op_row_count = the send predates the
+    # column (or the renderer couldn't derive it); that is not a mismatch.
+    _mismatches = 0
     for r in rows:
         r['sent_at'] = str(r.get('sent_at') or '')
         r['conservation_ok'] = bool(r.get('conservation_ok'))
+        _op = r.get('op_row_count')
+        r['op_row_mismatch'] = (
+            _op is not None and int(_op) != int(r.get('manifest_row_count') or 0))
+        if r['op_row_mismatch']:
+            _mismatches += 1
+    try:
+        _body_bytes = db.census_bodies_bytes()
+    except Exception:
+        _body_bytes = None
     return {
         'count': len(rows),
         'flag_on': (os.environ.get('RENDER_MANIFEST_ENABLED') or '')
                    .strip().lower() in ('1', 'true', 'yes', 'on'),
+        'op_row_mismatches': _mismatches,
+        'census_body_bytes': _body_bytes,
+        'census_body_capture_flag_on': (
+            os.environ.get('CENSUS_BODY_CAPTURE_ENABLED') or ''
+        ).strip().lower() in ('1', 'true', 'yes', 'on'),
         'manifests': rows,
     }
 
@@ -38824,16 +38985,13 @@ def internal_error(e):
 """), 500
 
 
-# ============ CHILD HISTORY TIMELINE ============
-
-# ===========================================================================
-# Calendar PDF upload — lets parents drop a school/camp/activity calendar PDF
+# ============ CHILD HISTORY TIMELINE =====
+# ====================================================================# Calendar PDF upload — lets parents drop a school/camp/activity calendar PDF
 # in and have AI extract every event. Review screen lets them check off
 # which to keep before writing to pending_events. Net result: the events
 # show up in their next digest's "Coming up this week / Looking ahead"
 # sections without manual transcription.
-# ===========================================================================
-
+# ====================================================================
 @app.route('/upload', methods=['GET', 'POST'])
 @onboarding_required
 def upload_calendar():
@@ -39486,8 +39644,7 @@ def page_not_found(e):
 """), 404
 
 
-# ============ Calendar Feed (.ics) ============
-
+# ============ Calendar Feed (.ics) =====
 def _ics_escape(text: str) -> str:
     """Escape text for iCalendar format (fold lines, escape special chars)."""
     if not text:
@@ -39804,10 +39961,8 @@ def admin_camp_milestone_provenance():
     }
 
 
-# ==========================================================================
-# SMS — the "right-moment text" channel (dark: SMS_ENABLED gates all sending)
-# ==========================================================================
-# Admin endpoints are ADMIN_KEY-gated (fail-closed) and INERT until called.
+# ===================================================================# SMS — the "right-moment text" channel (dark: SMS_ENABLED gates all sending)
+# ===================================================================# Admin endpoints are ADMIN_KEY-gated (fail-closed) and INERT until called.
 # The only path that ever sends a message is /admin/sms/test with execute=1.
 # Inbound webhook is Twilio-signature-validated (fail-closed).
 

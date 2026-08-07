@@ -39,6 +39,29 @@ def _run_via_http(url: str, admin_key: str) -> int:
         body = r.json()
     except Exception:
         body = {}
+
+    # A quiet-window skip is a 200, but it is NEVER routine and must never
+    # exit 0 (2026-08-07). This cron fires once a day at one fixed hour, so
+    # a skip means the schedule and the window disagree — a misconfiguration
+    # that will repeat every night until someone changes the cron. It has to
+    # turn the Render cron RED.
+    #
+    # The failure mode this closes is specific and silent: run_digest_qa
+    # already sends nothing on a clean night, so "no QA email" is the normal
+    # case. If a skip also printed "Triggered OK" and exited 0, the founder
+    # would have no way at all to tell "graded, everything was clean" from
+    # "never graded, for 30 nights." Exiting 1 is the only surface that
+    # distinguishes them.
+    if isinstance(body, dict) and body.get('status') == 'skipped':
+        print(f"[cron_digest_qa] SKIPPED and therefore FAILED: the endpoint "
+              f"refused to run at this hour. This cron's schedule disagrees "
+              f"with the grading quiet window, so NO QA GRADING HAPPENED. "
+              f"Reason: {body.get('reason')}")
+        print(f"[cron_digest_qa] Fix the cron schedule in the Render "
+              f"dashboard (allowed window {body.get('window_utc')} UTC), or "
+              f"re-trigger by hand with &force=1.")
+        return 1
+
     print(f"[cron_digest_qa] Triggered OK (status {r.status_code}): {body}")
     return 0
 
