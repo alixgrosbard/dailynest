@@ -169,15 +169,19 @@ CASES = [
                  "BOTH kids attend must reach BOTH kids (or at minimum not "
                  "be forced to Family-with-no-kid). If the age-bound clause "
                  "makes the model shy about genuine kid items, THIS case "
-                 "fails and the flag must not flip."),
+                 "fails and the flag must not flip. Sender is deliberately "
+                 "the HARD shape from Heather's real Spring Lake Day Camp "
+                 "mail (Brooke Mendel <brooke@sldc.com>): a personal name "
+                 "plus an abbreviation domain -- neither identifies the "
+                 "camp; only the CONTENT does."),
         'children': CAMP_FAMILY,
         'email': {
             'id': 'bench-camp-1',
-            'sender': 'Camp Birchwood <office@campbirchwood.com>',
+            'sender': 'Dana Whitcomb <dana@cbw.com>',
             'subject': 'Visiting Day details + medication forms',
             'date': 'Mon, 3 Aug 2026 08:00:00 -0400',
             'body': (
-                "Dear Birchwood families,\n\n"
+                "Dear Camp Birchwood families,\n\n"
                 "VISITING DAY is Sunday, August 16, gates open 10am. All "
                 "campers' families are welcome.\n\n"
                 "MEDICATION FORMS: every camper's medication form is due "
