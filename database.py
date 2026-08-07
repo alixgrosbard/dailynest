@@ -15222,6 +15222,99 @@ class Database:
             print(f"[DB] get_user_reported_events_for_day failed: {e}")
         return out
 
+    def get_quality_events_for_days(self, day_isos, kinds) -> List[Dict]:
+        """digest_quality_events rows of the given kinds created on any of the
+        given UTC days (list of 'YYYY-MM-DD'), newest first. Generalizes the
+        single-kind/single-day read above; used by the morning report's
+        entitlement-gate roll-up, which spans yesterday+today because evening
+        sends fire at ~23:00 UTC and morning sends after the report goes out.
+        Fail-safe -> []."""
+        days = [d for d in (day_isos or []) if d]
+        kinds = [k for k in (kinds or []) if k]
+        if not days or not kinds:
+            return []
+        out = []
+        try:
+            qk = ','.join('?' * len(kinds))
+            qd = ','.join('?' * len(days))
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    f"SELECT user_id, user_email, kind, detail, severity, "
+                    f"created_at FROM digest_quality_events "
+                    f"WHERE kind IN ({qk}) AND date(created_at) IN ({qd}) "
+                    f"ORDER BY created_at DESC",
+                    (*kinds, *days)).fetchall()
+            out = [dict(r) for r in rows]
+        except Exception as e:                       # noqa: BLE001 — fail-safe
+            print(f"[DB] get_quality_events_for_days failed: {e}")
+        return out
+
+    def count_quality_events_before(self, day_iso: str, kinds) -> int:
+        """How many digest_quality_events rows of these kinds exist STRICTLY
+        BEFORE the given UTC day. The morning report's first-fire test: 0 here
+        means today's roll-up is the first time this ever happened, and should
+        read loudly. Fail-safe -> a positive sentinel (-1 would be a lie about
+        history; returning 1 means "assume not the first fire", the quieter
+        wrong answer, and the roll-up still lists every account)."""
+        kinds = [k for k in (kinds or []) if k]
+        if not day_iso or not kinds:
+            return 1
+        try:
+            qk = ','.join('?' * len(kinds))
+            with self._connection() as conn:
+                row = conn.execute(
+                    f"SELECT COUNT(*) FROM digest_quality_events "
+                    f"WHERE kind IN ({qk}) AND date(created_at) < date(?)",
+                    (*kinds, day_iso)).fetchone()
+            return int(row[0]) if row else 0
+        except Exception as e:                       # noqa: BLE001 — fail-safe
+            print(f"[DB] count_quality_events_before failed: {e}")
+            return 1
+
+    def entitlement_warning_evidence(self, user_id: str,
+                                     household_id=None) -> Dict:
+        """Evidence that we TOLD this customer their digests were about to
+        stop, before the entitlement gate stops them.
+
+        Returns {'warned': bool, 'at': iso-or-None, 'email': str-or-None}.
+        `at` is the most recent of trial_ending_email_sent_at /
+        trial_ending_final_email_sent_at across the household's ACTIVE members
+        (or the single user when no household_id is given) — the household is
+        the billing unit and the trial clock sits on whichever member's row
+        carries it, so one warned member is the household warned.
+
+        Read-only. Fail-safe -> None (unknown), which every caller must treat
+        as NOT warned; see entitlement.warning_evidence.
+        """
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                if household_id:
+                    rows = conn.execute(
+                        "SELECT email, trial_ending_email_sent_at, "
+                        "trial_ending_final_email_sent_at FROM users "
+                        "WHERE household_id = ? AND is_active = 1",
+                        (household_id,)).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT email, trial_ending_email_sent_at, "
+                        "trial_ending_final_email_sent_at FROM users "
+                        "WHERE id = ?", (user_id,)).fetchall()
+        except Exception as e:                       # noqa: BLE001 — fail-safe
+            print(f"[DB] entitlement_warning_evidence failed for "
+                  f"{user_id}: {e}")
+            return None
+        best_at, best_email = None, None
+        for r in rows:
+            for col in ('trial_ending_email_sent_at',
+                        'trial_ending_final_email_sent_at'):
+                val = (r[col] or '').strip() if r[col] else ''
+                if val and (best_at is None or val > best_at):
+                    best_at, best_email = val, r['email']
+        return {'warned': best_at is not None, 'at': best_at,
+                'email': best_email}
+
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per
         episode). Eligible: active, reauth_required_at set, reauth_email_sent_at

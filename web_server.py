@@ -38539,6 +38539,47 @@ _KNOWN_FLAGS = (
     #     B7); until then it is a standing protection, not a rollout flag.
     ('QA_SELFCHECK_REPORTING_FIX', 'bool', None),
     ('QA_QUIET_WINDOW_GUARD', 'bool', None),
+    # Registered 2026-08-07 after the entitlement gate ran for SEVEN DAYS
+    # across ELEVEN accounts with nobody informed: no founder alert, no
+    # customer email (TRIAL_ENDING_EMAIL_ENABLED off + CRM_EMAILS_PAUSED on,
+    # trial_ending_email_sent_at NULL on all eleven), and eleven entries in
+    # the nightly QA report's "no digest sent recently (worth checking why)"
+    # list, because digest_qa did not know the gate existed. Three failures
+    # that had to line up; these two flags are the fix for all three.
+    #   ENTITLEMENT_WARN_INTERLOCK — the important one. The gate may only
+    #     stop a digest for a customer we can PROVE was warned first
+    #     (users.trial_ending_email_sent_at / _final_). No evidence -> the
+    #     digest goes out anyway and the override is recorded
+    #     (kind='digest_sent_unwarned_override'). Lives in
+    #     entitlement.should_skip_send, the single decision point, so
+    #     missed_digest_watchdog moves with it -- an account the interlock
+    #     keeps sending to must still raise a missed-digest alert if the
+    #     send then fails. Fail-open in the CUSTOMER'S favour at every step:
+    #     an unreadable row, a missing column or any error reads as "not
+    #     warned" = keep sending. Chained to the gate it constrains, so
+    #     /admin/flags reports effective:false when enforcement is off (it
+    #     governs nothing then).
+    #     SUNSET: the interlock is a PERMANENT safety property, not a
+    #     rollout; the flag is only the staging device. Once ON 2 clean
+    #     weeks with the roll-up below showing overrides behaving, delete
+    #     the flag and make the interlock unconditional. The pre-interlock
+    #     path -- cutting off a customer who was never told -- has no
+    #     legitimate use and should not survive as a rollback target.
+    #   ENTITLEMENT_SILENCE_VISIBILITY — reporting only, ONE flag for BOTH
+    #     halves on purpose: the founder's daily roll-up (morning_report
+    #     DIGESTS WITHHELD, one section naming the accounts, loud in the
+    #     SUBJECT on first fire and a few lines every day after) and
+    #     digest_qa's known-reason suppression (_known_silence_reason, the
+    #     6dae1e3 pattern extended, not a parallel mechanism). Splitting
+    #     them would allow the strictly-worse half-on state where the QA
+    #     mysteries are suppressed and no roll-up names them.
+    #     SUNSET: once ON 2 clean weeks with the roll-up matching
+    #     digest_quality_events and no gated account appearing as an
+    #     unexplained silence, delete the flag and make both unconditional.
+    #     Nothing here is customer-visible, so there is nothing to roll back
+    #     once it is trusted.
+    ('ENTITLEMENT_WARN_INTERLOCK', 'bool', 'ENTITLEMENT_ENFORCEMENT_ENABLED'),
+    ('ENTITLEMENT_SILENCE_VISIBILITY', 'bool', None),
 )
 
 

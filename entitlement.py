@@ -30,6 +30,15 @@ an unentitled household and records ONE `digest_quality_events` row per
 household per local day (kind='digest_skipped_unentitled'). Rollback =
 unset the env var.
 
+Second flag: ENTITLEMENT_WARN_INTERLOCK (2026-08-07, the 11-account
+incident). Default OFF = today's behavior. ON, the gate above may only stop
+a digest for a customer we can PROVE was warned first
+(users.trial_ending_email_sent_at / trial_ending_final_email_sent_at). With
+no such evidence the digest is sent anyway and the override is recorded
+(kind='digest_sent_unwarned_override'). Eleven customers were cut off for
+seven days with no email and no alert because nothing required the notice
+to precede the gate; this is that requirement.
+
 This module NEVER deactivates an account, sends email, or mutates customer
 data. It is a read-only predicate plus an append-only telemetry write.
 """
@@ -56,6 +65,11 @@ _NOW_SQL = {
 # digest_quality_events.kind for a deliberate entitlement skip.
 SKIP_KIND = 'digest_skipped_unentitled'
 
+# digest_quality_events.kind for a skip the WARNING INTERLOCK refused to
+# perform: the account is unentitled, but we have no evidence we ever told
+# them their digests were about to stop, so the digest went out anyway.
+OVERRIDE_KIND = 'digest_sent_unwarned_override'
+
 
 def entitled_sql(alias: str = 'u', dialect: str = 'sqlite') -> str:
     """The parenthesized entitlement predicate for `alias`, ready to drop
@@ -73,6 +87,54 @@ def enforcement_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def warn_interlock_enabled() -> bool:
+    """THE WARNING INTERLOCK kill switch (ENTITLEMENT_WARN_INTERLOCK), read at
+    call time. Default OFF = today's behavior exactly."""
+    v = (os.environ.get('ENTITLEMENT_WARN_INTERLOCK') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def silence_visibility_enabled() -> bool:
+    """ENTITLEMENT_SILENCE_VISIBILITY, read at call time. Default OFF.
+
+    ONE flag for BOTH reporting halves — the founder's daily roll-up
+    (morning_report.entitlement_gate_state) and digest_qa's known-silence
+    suppression — so they can never be half-on. Suppressing gated accounts
+    from the nightly mystery list while the roll-up stays dark would be
+    strictly worse than the incident it fixes.
+    """
+    v = (os.environ.get('ENTITLEMENT_SILENCE_VISIBILITY') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def warning_evidence(db, user_id: str, household_id=None):
+    """(warned, when) — did we ever TELL this customer their digests were
+    about to stop?
+
+    ONE definition, used by both the interlock below and the founder's daily
+    roll-up (morning_report.entitlement_gate_state), so the two can never
+    disagree about who was warned. Evidence is
+    `users.trial_ending_email_sent_at` / `trial_ending_final_email_sent_at`
+    (drip_scheduler.process_trial_ending_emails stamps them), evaluated over
+    the HOUSEHOLD when one is given because that is the billing unit and the
+    trial clock sits on whichever member's row carries it.
+
+    Fail-open IN THE CUSTOMER'S FAVOUR: an unreadable row, a missing column,
+    or any error returns (False, None) = "no evidence", which makes the
+    interlock KEEP sending. We would rather send one extra digest to an
+    expired trial than cut off a customer who was never told.
+    """
+    try:
+        ev = db.entitlement_warning_evidence(user_id, household_id=household_id)
+    except Exception as e:                        # noqa: BLE001 — fail-open
+        print(f"[entitlement] warning-evidence read failed for {user_id} "
+              f"(treating as NOT warned): {e}")
+        return (False, None)
+    if not ev:
+        return (False, None)
+    return (bool(ev.get('warned')), ev.get('at'))
+
+
 def should_skip_send(db, user_id: str, household_id=None) -> bool:
     """True iff the scheduled send should be skipped because the account is
     not entitled AND enforcement is on.
@@ -83,6 +145,20 @@ def should_skip_send(db, user_id: str, household_id=None) -> bool:
     primary-only check could go dark on a household that is actually paying.
     Falls back to the per-user check when there's no household.
 
+    THE WARNING INTERLOCK (2026-08-07, the 11-account incident): with
+    ENTITLEMENT_WARN_INTERLOCK on, an unentitled account is skipped ONLY if
+    we have evidence we told them first. Eleven customers who had been
+    getting digests for weeks went silent on 29-31 July with no email, no
+    alert, and no way to tell it from a breakage; the trial-ending notice
+    that exists precisely so "the customer's first signal isn't the product
+    going quiet" had never been sent to any of them (TRIAL_ENDING_EMAIL_
+    ENABLED off + CRM_EMAILS_PAUSED on). Nothing in the code required the
+    two to be in that order. Now something does. It lives HERE, not in the
+    scheduler, so every caller moves together — including
+    missed_digest_watchdog._entitlement_skipped, which suppresses the
+    missed-digest alert for a household this function says was deliberately
+    skipped; if the interlock makes us send, a real miss must still alert.
+
     Fully fail-open: enforcement off, an unreadable row, or ANY error
     returns False (= send it). We would rather over-send than silently go
     dark on a paying customer.
@@ -91,8 +167,16 @@ def should_skip_send(db, user_id: str, household_id=None) -> bool:
         if not enforcement_enabled():
             return False
         if household_id:
-            return not db.is_household_entitled(household_id)
-        return not db.is_user_entitled(user_id)
+            unentitled = not db.is_household_entitled(household_id)
+        else:
+            unentitled = not db.is_user_entitled(user_id)
+        if not unentitled:
+            return False
+        if warn_interlock_enabled():
+            warned, _at = warning_evidence(db, user_id, household_id)
+            if not warned:
+                return False                      # never told -> keep sending
+        return True
     except Exception as e:                        # noqa: BLE001 — fail-open
         print(f"[entitlement] gate check failed for {user_id} "
               f"(treating as entitled): {e}")
@@ -153,4 +237,62 @@ def record_skip(db, user_id: str, household_id=None, timezone_str=None,
         return True
     except Exception as e:                        # noqa: BLE001 — fail-soft
         print(f"[entitlement] skip-record failed for {user_id}: {e}")
+        return False
+
+
+def record_override_if_applicable(db, user_id: str, household_id=None,
+                                  timezone_str=None, user_email=None,
+                                  now_utc=None) -> bool:
+    """Called on the SEND path. Appends ONE `digest_quality_events` row (per
+    user per LOCAL day, same dedup as record_skip) when this send only
+    happened because THE WARNING INTERLOCK refused an otherwise-valid skip:
+    enforcement on, account not entitled, no evidence we ever warned them.
+
+    Returns True iff a row was written. Never raises, and never sends,
+    emails or mutates anything — it is the record that the interlock did
+    something, which is what makes the override auditable rather than a
+    second kind of silence.
+
+    Cheap when the flag is off: the env read short-circuits before any
+    query, so with ENTITLEMENT_WARN_INTERLOCK unset this costs one
+    string compare and touches no rows.
+    """
+    try:
+        if not (warn_interlock_enabled() and enforcement_enabled()):
+            return False
+        if household_id:
+            entitled = db.is_household_entitled(household_id)
+        else:
+            entitled = db.is_user_entitled(user_id)
+        if entitled:
+            return False                          # ordinary paying send
+        warned, _at = warning_evidence(db, user_id, household_id)
+        if warned:
+            # Unreachable from the scheduler (should_skip_send would have
+            # returned True and we'd never be on the send path), kept so this
+            # function is safe to call from anywhere.
+            return False
+        since = _local_day_start_utc(timezone_str, now_utc)
+        if db.has_quality_event_since(user_id, OVERRIDE_KIND, since):
+            return False
+        if not user_email:
+            try:
+                user_email = (db.get_user(user_id) or {}).get('email') or None
+            except Exception:                     # noqa: BLE001 — fail-soft
+                user_email = None
+        db.log_quality_event(
+            user_id=user_id,
+            user_email=user_email or None,
+            kind=OVERRIDE_KIND,
+            detail=(f"household={household_id} "
+                    "reason=not_entitled_but_never_warned (trial ended, no "
+                    "live subscription, and no trial-ending notice on file) "
+                    "— digest SENT anyway by ENTITLEMENT_WARN_INTERLOCK"),
+            severity='warning',
+        )
+        print(f"[entitlement] interlock kept the digest for "
+              f"{user_email or user_id}: unentitled but never warned")
+        return True
+    except Exception as e:                        # noqa: BLE001 — fail-soft
+        print(f"[entitlement] override-record failed for {user_id}: {e}")
         return False
