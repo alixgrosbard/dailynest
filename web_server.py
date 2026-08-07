@@ -40390,6 +40390,40 @@ def admin_sms_extraction_bench():
         force_dedicated_prompt=force, force_event_vs_task=force_rule)
 
 
+@app.route('/admin/activity-routing/bench')
+def admin_activity_routing_bench():
+    """Run the REAL parser over frozen kid-attribution specimens and judge
+    routing: adult content must never land on a kid, shared-org items must
+    reach EVERY attending kid, named kids are kept.
+
+    The go/no-go gate for ACTIVITY_ROUTING_AGE_BOUND (default OFF) --
+    that flag's own docstring forbids flipping on test-green alone, same
+    discipline as SMS_DEDICATED_EXTRACTION_PROMPT before it. Specimens:
+    the 2026-08-07 tennis-club incident (adult programs attributed to all
+    3 kids, one led the evening SMS), the 2026-08-06 members-club defect
+    class (174/39/32 skew), a shared-camp all-campers control (the
+    over-abstention guard), and a named-kid control.
+
+      /admin/activity-routing/bench?key=...              -> flag forced ON
+      /admin/activity-routing/bench?key=...&flag=off     -> A/B baseline
+      /admin/activity-routing/bench?key=...&case=<name>  -> one case
+
+    Uses each case's own frozen family roster -- no real user data.
+    Read-only: parses text and compares. Writes nothing, sends nothing.
+    Costs one Claude call per case.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import activity_routing_bench
+    flag_arg = (request.args.get('flag') or '').strip().lower()
+    force = {'off': False, '0': False, 'on': True, '1': True}.get(flag_arg, True)
+    return activity_routing_bench.run_bench(
+        only=(request.args.get('case') or '').strip() or None,
+        force_flag=force)
+
+
 @app.route('/admin/sms/debug-last')
 def admin_sms_debug_last():
     """FOUNDER diagnostic: the last 20 inbound-SMS parse captures (exact
