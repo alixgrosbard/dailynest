@@ -1,8 +1,18 @@
 """
 morning_report — the founder's ONE merged morning QA email.
 
-The evening spot-check (digest_qa.run_digest_qa, 23:45 UTC) still sends
-unchanged: it lists the mistakes it found. Overnight, a fixer agent repairs
+The evening spot-check (digest_qa.run_digest_qa) still sends unchanged: it
+lists the mistakes it found. Its cron fires at 23:45 UTC as of 2026-08-07 —
+INSIDE the evening digest send window, which is a known defect, not the
+intent; the fix (QA_QUIET_WINDOW_GUARD, default OFF, plus a hand-edit of the
+Render schedule to 02:15 UTC) is documented at digest_qa.quiet_window_state
+and in render.yaml. Do not restate a schedule from this docstring: it has
+been wrong before, and the live value is only ever in the Render dashboard.
+When that move happens the fixer's runway between the sweep and the 10:45
+UTC report below drops from ~11 hours to ~8.5 — the reason the target is the
+BOTTOM of the 02:00-08:00 quiet band and not the top (06:15, this fix's first
+draft, would have left ~4.5h and collided with the Monday weekly-number run).
+Overnight, a fixer agent repairs
 what it can and logs each repair to the Notion Production Log. This module
 composes the morning-after picture into a single email: what was found, what
 got handled, and the short list of things only the founder can do.
