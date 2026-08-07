@@ -38399,6 +38399,19 @@ _KNOWN_FLAGS = (
     #     site, so the flag alone never widens the audience.
     ('RENDER_MANIFEST_ENABLED', 'bool', None),
     ('SCAN_DISPOSITIONS_ENABLED', 'bool', None),
+    # B1 phase 2a (2026-08-07). CENSUS_BODY_CAPTURE_ENABLED — the parser's
+    # main pass ALSO stores the EXACT parser-ready body it just built into
+    # census_bodies, so a future grader judges extraction against the bytes
+    # the parser read rather than a re-fetch that can differ (link_fetcher
+    # splices live URL text in at scan time). Default OFF, read at call time,
+    # and ALSO scoped to weekly_number.CONSENTED_ACCOUNTS at the write site —
+    # the flag alone never widens the audience. Guards live in
+    # database.log_census_bodies_batch: 12,000-char per-row cap, 42-day
+    # prune on the write path, and a 120 MB total budget that REFUSES writes
+    # loudly rather than filling the 1 GB disk.
+    # SUNSET: permanent kill switch. This is the privacy control on retaining
+    # customer email CONTENT at rest; it never retires.
+    ('CENSUS_BODY_CAPTURE_ENABLED', 'bool', None),
 )
 
 
@@ -38494,13 +38507,34 @@ def admin_manifest_status():
         limit = 30
     db = Database()
     rows = db.get_recent_render_manifests(limit=limit)
+    # B1 phase 2a: op_row_count is the renderer's OWN body-true operational
+    # row count. A mismatch against manifest_row_count means an operational
+    # row producer exists that nobody stamped with a marker — the standing
+    # automatic assertion that catches the NEXT unmarked producer without
+    # anyone remembering to look. NULL op_row_count = the send predates the
+    # column (or the renderer couldn't derive it); that is not a mismatch.
+    _mismatches = 0
     for r in rows:
         r['sent_at'] = str(r.get('sent_at') or '')
         r['conservation_ok'] = bool(r.get('conservation_ok'))
+        _op = r.get('op_row_count')
+        r['op_row_mismatch'] = (
+            _op is not None and int(_op) != int(r.get('manifest_row_count') or 0))
+        if r['op_row_mismatch']:
+            _mismatches += 1
+    try:
+        _body_bytes = db.census_bodies_bytes()
+    except Exception:
+        _body_bytes = None
     return {
         'count': len(rows),
         'flag_on': (os.environ.get('RENDER_MANIFEST_ENABLED') or '')
                    .strip().lower() in ('1', 'true', 'yes', 'on'),
+        'op_row_mismatches': _mismatches,
+        'census_body_bytes': _body_bytes,
+        'census_body_capture_flag_on': (
+            os.environ.get('CENSUS_BODY_CAPTURE_ENABLED') or ''
+        ).strip().lower() in ('1', 'true', 'yes', 'on'),
         'manifests': rows,
     }
 

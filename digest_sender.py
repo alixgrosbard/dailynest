@@ -3448,6 +3448,17 @@ class DigestSender:
         import render_manifest as _rm
         return _rm.manifest_enabled() and self._manifest_consented()
 
+    def _manifest_mint_key(self, ledger) -> str:
+        """The one place a manifest row key is minted. Shared by all three
+        operational-row emit sites so the format can never drift between
+        them. f'{per-render nonce}_{ordinal:04d}' — see the nonce comment in
+        _generate_html_v2 for why the nonce exists. Falls back to the bare
+        ordinal if the nonce is missing (a caller that set _manifest_rows by
+        hand), which is exactly the pre-2026-08-07 format."""
+        nonce = getattr(self, '_manifest_render_id', '') or ''
+        ordinal = f'{len(ledger) + 1:04d}'
+        return f'{nonce}_{ordinal}' if nonce else f'r{ordinal}'
+
     def _build_render_manifest(self, base_html):
         """Set algebra over the FINAL base_html vs the per-render ledger.
         Returns the manifest dict, or None when the flag is off or the
@@ -3460,15 +3471,21 @@ class DigestSender:
 
     def _manifest_state_snapshot(self) -> dict:
         """What the render KNEW about the household at send time: kids
-        (name, grade), category toggles, timezone, household member ids.
-        Each read fails soft independently — a partial snapshot beats
-        none, and none beats affecting the send."""
+        (name, grade, school), category toggles, timezone, household member
+        ids. Each read fails soft independently — a partial snapshot beats
+        none, and none beats affecting the send.
+
+        `school` added 2026-08-07 (B1 phase 2a): the census demand pass
+        renders its roster from THIS snapshot rather than today's children
+        table, and 'a school exactly one roster child attends pins that
+        child' is an attribution rule it cannot apply without the school."""
         snap = {}
         if not (self.db and self.user_id):
             return snap
         try:
             snap['kids'] = [
-                {'name': k.get('name'), 'grade': k.get('grade')}
+                {'name': k.get('name'), 'grade': k.get('grade'),
+                 'school': k.get('school')}
                 for k in (self.db.get_user_children(self.user_id) or [])]
         except Exception as e:
             print(f"[manifest] kids snapshot skipped (non-fatal): {e}")
@@ -3489,6 +3506,50 @@ class DigestSender:
             print(f"[manifest] household snapshot skipped (non-fatal): {e}")
         return snap
 
+    def _manifest_tray_json(self):
+        """B1 phase 2a — the hidden-items tray as JSON, or None.
+
+        Bounded, flattened, and deliberately NOT part of conservation: the
+        tray is a DB fact (get_hidden_items_for_user_since), not an html
+        fact. The footer ships one collapsed summary line plus a signed
+        link, so these items are nowhere in the bytes and per-item markers
+        would yield exactly zero rows. Tray entries never enter R, F,
+        manifest_row_count or op_row_count, and can never be scored as an
+        extra item. Fail-soft to None — a tray error must not cost the
+        manifest."""
+        try:
+            import json as _json
+            tray = getattr(self, '_manifest_tray_items', None)
+            if not isinstance(tray, dict):
+                return None
+            out = []
+            for kind, key in (('event', 'events'), ('action', 'actions')):
+                for it in (tray.get(key) or [])[:200]:
+                    if not isinstance(it, dict):
+                        continue
+                    out.append({
+                        'kind': kind,
+                        'title': str(it.get('title') or it.get('task')
+                                     or '')[:200],
+                        'date': str(it.get('date') or it.get('deadline')
+                                    or '')[:16],
+                        'child': str(it.get('child')
+                                     or it.get('child_name') or '')[:80],
+                        'hidden_reason': str(it.get('hidden_reason')
+                                             or '')[:80],
+                        'event_id': str(it.get('event_id')
+                                        or it.get('_event_id') or '')[:80],
+                        'action_id': str(it.get('item_id')
+                                         or it.get('_action_id') or '')[:80],
+                        'source_email_id': str(
+                            it.get('source_email_id')
+                            or it.get('gmail_id') or '')[:200],
+                    })
+            return _json.dumps(out) if out else None
+        except Exception as e:
+            print(f"[manifest] tray snapshot skipped (non-fatal): {e}")
+            return None
+
     def _persist_render_manifest(self, manifest: dict, status: str,
                                  digest_history_id=None):
         """Write one render_manifests row. status: 'sent' | 'held'."""
@@ -3499,6 +3560,18 @@ class DigestSender:
             local_date = self._v2_now_local().strftime('%Y-%m-%d')
         except Exception:
             local_date = None
+        # B1 phase 2a: the renderer's OWN body-true operational row count,
+        # computed by _distinct_surviving_row_count after every fold, trim
+        # and re-render. Persisted so op_row_count != manifest_row_count is a
+        # STANDING assertion that an operational row producer exists that
+        # nobody marked. None (not 0) when the renderer could not derive it,
+        # so "unknown" never reads as "zero rows".
+        _op_rows = None
+        try:
+            if getattr(self, '_v2_rendered_count_available', False):
+                _op_rows = int(getattr(self, '_v2_rendered_op_row_count', 0))
+        except Exception:
+            _op_rows = None
         self.db.insert_render_manifest(
             user_id=self.user_id,
             status=status,
@@ -3510,7 +3583,9 @@ class DigestSender:
             manifest_row_count=int(manifest.get('manifest_row_count') or 0),
             dropped_after_emit=len(manifest.get('dropped_after_emit') or []),
             untraced_rows=len(manifest.get('untraced_rows') or []),
-            conservation_ok=1 if manifest.get('conservation_ok') else 0)
+            conservation_ok=1 if manifest.get('conservation_ok') else 0,
+            op_row_count=_op_rows,
+            tray_json=self._manifest_tray_json())
 
     def _persist_zero_row_manifest(self):
         """B1 amendment A: the quiet-start email replaces an empty first
@@ -8466,7 +8541,7 @@ class DigestSender:
                 import render_manifest as _rm
                 _mf = getattr(self, '_manifest_rows', None)
                 if _mf is not None and row_html and self._manifest_write_allowed():
-                    _mkey = f'r{len(_mf) + 1:04d}'
+                    _mkey = self._manifest_mint_key(_mf)
                     row_html = _rm.marker(_mkey) + row_html
                     _mf.append((_mkey, kind, _rm.item_attrs(it)))
             except Exception:
@@ -16920,6 +16995,17 @@ class DigestSender:
                   f"1-3 (budget {self.FINAL_BYTE_BUDGET}) — emergency "
                   f"compact re-render")
             self._v2_compact_mode = True
+            # B1 MANIFEST LEDGER SAVE/RESTORE (2026-08-07). The recursive
+            # _generate_html_v2 below RESETS self._manifest_rows (and mints a
+            # new nonce). On the keep-the-original branch we return html_out —
+            # the OUTER render — so without this save the ledger would be the
+            # DISCARDED INNER render's while the html is the outer's, and
+            # build_manifest's by_key join would describe the outer render's
+            # rows with the inner render's items. Silent wrong-attribute
+            # corruption reported as conservation_ok=1. Restored on every
+            # path that keeps the original (including the exception path).
+            _mf_saved = list(getattr(self, '_manifest_rows', None) or [])
+            _mf_saved_id = getattr(self, '_manifest_render_id', None)
             try:
                 compact_html = self._generate_html_v2(parsed_data, email_count)
             finally:
@@ -16930,6 +17016,8 @@ class DigestSender:
             if not compact_html or csize >= size:
                 print("[v2 compact-mode] compact pass did not shrink the "
                       "email — keeping the original render")
+                self._manifest_rows = _mf_saved
+                self._manifest_render_id = _mf_saved_id
                 return html_out
             if csize > self.FINAL_BYTE_BUDGET:
                 print(f"[v2 compact-mode] still {csize} bytes in compact "
@@ -16937,6 +17025,14 @@ class DigestSender:
             return compact_html
         except Exception as _cm_e:
             self._v2_compact_mode = False
+            # Same restore on the failure path: if the inner render raised
+            # PART-WAY through it may already have reset the ledger, and we
+            # are about to return the OUTER html.
+            try:
+                self._manifest_rows = _mf_saved
+                self._manifest_render_id = _mf_saved_id
+            except (NameError, UnboundLocalError):
+                pass
             print(f"[v2 compact-mode] re-render failed (non-fatal, keeping "
                   f"original): {_cm_e}")
             return html_out
@@ -17006,6 +17102,10 @@ class DigestSender:
             prior_compact = getattr(self, '_v2_compact_mode', False)
             self._v2_compact_mode = True
             self._v2_hard_fit_mode = True
+            # B1 MANIFEST LEDGER SAVE/RESTORE — identical shape to tier 4's.
+            # See _v2_compact_rerender_if_needed for the full reasoning.
+            _mf_saved = list(getattr(self, '_manifest_rows', None) or [])
+            _mf_saved_id = getattr(self, '_manifest_render_id', None)
             try:
                 hf_html = self._generate_html_v2(parsed_data, email_count)
             finally:
@@ -17025,6 +17125,8 @@ class DigestSender:
             if not hf_html or hsize >= size:
                 print("[v2 hard-fit] hard-fit pass did not shrink the email "
                       "— keeping the original render")
+                self._manifest_rows = _mf_saved
+                self._manifest_render_id = _mf_saved_id
                 return html_out
             if hsize > self.HARD_FIT_CEILING:
                 # Pathological: today/tomorrow rows alone, affordance-free,
@@ -17038,6 +17140,11 @@ class DigestSender:
             return hf_html
         except Exception as _hf_e:
             self._v2_hard_fit_mode = False
+            try:
+                self._manifest_rows = _mf_saved
+                self._manifest_render_id = _mf_saved_id
+            except (NameError, UnboundLocalError):
+                pass
             print(f"[v2 hard-fit] re-render failed (non-fatal, keeping "
                   f"original): {_hf_e}")
             return html_out
@@ -19405,6 +19512,25 @@ class DigestSender:
                 f'<div style="margin-top:4px;">{date_html}</div>'
                 f'{affordance_html}</div>'
             )
+            # B1 RENDER MANIFEST (default OFF): the THIRD operational row
+            # producer. Closures and early dismissals are full rows the reader
+            # acts on, and until 2026-08-07 they shipped with no marker at all
+            # — invisible to rows_json, so a grader would score every one of
+            # them as a miss that never had a chance. Same gate
+            # (_manifest_write_allowed = flag AND consent), same mint helper,
+            # same fail-open wrapper as the other two sites. Flag OFF =
+            # byte-identical. The standing assertion that catches the NEXT
+            # unmarked producer is op_row_count != manifest_row_count, which
+            # is persisted on render_manifests for exactly this reason.
+            try:
+                import render_manifest as _rm
+                _mf = getattr(self, '_manifest_rows', None)
+                if _mf is not None and self._manifest_write_allowed():
+                    _mkey = self._manifest_mint_key(_mf)
+                    _sc_row_html = _rm.marker(_mkey) + _sc_row_html
+                    _mf.append((_mkey, 'schedule_change', _rm.item_attrs(sc)))
+            except Exception:
+                pass
             rows.append(_sc_row_html)
             # Count-accuracy: a schedule-change row is a full operational row a
             # schedule-change lead is drawn from, but it renders OUTSIDE
@@ -20454,7 +20580,7 @@ class DigestSender:
                 import render_manifest as _rm
                 _mf = getattr(self, '_manifest_rows', None)
                 if _mf is not None and self._manifest_write_allowed():
-                    _mkey = f'r{len(_mf) + 1:04d}'
+                    _mkey = self._manifest_mint_key(_mf)
                     _gs_line_html = _rm.marker(_mkey) + _gs_line_html
                     _mf.append((_mkey, 'event', _rm.item_attrs(it)))
             except Exception:
@@ -21054,10 +21180,35 @@ class DigestSender:
         # Reset every render — same lifecycle as _v2_rendered_op_rows above,
         # so a compact/hard-fit re-render recomputes from its OWN rows and
         # the ledger always matches the html that is actually returned.
-        # Appended (key, kind, attrs) at the two emit sites (_emit and the
-        # General School _emit_line) ONLY when the flag is on; the list
-        # itself is always created so the emit sites can getattr it cheaply.
+        # Appended (key, kind, attrs) at the three emit sites (_emit, the
+        # General School _emit_line, and the schedule-change block) ONLY when
+        # the flag is on; the list itself is always created so the emit sites
+        # can getattr it cheaply.
         self._manifest_rows = []
+        # PER-RENDER NONCE (B1 phase 2a, 2026-08-07). Row keys are
+        # f'{nonce}_{n:04d}' rather than a bare ordinal, so two DIFFERENT
+        # renders can never mint the same key. That matters because the
+        # compact / hard-fit tiers call this function RECURSIVELY and can
+        # then discard the inner render (`csize >= size` -> keep the
+        # original): the ledger and the html would come from two different
+        # renders and build_manifest's by_key join would attach the inner
+        # item's title/date/kid to the outer render's surviving key —
+        # silent WRONG-ATTRIBUTE corruption reported as conservation_ok=1.
+        # The save/restore in _v2_compact_rerender_if_needed /
+        # _v2_hard_fit_rerender_if_needed is the correctness fix; this nonce
+        # is the LOUDNESS net behind it. With disjoint key spaces any
+        # residual mismatch produces zero overlap -> every html key lands in
+        # untraced_rows -> conservation_ok = 0. Loudly wrong beats silently
+        # wrong. render_manifest._MARKER_RE already accepts the charset.
+        try:
+            import uuid as _mf_uuid
+            self._manifest_render_id = _mf_uuid.uuid4().hex[:6]
+        except Exception:
+            self._manifest_render_id = 'r'
+        # Tray (hidden-items footer) snapshot, set at the footer's own read
+        # site below. Reset here so a render that never reaches that block
+        # cannot persist a previous render's tray.
+        self._manifest_tray_items = None
 
         schedule_changes, actions, this_week, coming_up = self._v2_bucket_items(parsed_data)
 
@@ -22261,6 +22412,14 @@ class DigestSender:
                 # quality-check drop is never a silent delete.
                 for _qh in getattr(self, '_qc_hidden', None) or []:
                     hidden.setdefault('actions' if 'task' in _qh else 'events', []).append(_qh)
+                # B1 phase 2a: stash the tray for the manifest. The footer
+                # renders ONE collapsed summary line, so the individual
+                # hidden items exist nowhere in the html — the tray is a DB
+                # fact, not an html fact, and per-item markers would produce
+                # exactly zero manifest rows. Persisted as tray_json OUTSIDE
+                # the conservation ledger: a tray entry is not a row and must
+                # never enter R, F, manifest_row_count or op_row_count.
+                self._manifest_tray_items = hidden
                 hidden_html = self._v2_render_hidden_items_block(hidden)
                 if hidden_html:
                     sections.append(hidden_html)
