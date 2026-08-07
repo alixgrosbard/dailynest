@@ -1162,18 +1162,35 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
-            # TRIAL-ENDING NOTICE (2026-07-31). Two separate one-shot trackers
-            # for the pre-cutoff emails, same idiom as the two columns above:
-            #   trial_ending_email_sent_at       — the 4-days-out notice
-            #                                      (both card / no-card variants)
+            # TRIAL-ENDING NOTICE (2026-07-31). Separate one-shot trackers for
+            # the pre-cutoff emails, same idiom as the two columns above:
+            #   trial_ending_email_sent_at       — the 4-days-out WARNING
+            #                                      (no_card variant only)
             #   trial_ending_final_email_sent_at — the 1-day-out final nudge
             #                                      (no-card variant only)
+            #   trial_ending_courtesy_sent_at    — the 4-days-out card_on_file
+            #                                      COURTESY notice (2026-08-07)
+            #
+            # The third column exists because the first two are now READ AS
+            # EVIDENCE by the entitlement warning interlock, and the
+            # card_on_file variant is not evidence — its copy says the
+            # opposite: "your digest keeps arriving exactly as it has been"
+            # (email_service.py). Sharing a column meant a customer promised
+            # continuity, whose subscription later failed, read as
+            # "properly warned" and was cut off silently: the exact shape of
+            # the incident the interlock exists to prevent. Not stamping at
+            # all was the zero-schema alternative and it breaks the hourly
+            # one-shot dedup (she would get the courtesy note every hour).
             try:
                 cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_email_sent_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass  # Column already exists
             try:
                 cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_final_email_sent_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN trial_ending_courtesy_sent_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
@@ -14937,6 +14954,15 @@ class Database:
         if sent_column not in ('trial_ending_email_sent_at',
                                'trial_ending_final_email_sent_at'):
             raise ValueError(f"unexpected column {sent_column!r}")
+        # The 4-days-out pass is ONE pass that picks its variant at send time,
+        # but it now writes to one of TWO one-shot columns (warning vs
+        # card_on_file courtesy). Both must close the door or a card-on-file
+        # customer stays eligible and gets the courtesy note every hour. The
+        # 1-day pass is unaffected: it is no-card only, and a courtesy-only
+        # user is already excluded by its "the 4-day WARNING went out first"
+        # check in get_trial_ending_final_eligible_users.
+        extra = ('AND trial_ending_courtesy_sent_at IS NULL'
+                 if sent_column == 'trial_ending_email_sent_at' else '')
         now = now or datetime.now()
         horizon = now + timedelta(days=lead_days)
         # Date-prefix band, widened a day on each side; Python tightens it.
@@ -14950,13 +14976,15 @@ class Database:
                        stripe_customer_id, stripe_subscription_id,
                        digests_stopped_at, grandfathered,
                        trial_ending_email_sent_at,
-                       trial_ending_final_email_sent_at
+                       trial_ending_final_email_sent_at,
+                       trial_ending_courtesy_sent_at
                 FROM users
                 WHERE is_active = 1
                   AND onboarding_complete = 1
                   AND (grandfathered IS NULL OR grandfathered = 0)
                   AND trial_ends_at IS NOT NULL
                   AND {sent_column} IS NULL
+                  {extra}
                   AND substr(trial_ends_at, 1, 10) >= ?
                   AND substr(trial_ends_at, 1, 10) <= ?
             """, (lo, hi))
@@ -14999,10 +15027,19 @@ class Database:
             out.append(row)
         return out
 
-    def mark_trial_ending_email_sent(self, user_id: str, final: bool = False):
-        """Stamp the one-shot tracker for whichever notice just went out."""
-        col = ('trial_ending_final_email_sent_at' if final
-               else 'trial_ending_email_sent_at')
+    def mark_trial_ending_email_sent(self, user_id: str, final: bool = False,
+                                     courtesy: bool = False):
+        """Stamp the one-shot tracker for whichever notice just went out.
+
+        `courtesy=True` is the card_on_file variant and gets its OWN column.
+        It must never land in the two WARNING columns: those are read as
+        evidence by the entitlement interlock, and this email's copy promises
+        the digest keeps arriving. Callers pass the variant, not a guess."""
+        if courtesy:
+            col = 'trial_ending_courtesy_sent_at'
+        else:
+            col = ('trial_ending_final_email_sent_at' if final
+                   else 'trial_ending_email_sent_at')
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -15313,6 +15350,140 @@ class Database:
         except Exception as e:
             print(f"[DB] get_user_reported_events_for_day failed: {e}")
         return out
+
+    def get_quality_events_for_days(self, day_isos, kinds) -> List[Dict]:
+        """digest_quality_events rows of the given kinds created on any of the
+        given UTC days (list of 'YYYY-MM-DD'), newest first. Generalizes the
+        single-kind/single-day read above; used by the morning report's
+        entitlement-gate roll-up, which spans yesterday+today because evening
+        sends fire at ~23:00 UTC and morning sends after the report goes out.
+        Fail-safe -> []."""
+        days = [d for d in (day_isos or []) if d]
+        kinds = [k for k in (kinds or []) if k]
+        if not days or not kinds:
+            return []
+        out = []
+        try:
+            qk = ','.join('?' * len(kinds))
+            qd = ','.join('?' * len(days))
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    f"SELECT user_id, user_email, kind, detail, severity, "
+                    f"created_at FROM digest_quality_events "
+                    f"WHERE kind IN ({qk}) AND date(created_at) IN ({qd}) "
+                    f"ORDER BY created_at DESC",
+                    (*kinds, *days)).fetchall()
+            out = [dict(r) for r in rows]
+        except Exception as e:                       # noqa: BLE001 — fail-safe
+            print(f"[DB] get_quality_events_for_days failed: {e}")
+        return out
+
+    # A trial-ending notice stamped more than this long before the trial end
+    # it is supposed to be about is not evidence about THIS lapse. The notice
+    # goes out 4 days and 1 day ahead (TRIAL_ENDING_LEAD_DAYS), so 30 days is
+    # generous slack; what it excludes is a stamp left behind by a DIFFERENT,
+    # earlier trial end — e.g. deletion_flow pushing trial_ends_at out by a
+    # year, which would otherwise let a year-old email authorize a cutoff.
+    WARNING_EVIDENCE_MAX_LEAD_DAYS = 30
+
+    def entitlement_warning_evidence(self, user_id: str,
+                                     household_id=None) -> Dict:
+        """Evidence that we TOLD this customer their digests were about to
+        stop, before the entitlement gate stops them.
+
+        Returns {'warned': bool, 'at': iso-or-None, 'email': str-or-None}.
+        Evaluated across the household's ACTIVE members (or the single user
+        when no household_id is given) — the household is the billing unit
+        and the trial clock sits on whichever member's row carries it, so one
+        warned member is the household warned.
+
+        WHAT THIS ACTUALLY GUARANTEES, stated plainly because the interlock
+        depends on it: that Resend accepted a send of the no_card WARNING copy
+        to her address, recently, for the trial end that is lapsing now. NOT
+        that she read it. A hard bounce or a spam-folder landing still stamps;
+        closing that needs bounce webhooks we do not have. So this is
+        "we sent it", not "she knows" — the interlock buys the customer a
+        warning attempt, not certainty.
+
+        Only TWO columns count, and the third is deliberately excluded:
+        `trial_ending_courtesy_sent_at` is the card_on_file variant, whose
+        copy says "your digest keeps arriving exactly as it has been". That
+        is the OPPOSITE of a warning. Do not widen this read to include it.
+
+        A STAMP IS NOT AUTOMATICALLY EVIDENCE. `trial_ending_email_sent_at` is
+        one-shot and never cleared, so on its own it says "we once emailed her
+        about a trial ending", not "we warned her about the lapse that is
+        stopping her digest today". Two bounds, both of which narrow the
+        warned set (= more sending, the customer's favour):
+
+          1. RECENCY. The stamp must be no more than
+             WARNING_EVIDENCE_MAX_LEAD_DAYS before that member's CURRENT
+             trial_ends_at. A trial pushed out later leaves the old stamp
+             stranded far in the past, and it stops counting.
+          2. THE LAPSE MUST BE A PLAIN TRIAL EXPIRY. A member with a
+             stripe_customer_id has been through checkout, so if she is
+             unentitled today her subscription went away (billing.py nulls
+             stripe_subscription_id on cancellation) — a lapse the
+             trial-ending notice never spoke to. Her stamp is not evidence
+             about it, and she keeps receiving digests. That is deliberate:
+             a cancellation is customer-initiated and belongs to the billing
+             / dunning path, which owns telling her; it must not be laundered
+             into "she was warned" by a stamp from a different event months
+             earlier. This is the incident's own class (a silent cutoff
+             justified by something that was never about the cutoff) and it
+             is named here rather than left inside "the error paths are
+             covered". Cost of the choice: a cancelled customer keeps getting
+             digests until dunning handles her.
+
+        Read-only. Fail-safe -> None (unknown), which every caller must treat
+        as NOT warned; see entitlement.warning_evidence.
+        """
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cols = ("SELECT email, trial_ends_at, stripe_customer_id, "
+                        "trial_ending_email_sent_at, "
+                        "trial_ending_final_email_sent_at FROM users ")
+                if household_id:
+                    rows = conn.execute(
+                        cols + "WHERE household_id = ? AND is_active = 1",
+                        (household_id,)).fetchall()
+                else:
+                    rows = conn.execute(
+                        cols + "WHERE id = ?", (user_id,)).fetchall()
+        except Exception as e:                       # noqa: BLE001 — fail-safe
+            print(f"[DB] entitlement_warning_evidence failed for "
+                  f"{user_id}: {e}")
+            return None
+        best_at, best_email = None, None
+        for r in rows:
+            stamp = None
+            for col in ('trial_ending_email_sent_at',
+                        'trial_ending_final_email_sent_at'):
+                val = (r[col] or '').strip() if r[col] else ''
+                if val and (stamp is None or val > stamp):
+                    stamp = val
+            if not stamp:
+                continue
+            if (r['stripe_customer_id'] or '').strip():
+                print(f"[DB] warning stamp on {r['email']} ignored: the "
+                      f"account has been through checkout, so this lapse is "
+                      f"not the trial expiry that notice was about")
+                continue
+            ends = self._parse_naive_dt(r['trial_ends_at'])
+            sent = self._parse_naive_dt(stamp)
+            if ends is None or sent is None:
+                continue                     # unverifiable -> not evidence
+            if sent < ends - timedelta(days=self.WARNING_EVIDENCE_MAX_LEAD_DAYS):
+                print(f"[DB] warning stamp on {r['email']} ignored: sent "
+                      f"{stamp}, but the current trial ends {r['trial_ends_at']} "
+                      f"— too far apart to be about the same lapse")
+                continue
+            if best_at is None or stamp > best_at:
+                best_at, best_email = stamp, r['email']
+        return {'warned': best_at is not None, 'at': best_at,
+                'email': best_email}
 
     def get_reauth_email_eligible_users(self) -> List[Dict]:
         """Paused users who have NOT yet received the reconnect email (one per

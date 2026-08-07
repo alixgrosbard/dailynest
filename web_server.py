@@ -803,7 +803,8 @@ def _start_scheduler():
         )
         print("[Scheduler] Stale digest sweep started (every 5 min, threshold 10 min)")
 
-        # ============ DEMO-FUNNEL BRIEFING DISPATCH =====        # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
+        # ============ DEMO-FUNNEL BRIEFING DISPATCH ============
+        # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
         # day-2-after-signup. The actual time-window gating lives inside
         # demo_funnel.run_scheduled_sends() so we can run the tick on a
         # 15-min interval and still hit the 06:47 mark cleanly.
@@ -823,7 +824,8 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
-        # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) =====        # 20:00-20:29 user-local window gating, pilot allowlist, and the
+        # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
+        # 20:00-20:29 user-local window gating, pilot allowlist, and the
         # sms_moments idempotency claim all live inside run_moment_tick.
         # Dark until BOTH SMS_ENABLED and SMS_MOMENTS_ENABLED are set.
         # This tick is the ONLY caller — digest catch-up/rescue paths must
@@ -847,7 +849,8 @@ def _start_scheduler():
         print("[Scheduler] Right-moment SMS tick started (every 15 min, "
               "sends only 20:00-20:29 user-local, dark until flags set)")
 
-        # ============ NIGHTLY pending_events BACKFILL =====        # Heals child_history → pending_events orphans created during
+        # ============ NIGHTLY pending_events BACKFILL ============
+        # Heals child_history → pending_events orphans created during
         # the pre-012b328 silent-persistence-failure window. Reuses
         # find_orphans from scripts/backfill_pending_events_from_child_history.py
         # so the script and this cron stay in lockstep on the matching logic.
@@ -1018,7 +1021,8 @@ def _start_scheduler():
         )
         print("[Scheduler] discovery_telemetry purge started (daily 3:15am America/New_York)")
 
-        # ============ MORNING QA REPORT =====        # The founder's ONE merged morning email: what the evening spot-check
+        # ============ MORNING QA REPORT ============
+        # The founder's ONE merged morning email: what the evening spot-check
         # found, what the overnight fixer handled (Production Log), and the
         # short 'waiting on you' list. Runs daily at 10:45 UTC — after the
         # 23:45 UTC evening sweep persisted findings and the overnight fixer
@@ -1907,7 +1911,8 @@ def mothers_day_connect():
     return redirect(url_for('auth_login'))
 
 
-# ============ MOTHER'S DAY V2 (mock, not deployed yet) =====# Single source of truth for the offer end. Override via env for future
+# ============ MOTHER'S DAY V2 (mock, not deployed yet) ============
+# Single source of truth for the offer end. Override via env for future
 # campaigns. ISO-8601 with explicit -04:00 (EDT) so JS Date parses correctly
 # regardless of the viewer's local timezone.
 MOTHERS_DAY_OFFER_END_ISO = os.environ.get(
@@ -7134,8 +7139,10 @@ def pair_youre_in():
     return render_template('pair_youre_in.html')
 
 
-# ====================================================================# Mailed connect link (2026-07-31, email-first signup foundation)
-# ====================================================================# Signup on a phone frequently opens inside Instagram's in-app browser, where
+# ===========================================================================
+# Mailed connect link (2026-07-31, email-first signup foundation)
+# ===========================================================================
+# Signup on a phone frequently opens inside Instagram's in-app browser, where
 # Google OAuth can't see a saved password. So we mail her a link: tapping it
 # from the Mail app opens her REAL default browser, where Google signs her in
 # with one tap. Nothing has to be carried between browsers, because the
@@ -7259,8 +7266,10 @@ def connect_resend(token):
     return render_template('connect_sent.html', account_email=sent_to)
 
 
-# ====================================================================# Email-first signup (2026-07-31, Phase 2)
-# ====================================================================# The entrance moved. Signup used to open with Google OAuth, which inside
+# ===========================================================================
+# Email-first signup (2026-07-31, Phase 2)
+# ===========================================================================
+# The entrance moved. Signup used to open with Google OAuth, which inside
 # Instagram's in-app browser cannot see her saved Google password: she is
 # asked for a password she does not know, on a phone, and she leaves. Now she
 # types an address, adds her kids, picks a time, and connects Gmail LAST from
@@ -10538,7 +10547,8 @@ def on_deck_add_someone(item_kind, item_id):
     return redirect(confirm_url)
 
 
-# ============ FIX IT (kid + date editing from email) =====# The email-side edit affordance is rendered for all users. The routes
+# ============ FIX IT (kid + date editing from email) ============
+# The email-side edit affordance is rendered for all users. The routes
 # themselves accept any signed token.
 
 EDIT_PAGE_TEMPLATE = """
@@ -10984,7 +10994,8 @@ def fix_item_apply(item_kind, item_id):
         new_date=new_date_to_apply,
     )
 
-    # ============ Learning foundation hooks (gate-1 approved) =====    # C2: log one attribution_corrections row per field changed.
+    # ============ Learning foundation hooks (gate-1 approved) ============
+    # C2: log one attribution_corrections row per field changed.
     # A3: propagate kid corrections to extracted_entities + learned_senders.
     # Both are best-effort, fail-soft — the user-facing fix already committed.
     try:
@@ -23279,7 +23290,8 @@ def _admin_health_metrics(db) -> dict:
     return out
 
 
-# =====================================================# Acquisition Sources view
+# ============================================================
+# Acquisition Sources view
 # ----------------------------------------------------------------
 # A permanent /admin section that buckets every signup ever into
 # a normalized source label so we can see at a glance where users
@@ -28133,7 +28145,8 @@ def admin_camp_reparse():
                     'poll': f'/admin/camp-reparse?key=...&token={job_token}'})
 
 
-# ===== Resumable fleet camp backfill (Option A) ==================# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
+# ===== Resumable fleet camp backfill (Option A) =========================
+# A DB-backed work queue so the 1,289-email fleet re-parse survives the frequent
 # deploy restarts. build -> drain in chunks -> resume after any kill.
 _CAMP_BACKFILL_RUNNING = {'active': False}
 _CAMP_BACKFILL_LOCK = threading.Lock()
@@ -37941,7 +37954,8 @@ def _enum_flag_state(name, raw_set):
 # chain: effective only when the named sibling flag is also effective
 # (the red-team BLANK/PROGRAM gotcha, 2026-07-17 — a chained flag reads
 # "on" in Render while doing nothing).
-# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) =====# The founder-legible audit + seed + revoke endpoints for family_ledger.
+# ============ RELATIONSHIP LEDGER admin surfaces (2026-08-03) ============
+# The founder-legible audit + seed + revoke endpoints for family_ledger.
 # All pure DB work (no Gmail, no AI) — safe inside the deploy freeze. The
 # lookback (Gmail + classifier) is the SEPARATE /admin/ledger/lookback.
 
@@ -39044,6 +39058,59 @@ _KNOWN_FLAGS = (
     #     B7); until then it is a standing protection, not a rollout flag.
     ('QA_SELFCHECK_REPORTING_FIX', 'bool', None),
     ('QA_QUIET_WINDOW_GUARD', 'bool', None),
+    # Registered 2026-08-07 after the entitlement gate ran for SEVEN DAYS
+    # across ELEVEN accounts with nobody informed: no founder alert, no
+    # customer email (TRIAL_ENDING_EMAIL_ENABLED off + CRM_EMAILS_PAUSED on,
+    # trial_ending_email_sent_at NULL on all eleven), and eleven entries in
+    # the nightly QA report's "no digest sent recently (worth checking why)"
+    # list, because digest_qa did not know the gate existed. Three failures
+    # that had to line up; these two flags are the fix for all three.
+    #   ENTITLEMENT_WARN_INTERLOCK — the important one. The gate may only
+    #     stop a digest for a customer we can PROVE was warned first
+    #     (users.trial_ending_email_sent_at / _final_). No evidence -> the
+    #     digest goes out anyway and the override is recorded
+    #     (kind='digest_sent_unwarned_override'). Lives in
+    #     entitlement.should_skip_send, the single decision point, so
+    #     missed_digest_watchdog moves with it -- an account the interlock
+    #     keeps sending to must still raise a missed-digest alert if the
+    #     send then fails. Fail-open in the CUSTOMER'S favour at every step:
+    #     an unreadable row, a missing column or any error reads as "not
+    #     warned" = keep sending. Chained to the gate it constrains, so
+    #     /admin/flags reports effective:false when enforcement is off (it
+    #     governs nothing then).
+    #     SUNSET: the interlock is a PERMANENT safety property, not a
+    #     rollout; the flag is only the staging device. Once ON 2 clean
+    #     weeks with the roll-up below showing overrides behaving, delete
+    #     the flag and make the interlock unconditional. The pre-interlock
+    #     path -- cutting off a customer who was never told -- has no
+    #     legitimate use and should not survive as a rollback target.
+    #   ENTITLEMENT_SILENCE_VISIBILITY — reporting only, ONE flag for BOTH
+    #     halves on purpose: the founder's daily roll-up (morning_report
+    #     DIGESTS WITHHELD, one section naming the accounts, loud in the
+    #     SUBJECT on first fire and a few lines every day after) and
+    #     digest_qa's known-reason suppression (_known_silence_reason, the
+    #     6dae1e3 pattern extended, not a parallel mechanism). Splitting
+    #     them would allow the strictly-worse half-on state where the QA
+    #     mysteries are suppressed and no roll-up names them.
+    #     SUNSET: once ON 2 clean weeks with the roll-up matching
+    #     digest_quality_events and no gated account appearing as an
+    #     unexplained silence, delete the flag and make both unconditional.
+    #     Nothing here is customer-visible, so there is nothing to roll back
+    #     once it is trusted.
+    ('ENTITLEMENT_WARN_INTERLOCK', 'bool', 'ENTITLEMENT_ENFORCEMENT_ENABLED'),
+    ('ENTITLEMENT_SILENCE_VISIBILITY', 'bool', None),
+    # Gates the SEND of the founder's merged morning QA email
+    # (_morning_qa_report_tick above; the job still assembles and no-ops when
+    # off). Live in prod and unregistered until 2026-08-07 — an unverifiable
+    # flag on the email that several other things now depend on, which is the
+    # exact class this registry exists to end. Registration is reporting only;
+    # no call site changed. It matters beyond reporting because
+    # digest_qa._entitlement_silence_reason now READS it: the nightly report
+    # only stops listing gate-withheld accounts as mysteries while the
+    # morning roll-up that names them is actually sending.
+    #   SUNSET: none — this is the on/off switch for a founder-facing email,
+    #   a permanent operational control, not a rollout flag.
+    ('MORNING_REPORT_ENABLED', 'bool', None),
 )
 
 
@@ -39491,7 +39558,8 @@ def internal_error(e):
 
 
 # ============ CHILD HISTORY TIMELINE =====
-# ====================================================================# Calendar PDF upload — lets parents drop a school/camp/activity calendar PDF
+# ===========================================================================
+# Calendar PDF upload — lets parents drop a school/camp/activity calendar PDF
 # in and have AI extract every event. Review screen lets them check off
 # which to keep before writing to pending_events. Net result: the events
 # show up in their next digest's "Coming up this week / Looking ahead"
@@ -40465,8 +40533,10 @@ def admin_camp_milestone_provenance():
     }
 
 
-# ===================================================================# SMS — the "right-moment text" channel (dark: SMS_ENABLED gates all sending)
-# ===================================================================# Admin endpoints are ADMIN_KEY-gated (fail-closed) and INERT until called.
+# ==========================================================================
+# SMS — the "right-moment text" channel (dark: SMS_ENABLED gates all sending)
+# ==========================================================================
+# Admin endpoints are ADMIN_KEY-gated (fail-closed) and INERT until called.
 # The only path that ever sends a message is /admin/sms/test with execute=1.
 # Inbound webhook is Twilio-signature-validated (fail-closed).
 
