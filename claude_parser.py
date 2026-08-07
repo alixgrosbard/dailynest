@@ -8219,7 +8219,16 @@ Return ONLY the JSON object, no other text."""
                 'ACTIVITY ROUTING: when an email is from a provider that matches one of the '
                 'activities listed above (e.g. a child has "ballet" listed and the email is from '
                 'a dance studio), assign to that child. Do not reassign to "Family" just because '
-                'the email does not name the child explicitly.'
+                'the email does not name the child explicitly. EXCEPTION -- ADULT CONTENT: a '
+                'provider newsletter often mixes kid programs with programs for the PARENT '
+                '("Adult Beginner Tennis", "Women\'s/Men\'s League", "Adult New To Tennis '
+                'Classes", "Parent Orientation" logistics with no per-kid action, a "Boot Camp" '
+                'or "Workout" with no junior/youth qualifier). An item whose own text signals '
+                'it is for an adult, not a specific registered child, is never assigned to a '
+                'child -- use "Family" (real anchor, 2026-08-07: a tennis club newsletter had '
+                'every item -- including "Adult New To Tennis Classes" and "Fall Adult '
+                'Leagues" -- attributed to all three registered kids, telling a parent her '
+                'kids needed to register for adult tennis).'
             )
         if any_historical:
             lines.append(

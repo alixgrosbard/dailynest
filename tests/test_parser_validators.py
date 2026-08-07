@@ -147,6 +147,28 @@ def test_activity_routing_multi_kid_match_falls_back_to_family():
     assert out[0].get('low_confidence') is True
 
 
+def test_activity_routing_prompt_carves_out_adult_content():
+    """Pilot finding 2026-08-07: a tennis club newsletter (all 3 kids
+    registered for 'tennis') had EVERY item -- including 'Adult New To
+    Tennis Classes' and 'Fall Adult Leagues' -- attributed to all three
+    kids by the model, because the ACTIVITY ROUTING instruction said
+    'assign to that child... even when the email does not name the child
+    explicitly' with no exception for content that is explicitly for the
+    PARENT. This is a prompt-only fix (can't unit-test model behavior
+    offline), so this test only pins that the exception instruction is
+    actually present in what the model reads."""
+    p = make_parser(known_children=[
+        {'name': 'Brady', 'activities': 'tennis'},
+        {'name': 'Cash', 'activities': 'tennis'},
+        {'name': 'Harrison', 'activities': 'tennis'},
+    ])
+    rule, profiles_block = p._build_child_assignment_block()
+    combined = (rule + profiles_block).lower()
+    assert 'adult' in combined
+    assert 'exception' in combined
+    assert 'use "family"' in combined or "use 'family'" in combined
+
+
 # ---------- promo backstop -------------------------------------------
 
 def test_promo_backstop_drops_zillow():
