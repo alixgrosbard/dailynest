@@ -357,6 +357,21 @@ def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
                             'model', 'claude-sonnet-4-6'),
                         known_children=case['children'],
                         user_id=f"bench-{case['name']}", db=Database())
+                # RAW (pre-guard) capture, same diagnostic the SMS bench
+                # uses: distinguishes "the model itself under-extracted"
+                # from "a post-extraction pass (FIRST_SESSION_MARKING,
+                # dedup, a guard) changed/dropped what the model returned."
+                # _parse_batch is ONE API call and IS where the ACTIVITY
+                # ROUTING prompt clause is applied, so this still reflects
+                # the flag's effect -- it's downstream-of-model passes
+                # this isolates from, not the flag itself.
+                raw_error = None
+                try:
+                    raw = parser._parse_batch([case['email']]) or {}
+                    raw_rows = _extracted_rows(raw)
+                except Exception as _re:                 # noqa: BLE001
+                    raw_rows = []
+                    raw_error = f'{type(_re).__name__}: {_re}'
                 parsed = parser.parse_emails([case['email']]) or {}
             except Exception as e:                    # noqa: BLE001
                 results.append({'case': case['name'], 'passed': False,
@@ -375,6 +390,10 @@ def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
                     {'title': title[:90], 'kid': k,
                      'match_text': text[:200]}
                     for text, k, title in rows],
+                'raw_before_guards': [
+                    {'title': title[:90], 'kid': k}
+                    for text, k, title in raw_rows],
+                'raw_error': raw_error,
             })
     finally:
         _restore_flag(prior)
