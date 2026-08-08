@@ -572,6 +572,63 @@ def school_shaped_drops_lines(db, hours=24):
 
 # ---------------------------------------------------------------------------
 # BACKUP HEALTH (backup_service.py, off-site DB backup to R2)
+def _live_scan_max_fetch():
+    """Same fallback logic as smart_scanner._fetch_email_metadata's local
+    MAX_FETCH -- duplicated rather than imported because it is a 3-line
+    env-read, not worth a cross-module call for a report-only comparison.
+    Kept in sync by the shared '600' literal; if that default ever changes
+    in smart_scanner.py, change it here too."""
+    try:
+        v = int((os.environ.get('SCAN_MAX_FETCH') or '').strip())
+        if v > 0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    return 600
+
+
+def truncation_ceiling_lines(db, hours=24):
+    """One line per account that hit the scan's fetch cap (currently 600,
+    SCAN_MAX_FETCH-overridable) in the last `hours` -- the tripwire for the
+    2026-08-08 email-loss class (see Production Log). A day-scan cap can
+    only ever be raised to cover TODAY's known-heaviest accounts; this is
+    how tomorrow's heaviest account gets caught instead of found by a
+    customer. Quiet day = empty list = no section at all, same convention
+    as SCHOOL-SHAPED DROPS. Fail-open: a read problem must never block the
+    report."""
+    if not hasattr(db, 'get_max_fetch_truncations_since'):
+        return []
+    try:
+        rows = db.get_max_fetch_truncations_since(hours=hours) or []
+    except Exception as e:                                # noqa: BLE001
+        print(f"[morning-report] truncation-ceiling read failed "
+              f"(fail-open): {e}")
+        return []
+    if not rows:
+        return []
+    cap = _live_scan_max_fetch()
+    # One line per user, worst (highest list_total) instance in the window.
+    worst = {}
+    for r in rows:
+        uid = r.get('user_id') or ''
+        try:
+            total = int(r.get('tier') or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if uid not in worst or total > worst[uid][0]:
+            worst[uid] = (total, r.get('scanned_at') or '')
+    lines = [f"SCAN CEILING HIT (last {hours}h, cap={cap})"]
+    for uid, (total, ts) in sorted(worst.items(), key=lambda kv: -kv[1][0]):
+        over = total - cap
+        lines.append(
+            f"  {uid[:8]} listed={total} (+{over} over cap) at {ts[:16]}")
+    lines.append(
+        f"  {len(worst)} account(s) hit the cap -- their scan is truncating "
+        f"NOW, same class as the 2026-08-08 fix. Raise SCAN_MAX_FETCH "
+        f"(Render env, no redeploy) if this keeps appearing.")
+    return lines
+
+
 # ---------------------------------------------------------------------------
 
 _BACKUP_STALE_HOURS = 26
@@ -968,6 +1025,14 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         print(f"[morning-report] backup section failed (fail-open): {e}")
         backup_lines = []
 
+    # --- SCAN CEILING (2026-08-08 tripwire; silent unless some account
+    #     truncates at the live cap) ---
+    try:
+        ceiling_lines = truncation_ceiling_lines(db)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] scan-ceiling section failed (fail-open): {e}")
+        ceiling_lines = []
+
     # --- HANDLED OVERNIGHT ---
     handled_lines = handled_overnight_lines(notion_client, today=today)
 
@@ -1036,6 +1101,8 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     blocks += school_drop_lines + [""]
     if backup_lines:
         blocks += backup_lines + [""]
+    if ceiling_lines:
+        blocks += ceiling_lines + [""]
     if gate_lines:
         blocks += gate_lines + [""]
     blocks += handled_lines + [""]

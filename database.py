@@ -16714,6 +16714,23 @@ class Database:
                     (user_id,))
         return len(rows)
 
+    def get_max_fetch_truncations_since(self, hours: int = 24) -> List[Dict]:
+        """scan_dispositions rows where the daily scan overran the cap,
+        newest first. `tier` carries the list_total as a string (see
+        smart_scanner._write_truncation_disposition) -- the tripwire caller
+        casts it to compare against the live MAX_FETCH. Read-only, feeds the
+        morning report's truncation-ceiling section."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT user_id, gmail_id, scanned_at, tier "
+                "FROM scan_dispositions "
+                "WHERE disposition = 'truncated' AND reason = 'max_fetch' "
+                "AND scanned_at >= datetime('now', ?) "
+                "ORDER BY scanned_at DESC",
+                (f'-{int(hours)} hours',)).fetchall()
+        return [dict(r) for r in rows]
+
     # ---- render_manifests (B1 phase 1) ----
 
     def insert_render_manifest(self, user_id: str, status: str,
