@@ -17,8 +17,9 @@ from unittest.mock import MagicMock, patch
 from smart_scanner import SmartScanner
 
 
-# MAX_FETCH is a local const in _fetch_email_metadata; keep this in sync.
-MAX_FETCH = 400
+# MAX_FETCH is a local const in _fetch_email_metadata (default 600 as of
+# 2026-08-08, overridable via SCAN_MAX_FETCH); keep this in sync.
+MAX_FETCH = 600
 
 
 def _scanner():

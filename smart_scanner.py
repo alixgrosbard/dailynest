@@ -2716,12 +2716,26 @@ Return ONLY the JSON, no other text."""
         # before the scan ran). Bounded by MAX_FETCH so the per-message
         # metadata loop (sequential per-message gets, run inside the web
         # worker) stays bounded. A too-high cap let a deep re-scan saturate the
-        # single worker and briefly 502 the service (2026-06-01 incident); 400
-        # comfortably covers a 24h firehose day (~240 for the heaviest inbox we
-        # have) while keeping the loop short. (Follow-up: batch the metadata
-        # fetch via Gmail's batch API, and/or move scans off the web worker, so
-        # the cap can be raised safely.)
-        MAX_FETCH = 400
+        # single worker and briefly 502 the service (2026-06-01 incident).
+        # Raised 400 -> 600 (2026-08-08): live logs showed two real accounts
+        # (jessanfang 568-600+/day, joshmohrer 462-545/day) truncating on
+        # EVERY normal 24h scan, permanently losing 60-200 real emails/day
+        # each -- not an edge case, their literal daily volume. 600 covers
+        # both with headroom. Only accounts already over 400/day are
+        # affected by the longer loop; every other account's scan is
+        # unchanged since they never hit the old cap either. Overridable via
+        # SCAN_MAX_FETCH (read at call time, no redeploy needed) so this can
+        # be dialed back from Render in seconds if it ever causes worker
+        # contention -- unset/invalid falls back to 600.
+        # (Follow-up: batch the metadata fetch via Gmail's batch API, and/or
+        # move scans off the web worker, so the cap can be raised further
+        # without this risk at all -- filed on the Roadmap.)
+        try:
+            MAX_FETCH = int((os.environ.get('SCAN_MAX_FETCH') or '').strip())
+            if MAX_FETCH <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            MAX_FETCH = 600
         query = self._build_scan_query(after_timestamp)
         # Telemetry only (fail-open): how much Social-tab mail the exclusion
         # still drops after the school/invite carve-out.

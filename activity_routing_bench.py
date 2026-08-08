@@ -38,6 +38,65 @@ Read-only: builds a parser, parses text, compares. Writes nothing.
 """
 
 import os
+import threading
+import time
+import uuid
+
+
+# ---------------------------------------------------------------------------
+# Async job wrapper (2026-08-08) -- the web service is a single gunicorn
+# worker (--workers 1, no thread pool), so a request that blocks on 4
+# sequential real Claude calls holds that worker for the whole run; nothing
+# else (health checks included) can be served until it returns. Measured
+# live: one synchronous run took >75s and the site 502'd twice during it.
+# start_bench_async dispatches the real work to a daemon thread and returns
+# a run_id immediately, freeing the worker; get_bench_status polls the
+# in-memory result. Single-process in-memory store is fine here -- this is
+# an admin-only diagnostic tool on a one-worker service, not customer state.
+_JOBS = {}
+_JOBS_LOCK = threading.Lock()
+_JOBS_MAX = 20  # bounded so a forgotten poll loop can't leak memory
+
+
+def start_bench_async(only=None, force_flag=True):
+    """Kick off run_bench() in a background thread. Returns a run_id to
+    poll via get_bench_status. Never blocks on the Claude calls."""
+    run_id = uuid.uuid4().hex[:12]
+    with _JOBS_LOCK:
+        _JOBS[run_id] = {'status': 'running', 'result': None,
+                          'started_at': time.time()}
+        if len(_JOBS) > _JOBS_MAX:
+            oldest = min(_JOBS, key=lambda k: _JOBS[k]['started_at'])
+            if oldest != run_id:
+                del _JOBS[oldest]
+
+    def _run():
+        try:
+            result = run_bench(only=only, force_flag=force_flag)
+            status = 'done'
+        except Exception as e:
+            result = {'error': f'{type(e).__name__}: {e}'}
+            status = 'error'
+        with _JOBS_LOCK:
+            prior = _JOBS.get(run_id) or {}
+            _JOBS[run_id] = {'status': status, 'result': result,
+                              'started_at': prior.get('started_at', time.time())}
+
+    threading.Thread(target=_run, daemon=True,
+                     name=f'activity-routing-bench-{run_id}').start()
+    return run_id
+
+
+def get_bench_status(run_id):
+    """{'status': 'running'|'done'|'error', 'result': ..., 'elapsed_s': ...}
+    or None if run_id is unknown (expired or never existed)."""
+    with _JOBS_LOCK:
+        job = _JOBS.get(run_id)
+        if job is None:
+            return None
+        out = dict(job)
+    out['elapsed_s'] = round(time.time() - out.pop('started_at'), 1)
+    return out
 
 
 # ---------------------------------------------------------------------------

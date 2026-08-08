@@ -38895,6 +38895,13 @@ _KNOWN_FLAGS = (
     ('WEEKLY_NUMBER_SEND_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
     ('WEEKLY_NUMBER_MAX_EMAILS', 'int', None),
     ('WEEKLY_NUMBER_RUNS', 'int', None),
+    # Per-scan email cap (smart_scanner._fetch_email_metadata), raised
+    # 400 -> 600 default 2026-08-08 after live logs showed two real accounts
+    # losing 60-200 emails/day on every normal scan. Not a feature flag (no
+    # OFF state -- there is no "old behavior" to revert to besides a smaller
+    # number), registered so the live value is visible at /admin/flags
+    # rather than only in a code comment. Unset/invalid falls back to 600.
+    ('SCAN_MAX_FETCH', 'int', None),
     # First-digest camp/school coverage gate (founder directive 2026-08-03,
     # after a hand audit caught real attribution bugs on two brand-new
     # signups). Default OFF. Graduates digest_qa_checks.check_camp_coverage
@@ -40987,6 +40994,13 @@ def admin_activity_routing_bench():
     Uses each case's own frozen family roster -- no real user data.
     Read-only: parses text and compares. Writes nothing, sends nothing.
     Costs one Claude call per case.
+
+    ASYNC (2026-08-08): this service runs a single gunicorn worker with no
+    thread pool, so 4 sequential Claude calls held the worker for the whole
+    run -- measured live at >75s, during which the site 502'd. This route
+    now only STARTS the bench (background thread, returns immediately) and
+    hands back a run_id; poll /admin/activity-routing/bench/status to read
+    the result. The worker is free again the instant this call returns.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -40995,9 +41009,33 @@ def admin_activity_routing_bench():
     import activity_routing_bench
     flag_arg = (request.args.get('flag') or '').strip().lower()
     force = {'off': False, '0': False, 'on': True, '1': True}.get(flag_arg, True)
-    return activity_routing_bench.run_bench(
+    run_id = activity_routing_bench.start_bench_async(
         only=(request.args.get('case') or '').strip() or None,
         force_flag=force)
+    return {
+        'ok': True,
+        'run_id': run_id,
+        'status': 'started',
+        'poll': f'/admin/activity-routing/bench/status?key=...&run_id={run_id}',
+    }
+
+
+@app.route('/admin/activity-routing/bench/status')
+def admin_activity_routing_bench_status():
+    """Poll a run started by /admin/activity-routing/bench. Returns
+    {'status': 'running'|'done'|'error', 'result': ..., 'elapsed_s': ...},
+    or 404 if run_id is unknown (expired -- only the last 20 runs are kept,
+    or the process restarted since the run started)."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import activity_routing_bench
+    run_id = (request.args.get('run_id') or '').strip()
+    status = activity_routing_bench.get_bench_status(run_id)
+    if status is None:
+        return {'ok': False, 'error': 'unknown_run_id'}, 404
+    return {'ok': True, **status}
 
 
 @app.route('/admin/sms/debug-last')
