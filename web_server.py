@@ -35314,11 +35314,23 @@ def admin_clean_pending_event(event_id):
 @app.route('/admin/send-digest/<email>')
 def admin_send_digest(email):
     """Trigger a digest for any user by email. Requires admin key.
-    Add ?sync=1 to run synchronously and see errors inline."""
+
+    Add ?unsafe_sync=1 to run in the request thread and see errors inline.
+    It is named that because it is: the full Gmail + Claude pipeline runs on
+    the ONE gunicorn sync worker, so nothing else — including Render's health
+    check — is served until it finishes. On 2026-08-05 that 502'd the whole
+    site. The old ?sync=1 spelling is refused with an explanation."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    # Refused BEFORE the job row and the provenance write, so a refusal
+    # leaves nothing behind to clean up.
+    if request.args.get('sync'):
+        return {'error': 'sync mode blocks the only web worker; use '
+                         'unsafe_sync=1 only if you accept a site-wide '
+                         'stall'}, 400
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -35388,8 +35400,9 @@ def admin_send_digest(email):
     # — a real preview email of the refreshed layout before any fleet flip.
     force_refresh = str(request.args.get('force_layout_refresh') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
-    # Sync mode: run in the request thread so errors are returned
-    if request.args.get('sync'):
+    # Sync mode: run in the request thread so errors are returned. Pins the
+    # single worker for the length of a full pipeline run — see the docstring.
+    if request.args.get('unsafe_sync'):
         try:
             from main import run_digest_for_user
             run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
