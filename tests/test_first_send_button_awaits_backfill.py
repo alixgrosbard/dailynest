@@ -305,6 +305,100 @@ class TestBackfillComplete:
         assert len(sends) == 1
 
 
+# ------------------------------------------- 1b. the dormant customer
+
+
+class TestDormantReturningCustomer:
+    """THE BLOCKER principal caught, and the reason this branch checks the
+    claim as well as the job rows.
+
+    `cleanup_old_records(days=30)` runs FLEET-WIDE after every delivery
+    (main.py) and hard-deletes digest_history AND digest_jobs past 30 days.
+    So a customer back from a summer pause has no history row, no
+    initial_scan row, and a mailbox — byte-for-byte a brand-new account by
+    every signal this route can see.
+
+    Without the claim check she would hit the never-ran branch on every
+    press, forever: firing is a no-op on a burned claim, so the initial_scan
+    row that would release her never appears. Her SCHEDULED digest keeps
+    working (the household gate only holds on status='running'), which is
+    exactly what would have made this silent.
+    """
+
+    def _dormant(self, db):
+        """No history, no jobs, tokens, and a first digest already claimed.
+
+        The claim is burned through the real `claim_first_digest`, which is
+        the only writer of that column (it is deliberately not in
+        update_user's allowed_fields), so the fixture is the state a real
+        account reaches rather than a hand-set column.
+        """
+        uid = _customer(db)
+        _tokens(db, uid)
+        assert db.claim_first_digest(uid) is True
+        return uid
+
+    def test_she_sends_instead_of_holding_forever(self, client, sends, fires,
+                                                  monkeypatch):
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = self._dormant(d)
+        _login(client, uid)
+
+        _post(client)
+
+        assert len(sends) == 1, (
+            'a returning customer whose rows aged out must not be mistaken '
+            'for a new account and held')
+        assert fires == [], (
+            'and firing would be a no-op on her burned claim, so it must not '
+            'be attempted')
+        assert _manual_jobs(d, uid), 'the ordinary manual job row is created'
+
+    def test_the_button_does_not_wedge_across_repeated_presses(self, client,
+                                                              sends,
+                                                              monkeypatch):
+        """The failure mode was permanent, not transient. Press it three
+        times over separate requests and every one must send."""
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = self._dormant(d)
+        _login(client, uid)
+
+        for _ in range(3):
+            _post(client)
+            # Between presses, land the send the captured thread never ran:
+            # mark the manual job finished and drop the history row. Both are
+            # pre-existing rate limiters (3-minute already-running, 5-minute
+            # resend), not what is under test.
+            with d._connection() as c:
+                c.execute("UPDATE digest_jobs SET status = 'success' "
+                          "WHERE user_id = ? AND trigger_source = 'manual'",
+                          (uid,))
+                c.execute("DELETE FROM digest_history WHERE user_id = ?",
+                          (uid,))
+
+        assert len(sends) == 3
+
+    def test_a_genuinely_new_account_is_still_held(self, client, sends, fires,
+                                                   monkeypatch):
+        """The claim check must not swallow the case the gate exists for.
+        Same shape as the dormant customer minus the claim."""
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _customer(d)
+        _tokens(d, uid)
+        _login(client, uid)
+
+        _post(client)
+
+        assert sends == []
+        assert fires == [(uid, 'connect_attach')]
+
+
 # --------------------------------------------------------- 1. the scope
 
 

@@ -9409,9 +9409,14 @@ def trigger_digest():
     # minutes to run (a thin first digest), the other had no backfill at all
     # and got "Quiet so far" over an inbox holding 150 kid-related emails.
     #
-    # Scope is the first-ever send and nothing else: `recent` above is the
-    # same digest_history read the sentinel uses, so anyone who has ever
-    # received a digest passes straight through, unread and unchanged.
+    # SCOPE, STATED HONESTLY: `recent` is the same digest_history read the
+    # sentinel uses, and that read only sees the LAST 30 DAYS.
+    # cleanup_old_records(days=30) runs FLEET-WIDE after every delivery
+    # (main.py) and hard-deletes both digest_history and digest_jobs past
+    # that cutoff, so "no digest_history row" means "nothing in 30 days",
+    # NOT "never received one". A customer back from a summer pause looks
+    # byte-for-byte like a brand-new account here — which is why the
+    # never-ran branch below also checks the claim before it holds.
     # Fail-open at every step — any error here sends exactly as today.
     if not recent:
         try:
@@ -9432,12 +9437,31 @@ def trigger_digest():
                           f"for user={user_id}: backfill still running")
                     flash(_wait_msg, 'success')
                     return redirect(url_for('dashboard'))
-                if _backfill is None and db.get_user_tokens(user_id):
-                    # The account has a mailbox nobody has ever scanned
-                    # (adopted before the fire above shipped, or any future
-                    # path that forgets to fire). Start the backfill she
-                    # should already have had; _fire_first_digest_async owns
-                    # the claim and the mailbox guard.
+                _claimed = None
+                if _backfill is None:
+                    _claimed = (db.get_user(user_id)
+                                or {}).get('first_digest_started_at')
+                if _backfill is None and _claimed:
+                    # DORMANT RETURNING CUSTOMER, not a new account. Her rows
+                    # were purged by the 30-day cleanup above, but the claim
+                    # on users.first_digest_started_at is permanent, so we
+                    # know she has been through this before. Firing would be
+                    # a no-op (claim_first_digest returns False), which means
+                    # no initial_scan row would ever appear and this branch
+                    # would hold her button on every press, forever. Send.
+                    # claim_first_digest's own docstring is the rule here:
+                    # a manual send "is a deliberate re-send and must always
+                    # be allowed."
+                    print(f"[first-send-button] user={user_id} has no recent "
+                          f"history but has already claimed a first digest "
+                          f"(dormant returning customer); sending as normal")
+                elif _backfill is None and db.get_user_tokens(user_id):
+                    # A mailbox nobody has ever scanned, with the claim still
+                    # unburned: genuinely new (adopted before the fire above
+                    # shipped, or any future path that forgets to fire).
+                    # Start the backfill she should already have had;
+                    # _fire_first_digest_async owns the claim and the mailbox
+                    # guard.
                     print(f"[first-send-button] no backfill has ever run for "
                           f"user={user_id}; starting one instead of sending")
                     _fire_first_digest_async(user_id,
@@ -35662,16 +35686,25 @@ def admin_initial_scan(email):
     Usage:
       /admin/initial-scan/<email>?key=...                # 30 days, async
       /admin/initial-scan/<email>?key=...&days=14        # custom window
-      /admin/initial-scan/<email>?key=...&sync=1         # block + see counts
+      /admin/initial-scan/<email>?key=...&unsafe_sync=1  # block + see counts
 
     Useful when a customer reports missing events from emails older than
     24 hours (e.g. they signed up after the email arrived, or a prior
     digest run failed silently).
+
+    unsafe_sync pins the ONE gunicorn sync worker for a full scan — at the
+    180-day end that is minutes of Gmail + Claude with nothing else served,
+    including Render's health check. Same retirement as /admin/send-digest.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    if request.args.get('sync'):
+        return {'error': 'sync mode blocks the only web worker; use '
+                         'unsafe_sync=1 only if you accept a site-wide '
+                         'stall'}, 400
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -35692,7 +35725,7 @@ def admin_initial_scan(email):
 
     user_id = user['id']
 
-    if request.args.get('sync'):
+    if request.args.get('unsafe_sync'):
         try:
             from main import run_initial_scan_for_user
             counts = run_initial_scan_for_user(user_id, hours_back=hours_back)
@@ -35840,11 +35873,18 @@ def admin_rescan_all():
 def admin_send_week_ahead(email):
     """Trigger a Week Ahead email for any user by email. Requires admin key.
     Add ?test=1 to prepend TEST to subject line.
-    Add ?sync=1 to run synchronously and see errors inline."""
+    Add ?unsafe_sync=1 to run in the request thread and see errors inline —
+    it pins the ONE gunicorn sync worker for a full pipeline run. Same
+    retirement as /admin/send-digest."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    if request.args.get('sync'):
+        return {'error': 'sync mode blocks the only web worker; use '
+                         'unsafe_sync=1 only if you accept a site-wide '
+                         'stall'}, 400
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -35855,7 +35895,7 @@ def admin_send_week_ahead(email):
     test_mode = request.args.get('test') == '1'
     job_id = db.create_digest_job(user_id, trigger_source='admin_week_ahead')
 
-    if request.args.get('sync'):
+    if request.args.get('unsafe_sync'):
         try:
             from main import run_week_ahead_for_user
             run_week_ahead_for_user(user_id, job_id=job_id, test_mode=test_mode)
