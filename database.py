@@ -566,6 +566,55 @@ def _dedup_resurrect_machine_hides_enabled() -> bool:
         .strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def _dedup_scope_asymmetry_guard_enabled() -> bool:
+    """Default-OFF flag (DEDUP_SCOPE_ASYMMETRY_GUARD). Closes the one
+    UNRECOVERABLE loss path in add_action_item's kid-scope dedup.
+
+    `_kid_scope_set` returns the EMPTY set for a generic label (blank /
+    Family / Unknown / Both), and every stage's cross-kid guard reads
+    `if _new_set and _row_set and _new_set.isdisjoint(_row_set): continue`.
+    With `_new_set` empty that guard CANNOT fire, so an unattributed incoming
+    row folds into any same-task/same-date row that names a specific kid.
+    The fold returns the EXISTING id, so the incoming row is never stored.
+    When the existing row is DISMISSED that is terminal:
+    `_maybe_resurrect_hidden_row` no-ops on `dismissed_at`, and the Hidden
+    footer query filters `dismissed_at IS NULL` — the item is never stored,
+    never hidden, never in the footer, never rendered. An unattributed row
+    silently inherits a specific kid's dismissal.
+
+    ON = skip the fold when ALL THREE hold: the incoming row has NO kid scope,
+    the existing row HAS one, and the existing row is dismissed. Both-generic
+    still folds (the genuine reminder-spam re-arrival case), kid-named into
+    kid-named is untouched, and a non-dismissed row still folds. Trades a
+    possible duplicate to-do for a possible disappearance; the North Star says
+    the loss is worse.
+
+    Read at call time so a Render env flip needs no redeploy. OFF =
+    byte-identical. Sunset: pure correctness floor — retire (make
+    unconditional, delete the flag) once ON two clean weeks with no rise in
+    duplicate-to-do reports."""
+    import os as _os
+    return (_os.environ.get('DEDUP_SCOPE_ASYMMETRY_GUARD', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _dedup_scope_asymmetry_blocks(new_set, row_set, row_dismissed_at) -> bool:
+    """True when the fold must be SKIPPED under DEDUP_SCOPE_ASYMMETRY_GUARD.
+
+    One predicate, shared by all three add_action_item dedup stages in BOTH
+    backends (database.py + database_pg.py), so the two can never drift on an
+    invariant whose entire failure mode is invisibility. Fully fail-open: any
+    error returns False (today's behavior, the fold proceeds)."""
+    try:
+        if not _dedup_scope_asymmetry_guard_enabled():
+            return False
+        return bool(not new_set and row_set and row_dismissed_at is not None)
+    except Exception as e:      # noqa: BLE001
+        print(f"[dedup] scope-asymmetry guard check failed (non-fatal, "
+              f"folding as before): exc_type={type(e).__name__} exc={e!r}")
+        return False
+
+
 def undated_event_persist_enabled() -> bool:
     """UNDATED_EVENT_PERSIST (default OFF). The one gate for the "shown once,
     then gone" class: when a guard cannot trust an event's date it strips the
@@ -8318,7 +8367,8 @@ class Database:
                     # overlapping sets OR either side generic; disjoint = skip.
                     _new_set = _kid_scope_set(child_name)
                     cursor.execute(
-                        """SELECT item_id, task, child_name FROM action_items
+                        """SELECT item_id, task, child_name, dismissed_at
+                             FROM action_items
                            WHERE user_id = ?
                              AND substr(coalesce(deadline, ''), 1, 10) = ?""",
                         (user_id, date_part),
@@ -8328,6 +8378,23 @@ class Database:
                             continue
                         _row_set = _kid_scope_set(row['child_name'])
                         if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                            continue
+                        # DEDUP_SCOPE_ASYMMETRY_GUARD (default OFF) — an
+                        # unattributed incoming row must never inherit a
+                        # specific kid's dismissal by folding into it. The
+                        # fold returns the existing id, so the incoming row
+                        # would never be stored, never hidden, and never
+                        # reach the Hidden footer (which filters
+                        # dismissed_at IS NULL): a silent, unrecoverable loss.
+                        if _dedup_scope_asymmetry_blocks(
+                                _new_set, _row_set, row['dismissed_at']):
+                            print(
+                                f"[add_action_item] scope-asymmetry guard: "
+                                f"NOT folding unattributed task={task!r} into "
+                                f"DISMISSED kid-named item_id={row['item_id']} "
+                                f"(kid_scope={sorted(_row_set)!r}) - storing "
+                                f"separately (exact-twin stage)"
+                            )
                             continue
                         print(
                             f"[add_action_item] exact-twin dedup: "
@@ -8361,7 +8428,8 @@ class Database:
                     _new_set = _kid_scope_set(child_name)
                     if date_part:
                         cursor.execute(
-                            """SELECT item_id, task, child_name FROM action_items
+                            """SELECT item_id, task, child_name, dismissed_at
+                                 FROM action_items
                                WHERE user_id = ?
                                  AND substr(coalesce(deadline, ''), 1, 10) = ?""",
                             (user_id, date_part),
@@ -8371,6 +8439,21 @@ class Database:
                                 continue
                             _row_set = _kid_scope_set(row['child_name'])
                             if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                                continue
+                            # DEDUP_SCOPE_ASYMMETRY_GUARD (default OFF) — see
+                            # the exact-twin stage above. Same unrecoverable
+                            # class: an unattributed bill must not inherit a
+                            # named kid's dismissal.
+                            if _dedup_scope_asymmetry_blocks(
+                                    _new_set, _row_set, row['dismissed_at']):
+                                print(
+                                    f"[add_action_item] scope-asymmetry guard: "
+                                    f"NOT folding unattributed task={task!r} "
+                                    f"into DISMISSED kid-named item_id="
+                                    f"{row['item_id']} "
+                                    f"(kid_scope={sorted(_row_set)!r}) - "
+                                    f"storing separately (amount stage)"
+                                )
                                 continue
                             print(
                                 f"[add_action_item] amount-signature dedup: "
@@ -8390,7 +8473,8 @@ class Database:
                 date_part = (deadline or '')[:10]
                 if date_part and normalized_new:
                     cursor.execute(
-                        """SELECT item_id, task, child_name FROM action_items
+                        """SELECT item_id, task, child_name, dismissed_at
+                             FROM action_items
                            WHERE user_id = ?
                              AND substr(coalesce(deadline, ''), 1, 10) = ?
                              AND item_type = ?""",
@@ -8413,6 +8497,21 @@ class Database:
                         # preserved. Moves strictly in the safe direction.
                         _row_set = _kid_scope_set(row['child_name'])
                         if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                            continue
+                        # DEDUP_SCOPE_ASYMMETRY_GUARD (default OFF) — see the
+                        # exact-twin stage above. This stage's own comment
+                        # already records the empty-scope hazard in the other
+                        # direction ("never disjoint-blocked"); this closes the
+                        # unrecoverable half of it.
+                        if _dedup_scope_asymmetry_blocks(
+                                _new_set, _row_set, row['dismissed_at']):
+                            print(
+                                f"[add_action_item] scope-asymmetry guard: "
+                                f"NOT folding unattributed task={task!r} into "
+                                f"DISMISSED kid-named item_id={row['item_id']} "
+                                f"(kid_scope={sorted(_row_set)!r}) - storing "
+                                f"separately (fuzzy stage)"
+                            )
                             continue
                         if _action_tasks_are_similar(
                             _normalize_event_title(existing_task),

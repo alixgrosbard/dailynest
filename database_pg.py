@@ -44,6 +44,10 @@ from database import (
     _pending_events_date_sql,
     _pending_events_title_sql,
     _kid_scope_set,
+    # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09): one predicate for both
+    # backends, so SQLite and Postgres cannot drift on an invariant whose
+    # entire failure mode is invisibility.
+    _dedup_scope_asymmetry_blocks,
     _extract_payment_amount,
     _action_tasks_are_similar,
     _derive_camp_from_programs,
@@ -2265,7 +2269,8 @@ class PostgresDatabase:
                     date_part = (deadline or '')[:10]
                     _new_set = _kid_scope_set(child_name)
                     cursor.execute(
-                        """SELECT item_id, task, child_name FROM action_items
+                        """SELECT item_id, task, child_name, dismissed_at
+                             FROM action_items
                            WHERE user_id = %s
                              AND substr(coalesce(deadline, ''), 1, 10) = %s""",
                         (user_id, date_part),
@@ -2275,6 +2280,21 @@ class PostgresDatabase:
                             continue
                         _row_set = _kid_scope_set(row['child_name'])
                         if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                            continue
+                        # DEDUP_SCOPE_ASYMMETRY_GUARD (default OFF) — SQLite
+                        # twin. An unattributed incoming row must never inherit
+                        # a specific kid's dismissal: the fold returns the
+                        # existing id, so the row is never stored, never
+                        # hidden, and never reaches the Hidden footer.
+                        if _dedup_scope_asymmetry_blocks(
+                                _new_set, _row_set, row['dismissed_at']):
+                            print(
+                                f"[add_action_item] scope-asymmetry guard: "
+                                f"NOT folding unattributed task={task!r} into "
+                                f"DISMISSED kid-named item_id={row['item_id']} "
+                                f"(kid_scope={sorted(_row_set)!r}) - storing "
+                                f"separately (exact-twin stage)"
+                            )
                             continue
                         print(
                             f"[add_action_item] exact-twin dedup: "
@@ -2293,7 +2313,8 @@ class PostgresDatabase:
                     _new_set = _kid_scope_set(child_name)
                     if date_part:
                         cursor.execute(
-                            """SELECT item_id, task, child_name FROM action_items
+                            """SELECT item_id, task, child_name, dismissed_at
+                                 FROM action_items
                                WHERE user_id = %s
                                  AND substr(coalesce(deadline, ''), 1, 10) = %s""",
                             (user_id, date_part),
@@ -2303,6 +2324,19 @@ class PostgresDatabase:
                                 continue
                             _row_set = _kid_scope_set(row['child_name'])
                             if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                                continue
+                            # DEDUP_SCOPE_ASYMMETRY_GUARD (default OFF) — see
+                            # the exact-twin stage above.
+                            if _dedup_scope_asymmetry_blocks(
+                                    _new_set, _row_set, row['dismissed_at']):
+                                print(
+                                    f"[add_action_item] scope-asymmetry guard: "
+                                    f"NOT folding unattributed task={task!r} "
+                                    f"into DISMISSED kid-named item_id="
+                                    f"{row['item_id']} "
+                                    f"(kid_scope={sorted(_row_set)!r}) - "
+                                    f"storing separately (amount stage)"
+                                )
                                 continue
                             print(
                                 f"[add_action_item] amount-signature dedup: "
@@ -2319,7 +2353,8 @@ class PostgresDatabase:
                 date_part = (deadline or '')[:10]
                 if date_part and normalized_new:
                     cursor.execute(
-                        """SELECT item_id, task, child_name FROM action_items
+                        """SELECT item_id, task, child_name, dismissed_at
+                             FROM action_items
                            WHERE user_id = %s
                              AND substr(coalesce(deadline, ''), 1, 10) = %s
                              AND item_type = %s""",
@@ -2330,6 +2365,18 @@ class PostgresDatabase:
                         existing_task = row['task'] or ''
                         _row_set = _kid_scope_set(row['child_name'])
                         if _new_set and _row_set and _new_set.isdisjoint(_row_set):
+                            continue
+                        # DEDUP_SCOPE_ASYMMETRY_GUARD (default OFF) — see the
+                        # exact-twin stage above.
+                        if _dedup_scope_asymmetry_blocks(
+                                _new_set, _row_set, row['dismissed_at']):
+                            print(
+                                f"[add_action_item] scope-asymmetry guard: "
+                                f"NOT folding unattributed task={task!r} into "
+                                f"DISMISSED kid-named item_id={row['item_id']} "
+                                f"(kid_scope={sorted(_row_set)!r}) - storing "
+                                f"separately (fuzzy stage)"
+                            )
                             continue
                         if _action_tasks_are_similar(
                             _normalize_event_title(existing_task),
