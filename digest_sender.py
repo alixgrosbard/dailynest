@@ -2048,6 +2048,28 @@ def _quiet_start_email_enabled() -> bool:
         not in ('0', 'false', 'no', 'off')
 
 
+def _quiet_start_requires_backfill_enabled() -> bool:
+    """QUIET_START_REQUIRES_BACKFILL — default OFF, read at call time.
+
+    ON: the quiet-start email may not claim "nothing needs you yet" unless
+    the account's 30-day backfill has actually COMPLETED. A real customer
+    got that email over an inbox holding 150 kid-related emails: her
+    backfill had never run at all, so the 24-hour scan behind the send found
+    nothing and the empty render looked like a quiet school, not an unread
+    mailbox. Never assert quiet before we have looked.
+
+    Deliberately still a guard here even though the manual-send path now
+    holds too (FIRST_SEND_BUTTON_AWAITS_BACKFILL): a SCHEDULED send can
+    still race a slow backfill, and this is the last point before the claim.
+
+    OFF is byte-identical. SUNSET: once ON 2 clean weeks, delete the flag
+    and make the guard unconditional — asserting quiet over an inbox nobody
+    has read has no legitimate use.
+    """
+    return (os.environ.get('QUIET_START_REQUIRES_BACKFILL', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _rerender_count_restore_enabled() -> bool:
     """RERENDER_COUNT_RESTORE_ENABLED — default OFF. Restores BOTH body-true
     survivor ledgers — _v2_rendered_op_rows (the row HTML strings) and
@@ -3450,6 +3472,34 @@ class DigestSender:
             # impression; don't hijack it.
             return False
 
+        # NEVER ASSERT QUIET BEFORE WE HAVE LOOKED (2026-08-09,
+        # QUIET_START_REQUIRES_BACKFILL, default OFF). "Nothing needs you
+        # yet" is a claim about her inbox, and the 24-hour scan behind this
+        # send is not evidence for it on a brand-new account — the 30-day
+        # backfill is. A real customer whose backfill had never run got this
+        # email over 150 kid-related emails. A backfill that FAILED is not
+        # evidence either, so only a completed one lifts the guard; the
+        # ordinary (empty) digest goes out in every other case, which is the
+        # send we would have made anyway.
+        if _quiet_start_requires_backfill_enabled():
+            try:
+                with self.db._connection() as _qs_conn:
+                    _done = _qs_conn.execute(
+                        "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                        "AND trigger_source = 'initial_scan' "
+                        "AND status = 'success' LIMIT 1",
+                        (self.user_id,)).fetchone()
+            except Exception as _qs_err:
+                print(f"[quiet-start] backfill check failed for user "
+                      f"{self.user_id} ({_qs_err!r}); sending the ordinary "
+                      f"digest")
+                return False
+            if not _done:
+                print(f"[quiet-start] declining for user {self.user_id}: no "
+                      f"completed 30-day backfill, so 'nothing needs you "
+                      f"yet' is not something we know")
+                return False
+
         # Claim LAST, so none of the fall-through cases above burn it.
         if not self.db.claim_quiet_start_email(self.user_id):
             return False
@@ -3782,6 +3832,26 @@ class DigestSender:
                 except Exception as _mf_err:
                     print(f"[manifest] quiet-start persist skipped "
                           f"(non-fatal): {_mf_err}")
+                # This branch returns above the pre-send safety gate, so the
+                # gate's first-digest AI review never runs and never consumes
+                # the pre-render pass's stashed findings. Those findings
+                # describe a render we just replaced. Drop them explicitly
+                # rather than leaving an orphan for the TTL to clear: an
+                # unconsumed stash is state nobody owns, and half-trusting it
+                # later is exactly the kind of thing that is safe only by
+                # accident today.
+                try:
+                    import digest_safety_gate as _dsg_qs
+                    _orphan = _dsg_qs.consume_first_digest_ai_findings(
+                        self.user_id)
+                    if _orphan is not None:
+                        print(f"[quiet-start] discarded {len(_orphan)} "
+                              f"pre-render AI finding(s) for user "
+                              f"{self.user_id}: they describe the digest this "
+                              f"email replaced")
+                except Exception as _st_err:
+                    print(f"[quiet-start] stash discard skipped (non-fatal): "
+                          f"{_st_err}")
                 return True
         except Exception as _qs_err:
             print(f"[quiet-start] skipped (non-fatal): {_qs_err}")
