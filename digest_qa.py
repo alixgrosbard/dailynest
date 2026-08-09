@@ -815,7 +815,12 @@ def _founder_action_items(reg_failing, novel, known, cov, stale_users,
 
     try:
         for s in (stale_users or []):
-            if not s.get('last_sent'):
+            # quiet_start exempts: the customer DID receive their first
+            # briefing (the quiet-start email) — it just isn't a
+            # digest_history row. Calling that "never gotten a digest" is
+            # the amycherie738 misread (2026-08-08). They stay visible in
+            # the Details staleness list, correctly labeled, not here.
+            if not s.get('last_sent') and not s.get('quiet_start'):
                 items.append({
                     'kind': 'never_onboarded',
                     'text': (f"{_short_user(s.get('user'))} has never "
@@ -1121,7 +1126,17 @@ def build_qa_report(date_str, reviewed, coverage_findings,
         lines.append("No digest sent recently (worth checking why):")
         for s in stale[:_SECTION_CAP]:
             last = s.get("last_sent")
-            detail = f"last digest {last}" if last else "never received one"
+            qs = s.get("quiet_start")
+            if last:
+                detail = f"last digest {last}"
+            elif qs:
+                # A quiet-start briefing IS a received email — never report
+                # this customer as dark. Still listed here (no FULL digest
+                # yet is worth a look), but named for what it is.
+                detail = (f"quiet-start briefing sent {qs}; "
+                          "no full digest yet")
+            else:
+                detail = "never received one"
             lines.append(f"  - {_short_user(s.get('user'))}: {detail}")
         extra = len(stale) - _SECTION_CAP
         if extra > 0:
@@ -1300,8 +1315,20 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             # instead in the morning report's DIGESTS WITHHELD roll-up.
             continue
         else:
+            # QUIET-START AWARENESS (founder, 2026-08-08: the nightly report
+            # called amycherie738 "never gotten a digest" hours after we
+            # emailed her the quiet-start briefing). A quiet-start send
+            # deliberately writes no digest_history row, so judging "ever
+            # received" off digest_history alone misreads every quiet-start
+            # customer as dark. Carry the users.quiet_start_email_sent_at
+            # stamp so the report can say what actually happened.
+            qs_label = None
+            if row is None:
+                qs_at = (u.get('quiet_start_email_sent_at') or '')
+                if str(qs_at).strip():
+                    qs_label = digest_date_label(qs_at)
             stale_candidates.append(
-                (u, digest_date_label(sent_at) if row else None))
+                (u, digest_date_label(sent_at) if row else None, qs_label))
 
     # --- Household-aware staleness resolution (Fix 2, 2026-07-07) ---
     # A partner in a paired household doesn't have their OWN digest_history
@@ -1312,8 +1339,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     # stale-looking user is reclassified as COVERED (omitted from the report)
     # when their household PRIMARY sent within the window; only a genuine
     # silence — the primary stopped too, or a solo user — stays flagged.
-    stale_users = []         # [{user, last_sent}] — genuine silences only
-    for u, last_label in stale_candidates:
+    stale_users = []         # [{user, last_sent, quiet_start}] — genuine silences only
+    for u, last_label, qs_label in stale_candidates:
         email = (u.get("email") or "").strip()
         hh = u.get("household_id")
         role = (u.get("role") or "").strip().lower()
@@ -1329,7 +1356,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
             # Fully covered via the household primary — omit from the report so
             # it never reads as a silence. (The partner's copy went out.)
             continue
-        stale_users.append({"user": email, "last_sent": last_label})
+        stale_users.append({"user": email, "last_sent": last_label,
+                            "quiet_start": qs_label})
 
     # --- Sampling pools (recent-digest users only) ---
     new = [u["email"] for u in users
