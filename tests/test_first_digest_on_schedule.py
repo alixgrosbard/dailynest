@@ -169,6 +169,12 @@ class TestFireFirstDigest:
     def _user(self, temp_db, email='fire@example.com', gid='g-fire'):
         uid = temp_db.create_user(email, gid, 'Fire')
         _mint_tokens(temp_db, uid)
+        # A first digest fires only for an ONBOARDED account (2026-08-09):
+        # the scan matches against registered children, so the seam in
+        # _fire_first_digest_async refuses before onboarding completes. Every
+        # real caller is post-onboarding; this fixture was simply missing the
+        # flag. See tests/test_first_digest_needs_onboarding.py.
+        temp_db.update_user(uid, onboarding_complete=1)
         return uid
 
     def test_flag_off_instant_send_flow_unchanged(self, app, temp_db,

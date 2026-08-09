@@ -61,6 +61,11 @@ class TestFirstDigestHelperSingleFire:
             conn.execute(
                 "INSERT INTO user_tokens (user_id, access_token, refresh_token) "
                 "VALUES (?, ?, ?)", (uid, 'a', 'r'))
+        # Same reasoning one layer on (2026-08-09): a user who reaches the
+        # fire has also COMPLETED onboarding, because the scan matches
+        # against her registered children. Setting the flag keeps this test
+        # about the single-fire claim.
+        temp_db.update_user(uid, onboarding_complete=1)
 
         web_server._fire_first_digest_async(uid)
         web_server._fire_first_digest_async(uid, source='billing_success')

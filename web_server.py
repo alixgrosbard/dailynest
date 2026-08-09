@@ -2985,6 +2985,45 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
         # Fail OPEN. A read failure here must not cost a real customer her
         # first digest; the pipeline itself handles a missing mailbox.
         print(f"[FirstDigest] mailbox check failed for user={user_id}: {e!r}")
+    # NO KIDS, NO BACKFILL (2026-08-09). A mailbox is not enough: the scan
+    # matches against the parent's registered children, so firing before
+    # onboarding is complete runs a 30-day scan with no kid names, finds
+    # almost nothing, and STILL completes status='success'. That success row
+    # is what later lifts the quiet-start guard, so the kid-less scan is not
+    # merely wasted — it is what hands her "Quiet so far" over a real unread
+    # inbox once she finishes setting up. Exactly the failure this work
+    # exists to end.
+    #
+    # AT THE SEAM, NOT AT THE CALL SITES. Two different doors reach here with
+    # an abandoned signup: adoption (she ignored the mailed link and came
+    # back through Google) and the mailed connect link itself, which /start
+    # re-sends to ANY unclaimed row under reason='resume_unclaimed' —
+    # including one abandoned at the kids screen. There is no ordering
+    # guarantee on either. Guarding here covers both, and any future caller.
+    #
+    # No-op for every existing caller: /onboard/schedule and the card-free
+    # branch both run after this route sets onboarding_complete=1,
+    # /billing/success is always post-onboarding, and the manual-send path is
+    # behind @onboarding_required.
+    #
+    # Ahead of claim_first_digest for the same reason as the mailbox check:
+    # skipping must not burn the claim, because /onboard/schedule fires it
+    # for real the moment she finishes.
+    try:
+        if not (db.get_user(user_id) or {}).get('onboarding_complete'):
+            print(f"[FirstDigest] skipped for user={user_id} "
+                  f"(source={source}): onboarding not complete, no kids to "
+                  f"scan against yet")
+            return
+    except Exception as e:
+        # Fail CLOSED, deliberately unlike the mailbox check above. There a
+        # read error costs nothing (the pipeline handles a missing mailbox);
+        # here it would run the kid-less scan whose success row is the whole
+        # defect. Closed is also recoverable: the claim is untouched, so
+        # /onboard/schedule or /billing/success fires it properly later.
+        print(f"[FirstDigest] onboarding check failed for user={user_id}, "
+              f"skipping (claim left unburned): {e!r}")
+        return
     # Atomic single-fire claim — only one caller per user proceeds.
     if not db.claim_first_digest(user_id):
         return
@@ -3213,28 +3252,18 @@ def auth_callback():
         # purpose: a new one would re-open the multi-identity watchdog race
         # the first-touch redesign closed.
         #
-        # ONBOARDING-COMPLETE IS REQUIRED, and it is not belt-and-braces.
-        # _fire_first_digest_async guards on a MAILBOX, not on kids — there
-        # is no onboarding check anywhere inside it. Adoption has no ordering
-        # guarantee (is_connect_attach does: the link is only mailed after
-        # kids and schedule are saved), so a parent who quit at the kids
-        # screen and came back through Google would fire a 30-day backfill
-        # with ZERO children on file. It would scan against no kid names,
-        # find almost nothing, and still complete status='success' — and that
-        # success row is precisely what lifts the quiet-start guard later,
-        # which would hand her "Quiet so far" over a real unread inbox once
-        # she finished setting up. That is the exact failure this whole
-        # branch exists to end, re-created through a new door.
-        #
-        # Nothing is lost by waiting: /onboard/schedule already fires on
-        # completion, with her kids in place. If she never finishes, she was
-        # never getting a digest.
+        # An abandoned signup (no kids yet) must NOT start a backfill here.
+        # That guard lives inside _fire_first_digest_async, next to the
+        # mailbox guard, because adoption is not the only door into it: the
+        # mailed connect link is re-sent to any unclaimed row by /start's
+        # resume_unclaimed branch and reaches the same fire. One seam covers
+        # both, so there is deliberately no onboarding check at this call
+        # site to drift out of sync with it.
         #
         # Routing is untouched — the branches below still decide where she
         # lands.
         try:
             if (result.get('is_adopted')
-                    and result.get('onboarding_complete')
                     and _adopted_account_first_digest_fire_enabled()):
                 _fire_first_digest_async(result.get('user_id'),
                                          source='connect_attach')

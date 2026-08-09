@@ -499,6 +499,13 @@ class TestNoDigestWithoutAMailbox:
             conn.execute(
                 "INSERT INTO user_tokens (user_id, access_token, refresh_token) "
                 "VALUES (?, ?, ?)", (uid, 'a', 'r'))
+        # A mailbox is necessary but no longer sufficient (2026-08-09): the
+        # fire also requires completed onboarding, because the scan matches
+        # against registered children. This test is about the MAILBOX gate,
+        # so onboarding is satisfied here to keep it that way. The
+        # no-kids-no-backfill rule has its own file,
+        # tests/test_first_digest_needs_onboarding.py.
+        d.update_user(uid, onboarding_complete=1)
         fired = []
         monkeypatch.setattr(web_server.threading, 'Thread',
                             lambda *a, **kw: fired.append(kw) or _NullThread())
