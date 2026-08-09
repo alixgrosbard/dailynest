@@ -38234,6 +38234,22 @@ _KNOWN_FLAGS = (
     # Parse-layer sibling of DISTINCT_DAY_MERGE_ABSTAIN. Measure on the
     # September class audit before flipping.
     ('DEDUP_CROSS_DATE_GUARD', 'bool', None),
+    # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09, default OFF,
+    # database._dedup_scope_asymmetry_guard_enabled). _kid_scope_set returns
+    # the EMPTY set for a generic label, so add_action_item's cross-kid
+    # disjointness guard cannot fire and an unattributed row folds into any
+    # same-task/same-date twin. The fold returns the EXISTING id, so folding
+    # into a DISMISSED twin means the incoming row is never stored, never
+    # hidden and never reaches the Hidden footer (which filters dismissed_at
+    # IS NULL) — a silent, UNRECOVERABLE loss, the cardinal-sin class. ON,
+    # that one fold is skipped (empty incoming scope + named existing scope +
+    # existing row dismissed); both-generic still folds and kid-named into
+    # kid-named is untouched. All three stages, both backends. MUST BE ON
+    # BEFORE PROMOTION_RESPECTS_ABSTENTION, which enlarges the unattributed
+    # population that can hit this path. SUNSET: pure correctness floor —
+    # retire (make unconditional, delete the flag) once ON two clean weeks
+    # with no rise in duplicate-to-do reports.
+    ('DEDUP_SCOPE_ASYMMETRY_GUARD', 'bool', None),
     ('CAMP_ACTION_REQUIRED_EXTRACTION', 'bool', None),
     ('CAMP_EXTRACTION_FALLBACK', 'bool', None),
     # THREE-state (off / allowlist / fleet), not a bool — see _ENUM_FLAGS.
@@ -38338,6 +38354,43 @@ _KNOWN_FLAGS = (
     # distribution on /admin/digest-audit, then delete the flag and the old
     # clause together.
     ('ACTIVITY_ROUTING_AGE_BOUND', 'bool', None),
+    # THE PROMOTION GATE (2026-08-09, Item 1). Three promotion enforcers in
+    # claude_parser promote a generic-attribution item to a specific kid on a
+    # SINGLE keyword match with no age or audience check, unconditionally for
+    # every user. Bench-proven: the raw model correctly returned Unknown for a
+    # "USTA 10 & Under tournament" on an 8th-grader and the override promoted
+    # it anyway. ON, a deliberate model abstention is never overruled by a
+    # keyword; promotion may only FILL a genuinely blank attribution. One
+    # shared gate (attribution_rules.model_abstained) used by school
+    # promotion, sender history, activity routing and the shared-camp fanout;
+    # _enforce_title_name_routing is deliberately NOT gated (a registered kid's
+    # own name in the title is the highest-confidence signal in the file).
+    # OFF still stamps the provenance marker and still EVALUATES the gate, to
+    # log would-withhold counts by source and by the model's own word — that
+    # number is what decides Policy A vs B. FLIP ORDER: turn
+    # DEDUP_SCOPE_ASYMMETRY_GUARD on FIRST (it closes the one unrecoverable
+    # path a de-promoted item can take) and SHARED_PROGRAM_CONTEXT second.
+    # SUNSET: retire once ON two clean weeks with the bench green and the harm
+    # channel flat (no rise in family_noise + judge_relevance hide volume, no
+    # rise in the exact-twin dedup fold rate), then delete the flag and the
+    # ('', 'family', 'unknown') trigger triple in all three enforcers.
+    ('PROMOTION_RESPECTS_ABSTENTION', 'bool', None),
+    # SHARED_PROGRAM_CONTEXT (2026-08-09, Item 2). The child profiles block
+    # never emitted children.camp or the inbox-detected programs, so the model
+    # could not fan an all-campers email out to every attending kid: it was
+    # never told who attends what. ON adds a per-kid typed camp/programs part,
+    # a household-level detected_camps roster explicitly marked as NOT knowing
+    # which child attends (per-USER data must never become a hard per-kid
+    # claim), and one shared-programme fan-out sentence appended inside the
+    # ACTIVITY_ROUTING_AGE_BOUND ON branch. Prompt-only; OFF = byte-identical.
+    # Ships WITH PROMOTION_RESPECTS_ABSTENTION: Item 1 stops the pipeline
+    # rescuing a model abstention, and this failure class IS a model abstention
+    # on genuine kid content, so Item 1 alone makes shared-program families
+    # worse. SUNSET: retire once ON two clean weeks with the bench's
+    # shared_camp_all_campers_control green and no rise in multi-kid
+    # over-attribution on /admin/digest-audit, then fold into the
+    # unconditional prompt.
+    ('SHARED_PROGRAM_CONTEXT', 'bool', None),
     # render
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),

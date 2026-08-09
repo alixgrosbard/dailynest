@@ -1,0 +1,188 @@
+{
+  "action_items": [
+    {
+      "child": "Luca",
+      "deadline": "2026-08-18",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "task": "Return the Fieldston media consent form",
+      "thread_id": "th-1",
+      "urgency": "normal"
+    },
+    {
+      "child": "Luca",
+      "deadline": "2026-08-19",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "task": "Pay the Fieldston tennis clinic fee of $35.00",
+      "thread_id": "th-1",
+      "urgency": "normal"
+    },
+    {
+      "child": "Luca",
+      "deadline": "2026-08-20",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "task": "Sign up for the Brownstone book fair shift",
+      "thread_id": "th-1",
+      "urgency": "normal"
+    },
+    {
+      "child": "Luca",
+      "deadline": "2026-08-21",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "task": "Pack ballet shoes",
+      "thread_id": "th-1",
+      "urgency": "normal"
+    }
+  ],
+  "class_life": [],
+  "entities": [],
+  "events": [
+    {
+      "child": "Luca",
+      "date": "2026-08-20",
+      "description": "All families welcome.",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "start_time": "18:00",
+      "thread_id": "th-1",
+      "title": "Fieldston Art Show"
+    },
+    {
+      "child": "Luca",
+      "date": "2026-08-22",
+      "description": "",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "start_time": "12:00",
+      "thread_id": "th-1",
+      "title": "Fieldston Fall Picnic"
+    },
+    {
+      "child": "Family",
+      "date": "2026-08-23",
+      "description": "",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "start_time": "09:00",
+      "thread_id": "th-1",
+      "title": "Brownstone School Open House"
+    },
+    {
+      "child": "Luca",
+      "date": "2026-08-21",
+      "description": "",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "start_time": "17:00",
+      "thread_id": "th-1",
+      "title": "Ballet recital"
+    }
+  ],
+  "items_to_bring": [
+    {
+      "child": "Luca",
+      "date": "2026-08-20",
+      "gmail_id": "gm-1",
+      "item": "Water bottle for the Fieldston field day",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    },
+    {
+      "child": "Luca",
+      "date": "2026-08-21",
+      "gmail_id": "gm-1",
+      "item": "Sunscreen for Camp Birchwood",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    },
+    {
+      "child": "Luca",
+      "date": "2026-08-22",
+      "gmail_id": "gm-1",
+      "item": "A dish for the Brownstone potluck",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    },
+    {
+      "child": "Luca",
+      "date": "2026-08-23",
+      "gmail_id": "gm-1",
+      "item": "Ballet leotard",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    }
+  ],
+  "kid_profile_signals": [],
+  "media_links": [],
+  "notable_announcements": [],
+  "recap_magazine_headline": "",
+  "schedule_changes": [
+    {
+      "change": "Early dismissal at Fieldston",
+      "child": "Luca",
+      "date": "2026-08-24",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    },
+    {
+      "change": "Brownstone late start",
+      "child": "Luca",
+      "date": "2026-08-25",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    },
+    {
+      "change": "Camp Birchwood bus delayed",
+      "child": "Luca",
+      "date": "2026-08-26",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    },
+    {
+      "change": "Ballet class moved to Thursday",
+      "child": "Luca",
+      "date": "2026-08-27",
+      "gmail_id": "gm-1",
+      "source_sender": "Fieldston News <news@ecfs.org>",
+      "source_subject": "Fieldston Art Show and tennis clinic",
+      "source_subject_full": "Fieldston Art Show and tennis clinic",
+      "thread_id": "th-1"
+    }
+  ]
+}
