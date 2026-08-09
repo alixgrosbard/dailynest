@@ -2041,6 +2041,35 @@ def _onboard_required_fields_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _adopted_account_first_digest_fire_enabled() -> bool:
+    """Default-OFF (ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE). On = an ADOPTED
+    account (email-first signup who never clicked the mailed connect link and
+    came back through the ordinary Google door, auth._adopt_unclaimed_account)
+    fires the first-digest pipeline at callback, exactly like the
+    is_connect_attach path. Off = today's behavior, which fires nothing: no
+    30-day backfill, no new-signup alert, and her first "Send Digest Now"
+    reads a 24-hour window of an account nobody has scanned.
+
+    SUNSET: pure bug fix. Once ON two clean weeks, delete the flag and make
+    the fire unconditional."""
+    return (os.environ.get('ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _first_send_button_awaits_backfill_enabled() -> bool:
+    """Default-OFF (FIRST_SEND_BUTTON_AWAITS_BACKFILL). On = the dashboard
+    "Send Digest Now" button refuses to build a customer's FIRST-EVER digest
+    while her 30-day backfill is still running (thin digest) or has never run
+    at all (false "Quiet so far"), and instead tells her the first briefing is
+    coming. Existing customers — anyone with a digest_history row — are never
+    affected. Off = byte-identical to today.
+
+    SUNSET: once ON two clean weeks with no founder complaint about the flash
+    message, delete the flag and make it the default."""
+    return (os.environ.get('FIRST_SEND_BUTTON_AWAITS_BACKFILL', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _grade_advance_prompt_enabled() -> bool:
     """Default-OFF (GRADE_ADVANCE_PROMPT). On = the fall grade-advance dashboard
     banner renders during the Aug 20–Sep 15 window. Never silent-advances —
@@ -3137,6 +3166,30 @@ def auth_callback():
         # they inherit the inviter's digest, not a fresh first send.
         if result.get('is_partner_pair'):
             return redirect(url_for('pair_youre_in'))
+
+        # ADOPTED ACCOUNT (ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE, default OFF).
+        # She typed her address at /start, ignored the mailed connect link,
+        # and came back through the ordinary Google door — so
+        # _adopt_unclaimed_account took over her half-finished row. That is
+        # the same "the account first HAS an inbox" moment the mailed link
+        # reports as is_connect_attach, but this branch fired nothing: no
+        # 30-day backfill, no NewSignup alert. Her next "Send Digest Now"
+        # then read a 24-hour window of an inbox nobody had scanned and
+        # (2026-08-08, a real customer) mailed "Quiet so far" over 150
+        # kid-related emails. Same source string as the mailed-link path on
+        # purpose: a new one would re-open the multi-identity watchdog race
+        # the first-touch redesign closed. The mailbox guard, the atomic
+        # claim and the alert all live inside _fire_first_digest_async, so
+        # there is nothing to duplicate here. Routing is untouched — the
+        # branches below still decide where she lands.
+        try:
+            if (result.get('is_adopted')
+                    and _adopted_account_first_digest_fire_enabled()):
+                _fire_first_digest_async(result.get('user_id'),
+                                         source='connect_attach')
+        except Exception as _ad_err:
+            print(f"[FirstDigest] adopted-account fire failed "
+                  f"(non-fatal): {_ad_err!r}")
         # No welcome digest here anymore. The first ('sample') digest now
         # fires at the END of onboarding (see _fire_first_digest_async, called
         # from /onboard/schedule), once the parent's kids are set up — so the
@@ -39119,6 +39172,39 @@ _KNOWN_FLAGS = (
     #   SUNSET: none — this is the on/off switch for a founder-facing email,
     #   a permanent operational control, not a rollout flag.
     ('MORNING_REPORT_ENABLED', 'bool', None),
+    # FIRST-SEND QUALITY (2026-08-09). Three independent default-OFF flags
+    # closing the two ways a customer's FIRST digest could reach her without
+    # the first-digest AI review ever evaluating it. Deliberately NOT chained
+    # to each other or to FIRST_DIGEST_AI_REVIEW_ENABLED: each fixes a
+    # distinct hole and each is useful alone.
+    #   ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE — an email-first signup who never
+    #     clicked the mailed connect link and returned through the ordinary
+    #     Google door is ADOPTED (auth._adopt_unclaimed_account) and today
+    #     fires NOTHING: no 30-day backfill, no new-signup alert. On = the
+    #     callback fires _fire_first_digest_async(source='connect_attach'),
+    #     the same call the mailed-link path makes at the same moment.
+    #     SUNSET: pure bug fix — once ON 2 clean weeks, delete the flag and
+    #     make the fire unconditional.
+    #   FIRST_SEND_BUTTON_AWAITS_BACKFILL — /trigger-digest ("Send Digest
+    #     Now") calls run_digest_for_user directly and so bypasses the
+    #     readiness gate in run_digest_for_household. On = for a customer
+    #     with NO digest_history, a running backfill holds the send (flash,
+    #     no job) and a never-run backfill starts one. Existing customers
+    #     are untouched; every check fails open to sending.
+    #     SUNSET: once ON 2 clean weeks with no complaint about the flash
+    #     copy, delete the flag and make it the default.
+    #   QUIET_START_REQUIRES_BACKFILL — the quiet-start email may not claim
+    #     "nothing needs you yet" for an account whose 30-day backfill has
+    #     not COMPLETED, because we have not actually looked yet (a real
+    #     customer got it over an inbox holding 150 kid emails). On = no
+    #     completed initial_scan job means quiet-start declines and the
+    #     ordinary empty-digest handling runs.
+    #     SUNSET: same as above — once ON 2 clean weeks, delete the flag and
+    #     make the guard unconditional; asserting quiet before reading the
+    #     mailbox has no legitimate use.
+    ('ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE', 'bool', None),
+    ('FIRST_SEND_BUTTON_AWAITS_BACKFILL', 'bool', None),
+    ('QUIET_START_REQUIRES_BACKFILL', 'bool', None),
 )
 
 
