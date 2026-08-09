@@ -15,9 +15,39 @@ grades the PRODUCTION record itself:
 
 The return dict is shaped EXACTLY like sim_september.run_september_sim's
 return — every key weekly_number.run_account reads is present with the same
-meaning — so the Phase 3 repoint of the weekly number is an import swap, not
-a rewrite. tests/test_census_grader.py drives weekly_number.run_account with
+meaning. tests/test_census_grader.py drives weekly_number.run_account with
 this grader as run_sim to pin that contract.
+
+*** PHASE 3 IS NOT A BARE IMPORT SWAP. *** The key CONTRACT holds, but three
+values are structurally wrong for THIS basis and a literal swap would publish
+them as if measured (principal review 2026-08-09, verified by reproduction):
+
+  1. TRAY. tray_json rows are not surfaced, so window_trayed is always 0 and
+     tray_rate is a hard 0.0 FLOAT (not None) — tray_rate_exceeded can never
+     fire. weekly_number.py:986-994 prints "TRAY (A2, exit criterion 2): 0%",
+     a measured-looking zero for an unmeasured quantity, which DISARMS the
+     very alarm A2 exists to arm. This is not merely harsh-on-recall: it is
+     harsh on recall (a trayed item scores 0.5 instead of A2's 0.75) AND
+     flattering on the guard, simultaneously. Not structurally blocked:
+     digest_sender.py:3615-3617 already stamps source_email_id on tray rows,
+     so the join key exists. Phase 3 must either surface trayed rows or make
+     the report print "tray not measured on this basis" with
+     tray_rate_exceeded = None.
+  2. CAPTURE AUDIT. capture_audit.ran=False does NOT survive weekly_number.pool()
+     (pooled keys are dropped_total / sampled / sampled_with_real_items /
+     estimated_dropped_emails_with_items only), and build_report_email never
+     reads 'ran' or 'reason' — so the report prints "ESTIMATE: 0 dropped
+     emails with real items", affirmatively false-flattering on the one
+     number that exists to expose silent drops.
+  3. A-7 RECEIPTS. run_account reads neither uncertainty_resolutions nor
+     unmatched_manifest_rows, so the honesty accounting below reaches nobody.
+
+Two known instrument artifacts, both in the harsh direction, both worth
+fixing before a census number is quoted: _row_identity includes the source-id
+tuple, so a folded item whose id set grows across days can survive dedupe
+twice (phantom EXTRA_ITEM); and a manifest row with NO source ids at all is
+counted 'pre-window sourced' and never charged, though an untraceable
+delivered row is exactly what this basis should be best at charging.
 
 SCOPE LIMITS (honest, by construction — do not paper over these):
 
