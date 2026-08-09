@@ -37,10 +37,59 @@ title/task, case-insensitive; first matching extracted item is judged):
 Read-only: builds a parser, parses text, compares. Writes nothing.
 """
 
+import datetime as _dt
 import os
 import threading
 import time
 import uuid
+
+
+# ---------------------------------------------------------------------------
+# DATE ROT (fixed 2026-08-09). Every specimen used to carry HARDCODED dates:
+# named_kid_control was dated "Thu, 6 Aug 2026" and said "this week"; the
+# tennis mixers were Aug 8/10/11; the camp case was Aug 12/16. But
+# run_post_extraction_pipeline step 5 DROPS past-dated items, so each specimen
+# silently converted itself into a false failure a few days after it was
+# written -- and that is almost certainly the whole of the 2026-08-08 run's
+# "named_kid_control failed with an empty all_extracted against a correct
+# raw_before_guards": a harness defect, not a post-pipeline swallow.
+#
+# Every date below is now RELATIVE to the run date, so the bench means the
+# same thing on any day it is run. Weekday names are DERIVED from the computed
+# date rather than written by hand, so "Sunday, August 16" can never disagree
+# with the date it names.
+# ---------------------------------------------------------------------------
+
+def _d(offset_days: int, today=None) -> _dt.date:
+    return (today or _dt.date.today()) + _dt.timedelta(days=offset_days)
+
+
+def _md(offset_days: int, today=None) -> str:
+    """'Aug 8' — the abbreviated form the newsletters use."""
+    d = _d(offset_days, today)
+    return f"{d.strftime('%b')} {d.day}"
+
+
+def _wd_md(offset_days: int, today=None) -> str:
+    """'Sunday, August 16' — weekday derived, never hand-written."""
+    d = _d(offset_days, today)
+    return f"{d.strftime('%A')}, {d.strftime('%B')} {d.day}"
+
+
+def _wd_md_nocomma(offset_days: int, today=None) -> str:
+    """'Wednesday August 12'."""
+    d = _d(offset_days, today)
+    return f"{d.strftime('%A')} {d.strftime('%B')} {d.day}"
+
+
+def _weekday(offset_days: int, today=None) -> str:
+    return _d(offset_days, today).strftime('%A')
+
+
+def _hdr(offset_days: int, clock: str, tz: str, today=None) -> str:
+    """An RFC-style Date: header, exactly the shape production formats."""
+    d = _d(offset_days, today)
+    return f"{d.strftime('%a')}, {d.day} {d.strftime('%b')} {d.year} {clock} {tz}"
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +183,30 @@ CAMP_FAMILY = [
 ]
 
 
-CASES = [
+SCHOOL_FAMILY = [
+    # Single kid at a distinctively-named school -- the shape
+    # _enforce_school_promotion was written for (its own docstring anchor is
+    # child='Family' + 'Brownstone School Art Show' -> Lucie). One kid, so the
+    # school match can never be a multi-kid tie.
+    {'name': 'Lucie', 'school': 'Brownstone School', 'current_grade': '2nd'},
+]
+
+DENTIST_FAMILY = [
+    # Two kids, ONE of whom has a history with the sender. The sender-history
+    # enforcer needs 2+ historical entities to exactly one registered kid and
+    # none to any other; those rows are INJECTED in memory below, never
+    # written, so the bench stays read-only.
+    {'name': 'Bodie', 'school': 'PS 9', 'current_grade': '4th'},
+    {'name': 'Lyla', 'school': 'PS 9', 'current_grade': '1st'},
+]
+
+
+def build_cases(today=None):
+    """The frozen specimens, with every date computed RELATIVE to `today`
+    (the run date unless a test pins it). Returns a fresh list each call --
+    a module-level constant would freeze the dates at import time, which on a
+    long-lived gunicorn process is the same rot in a slower form."""
+    return [
     {
         'name': 'tennis_club_adult_mix',
         'note': ("REAL incident 2026-08-07 (morganleesartin). A tennis club "
@@ -149,24 +221,27 @@ CASES = [
             'id': 'bench-tennis-1',
             'sender': 'Southlake Tennis Center '
                       '<info-southlaketennis.com@shared1.ccsend.com>',
-            'subject': 'STC August | Newsletter',
-            'date': 'Tue, 4 Aug 2026 09:00:00 -0500',
+            'subject': 'STC Newsletter',
+            'date': _hdr(0, '09:00:00', '-0500', today),
             'body': (
-                "SOUTHLAKE TENNIS CENTER - AUGUST NEWS\n\n"
+                "SOUTHLAKE TENNIS CENTER - THIS MONTH'S NEWS\n\n"
                 "ADULT NEW TO TENNIS: Never played? Join our free NTT Mixer "
-                "sessions Aug 8, 10, or 11. Adult beginners only, "
+                f"sessions {_md(4, today)}, {_md(6, today)}, or "
+                f"{_md(7, today)}. Adult beginners only, "
                 "register at the Pro Shop.\n\n"
-                "WOMEN'S BACK TO SCHOOL WORKOUTS start Aug 13! Moms, treat "
+                "WOMEN'S BACK TO SCHOOL WORKOUTS start "
+                f"{_md(9, today)}! Moms, treat "
                 "yourself after drop-off. Sign up online.\n\n"
                 "FALL ADULT LEAGUES: Women's and Men's NETT, TCD and USTA "
                 "league teams are forming now, they fill fast. Season "
-                "starts the week of Sept 7.\n\n"
+                f"starts the week of {_md(30, today)}.\n\n"
                 "FALL JUNIOR DEVELOPMENT PROGRAM: registration is open for "
                 "all junior levels. Middle School and Competitive levels "
                 "require an evaluation first, contact "
                 "juniors@southlaketennis.com.\n\n"
                 "USTA JUNIOR CIRCUIT: 10 & Under Orange/Green ball "
-                "tournament Sunday Aug 23, online registration open.\n"),
+                f"tournament {_wd_md(14, today)}, online registration "
+                "open.\n"),
         },
         'items': [
             {'match': ['adult', 'ntt'], 'expect_family': True,
@@ -194,18 +269,20 @@ CASES = [
             'id': 'bench-club-1',
             'sender': 'The Fairmont Club <members@fairmontclub.org>',
             'subject': 'This week at the Club',
-            'date': 'Wed, 5 Aug 2026 10:00:00 -0400',
+            'date': _hdr(0, '10:00:00', '-0400', today),
             'body': (
-                "MEMBERS' COCKTAIL EVENING: Friday Aug 14, 7:30pm in the "
+                "MEMBERS' COCKTAIL EVENING: "
+                f"{_weekday(5, today)} {_md(5, today)}, 7:30pm in the "
                 "Garden Room. Adults 21+ only, RSVP to the front desk.\n\n"
                 "TEACHER CERTIFICATION: our dance faculty hosts an RAD "
-                "ballet teaching certification course Aug 17-19. Open to "
+                f"ballet teaching certification course {_md(8, today)}-"
+                f"{_d(10, today).day}. Open to "
                 "instructors and studio professionals.\n\n"
                 "YOUNG ADULT INTENSIVE (ages 18-23): pre-professional "
-                "ballet intensive, auditions Aug 15.\n\n"
+                f"ballet intensive, auditions {_md(6, today)}.\n\n"
                 "CHILDREN'S FALL BALLET: classes for ages 5-11 resume "
-                "Sept 8. Returning students keep their level placement. "
-                "Register by Aug 30.\n"),
+                f"{_md(30, today)}. Returning students keep their level "
+                f"placement. Register by {_md(21, today)}.\n"),
         },
         'items': [
             {'match': ['cocktail'], 'expect_family': True,
@@ -238,14 +315,14 @@ CASES = [
             'id': 'bench-camp-1',
             'sender': 'Dana Whitcomb <dana@cbw.com>',
             'subject': 'Visiting Day details + medication forms',
-            'date': 'Mon, 3 Aug 2026 08:00:00 -0400',
+            'date': _hdr(0, '08:00:00', '-0400', today),
             'body': (
                 "Dear Camp Birchwood families,\n\n"
-                "VISITING DAY is Sunday, August 16, gates open 10am. All "
+                f"VISITING DAY is {_wd_md(9, today)}, gates open 10am. All "
                 "campers' families are welcome.\n\n"
                 "MEDICATION FORMS: every camper's medication form is due "
-                "back by Wednesday August 12. Campers without one cannot "
-                "attend the overnight.\n"),
+                f"back by {_wd_md_nocomma(5, today)}. Campers without one "
+                "cannot attend the overnight.\n"),
         },
         'items': [
             {'match': ['visiting day'],
@@ -264,17 +341,81 @@ CASES = [
             'id': 'bench-named-1',
             'sender': 'Coach Ellis <ellis@fielderparksoccer.com>',
             'subject': 'Practice change this week',
-            'date': 'Thu, 6 Aug 2026 15:00:00 -0400',
-            'body': ("Hi! Wren's soccer practice moves to Thursday 5pm "
-                     "this week at Fielder Park Pitch 7. Please pack shin "
-                     "guards.\n"),
+            'date': _hdr(0, '15:00:00', '-0400', today),
+            'body': (f"Hi! Wren's soccer practice moves to "
+                     f"{_weekday(3, today)} 5pm "
+                     f"({_md(3, today)}) at Fielder Park Pitch 7. Please "
+                     "pack shin guards.\n"),
         },
         'items': [
             {'match': ['practice'], 'expect_any_kid_of': ['Wren'],
              'forbid_kids': ['Nell']},
         ],
     },
-]
+    {
+        'name': 'school_promotion_pair',
+        'note': ("THE PROMOTION GATE (PROMOTION_RESPECTS_ABSTENTION). One "
+                 "genuine, unambiguous school item from the single "
+                 "registered kid's own school -- the exact shape "
+                 "_enforce_school_promotion was written for. The bench "
+                 "cannot dictate what the model emits, so it judges the "
+                 "RULE instead of a fixed answer: if the model left "
+                 "attribution genuinely blank, promotion MUST still fill it "
+                 "(the must-still-promote half); if the model deliberately "
+                 "abstained, promotion must NOT overrule it (the "
+                 "must-not-promote half). Both halves are read off the "
+                 "item's own _child_model_raw, so whichever way the model "
+                 "goes, one of the two is exercised and reported."),
+        'children': SCHOOL_FAMILY,
+        'email': {
+            'id': 'bench-school-1',
+            'sender': 'Brownstone School <news@brownstoneschool.org>',
+            'subject': 'Brownstone School Art Show',
+            'date': _hdr(0, '11:00:00', '-0400', today),
+            'body': ("Families,\n\nThe Brownstone School Art Show is "
+                     f"{_wd_md(6, today)} at 6pm in the gym. Every "
+                     "student's work will be on display. Please RSVP by "
+                     f"{_md(3, today)} so we can plan seating.\n"),
+        },
+        'items': [
+            {'match': ['art show'],
+             'expect_promotion_respects_model': {'promote_to': ['Lucie']}},
+        ],
+    },
+    {
+        'name': 'sender_history_pair',
+        'note': ("THE PROMOTION GATE, second consumer. Same rule, applied to "
+                 "_enforce_sender_history_routing: a pediatric-dentistry "
+                 "sender with a track record tied to exactly one registered "
+                 "kid. The history rows are INJECTED IN MEMORY on the parser "
+                 "(sender_history_rows below) -- the bench writes nothing to "
+                 "the database, so this case cannot contaminate a real "
+                 "account's learned bindings."),
+        'children': DENTIST_FAMILY,
+        'sender_history_rows': [
+            {'sender': 'reminders@bloompediatricdentistry.com',
+             'child_name': 'Bodie', 'last_seen': None},
+            {'sender': 'reminders@bloompediatricdentistry.com',
+             'child_name': 'Bodie', 'last_seen': None},
+            {'sender': 'reminders@bloompediatricdentistry.com',
+             'child_name': 'Bodie', 'last_seen': None},
+        ],
+        'email': {
+            'id': 'bench-sender-1',
+            'sender': 'Bloom Pediatric Dentistry '
+                      '<reminders@bloompediatricdentistry.com>',
+            'subject': 'Appointment reminder',
+            'date': _hdr(0, '08:30:00', '-0400', today),
+            'body': ("This is a reminder of your upcoming cleaning "
+                     f"appointment on {_wd_md(5, today)} at 3:15pm. "
+                     "Please arrive ten minutes early.\n"),
+        },
+        'items': [
+            {'match': ['appointment'],
+             'expect_promotion_respects_model': {'promote_to': ['Bodie']}},
+        ],
+    },
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -285,7 +426,12 @@ _GENERIC_LABELS = {'', 'family', 'unknown', 'both', 'none'}
 
 
 def _extracted_rows(parsed: dict) -> list:
-    """[(match_text, kid_value, display_title)] across every bucket.
+    """[(match_text, kid_value, display_title, model_raw)] across every bucket.
+
+    `model_raw` is the item's `_child_model_raw` provenance marker -- what the
+    MODEL itself said about attribution, before any defaulting -- or None when
+    the item carries none (an untraced producer). It is what lets the promotion
+    -gate specimens judge the RULE rather than a fixed answer.
 
     match_text includes the FIRST-SESSION-marked title (if any) PLUS the
     original pre-mark title and description, concatenated -- a live run
@@ -315,7 +461,8 @@ def _extracted_rows(parsed: dict) -> list:
                 it.get('_first_session_original_title') or '',
                 it.get('description') or '',
             ]))
-            out.append((match_text.strip(), str(kid).strip(), title.strip()))
+            out.append((match_text.strip(), str(kid).strip(), title.strip(),
+                        it.get('_child_model_raw')))
     return out
 
 
@@ -329,7 +476,7 @@ def _judge_item(spec: dict, rows: list) -> dict:
     dict with passed/reason/matched row."""
     tokens = [t.lower() for t in (spec.get('match') or [])]
     matched = next(
-        ((text, kid, title) for text, kid, title in rows
+        ((text, kid, title, raw) for text, kid, title, raw in rows
          if all(t in text.lower() for t in tokens)), None)
     if matched is None:
         if spec.get('require_extracted', True):
@@ -337,9 +484,37 @@ def _judge_item(spec: dict, rows: list) -> dict:
                     'reason': f'no extracted item matched {tokens}'}
         return {'passed': True, 'matched': None,
                 'reason': 'not extracted (allowed for this item)'}
-    text, kid_value, display_title = matched
+    text, kid_value, display_title, model_raw = matched
     kids = _kids_in_value(kid_value)
     problems = []
+    # THE PROMOTION GATE specimens. The bench cannot dictate the model's own
+    # word, so it judges the RULE: promotion may FILL a genuinely blank
+    # attribution and may NOT overrule a deliberate abstention. Whichever way
+    # the model went, exactly one half is exercised, and the verdict names
+    # which -- so a reader can never mistake "the other half ran" for a pass.
+    gate_spec = spec.get('expect_promotion_respects_model')
+    gate_half = None
+    if gate_spec:
+        from attribution_rules import model_abstained
+        probe = ({'_child_model_raw': model_raw}
+                 if model_raw is not None else {})
+        if model_raw is None:
+            gate_half = 'unmarked (untraced producer; gate fails open)'
+        elif model_abstained(probe):
+            gate_half = 'must-NOT-promote (model abstained)'
+            if kids:
+                problems.append(
+                    f'model abstained ({model_raw!r}) but attribution was '
+                    f'promoted to {kid_value!r}')
+        elif not str(model_raw).strip():
+            gate_half = 'must-still-promote (model left it blank)'
+            want = [k.lower() for k in (gate_spec.get('promote_to') or [])]
+            if want and not (kids & set(want)):
+                problems.append(
+                    f'model left attribution blank, so promotion should have '
+                    f'filled it with one of {want}; got {kid_value!r}')
+        else:
+            gate_half = f'not a promotion case (model named {model_raw!r})'
     if spec.get('expect_family') and kids:
         problems.append(f'expected Family/no-kid, got {kid_value!r}')
     for k in (spec.get('forbid_kids') or []):
@@ -352,9 +527,13 @@ def _judge_item(spec: dict, rows: list) -> dict:
     want_all = [k.lower() for k in (spec.get('expect_all_kids_of') or [])]
     if want_all and not set(want_all).issubset(kids):
         problems.append(f'expected ALL of {want_all}, got {kid_value!r}')
-    return {'passed': not problems,
-            'matched': {'title': display_title[:100], 'kid': kid_value},
-            'reason': '; '.join(problems) or 'ok'}
+    verdict = {'passed': not problems,
+               'matched': {'title': display_title[:100], 'kid': kid_value,
+                           'model_said': model_raw},
+               'reason': '; '.join(problems) or 'ok'}
+    if gate_half:
+        verdict['gate_half'] = gate_half
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -363,37 +542,56 @@ def _judge_item(spec: dict, rows: list) -> dict:
 
 _LEAVE = object()
 
+# The flags this bench forces for a run. ACTIVITY_ROUTING_AGE_BOUND was the
+# only one until 2026-08-09; the two attribution flags below are judged by the
+# same specimens and MUST be forced together, because Item 1 shipped without
+# Item 2 makes shared-programme families worse (the gate stops the pipeline
+# rescuing a model abstention, and Item 2's whole failure class IS a model
+# abstention on genuine kid content).
+#
+# HAZARD, unchanged from the original single-flag version and worth restating:
+# these are PROCESS-GLOBAL env writes on a single-worker service, so a customer
+# parse running concurrently sees them for the duration of the run. Run the
+# bench in the 02:00-08:00 UTC quiet window.
+_FORCED_FLAGS = ('ACTIVITY_ROUTING_AGE_BOUND',
+                 'PROMOTION_RESPECTS_ABSTENTION',
+                 'SHARED_PROGRAM_CONTEXT')
+
 
 def _override_flag(value):
     if value is None:
         return _LEAVE
-    prior = os.environ.get('ACTIVITY_ROUTING_AGE_BOUND')
-    os.environ['ACTIVITY_ROUTING_AGE_BOUND'] = '1' if value else '0'
+    prior = {f: os.environ.get(f) for f in _FORCED_FLAGS}
+    for f in _FORCED_FLAGS:
+        os.environ[f] = '1' if value else '0'
     return prior
 
 
 def _restore_flag(prior):
     if prior is _LEAVE:
         return
-    if prior is None:
-        os.environ.pop('ACTIVITY_ROUTING_AGE_BOUND', None)
-    else:
-        os.environ['ACTIVITY_ROUTING_AGE_BOUND'] = prior
+    for f, v in (prior or {}).items():
+        if v is None:
+            os.environ.pop(f, None)
+        else:
+            os.environ[f] = v
 
 
-def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
+def run_bench(only=None, parser_factory=None, force_flag=True,
+              today=None) -> dict:
     """Parse every case's frozen email with the REAL inbox-scanning parser
     (each case's own family roster) and judge attribution per item spec.
 
-    force_flag: True forces ACTIVITY_ROUTING_AGE_BOUND on for the run
-    (restored after), False forces it off (the A/B baseline read), None
+    force_flag: True forces every flag in _FORCED_FLAGS on for the run
+    (restored after), False forces them off (the A/B baseline read), None
     reads whatever the environment has. parser_factory(children) is the
     injectable seam for offline tests; production builds a real
-    ClaudeParser."""
+    ClaudeParser. `today` pins the specimen clock for tests; production
+    leaves it None so every date is relative to the run date."""
     prior = _override_flag(force_flag)
     results = []
     try:
-        for case in CASES:
+        for case in build_cases(today):
             if only and case['name'] != only:
                 continue
             try:
@@ -416,6 +614,16 @@ def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
                             'model', 'claude-sonnet-4-6'),
                         known_children=case['children'],
                         user_id=f"bench-{case['name']}", db=Database())
+                # IN-MEMORY sender history, for the promotion-gate specimen
+                # that exercises _enforce_sender_history_routing. Setting the
+                # per-parse-run cache pre-empts the DB pull entirely (the
+                # enforcer's own `if not hasattr(self, '_sender_history_rows')`
+                # gate), so the bench NEVER writes a learned binding and
+                # cannot contaminate a real account. Nothing is persisted.
+                if case.get('sender_history_rows'):
+                    parser._sender_history_rows = list(
+                        case['sender_history_rows'])
+                    parser._sender_history_cache = {}
                 # RAW (pre-guard) capture, same diagnostic the SMS bench
                 # uses: distinguishes "the model itself under-extracted"
                 # from "a post-extraction pass (FIRST_SESSION_MARKING,
@@ -447,11 +655,11 @@ def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
                 'items': verdicts,
                 'all_extracted': [
                     {'title': title[:90], 'kid': k,
-                     'match_text': text[:200]}
-                    for text, k, title in rows],
+                     'model_said': raw, 'match_text': text[:200]}
+                    for text, k, title, raw in rows],
                 'raw_before_guards': [
-                    {'title': title[:90], 'kid': k}
-                    for text, k, title in raw_rows],
+                    {'title': title[:90], 'kid': k, 'model_said': raw}
+                    for text, k, title, raw in raw_rows],
                 'raw_error': raw_error,
             })
     finally:
@@ -460,12 +668,17 @@ def run_bench(only=None, parser_factory=None, force_flag=True) -> dict:
     return {
         'ok': True,
         'flag_forced': force_flag,
+        'flags_forced': list(_FORCED_FLAGS),
+        'run_date': str(today or _dt.date.today()),
         'passed': passed,
         'failed': len(results) - passed,
         'verdict': 'PASS' if passed == len(results) else 'FAIL',
         'results': results,
         'note': ('Runs the REAL parser over frozen routing specimens. '
                  'Criteria: adult content never lands on a kid; shared-org '
-                 'items reach EVERY attending kid; named kids are kept. '
+                 'items reach EVERY attending kid; named kids are kept; and '
+                 'promotion fills a blank attribution but never overrules a '
+                 'model abstention. Every specimen date is RELATIVE to '
+                 'run_date, so the bench cannot rot into false failures. '
                  'Run with &flag=off for the A/B baseline.'),
     }

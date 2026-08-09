@@ -5,6 +5,7 @@ proven against the real model server-side via /admin/activity-routing/bench;
 this file only guards the comparison logic and the flag save/restore.
 """
 
+import datetime as _dt
 import os
 import sys
 
@@ -114,12 +115,179 @@ def test_sender_headers_carry_name_and_domain():
     display NAME and DOMAIN, alongside content. Pin that every frozen case
     ships a full RFC-style From header, and that the tennis case's domain
     is an ESP (so a domain-only reading cannot identify the sender)."""
-    for c in bench.CASES:
+    for c in bench.build_cases():
         sender = c['email']['sender']
         assert '<' in sender and '@' in sender, c['name']
         display = sender.split('<')[0].strip()
         assert display, f"{c['name']} has no display name"
-    tennis = next(c for c in bench.CASES
+    tennis = next(c for c in bench.build_cases()
                   if c['name'] == 'tennis_club_adult_mix')
     assert 'ccsend.com' in tennis['email']['sender']
     assert 'Southlake Tennis Center' in tennis['email']['sender']
+
+
+# --------------------------------------------------------------------------
+# DATE ROT (fixed 2026-08-09)
+# --------------------------------------------------------------------------
+
+def test_no_specimen_carries_a_hardcoded_year():
+    """The rot that silently converted the bench into false failures: every
+    specimen was written with absolute dates, and
+    run_post_extraction_pipeline drops past-dated items. Nothing in a case's
+    email may name a fixed year."""
+    import re
+    for c in bench.build_cases(_dt.date(2030, 3, 4)):
+        blob = f"{c['email']['body']} {c['email']['subject']}"
+        assert not re.search(r'\b20(2[0-9]|3[0-9])\b', blob) \
+            or '2030' in blob, c['name']
+
+
+def test_every_specimen_date_moves_with_the_run_date():
+    a = bench.build_cases(_dt.date(2026, 8, 9))
+    b = bench.build_cases(_dt.date(2026, 11, 20))
+    for ca, cb in zip(a, b):
+        assert ca['email']['body'] != cb['email']['body'], ca['name']
+        assert ca['email']['date'] != cb['email']['date'], ca['name']
+
+
+def test_no_specimen_date_is_in_the_past():
+    """The actual failure mode: a past-dated specimen is dropped by the
+    pipeline's step-5 past-date filter and reads as a routing failure."""
+    import re
+    today = _dt.date(2026, 8, 9)
+    for c in bench.build_cases(today):
+        for mon, day in re.findall(
+                r'\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)'
+                r'[a-z]*\.?\s+(\d{1,2})\b', c['email']['body']):
+            m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug',
+                 'Sep', 'Oct', 'Nov', 'Dec'].index(mon) + 1
+            year = today.year if m >= today.month else today.year + 1
+            assert _dt.date(year, m, int(day)) >= today, \
+                f"{c['name']}: {mon} {day} is in the past"
+
+
+def test_weekday_names_agree_with_their_dates():
+    """Weekdays are DERIVED, so 'Sunday, August 16' can never disagree with
+    the date it names."""
+    import re
+    today = _dt.date(2026, 8, 9)
+    names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
+             'Saturday', 'Sunday']
+    months = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+              'August', 'September', 'October', 'November', 'December']
+    for c in bench.build_cases(today):
+        for wd, mon, day in re.findall(
+                r'\b(' + '|'.join(names) + r'),?\s+('
+                + '|'.join(months) + r')\s+(\d{1,2})\b', c['email']['body']):
+            m = months.index(mon) + 1
+            year = today.year if m >= today.month else today.year + 1
+            d = _dt.date(year, m, int(day))
+            assert d.strftime('%A') == wd, f"{c['name']}: {wd} {mon} {day}"
+
+
+# --------------------------------------------------------------------------
+# THE PROMOTION GATE specimens (2026-08-09)
+# --------------------------------------------------------------------------
+
+def test_gate_specimen_must_still_promote_when_model_was_blank():
+    """The model left attribution genuinely blank, so promotion filling it
+    with the right kid is CORRECT and must still happen."""
+    parsed = {'events': [
+        {'title': 'Brownstone School Art Show', 'child': 'Lucie',
+         '_child_model_raw': ''}]}
+    out = _run('school_promotion_pair', parsed)
+    v = out['results'][0]['items'][0]
+    assert v['passed'] is True
+    assert 'must-still-promote' in v['gate_half']
+
+
+def test_gate_specimen_fails_when_a_blank_is_left_unfilled():
+    parsed = {'events': [
+        {'title': 'Brownstone School Art Show', 'child': 'Family',
+         '_child_model_raw': ''}]}
+    out = _run('school_promotion_pair', parsed)
+    v = out['results'][0]['items'][0]
+    assert v['passed'] is False
+    assert 'promotion should have filled it' in v['reason']
+
+
+def test_gate_specimen_must_not_promote_when_model_abstained():
+    """The smoking gun, encoded: the model said Unknown and a keyword match
+    overruled it."""
+    parsed = {'events': [
+        {'title': 'Brownstone School Art Show', 'child': 'Lucie',
+         '_child_model_raw': 'Unknown'}]}
+    out = _run('school_promotion_pair', parsed)
+    v = out['results'][0]['items'][0]
+    assert v['passed'] is False
+    assert 'must-NOT-promote' in v['gate_half']
+    assert 'model abstained' in v['reason']
+
+
+def test_gate_specimen_passes_when_abstention_is_respected():
+    parsed = {'events': [
+        {'title': 'Brownstone School Art Show', 'child': 'Unknown',
+         '_child_model_raw': 'Unknown'}]}
+    out = _run('school_promotion_pair', parsed)
+    v = out['results'][0]['items'][0]
+    assert v['passed'] is True
+
+
+def test_gate_specimen_is_neutral_when_the_model_named_a_kid():
+    """Not a promotion case at all. Reported as such rather than counted."""
+    parsed = {'events': [
+        {'title': 'Brownstone School Art Show', 'child': 'Lucie',
+         '_child_model_raw': 'Lucie'}]}
+    out = _run('school_promotion_pair', parsed)
+    v = out['results'][0]['items'][0]
+    assert v['passed'] is True
+    assert 'not a promotion case' in v['gate_half']
+
+
+def test_gate_specimen_unmarked_item_fails_open():
+    """An untraced producer carries no marker; the gate fails open and the
+    bench says so instead of guessing."""
+    parsed = {'events': [
+        {'title': 'Brownstone School Art Show', 'child': 'Lucie'}]}
+    out = _run('school_promotion_pair', parsed)
+    v = out['results'][0]['items'][0]
+    assert v['passed'] is True
+    assert 'unmarked' in v['gate_half']
+
+
+def test_sender_history_specimen_uses_the_same_rule():
+    parsed = {'action_items': [
+        {'task': 'Cleaning appointment', 'child': 'Bodie',
+         '_child_model_raw': 'Unknown'}]}
+    out = _run('sender_history_pair', parsed)
+    v = out['results'][0]['items'][0]
+    assert v['passed'] is False
+    assert 'must-NOT-promote' in v['gate_half']
+
+
+def test_sender_history_specimen_never_touches_the_database():
+    """The history rows are injected in memory. Nothing about this case may
+    write a learned binding."""
+    case = next(c for c in bench.build_cases()
+                if c['name'] == 'sender_history_pair')
+    assert case['sender_history_rows']
+    import inspect
+    src = inspect.getsource(bench.run_bench)
+    assert '_sender_history_rows' in src
+    assert 'INSERT' not in src.upper()
+
+
+def test_forced_flags_include_the_two_attribution_flags():
+    assert 'PROMOTION_RESPECTS_ABSTENTION' in bench._FORCED_FLAGS
+    assert 'SHARED_PROGRAM_CONTEXT' in bench._FORCED_FLAGS
+    assert 'ACTIVITY_ROUTING_AGE_BOUND' in bench._FORCED_FLAGS
+
+
+def test_all_forced_flags_are_restored(monkeypatch):
+    for f in bench._FORCED_FLAGS:
+        monkeypatch.delenv(f, raising=False)
+    monkeypatch.setenv('SHARED_PROGRAM_CONTEXT', 'keepme')
+    _run('named_kid_control', {'events': []}, force_flag=True)
+    assert os.environ['SHARED_PROGRAM_CONTEXT'] == 'keepme'
+    assert 'PROMOTION_RESPECTS_ABSTENTION' not in os.environ
+    assert 'ACTIVITY_ROUTING_AGE_BOUND' not in os.environ
