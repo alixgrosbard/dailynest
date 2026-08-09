@@ -208,6 +208,54 @@ cache one).
 **Estimate discipline:** do not publish a savings number from arithmetic alone.
 Report measured cache-hit rate and measured token deltas from a real run.
 
+### Item 3.5a — MEASURE THE SPEND FIRST (do this BEFORE any caching work)
+
+Founder is seeing high Anthropic bills and does not know how much is the
+PRODUCT vs her own Claude Code sessions. Answer the product half with data.
+
+**Do this in the 02:00–08:00 UTC quiet window. `/admin` is a heavy full-page
+render — the same class of call that took the site down for ~5 minutes on
+2026-08-08. Health-check 200 before and after; if it 502s, back off and report
+that rather than retrying in a loop.**
+
+Preferred: read `db.get_claude_spend_rollup(days=7)` (database.py:8959) and
+price it with the `PRICE_PER_MTOK` table at web_server.py:~23019 (Opus 4.7
+15/75, Sonnet 4.6 3/15, Haiku 4.5 1/5 per MTok in/out). If a lightweight JSON
+path doesn't exist, ADD a small read-only `/admin/claude-spend?key=...&days=N`
+endpoint returning the priced rollup as JSON — it is a single GROUP BY over
+`claude_calls`, cheap, and it removes the need to ever load the full admin
+page for this question again. Flag-free (read-only admin diagnostic), but
+gate on ADMIN_KEY fail-closed like every other admin route.
+
+**Report, per caller, over 7 and 30 days:** calls, input tokens, output
+tokens, computed $. Then split the judge specifically into:
+- `judgment_layer` — the REAL sweep calls. These do customer-visible work:
+  `judge_sweep.py:507/510` calls `mark_event_hidden/mark_action_hidden` with
+  reason `judge_relevance`. Confirmed hiding at least 125 events.
+- `judgment_layer.shadow` — the Haiku comparison shadow. **Answer discarded by
+  design.** Pure measurement cost.
+- `judgment_layer.enrich` — classify what this actually is before judging it.
+- Plus: the render-time consumer runs shadow-only (`JUDGE_RENDER_SHADOW` on),
+  so those calls also pay full price for an answer that never reaches a
+  customer. Quantify them.
+
+**The question to answer in plain language for the founder:** what fraction of
+the AI bill buys customer-visible behavior, and what fraction buys information
+we have not yet acted on? A shadow that has run for weeks with no decision is a
+subscription, and switching it off may beat caching it. Do not assume the
+answer — measure, then recommend.
+
+**Only after that measurement**: decide the order of (a) flipping
+`JUDGE_VERDICT_CACHE_ENABLED` (skips repeat calls entirely — strictly cheaper
+than caching one), (b) turning off any shadow whose question is already
+answered, (c) prompt caching per item 3.5. Cheapest wins first.
+
+**Also report, so the founder can split her bill:** the product's measured
+7-day and 30-day spend. Claude Code / agent-session spend is NOT visible from
+inside this repo and must not be guessed at — say so explicitly and point her
+at the Anthropic console, noting that a steady daily baseline is the product
+and spikes track her working sessions.
+
 ## Item 4 — grader review + merge (work already done, checking only)
 
 Branch `feat/census-grader`, commit `576c8af`, in worktree
