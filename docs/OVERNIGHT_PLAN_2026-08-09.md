@@ -154,6 +154,60 @@ detection, so the safety gate may flag MORE rows — red-team confirms that's
 detection honesty, not a new hold-storm (check `/admin/digest-gate/held`
 volume implications; AUTOFIX_TRUNCATION_HARD_ONLY is already ON in prod).
 
+## Item 3.5 (NEW, founder-requested 2026-08-09) — prompt caching on the JUDGE only
+
+Cost work, not quality work. Zero customer-visible change; identical answers,
+fewer input tokens billed. Docs: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+
+**Scoped to the judge deliberately.** Verified in-session 2026-08-09:
+
+- **Judge = READY.** `judgment_layer.py:973` (real call, `caller` varies) and
+  `:902` (the Haiku shadow) both already pass the rulebook via `system=`,
+  separate from the per-row user message. That is exactly the cacheable-prefix
+  shape. July telemetry: caller `judgment_layer` = 28,474 calls / 199M input
+  tokens, ~2/3 of the AI bill, and the system prompt is near-identical on every
+  one of them. This is where the money is.
+- **Parser = NOT READY, do not attempt tonight.** `claude_parser.py:8197`
+  (`parser_main`) passes NO `system=` at all — the ~9,500-line rulebook is
+  concatenated into the single user message together with the family's email
+  text, and TODAY'S DATE is printed at the top of that prompt (which would
+  invalidate the cache daily even after a split). Making the parser cacheable
+  means extracting the static rulebook into `system=` and moving the date into
+  the per-call suffix: a real refactor of the highest-risk prompt in the
+  product, requiring byte-identical output proof + a real-model bench. File it
+  as its own Roadmap row; do not bundle it with a cost change.
+
+**Build (judge only):** add `cache_control: {"type": "ephemeral"}` to the
+trailing block of the `system` content for the judge call sites, behind a
+default-OFF flag (suggest `JUDGE_PROMPT_CACHE_ENABLED`, read at call time,
+sunset: "retire once ON 2 clean weeks with cache-hit telemetry healthy and
+spend down; caching becomes unconditional"). `system=` must become the
+structured list form (`[{"type":"text","text":...,"cache_control":...}]`)
+rather than a bare string — verify the installed SDK version supports it.
+
+**Verification (all three required):**
+1. **Response identity**: the model's returned text must be unchanged with the
+   flag ON vs OFF for the same input. Prove with a test, and spot-check against
+   real rows in the quiet window.
+2. **Cache telemetry**: log `usage.cache_creation_input_tokens` and
+   `usage.cache_read_input_tokens` through the existing `claude_usage.log`
+   path so hit rate is measurable, not assumed. A run with a near-zero hit rate
+   means the prefix isn't stable — investigate rather than declare success.
+3. **Prefix stability audit**: confirm nothing per-user, per-row, or
+   time-varying (dates, counts, kid names) has leaked into the judge's
+   `system=`. Any such value must move to the user message or caching silently
+   never hits. `active_judge_prompt()` is the thing to read.
+
+**Interaction to account for, do NOT double-count:** `JUDGE_VERDICT_CACHE_ENABLED`
+(built, default OFF) skips the API call entirely for exact-input repeats.
+Prompt caching reduces the cost of calls that DO happen. They stack, but the
+savings estimate must model them together, and the verdict cache should be
+considered for flipping first (it's strictly cheaper to skip a call than to
+cache one).
+
+**Estimate discipline:** do not publish a savings number from arithmetic alone.
+Report measured cache-hit rate and measured token deltas from a real run.
+
 ## Item 4 — grader review + merge (work already done, checking only)
 
 Branch `feat/census-grader`, commit `576c8af`, in worktree
