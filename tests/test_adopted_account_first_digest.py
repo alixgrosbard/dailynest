@@ -160,18 +160,76 @@ class TestRouteFiresOnAdoption:
             'exactly one first-digest run, under the SAME source string the '
             'mailed link uses')
 
-    def test_mid_onboarding_adoption_still_calls_through(self, client,
-                                                         google_returns,
-                                                         fires, monkeypatch):
-        """Same semantics as connect_attach: the call site does not
-        second-guess onboarding state. _fire_first_digest_async owns the
-        mailbox guard and the atomic claim; duplicating either here is how
-        the claim gets burned by the wrong caller."""
+    def test_mid_onboarding_adoption_does_NOT_fire(self, client,
+                                                   google_returns, fires,
+                                                   monkeypatch):
+        """The correction to this file's first draft, which asserted the
+        opposite and was pinning a bug.
+
+        `_fire_first_digest_async` guards on a MAILBOX, not on kids — there
+        is no onboarding check inside it anywhere. is_connect_attach can
+        afford to ignore onboarding state because the mailed link is only
+        ever offered after kids and schedule are saved. Adoption has no such
+        ordering: a parent who quit at the kids screen and came back through
+        Google would fire a 30-day backfill with ZERO children on file. That
+        scan matches against no kid names, finds almost nothing, and STILL
+        completes status='success' — and that success row is exactly what
+        lifts the quiet-start guard, so she'd be told "Quiet so far" over a
+        real unread inbox once she finished setting up. The failure this
+        branch exists to end, through a new door.
+        """
         from database import Database
         monkeypatch.setenv(FLAG, '1')
-        uid = _unclaimed(Database(), onboarding_complete=False)
+        _unclaimed(Database(), onboarding_complete=False)
 
         google_returns(client, 'g-real', 'parent@example.com')
+
+        assert fires == [], (
+            'a backfill with no kids on file is worse than no backfill: it '
+            'writes the success row that later suppresses the quiet-start '
+            'guard')
+
+    def test_mid_onboarding_adoption_does_not_burn_the_claim(
+            self, client, google_returns, monkeypatch):
+        """The claim has to survive, or the /onboard/schedule fire that runs
+        once her kids ARE on file would no-op and she'd get no backfill at
+        all."""
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _unclaimed(d, onboarding_complete=False)
+
+        google_returns(client, 'g-real', 'parent@example.com')
+
+        assert d.claim_first_digest(uid) is True, (
+            'the claim must still be available to the onboarding-completion '
+            'fire')
+
+    def test_it_fires_once_she_finishes_onboarding(self, client,
+                                                   google_returns, fires,
+                                                   monkeypatch):
+        """Waiting costs her nothing. She signs in mid-onboarding (no fire),
+        completes setup, and the next adopted-shape sign-in fires with her
+        kids in place — as does /onboard/schedule's own call site."""
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _unclaimed(d, onboarding_complete=False)
+
+        google_returns(client, 'g-real', 'parent@example.com')
+        assert fires == []
+
+        # She comes back and finishes setup. The account is claimed now, so
+        # re-drive the adopted shape directly at the route.
+        d.update_user(uid, onboarding_complete=1)
+        import web_server
+        monkeypatch.setattr(
+            web_server, 'handle_oauth_callback',
+            lambda args: {'user_id': uid, 'email': 'parent@example.com',
+                          'display_name': 'Parent', 'is_new_user': False,
+                          'is_adopted': True, 'onboarding_complete': True})
+
+        client.get('/auth/callback?code=abc&state=xyz')
 
         assert fires == [(uid, 'connect_attach')]
 

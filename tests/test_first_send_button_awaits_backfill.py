@@ -305,6 +305,152 @@ class TestBackfillComplete:
         assert len(sends) == 1
 
 
+# --------------------------------- 2b. the failed-retry churn window
+
+
+def _claim(db, uid, age_seconds=0):
+    """Burn the first-digest claim through the real writer, optionally aged.
+
+    `first_digest_started_at` is written by claim_first_digest and by nothing
+    else (it is deliberately absent from update_user's allowed_fields), so
+    the fixture goes through it and then ages the column directly.
+    """
+    from datetime import datetime, timedelta
+    assert db.claim_first_digest(uid) is True
+    if age_seconds:
+        stamp = (datetime.utcnow()
+                 - timedelta(seconds=age_seconds)).strftime(
+                     '%Y-%m-%d %H:%M:%S')
+        with db._connection() as c:
+            c.execute("UPDATE users SET first_digest_started_at = ? "
+                      "WHERE id = ?", (stamp, uid))
+
+
+class TestFailedRetryChurnWindow:
+    """The gate must survive the sweep rewriting the rows underneath it.
+
+    `expire_stale_digest_jobs` flips a still-running initial_scan to 'failed'
+    at 30 minutes and spawns ONE retry carrying the same trigger_source; that
+    retry is itself flipped around minute 60, while the original scan thread
+    may still be working. Reading only the NEWEST row's status meant that
+    past the first hour the gate saw 'failed' and sent the partial data it
+    exists to withhold. The 75-minute backfill that prompted this branch sat
+    squarely in that window.
+    """
+
+    def _churned(self, db, uid, claim_age):
+        """Both the original and its one retry marked failed, as the sweep
+        leaves them, with the claim still active."""
+        _claim(db, uid, age_seconds=claim_age)
+        _backfill_job(db, uid, 'failed', age_seconds=claim_age)
+        _backfill_job(db, uid, 'failed', age_seconds=claim_age - 1800)
+
+    def test_it_holds_at_seventy_five_minutes(self, client, sends, fires,
+                                              monkeypatch):
+        """Meg's actual timing, in the window where every job row says
+        'failed' and the scan is still going."""
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _customer(d)
+        _tokens(d, uid)
+        self._churned(d, uid, claim_age=75 * 60)
+        _login(client, uid)
+
+        _post(client)
+
+        assert sends == [], (
+            'the newest row says failed, but no backfill has SUCCEEDED and '
+            'the claim is still recent — this is the partial-data send the '
+            'gate was built for')
+        assert fires == [], 'the claim is burned; firing would be a no-op'
+        assert _manual_jobs(d, uid) == []
+
+    @pytest.mark.parametrize('minutes', [31, 61, 90, 119])
+    def test_it_holds_across_the_whole_churn_window(self, client, sends,
+                                                    monkeypatch, minutes):
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _customer(d)
+        _tokens(d, uid)
+        self._churned(d, uid, claim_age=minutes * 60)
+        _login(client, uid)
+
+        _post(client)
+
+        assert sends == [], f'must still hold at {minutes} minutes'
+
+    def test_a_succeeded_backfill_beats_a_newer_failed_row(self, client,
+                                                           sends,
+                                                           monkeypatch):
+        """The predicate is 'did any run succeed', not 'what is newest'. A
+        later failed retry must not re-hold a customer whose backfill
+        already landed."""
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _customer(d)
+        _tokens(d, uid)
+        _claim(d, uid, age_seconds=40 * 60)
+        _backfill_job(d, uid, 'success', age_seconds=2400)
+        _backfill_job(d, uid, 'failed', age_seconds=600)
+        _login(client, uid)
+
+        _post(client)
+
+        assert len(sends) == 1
+
+    def test_the_hold_is_bounded(self, client, sends, monkeypatch):
+        """Past the window, "we're still reading your email" stops being
+        true. A permanently dead backfill must not withhold her manual send
+        forever — the same rule the household readiness gate follows."""
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _customer(d)
+        _tokens(d, uid)
+        self._churned(d, uid, claim_age=5 * 60 * 60)
+        _login(client, uid)
+
+        _post(client)
+
+        assert len(sends) == 1
+
+    def test_the_window_matches_the_documented_timings(self):
+        """Sized from the sweep's own numbers (30 min + one retry) plus the
+        75-minute real case, not picked round."""
+        from web_server import FIRST_SEND_HOLD_WINDOW_SECONDS as w
+        assert w >= 90 * 60, 'must outlast the failed-retry churn'
+        assert w <= 6 * 60 * 60, 'must not become an unbounded hold'
+
+
+class TestTheFreshClaimRace:
+    """F4. The claim is burned synchronously inside the button's own fire,
+    but the initial_scan row is not created until the backfill thread gets
+    going a second or two later. In that gap there is a claim and no job
+    row at all — which is the dormant customer's exact signature.
+
+    The claim-age window closes it for free: a claim seconds old is inside
+    the hold window, so a genuinely new account holds rather than sending
+    over an inbox whose scan has not started."""
+
+    def test_a_seconds_old_claim_holds(self, client, sends, monkeypatch):
+        from database import Database
+        monkeypatch.setenv(FLAG, '1')
+        d = Database()
+        uid = _customer(d)
+        _tokens(d, uid)
+        _claim(d, uid)          # just now, no job row yet
+        _login(client, uid)
+
+        _post(client)
+
+        assert sends == [], (
+            'the backfill thread has not written its job row yet; this is a '
+            'brand-new account mid-fire, not a dormant one')
+
+
 # ------------------------------------------- 1b. the dormant customer
 
 
@@ -326,16 +472,16 @@ class TestDormantReturningCustomer:
     """
 
     def _dormant(self, db):
-        """No history, no jobs, tokens, and a first digest already claimed.
+        """No history, no jobs, tokens, and a first digest claimed long ago.
 
-        The claim is burned through the real `claim_first_digest`, which is
-        the only writer of that column (it is deliberately not in
-        update_user's allowed_fields), so the fixture is the state a real
-        account reaches rather than a hand-set column.
+        The claim is burned through the real `claim_first_digest`, the only
+        writer of that column, then aged: a returning customer's claim is
+        months old, and that age is what separates her from a brand-new
+        account whose backfill is mid-flight right now.
         """
         uid = _customer(db)
         _tokens(db, uid)
-        assert db.claim_first_digest(uid) is True
+        _claim(db, uid, age_seconds=120 * 24 * 60 * 60)
         return uid
 
     def test_she_sends_instead_of_holding_forever(self, client, sends, fires,
