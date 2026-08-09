@@ -16731,6 +16731,26 @@ class Database:
                 (f'-{int(hours)} hours',)).fetchall()
         return [dict(r) for r in rows]
 
+    def get_scan_dispositions_for_window(self, user_id: str, start_date: str,
+                                         end_date: str) -> List[Dict]:
+        """B1 phase 2b (census grader) — ONE user's scan_dispositions rows
+        scanned in [start_date, end_date), end-EXCLUSIVE at midnight (the
+        sim/census window contract). scanned_at is the CURRENT_TIMESTAMP
+        'YYYY-MM-DD HH:MM:SS' form, so plain string comparison against a
+        'YYYY-MM-DD' bound is exact. Includes the gmail_id-NULL
+        disposition='truncated' rows — the census grader's window_truncated
+        signal. The table is APPEND-ONLY: callers dedupe per gmail_id
+        themselves (newest wins). Read-only."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT * FROM scan_dispositions
+                    WHERE user_id = ?
+                      AND scanned_at >= ? AND scanned_at < ?
+                 ORDER BY id""",
+                (user_id, start_date, end_date)).fetchall()
+        return [dict(r) for r in rows]
+
     # ---- render_manifests (B1 phase 1) ----
 
     def insert_render_manifest(self, user_id: str, status: str,
@@ -16783,6 +16803,27 @@ class Database:
                 LEFT JOIN users u ON u.id = rm.user_id
                  ORDER BY rm.id DESC LIMIT ?""",
                 (int(limit),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_render_manifests_for_window(self, user_id: str, start_date: str,
+                                        end_date: str) -> List[Dict]:
+        """B1 phase 2b (census grader) — ONE user's render_manifests rows
+        whose local calendar day falls in [start_date, end_date),
+        end-EXCLUSIVE (the sim/census window contract). INCLUDES rows_json /
+        state_json / tray_json: the census grader needs the delivered rows
+        themselves, which get_recent_render_manifests deliberately excludes
+        (and that reader is not user-scoped). local_date is the send's own
+        local day; rows that predate the column fall back to date(sent_at).
+        Read-only."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT * FROM render_manifests
+                    WHERE user_id = ?
+                      AND COALESCE(local_date, date(sent_at)) >= ?
+                      AND COALESCE(local_date, date(sent_at)) < ?
+                 ORDER BY id""",
+                (user_id, start_date, end_date)).fetchall()
         return [dict(r) for r in rows]
 
     # ---- census_bodies (B1 phase 2a) ----
