@@ -9400,6 +9400,57 @@ def trigger_digest():
                 flash('A digest is already being generated. Please wait.', 'warning')
                 return redirect(url_for('dashboard'))
 
+    # FIRST-SEND READINESS (FIRST_SEND_BUTTON_AWAITS_BACKFILL, default OFF).
+    # This route calls run_digest_for_user DIRECTLY, so it bypasses the
+    # readiness gate that lives in run_digest_for_household — the button is
+    # the one first-send path with no backfill check on it at all. Two real
+    # customers hit both halves of that in one week: one tapped it 60 seconds
+    # before her scheduled send while the 30-day backfill still had 75
+    # minutes to run (a thin first digest), the other had no backfill at all
+    # and got "Quiet so far" over an inbox holding 150 kid-related emails.
+    #
+    # Scope is the first-ever send and nothing else: `recent` above is the
+    # same digest_history read the sentinel uses, so anyone who has ever
+    # received a digest passes straight through, unread and unchanged.
+    # Fail-open at every step — any error here sends exactly as today.
+    if not recent:
+        try:
+            if _first_send_button_awaits_backfill_enabled():
+                with db._connection() as _fs_conn:
+                    _backfill = _fs_conn.execute(
+                        "SELECT status FROM digest_jobs WHERE user_id = ? "
+                        "AND trigger_source = 'initial_scan' "
+                        "ORDER BY created_at DESC LIMIT 1",
+                        (user_id,)).fetchone()
+                _wait_msg = ("We're still reading your last 30 days of email "
+                             "— your first briefing will arrive as soon as "
+                             "that finishes.")
+                if _backfill and _backfill[0] == 'running':
+                    # The catch-up loop already delivers once the backfill
+                    # lands. Do not build a second queue.
+                    print(f"[first-send-button] holding manual first digest "
+                          f"for user={user_id}: backfill still running")
+                    flash(_wait_msg, 'success')
+                    return redirect(url_for('dashboard'))
+                if _backfill is None and db.get_user_tokens(user_id):
+                    # The account has a mailbox nobody has ever scanned
+                    # (adopted before the fire above shipped, or any future
+                    # path that forgets to fire). Start the backfill she
+                    # should already have had; _fire_first_digest_async owns
+                    # the claim and the mailbox guard.
+                    print(f"[first-send-button] no backfill has ever run for "
+                          f"user={user_id}; starting one instead of sending")
+                    _fire_first_digest_async(user_id,
+                                             source='connect_attach')
+                    flash(_wait_msg, 'success')
+                    return redirect(url_for('dashboard'))
+                # Anything else — finished, failed, skipped — sends as today.
+                # A FAILED backfill must never be why a customer gets no
+                # digest, the same rule the household readiness gate follows.
+        except Exception as _fs_err:
+            print(f"[first-send-button] readiness check failed open "
+                  f"(sending): {_fs_err!r}")
+
     # Create a tracked job
     job_id = db.create_digest_job(user_id, trigger_source='manual')
 
