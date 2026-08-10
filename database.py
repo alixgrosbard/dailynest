@@ -2575,12 +2575,29 @@ class Database:
                     grader_tokens_in INTEGER,
                     grader_tokens_out INTEGER,
                     grading_cost_cents INTEGER,
+                    basis TEXT,
+                    extra_items_downgraded INTEGER,
                     detail_json TEXT
                 )
             """)
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_weekly_number_week "
                 "ON weekly_number_snapshots(window_label, created_at DESC)")
+            # Which grader produced the row ('sim', 'resend', or both), and how
+            # many EXTRA_ITEM findings the resend basis downgraded because our
+            # own evidence was incomplete. Next week's report reads BOTH back
+            # to render last week's precision: on the resend basis that figure
+            # is a ceiling, and a ceiling rendered bare is a number quoted as
+            # something it is not.
+            for _col, _type in (('basis', 'TEXT'),
+                                ('extra_items_downgraded', 'INTEGER')):
+                try:
+                    cursor.execute(
+                        f"SELECT {_col} FROM weekly_number_snapshots LIMIT 1")
+                except Exception:
+                    cursor.execute(
+                        f"ALTER TABLE weekly_number_snapshots "
+                        f"ADD COLUMN {_col} {_type}")
 
             # Chief of Staff: content pipeline event log (drafted / approved / scheduled / etc.)
             cursor.execute("""
@@ -15887,7 +15904,7 @@ class Database:
         'capture_with_items', 'capture_est_lost', 'quotable', 'shadow',
         'runs_per_account', 'max_emails', 'grader_model', 'grader_fallback',
         'grader_tokens_in', 'grader_tokens_out', 'grading_cost_cents',
-        'detail_json',
+        'basis', 'extra_items_downgraded', 'detail_json',
     )
 
     def save_weekly_number_snapshot(self, **fields) -> int:
