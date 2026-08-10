@@ -679,6 +679,43 @@ def _shared_program_context_enabled() -> bool:
     return env_flag('SHARED_PROGRAM_CONTEXT', default_on=False)
 
 
+def _date_span_capture_enabled(user_email: str = None) -> bool:
+    """Default-OFF flag (DATE_SPAN_EXTRACTION_ENABLED). Convergence Plan
+    Amendment B2/Phase 3 GROUND, 2026-08-10.
+
+    _verify_grounding already makes ONE Haiku call per dated item asking
+    "does the email actually state this date" (YES/NO/UNSURE). ON, that same
+    call ALSO asks the model to quote the exact sentence it grounded the date
+    in ("SPAN: <text>" or "SPAN: NONE"), at the cost of a few extra output
+    tokens on a call already being made -- no new API call, no new cost line.
+
+    The quote is NOT trusted on the model's say-so: date_span_admission.
+    verify_span mechanically confirms it's a real substring of the email
+    body (defeats a plausible-sounding hallucinated quote) before it's ever
+    stored on the item. A span that fails that check is dropped silently;
+    the item's date/grounding verdict from _verify_grounding is completely
+    unaffected either way -- this flag can only ever ADD a `date_span` field
+    for date_span_admission's shadow pass to read, never change what ships.
+
+    Scoped to the same 5-friendly date_provenance allowlist as the resolver
+    shadow work this composes with, so it can never widen beyond users
+    already being watched for date-grounding regressions.
+
+    Read at call time. OFF = byte-identical prompt AND byte-identical
+    verify_extractions filtering (the extra prompt line/parse is skipped
+    entirely, not just unused).
+
+    SUNSET: this is a measurement primitive for date_span_admission's shadow
+    comparison (main.py DATE_SPAN_ADMISSION_SHADOW), not a rollback-style
+    flag on its own -- it retires when B2 either ships as a real admission
+    gate (folds into that flag) or is abandoned."""
+    from user_config import env_flag
+    import date_provenance as _dp
+    if not env_flag('DATE_SPAN_EXTRACTION_ENABLED', default_on=False):
+        return False
+    return _dp.user_in_date_allowlist(user_email or '')
+
+
 def _availability_date_semantics_enabled() -> bool:
     """Default-OFF flag (AVAILABILITY_DATE_SEMANTICS). One switch, two layers:
 
@@ -11285,7 +11322,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 if not title or not date_str:
                     kept.append(item)
                     continue
-                if self._verify_grounding(title, date_str, source):
+                if self._verify_grounding(title, date_str, source, item=item):
                     kept.append(item)
                 else:
                     print(f"[verifier] dropping ungrounded {label_field}: {title!r} on {date_str}")
@@ -11345,13 +11382,24 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         pat = re.compile(r'\b' + _re_pn.escape(possessor) + r'\b', _re_pn.IGNORECASE)
         return bool(pat.search(haystack))
 
-    def _verify_grounding(self, title: str, date_str: str, source_email: Dict) -> bool:
+    def _verify_grounding(self, title: str, date_str: str, source_email: Dict,
+                           item: Dict = None) -> bool:
         """Single-event verification. First runs a cheap proper-noun
         pre-check (no LLM cost) to catch hallucinated kid names;
         then falls back to the Haiku date-grounding check.
 
         Returns True if grounded (or if uncertain — fail-open on
-        UNSURE/errors)."""
+        UNSURE/errors).
+
+        `item`, optional: when DATE_SPAN_EXTRACTION_ENABLED is on for this
+        user (_date_span_capture_enabled), the SAME call additionally asks
+        for the literal source sentence the date came from and, if the
+        model supplies one AND it mechanically verifies as a real substring
+        of the body (date_span_admission.verify_span — defeats a plausible
+        hallucinated quote), stores it on item['date_span']. Purely additive:
+        the grounded/not-grounded return value below is computed identically
+        either way. `item` is optional and unused when the flag is off, so
+        every existing caller that doesn't pass it is unaffected."""
         # Pre-check: any leading possessor in the title must appear
         # verbatim in the source email. Aurora-class bug guard.
         if not self._check_proper_noun_grounding(title, source_email):
@@ -11364,6 +11412,23 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
         body = source_email.get('body') or source_email.get('snippet') or ''
         body = self._compact_body(body)[:6000]
         sent = source_email.get('date', '')
+
+        capture_span = False
+        try:
+            capture_span = (item is not None
+                            and _date_span_capture_enabled(self.user_email))
+        except Exception:
+            capture_span = False
+
+        span_instruction = ''
+        if capture_span:
+            span_instruction = (
+                '\n\nAlso quote, on a second line starting with "SPAN: ", the '
+                'EXACT sentence or phrase from the email body above that '
+                'states this date (copy it verbatim, do not paraphrase or '
+                'summarize). If no such sentence exists — for example the '
+                'date came from a day-of-week resolved against the send '
+                'date rather than being written out — respond "SPAN: NONE".')
 
         prompt = f"""You are verifying that an extracted item is grounded in its source email.
 
@@ -11389,13 +11454,13 @@ Consider:
 Answer with EXACTLY one word — YES, NO, or UNSURE.
 - YES: the email clearly states this on this date
 - NO: the email does NOT state this on this date (the extraction was hallucinated)
-- UNSURE: the email is genuinely ambiguous
+- UNSURE: the email is genuinely ambiguous{span_instruction}
 
 Answer:"""
         try:
             resp = self.client.messages.create(
                 model=VERIFIER_MODEL,
-                max_tokens=8,
+                max_tokens=8 if not capture_span else 120,
                 messages=[{"role": "user", "content": prompt}],
             )
             try:
@@ -11404,7 +11469,10 @@ Answer:"""
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            answer = resp.content[0].text.strip().upper().split()[0] if resp.content else ''
+            raw = resp.content[0].text.strip() if resp.content else ''
+            answer = raw.upper().split()[0] if raw else ''
+            if capture_span:
+                self._extract_and_store_date_span(raw, body, item)
             if answer.startswith('NO'):
                 return False
             # YES or UNSURE or anything weird → keep
@@ -11412,6 +11480,32 @@ Answer:"""
         except Exception as e:
             print(f"[verifier] error verifying {title!r} on {date_str}: {e}")
             return True  # fail-open
+
+    @staticmethod
+    def _extract_and_store_date_span(raw_response: str, body: str,
+                                       item: Dict) -> None:
+        """Pull the 'SPAN: ...' line out of a _verify_grounding response and,
+        if it mechanically verifies against the source body, store it on
+        `item['date_span']`. Fail-open: any parse issue or an unverifiable
+        span (including a hallucinated one the model invented) leaves the
+        item untouched — exactly as if DATE_SPAN_EXTRACTION_ENABLED were
+        off for this item."""
+        if item is None:
+            return
+        try:
+            for line in (raw_response or '').splitlines():
+                line = line.strip()
+                if not line.upper().startswith('SPAN:'):
+                    continue
+                span = line.split(':', 1)[1].strip()
+                if not span or span.upper() == 'NONE':
+                    return
+                import date_span_admission as _dsa
+                if _dsa.verify_span(span, body):
+                    item['date_span'] = span
+                return
+        except Exception as e:
+            print(f"[verifier] date-span capture skipped (non-fatal): {e}")
 
     def enrich_with_why(self, parsed_data: Dict[str, Any], emails: List[Dict],
                         model: str = None) -> Dict[str, Any]:

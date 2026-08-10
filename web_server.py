@@ -38526,6 +38526,26 @@ _KNOWN_FLAGS = (
     # Was 'bool' until 2026-08-02, which reported "off" for the unset default
     # while the strip was live for DATE_PROVENANCE_ALLOWLIST.
     ('DATE_PROVENANCE_ENABLED', 'enum', None),
+    # Amendment C5 (Convergence Plan): deterministic date-resolver shadow.
+    # Was live and logging since 2026-08-06 but never registered here, so
+    # its state was unverifiable via /admin/flags -- found and fixed
+    # 2026-08-10 while building on it. SHADOW ONLY: never alters a digest.
+    # Scoped to the DATE_PROVENANCE_ALLOWLIST 5-friendly cohort.
+    ('DATE_RESOLVER_SHADOW', 'bool', None),
+    # Amendment B2 relational grounding, 2026-08-10. Captures each dated
+    # item's own quoted source span (piggybacked on the existing per-item
+    # Haiku grounding call, no new API cost) so the resolver above can be
+    # narrowed to the ONE sentence that belongs to that item instead of the
+    # whole email -- closes the false-CONFLICT noise a whole-body check
+    # produces on multi-item emails (a camp newsletter naming several
+    # different weekly dates). Same allowlist. See date_span_admission.py.
+    ('DATE_SPAN_EXTRACTION_ENABLED', 'bool', None),
+    # Companion to DATE_SPAN_EXTRACTION_ENABLED: logs whether narrowing to
+    # the captured span changes the resolver's verdict vs the whole-body
+    # DATE_RESOLVER_SHADOW check. SHADOW ONLY, same allowlist. This is the
+    # measurement that has to prove clean before either flag is ever
+    # promoted to a real admission gate.
+    ('DATE_SPAN_ADMISSION_SHADOW', 'bool', None),
     # Default OFF (database.undated_event_persist_enabled). Closes "shown once,
     # then gone": a guard-stripped event was RENDERED under "Date to confirm"
     # but never PERSISTED (main.py's persist loop skipped the empty date), so
