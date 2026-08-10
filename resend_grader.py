@@ -258,6 +258,39 @@ def _html_to_text(html):
 # (4) What was hidden: the real tray, from the DB
 # ---------------------------------------------------------------------------
 
+def _recoverable_hide_sql(kind):
+    """The predicates that make a hide RECOVERABLE, mirroring production's own
+    footer query (database.get_hidden_items_for_user_since).
+
+    Two exclusions, and both decide credit rather than cosmetics:
+
+      dismissed_at IS NULL      a hide the parent has since dismissed is not
+                                sitting in her tray waiting to be recovered.
+      marketing_sender          excluded from the ACTIONS query ALWAYS, and
+                                from the EVENTS query unless
+                                MARKETING_EVENTS_IN_HIDDEN_FOOTER is on. A
+                                marketing_sender-hidden action never reaches
+                                the footer or the review page, so for the
+                                parent it is an UNRECOVERABLE SILENT DROP.
+
+    Handing such a row to the grader as a HIDDEN ITEM would let a real miss
+    score DEMOTED_TO_TRAY at half credit, which is the instrument flattering
+    the product on exactly the failure class that hurts most. The flag branch
+    is not re-derived here: database._hidden_footer_marketing_sql is the one
+    place that decides which hides are recoverable, so it is imported. Fail-open
+    to the stricter form (keep the exclusion) if that import fails, matching the
+    DB helper's own direction.
+    """
+    try:
+        from database import _hidden_footer_marketing_sql
+        marketing = _hidden_footer_marketing_sql(kind)
+    except Exception as e:
+        print(f"[resend-grader] hidden-footer marketing SQL unavailable: {e}")
+        marketing = ("AND (hidden_reason IS NULL "
+                     "OR hidden_reason != 'marketing_sender')")
+    return "AND dismissed_at IS NULL " + marketing
+
+
 def _hidden_items_in_window(real_db, user_id, start_date, end_date):
     """Every recoverably-hidden event and action for this user, hidden in
     [start_date, end_date + DIGEST_LAG_DAYS).
@@ -272,6 +305,10 @@ def _hidden_items_in_window(real_db, user_id, start_date, end_date):
     never a list. So TRAY vs MISSED for an ideal item is decided here, against
     the rows themselves.
 
+    RECOVERABLY-hidden is the operative word, and it is the same definition
+    production uses for the footer she can actually click: see
+    _recoverable_hide_sql. A hide she can never get back is a MISS, not a tray.
+
     Same trailing-lag reasoning as _digest_rows_in_window, applied INSIDE this
     function rather than by the caller: the hide is written when the digest
     that would have carried the item renders, so a hide caused by an email at
@@ -284,11 +321,13 @@ def _hidden_items_in_window(real_db, user_id, start_date, end_date):
             ('event',
              "SELECT title, start_time, child_name, hidden_reason, hidden_at "
              "FROM pending_events WHERE user_id = ? "
-             "AND hidden_at IS NOT NULL AND hidden_at >= ? AND hidden_at < ?"),
+             "AND hidden_at IS NOT NULL AND hidden_at >= ? AND hidden_at < ? "
+             + _recoverable_hide_sql('event')),
             ('action',
              "SELECT task, deadline, child_name, hidden_reason, hidden_at "
              "FROM action_items WHERE user_id = ? "
-             "AND hidden_at IS NOT NULL AND hidden_at >= ? AND hidden_at < ?"),
+             "AND hidden_at IS NOT NULL AND hidden_at >= ? AND hidden_at < ? "
+             + _recoverable_hide_sql('action')),
         ):
             for r in conn.execute(sql, (user_id, start_date,
                                         end_shifted)).fetchall():
@@ -498,9 +537,11 @@ def build_demand_corpus(user_id, start_date, end_date, real_db=None,
     write the scanner makes lands in a fresh throwaway shadow DB seeded from
     the real one by sim_september._seed_shadow_db, the same contract the sim
     has run under since it was audited. The real DB is only read.
-    Proving state_untouched is the CALLER's job (weekly_number.run_account
-    does it today for the sim), so we expose shadow_db_path and real_db_path
-    and duplicate none of that logic.
+    Proving state_untouched is NOT left to the caller: safety carries
+    state_digest_before, taken here before the first Gmail call, and
+    grade_resend_window takes the matching after-digest and returns the verdict
+    (see _state_safety). A caller that has to remember to check is a caller who
+    eventually does not, and a missing safety key reads as a pass.
 
     Returns:
       source_emails          full email dicts, sorted by id, the same shape
@@ -528,6 +569,12 @@ def build_demand_corpus(user_id, start_date, end_date, real_db=None,
     if real_db is None:
         real_db = Database()
     real_db_path = str(real_db.db_path)
+    # The BEFORE half of the read-only proof, taken before a single Gmail call
+    # or shadow seed. grade_resend_window takes the AFTER half and compares
+    # (_state_safety). Taken here rather than left to the caller because a
+    # caller that forgets it produces a result whose safety key is absent, and
+    # an absent key reads as a pass to anything checking `is False`.
+    state_digest_before = sim._state_tables_digest(real_db_path)
 
     # Same clamp as the sim, on the sim's own constants: an explicit caller
     # value may EXCEED the default for a deliberate big-inbox run, never past
@@ -631,6 +678,9 @@ def build_demand_corpus(user_id, start_date, end_date, real_db=None,
         'safety': {
             'shadow_db_path': shadow_path,
             'real_db_path': real_db_path,
+            # The BEFORE half of the state-untouched proof. grade_resend_window
+            # closes it; see _state_safety.
+            'state_digest_before': state_digest_before,
         },
     }
 
@@ -713,6 +763,26 @@ Return ONLY valid JSON, no prose, in this exact shape:
 ]}
 Include one object per email, in order.
 """
+
+
+def _screen_verdict_included(value):
+    """Is this screen verdict an EXCLUSION? Only an explicit no counts.
+
+    The documented rule is that an unparseable verdict resolves to INCLUSION,
+    and `bool(value)` broke it in the one direction that matters: None, 0 and
+    "" are all falsey, so a null `plausible`, a missing key defaulted to a
+    falsey value, or a model that answered with an empty string all excluded a
+    real email silently. Only a literal False, or a string the model plainly
+    meant as a no ('false', 'no', '0'), excludes. Everything else, including a
+    value nobody can parse, includes: a wrong yes costs one careful read, a
+    wrong no costs an unmeasured miss.
+    """
+    if value is False:
+        return False
+    if isinstance(value, str) and value.strip().lower() in (
+            'false', 'no', '0'):
+        return False
+    return True
 
 
 def _screen_batch(entries, model, client=None):
@@ -810,7 +880,7 @@ def _screen_batch(entries, model, client=None):
         if row is None or 'plausible' not in row:
             out[e.get('id')] = True
             continue
-        out[e.get('id')] = bool(row.get('plausible'))
+        out[e.get('id')] = _screen_verdict_included(row.get('plausible'))
     return out
 
 
@@ -897,8 +967,10 @@ def screen_source_emails(source_emails, grade_screen_fn=None, model=None):
             continue
         for e in entries:
             # A verdict the screen never returned is an inclusion, same rule
-            # _screen_batch applies to a row the model omitted.
-            verdicts[e['id']] = bool(result.get(e['id'], True))
+            # _screen_batch applies to a row the model omitted, and the same
+            # only-an-explicit-no comparator so a null never excludes.
+            verdicts[e['id']] = _screen_verdict_included(
+                result.get(e['id'], True))
 
     plausible = [em for em in source_emails if verdicts.get(em.get('id'), True)]
     screened_out = [em for em in source_emails
@@ -1454,6 +1526,45 @@ def _lag_block(start_date, end_date):
     )
 
 
+def _precision_window_block(start_date, end_date):
+    """The precision pass's own window statement. The recall pass has
+    _lag_block; precision had nothing, and the omission showed.
+
+    Two edges, and only one of them can be fixed by filtering:
+
+      TRAILING. Digests sent on or after `end_date` are built partly from mail
+      dated on or after `end_date`, which the source corpus deliberately
+      excludes. Those digests are not graded at all (see
+      _blocks_in_precision_scope), so nothing here has to explain them.
+
+      LEADING. The digest sent ON `start_date` is built from mail that arrived
+      BEFORE it, i.e. before the window opens, and that mail is also outside
+      the corpus. This one is NOT filtered: a same-day evening send is largely
+      built from that day's mail and is genuinely gradeable, so dropping the
+      whole first day would throw away real signal to fix a partial problem.
+      It is stated to the grader instead, because the UNVERIFIABLE_PRE_WINDOW
+      relief valve already handles exactly this shape of missing evidence, and
+      the class name literally says PRE_WINDOW.
+    """
+    if not (start_date and end_date):
+        return (
+            "SOURCE WINDOW RULE. The source email corpus covers ONE window and "
+            "no more. A digest may legitimately show an item announced before "
+            "that window opened, and you will find no supporting email for it "
+            "here. That is UNVERIFIABLE_PRE_WINDOW, never EXTRA_ITEM.")
+    return (
+        "SOURCE WINDOW RULE (read this before you call anything an "
+        "EXTRA_ITEM).\n"
+        f"The source email corpus covers {start_date} up to but not including "
+        f"{end_date}. Nothing outside those dates is in front of you.\n"
+        f"The earliest digest here was sent on or shortly after {start_date}, "
+        "and a digest is built from mail that arrived BEFORE it was sent. So "
+        "an item in the earliest digest may well be sourced from mail that "
+        "PREDATES this window and is therefore absent from the corpus by "
+        "construction, not because it was invented. Any such item is "
+        f"{UNVERIFIABLE_CLASS}, never EXTRA_ITEM.")
+
+
 def _roster_block(roster):
     """The sim's roster block, verbatim in wording. Accepts either an
     already-rendered string or a list of child dicts (rendered through
@@ -1730,6 +1841,54 @@ def _grader_meta(grader_model, retry_model, rejected, prov, status):
     }
 
 
+def _blocks_in_precision_scope(blocks, end_date):
+    """(in_scope, out_of_scope_count) for the precision pass.
+
+    PRECISION IS ONLY HONEST WHERE THE EVIDENCE CAN EXIST. The delivered corpus
+    runs to end + DIGEST_LAG_DAYS, on purpose, because recall needs those
+    trailing digests to find a late-window item (see _digest_rows_in_window).
+    The source corpus does NOT: it stops at `end_date`. So a digest sent on or
+    after `end_date` is built partly from mail this pass was never given, and
+    grading it charges the product for our own window boundary. On a 7-day
+    window that is roughly a third of the blocks.
+
+    They are EXCLUDED rather than widened-into. Widening the source corpus to
+    cover the lag would mean fetching more Gmail, which the demand side was not
+    built to do, and would push the same edge two days later instead of
+    removing it.
+
+    A block with no sent_at is KEPT: we cannot prove it is out of scope, and
+    dropping evidence on a guess is the wrong direction for an instrument whose
+    job is to find failures.
+
+    The window's FIRST day has the mirror problem in a milder form and is NOT
+    filtered; _leading_edge_blocks counts it for the caveat instead.
+    """
+    blocks = list(blocks or [])
+    if not end_date:
+        return blocks, 0
+    in_scope = []
+    out_of_scope = 0
+    for b in blocks:
+        sent = str(b.get('sent_at') or '')[:10]
+        if sent and sent >= str(end_date)[:10]:
+            out_of_scope += 1
+            continue
+        in_scope.append(b)
+    return in_scope, out_of_scope
+
+
+def _leading_edge_blocks(blocks, start_date):
+    """How many graded blocks were sent on the window's FIRST day, each of
+    which was built partly from mail predating the corpus. Reported as a
+    caveat, never filtered: see _precision_window_block for why."""
+    if not start_date:
+        return 0
+    day = str(start_date)[:10]
+    return sum(1 for b in (blocks or [])
+               if str(b.get('sent_at') or '')[:10] == day)
+
+
 def _source_emails_of(demand_corpus):
     """Tolerant accessor: callers hand us either build_demand_corpus's dict or
     the narrowed list screen_source_emails returned from it."""
@@ -1744,6 +1903,142 @@ def _window_of(corpus, fallback=None):
         if w.get('start') and w.get('end_exclusive'):
             return w
     return fallback or {}
+
+
+# Recall-named fields in sim._aggregate's output. The precision pass reuses
+# that function (one copy of the scoring math, deliberately), so its summary
+# comes back carrying every one of these with SHOWN-item semantics rather than
+# owed-item semantics, and UNVERIFIABLE_PRE_WINDOW is not in
+# sim._CLASS_TO_OUTCOME, so an unverifiable item's slot silently scores 'miss'
+# in that leftover math. Nothing reads them today. What makes that unsafe is
+# weekly_number.pool, which sums exactly these names across account rows: one
+# wiring mistake and precision-pass noise is inside the pooled RECALL number,
+# quietly. Blanked to None, which pool coerces to 0, so a precision row
+# accidentally pooled contributes nothing rather than garbage.
+#
+# item_hits is NOT here on purpose: it is precision's own numerator
+# (item_hits / surfaced_items, both in sim._aggregate and in pool), so blanking
+# it would break the very number this pass exists to produce. See the headline
+# note in grade_resend_window for which pass it must be read from.
+_RECALL_ONLY_FIELDS = (
+    'hit_rate_v2', 'hit_rate_v2_per_email', 'hit_rate', 'tray_rate',
+    'tray_rate_exceeded', 'should_have_ideal_items', 'should_have_per_email',
+    'window_hits', 'window_trayed', 'trayed_items', 'misses',
+    'true_negatives', 'correct',
+)
+
+
+def _blank_recall_fields(summary):
+    """Blank every recall-named field in a PRECISION summary. See
+    _RECALL_ONLY_FIELDS for why this is a safety property and not tidiness."""
+    for m in _RECALL_ONLY_FIELDS:
+        if m in summary:
+            summary[m] = None
+    summary['pass'] = 'precision'
+    return summary
+
+
+# Prefix stamped on a finding this module rewrote, so a reader of the raw
+# findings can tell a grader verdict from ours.
+_DOWNGRADE_PREFIX = 'DOWNGRADED (incomplete evidence): '
+
+
+def _downgrade_unsupportable_extras(graded_blocks, corpus_omitted,
+                                    screened_out_count):
+    """Rewrite EXTRA_ITEM to UNVERIFIABLE_PRE_WINDOW when OUR OWN evidence was
+    incomplete for this window. Returns how many were rewritten.
+
+    The A-7 direction (doubt resolves to UNVERIFIABLE, never to EXTRA_ITEM) was
+    prompt-only, and the two ways the evidence goes missing are both invisible
+    to the grader reading that prompt:
+
+      corpus_omitted > 0     _source_corpus_text dropped emails to fit the
+                             single-request budget. The supporting email may be
+                             one of them.
+      screened_out_count > 0 the cheap screen removed candidate source mail
+                             before this pass ever ran. Same hole, earlier.
+
+    In either state an EXTRA_ITEM is a claim we cannot support: "no source
+    email backs this" is only meaningful when the grader was shown the source
+    emails. Left alone it flows straight into precision's numerator-denominator
+    and into the headline, charged to the product, with no trace of whose fault
+    the missing evidence was. So it is rewritten HERE, deterministically, on
+    the findings themselves, rather than by asking the prompt more firmly.
+
+    The rewrite is one-directional and conservative: EXTRA_ITEM becomes
+    UNVERIFIABLE_PRE_WINDOW, which is counted separately and lands in neither
+    side of precision. Nothing ever moves the other way, and a clean run
+    (nothing omitted, nothing screened out) rewrites nothing.
+    """
+    if not (corpus_omitted or screened_out_count):
+        return 0
+    reasons = []
+    if corpus_omitted:
+        reasons.append(f'{corpus_omitted} source email(s) did not fit the '
+                       'precision corpus')
+    if screened_out_count:
+        reasons.append(f'{screened_out_count} source email(s) were removed by '
+                       'the screen before this pass')
+    why = _DOWNGRADE_PREFIX + '; '.join(reasons) + '. Original detail: '
+
+    n = 0
+    for gb in (graded_blocks or []):
+        for f in (gb.get('findings') or []):
+            if f.get('class') != 'EXTRA_ITEM':
+                continue
+            f['class'] = UNVERIFIABLE_CLASS
+            f['detail'] = why + str(f.get('detail') or '')
+            n += 1
+    return n
+
+
+_A1_REFUSAL_ERROR = ('ConfigError: grader_fallback_model == parser model '
+                     '({rejected}) violates A1 grader independence; refused')
+
+
+def _refuse_for_independence(pass_name, grader_model, retry_model, rejected,
+                             extra):
+    """The A1 refusal, taken BEFORE a single model call is made.
+
+    The refusal itself is not new: both passes already failed the run and
+    blanked every headline when the configured grader fallback is the parser's
+    own model. What was new-money-for-nothing is WHEN. The check sat after the
+    whole batch loop, so a refused run spent the entire Opus grading budget
+    against a corpus and then threw the answer away, per account, every time.
+    Refusing here costs nothing and reads identically downstream: same
+    grading_status, same blanked summary, same grader_fallback_rejected.
+    """
+    import sim_september as sim
+
+    prov = _new_grade_prov()
+    prov['error'] = _A1_REFUSAL_ERROR.format(rejected=rejected)[:300]
+    summary = _blank_unmeasured(sim._aggregate([], []))
+    # Same summary SHAPE the graded path returns, so Stage 3 reads a refused
+    # run with the same code that reads a good one.
+    if pass_name == 'precision':
+        _blank_recall_fields(summary)
+        summary['recall_note'] = ('not measured on the precision pass; see the '
+                                  'recall pass')
+        summary['unverifiable_pre_window'] = 0
+        summary['unverifiable_examples'] = []
+        summary['extra_items_downgraded'] = 0
+    else:
+        summary['graded_bodies_truncated'] = 0
+        summary['emails_missing_grader_row'] = 0
+        summary['precision_note'] = ('not measured on the recall pass; see the '
+                                     'precision pass')
+    summary['grading_status'] = 'failed'
+    out = {
+        'pass': pass_name,
+        'summary': summary,
+        'grading_status': 'failed',
+        'grader': _grader_meta(grader_model, retry_model, rejected, prov,
+                               'failed'),
+        'batches': 0,
+        'batches_failed': 0,
+    }
+    out.update(extra)
+    return out
 
 
 # --- pass 1: recall --------------------------------------------------------
@@ -1785,6 +2080,18 @@ def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
     end_date = window.get('end_exclusive') or ''
 
     grader_model, retry_model, rejected = _resolve_grader_models(model)
+    if rejected:
+        return _refuse_for_independence(
+            'recall', grader_model, retry_model, rejected, {
+                'graded_emails': [],
+                'emails_submitted': len(source_emails),
+                'emails_graded': 0,
+                'emails_missing_grader_row': 0,
+                'window': {'start': start_date, 'end_exclusive': end_date,
+                           'lag_days': DIGEST_LAG_DAYS},
+                'prompt_cache': {'cached_blocks': 0,
+                                 'breakpoint': 'no call made (A1 refusal)'},
+            })
     grade = grade_batch or _default_resend_grade_batch
     prov = _new_grade_prov()
 
@@ -1804,6 +2111,7 @@ def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
     graded_emails = []
     batches = 0
     batches_failed = 0
+    emails_missing_grader_row = 0
     for i in range(0, len(source_emails), sim.GRADE_BATCH_SIZE):
         chunk = source_emails[i:i + sim.GRADE_BATCH_SIZE]
         entries = []
@@ -1853,7 +2161,16 @@ def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
             except (TypeError, ValueError):
                 continue
         for j, entry in enumerate(entries, 1):
-            row = by_index.get(j) or {}
+            row = by_index.get(j)
+            if row is None:
+                # The batch SUCCEEDED but the grader skipped this email's row.
+                # It still enters graded_emails with empty ideal lists and no
+                # findings, which contributes nothing in either
+                # direction, correct but until now indistinguishable from an email the
+                # grader read and found genuinely empty. Counted so an
+                # under-answering grader is visible instead of merely quiet.
+                emails_missing_grader_row += 1
+                row = {}
             graded_emails.append(dict(
                 entry,
                 ideal_events=row.get('ideal_events') or [],
@@ -1862,6 +2179,7 @@ def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
             ))
 
     summary = sim._aggregate(graded_emails, [])
+    summary['emails_missing_grader_row'] = emails_missing_grader_row
     summary['graded_bodies_truncated'] = sum(
         1 for g in graded_emails if g.get('truncated'))
     # The recall pass never emits EXTRA_ITEM (the prompt forbids it), so the
@@ -1871,11 +2189,9 @@ def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
     summary['precision_note'] = ('not measured on the recall pass; see the '
                                  'precision pass')
 
-    status = 'failed' if prov['failures'] or rejected else 'ok'
-    if rejected and prov['error'] is None:
-        prov['error'] = ('ConfigError: grader_fallback_model == parser model '
-                         f'({rejected}) violates A1 grader independence; '
-                         'refused')[:300]
+    # A1 rejection is refused before the loop now, so `rejected` is always
+    # falsey here; only a genuine batch failure can fail this pass.
+    status = 'failed' if prov['failures'] else 'ok'
     if status == 'failed':
         _blank_unmeasured(summary)
     summary['grading_status'] = status
@@ -1889,6 +2205,7 @@ def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
                                status),
         'emails_submitted': len(source_emails),
         'emails_graded': len(graded_emails),
+        'emails_missing_grader_row': emails_missing_grader_row,
         'batches': batches,
         'batches_failed': batches_failed,
         'window': {'start': start_date, 'end_exclusive': end_date,
@@ -1903,7 +2220,7 @@ def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
 # --- pass 2: precision -----------------------------------------------------
 
 def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
-                    model=None):
+                    model=None, roster=None, screened_out_count=0):
     """Of what the REAL digest showed her, how much was actually right?
 
     One batch of delivered digest blocks per model call, judged against the
@@ -1917,35 +2234,84 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
     They are counted and returned separately: never folded into precision as a
     pass, never as a failure.
 
+    roster  the SAME household roster the recall pass gets, and it is not
+            optional. The shared rules tell the grader repeatedly that
+            roster-supported attribution inference is CORRECT rather than a
+            guess ("the email comes from a school exactly ONE child attends").
+            Without the roster in front of it, every correctly-inferred
+            attribution on a shown item reads as a child the source never
+            named, i.e. WRONG_KID, on every account with one school per child.
+            That is a systematic harshness, not noise, and it lands on the
+            metric this pass exists to produce.
+
+    screened_out_count  how many source emails the cheap screen removed before
+            this pass ran. Non-zero means candidate supporting evidence was
+            withheld from the grader by us, which mechanically downgrades
+            EXTRA_ITEM findings (see _downgrade_unsupportable_extras).
+
     Returns:
       pass, graded_blocks, summary (sim_september._aggregate over the shown
-      items, from which only the PRECISION-side figures are meaningful),
+      items, from which only the PRECISION-side figures are meaningful; every
+      recall-named field is blanked, see _blank_recall_fields),
       unverifiable_pre_window / unverifiable_examples, blocks_graded /
-      blocks_unreadable, grading_status, grader, batches / batches_failed.
+      blocks_unreadable / blocks_out_of_scope_trailing_lag,
+      extra_items_downgraded, grading_status, grader, batches /
+      batches_failed.
     """
     import sim_september as sim
 
     source_emails = _source_emails_of(demand_corpus)
     window = _window_of(demand_corpus, _window_of(delivered_corpus))
+    start_date = window.get('start') or ''
+    end_date = window.get('end_exclusive') or ''
+
+    all_blocks = list(delivered_corpus.get('blocks') or [])
+    # THE TRAILING-LAG BLOCKS ARE NOT GRADEABLE HERE. See
+    # _blocks_in_precision_scope: they are built partly from mail the source
+    # corpus deliberately excludes, so grading them charges the product for our
+    # own window boundary.
+    in_scope, out_of_scope = _blocks_in_precision_scope(all_blocks, end_date)
+    leading_edge = _leading_edge_blocks(in_scope, start_date)
 
     grader_model, retry_model, rejected = _resolve_grader_models(model)
+    if rejected:
+        return _refuse_for_independence(
+            'precision', grader_model, retry_model, rejected, {
+                'graded_blocks': [],
+                'unverifiable_pre_window': 0,
+                'unverifiable_examples': [],
+                'extra_items_downgraded': 0,
+                'blocks_submitted': len(all_blocks),
+                'blocks_graded': 0,
+                'blocks_unreadable': 0,
+                'blocks_out_of_scope_trailing_lag': out_of_scope,
+                'blocks_on_leading_edge': leading_edge,
+                'source_emails_in_corpus': 0,
+                'source_emails_omitted_for_size': 0,
+                'window': window,
+                'prompt_cache': {'cached_blocks': 0,
+                                 'breakpoint': 'no call made (A1 refusal)'},
+            })
     grade = grade_batch or _default_resend_grade_batch
     prov = _new_grade_prov()
 
     corpus_text, corpus_included, corpus_omitted = _source_corpus_text(
         source_emails)
+    context_parts = [p for p in (
+        _roster_block(roster),
+        _precision_window_block(start_date, end_date)) if p]
     system_blocks = [
         {'type': 'text', 'text': _RESEND_PRECISION_SYSTEM},
+        {'type': 'text', 'text': "\n\n".join(context_parts)},
         # THE CACHE BREAKPOINT, same placement as the recall pass.
         {'type': 'text', 'text': corpus_text,
          'cache_control': {'type': 'ephemeral'}},
     ]
 
-    all_blocks = list(delivered_corpus.get('blocks') or [])
     # A digest we could not read cannot be graded for precision: we do not know
     # what it showed. Counted, not silently dropped.
-    readable = [b for b in all_blocks if (b.get('text') or '').strip()]
-    unreadable = len(all_blocks) - len(readable)
+    readable = [b for b in in_scope if (b.get('text') or '').strip()]
+    unreadable = len(in_scope) - len(readable)
 
     graded_blocks = []
     batches = 0
@@ -1992,6 +2358,12 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
                 'findings': row.get('findings') or [],
             })
 
+    # A-7 WITH A MECHANISM, not a paragraph of prompt. If our own evidence was
+    # incomplete for this window, an EXTRA_ITEM cannot be trusted, and this
+    # rewrites it BEFORE anything counts it.
+    downgraded = _downgrade_unsupportable_extras(
+        graded_blocks, corpus_omitted, screened_out_count)
+
     # Map the precision rows onto sim_september's graded_emails shape so
     # _aggregate scores them, rather than growing a second copy of the
     # precision formula here. Shown items play the part of ideal items: events
@@ -2031,19 +2403,16 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
             'findings': gb['findings'],
         })
 
-    summary = sim._aggregate(precision_rows, [])
-    for m in ('hit_rate_v2', 'hit_rate_v2_per_email', 'tray_rate', 'hit_rate'):
-        summary[m] = None
+    summary = _blank_recall_fields(sim._aggregate(precision_rows, []))
     summary['recall_note'] = ('not measured on the precision pass; see the '
                               'recall pass')
     summary['unverifiable_pre_window'] = unverifiable
     summary['unverifiable_examples'] = unverifiable_examples
+    summary['extra_items_downgraded'] = downgraded
 
-    status = 'failed' if prov['failures'] or rejected else 'ok'
-    if rejected and prov['error'] is None:
-        prov['error'] = ('ConfigError: grader_fallback_model == parser model '
-                         f'({rejected}) violates A1 grader independence; '
-                         'refused')[:300]
+    # A1 rejection is refused before any call now, so only a genuine batch
+    # failure can fail this pass.
+    status = 'failed' if prov['failures'] else 'ok'
     if status == 'failed':
         _blank_unmeasured(summary)
     summary['grading_status'] = status
@@ -2057,9 +2426,12 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
                                status),
         'unverifiable_pre_window': unverifiable,
         'unverifiable_examples': unverifiable_examples,
+        'extra_items_downgraded': downgraded,
         'blocks_submitted': len(all_blocks),
         'blocks_graded': len(graded_blocks),
         'blocks_unreadable': unreadable,
+        'blocks_out_of_scope_trailing_lag': out_of_scope,
+        'blocks_on_leading_edge': leading_edge,
         'source_emails_in_corpus': corpus_included,
         'source_emails_omitted_for_size': corpus_omitted,
         'batches': batches,
@@ -2070,6 +2442,56 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
             'breakpoint': 'last system block (source email corpus)',
         },
     }
+
+
+def _state_safety(demand_corpus):
+    """{'state_untouched': True|False|None, ...} for the whole run.
+
+    THE ASSERTION MUST BE COMPUTED, NOT LEFT TO THE CALLER. This was originally
+    documented as the caller's job, on the model of weekly_number.run_account
+    doing it for the sim. The failure that invites: a caller mirroring how it
+    reads the sim's output checks `result['safety']['state_untouched'] is
+    False`, a MISSING key evaluates to None, None is not False, and the
+    read-only guarantee is asserted in the report while never once being
+    checked. So this key always exists and is always a real answer.
+
+    The before-digest is taken by build_demand_corpus at its own start (before
+    a single Gmail call), which is the earliest point in the run that has a
+    real DB path; the after-digest is taken here, after both grading passes.
+    Nothing in between writes to the real DB by design, so a difference is
+    exactly the contract violation the check exists to catch. Same
+    per-table (count, max rowid) digest the sim uses, imported rather than
+    re-derived.
+
+    None is an honest answer and is used whenever we cannot compute one: the
+    caller handed us a bare email list, or an older demand corpus with no
+    before-digest, or the read failed. It always ships with a reason.
+    """
+    import sim_september as sim
+
+    safety = {}
+    if isinstance(demand_corpus, dict):
+        safety = dict(demand_corpus.get('safety') or {})
+    before = safety.get('state_digest_before')
+    db_path = safety.get('real_db_path')
+    if not before or not db_path:
+        return dict(safety, state_untouched=None,
+                    reason=('no before-state digest in the demand corpus; '
+                            'the read-only guarantee is UNVERIFIED for this '
+                            'run'))
+    after = sim._state_tables_digest(db_path)
+    if not after:
+        return dict(safety, state_untouched=None,
+                    reason='could not read the real DB state tables afterward')
+    untouched = (before == after)
+    out = dict(safety, state_untouched=untouched)
+    if not untouched:
+        out['state_diff'] = {
+            t: {'before': before.get(t), 'after': after.get(t)}
+            for t in set(before) | set(after)
+            if before.get(t) != after.get(t)
+        }
+    return out
 
 
 # --- the whole window ------------------------------------------------------
@@ -2102,9 +2524,26 @@ def grade_resend_window(demand_corpus, delivered_corpus, screen_result=None,
                                        credit), or None when unmeasured
       headline.precision               share of SHOWN items that were right
       headline.should_have_ideal_items recall's denominator, window-unique
+      headline.item_hits               precision's NUMERATOR, and it comes from
+                                       the PRECISION pass. It must never be
+                                       read off the recall summary: the recall
+                                       prompt forbids EXTRA_ITEM, so recall's
+                                       item_hits over recall's surfaced_items
+                                       is 1.0 by construction. pool() recomputes
+                                       pooled precision as
+                                       item_hits / surfaced_items from these
+                                       row-level fields, so sourcing this from
+                                       the wrong pass publishes a perfect
+                                       precision nobody measured
       headline.unverifiable_pre_window items precision could neither confirm
                                        nor condemn. NOT a pass, NOT a failure
       grading_status            'ok' only if BOTH passes graded cleanly
+      safety.state_untouched    True when the real DB's state tables are
+                                byte-for-byte where they were before the demand
+                                fetch; None (with a reason) when we could not
+                                compute it. NEVER absent, because a caller
+                                checking `is False` reads a missing key as a
+                                pass
       degraded                  a digest in the window could not be read at all
       conservation_issues       from build_delivered_corpus, untouched
       screen                    what the cheap screen kept, dropped and failed
@@ -2129,8 +2568,15 @@ def grade_resend_window(demand_corpus, delivered_corpus, screen_result=None,
 
     recall = grade_recall(recall_input, delivered_corpus,
                           grade_batch=grade_batch, model=model, roster=roster)
+    # THE SAME ROSTER GOES TO BOTH PASSES. The shared rules tell the grader that
+    # roster-supported attribution is correct inference rather than a guess, so
+    # a precision pass without the roster marks every correctly-inferred kid
+    # WRONG_KID. screened_out_count rides along because a screen that removed
+    # candidate evidence is what makes an EXTRA_ITEM unsupportable.
     precision = grade_precision(delivered_corpus, recall_input,
-                                grade_batch=grade_batch, model=model)
+                                grade_batch=grade_batch, model=model,
+                                roster=roster,
+                                screened_out_count=len(screened_out or []))
 
     r_sum = recall.get('summary') or {}
     p_sum = precision.get('summary') or {}
@@ -2165,11 +2611,32 @@ def grade_resend_window(demand_corpus, delivered_corpus, screen_result=None,
             'not fit in the precision corpus, so some shown items had less '
             'evidence available than exists. Those land in '
             'UNVERIFIABLE_PRE_WINDOW, never in EXTRA_ITEM.')
+    if precision.get('extra_items_downgraded'):
+        caveats.append(
+            f"{precision['extra_items_downgraded']} item(s) the grader called "
+            'EXTRA_ITEM were reclassified as unverifiable, because evidence '
+            'that could have supported them was withheld by our own screen or '
+            'corpus budget. Precision here is a CEILING on the error count, '
+            'not a count.')
     if precision.get('unverifiable_pre_window'):
         caveats.append(
             f"{precision['unverifiable_pre_window']} shown item(s) could not be "
             'traced to a source email in this window and are reported '
             'separately, as neither correct nor incorrect.')
+    if precision.get('blocks_out_of_scope_trailing_lag'):
+        caveats.append(
+            f"{precision['blocks_out_of_scope_trailing_lag']} digest(s) sent in "
+            'the trailing lag were read for RECALL but not graded for '
+            'PRECISION: they are built partly from mail dated after the source '
+            'window, which this corpus does not contain, so precision covers a '
+            'shorter span than recall does.')
+    if precision.get('blocks_on_leading_edge'):
+        caveats.append(
+            'The digest(s) sent on the window\'s first day were graded for '
+            'precision even though they draw partly on mail predating the '
+            'corpus. That is a known residual limitation, one day per window; '
+            'such items land in UNVERIFIABLE_PRE_WINDOW rather than '
+            'EXTRA_ITEM.')
     if (leakage_audit or {}).get('ran') and \
             (leakage_audit or {}).get('estimated_dropped_emails_with_items'):
         caveats.append(
@@ -2190,11 +2657,19 @@ def grade_resend_window(demand_corpus, delivered_corpus, screen_result=None,
             'tray_rate_exceeded': r_sum.get('tray_rate_exceeded'),
             'precision': p_sum.get('precision'),
             'surfaced_items': p_sum.get('surfaced_items'),
+            # PRECISION'S numerator, from the PRECISION summary, and the pass
+            # it comes from is the whole point. pool() recomputes pooled
+            # precision as item_hits / surfaced_items, and the recall pass
+            # forbids EXTRA_ITEM by design, so recall's own item_hits over its
+            # surfaced_items is 1.0 by construction. Taking it from there
+            # publishes a perfect precision that was never measured.
+            'item_hits': p_sum.get('item_hits'),
             'extra_items': p_sum.get('extra_items'),
             'unverifiable_pre_window': precision.get('unverifiable_pre_window'),
             'wrong_date_count': r_sum.get('wrong_date_count'),
             'unplaceable_items': r_sum.get('unplaceable_items'),
         },
+        'safety': _state_safety(demand_corpus),
         'recall': recall,
         'precision': precision,
         'screen': {

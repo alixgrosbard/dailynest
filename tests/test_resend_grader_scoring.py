@@ -689,6 +689,451 @@ def test_one_failed_pass_fails_the_whole_window():
 
 
 # ---------------------------------------------------------------------------
+# The roster reaches BOTH passes
+# ---------------------------------------------------------------------------
+
+def test_precision_gets_the_roster_too_or_every_inference_reads_as_wrong_kid():
+    """The shared rules tell the grader that roster-supported attribution is
+    correct inference, not a guess. Without the roster in front of it the
+    precision pass has nothing to check an inference against, so a correctly
+    inferred kid on a shown item reads as a child the source never named."""
+    rec = Recorder({'digests': [digest_row(1, findings=[finding('OK')])]})
+    rg.grade_precision(delivered([block(1, '2026-09-04', 'Picture Day')]),
+                       demand([src('m1', 'Picture Day', 'Sept 12.')]),
+                       grade_batch=rec,
+                       roster=[{'name': 'Robin', 'school': 'Maple',
+                                'grade': 3}])
+    ctx = rec.calls[0]['kwargs']['system'][1]['text']
+    assert 'HOUSEHOLD ROSTER' in ctx
+    assert 'Robin' in ctx and 'Maple' in ctx
+
+
+def test_a_roster_supported_attribution_on_a_shown_item_scores_ok():
+    """The grader's own verdict, once it can see the roster: an item attributed
+    to the single roster child who attends that school is OK, and OK is a
+    precision PASS, not a WRONG_KID."""
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[{'title': 'Maple Picture Day', 'date': '2026-09-12',
+                'kid': 'Robin', 'kind': 'event'}],
+        findings=[finding('OK', 'roster: Robin is the only Maple child')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Maple Picture Day Sept 12')]),
+        demand([src('m1', 'Picture Day', 'Sept 12.')]), grade_batch=rec,
+        roster=[{'name': 'Robin', 'school': 'Maple', 'grade': 3}])
+    assert out['summary']['by_class']['WRONG_KID'] == 0
+    assert out['summary']['precision'] == 1.0
+
+
+def test_the_window_grade_hands_the_same_roster_to_both_passes():
+    roster = [{'name': 'Robin', 'school': 'Maple', 'grade': 3}]
+    out, rec = _window_grade(roster=roster)
+    assert out['grading_status'] == 'ok'
+    # call 0 is the recall batch, call 1 the precision batch.
+    recall_ctx = rec.calls[0]['kwargs']['system'][1]['text']
+    precision_ctx = rec.calls[1]['kwargs']['system'][1]['text']
+    assert 'HOUSEHOLD ROSTER' in recall_ctx
+    assert 'HOUSEHOLD ROSTER' in precision_ctx
+    assert rg._roster_block(roster) in recall_ctx
+    assert rg._roster_block(roster) in precision_ctx
+
+
+# ---------------------------------------------------------------------------
+# Precision only grades where the evidence can exist
+# ---------------------------------------------------------------------------
+
+def test_a_trailing_lag_digest_is_read_for_recall_but_not_graded_for_precision():
+    """The delivered corpus runs two days past the source window on purpose,
+    because recall needs those blocks. Precision cannot use them: they are
+    built partly from mail dated after the source window, which the corpus
+    deliberately excludes."""
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[{'title': 'In window', 'date': '2026-09-12', 'kid': '',
+                'kind': 'event'}],
+        findings=[finding('OK')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-10', 'In window'),
+                   block(9, '2026-09-15', 'Sent on the window end'),
+                   block(10, '2026-09-16', 'Trailing lag digest')]),
+        demand([src('m1', 'S', 'B')]), grade_batch=rec)
+
+    assert out['blocks_submitted'] == 3
+    assert out['blocks_out_of_scope_trailing_lag'] == 2
+    assert out['blocks_graded'] == 1
+    assert [gb['digest_history_id'] for gb in out['graded_blocks']] == [1]
+    # And the trailing text never even reached the request.
+    body = rec.calls[0]['kwargs']['messages'][0]['content']
+    assert 'Trailing lag digest' not in body
+    assert 'Sent on the window end' not in body
+
+
+def test_a_trailing_lag_digests_findings_never_reach_the_headline():
+    """The failure this closes: a whole extra batch of blocks graded against a
+    corpus that provably cannot support them, every one of their unsupported
+    items landing in precision's denominator."""
+    rec = Recorder(
+        recall_response(email_row(1, findings=[finding('OK', 'empty')])),
+        {'digests': [digest_row(
+            1,
+            shown=[{'title': 'Real', 'date': '2026-09-10', 'kid': '',
+                    'kind': 'event'}],
+            findings=[finding('OK')]),
+            digest_row(
+            2,
+            shown=[{'title': 'Phantom', 'date': '2026-09-18', 'kid': '',
+                    'kind': 'event'}],
+            findings=[finding('EXTRA_ITEM', 'no source')])]},
+    )
+    out = rg.grade_resend_window(
+        demand([src('m1', 'S', 'B')]),
+        delivered([block(1, '2026-09-10', 'Real'),
+                   block(2, '2026-09-16', 'Phantom')]),
+        grade_batch=rec)
+    assert out['precision']['blocks_graded'] == 1
+    assert out['headline']['extra_items'] == 0
+    assert out['headline']['precision'] == 1.0
+    assert any('not graded for PRECISION' in c for c in out['caveats'])
+
+
+def test_the_leading_edge_is_a_named_residual_limitation_not_a_silent_one():
+    """The window's first-day digest draws partly on mail predating the corpus.
+    It is graded anyway (a same-day evening send is largely gradeable), so the
+    limitation is stated rather than hidden."""
+    rec = Recorder(
+        recall_response(),
+        {'digests': [digest_row(1, findings=[finding('OK')])]},
+    )
+    out = rg.grade_resend_window(
+        demand([src('m1', 'S', 'B')]),
+        delivered([block(1, '2026-09-01 19:00:00', 'First evening')]),
+        grade_batch=rec)
+    assert out['precision']['blocks_on_leading_edge'] == 1
+    assert out['precision']['blocks_graded'] == 1
+    assert any("window's first day" in c for c in out['caveats'])
+
+
+def test_the_precision_prompt_states_the_source_window():
+    text = rg._precision_window_block('2026-09-01', '2026-09-15')
+    assert '2026-09-01' in text and '2026-09-15' in text
+    assert rg.UNVERIFIABLE_CLASS in text
+    assert 'PREDATES this window' in text
+
+
+# ---------------------------------------------------------------------------
+# A-7 with a mechanism: EXTRA_ITEM downgraded on incomplete evidence
+# ---------------------------------------------------------------------------
+
+def _extra_item_precision(**kw):
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[{'title': 'Unsourced thing', 'date': '2026-09-08', 'kid': '',
+                'kind': 'event'}],
+        findings=[finding('EXTRA_ITEM', 'no source email')])]})
+    return rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Unsourced thing')]),
+        demand([src('m1', 'S', 'B')]), grade_batch=rec, **kw), rec
+
+
+def test_an_extra_item_is_downgraded_when_the_corpus_was_truncated(monkeypatch):
+    """"No source email backs this" is only meaningful when the grader was
+    shown the source emails. The budget cut means it was not, so the finding
+    cannot be charged to the product."""
+    monkeypatch.setattr(rg, 'PRECISION_CORPUS_CHARS', 200)
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[{'title': 'Unsourced thing', 'date': '2026-09-08', 'kid': '',
+                'kind': 'event'}],
+        findings=[finding('EXTRA_ITEM', 'no source email')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Unsourced thing')]),
+        demand([src('m1', 'S', 'B' * 500), src('m2', 'S', 'B' * 500)]),
+        grade_batch=rec)
+
+    assert out['source_emails_omitted_for_size'] > 0
+    assert out['extra_items_downgraded'] == 1
+    assert out['summary']['extra_items'] == 0
+    assert out['unverifiable_pre_window'] == 1
+    assert out['graded_blocks'][0]['findings'][0]['class'] == \
+        rg.UNVERIFIABLE_CLASS
+    assert out['graded_blocks'][0]['findings'][0]['detail'].startswith(
+        'DOWNGRADED (incomplete evidence):')
+
+
+def test_an_extra_item_is_downgraded_when_the_screen_dropped_source_mail():
+    out, _ = _extra_item_precision(screened_out_count=3)
+    assert out['extra_items_downgraded'] == 1
+    assert out['summary']['extra_items'] == 0
+    assert out['unverifiable_pre_window'] == 1
+    assert 'removed by the screen' in \
+        out['graded_blocks'][0]['findings'][0]['detail']
+
+
+def test_an_extra_item_survives_when_the_evidence_was_complete():
+    """The downgrade is one-directional and conditional. With nothing omitted
+    and nothing screened out, an EXTRA_ITEM is a real finding and still docks
+    precision."""
+    out, _ = _extra_item_precision(screened_out_count=0)
+    assert out['source_emails_omitted_for_size'] == 0
+    assert out['extra_items_downgraded'] == 0
+    assert out['summary']['extra_items'] == 1
+    assert out['unverifiable_pre_window'] == 0
+    assert out['summary']['precision'] == 0.0
+
+
+def test_the_downgrade_is_mechanical_not_a_prompt_instruction():
+    """The direction was prompt-only before, and a prompt cannot see how much
+    of the corpus we cut."""
+    blocks = [{'digest_history_id': 1, 'sent_at': '2026-09-04',
+               'findings': [finding('EXTRA_ITEM', 'x'), finding('OK'),
+                            finding('WRONG_DATE')]}]
+    n = rg._downgrade_unsupportable_extras(blocks, corpus_omitted=2,
+                                           screened_out_count=0)
+    assert n == 1
+    assert [f['class'] for f in blocks[0]['findings']] == [
+        rg.UNVERIFIABLE_CLASS, 'OK', 'WRONG_DATE']
+
+
+def test_the_window_grade_passes_the_screened_out_count_into_precision():
+    plausible = [src('m1', 'Picture Day', 'Sept 12.')]
+    screened_out = [src('m9', '50% off', 'Sale', sender='promo@shop.test')]
+    rec = Recorder(
+        recall_response(email_row(1, findings=[finding('OK', 'empty')])),
+        {'digests': [digest_row(
+            1,
+            shown=[{'title': 'Mystery item', 'date': '2026-09-08', 'kid': '',
+                    'kind': 'event'}],
+            findings=[finding('EXTRA_ITEM', 'no source email')])]},
+    )
+    out = rg.grade_resend_window(
+        demand(plausible + screened_out),
+        delivered([block(1, '2026-09-04', 'Mystery item')]),
+        screen_result=(plausible, screened_out, []), grade_batch=rec)
+    assert out['precision']['extra_items_downgraded'] == 1
+    assert out['headline']['extra_items'] == 0
+    assert out['headline']['unverifiable_pre_window'] == 1
+    assert any('reclassified as unverifiable' in c for c in out['caveats'])
+
+
+# ---------------------------------------------------------------------------
+# The precision summary cannot be mistaken for a recall row
+# ---------------------------------------------------------------------------
+
+def test_the_precision_summary_blanks_every_recall_named_field():
+    """It reuses sim._aggregate, so it comes back carrying recall's field NAMES
+    with shown-item meanings, and UNVERIFIABLE_PRE_WINDOW is not in the sim's
+    outcome map, so an unverifiable item's slot scores 'miss' in that leftover
+    math. weekly_number.pool sums exactly these names."""
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[{'title': 'A', 'date': '2026-09-08', 'kid': '',
+                'kind': 'event'},
+               {'title': 'B', 'date': '2026-09-09', 'kid': '',
+                'kind': 'event'}],
+        findings=[finding(rg.UNVERIFIABLE_CLASS, 'cannot trace'),
+                  finding('OK')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'A and B')]),
+        demand([src('m1', 'S', 'B')]), grade_batch=rec)
+    s = out['summary']
+    for field in rg._RECALL_ONLY_FIELDS:
+        assert s[field] is None, field
+    assert s['pass'] == 'precision'
+    # The precision side still means what it says.
+    assert s['precision'] == 1.0
+    assert s['surfaced_items'] == 1
+    assert s['item_hits'] == 1
+
+
+def test_a_precision_summary_pooled_by_mistake_contributes_no_recall():
+    """The wiring mistake this defends against: pool() sums row-level counts by
+    name. With them blanked, a precision row leaks zero into pooled recall
+    instead of leaking noise."""
+    import weekly_number as wn
+
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[{'title': 'A', 'date': '2026-09-08', 'kid': '',
+                'kind': 'event'}],
+        findings=[finding(rg.UNVERIFIABLE_CLASS, 'cannot trace')])]})
+    p = rg.grade_precision(delivered([block(1, '2026-09-04', 'A')]),
+                           demand([src('m1', 'S', 'B')]), grade_batch=rec)
+    row = dict(p['summary'], status='ok')
+    pooled = wn.pool([row])
+    assert pooled['should_have_ideal_items'] == 0
+    assert pooled['window_hits'] == 0
+    assert pooled['recall'] is None
+
+
+# ---------------------------------------------------------------------------
+# The headline's precision numerator
+# ---------------------------------------------------------------------------
+
+def test_the_headline_item_hits_comes_from_precision_never_from_recall():
+    """pool() recomputes pooled precision as item_hits / surfaced_items. The
+    recall pass forbids EXTRA_ITEM by design, so its own item_hits over its
+    surfaced_items is 1.0 by construction; sourcing the headline from there
+    publishes a perfect precision nobody measured."""
+    rec = Recorder(
+        # Recall: three clean hits, so recall's item_hits is 3.
+        recall_response(email_row(
+            1,
+            events=[{'title': 'E1', 'date': '2026-09-10', 'kid': ''},
+                    {'title': 'E2', 'date': '2026-09-11', 'kid': ''},
+                    {'title': 'E3', 'date': '2026-09-12', 'kid': ''}],
+            findings=[finding('OK'), finding('OK'), finding('OK')])),
+        # Precision: one hit and one extra, so precision's item_hits is 1.
+        {'digests': [digest_row(
+            1,
+            shown=[{'title': 'E1', 'date': '2026-09-10', 'kid': '',
+                    'kind': 'event'},
+                   {'title': 'Phantom', 'date': '2026-09-13', 'kid': '',
+                    'kind': 'event'}],
+            findings=[finding('OK'), finding('EXTRA_ITEM', 'no source')])]},
+    )
+    out = rg.grade_resend_window(
+        demand([src('m1', 'S', 'B')]),
+        delivered([block(1, '2026-09-04', 'E1 E2 E3')]), grade_batch=rec)
+
+    assert out['recall']['summary']['item_hits'] == 3
+    assert out['precision']['summary']['item_hits'] == 1
+    assert out['headline']['item_hits'] == 1
+    assert out['headline']['surfaced_items'] == 2
+    # And the identity pool() would recompute holds on the headline alone.
+    assert round(out['headline']['item_hits']
+                 / out['headline']['surfaced_items'], 4) == \
+        out['headline']['precision']
+
+
+# ---------------------------------------------------------------------------
+# The read-only guarantee is computed, not asserted
+# ---------------------------------------------------------------------------
+
+def _demand_with_state(before, path='/tmp/not-read.db'):
+    d = demand([src('m1', 'S', 'B')])
+    d['safety'] = {'shadow_db_path': '/tmp/shadow.db', 'real_db_path': path,
+                   'state_digest_before': before}
+    return d
+
+
+def test_the_window_grade_computes_state_untouched_itself(monkeypatch):
+    before = {'pending_events': (3, 9), 'action_items': (1, 4)}
+    monkeypatch.setattr(sim, '_state_tables_digest', lambda p: dict(before))
+    out, _ = _window_grade(demand_corpus=_demand_with_state(before))
+    assert out['safety']['state_untouched'] is True
+
+
+def test_a_write_to_the_real_db_is_caught_not_reported_clean(monkeypatch):
+    before = {'pending_events': (3, 9), 'action_items': (1, 4)}
+    monkeypatch.setattr(sim, '_state_tables_digest',
+                        lambda p: {'pending_events': (4, 10),
+                                   'action_items': (1, 4)})
+    out, _ = _window_grade(demand_corpus=_demand_with_state(before))
+    assert out['safety']['state_untouched'] is False
+    assert 'pending_events' in out['safety']['state_diff']
+
+
+def test_state_untouched_is_an_honest_none_when_it_cannot_be_computed():
+    """Never a missing key: a caller checking `is False` reads a missing key as
+    a pass, which would assert the read-only guarantee while never checking
+    it."""
+    out, _ = _window_grade()      # a demand corpus with no before-digest
+    assert 'safety' in out
+    assert out['safety']['state_untouched'] is None
+    assert 'UNVERIFIED' in out['safety']['reason']
+
+
+def test_state_untouched_is_none_when_the_after_read_fails(monkeypatch):
+    before = {'pending_events': (3, 9)}
+    monkeypatch.setattr(sim, '_state_tables_digest', lambda p: {})
+    out, _ = _window_grade(demand_corpus=_demand_with_state(before))
+    assert out['safety']['state_untouched'] is None
+    assert 'could not read' in out['safety']['reason']
+
+
+# ---------------------------------------------------------------------------
+# Cheap honesty counters
+# ---------------------------------------------------------------------------
+
+def test_an_email_the_grader_skipped_in_a_good_batch_is_counted():
+    """The batch succeeded, so nothing is 'failed', but the grader answered for
+    only one of two emails. The second contributed nothing in either direction
+    and was, until now, indistinguishable from an email read and found empty."""
+    rec = Recorder(recall_response(email_row(
+        1, events=[{'title': 'E', 'date': '2026-09-10', 'kid': ''}],
+        findings=[finding('OK')])))
+    out = rg.grade_recall(
+        demand([src('m1', 'S', 'B'), src('m2', 'S', 'B')]),
+        delivered([block(1, '2026-09-04', 'E')]), grade_batch=rec)
+    assert out['grading_status'] == 'ok'
+    assert out['emails_graded'] == 2
+    assert out['emails_missing_grader_row'] == 1
+    assert out['summary']['emails_missing_grader_row'] == 1
+
+
+def test_nothing_is_counted_missing_when_the_grader_answered_in_full():
+    rec = Recorder(recall_response(
+        email_row(1, findings=[finding('OK', 'correctly empty')]),
+        email_row(2, findings=[finding('OK', 'correctly empty')])))
+    out = rg.grade_recall(
+        demand([src('m1', 'S', 'B'), src('m2', 'S', 'B')]),
+        delivered([block(1, '2026-09-04', 'x')]), grade_batch=rec)
+    assert out['emails_missing_grader_row'] == 0
+
+
+# ---------------------------------------------------------------------------
+# The A1 refusal costs nothing
+# ---------------------------------------------------------------------------
+
+def _refusing_resolve(model=None):
+    return 'claude-opus-4-7', 'claude-opus-4-7', 'claude-sonnet-4-6'
+
+
+def test_an_a1_refusal_spends_no_grading_budget_on_either_pass(monkeypatch):
+    """The refusal already failed the run and blanked the headline. What it did
+    not do was refuse BEFORE the batch loop, so a refused account paid the full
+    Opus bill for an answer thrown away on arrival."""
+    monkeypatch.setattr(rg, '_resolve_grader_models', _refusing_resolve)
+    rec = Recorder(recall_response(email_row(1, findings=[finding('OK')])))
+
+    r = rg.grade_recall(demand([src(f'm{i}', 'S', 'B') for i in range(25)]),
+                        delivered([block(1, '2026-09-04', 'x')]),
+                        grade_batch=rec)
+    p = rg.grade_precision(delivered([block(1, '2026-09-04', 'x')]),
+                           demand([src('m1', 'S', 'B')]), grade_batch=rec)
+
+    assert rec.calls == []
+    for out in (r, p):
+        assert out['grading_status'] == 'failed'
+        assert out['grader']['grader_fallback_rejected'] == 'claude-sonnet-4-6'
+        assert out['grader']['grader_error'].startswith('ConfigError')
+        assert out['batches'] == 0
+        assert out['summary']['hit_rate_v2'] is None
+        assert out['summary']['precision'] is None
+    assert r['emails_submitted'] == 25
+    assert r['emails_graded'] == 0
+    assert p['blocks_graded'] == 0
+
+
+def test_a_refused_window_still_returns_the_whole_shape(monkeypatch):
+    """Stage 3 reads this dict off a refused run too, so the keys it assembles
+    the report from must all be there."""
+    monkeypatch.setattr(rg, '_resolve_grader_models', _refusing_resolve)
+    out = rg.grade_resend_window(
+        demand([src('m1', 'S', 'B')]),
+        delivered([block(1, '2026-09-04', 'x')]),
+        grade_batch=Recorder(recall_response()))
+    assert out['grading_status'] == 'failed'
+    assert out['headline']['recall_hit_rate_v2'] is None
+    assert out['headline']['precision'] is None
+    # Counts survive a failure, rates do not (the sim's own convention), and
+    # pool() drops a failed row wholesale anyway.
+    assert out['headline']['item_hits'] == 0
+    assert 'safety' in out
+    assert any('UNMEASURED' in c for c in out['caveats'])
+
+
+# ---------------------------------------------------------------------------
 # The default batch runner (no network: a fake client)
 # ---------------------------------------------------------------------------
 

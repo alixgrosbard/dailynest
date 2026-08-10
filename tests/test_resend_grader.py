@@ -379,6 +379,85 @@ def test_visible_rows_are_not_hidden_items(db):
     assert [h['title_or_task'] for h in out] == ['Gala']
 
 
+def test_a_dismissed_hide_is_not_in_the_tray(db):
+    """She dismissed it, so it is not sitting there waiting to be recovered.
+    Production's own footer query excludes it; crediting it as DEMOTED_TO_TRAY
+    would pay half a mark for something she can no longer get back."""
+    add_hidden_event(db, 'Still there', '2026-08-10', '2026-08-04 11:00:00')
+    add_hidden_event(db, 'Dismissed', '2026-08-10', '2026-08-04 11:00:00',
+                     eid='ev-dismissed')
+    add_hidden_action(db, 'Dismissed task', '2026-08-10',
+                      '2026-08-04 11:00:00', iid='ac-dismissed')
+    with db._connection() as conn:
+        conn.execute("UPDATE pending_events SET dismissed_at = ? "
+                     "WHERE event_id = 'ev-dismissed'",
+                     ('2026-08-05 09:00:00',))
+        conn.execute("UPDATE action_items SET dismissed_at = ? "
+                     "WHERE item_id = 'ac-dismissed'",
+                     ('2026-08-05 09:00:00',))
+
+    out = rg._hidden_items_in_window(db, USER, '2026-08-03', '2026-08-06')
+    assert [h['title_or_task'] for h in out] == ['Still there']
+
+
+def test_a_marketing_sender_hidden_action_is_a_silent_drop_not_a_tray_item(db):
+    """It never reaches the footer or the review page in production, so for the
+    parent it is unrecoverable. Handing it to the grader as a HIDDEN ITEM would
+    let a real miss score DEMOTED_TO_TRAY at half credit."""
+    add_hidden_action(db, 'Buy discount tickets', '2026-08-09',
+                      '2026-08-04 11:00:00', reason='marketing_sender')
+    add_hidden_action(db, 'Real task', '2026-08-09', '2026-08-04 11:05:00',
+                      reason='judge_relevance')
+
+    out = rg._hidden_items_in_window(db, USER, '2026-08-03', '2026-08-06')
+    assert [h['title_or_task'] for h in out] == ['Real task']
+
+
+def test_a_marketing_hidden_event_follows_the_flag_production_follows(
+        db, monkeypatch):
+    """MARKETING_EVENTS_IN_HIDDEN_FOOTER decides recoverability for EVENTS in
+    the real footer query, so it decides tray membership here. The flag branch
+    is not re-derived: database._hidden_footer_marketing_sql is imported."""
+    add_hidden_event(db, 'Camp promo deadline', '2026-08-10',
+                     '2026-08-04 11:00:00', reason='marketing_sender')
+
+    monkeypatch.delenv('MARKETING_EVENTS_IN_HIDDEN_FOOTER', raising=False)
+    assert rg._hidden_items_in_window(db, USER, '2026-08-03', '2026-08-06') == []
+
+    monkeypatch.setenv('MARKETING_EVENTS_IN_HIDDEN_FOOTER', '1')
+    out = rg._hidden_items_in_window(db, USER, '2026-08-03', '2026-08-06')
+    assert [h['title_or_task'] for h in out] == ['Camp promo deadline']
+
+
+def test_the_tray_query_matches_productions_own_recoverable_set(db):
+    """The instrument and the product must agree on what she can get back. The
+    comparison is against database.get_hidden_items_for_user_since, the
+    function that feeds the real footer count and the review page."""
+    add_hidden_event(db, 'Recoverable event', '2026-08-10',
+                     '2026-08-04 11:00:00')
+    add_hidden_event(db, 'Marketing event', '2026-08-10',
+                     '2026-08-04 11:01:00', reason='marketing_sender',
+                     eid='ev-mkt')
+    add_hidden_action(db, 'Recoverable task', '2026-08-09',
+                      '2026-08-04 11:02:00')
+    add_hidden_action(db, 'Marketing task', '2026-08-09',
+                      '2026-08-04 11:03:00', reason='marketing_sender',
+                      iid='ac-mkt')
+    add_hidden_action(db, 'Dismissed task', '2026-08-09',
+                      '2026-08-04 11:04:00', iid='ac-dis')
+    with db._connection() as conn:
+        conn.execute("UPDATE action_items SET dismissed_at = ? "
+                     "WHERE item_id = 'ac-dis'", ('2026-08-05 09:00:00',))
+
+    prod = db.get_hidden_items_for_user_since(USER, '2026-08-03')
+    prod_titles = sorted([e['title'] for e in prod['events']]
+                         + [a['task'] for a in prod['actions']])
+    ours = sorted(h['title_or_task'] for h in
+                  rg._hidden_items_in_window(db, USER, '2026-08-03',
+                                             '2026-08-06'))
+    assert ours == prod_titles
+
+
 def test_hidden_items_are_scoped_to_the_user(db):
     add_hidden_event(db, 'Mine', '2026-08-10', '2026-08-04 11:00:00')
     add_hidden_event(db, 'Theirs', '2026-08-10', '2026-08-04 11:00:00',
@@ -1026,6 +1105,42 @@ def test_screen_batch_treats_a_row_with_no_verdict_as_an_inclusion():
                 'snippet_or_short_body': 'x'}]
     assert rg._screen_batch(entries, 'claude-opus-4-7',
                             client=client) == {'s1': True}
+
+
+def test_a_null_plausible_resolves_to_inclusion_not_exclusion():
+    """The documented rule is that an unparseable verdict includes. bool()
+    broke it: null, 0 and "" are all falsey, so they excluded a real email
+    silently. Only an explicit no excludes."""
+    client = _FakeClient(
+        '{"emails": [{"email_index": 1, "plausible": null},'
+        ' {"email_index": 2, "plausible": ""},'
+        ' {"email_index": 3, "plausible": false}]}')
+    entries = [{'id': f's{i}', 'subject': 'S', 'sender': 'a@b.test',
+                'snippet_or_short_body': 'x'} for i in (1, 2, 3)]
+    assert rg._screen_batch(entries, 'claude-opus-4-7', client=client) == {
+        's1': True, 's2': True, 's3': False}
+
+
+def test_only_an_explicit_no_excludes():
+    for value in (None, '', 0, 'maybe', 'true', True, 'unsure', {}):
+        assert rg._screen_verdict_included(value) is True, value
+    for value in (False, 'false', 'FALSE', 'no', '0'):
+        assert rg._screen_verdict_included(value) is False, value
+
+
+def test_a_null_verdict_from_the_screen_seam_also_includes():
+    """Same rule one layer up: screen_source_emails re-reads the verdict map,
+    and a seam that answers null must not silently screen the email out."""
+    emails = [{'id': 's1', 'subject': 'Picture Day', 'sender': 'a@b.test',
+               'body': 'x'},
+              {'id': 's2', 'subject': '50% off', 'sender': 'p@shop.test',
+               'body': 'x'}]
+    plausible, screened_out, failures = rg.screen_source_emails(
+        emails, grade_screen_fn=lambda entries, model: {'s1': None,
+                                                        's2': False})
+    assert [e['id'] for e in plausible] == ['s1']
+    assert [e['id'] for e in screened_out] == ['s2']
+    assert failures == []
 
 
 def test_screen_batch_raises_on_unparseable_json_so_the_caller_can_retry():
