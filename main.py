@@ -2161,6 +2161,55 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[date-resolver-shadow] digest skipped (non-fatal): {e}")
 
+            # SHADOW (DATE_SPAN_ADMISSION_SHADOW + same 5-friendly allowlist,
+            # default OFF): Amendment B2 relational grounding. The resolver
+            # shadow directly above hands date_resolver the WHOLE email body
+            # for every item pulled from it, which cannot tell a multi-item
+            # email's items apart — a camp newsletter naming five different
+            # weekly session dates can resolve one item against a date that
+            # actually belongs to a different week and log a false CONFLICT.
+            # This block additionally narrows to each item's OWN quoted
+            # date_span (populated only when DATE_SPAN_EXTRACTION_ENABLED is
+            # also on for this user — see claude_parser._verify_grounding)
+            # and logs whether that narrowing changes the verdict. Pure
+            # logging, alters nothing, covers both events (dates) and action
+            # items (deadlines) since the real incident this responds to
+            # (a town newsletter's items minted with invented deadlines) is
+            # an action-item case. Fully fail-open.
+            try:
+                import date_span_admission as _dsa
+                if _dsa.shadow_enabled() and \
+                        _dp.user_in_date_allowlist(user_email):
+                    _by_id2 = {}
+                    for _em in (emails or []):
+                        _gid = (_em.get('id') or _em.get('gmail_id')
+                                or _em.get('source_email_id'))
+                        if _gid:
+                            _by_id2[_gid] = _em
+
+                    def _shadow_one(_it, _date_field):
+                        _gid = _it.get('source_email_id') or _it.get('gmail_id')
+                        _em = _by_id2.get(_gid) or {}
+                        _subject = _em.get('subject') or ''
+                        _body = _subject + '\n' + (_em.get('body')
+                                                   or _em.get('snippet') or '')
+                        _anchor = _dp.email_iso(_em.get('date') or '')
+                        _global = _dr.resolve_and_admit([_it], _body, _anchor,
+                                                        tz=user_tz)
+                        _dsa.run_shadow(user_email, [_it], _body, _anchor,
+                                        _global, context='digest',
+                                        tz=user_tz)
+
+                    for _ev in (parsed_data.get('events') or []):
+                        if isinstance(_ev, dict):
+                            _shadow_one(_ev, 'date')
+                    for _act in (parsed_data.get('action_items') or []):
+                        if isinstance(_act, dict):
+                            _shadow_one(_act, 'deadline')
+            except Exception as e:
+                print(f"[date-span-admission-shadow] digest skipped "
+                      f"(non-fatal): {e}")
+
             # CLASS 8 (SESSION_START_WEEKEND_ABSTAIN, default OFF): a session /
             # camp-START event dated on a WEEKEND is almost always a mis-bound
             # date; demote it to undated unless the source explicitly places the

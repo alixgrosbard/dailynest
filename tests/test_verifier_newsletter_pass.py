@@ -52,7 +52,7 @@ def test_normal_pass_event_still_verified():
     # normal LLM grounding path (so this one DOES call _verify_grounding).
     p = _p()
     calls = []
-    p._verify_grounding = lambda title, date_str, src: (calls.append(title) or True)
+    p._verify_grounding = lambda title, date_str, src, item=None: (calls.append(title) or True)
     parsed = {
         'events': [{'title': 'Field Trip', 'date': '2026-06-10', 'gmail_id': 'N3'}],
         'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
