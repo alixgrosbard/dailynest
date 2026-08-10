@@ -3924,6 +3924,42 @@ import threading as _threading
 # ship. Switch by changing this one string.
 MODEL_ABSTENTION_POLICY = 'A'
 
+
+def value_is_fully_registered_kids(value, registered_names_lower):
+    """True when `value` (a child/child_name field) is either ONE registered
+    kid's name or a comma-joined list where EVERY member is a registered
+    kid's name.
+
+    THE DEFECT THIS CLOSES (found 2026-08-10 via the real-model bench,
+    shared_camp_all_campers_control): SHARED_PROGRAM_CONTEXT teaches the
+    model to correctly fan an all-campers email out to every attending kid
+    ("Maya,Leo"). But two post-extraction enforcers,
+    claude_parser._enforce_school_routing and ._enforce_activity_routing,
+    each ask "is this value already an exact match against a SINGLE
+    registered kid's name?" -- a comma-joined value can never pass a
+    single-string membership test, so both enforcers mistook the model's
+    CORRECT multi-kid answer for an unrecognized/invented label (the same
+    code path a stray classroom name like "Oak Room" takes) and re-derived
+    it from scratch. When BOTH kids' tokens then matched (exactly the
+    shared-activity case this was designed for), the re-derivation's own
+    ambiguity fallback threw the specific answer away for a generic
+    'Family'/'Unknown' -- destroying the very fan-out SHARED_PROGRAM_CONTEXT
+    was built to produce, bench-confirmed on the real model (raw model
+    output 'Maya,Leo', final rendered value 'Family'/'Unknown').
+
+    Used at the "is this already correctly attributed, leave it alone"
+    guard in both enforcers so a real multi-kid fan-out is recognized and
+    skipped exactly like a single-kid exact match already was — never
+    invents a kid, only stops discarding one the model already named.
+
+    registered_names_lower: a set/dict of lowercase registered kid names.
+    Empty or whitespace-only value returns False (nothing to recognize;
+    callers fall through to their existing invented-label handling)."""
+    kids = [k.strip().lower() for k in (value or '').split(',') if k.strip()]
+    if not kids:
+        return False
+    return all(k in registered_names_lower for k in kids)
+
 _ABSTENTION_TOKENS_POLICY_A = frozenset({'unknown', 'family', 'both'})
 _ABSTENTION_TOKENS_POLICY_B = frozenset({'unknown'})
 

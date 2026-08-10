@@ -10194,6 +10194,15 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             # If the source email comes from one of the registered kids'
             # schools, re-tag for that kid AND learn the binding.
             if child_lower not in registered_names_lower:
+                if _promotion_gate.value_is_fully_registered_kids(
+                        child, registered_names_lower):
+                    # Comma-joined multi-kid fan-out ('Maya,Leo') — already
+                    # correctly attributed to real kids, just not as a
+                    # single name. The single-kid same-vs-different-school
+                    # validation below doesn't apply to a multi-kid value;
+                    # leave it alone rather than treat it as an invented
+                    # label like a stray classroom name.
+                    continue
                 if not kid_schools:
                     continue  # nothing to bind to
                 haystack = _haystack_for(item)
@@ -10609,6 +10618,16 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             # Already exactly equal to a registered kid -> nothing to do.
             if current_lower in registered:
                 continue
+            # Already a comma-joined multi-kid fan-out ('Maya,Leo') where
+            # every member is a real registered kid -> nothing to do. The
+            # ^name\b prefix pattern below is a last-name-suffix collapse
+            # ("Hayes Pennington" -> "Hayes") and a comma is a word
+            # boundary, so without this guard it matches ONLY the first
+            # name in a multi-kid value and silently drops every sibling
+            # after it (bench-confirmed 2026-08-10: 'Maya,Leo' -> 'Maya').
+            if _promotion_gate.value_is_fully_registered_kids(
+                    current, registered):
+                continue
             matches = [low for low, pat in patterns.items() if pat.match(current)]
             if len(matches) == 1:
                 target = registered[matches[0]]
@@ -11003,8 +11022,11 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             already_routed = it.get('_routing_source') in ('school',)
             if already_routed:
                 continue
-            if current and current_lower in registered_names_lower:
-                # Already attributed to a real kid — leave it
+            if current and _promotion_gate.value_is_fully_registered_kids(
+                    current, registered_names_lower):
+                # Already attributed to one or more real kids — leave it
+                # (comma-joined multi-kid fan-out included; see
+                # value_is_fully_registered_kids docstring).
                 continue
 
             haystack = ' '.join([
