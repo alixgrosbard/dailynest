@@ -426,6 +426,35 @@ EVENT_CLUSTER_ALLOWLIST = frozenset({
 })
 
 
+def _coherence_findings_persist_enabled() -> bool:
+    """Default-OFF flag (COHERENCE_FINDINGS_PERSISTED). ON, the founder-only
+    coherence reviewer (#31, _v2_coherence_review) ALSO writes each issue it
+    finds into qa_findings via db.record_qa_findings -- the same durable
+    table digest_qa.py's nightly spot-check writes to, read by
+    build_repair_queue (/admin/qa/findings) and the morning report
+    (/admin/qa/morning-report). Read at call time.
+
+    THE GAP THIS CLOSES (2026-08-10): the reviewer has run founder-only since
+    it shipped and correctly catches real errors -- proven the same morning
+    this flag was built, when it caught a theme-day date swap AND a
+    duplicate item in one bad digest. Its only output was an invisible HTML
+    comment (view-source only) and a print() line. Nobody ever reads either
+    one. A working detector wired to nothing.
+
+    OFF = byte-identical: the HTML comment / log line behavior is completely
+    unchanged; this flag controls ONLY whether the SAME already-computed
+    issues also get a qa_findings row. Cannot fire for anyone outside
+    _COHERENCE_REVIEW_EMAILS -- that gate runs first and is unchanged.
+
+    SUNSET: this flag governs persistence for the founder's own inbox only.
+    Widening _COHERENCE_REVIEW_EMAILS to the fleet is a separate, larger
+    decision, made only after this repair-queue signal proves useful here
+    first -- retire this flag by folding persistence in unconditionally once
+    that widening happens, since at that point EVERY run needs it."""
+    v = (os.environ.get('COHERENCE_FINDINGS_PERSISTED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _event_clustering_globally_enabled() -> bool:
     """Returns False if EVENT_CLUSTERING_ENABLED env var is set to a
     falsy string. Independent kill switch — flip from Render dashboard
@@ -18271,6 +18300,24 @@ class DigestSender:
                 print(f"[coherence] {str(iss.get('severity', 'warn')).upper()} "
                       f"where={iss.get('where')} :: {iss.get('what')} "
                       f"-> {iss.get('suggestion', '')}")
+            if issues and _coherence_findings_persist_enabled():
+                try:
+                    findings = [{
+                        'user_email': self._cached_user_email,
+                        'bucket': 'novel',
+                        'severity': ('high' if str(iss.get('severity', 'warn'))
+                                     .lower() == 'warn' else 'low'),
+                        'check_id': 'coherence_review',
+                        'message': (f"{iss.get('where', 'other')}: "
+                                    f"{iss.get('what', '')} "
+                                    f"-> {iss.get('suggestion', '')}")[:500],
+                        'digest_date': now.strftime('%b %-d'),
+                    } for iss in issues]
+                    if self.db:
+                        self.db.record_qa_findings(
+                            now.strftime('%Y-%m-%d'), findings)
+                except Exception as _pe:
+                    print(f"[coherence] persist skipped (non-fatal): {_pe}")
             if issues:
                 import html as _html_co
                 body = '; '.join(

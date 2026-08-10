@@ -39433,6 +39433,16 @@ _KNOWN_FLAGS = (
     #     B7); until then it is a standing protection, not a rollout flag.
     ('QA_SELFCHECK_REPORTING_FIX', 'bool', None),
     ('QA_QUIET_WINDOW_GUARD', 'bool', None),
+    # Wires the founder-only coherence reviewer's findings into qa_findings
+    # (digest_sender._coherence_findings_persist_enabled, 2026-08-10) so a
+    # caught error reaches /admin/qa/findings and the morning report instead
+    # of only an invisible HTML comment. Proven the same day: caught a real
+    # theme-day date swap AND a duplicate item that nobody had seen. Cannot
+    # fire outside the reviewer's own founder-only allowlist. SUNSET: this
+    # governs persistence for the founder's inbox only; widening the
+    # reviewer itself to the fleet is a separate decision, made after this
+    # signal proves useful here.
+    ('COHERENCE_FINDINGS_PERSISTED', 'bool', None),
     # Registered 2026-08-07 after the entitlement gate ran for SEVEN DAYS
     # across ELEVEN accounts with nobody informed: no founder alert, no
     # customer email (TRIAL_ENDING_EMAIL_ENABLED off + CRM_EMAILS_PAUSED on,
