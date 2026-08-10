@@ -1651,10 +1651,19 @@ def _resolve_grader_models(model=None):
         cfg = {}
     parser_model = cfg.get('model') or 'claude-sonnet-4-6'
     grader_model = model or cfg.get('sim_grader_model') or 'claude-opus-4-7'
-    fallback = cfg.get('grader_fallback_model')
     rejected = None
+    # An explicit model= argument is as capable of violating A1 as the config
+    # fallback is (a caller that passes model=parser_model would otherwise let
+    # the parser grade itself with no refusal at all) so it gets the same
+    # loud-refuse treatment: fall back to the safe default rather than the
+    # config's own fallback, since a caller that got this far already ignored
+    # the independence rule once.
+    if model and model == parser_model:
+        rejected = model
+        grader_model = cfg.get('sim_grader_model') or 'claude-opus-4-7'
+    fallback = cfg.get('grader_fallback_model')
     if fallback and fallback == parser_model:
-        rejected = fallback
+        rejected = rejected or fallback
         fallback = None
     return grader_model, (fallback or grader_model), rejected
 
