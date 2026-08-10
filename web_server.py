@@ -39275,6 +39275,16 @@ _KNOWN_FLAGS = (
     # echoed in the 202 response + the report footer instead.
     ('WEEKLY_NUMBER_ENABLED', 'bool', None),
     ('WEEKLY_NUMBER_SEND_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
+    # WHICH BASIS the weekly number is measured on (weekly_number.run_account,
+    # read at call time). OFF = sim_september, old mail replayed through
+    # today's pipeline and graded against that same pipeline's reading of it.
+    # ON = resend_grader, the family's real mail graded against the digest they
+    # really received. CHAINED for the same reason SEND is: run_account is only
+    # reached inside a weekly-number run, so with the master off this governs
+    # nothing and must not report effective. SUNSET: this flag and the
+    # sim_september branch retire together after FOUR consecutive quotable
+    # snapshots on the resend basis plus founder approval.
+    ('WEEKLY_NUMBER_RESEND_GRADER_ENABLED', 'bool', 'WEEKLY_NUMBER_ENABLED'),
     ('WEEKLY_NUMBER_MAX_EMAILS', 'int', None),
     ('WEEKLY_NUMBER_RUNS', 'int', None),
     # Per-scan email cap (smart_scanner._fetch_email_metadata), raised

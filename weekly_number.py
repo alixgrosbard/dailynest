@@ -26,7 +26,33 @@ state (shadow DB, read-only date-scoped Gmail, sends nothing — see that file's
 SAFETY CONTRACT). The one thing we add on top is cleanup: the sim mkdtemp()s a
 shadow dir and never removes it, which is fine for a hand-run and a slow leak
 for a standing weekly job, so run_account creates its own shadow dir and
-rmtree's it in a finally.
+rmtree's it in a finally. The second basis (below) is read-only on the same
+terms: resend_grader's demand half seeds the same kind of shadow DB, its
+delivered half is SELECT-only, and it proves state_untouched itself rather than
+trusting the caller to check.
+
+TWO BASES, ONE REPORT SHAPE. run_account can produce its number two ways:
+
+  'sim'     sim_september.run_september_sim — old mail replayed through
+            today's pipeline, graded against that same pipeline's reading of
+            the mail. Circular by construction, and the only basis we have had
+            until now.
+  'resend'  resend_grader.grade_resend_window — the family's REAL mail graded
+            against the digest they REALLY received, fetched back from Resend.
+            Not circular. Gated by WEEKLY_NUMBER_RESEND_GRADER_ENABLED, default
+            OFF, read at call time inside run_account.
+
+The resend basis is adapted into the sim's result SHAPE
+(_resend_grade_as_sim_result) rather than teaching the rest of this module a
+second dialect: one reading side, two producers. Where the shapes genuinely
+disagree the adapter says so out loud instead of filling a zero — the capture
+audit is the case that matters, see that function.
+
+SUNSET FOR WEEKLY_NUMBER_RESEND_GRADER_ENABLED. The flag AND the
+sim_september branch inside run_account retire together once the resend basis
+has produced FOUR consecutive quotable weekly snapshots and the founder
+approves. sim_september stays importable for hand-run diagnostics after that;
+it just stops being run_account's default path.
 
 HONEST METRICS ONLY. summary['hit_rate'] is DEPRECATED and inflated (its own
 docstring says "Do NOT reintroduce this as a headline number"). This module
@@ -99,6 +125,13 @@ DEFAULT_PRICE_PER_MTOK = (15.0, 75.0)   # assume the Opus grader when unknown
 # hand-runs a sim during the weekly slot.
 GRADER_CALLER = 'september_sim_grader'
 
+# EVERY caller tag a weekly run can spend grader tokens under. The cost line
+# must stay honest whichever basis ran, and a tag missing from here reads as
+# "this run cost nothing", which is the flattering direction. 'resend_grader'
+# is the two grading passes; 'resend_grader_screen' is the cheap metadata
+# screen in front of them (both set in resend_grader.py's _log_claude calls).
+GRADER_CALLERS = (GRADER_CALLER, 'resend_grader', 'resend_grader_screen')
+
 
 def _live_21d(now_et):
     """Trailing 21 days ending YESTERDAY, in America/New_York.
@@ -148,6 +181,30 @@ def weekly_number_send_enabled():
     proving week; read it with /admin/weekly-number/run?status=1."""
     return weekly_number_enabled() and _truthy(
         os.environ.get('WEEKLY_NUMBER_SEND_ENABLED'))
+
+
+def resend_grader_enabled():
+    """Which BASIS run_account measures on. OFF (the default) = the sim, byte
+    for byte as before. ON = resend_grader, which grades the family's real mail
+    against the digest they really received.
+
+    CHAINED to the master switch, in the code and in web_server's _KNOWN_FLAGS,
+    for the same reason WEEKLY_NUMBER_SEND_ENABLED is: the only caller is
+    run_account, run_account is only reached through a weekly-number run, and a
+    master-off run does not happen at all. Reporting `effective: true` at
+    /admin/flags for a basis that nothing is currently running would be a lie in
+    the one direction that gets acted on.
+
+    Read at CALL TIME inside run_account, never cached at import, so a Render
+    flip takes effect on the next run with no redeploy. Rollback is unsetting
+    it: the sim branch is untouched and still there.
+
+    SUNSET: this flag and the sim_september branch inside run_account retire
+    together once the resend basis has produced FOUR consecutive quotable
+    weekly snapshots and the founder approves.
+    """
+    return weekly_number_enabled() and _truthy(
+        os.environ.get('WEEKLY_NUMBER_RESEND_GRADER_ENABLED'))
 
 
 def _env_int(name, default):
@@ -282,18 +339,316 @@ def _counts_of(result):
     return first.get('counts') or {}
 
 
+# THE CAPTURE AUDIT THIS BASIS DOES NOT HAVE, stated rather than zeroed.
+#
+# sim_september samples the emails its SCANNER threw away, grades that sample,
+# and extrapolates — that is how a capture failure gets a number there. The
+# resend basis has no such sample and does not need one: build_demand_corpus
+# hands the grader EVERY in-window email whatever the scanner thought of it, so
+# an email the scanner wrongly dropped is graded inside the headline itself, as
+# MISSED_EVENT or MISSED_TASK.
+#
+# ran=False WITH A REASON, never a dict of zeros. Zeros render as "of 40
+# dropped emails sampled and graded, 0 contained a real item. ESTIMATE 0" —
+# we looked and found nothing — which is the flattering absence this whole
+# instrument exists to refuse. The reason travels all the way to the report;
+# see build_report_email's capture section.
+_RESEND_CAPTURE_AUDIT = {
+    'ran': False,
+    'reason': ('this basis has no scanner-drop sampling; capture failures '
+               'surface as MISSED_EVENT/MISSED_TASK directly'),
+}
+
+
+# THE TWO CLASSES BOTH PASSES CAN SEE, and the reason by_class takes the MAX of
+# the two rather than the recall count alone.
+#
+# The recall pass reads owed items; the precision pass reads shown items. A
+# wrong-dated item is a finding on BOTH, so SUMMING would print WRONG_DATE 4 for
+# two wrong dates. But recall-only UNDER-counts, and there are three real paths
+# to a precision-side WRONG_DATE that recall never sees: a batch where the
+# grader silently omits a row for one email (grade_recall counts exactly this as
+# emails_missing_grader_row), the recall prompt's own instruction to skip
+# generic newsletters and pure FYI while precision still judges the shown item,
+# and ordinary inter-rater disagreement between two independent Opus calls. None
+# of those fails the account, so the finding simply vanished from the report —
+# with no INCIDENT prefix — on the one class the convergence plan calls a
+# same-day incident.
+#
+# max() is the only aggregation that is wrong in neither direction: it can never
+# double-count an item both passes found, and can never print fewer than the
+# larger pass alone found. Scoped to these two classes ONLY. MISSED_EVENT,
+# MISSED_TASK and DEMOTED_TO_TRAY have no precision-side equivalent (the
+# precision prompt forbids all three), and EXTRA_ITEM has no recall-side one, so
+# recall-only and precision-only sourcing stay correct for those.
+_BOTH_PASS_CLASSES = ('WRONG_DATE', 'WRONG_KID')
+
+
+def _resend_grade_as_sim_result(demand_corpus, delivered_corpus, grade_result,
+                                window, user_id=None):
+    """resend_grader's output, in sim_september.run_september_sim's SHAPE.
+
+    ONE READING SIDE, TWO PRODUCERS. run_account, pool, _snapshot_fields and
+    build_report_email all read the sim's shape and have done since this module
+    was written. Teaching them a second dialect would mean four readers each
+    branching on basis, which is four places for the two bases to drift apart.
+    So the translation happens once, here, and everything downstream is
+    basis-agnostic except where the basis genuinely changes what a number MEANS
+    (the precision ceiling, the capture audit, the footer's basis line).
+
+    Where the two shapes do not correspond, this fills in the honest answer and
+    not the convenient one:
+
+      capture_audit   _RESEND_CAPTURE_AUDIT — ran=False plus the reason. Never
+                      a zeroed dict.
+      by_class        the RECALL pass supplies every class it can see (OK,
+                      MISSED_*, WRONG_*, DEMOTED_TO_TRAY) and the PRECISION
+                      pass supplies EXTRA_ITEM ALONE. They are not summed: the
+                      two passes count different objects (owed items vs shown
+                      items) and the same wrong-dated item is a finding on
+                      both, so summing would print WRONG_DATE 4 for two wrong
+                      dates — on the one class the convergence plan calls a
+                      same-day incident. EXTRA_ITEM is the only class the
+                      recall pass is forbidden to emit, so it is the only one
+                      taken from precision. WRONG_DATE and WRONG_KID, which
+                      BOTH passes can see, take the MAX of the two counts —
+                      never the sum, never recall alone. See
+                      _BOTH_PASS_CLASSES for the three paths by which a
+                      precision-side wrong date was otherwise vanishing from
+                      the report entirely.
+      item_hits       from the PRECISION summary, because it is precision's
+                      numerator and pool() recomputes item_hits/surfaced_items.
+                      The recall pass forbids EXTRA_ITEM, so ITS item_hits over
+                      ITS surfaced_items is 1.0 by construction — sourcing this
+                      from the recall pass publishes a perfect precision nobody
+                      measured. resend_grader's own headline already resolves
+                      this; we read its headline rather than re-deriving.
+      window_truncated  true if EITHER half was capped: a truncated source
+                      fetch or a truncated digest read both make the number a
+                      floor, and run_account's status must say so either way.
+
+    The extra key `resend` carries what has no sim equivalent at all (the
+    ceiling caveat's downgrade count, the screen's counts, the digest read, the
+    caveat list). run_account copies it onto the row; nothing else reads the
+    sim shape for it.
+    """
+    grade_result = grade_result or {}
+    demand_corpus = demand_corpus if isinstance(demand_corpus, dict) else {}
+    delivered_corpus = delivered_corpus or {}
+
+    head = grade_result.get('headline') or {}
+    recall = grade_result.get('recall') or {}
+    precision = grade_result.get('precision') or {}
+    r_sum = recall.get('summary') or {}
+    p_sum = precision.get('summary') or {}
+    r_grader = recall.get('grader') or {}
+    p_grader = precision.get('grader') or {}
+
+    r_bc = dict(r_sum.get('by_class') or {})
+    p_bc = dict(p_sum.get('by_class') or {})
+    by_class = {c: int(n or 0) for c, n in r_bc.items()}
+    by_class['EXTRA_ITEM'] = int(p_bc.get('EXTRA_ITEM') or 0)
+    for cls in _BOTH_PASS_CLASSES:
+        by_class[cls] = max(int(by_class.get(cls) or 0),
+                            int(p_bc.get(cls) or 0))
+
+    counts_in = demand_corpus.get('counts') or {}
+    truncated = bool(demand_corpus.get('window_truncated')
+                     or delivered_corpus.get('truncated'))
+
+    # A1's blind sub-sample reads graded_emails and shows the founder findings
+    # to argue with. The PRECISION pass's findings are the ones this basis
+    # mechanically rewrites (see _downgrade_unsupportable_extras), so they are
+    # exactly the verdicts most worth spot-checking; they ride along labelled
+    # by the digest they came from, since a digest block has no subject line of
+    # its own that means anything to a reader.
+    graded_emails = list(recall.get('graded_emails') or [])
+    for gb in (precision.get('graded_blocks') or []):
+        graded_emails.append({
+            'id': gb.get('digest_history_id'),
+            'subject': f"[digest delivered {gb.get('sent_at')}]",
+            'findings': list(gb.get('findings') or []),
+        })
+
+    summary = {
+        'hit_rate_v2': head.get('recall_hit_rate_v2'),
+        'precision': head.get('precision'),
+        'item_hits': head.get('item_hits'),
+        'should_have_ideal_items': head.get('should_have_ideal_items'),
+        'window_hits': head.get('window_hits'),
+        'window_trayed': head.get('window_trayed'),
+        'surfaced_items': head.get('surfaced_items'),
+        'tray_rate': head.get('tray_rate'),
+        'tray_rate_exceeded': bool(head.get('tray_rate_exceeded')),
+        'by_class': by_class,
+        'wrong_date_count': int(by_class.get('WRONG_DATE') or 0),
+        'wrong_date_emails': list(r_sum.get('wrong_date_emails') or []),
+        'unplaceable_items': head.get('unplaceable_items') or 0,
+        'grading_status': grade_result.get('grading_status') or 'ok',
+        'graded_bodies_truncated': r_sum.get('graded_bodies_truncated') or 0,
+        'capture_audit': dict(_RESEND_CAPTURE_AUDIT),
+        'window_truncated': truncated,
+    }
+
+    return {
+        'user_id': user_id if user_id is not None else demand_corpus.get(
+            'user_id'),
+        'basis': 'resend',
+        'window': dict(window or {}),
+        'grading_status': grade_result.get('grading_status') or 'ok',
+        'window_truncated': truncated,
+        'window_examined': demand_corpus.get('window_examined'),
+        'window_total_available': demand_corpus.get('window_total_available'),
+        'window_selection': demand_corpus.get('window_selection'),
+        'grader_model_used': (r_grader.get('grader_model_used')
+                              or p_grader.get('grader_model_used')),
+        'grader_fallback_used': bool(r_grader.get('grader_fallback_used')
+                                     or p_grader.get('grader_fallback_used')),
+        'counts': {
+            'in_window': counts_in.get('in_window'),
+            'considered': counts_in.get('considered'),
+            'captured': counts_in.get('captured'),
+            'dropped': counts_in.get('dropped'),
+            'graded_emails': recall.get('emails_graded'),
+            'max_emails_cap': counts_in.get('max_emails_cap'),
+        },
+        'summary': summary,
+        'graded_emails': graded_emails,
+        'safety': grade_result.get('safety') or {},
+        # No sim equivalent. run_account copies this onto the row; the ceiling
+        # caveat and the footer's basis line are built off it.
+        'resend': {
+            'extra_items_downgraded': int(
+                precision.get('extra_items_downgraded') or 0),
+            'unverifiable_pre_window': int(
+                precision.get('unverifiable_pre_window') or 0),
+            # The other two ways our own evidence goes missing. Carried because
+            # the ceiling caveat is sized off the whole gap, not off the
+            # downgrade count alone: the precision prompt tells the grader to
+            # resolve doubt to UNVERIFIABLE_PRE_WINDOW itself, so the
+            # code-level downgrade only ever catches the residual and zero
+            # downgrades is the COMMON case on a run whose evidence was badly
+            # incomplete.
+            'corpus_omitted': int(
+                precision.get('source_emails_omitted_for_size') or 0),
+            'window_truncated': truncated,
+            # Recall's own under-answer counter. grade_recall increments this
+            # when a batch SUCCEEDS but the grader returns no row for one of
+            # its emails, which is the one visible signal that the recall
+            # by_class above may be incomplete for a reason other than a
+            # grading failure. It is dropped by every other reader, so it has
+            # to ride out here or it never reaches a human.
+            'emails_missing_grader_row': int(
+                recall.get('emails_missing_grader_row')
+                or r_sum.get('emails_missing_grader_row') or 0),
+            'screen': dict(grade_result.get('screen') or {}),
+            'screen_leakage_audit': grade_result.get('screen_leakage_audit'),
+            'digests_examined': delivered_corpus.get('digests_examined'),
+            'digests_resend_ok': delivered_corpus.get('digests_resend_ok'),
+            'digests_fallback_used': delivered_corpus.get(
+                'digests_fallback_used'),
+            'degraded': bool(delivered_corpus.get('degraded')),
+            'conservation_issues': list(
+                grade_result.get('conservation_issues') or []),
+            'caveats': list(grade_result.get('caveats') or []),
+        },
+    }
+
+
+def _run_resend_basis(user_id, start, end, max_emails, db, shadow_dir,
+                      resend_mod, window_label=DEFAULT_WINDOW):
+    """One account, graded on the delivered digest. Returns the sim-shaped dict.
+
+    The pipeline is resend_grader's own, in its own order: fetch what she was
+    SENT, fetch what her inbox OWED her, screen the owed pile down cheaply,
+    audit what the screen threw away, then grade both directions.
+
+    THE SCREEN IS WIRED IN, and its audit with it. Without the screen this
+    grades every in-window email (up to 400) on Opus, which is roughly a 5x
+    cost multiple for no accuracy gain — narrowing it is what the screen was
+    built for. But a screen is an unmeasured filter sitting in the middle of a
+    measurement instrument, so audit_screen_leakage is REALLY RUN, with a real
+    grader, not called with no grader so it can return a tidy ran=False: it
+    full-grades a sample of what the screen threw away and reports how much of
+    it carried real items. That number sizes a hole in OUR instrument, not a
+    customer-visible failure, so it rides out under its own key and is never
+    summed with anything on the product's scoreboard.
+
+    The audit is also the one step here allowed to fail without failing the
+    account. It measures the measurement; losing it costs us a caveat, while
+    letting it raise would cost the whole week's number for that account.
+
+    The roster is the real household roster, read the same way sim_september
+    reads it (db.get_user_children), and it goes to BOTH passes: the shared
+    rules treat roster-supported attribution as correct inference, so a pass
+    without the roster marks every correctly-inferred kid WRONG_KID.
+    """
+    demand = resend_mod.build_demand_corpus(
+        user_id, start, end, real_db=db, max_emails=max_emails,
+        shadow_dir=shadow_dir)
+    delivered = resend_mod.build_delivered_corpus(db, user_id, start, end)
+
+    screen_result = resend_mod.screen_source_emails(
+        demand.get('source_emails') or [])
+    try:
+        # The sim's batch grader is the real full read here, and it is the
+        # right one: the audit asks "what SHOULD have been found in an email
+        # our own screen refused to read", which is that grader's exact
+        # question. It logs under a caller tag GRADER_CALLERS already sums, so
+        # the cost line stays complete.
+        import sim_september
+        leakage = resend_mod.audit_screen_leakage(
+            screen_result[1], grade_batch=sim_september._default_grade_batch)
+    except Exception as e:
+        leakage = {'audit_kind': 'screen_leakage', 'ran': False,
+                   'reason': f'audit raised: {type(e).__name__}: {e}'[:200]}
+
+    try:
+        roster = db.get_user_children(user_id) or []
+    except Exception as e:
+        # A roster we cannot read is not a reason to abandon the run, but it IS
+        # a reason the WRONG_KID count that follows reads harsher than it
+        # should, so it is printed rather than swallowed.
+        print(f"[weekly-number] roster unavailable for {user_id}: {e}")
+        roster = None
+
+    graded = resend_mod.grade_resend_window(
+        demand, delivered, screen_result=screen_result, leakage_audit=leakage,
+        roster=roster)
+
+    window = {'start': start, 'end_exclusive': end, 'label': window_label}
+    return _resend_grade_as_sim_result(demand, delivered, graded, window,
+                                       user_id=user_id)
+
+
 def run_account(email, start, end, max_emails=None, runs=None,
-                run_sim=None, db=None, window_label=DEFAULT_WINDOW):
-    """Run the sim for ONE consented account and return the report row.
+                run_sim=None, db=None, window_label=DEFAULT_WINDOW,
+                resend_mod=None):
+    """Run ONE consented account on the live basis and return the report row.
 
     Never raises: any exception becomes status 'failed' with its type and
     message, so one bad account cannot sink the weekly number.
 
-    Two things this adds over calling the sim directly:
-      1. email -> user_id resolution (run_september_sim takes a user_id).
+    WHICH BASIS is decided here and nowhere else, by resend_grader_enabled()
+    read at CALL TIME. OFF (the default) runs sim_september exactly as this
+    function always has, and resend_grader is not imported at all on that path.
+    ON runs _run_resend_basis and translates its answer into the sim's shape,
+    so everything below this branch is basis-agnostic. (sim_september IS still
+    imported on the resend path, for the screen-leakage audit's batch grader
+    and for the scoring math resend_grader borrows; what never runs there is
+    run_september_sim.) row['basis'] records which one actually ran, because a
+    number whose basis is not stated is a number that will eventually be
+    compared against the wrong week.
+
+    Two things this adds over calling either grader directly:
+      1. email -> user_id resolution (both entry points take a user_id).
       2. Its own shadow dir, rmtree'd in a finally. run_september_sim
          mkdtemp()s one and never removes it (there is no rmtree anywhere in
-         sim_september.py), which is a leak for a standing weekly job.
+         sim_september.py), which is a leak for a standing weekly job;
+         build_demand_corpus does the same, and takes the same shadow_dir.
+
+    resend_mod is the injection seam for the resend basis (the resend_grader
+    module, or a stand-in in tests). It is only consulted when the flag is on.
     """
     max_emails = max_emails or configured_max_emails()
     runs = runs or configured_runs()
@@ -325,16 +680,27 @@ def run_account(email, start, end, max_emails=None, runs=None,
         return row
     row['user_id'] = user.get('id')
 
-    if run_sim is None:
+    use_resend = resend_grader_enabled()
+    row['basis'] = 'resend' if use_resend else 'sim'
+    if use_resend:
+        if resend_mod is None:
+            import resend_grader
+            resend_mod = resend_grader
+    elif run_sim is None:
         import sim_september
         run_sim = sim_september.run_september_sim
 
     shadow_dir = tempfile.mkdtemp(prefix='weekly_number_shadow_')
     t0 = time.time()
     try:
-        result = run_sim(
-            user_id=user['id'], start_date=start, end_date=end,
-            max_emails=max_emails, shadow_dir=shadow_dir)
+        if use_resend:
+            result = _run_resend_basis(
+                user['id'], start, end, max_emails, db, shadow_dir,
+                resend_mod, window_label=window_label)
+        else:
+            result = run_sim(
+                user_id=user['id'], start_date=start, end_date=end,
+                max_emails=max_emails, shadow_dir=shadow_dir)
     except Exception as e:
         row['error'] = f'{type(e).__name__}: {e}'
         row['elapsed_s'] = round(time.time() - t0, 1)
@@ -391,6 +757,40 @@ def run_account(email, start, end, max_emails=None, runs=None,
         # A1 blind sub-sample source: the founder spot-checks the grader.
         'graded_emails': list(result.get('graded_emails') or []),
     })
+
+    # WHY THE CAPTURE-AUDIT REASON IS COPIED UP. The five keys above collapse a
+    # not-run audit to zeros, which renders as "sampled 0, found 0, ESTIMATE 0"
+    # — indistinguishable from an audit that ran and found nothing. Only a basis
+    # that states WHY it has no sampling gets to say so; the sim supplies no
+    # reason, so its row is unchanged key-for-key.
+    if capture.get('reason'):
+        row['capture_audit']['reason'] = capture['reason']
+
+    # WHY THE SAFETY REASON IS COPIED UP TOO. _state_safety returns
+    # state_untouched=None WITH a reason when the read-only guarantee could not
+    # be VERIFIED, which is a different thing from False (a write was actually
+    # detected). Dropping the reason left the footer with nothing to
+    # distinguish them, and its warning fired only on `is False`, so an
+    # UNVERIFIED run rendered no warning at all — the exact silent pass the
+    # check exists to prevent. Only written when there is one, so a clean row
+    # keeps the keys it always had.
+    if safety.get('reason'):
+        row['safety']['reason'] = safety['reason']
+
+    # THE CEILING FIGURE. On the resend basis the precision pass mechanically
+    # rewrites EXTRA_ITEM to UNVERIFIABLE_PRE_WINDOW whenever our own evidence
+    # was incomplete, which on a real account is nearly always. So its precision
+    # is a CEILING on correctness, not a measurement of it, and the count of
+    # rewrites is what lets every renderer say so. Written only on the resend
+    # basis: the sim never downgrades anything, and every reader treats a
+    # missing key as 0, so the sim row keeps exactly the keys it always had.
+    resend_detail = result.get('resend') or {}
+    if resend_detail:
+        row['extra_items_downgraded'] = int(
+            resend_detail.get('extra_items_downgraded') or 0)
+        row['emails_missing_grader_row'] = int(
+            resend_detail.get('emails_missing_grader_row') or 0)
+        row['resend'] = resend_detail
 
     if row['grading_status'] == 'failed':
         row['status'] = 'degraded'
@@ -477,6 +877,25 @@ def pool(account_rows):
             counts[k] += int((r.get('counts') or {}).get(k) or 0)
         bodies_truncated += int(r.get('graded_bodies_truncated') or 0)
 
+    # A basis that has no drop sampling says so, instead of contributing four
+    # zeros that read as a clean audit. Only added when a row supplied a reason,
+    # so a pool of sim rows is untouched key-for-key.
+    capture_reasons = sorted({(r.get('capture_audit') or {}).get('reason')
+                              for r in rows
+                              if (r.get('capture_audit') or {}).get('reason')})
+    if capture_reasons:
+        capture['ran'] = any((r.get('capture_audit') or {}).get('ran')
+                             for r in rows)
+        capture['reason'] = '; '.join(capture_reasons)
+
+    # THE PRECISION CEILING, POOLED. Counted only off resend rows because only
+    # that basis downgrades; summed rather than maxed because each downgrade is
+    # one item whose correctness we could not confirm either way.
+    bases = sorted({(r.get('basis') or 'sim') for r in rows})
+    extra_items_downgraded = sum(
+        int(r.get('extra_items_downgraded') or 0) for r in rows
+        if r.get('basis') == 'resend')
+
     wrong_date_emails = []
     for r in rows:
         wrong_date_emails.extend(r.get('wrong_date_emails') or [])
@@ -503,6 +922,8 @@ def pool(account_rows):
         'counts': counts,
         'graded_bodies_truncated': bodies_truncated,
         'quotable': bool(should_have >= MIN_POOLED_IDEAL_ITEMS),
+        'bases': bases,
+        'extra_items_downgraded': extra_items_downgraded,
     }
 
 
@@ -514,10 +935,15 @@ def grader_token_usage(started_at, ended_at, db=None):
     """Exact grader token counts from claude_calls in [started_at, ended_at],
     plus a cost ESTIMATE from PRICE_PER_MTOK.
 
+    Sums over EVERY tag in GRADER_CALLERS, not just the sim's, so the cost line
+    stays honest whichever basis ran: a resend-graded run spends under
+    'resend_grader' and 'resend_grader_screen' and would otherwise report as
+    free.
+
     The cost is NOT a measured fact — claude_calls has no cost column. And the
-    caller tag does not distinguish a weekly run from a hand-run, so a sim
-    hand-run inside this window inflates the sum. Both caveats are printed in
-    the report footer.
+    caller tags do not distinguish a weekly run from a hand-run, so a sim or
+    grader hand-run inside this window inflates the sum. Both caveats are
+    printed in the report footer.
     """
     out = {'calls': 0, 'tokens_in': 0, 'tokens_out': 0, 'cost_cents': 0,
            'models': [], 'error': None}
@@ -526,12 +952,14 @@ def grader_token_usage(started_at, ended_at, db=None):
             from database import Database
             db = Database()
         with db._connection() as conn:
+            placeholders = ', '.join('?' for _ in GRADER_CALLERS)
             rows = conn.execute(
                 "SELECT model, COUNT(*), COALESCE(SUM(input_tokens), 0), "
                 "COALESCE(SUM(output_tokens), 0) FROM claude_calls "
-                "WHERE caller = ? AND called_at BETWEEN ? AND ? "
+                f"WHERE caller IN ({placeholders}) "
+                "AND called_at BETWEEN ? AND ? "
                 "GROUP BY model",
-                (GRADER_CALLER, started_at, ended_at),
+                tuple(GRADER_CALLERS) + (started_at, ended_at),
             ).fetchall()
     except Exception as e:
         out['error'] = f'{type(e).__name__}: {e}'
@@ -713,6 +1141,8 @@ def run_weekly_number(now=None, window_label=DEFAULT_WINDOW,
             'JUDGE_RENDER_RECONCILE', '(unset)'),
         'WEEKLY_NUMBER_ACCOUNTS': os.environ.get(
             'WEEKLY_NUMBER_ACCOUNTS', '(unset)'),
+        'WEEKLY_NUMBER_RESEND_GRADER_ENABLED': os.environ.get(
+            'WEEKLY_NUMBER_RESEND_GRADER_ENABLED', '(unset)'),
     }
 
     prev = None
@@ -801,6 +1231,13 @@ def _snapshot_fields(report):
         'capture_est_lost': ca.get('estimated_dropped_emails_with_items', 0),
         'quotable': 1 if p.get('quotable') else 0,
         'shadow': 1 if report.get('shadow') else 0,
+        # PERSISTED so next week's "vs last week" line can state them. Both are
+        # read back as COLUMNS there, not out of detail_json, because a
+        # precision figure that renders without its ceiling caveat is the exact
+        # failure requirement 3 exists to prevent, and detail_json is a 400KB
+        # blob nobody parses to render one line.
+        'basis': ', '.join(_bases_used(report)) or None,
+        'extra_items_downgraded': p.get('extra_items_downgraded', 0),
         'grader_model': ', '.join(report.get('grader_models_used') or []) or None,
         'grader_fallback': 1 if report.get('grader_fallback_used') else 0,
         'grader_tokens_in': usage.get('tokens_in', 0),
@@ -826,6 +1263,121 @@ def _pct(v):
     return '—' if v is None else f'{round(v * 100)}%'
 
 
+# THE PRECISION CEILING CAVEAT. Mandatory wherever a resend-graded precision
+# figure is rendered, and there is no code path that shows one without it.
+#
+# WHY IT IS NOT OPTIONAL. resend_grader's precision pass resolves an item it
+# cannot support to UNVERIFIABLE_PRE_WINDOW rather than EXTRA_ITEM whenever OUR
+# OWN evidence was incomplete, because in that state "no source email supports
+# this" is a claim about our missing evidence rather than about the product.
+# That is correct, and it is also systematically optimistic: on a real account
+# the screen always drops something, so the precision this basis reports is a
+# CEILING on correctness, never a hallucination rate. A bare "precision 94%"
+# from this basis, forwarded without the caveat, is the number being quoted as
+# something it is not.
+#
+# WHAT THE TRIGGER USED TO BE, AND WHY THAT WAS BACKWARDS. It fired only on
+# extra_items_downgraded > 0 — the count of findings the CODE-LEVEL rewrite
+# (_downgrade_unsupportable_extras) caught. But _RESEND_PRECISION_SYSTEM
+# already instructs the grader to "resolve every genuine doubt toward
+# UNVERIFIABLE_PRE_WINDOW, never toward EXTRA_ITEM", so the grader does most of
+# that work itself and the code-level mechanism only ever catches the residual.
+# Zero downgrades is therefore the COMMON case on a run where the screen
+# dropped plenty of source mail and the corpus was truncated — and in that case
+# nothing rendered at all and precision printed bare. Precision is a ceiling in
+# that run for exactly the same underlying reason. So the trigger is evidence
+# incompleteness itself, and the stated magnitude is the size of the evidence
+# gap, not the residual the downgrade mechanism happened to catch.
+_GAP_KEYS = ('unverifiable', 'screened_out', 'corpus_omitted', 'downgraded')
+
+
+def _ceiling_caveat(gap):
+    """The caveat text for one evidence gap, or '' when there is no gap.
+
+    Every component is named in its own units. They are NOT summed into one
+    scalar: shown items and source emails are different objects, and this
+    instrument does not get to add them together in the one sentence whose job
+    is to say what it could not see."""
+    parts = []
+    if int(gap.get('unverifiable') or 0):
+        parts.append(f"{int(gap['unverifiable'])} shown item(s) could not be "
+                     f"confirmed either way")
+    if int(gap.get('screened_out') or 0):
+        parts.append(f"{int(gap['screened_out'])} source email(s) were "
+                     f"withheld by our own screen")
+    if int(gap.get('corpus_omitted') or 0):
+        parts.append(f"{int(gap['corpus_omitted'])} source email(s) did not "
+                     f"fit the grading corpus")
+    if gap.get('truncated'):
+        parts.append('the source fetch hit its cap')
+    if int(gap.get('downgraded') or 0):
+        parts.append(f"{int(gap['downgraded'])} EXTRA_ITEM finding(s) were "
+                     f"downgraded to unverifiable")
+    if not parts:
+        return ''
+    return (' (precision is a CEILING, not an error rate: '
+            + '; '.join(parts) + ')')
+
+
+def _resend_rows(report):
+    """Account rows that actually RAN on the resend basis. A row with no basis
+    key never got as far as choosing one."""
+    return [r for r in (report.get('accounts') or [])
+            if r.get('basis') == 'resend']
+
+
+def _row_evidence_gap(row):
+    """One account's evidence gap. Reads the resend sub-dict, falling back to
+    the row's own downgrade count so a row assembled without that sub-dict
+    still renders its ceiling rather than a bare percentage."""
+    d = row.get('resend') or {}
+    screen = d.get('screen') or {}
+    return {
+        'unverifiable': int(d.get('unverifiable_pre_window') or 0),
+        'screened_out': int(screen.get('screened_out') or 0),
+        'corpus_omitted': int(d.get('corpus_omitted') or 0),
+        'downgraded': int(row.get('extra_items_downgraded') or 0),
+        'truncated': bool(d.get('window_truncated')
+                          or row.get('window_truncated')),
+    }
+
+
+def _evidence_gap(report):
+    """The pooled evidence gap across every resend-graded row. All zeros and
+    truncated=False on a pure sim run, so no sim renderer ever grows a
+    ceiling."""
+    gap = {k: 0 for k in _GAP_KEYS}
+    gap['truncated'] = False
+    for r in _resend_rows(report):
+        g = _row_evidence_gap(r)
+        for k in _GAP_KEYS:
+            gap[k] += g[k]
+        gap['truncated'] = gap['truncated'] or g['truncated']
+    return gap
+
+
+def _evidence_incomplete(gap):
+    return bool(any(int(gap.get(k) or 0) for k in _GAP_KEYS)
+                or gap.get('truncated'))
+
+
+def _downgrades_of(report):
+    """Pooled EXTRA_ITEM downgrades, resend rows only. 0 on any sim run."""
+    return int((report.get('pooled') or {}).get('extra_items_downgraded') or 0)
+
+
+def _bases_used(report):
+    """Which bases actually RAN this week, sorted, from the account rows.
+
+    Not read off pooled['bases']: an account can run, fail, and be excluded
+    from the pool, and the footer still has to state what it ran on. A row with
+    no basis key never got as far as choosing one (skipped, no user row), so it
+    contributes nothing rather than a default.
+    """
+    return sorted({r.get('basis') for r in (report.get('accounts') or [])
+                   if r.get('basis')})
+
+
 def _esc(s):
     import html
     return html.escape(str(s if s is not None else ''))
@@ -847,6 +1399,7 @@ def _headline(report):
            f"precision {_pct(p.get('precision'))} "
            f"({p.get('item_hits') or 0}/{p.get('surfaced_items') or 0} "
            f"surfaced items)")
+    txt += _ceiling_caveat(_evidence_gap(report))
     if not p.get('quotable'):
         txt += f" — NOT QUOTABLE, n={n} < {MIN_POOLED_IDEAL_ITEMS}"
     return txt, False
@@ -863,8 +1416,15 @@ def _subject(report):
                 f'{failed}/{total} accounts')
     n = p.get('should_have_ideal_items') or 0
     hits = p.get('recall_numerator') or 0
+    # The subject carries a precision figure too, and the subject is the part
+    # that gets forwarded without anyone opening the email — the same reason
+    # NOT QUOTABLE had to be moved up here. Short form only; the full sentence
+    # is one line down in the headline.
+    ceiling = (' (precision = ceiling)'
+               if _evidence_incomplete(_evidence_gap(report)) else '')
     core = (f"Weekly number: recall {_pct(p.get('recall'))} "
-            f"({hits:g}/{n} items), precision {_pct(p.get('precision'))}")
+            f"({hits:g}/{n} items), precision {_pct(p.get('precision'))}"
+            f"{ceiling}")
     # NOT QUOTABLE must be visible in the SUBJECT LINE itself, not only the
     # body: the subject is what gets forwarded/quoted without anyone opening
     # the email, so "recall 53% (10/19 items)" reads like a real number even
@@ -881,7 +1441,7 @@ def _subject(report):
         # other than the NOT QUOTABLE data-validity marker above.
         return (f"{not_quotable_prefix}INCIDENT — WRONG_DATE {wd} | Weekly "
                 f"number: recall {_pct(p.get('recall'))} ({hits:g}/{n}), "
-                f"precision {_pct(p.get('precision'))}")
+                f"precision {_pct(p.get('precision'))}{ceiling}")
     return (f'{not_quotable_prefix}{core} — {n_acc} '
             f'account{"s" if n_acc != 1 else ""}')
 
@@ -908,8 +1468,8 @@ def _blind_sample(report, k=5):
 
 def build_report_email(report, prev_snapshot=None):
     """(subject, html, text). Body order is FIXED by the spec: headline,
-    WRONG_DATE banner, class table, tray line, capture audit, per-account
-    table, vs last week, footer."""
+    WRONG_DATE banner, class table, tray line, capture audit, instrument holes
+    (resend-graded runs only), per-account table, vs last week, footer."""
     p = report.get('pooled') or {}
     subject = _subject(report)
     head_txt, unmeasured = _headline(report)
@@ -944,19 +1504,43 @@ def build_report_email(report, prev_snapshot=None):
     # (2) WRONG_DATE banner — above everything else
     wd = p.get('wrong_date_count') or 0
     if wd > 0:
-        subs = []
-        for e in (p.get('wrong_date_emails') or [])[:10]:
-            subs.append(f'<li>{_esc(e.get("subject"))}</li>')
+        all_named = list(p.get('wrong_date_emails') or [])
+        named = all_named[:10]
+        subs = [f'<li>{_esc(e.get("subject"))}</li>' for e in named]
+        capped = len(all_named) - len(named)
+        # wrong_date_emails is a RECALL-pass artefact: it names the SOURCE
+        # EMAIL an owed item came from. A wrong date the PRECISION pass caught
+        # is a finding against a delivered digest block, which has no source
+        # subject to name, so the count can legitimately exceed this LIST
+        # (not the display cap). Computing this against the CAPPED list would
+        # misreport ordinary 10+ overflow as a precision-side finding. Say so,
+        # or the gap reads as a missing-data bug in the banner.
+        precision_only = max(0, wd - len(all_named))
+        tail_parts = []
+        if precision_only > 0:
+            tail_parts.append(
+                f'{precision_only} of these were found on the precision pass, '
+                f'which reads delivered digests rather than source emails, '
+                f'so they have no source subject to name here. Their detail '
+                f'is in the A1 blind sub-sample in the footer.')
+        if capped > 0:
+            tail_parts.append(
+                f'{capped} more are named in wrong_date_emails but cut from '
+                f'this list at 10 for length.')
+        tail = ' '.join(tail_parts)
         add(f'<div style="background:{CORAL};color:#fff;padding:14px 16px;'
             f'border-radius:8px;margin:0 0 18px;">'
             f'<div style="font-weight:800;font-size:16px;">WRONG_DATE {wd} — '
             f'same-day incident per the convergence plan.</div>'
             f'<ul style="margin:8px 0 0;padding-left:20px;font-size:14px;">'
-            f'{"".join(subs)}</ul></div>',
+            f'{"".join(subs)}</ul>'
+            + (f'<div style="margin:8px 0 0;font-size:13px;">{_esc(tail)}</div>'
+               if tail else '')
+            + '</div>',
             f'\n!! WRONG_DATE {wd} — same-day incident per the convergence '
-            f'plan.\n' + '\n'.join(
-                f'   - {e.get("subject")}'
-                for e in (p.get('wrong_date_emails') or [])[:10]) + '\n')
+            f'plan.\n'
+            + '\n'.join(f'   - {e.get("subject")}' for e in named)
+            + (f'\n   {tail}' if tail else '') + '\n')
 
     # (3) class table — counts only, no percentages
     bc = p.get('by_class') or {}
@@ -993,24 +1577,126 @@ def build_report_email(report, prev_snapshot=None):
         f'{_esc(tray_txt)}</p>',
         f'\nTRAY (A2, exit criterion 2): {tray_txt}\n')
 
-    # (5) capture audit — the size of the hole the headline cannot see
+    # (5) capture audit — the size of the hole the headline cannot see.
+    # A basis with NO drop sampling renders its REASON, never four zeros: "0
+    # sampled, 0 with real items, ESTIMATE 0" reads as an audit that ran and
+    # found nothing, which is the opposite of what it means.
+    if ca.get('reason') and not ca.get('ran'):
+        cap_html = (f'{counts.get("captured", 0)} captured of '
+                    f'{counts.get("considered", 0)} examined. NOT SAMPLED on '
+                    f'this basis: {ca.get("reason")}. There is no estimate of '
+                    f'a drop pile here, and the absence of one is not a clean '
+                    f'result.')
+        cap_text = cap_html
+    else:
+        cap_html = (
+            f'{counts.get("captured", 0)} captured of '
+            f'{counts.get("considered", 0)} examined; '
+            f'{ca.get("dropped_total", 0)} dropped. Of '
+            f'{ca.get("sampled", 0)} dropped emails sampled and graded, '
+            f'{ca.get("sampled_with_real_items", 0)} contained a real item. '
+            f'ESTIMATE: {ca.get("estimated_dropped_emails_with_items", 0)} '
+            f'dropped emails with real items across the whole dropped pile. '
+            f'The headline number cannot see any of these.')
+        cap_text = (
+            f'{counts.get("captured", 0)} captured of '
+            f'{counts.get("considered", 0)} examined; '
+            f'{ca.get("dropped_total", 0)} dropped. '
+            f'{ca.get("sampled_with_real_items", 0)}/{ca.get("sampled", 0)} '
+            f'sampled dropped emails had real items. ESTIMATE '
+            f'{ca.get("estimated_dropped_emails_with_items", 0)} dropped '
+            f'emails with items.')
+        if ca.get('reason'):
+            extra = (f' Some account(s) contributed no sampling: '
+                     f'{ca.get("reason")}.')
+            cap_html += extra
+            cap_text += extra
     add(f'<h2 style="font-size:15px;margin:0 0 4px;color:{INK};">'
         f'Capture audit</h2>'
         f'<p style="font-size:14px;margin:0 0 18px;color:{INK};">'
-        f'{counts.get("captured", 0)} captured of {counts.get("considered", 0)} '
-        f'examined; {ca.get("dropped_total", 0)} dropped. Of '
-        f'{ca.get("sampled", 0)} dropped emails sampled and graded, '
-        f'{ca.get("sampled_with_real_items", 0)} contained a real item. '
-        f'ESTIMATE: {ca.get("estimated_dropped_emails_with_items", 0)} dropped '
-        f'emails with real items across the whole dropped pile. The headline '
-        f'number cannot see any of these.</p>',
-        f'\nCAPTURE AUDIT: {counts.get("captured", 0)} captured of '
-        f'{counts.get("considered", 0)} examined; '
-        f'{ca.get("dropped_total", 0)} dropped. '
-        f'{ca.get("sampled_with_real_items", 0)}/{ca.get("sampled", 0)} '
-        f'sampled dropped emails had real items. ESTIMATE '
-        f'{ca.get("estimated_dropped_emails_with_items", 0)} dropped emails '
-        f'with items.\n')
+        f'{cap_html}</p>',
+        f'\nCAPTURE AUDIT: {cap_text}\n')
+
+    # (5b) instrument holes — everything the resend basis PAID FOR and could
+    # not previously say out loud. The screen-leakage audit runs on the real
+    # grader model at real cost, roughly 40 full-body grades per account per
+    # week, and its finding never reached a human; nor did grade_resend_window's
+    # caveat list, nor the unverifiable count, nor the screened-out count.
+    #
+    # ITS OWN SECTION, BELOW THE CAPTURE AUDIT AND NEVER INSIDE IT. The capture
+    # audit sizes what the PRODUCT dropped; every number here sizes what THIS
+    # MEASUREMENT could not see. They are not the same quantity and must never
+    # be summed or compared, which is why the section says so in its first line
+    # rather than trusting the reader to know.
+    #
+    # Rendered ONLY when a row actually ran on the resend basis. A sim run has
+    # none of this data, and an empty section printing zeros would read as an
+    # instrument with no holes in it.
+    r_rows = _resend_rows(report)
+    if r_rows:
+        leak = {'ran': False, 'dropped_total': 0, 'sampled': 0,
+                'sampled_with_real_items': 0,
+                'estimated_dropped_emails_with_items': 0}
+        leak_reasons = []
+        screened_out = screen_failures = unverif = missing_rows = 0
+        for r in r_rows:
+            d = r.get('resend') or {}
+            sc = d.get('screen') or {}
+            screened_out += int(sc.get('screened_out') or 0)
+            screen_failures += len(sc.get('screen_failures') or [])
+            unverif += int(d.get('unverifiable_pre_window') or 0)
+            missing_rows += int(d.get('emails_missing_grader_row') or 0)
+            audit = d.get('screen_leakage_audit') or {}
+            if audit.get('ran'):
+                leak['ran'] = True
+                for k in ('dropped_total', 'sampled', 'sampled_with_real_items',
+                          'estimated_dropped_emails_with_items'):
+                    leak[k] += int(audit.get(k) or 0)
+            elif audit.get('reason'):
+                leak_reasons.append(f'{r.get("email")}: {audit["reason"]}')
+
+        holes = ['These size the holes in THIS INSTRUMENT, not in the product. '
+                 'They are never summed into, and never compared against, the '
+                 'MISSED_EVENT / MISSED_TASK counts above: those count what the '
+                 'PRODUCT failed to deliver to a parent, these count what the '
+                 'measurement itself could not see.']
+        if leak['ran']:
+            holes.append(
+                f'Screen leakage audit: of {leak["sampled"]} screened-out '
+                f'email(s) sampled and fully graded, '
+                f'{leak["sampled_with_real_items"]} carried a real item. '
+                f'ESTIMATE {leak["estimated_dropped_emails_with_items"]} '
+                f'screened-out email(s) with real items across the '
+                f'{leak["dropped_total"]} the screen dropped. That is mail OUR '
+                f'OWN screen refused to read, so recall above is over-stated '
+                f'by an unknown amount.')
+        else:
+            holes.append(
+                'Screen leakage audit: DID NOT RUN'
+                + (f' ({"; ".join(leak_reasons)})' if leak_reasons else '')
+                + '. The screen therefore sat in front of the grade unmeasured, '
+                  'and the absence of an estimate is not a clean result.')
+        holes.append(
+            f'Screened out before grading: {screened_out} email(s). Screen '
+            f'batches that failed and whose emails were kept and graded '
+            f'anyway: {screen_failures}.')
+        holes.append(
+            f'Unverifiable: {unverif} shown item(s) the precision pass could '
+            f'neither confirm nor condemn. Counted as neither a pass nor a '
+            f'failure, and they are the main reason precision here is a '
+            f'ceiling.')
+        holes.append(
+            f'Source emails a SUCCESSFUL grade batch returned no row for: '
+            f'{missing_rows}. Non-zero means the recall failure classes above '
+            f'may be incomplete for a reason other than a grading failure.')
+        for r in r_rows:
+            for c in ((r.get('resend') or {}).get('caveats') or []):
+                holes.append(f'CAVEAT {r.get("email")}: {c}')
+        add(f'<h2 style="font-size:15px;margin:0 0 4px;color:{INK};">'
+            f'Instrument holes</h2>'
+            f'<div style="font-size:13px;color:{INK};line-height:1.7;'
+            f'margin:0 0 18px;">{"<br>".join(_esc(h) for h in holes)}</div>',
+            '\nINSTRUMENT HOLES\n' + '\n'.join(f'  {h}' for h in holes) + '\n')
 
     # (6) per-account table — never a bare percentage. Both rates are DERIVED
     # from this row's own counts (not read off the sim's rate fields) so a
@@ -1025,6 +1711,12 @@ def build_report_email(report, prev_snapshot=None):
         hits = r.get('item_hits') or 0
         pre = (f'{_pct(round(hits / surf, 4) if surf else None)} '
                f'({hits}/{surf} surfaced)')
+        # A resend-graded row's precision NEVER renders bare. See
+        # _ceiling_caveat: incomplete evidence is what makes this figure a
+        # ceiling, and a per-account row is exactly where someone reads one
+        # account's precision without the pooled headline next to it.
+        if r.get('basis') == 'resend':
+            pre += _ceiling_caveat(_row_evidence_gap(r))
         if st in ('ok', 'truncated'):
             rec = (f'{_pct(round(num / n, 4) if n else None)} '
                    f'({num:g}/{n} items)')
@@ -1064,16 +1756,48 @@ def build_report_email(report, prev_snapshot=None):
     # (7) vs last week — both weeks' figures WITH both weeks' item counts
     if prev_snapshot:
         pn = prev_snapshot.get('should_have_items') or 0
+        # Last week's precision is a figure too, and it is read here off the
+        # snapshot COLUMNS, not off this run's rows — so the ceiling caveat has
+        # to be persisted to be sayable. It is (basis + extra_items_downgraded
+        # columns). Without this, a resend-graded week would render bare in
+        # every subsequent week's report.
+        # NULL basis means 'sim'. That is what the schema migration comment
+        # says, and it is what every snapshot written before the resend basis
+        # existed actually is. Defaulting to '' instead made the BASIS CHANGED
+        # warning below structurally silent on the ONE week it matters most:
+        # the first resend week, whose entire history is NULL-basis sim rows.
+        prev_basis = (prev_snapshot.get('basis') or 'sim').strip()
+        # Membership, not startswith: the persisted value is a comma-joined
+        # sorted list, so a mixed week reads 'resend, sim' and a future basis
+        # sorting before 'resend' would silently drop the caveat.
+        prev_ceiling = ''
+        if 'resend' in prev_basis:
+            prev_dg = int(prev_snapshot.get('extra_items_downgraded') or 0)
+            # Only the downgrade count is persisted (no schema change here), so
+            # last week's full evidence gap is not recoverable. A resend week
+            # is a ceiling either way, so the caveat still renders and says
+            # plainly that its size is unknown rather than printing bare.
+            prev_ceiling = _ceiling_caveat({'downgraded': prev_dg}) or (
+                ' (precision is a CEILING, not an error rate: graded on the '
+                'resend basis, where our own evidence is incomplete by '
+                'construction; the size of that week\'s gap is not persisted)')
         prev_txt = (
             f'Last week ({prev_snapshot.get("week_of")}): recall '
             f'{_pct(prev_snapshot.get("recall"))} '
             f'({prev_snapshot.get("recall_numerator") or 0:g}/{pn} items), '
             f'precision {_pct(prev_snapshot.get("precision_"))} '
             f'({prev_snapshot.get("item_hits") or 0}/'
-            f'{prev_snapshot.get("surfaced_items") or 0} surfaced). '
+            f'{prev_snapshot.get("surfaced_items") or 0} surfaced)'
+            f'{prev_ceiling}. '
             f'This week: {head_txt}. No trend arrow: the no-change '
             f'week-to-week spread has not been measured yet, and the two '
             f'weeks’ denominators differ.')
+        this_basis = ', '.join(_bases_used(report)) or 'sim'
+        if prev_basis and prev_basis != this_basis:
+            prev_txt += (f' AND THE BASIS CHANGED: last week was graded on '
+                         f'{prev_basis}, this week on {this_basis}. The two '
+                         f'numbers measure different things and must not be '
+                         f'read as a trend at all.')
     else:
         prev_txt = ('No previous complete run for this window label — this is '
                     'the baseline week, so there is no trend yet.')
@@ -1134,8 +1858,41 @@ def build_report_email(report, prev_snapshot=None):
         f'C6: JUDGE_RENDER_RECONCILE = '
         f'{env.get("JUDGE_RENDER_RECONCILE")}. While unset, the resurrection '
         f'class is a live exposure.')
-    foot.append('B1: this is a parse-stage number, not the rendered-manifest '
-                'number.')
+    # THE BASIS LINE. What this number was measured AGAINST is the single most
+    # load-bearing fact in the footer, so it is stated per basis rather than
+    # left as one sentence that is true for only one of them.
+    bases_used = _bases_used(report)
+    if bases_used == ['resend']:
+        foot.append('This number is graded against the digest the family '
+                    'actually received (fetched back from Resend), not a '
+                    're-simulated parse. B1 does not apply to it: it is not a '
+                    'parse-stage number.')
+    elif 'resend' in bases_used:
+        per_basis = ', '.join(
+            f'{r.get("email")}: {r.get("basis")}'
+            for r in (report.get('accounts') or []) if r.get('basis'))
+        foot.append(
+            f'MIXED BASIS this week, so the pooled figure sums two different '
+            f'measurements: {per_basis}. Resend-graded accounts are graded '
+            f'against the digest actually received; sim-graded accounts are a '
+            f'parse-stage re-simulation (B1), not the rendered-manifest '
+            f'number.')
+    else:
+        foot.append('B1: this is a parse-stage number, not the '
+                    'rendered-manifest number.')
+    if 'resend' in bases_used:
+        gap = _evidence_gap(report)
+        foot.append(
+            f'Precision on the resend basis is a CEILING, not a hallucination '
+            f'rate. This week our own evidence was incomplete by: '
+            f'{gap["unverifiable"]} shown item(s) the grader could not confirm '
+            f'either way, {gap["screened_out"]} source email(s) removed by our '
+            f'screen before grading, {gap["corpus_omitted"]} source email(s) '
+            f'that did not fit the grading corpus, source fetch truncated: '
+            f'{bool(gap["truncated"])}, and {_downgrades_of(report)} '
+            f'EXTRA_ITEM finding(s) mechanically downgraded to unverifiable. '
+            f'The true error count is higher than the figure above by an '
+            f'unknown amount.')
     foot.append(
         'B6: the Sep-2025 archive window is not included. The replay clock IS '
         'anchored (sim_september.py:800-812), but the roster is today’s '
@@ -1157,20 +1914,40 @@ def build_report_email(report, prev_snapshot=None):
     foot.append(f'WEEKLY_NUMBER_ACCOUNTS = '
                 f'{env.get("WEEKLY_NUMBER_ACCOUNTS")} (can only narrow the '
                 f'consented set).')
-    warn_rows = [r for r in (report.get('accounts') or [])
+    # TWO SEVERITIES, DELIBERATELY NOT ONE LINE. state_untouched=False means a
+    # write WAS detected. None means the check could not be run at all, so the
+    # read-only guarantee is UNVERIFIED. Warning on `is False` alone left the
+    # second one rendering nothing, which is the silent pass the check exists
+    # to prevent; collapsing them into one message would be the opposite
+    # mistake, since only the first is evidence of anything.
+    graded_rows = [r for r in (report.get('accounts') or []) if 'safety' in r]
+    warn_rows = [r for r in graded_rows
                  if (r.get('safety') or {}).get('state_untouched') is False]
+    unverified_rows = [r for r in graded_rows
+                       if (r.get('safety') or {}).get(
+                           'state_untouched') is None]
     if warn_rows:
         tables = sorted({t for r in warn_rows
                          for t in ((r.get('safety') or {}).get('state_diff')
                                    or {})})
         foot.append(
-            f'WARN (not an incident): state_untouched=False for '
-            f'{", ".join(r.get("email") for r in warn_rows)}; diffing tables: '
-            f'{", ".join(tables) or "unknown"}. Shadow-DB isolation is '
+            f'WARN (not an incident), WRITE DETECTED: state_untouched=False '
+            f'for {", ".join(r.get("email") for r in warn_rows)}; diffing '
+            f'tables: {", ".join(tables) or "unknown"}. Shadow-DB isolation is '
             f'structural (sim_september.py:208-275), and _STATE_TABLES is also '
             f'written by the sender-bindings cron (04:00 UTC), the watchdog '
             f'(every 10 min) and inbound SMS, so a diff is not proof of a sim '
             f'write.')
+    if unverified_rows:
+        reasons = sorted({(r.get('safety') or {}).get('reason')
+                          for r in unverified_rows
+                          if (r.get('safety') or {}).get('reason')})
+        foot.append(
+            f'WARN, UNVERIFIED (no write was detected, and none was ruled '
+            f'out either): state_untouched could not be computed for '
+            f'{", ".join(r.get("email") for r in unverified_rows)}. This is '
+            f'NOT a clean read-only result; the check itself did not run. '
+            f'Reason(s): {"; ".join(reasons) or "not stated"}.')
     if report.get('shadow'):
         foot.append('SHADOW MODE: WEEKLY_NUMBER_SEND_ENABLED is off, so this '
                     'run persisted a snapshot and sent no email.')
