@@ -9,10 +9,9 @@ non-circular reading is the digest a parent ACTUALLY RECEIVED.
 
 We can get it. Every digest_history row carries resend_message_id (captured at
 send time, digest_sender.py's log_digest call), and Resend's API returns the
-exact delivered HTML for that id. This module assembles that delivered corpus.
-It is the DELIVERED half of the grader only: the demand half (what SHOULD have
-been in there, fetched from Gmail) is added separately, see the marker at the
-bottom of this file.
+exact delivered HTML for that id. This module assembles that delivered corpus,
+in build_delivered_corpus below, plus the DEMAND half (what SHOULD have been in
+there, fetched from Gmail) in build_demand_corpus further down the file.
 
 TWO THINGS THAT LOOK LIKE BUGS AND ARE NOT:
 
