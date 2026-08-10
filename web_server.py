@@ -2041,6 +2041,68 @@ def _onboard_required_fields_enabled() -> bool:
         in ('1', 'true', 'yes', 'on')
 
 
+def _adopted_account_first_digest_fire_enabled() -> bool:
+    """Default-OFF (ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE). On = an ADOPTED
+    account (email-first signup who never clicked the mailed connect link and
+    came back through the ordinary Google door, auth._adopt_unclaimed_account)
+    fires the first-digest pipeline at callback, exactly like the
+    is_connect_attach path. Off = today's behavior, which fires nothing: no
+    30-day backfill, no new-signup alert, and her first "Send Digest Now"
+    reads a 24-hour window of an account nobody has scanned.
+
+    SUNSET: pure bug fix. Once ON two clean weeks, delete the flag and make
+    the fire unconditional."""
+    return (os.environ.get('ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _first_send_button_awaits_backfill_enabled() -> bool:
+    """Default-OFF (FIRST_SEND_BUTTON_AWAITS_BACKFILL). On = the dashboard
+    "Send Digest Now" button refuses to build a customer's FIRST-EVER digest
+    while her 30-day backfill is still running (thin digest) or has never run
+    at all (false "Quiet so far"), and instead tells her the first briefing is
+    coming. Existing customers — anyone with a digest_history row — are never
+    affected. Off = byte-identical to today.
+
+    SUNSET: once ON two clean weeks with no founder complaint about the flash
+    message, delete the flag and make it the default."""
+    return (os.environ.get('FIRST_SEND_BUTTON_AWAITS_BACKFILL', '')
+            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+# How long after a first-digest claim the manual-send button will wait for
+# that backfill. Sized from the real timings, not picked round:
+# expire_stale_digest_jobs gives initial_scan 30 minutes before calling it
+# stuck, spawns exactly one retry (retry_count caps at 1), and that retry can
+# burn another 30 — about an hour of job-row churn over a scan thread that may
+# still be alive. The backfill that prompted all of this ran 75 minutes. Two
+# hours covers that with margin.
+#
+# It is BOUNDED on purpose. Past this window "we're still reading your email"
+# is no longer true, and a permanently dead backfill must not withhold a
+# customer's manual send forever — the same rule the household readiness gate
+# follows.
+FIRST_SEND_HOLD_WINDOW_SECONDS = 2 * 60 * 60
+
+
+def _seconds_since_utc(stamp):
+    """Age in seconds of a SQLite CURRENT_TIMESTAMP value, or None if it is
+    missing or unparseable.
+
+    CURRENT_TIMESTAMP is UTC, so this compares against utcnow rather than
+    local now — they agree on Render and differ by the offset anywhere else.
+    None on any parse failure, and every caller reads None as "don't hold",
+    so a malformed timestamp can never withhold a send."""
+    if not stamp:
+        return None
+    try:
+        if isinstance(stamp, str):
+            stamp = datetime.fromisoformat(stamp.strip().replace('Z', ''))
+        return (datetime.utcnow() - stamp).total_seconds()
+    except Exception:
+        return None
+
+
 def _grade_advance_prompt_enabled() -> bool:
     """Default-OFF (GRADE_ADVANCE_PROMPT). On = the fall grade-advance dashboard
     banner renders during the Aug 20–Sep 15 window. Never silent-advances —
@@ -2923,6 +2985,45 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
         # Fail OPEN. A read failure here must not cost a real customer her
         # first digest; the pipeline itself handles a missing mailbox.
         print(f"[FirstDigest] mailbox check failed for user={user_id}: {e!r}")
+    # NO KIDS, NO BACKFILL (2026-08-09). A mailbox is not enough: the scan
+    # matches against the parent's registered children, so firing before
+    # onboarding is complete runs a 30-day scan with no kid names, finds
+    # almost nothing, and STILL completes status='success'. That success row
+    # is what later lifts the quiet-start guard, so the kid-less scan is not
+    # merely wasted — it is what hands her "Quiet so far" over a real unread
+    # inbox once she finishes setting up. Exactly the failure this work
+    # exists to end.
+    #
+    # AT THE SEAM, NOT AT THE CALL SITES. Two different doors reach here with
+    # an abandoned signup: adoption (she ignored the mailed link and came
+    # back through Google) and the mailed connect link itself, which /start
+    # re-sends to ANY unclaimed row under reason='resume_unclaimed' —
+    # including one abandoned at the kids screen. There is no ordering
+    # guarantee on either. Guarding here covers both, and any future caller.
+    #
+    # No-op for every existing caller: /onboard/schedule and the card-free
+    # branch both run after this route sets onboarding_complete=1,
+    # /billing/success is always post-onboarding, and the manual-send path is
+    # behind @onboarding_required.
+    #
+    # Ahead of claim_first_digest for the same reason as the mailbox check:
+    # skipping must not burn the claim, because /onboard/schedule fires it
+    # for real the moment she finishes.
+    try:
+        if not (db.get_user(user_id) or {}).get('onboarding_complete'):
+            print(f"[FirstDigest] skipped for user={user_id} "
+                  f"(source={source}): onboarding not complete, no kids to "
+                  f"scan against yet")
+            return
+    except Exception as e:
+        # Fail CLOSED, deliberately unlike the mailbox check above. There a
+        # read error costs nothing (the pipeline handles a missing mailbox);
+        # here it would run the kid-less scan whose success row is the whole
+        # defect. Closed is also recoverable: the claim is untouched, so
+        # /onboard/schedule or /billing/success fires it properly later.
+        print(f"[FirstDigest] onboarding check failed for user={user_id}, "
+              f"skipping (claim left unburned): {e!r}")
+        return
     # Atomic single-fire claim — only one caller per user proceeds.
     if not db.claim_first_digest(user_id):
         return
@@ -3137,6 +3238,38 @@ def auth_callback():
         # they inherit the inviter's digest, not a fresh first send.
         if result.get('is_partner_pair'):
             return redirect(url_for('pair_youre_in'))
+
+        # ADOPTED ACCOUNT (ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE, default OFF).
+        # She typed her address at /start, ignored the mailed connect link,
+        # and came back through the ordinary Google door — so
+        # _adopt_unclaimed_account took over her half-finished row. That is
+        # the same "the account first HAS an inbox" moment the mailed link
+        # reports as is_connect_attach, but this branch fired nothing: no
+        # 30-day backfill, no NewSignup alert. Her next "Send Digest Now"
+        # then read a 24-hour window of an inbox nobody had scanned and
+        # (2026-08-08, a real customer) mailed "Quiet so far" over 150
+        # kid-related emails. Same source string as the mailed-link path on
+        # purpose: a new one would re-open the multi-identity watchdog race
+        # the first-touch redesign closed.
+        #
+        # An abandoned signup (no kids yet) must NOT start a backfill here.
+        # That guard lives inside _fire_first_digest_async, next to the
+        # mailbox guard, because adoption is not the only door into it: the
+        # mailed connect link is re-sent to any unclaimed row by /start's
+        # resume_unclaimed branch and reaches the same fire. One seam covers
+        # both, so there is deliberately no onboarding check at this call
+        # site to drift out of sync with it.
+        #
+        # Routing is untouched — the branches below still decide where she
+        # lands.
+        try:
+            if (result.get('is_adopted')
+                    and _adopted_account_first_digest_fire_enabled()):
+                _fire_first_digest_async(result.get('user_id'),
+                                         source='connect_attach')
+        except Exception as _ad_err:
+            print(f"[FirstDigest] adopted-account fire failed "
+                  f"(non-fatal): {_ad_err!r}")
         # No welcome digest here anymore. The first ('sample') digest now
         # fires at the END of onboarding (see _fire_first_digest_async, called
         # from /onboard/schedule), once the parent's kids are set up — so the
@@ -9346,6 +9479,114 @@ def trigger_digest():
             if age < 180:  # Less than 3 minutes old
                 flash('A digest is already being generated. Please wait.', 'warning')
                 return redirect(url_for('dashboard'))
+
+    # FIRST-SEND READINESS (FIRST_SEND_BUTTON_AWAITS_BACKFILL, default OFF).
+    # This route calls run_digest_for_user DIRECTLY, so it bypasses the
+    # readiness gate that lives in run_digest_for_household — the button is
+    # the one first-send path with no backfill check on it at all. Two real
+    # customers hit both halves of that in one week: one tapped it 60 seconds
+    # before her scheduled send while the 30-day backfill still had 75
+    # minutes to run (a thin first digest), the other had no backfill at all
+    # and got "Quiet so far" over an inbox holding 150 kid-related emails.
+    #
+    # SCOPE, STATED HONESTLY: `recent` is the same digest_history read the
+    # sentinel uses, and that read only sees the LAST 30 DAYS.
+    # cleanup_old_records(days=30) runs FLEET-WIDE after every delivery
+    # (main.py) and hard-deletes both digest_history and digest_jobs past
+    # that cutoff, so "no digest_history row" means "nothing in 30 days",
+    # NOT "never received one". A customer back from a summer pause looks
+    # byte-for-byte like a brand-new account here — which is why the
+    # never-ran branch below also checks the claim before it holds.
+    # Fail-open at every step — any error here sends exactly as today.
+    if not recent:
+        try:
+            if _first_send_button_awaits_backfill_enabled():
+                # DID ANY BACKFILL EVER SUCCEED — not "what is the newest
+                # row's status". The newest-row read was wrong for the exact
+                # case this gate exists for: expire_stale_digest_jobs flips a
+                # still-running initial_scan to 'failed' at 30 minutes and
+                # spawns ONE retry (also trigger_source='initial_scan'),
+                # which is itself flipped around minute 60 while the original
+                # thread may still be working. Past that hour the newest row
+                # reads 'failed' and the button would send the partial data
+                # it was built to withhold. The 75-minute backfill that
+                # started all this sat squarely in that window. This is also
+                # the same predicate Item 3's quiet-start guard uses, so the
+                # two now agree on what "the inbox has been read" means.
+                with db._connection() as _fs_conn:
+                    _statuses = {r[0] for r in _fs_conn.execute(
+                        "SELECT DISTINCT status FROM digest_jobs "
+                        "WHERE user_id = ? "
+                        "AND trigger_source = 'initial_scan'",
+                        (user_id,)).fetchall()}
+                if 'success' not in _statuses:
+                    _wait_msg = ("We're still reading your last 30 days of "
+                                 "email — your first briefing will arrive as "
+                                 "soon as that finishes.")
+                    _claimed_at = (db.get_user(user_id)
+                                   or {}).get('first_digest_started_at')
+                    _claim_age = _seconds_since_utc(_claimed_at)
+                    if 'running' in _statuses:
+                        # Direct evidence, no inference needed. Also covers
+                        # an admin-triggered backfill on an account whose
+                        # claim was never burned. The catch-up loop delivers
+                        # when it lands; do not build a second queue.
+                        print(f"[first-send-button] holding manual first "
+                              f"digest for user={user_id}: backfill still "
+                              f"running")
+                        flash(_wait_msg, 'success')
+                        return redirect(url_for('dashboard'))
+                    if (_claim_age is not None
+                            and _claim_age < FIRST_SEND_HOLD_WINDOW_SECONDS):
+                        # No row says 'running' and none has succeeded, but a
+                        # backfill was claimed recently — so it is either
+                        # churning through the sweep's failed/retry rewrite
+                        # or its thread has not written a row yet. The claim
+                        # is what we trust here precisely because the job
+                        # rows are what the sweep rewrites underneath us.
+                        print(f"[first-send-button] holding manual first "
+                              f"digest for user={user_id}: backfill claimed "
+                              f"{int(_claim_age)}s ago and no initial_scan "
+                              f"has succeeded yet")
+                        flash(_wait_msg, 'success')
+                        return redirect(url_for('dashboard'))
+                    if _claimed_at:
+                        # An OLD claim with no surviving success row. Two
+                        # ways to get here and both must send. (1) The
+                        # dormant returning customer: cleanup_old_records
+                        # purged her rows, and firing would be a no-op on her
+                        # burned claim, so holding would wedge her button
+                        # forever. (2) A backfill that died for good hours
+                        # ago: at some point "we're still reading" stops
+                        # being true and withholding stops being protection.
+                        # claim_first_digest's own docstring is the rule:
+                        # a manual send "is a deliberate re-send and must
+                        # always be allowed."
+                        print(f"[first-send-button] user={user_id} has an old "
+                              f"first-digest claim and no successful "
+                              f"backfill; sending rather than holding")
+                    elif not _statuses and db.get_user_tokens(user_id):
+                        # A mailbox nobody has ever scanned — NO initial_scan
+                        # row in any state — with the claim unburned:
+                        # genuinely new (adopted before the fire above
+                        # shipped, or any future path that forgets to fire).
+                        # Start the backfill she should already have had;
+                        # _fire_first_digest_async owns the claim and the
+                        # mailbox guard.
+                        print(f"[first-send-button] no backfill has ever run "
+                              f"for user={user_id}; starting one instead of "
+                              f"sending")
+                        _fire_first_digest_async(user_id,
+                                                 source='connect_attach')
+                        flash(_wait_msg, 'success')
+                        return redirect(url_for('dashboard'))
+                    # Everything else sends as today: a failed backfill with
+                    # no active claim (a FAILED backfill must never be why a
+                    # customer gets no digest, the household readiness gate's
+                    # own rule), and an account with no mailbox at all.
+        except Exception as _fs_err:
+            print(f"[first-send-button] readiness check failed open "
+                  f"(sending): {_fs_err!r}")
 
     # Create a tracked job
     job_id = db.create_digest_job(user_id, trigger_source='manual')
@@ -35210,11 +35451,23 @@ def admin_clean_pending_event(event_id):
 @app.route('/admin/send-digest/<email>')
 def admin_send_digest(email):
     """Trigger a digest for any user by email. Requires admin key.
-    Add ?sync=1 to run synchronously and see errors inline."""
+
+    Add ?unsafe_sync=1 to run in the request thread and see errors inline.
+    It is named that because it is: the full Gmail + Claude pipeline runs on
+    the ONE gunicorn sync worker, so nothing else — including Render's health
+    check — is served until it finishes. On 2026-08-05 that 502'd the whole
+    site. The old ?sync=1 spelling is refused with an explanation."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    # Refused BEFORE the job row and the provenance write, so a refusal
+    # leaves nothing behind to clean up.
+    if request.args.get('sync'):
+        return {'error': 'sync mode blocks the only web worker; use '
+                         'unsafe_sync=1 only if you accept a site-wide '
+                         'stall'}, 400
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -35284,8 +35537,9 @@ def admin_send_digest(email):
     # — a real preview email of the refreshed layout before any fleet flip.
     force_refresh = str(request.args.get('force_layout_refresh') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
-    # Sync mode: run in the request thread so errors are returned
-    if request.args.get('sync'):
+    # Sync mode: run in the request thread so errors are returned. Pins the
+    # single worker for the length of a full pipeline run — see the docstring.
+    if request.args.get('unsafe_sync'):
         try:
             from main import run_digest_for_user
             run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
@@ -35545,16 +35799,25 @@ def admin_initial_scan(email):
     Usage:
       /admin/initial-scan/<email>?key=...                # 30 days, async
       /admin/initial-scan/<email>?key=...&days=14        # custom window
-      /admin/initial-scan/<email>?key=...&sync=1         # block + see counts
+      /admin/initial-scan/<email>?key=...&unsafe_sync=1  # block + see counts
 
     Useful when a customer reports missing events from emails older than
     24 hours (e.g. they signed up after the email arrived, or a prior
     digest run failed silently).
+
+    unsafe_sync pins the ONE gunicorn sync worker for a full scan — at the
+    180-day end that is minutes of Gmail + Claude with nothing else served,
+    including Render's health check. Same retirement as /admin/send-digest.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    if request.args.get('sync'):
+        return {'error': 'sync mode blocks the only web worker; use '
+                         'unsafe_sync=1 only if you accept a site-wide '
+                         'stall'}, 400
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -35575,7 +35838,7 @@ def admin_initial_scan(email):
 
     user_id = user['id']
 
-    if request.args.get('sync'):
+    if request.args.get('unsafe_sync'):
         try:
             from main import run_initial_scan_for_user
             counts = run_initial_scan_for_user(user_id, hours_back=hours_back)
@@ -35723,11 +35986,18 @@ def admin_rescan_all():
 def admin_send_week_ahead(email):
     """Trigger a Week Ahead email for any user by email. Requires admin key.
     Add ?test=1 to prepend TEST to subject line.
-    Add ?sync=1 to run synchronously and see errors inline."""
+    Add ?unsafe_sync=1 to run in the request thread and see errors inline —
+    it pins the ONE gunicorn sync worker for a full pipeline run. Same
+    retirement as /admin/send-digest."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+
+    if request.args.get('sync'):
+        return {'error': 'sync mode blocks the only web worker; use '
+                         'unsafe_sync=1 only if you accept a site-wide '
+                         'stall'}, 400
 
     db = Database()
     user = db.get_user_by_email(email)
@@ -35738,7 +36008,7 @@ def admin_send_week_ahead(email):
     test_mode = request.args.get('test') == '1'
     job_id = db.create_digest_job(user_id, trigger_source='admin_week_ahead')
 
-    if request.args.get('sync'):
+    if request.args.get('unsafe_sync'):
         try:
             from main import run_week_ahead_for_user
             run_week_ahead_for_user(user_id, job_id=job_id, test_mode=test_mode)
@@ -39119,6 +39389,39 @@ _KNOWN_FLAGS = (
     #   SUNSET: none — this is the on/off switch for a founder-facing email,
     #   a permanent operational control, not a rollout flag.
     ('MORNING_REPORT_ENABLED', 'bool', None),
+    # FIRST-SEND QUALITY (2026-08-09). Three independent default-OFF flags
+    # closing the two ways a customer's FIRST digest could reach her without
+    # the first-digest AI review ever evaluating it. Deliberately NOT chained
+    # to each other or to FIRST_DIGEST_AI_REVIEW_ENABLED: each fixes a
+    # distinct hole and each is useful alone.
+    #   ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE — an email-first signup who never
+    #     clicked the mailed connect link and returned through the ordinary
+    #     Google door is ADOPTED (auth._adopt_unclaimed_account) and today
+    #     fires NOTHING: no 30-day backfill, no new-signup alert. On = the
+    #     callback fires _fire_first_digest_async(source='connect_attach'),
+    #     the same call the mailed-link path makes at the same moment.
+    #     SUNSET: pure bug fix — once ON 2 clean weeks, delete the flag and
+    #     make the fire unconditional.
+    #   FIRST_SEND_BUTTON_AWAITS_BACKFILL — /trigger-digest ("Send Digest
+    #     Now") calls run_digest_for_user directly and so bypasses the
+    #     readiness gate in run_digest_for_household. On = for a customer
+    #     with NO digest_history, a running backfill holds the send (flash,
+    #     no job) and a never-run backfill starts one. Existing customers
+    #     are untouched; every check fails open to sending.
+    #     SUNSET: once ON 2 clean weeks with no complaint about the flash
+    #     copy, delete the flag and make it the default.
+    #   QUIET_START_REQUIRES_BACKFILL — the quiet-start email may not claim
+    #     "nothing needs you yet" for an account whose 30-day backfill has
+    #     not COMPLETED, because we have not actually looked yet (a real
+    #     customer got it over an inbox holding 150 kid emails). On = no
+    #     completed initial_scan job means quiet-start declines and the
+    #     ordinary empty-digest handling runs.
+    #     SUNSET: same as above — once ON 2 clean weeks, delete the flag and
+    #     make the guard unconditional; asserting quiet before reading the
+    #     mailbox has no legitimate use.
+    ('ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE', 'bool', None),
+    ('FIRST_SEND_BUTTON_AWAITS_BACKFILL', 'bool', None),
+    ('QUIET_START_REQUIRES_BACKFILL', 'bool', None),
 )
 
 
