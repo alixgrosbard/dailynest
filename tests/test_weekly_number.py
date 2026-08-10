@@ -1374,6 +1374,27 @@ def test_wrong_date_banner_says_why_it_can_name_fewer_subjects_than_it_counts(
         assert 'no source subject to name here' in body
 
 
+def test_wrong_date_banner_display_cap_is_not_reported_as_a_precision_gap(
+        monkeypatch):
+    """12 wrong dates, ALL recall-side (precision found none): the list is
+    capped at 10 for display, but computing the precision-gap sentence against
+    the CAPPED list (instead of the full wrong_date_emails list) would
+    misreport the 2 display-truncated entries as precision-pass findings that
+    have no source subject to name -- false on both counts, since all 12 are
+    right there in the data with real subjects."""
+    named = [{'subject': f'Picture day moved #{i}'} for i in range(12)]
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        recall_by_class={'WRONG_DATE': 12},
+        precision_by_class={'WRONG_DATE': 0},
+        wrong_date_emails=named))
+    _s, html, text = wn.build_report_email(report, None)
+    for body in (html, text):
+        assert 'WRONG_DATE 12' in body
+        assert 'found on the precision pass' not in body
+        assert '2 more are named in wrong_date_emails but cut from this ' \
+               'list at 10 for length' in body
+
+
 def test_recall_side_wrong_date_still_wins_when_it_is_larger(monkeypatch):
     """max(), not precision-only: the recall pass is still the primary source
     and a class it counts higher must not be shrunk to precision's number."""

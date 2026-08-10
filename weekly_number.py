@@ -1504,20 +1504,30 @@ def build_report_email(report, prev_snapshot=None):
     # (2) WRONG_DATE banner — above everything else
     wd = p.get('wrong_date_count') or 0
     if wd > 0:
-        named = list(p.get('wrong_date_emails') or [])[:10]
+        all_named = list(p.get('wrong_date_emails') or [])
+        named = all_named[:10]
         subs = [f'<li>{_esc(e.get("subject"))}</li>' for e in named]
+        capped = len(all_named) - len(named)
         # wrong_date_emails is a RECALL-pass artefact: it names the SOURCE
         # EMAIL an owed item came from. A wrong date the PRECISION pass caught
         # is a finding against a delivered digest block, which has no source
-        # subject to name, so the count can legitimately exceed this list. Say
-        # so, or the gap reads as a missing-data bug in the banner.
-        unnamed = wd - len(named)
-        tail = ''
-        if unnamed > 0:
-            tail = (f'{unnamed} of these were found on the precision pass, '
-                    f'which reads delivered digests rather than source emails, '
-                    f'so they have no source subject to name here. Their '
-                    f'detail is in the A1 blind sub-sample in the footer.')
+        # subject to name, so the count can legitimately exceed this LIST
+        # (not the display cap). Computing this against the CAPPED list would
+        # misreport ordinary 10+ overflow as a precision-side finding. Say so,
+        # or the gap reads as a missing-data bug in the banner.
+        precision_only = max(0, wd - len(all_named))
+        tail_parts = []
+        if precision_only > 0:
+            tail_parts.append(
+                f'{precision_only} of these were found on the precision pass, '
+                f'which reads delivered digests rather than source emails, '
+                f'so they have no source subject to name here. Their detail '
+                f'is in the A1 blind sub-sample in the footer.')
+        if capped > 0:
+            tail_parts.append(
+                f'{capped} more are named in wrong_date_emails but cut from '
+                f'this list at 10 for length.')
+        tail = ' '.join(tail_parts)
         add(f'<div style="background:{CORAL};color:#fff;padding:14px 16px;'
             f'border-radius:8px;margin:0 0 18px;">'
             f'<div style="font-weight:800;font-size:16px;">WRONG_DATE {wd} — '
