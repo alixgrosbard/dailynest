@@ -14,6 +14,12 @@ from typing import List, Dict, Any, Optional
 import anthropic
 
 import date_reader
+# THE PROMOTION GATE lives in attribution_rules (already the shared home for
+# attribution predicates) so the retroactive re-attribution path in web_server
+# can reuse it without a circular import. Aliased here because the four
+# consumers read as one shared gate, not four local helpers. attribution_rules
+# imports nothing from this module, so a module-level import is safe.
+import attribution_rules as _promotion_gate
 from todo_promotion import (
     PARENT_ACTIONABLE_RUBRIC,
     demote_action_events,
@@ -497,6 +503,39 @@ def _explicit_name_attribution_enabled() -> bool:
     return env_flag('EXPLICIT_NAME_ATTRIBUTION', default_on=False)
 
 
+# The four item kinds that carry a kid attribution AND are read by a
+# promotion enforcer. `entities`, `kid_profile_signals`, `class_life`,
+# `media_links` and `notable_announcements` also travel through the same
+# stitch loop but have their own `child` semantics and no enforcer touches
+# them, so they are deliberately NOT stamped.
+KID_BEARING_ITEM_KEYS = ('events', 'action_items', 'schedule_changes',
+                         'items_to_bring')
+
+
+def stamp_attribution_provenance(item):
+    """Record, exactly once, what the MODEL itself said about attribution,
+    BEFORE any default/normalisation/containment touches `child`.
+
+    `_child_model_raw` is the verbatim stripped string the model emitted, or
+    '' when the model emitted nothing (key absent / null / whitespace). It is
+    the ONLY place the difference between "the model abstained" and "the model
+    said nothing" survives -- the newsletter second pass and the completeness
+    pass both `setdefault('child', 'Unknown')`, which destroys it, and all
+    three promotion enforcers read '' and 'Unknown' through the same branch.
+
+    Idempotent: a second call never overwrites the first, so a later pass that
+    rewrites `child` cannot launder itself into looking like the model.
+    Underscore-prefixed, so it never reaches persistence (every writer names
+    its columns) or the renderer.
+
+    Fully fail-open: a non-dict is returned untouched and never raises."""
+    if not isinstance(item, dict) or '_child_model_raw' in item:
+        return item
+    raw = item.get('child', item.get('child_name', None))
+    item['_child_model_raw'] = '' if raw is None else str(raw).strip()
+    return item
+
+
 def _activity_routing_age_bound_enabled() -> bool:
     """Default-OFF flag (ACTIVITY_ROUTING_AGE_BOUND). Narrows the ACTIVITY
     ROUTING clause in the child-assignment prompt block so the match unit is
@@ -588,6 +627,56 @@ def _activity_routing_age_bound_enabled() -> bool:
     a nine-year-old is preferable."""
     from user_config import env_flag
     return env_flag('ACTIVITY_ROUTING_AGE_BOUND', default_on=False)
+
+
+def _shared_program_context_enabled() -> bool:
+    """Default-OFF flag (SHARED_PROGRAM_CONTEXT). Item 2, 2026-08-09.
+
+    THE DEFECT (bench-confirmed at the RAW MODEL level): a genuine all-campers
+    email (Visiting Day / medication forms) from a camp BOTH kids attend came
+    back Family/Unknown, attributed to neither kid. It is not a missing fanout
+    rule. The child profiles block emits school, class, keywords, activities,
+    allergies and (age-bound ON) grades, and NEVER emits `children.camp` or the
+    inbox-detected programs. The model cannot fan an all-campers email out to
+    every attending kid because it was never told who attends what.
+
+    This matters MORE after PROMOTION_RESPECTS_ABSTENTION: Item 1 stops the
+    pipeline rescuing a model abstention, and this class of failure IS a model
+    abstention on genuine kid content. Shipped alone, Item 1 makes the product
+    worse for shared-program families. The two ship together.
+
+    ON adds two things and nothing else:
+      (a) a per-kid `camp/programs:` part on that child's profile line, read
+          from `children.camp` — the derived, already-comma-joined column every
+          existing camp consumer reads. This is a HARD per-kid claim and comes
+          only from what the PARENT typed.
+      (b) a household-level roster of camps DETECTED in this family's mail
+          (`detected_camps`), plus, inside the ACTIVITY_ROUTING_AGE_BOUND ON
+          branch, one shared-program sentence.
+
+    WHY (b) IS WORDED THE WAY IT IS. `detected_camps` is the only camp source
+    that actually has coverage: measured in prod 2026-08-09, 190 active rows
+    across 50 users, against only 26 of 131 `children` rows carrying a typed
+    camp. It is also per-USER, not per-KID — it can say "this family has Camp
+    Birchwood" and cannot say which child attends. Feeding inferred data into
+    attribution is the same shape as the sender-binding problem that would have
+    bound a mother's work correspondent to her 10-year-old, so the detected
+    roster is stated as household context that must NOT by itself decide a
+    kid, and is explicitly labelled as not knowing who attends. Only the typed
+    (a) roster licenses the fan-out.
+
+    (a) is unchained; (b)'s sentence lives inside the ACTIVITY_ROUTING_AGE_BOUND
+    ON branch, so it cannot fire with that parent flag off. Both are gated by
+    THIS flag, so OFF the prompt is byte-identical.
+
+    Read at call time. OFF = byte-identical prompt.
+
+    SUNSET: retire once ON two clean weeks with the bench's
+    shared_camp_all_campers_control green and no rise in multi-kid
+    over-attribution on /admin/digest-audit; then fold the roster lines and the
+    sentence into the unconditional prompt and delete the flag."""
+    from user_config import env_flag
+    return env_flag('SHARED_PROGRAM_CONTEXT', default_on=False)
 
 
 def _availability_date_semantics_enabled() -> bool:
@@ -4723,6 +4812,13 @@ class ClaudeParser:
                             'items_to_bring', 'entities', 'kid_profile_signals',
                             'class_life', 'media_links', 'notable_announcements'):
                     for item in batch_result.get(key, []):
+                        # Provenance FIRST, before anything in this loop body
+                        # can touch `child`. In particular
+                        # _contain_kept_quote_attribution (below) blanks the
+                        # attribution as a safety erase; stamping after it
+                        # would record that erase as the model's own word.
+                        if key in KID_BEARING_ITEM_KEYS:
+                            stamp_attribution_provenance(item)
                         email_num = item.get('source_email_num')
                         try:
                             email_num = int(email_num)
@@ -5085,6 +5181,14 @@ class ClaudeParser:
         honors the as_of_date replay clock exactly like _prompt_today_iso
         — byte-identical in production, where as_of_date is never set.
         """
+        # THE PROMOTION GATE shadow counters — one accumulator per parse run,
+        # thread-local (digest runs are dispatched into daemon threads). Reset
+        # here and read once at the bottom of this method; never per item.
+        try:
+            _promotion_gate.reset_promotion_gate_stats()
+        except Exception as _pg_e:      # noqa: BLE001
+            print(f"[promotion-gate] stats reset skipped (non-fatal): {_pg_e}")
+
         # ============ COMPLETENESS — exhaustive second-pass ============
         # Multi-item emails (teacher "this week" updates, camp emails, long
         # newsletters) make the regular parse pass SAMPLE — it grabs one
@@ -6438,6 +6542,32 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] undated-mint invariant (8) skipped: {e}")
 
+        # 9. THE PROMOTION GATE shadow read. ONE aggregate line and ONE quality
+        #    event per parse run — never per item (write amplification on a
+        #    single-worker service). Runs in BOTH flag states: with the flag
+        #    OFF nothing is withheld, but `would_withhold` still says how many
+        #    promotions the gate WOULD have blocked, by source and by the
+        #    model's own word. That number is the input to the Policy A/B
+        #    decision in attribution_rules.MODEL_ABSTENTION_POLICY. Fully
+        #    fail-open — telemetry can never break a parse.
+        try:
+            _pg_snap = _promotion_gate.promotion_gate_stats_snapshot()
+            if _pg_snap and (_pg_snap.get('would_withhold')
+                             or _pg_snap.get('promoted_total')):
+                print(_promotion_gate.promotion_gate_shadow_line())
+                try:
+                    if self.db and self.user_id:
+                        self.db.log_quality_event(
+                            user_id=self.user_id,
+                            kind='promotion_gate_shadow',
+                            detail=json.dumps(_pg_snap, sort_keys=True),
+                        )
+                except Exception as _pg_log_e:      # noqa: BLE001
+                    print(f"[promotion-gate] quality-event write skipped "
+                          f"(non-fatal): {_pg_log_e}")
+        except Exception as _pg_e:      # noqa: BLE001
+            print(f"[promotion-gate] shadow read skipped (non-fatal): {_pg_e}")
+
         return all_results
 
     @staticmethod
@@ -6588,6 +6718,10 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                 # sentinel. Every reader normalizes 'unknown'/'both'/''->'family'
                 # (the few that didn't were fixed in the same change), so this is
                 # invisible until the BLANK_ATTRIBUTION_ENABLED render flag flips.
+                # Provenance FIRST: the setdefault below makes "no child key"
+                # and "child: Unknown" byte-identical, so the marker has to be
+                # stamped before it runs or the difference is gone for good.
+                stamp_attribution_provenance(ev)
                 ev.setdefault('child', 'Unknown')
                 ev['gmail_id'] = email.get('id', '')
                 ev['source_subject'] = email.get('subject', '')
@@ -6776,6 +6910,10 @@ Return ONLY the JSON object. No commentary."""
             actions = data.get('action_items') or []
 
             def _stamp(item):
+                # Provenance FIRST — see the matching note in the newsletter
+                # second-pass loop. The setdefault below destroys the
+                # abstained-vs-silent distinction.
+                stamp_attribution_provenance(item)
                 # CHANGE 2 (blank-attribution): can't-tell defaults to 'Unknown',
                 # not 'Family'. See the matching note in the first-pass loop.
                 item.setdefault('child', 'Unknown')
@@ -8278,6 +8416,13 @@ Return ONLY the JSON object, no other text."""
         any_allergies = False
         any_activities = False
         any_historical = False
+        # SHARED_PROGRAM_CONTEXT (default OFF). Read the flag ONCE so a mid-loop
+        # env change cannot produce a half-built block.
+        _shared_programs_on = False
+        try:
+            _shared_programs_on = _shared_program_context_enabled()
+        except Exception as _sp_e:      # noqa: BLE001
+            print(f"[parser] shared-program context flag read failed open: {_sp_e}")
         for c in self.known_children:
             name = c.get('name', '').strip()
             if not name:
@@ -8298,6 +8443,18 @@ Return ONLY the JSON object, no other text."""
             if allergies:
                 parts.append(f"allergies: {allergies}")
                 any_allergies = True
+            # SHARED_PROGRAM_CONTEXT (6.2a): the PARENT-TYPED camp/programs
+            # roster. `children.camp` is the derived, already-comma-joined
+            # column every existing camp consumer reads (it is derived from
+            # children.programs, sleepaway/day_camp rows only), so this adds no
+            # new parsing and no new match surface. This IS a hard per-kid
+            # claim, which is why it comes only from typed data. Widening to
+            # the full typed `programs` list (which would pull in `class` and
+            # `sports_league_team`) is a separate change.
+            if _shared_programs_on:
+                _programs = _list_or_str(c.get('camp'))
+                if _programs:
+                    parts.append(f"camp/programs: {_programs}")
             lines.append('  ' + ' | '.join(parts))
 
             # Layer 2: historical entities pulled from past digests for
@@ -8315,6 +8472,44 @@ Return ONLY the JSON object, no other text."""
                 # Historical entity fetch failure is non-fatal — parser
                 # falls through to manually-typed-only routing.
                 print(f"[parser] historical entity fetch failed for {name}: {_e}")
+
+        # SHARED_PROGRAM_CONTEXT (6.2b, household half). The camps this family's
+        # MAIL shows, from detected_camps. This is the only camp source with
+        # real coverage (prod 2026-08-09: 190 active rows across 50 users, vs
+        # 26 of 131 children rows with a typed camp), and it is per-USER, not
+        # per-KID — it knows the family has Camp Birchwood, never which child
+        # goes. Stated as household context that cannot on its own decide a
+        # child, because letting an INFERRED programme become a hard per-kid
+        # claim is the same failure shape as the sender-binding dry run that
+        # would have bound a mother's work correspondent to her 10-year-old.
+        if _shared_programs_on:
+            try:
+                if self.user_id and self.db:
+                    _detected = self.db.get_detected_camps(self.user_id) or []
+                    _names = []
+                    for _r in _detected:
+                        _nm = (_r.get('camp_name') or '').strip()
+                        if _nm and _nm.lower() not in {x.lower() for x in _names}:
+                            _names.append(_nm)
+                        if len(_names) >= 8:
+                            break
+                    if _names:
+                        lines.append('')
+                        lines.append(
+                            'PROGRAMS SEEN IN THIS FAMILY\'S MAIL: '
+                            + ', '.join(_names)
+                            + '. These were recognised from the family\'s inbox, '
+                            'NOT entered by the parent, and the system does NOT '
+                            'know which child attends which one. Use them only '
+                            'to recognise that these are this family\'s '
+                            'programmes. This list alone must never decide '
+                            'which child an item belongs to — if it does not '
+                            'narrow to a child by some other signal, say so '
+                            'rather than picking one.'
+                        )
+            except Exception as _dc_e:      # noqa: BLE001
+                print(f"[parser] detected-camp roster skipped (non-fatal): "
+                      f"{_dc_e}")
 
         # Extra prompt guidance triggered only when the parent actually entered
         # allergies or activities. Don't waste tokens otherwise.
@@ -8367,6 +8562,33 @@ Return ONLY the JSON object, no other text."""
                     ' Grades on file, for judging whether an item\'s audience '
                     'could include the child: ' + '; '.join(_grade_bits) + '.'
                 ) if _grade_bits else ''
+                # SHARED_PROGRAM_CONTEXT (6.2b). Appended to the EXISTING single
+                # lines.append below, so the SHARED_PROGRAM_CONTEXT-OFF prompt
+                # stays byte-identical and the ON diff still touches nothing but
+                # ACTIVITY ROUTING lines. Only emitted for a 2+ kid family: with
+                # one child there is nothing to fan out to. The age-bound clause
+                # judges each kid in ISOLATION, which is exactly why a genuine
+                # all-campers email from a camp both kids attend came back
+                # Family/Unknown — attributed to neither.
+                _shared_sentence = ''
+                if _shared_programs_on and len(
+                        [c for c in self.known_children
+                         if (c.get('name') or '').strip()]) >= 2:
+                    _shared_sentence = (
+                        ' SHARED PROGRAMMES: when two or more children share '
+                        'the same school, camp or programme and the item does '
+                        'not narrow to one of them (no name, no grade, no '
+                        'group, no age range that excludes any of them), '
+                        'attribute it to ALL of the children who attend, '
+                        'comma-separated ("Maya,Leo"). Do not fall back to '
+                        '"Family" or "Unknown" in that case: those mean you '
+                        'could not tell which child, and here you can tell — '
+                        'it is all of them. This applies only when you KNOW '
+                        'they share it, from the per-child details above; a '
+                        'programme listed only under "PROGRAMS SEEN IN THIS '
+                        'FAMILY\'S MAIL" does not tell you who attends, so it '
+                        'is not grounds for fanning an item out.'
+                    )
                 lines.append(
                     'ACTIVITY ROUTING: an email from a provider that matches one of the '
                     'activities listed above (e.g. a child has "ballet" listed and the email is '
@@ -8385,7 +8607,7 @@ Return ONLY the JSON object, no other text."""
                     'override this test: a match there tells you the item came from somewhere '
                     'that child goes, NOT that this particular item is for that child. When the '
                     'item is not plausibly about a child, use "Family" rather than a child\'s '
-                    'name.'
+                    'name.' + _shared_sentence
                 )
             else:
                 lines.append(
@@ -10374,8 +10596,16 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 if any(t in haystack for t in tokens):
                     matches.append(kid)
             if len(matches) == 1:
+                # THE PROMOTION GATE (PROMOTION_RESPECTS_ABSTENTION, default
+                # OFF). A deliberate model abstention is never overruled by a
+                # keyword match; a keyword may only FILL a genuinely blank
+                # attribution. Placed at the point of promotion so the OFF-state
+                # would-withhold count is honest. Fail-open.
+                if _promotion_gate.promotion_withheld(it, 'school_promotion'):
+                    continue
                 it['child'] = matches[0]
                 it['_routing_source'] = 'school_promotion'
+                _promotion_gate.record_promotion('school_promotion')
             elif len(matches) > 1:
                 # SAME-SCHOOL SIBLING TIE (flag PROFILE_SIGNAL_GRADE_SCOPE_
                 # ENABLED, default OFF, already live for the profile-signal
@@ -10411,9 +10641,12 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                         if gs_rank is not None:
                             gs_pick = _grade_scope_pick(
                                 matches, self.known_children, gs_rank)
-                            if gs_pick:
+                            if gs_pick and not _promotion_gate.promotion_withheld(
+                                    it, 'school_promotion'):
                                 it['child'] = gs_pick
                                 it['_routing_source'] = 'school_promotion_grade_scope'
+                                _promotion_gate.record_promotion(
+                                    'school_promotion')
                 except Exception as _gs_e:
                     print(f"[parser] school-promotion grade scope failed "
                           f"open: {_gs_e}")
@@ -10536,8 +10769,13 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                 # Single-entity sender — insufficient signal.
                 continue
 
+            # THE PROMOTION GATE — see _enforce_school_promotion. Same shape,
+            # same one predicate.
+            if _promotion_gate.promotion_withheld(it, 'sender_history'):
+                continue
             it['child'] = kid
             it['_routing_source'] = 'sender_history'
+            _promotion_gate.record_promotion('sender_history')
         return items
 
     def _enforce_activity_routing(self, items: List[Dict]) -> List[Dict]:
@@ -10633,8 +10871,16 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                     matches.append(kid_name)
 
             if len(matches) == 1:
+                # THE PROMOTION GATE — see _enforce_school_promotion.
+                # NOTE the invented-name repair arm is UNAFFECTED: this same
+                # branch also repairs a non-registered name the parser
+                # invented, and model_abstained returns False for a NAME, so
+                # the gate cannot fire on it. Only a generic model word gates.
+                if _promotion_gate.promotion_withheld(it, 'activity'):
+                    continue
                 it['child'] = matches[0]
                 it['_routing_source'] = 'activity'
+                _promotion_gate.record_promotion('activity')
             elif len(matches) > 1:
                 # Twin / multi-kid same activity — fall back to Family
                 it['child'] = 'Family'

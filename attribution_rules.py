@@ -1912,8 +1912,11 @@ def apply_shared_camp_fanout(parsed_data, known_children):
     Reuses _registered_names_in_text, so common-word kid names (Will/Grace/...)
     still need possessive / 'for <name>' context to count as 'names a kid'.
 
-    Pure/deterministic — reads NO env. Fail-open: any exception leaves
-    parsed_data untouched. Returns the count of items changed."""
+    Deterministic apart from ONE env read (2026-08-09): the per-item promotion
+    gate below reads PROMOTION_RESPECTS_ABSTENTION at call time. With that flag
+    OFF (the default) this function is byte-identical to its pre-gate
+    behaviour; the gate only evaluates and logs. Fail-open: any exception
+    leaves parsed_data untouched. Returns the count of items changed."""
     try:
         first_names = _registered_first_names(known_children)
         changed = 0
@@ -1961,8 +1964,19 @@ def apply_shared_camp_fanout(parsed_data, known_children):
                 if cur.lower() not in _generic and not all(
                         k in _att_l or k in _generic for k in _cur_kids):
                     continue
+                # THE PROMOTION GATE (PROMOTION_RESPECTS_ABSTENTION, default
+                # OFF). A deterministic fanout that overrides a model
+                # abstention on a token match is exactly the keyword-beats-
+                # model move the gate exists to stop; exempting this pass
+                # would leave a hole big enough for the original defect (two
+                # kids both listed 'Tennis' -> an adult tennis item fans to
+                # both). With the gate on, the fanout serves the genuinely
+                # blank rows, which is what a backstop should do.
+                if promotion_withheld(it, 'shared_camp_fanout'):
+                    continue
                 it[field] = value
                 it['_routing_source'] = 'shared_camp_fanout'
+                record_promotion('shared_camp_fanout')
                 changed += 1
         return changed
     except Exception as _e:
@@ -3856,3 +3870,240 @@ def family_label_is_really_unsure(title, description='', n_children=None):
         return bool(_SINGLE_KID_ACTIVITY_RE.search(text))
     except Exception:
         return False
+
+
+# =================================================================
+# THE PROMOTION GATE — one shared abstention predicate
+# (PROMOTION_RESPECTS_ABSTENTION, default OFF, 2026-08-09)
+# =================================================================
+#
+# The defect (bench-proven 2026-08-08): three promotion enforcers in
+# claude_parser -- _enforce_school_promotion, _enforce_sender_history_routing,
+# _enforce_activity_routing -- each promote a generic-attribution item to a
+# specific kid on a SINGLE keyword match, with no age or audience check, and
+# all three run unconditionally for every user. The raw model correctly
+# returned Unknown for a "USTA 10 & Under tournament" on an 8th-grader; the
+# override promoted it to that kid anyway. A keyword beat the model's own
+# correct judgment.
+#
+# The founder's rule (2026-08-09): a deliberate model abstention is never
+# overruled by a keyword match. Promotion may only FILL an attribution the
+# model left genuinely blank.
+#
+# Nothing in the pipeline could express that distinction before this change:
+# claude_parser's two setdefault sites made "no child key" and
+# "child: Unknown" byte-identical dicts, and all three enforcers read '',
+# None and 'Unknown' through the same branch. The distinction is restored by
+# claude_parser.stamp_attribution_provenance, which records the model's
+# verbatim word in `_child_model_raw` BEFORE any defaulting. This module owns
+# the reading of that marker so the retroactive re-attribution path in
+# web_server can reuse it without a circular import.
+
+import threading as _threading
+
+
+# Policy A vs B is ONE CONSTANT, decided once, on the shadow number from
+# `promotion_gate_shadow_line()` -- not by argument, and deliberately NOT a
+# second env var (that would be a knob nobody retires).
+#
+#   Policy A -- abstention = {unknown, family, both}. Reads the founder's
+#     words literally ("only fill genuinely blank attribution") and matches
+#     the product's own prompt, which teaches the model that Family is "a
+#     positive signal (this is for everyone), not a catch-all for ambiguity."
+#     Cost, stated plainly: it kills _enforce_school_promotion's own headline
+#     anchor (child='Family' + title='Brownstone School Art Show' -> Lucie).
+#     The compensating behaviour already exists and already runs: the
+#     FAMILY-AS-CATCH-ALL demotion turns a "really unsure" Family into
+#     Unknown, which renders as no pill -- the founder's stated preference.
+#
+#   Policy B -- abstention = {unknown} only. Fixes the named smoking gun and
+#     nothing else; leaves every Family override live.
+#
+# If the shadow shows Policy A would withhold the large majority of ALL
+# promotions, the three enforcers are near-dead under it and B is the honest
+# ship. Switch by changing this one string.
+MODEL_ABSTENTION_POLICY = 'A'
+
+_ABSTENTION_TOKENS_POLICY_A = frozenset({'unknown', 'family', 'both'})
+_ABSTENTION_TOKENS_POLICY_B = frozenset({'unknown'})
+
+
+def _abstention_tokens() -> frozenset:
+    """The active abstention token set. Read through a function so a test can
+    flip MODEL_ABSTENTION_POLICY at runtime and both policies are exercised
+    by the same truth table."""
+    if str(MODEL_ABSTENTION_POLICY).strip().upper() == 'B':
+        return _ABSTENTION_TOKENS_POLICY_B
+    return _ABSTENTION_TOKENS_POLICY_A
+
+
+def promotion_respects_abstention_enabled() -> bool:
+    """PROMOTION_RESPECTS_ABSTENTION, default OFF, read at CALL TIME so a
+    Render env flip takes effect on the next parse with no redeploy.
+
+    OFF is byte-identical: the marker is still stamped and the gate is still
+    EVALUATED, but only to log the would-withhold shadow counts. No promotion
+    changes.
+
+    Sunset: retire once ON two clean weeks with the bench green AND the harm
+    channel flat -- no rise in family_noise + judge_relevance hide volume on
+    the consented accounts, and no rise in the `[add_action_item] exact-twin
+    dedup` fold rate. Then delete this flag AND the ('', 'family', 'unknown')
+    trigger triple in all three enforcers, keeping only the blank branch. The
+    always-promote path has no other use."""
+    from user_config import env_flag
+    return env_flag('PROMOTION_RESPECTS_ABSTENTION', default_on=False)
+
+
+def model_abstained(item) -> bool:
+    """True when the MODEL ITSELF emitted a generic attribution for this item.
+
+    This is the one gate all four promotion consumers share.
+
+    Returns False (promotion proceeds, today's behaviour) when:
+      * the item carries no `_child_model_raw` -- an UNTRACED producer. The
+        deterministic recovery producers (camp extraction fallback, theme-day
+        date recovery, mark_first_sessions, parser_synthesis,
+        parser_camp_guide, party-invite recovery, the user-submitted/SMS path)
+        are deliberately not stamped. Treating them as abstentions would
+        create a new silent-hide population out of code paths nobody traced,
+        so the gate FAILS OPEN and the blast radius stays exactly "items the
+        model spoke about."
+      * the model emitted '' / null / whitespace -- genuinely blank, which is
+        precisely what promotion is allowed to fill.
+      * the model emitted a NAME. An invented, non-registered name is still a
+        name, and correcting it is not overruling an abstention: the
+        _enforce_activity_routing arm that repairs invented names must keep
+        working, or an invented kid renders as a pill.
+
+    Returns True (promotion withheld) when the model emitted one of the
+    active policy's abstention tokens, or when the quoted-reply containment
+    deliberately blanked the attribution (`_kept_quote_contained`) --
+    refilling that by keyword would undo a safety erase.
+
+    Pure; never raises; False on anything unexpected."""
+    try:
+        if not isinstance(item, dict):
+            return False
+        if item.get('_kept_quote_contained'):
+            return True
+        if '_child_model_raw' not in item:
+            return False
+        return str(item.get('_child_model_raw') or '').strip().lower() \
+            in _abstention_tokens()
+    except Exception:
+        return False
+
+
+# ---- shadow telemetry (runs in BOTH flag states) ---------------------------
+#
+# Thread-local because digest runs are dispatched into daemon threads
+# (web_server._start_scheduler wraps every interval job in _threaded), so a
+# process-global accumulator would blend two families' runs together.
+
+_gate_stats = _threading.local()
+
+_GATE_SOURCES = ('school_promotion', 'sender_history', 'activity',
+                 'shared_camp_fanout')
+
+
+def _gate_stats_dict() -> dict:
+    d = getattr(_gate_stats, 'data', None)
+    if d is None:
+        d = reset_promotion_gate_stats()
+    return d
+
+
+def reset_promotion_gate_stats() -> dict:
+    """Start a fresh accumulator for this thread's parse run. Called once at
+    the top of run_post_extraction_pipeline."""
+    d = {
+        'would_withhold': 0,
+        'promoted_total': 0,
+        'by_source': {s: 0 for s in _GATE_SOURCES},
+        'by_model_value': {'blank': 0, 'unknown': 0, 'family': 0,
+                           'both': 0, 'contained': 0},
+    }
+    _gate_stats.data = d
+    return d
+
+
+def record_promotion(source: str) -> None:
+    """One ACTUAL promotion happened. The denominator for the shadow read."""
+    try:
+        _gate_stats_dict()['promoted_total'] += 1
+    except Exception:
+        pass
+
+
+def promotion_withheld(item, source: str) -> bool:
+    """THE gate call. Placed at each enforcer's point of promotion, so the
+    would-withhold count is honest: it counts promotions that would really
+    have happened, not every generic item that merely entered the enforcer.
+
+    Returns True only when the flag is ON and the model abstained; the caller
+    then skips the promotion. Records the shadow counts in BOTH flag states.
+
+    Fully fail-open: any error returns False (today's behaviour, the promotion
+    proceeds) and never raises into the pipeline."""
+    try:
+        if not model_abstained(item):
+            return False
+        d = _gate_stats_dict()
+        d['would_withhold'] += 1
+        if source in d['by_source']:
+            d['by_source'][source] += 1
+        # by_model_value counts distinct ITEMS (first gate hit wins) while
+        # by_source counts gate HITS -- one item can reach three enforcers,
+        # and triple-counting it would distort the policy distribution.
+        if isinstance(item, dict) and not item.get('_promotion_gate_counted'):
+            item['_promotion_gate_counted'] = True
+            if item.get('_kept_quote_contained') \
+                    and '_child_model_raw' not in item:
+                bucket = 'contained'
+            else:
+                raw = str(item.get('_child_model_raw') or '').strip().lower()
+                bucket = raw if raw in ('unknown', 'family', 'both') else 'blank'
+            d['by_model_value'][bucket] = d['by_model_value'].get(bucket, 0) + 1
+        if not promotion_respects_abstention_enabled():
+            return False
+        if isinstance(item, dict):
+            item['_promotion_withheld'] = source
+        return True
+    except Exception as _e:      # noqa: BLE001
+        print(f"[promotion-gate] check failed open (promotion proceeds): {_e}")
+        return False
+
+
+def promotion_gate_stats_snapshot() -> dict:
+    """A plain copy of this thread's accumulator, for logging / persistence."""
+    try:
+        d = _gate_stats_dict()
+        return {
+            'would_withhold': d['would_withhold'],
+            'promoted_total': d['promoted_total'],
+            'by_source': dict(d['by_source']),
+            'by_model_value': dict(d['by_model_value']),
+            'policy': MODEL_ABSTENTION_POLICY,
+            'enforcing': promotion_respects_abstention_enabled(),
+        }
+    except Exception:
+        return {}
+
+
+def promotion_gate_shadow_line() -> str:
+    """The ONE aggregate log line per parse run (never per item -- write
+    amplification on a single-worker service). This is the input to the
+    Policy A/B decision."""
+    try:
+        s = promotion_gate_stats_snapshot()
+        if not s:
+            return ''
+        return (f"[promotion-gate] policy={s['policy']} "
+                f"enforcing={s['enforcing']} "
+                f"would_withhold={s['would_withhold']} "
+                f"by_source={s['by_source']} "
+                f"by_model_value={s['by_model_value']} "
+                f"promoted_total={s['promoted_total']}")
+    except Exception:
+        return ''
