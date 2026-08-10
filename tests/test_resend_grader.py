@@ -767,3 +767,561 @@ def test_the_shadow_db_carries_a_copy_of_the_roster_not_a_reference(
         names = [r[0] for r in
                  conn.execute('SELECT name FROM children').fetchall()]
     assert names == ['Robin']
+
+
+# ===========================================================================
+# THE SCREEN — cheap triage in front of the full grade, and the audit that
+# keeps it honest.
+#
+# Every model call is injected. The load-bearing property under test is not
+# "the screen is accurate" (only a real model can be that); it is that a screen
+# which FAILS, or which is INDEPENDENT of the production scanner, behaves the
+# way the instrument needs it to.
+# ===========================================================================
+
+import inspect  # noqa: E402
+
+
+def _em(eid, sender, subject, body='', snippet=None):
+    e = {'id': eid, 'sender': sender, 'subject': subject, 'body': body}
+    if snippet is not None:
+        e['snippet'] = snippet
+    return e
+
+
+_S_SCHOOL = _em('s1', 'office@maple.test', 'Picture Day Sept 12',
+                'Picture day is September 12.')
+_S_PROMO = _em('s2', 'promo@toystore.test', '50% off sitewide',
+               'Big sale this week.')
+_S_SCHOOL_2 = _em('s3', 'coach@swimclub.test', 'Meet schedule',
+                  'Heats start at 9.')
+
+
+def _fake_screen(plausible_ids):
+    """A screen that says yes to exactly these ids."""
+    def screen(entries, model):
+        return {e['id']: (e['id'] in plausible_ids) for e in entries}
+    return screen
+
+
+# ---------------------------------------------------------------------------
+# (10) the screen splits the pile
+# ---------------------------------------------------------------------------
+
+def test_the_screen_splits_plausible_from_implausible():
+    plausible, screened_out, failures = rg.screen_source_emails(
+        [_S_SCHOOL, _S_PROMO, _S_SCHOOL_2],
+        grade_screen_fn=_fake_screen({'s1', 's3'}), model='m')
+
+    assert [e['id'] for e in plausible] == ['s1', 's3']
+    assert [e['id'] for e in screened_out] == ['s2']
+    assert failures == []
+    # the ORIGINAL dicts come back, not reduced entries: Stage 2b grades bodies
+    assert plausible[0]['body'].startswith('Picture day')
+
+
+def test_the_screen_passes_metadata_and_a_snippet_never_the_full_body():
+    seen = {}
+
+    def spy(entries, model):
+        seen['entries'] = entries
+        seen['model'] = model
+        return {e['id']: True for e in entries}
+
+    long_body = 'x' * (rg.SCREEN_SNIPPET_CHARS + 500)
+    rg.screen_source_emails([_em('s9', 'a@b.test', 'Subj', long_body)],
+                            grade_screen_fn=spy, model='screen-model')
+
+    entry = seen['entries'][0]
+    assert set(entry) == {'id', 'subject', 'sender', 'snippet_or_short_body'}
+    assert len(entry['snippet_or_short_body']) == rg.SCREEN_SNIPPET_CHARS
+    assert seen['model'] == 'screen-model'
+
+
+def test_a_snippet_is_preferred_over_the_body_when_present():
+    seen = {}
+
+    def spy(entries, model):
+        seen['entries'] = entries
+        return {e['id']: True for e in entries}
+
+    rg.screen_source_emails(
+        [_em('s9', 'a@b.test', 'Subj', 'FULL BODY', snippet='SNIP')],
+        grade_screen_fn=spy, model='m')
+    assert seen['entries'][0]['snippet_or_short_body'] == 'SNIP'
+
+
+def test_the_screen_batches_at_the_module_constant():
+    sizes = []
+
+    def spy(entries, model):
+        sizes.append(len(entries))
+        return {e['id']: True for e in entries}
+
+    emails = [_em(f's{i:03d}', 'a@b.test', 'Subj') for i in range(120)]
+    plausible, screened_out, failures = rg.screen_source_emails(
+        emails, grade_screen_fn=spy, model='m')
+
+    assert sizes == [rg.SCREEN_BATCH_SIZE, rg.SCREEN_BATCH_SIZE, 20]
+    assert len(plausible) == 120
+    assert screened_out == []
+
+
+def test_an_empty_corpus_makes_no_screen_call():
+    calls = []
+
+    def spy(entries, model):
+        calls.append(entries)
+        return {}
+
+    assert rg.screen_source_emails([], grade_screen_fn=spy) == ([], [], [])
+    assert calls == []
+
+
+def test_a_verdict_the_screen_never_returned_is_an_inclusion():
+    """The inclusive direction, applied to a partial answer: a missing id is
+    read closely rather than silently discarded."""
+    def partial(entries, model):
+        return {entries[0]['id']: False}
+
+    plausible, screened_out, failures = rg.screen_source_emails(
+        [_S_PROMO, _S_SCHOOL], grade_screen_fn=partial, model='m')
+
+    assert [e['id'] for e in plausible] == ['s1']
+    assert [e['id'] for e in screened_out] == ['s2']
+    assert failures == []
+
+
+# ---------------------------------------------------------------------------
+# (11) the screen fails toward inclusion
+# ---------------------------------------------------------------------------
+
+def test_a_screen_that_fails_once_is_retried_on_the_same_model():
+    calls = []
+
+    def flaky(entries, model):
+        calls.append(model)
+        if len(calls) == 1:
+            raise RuntimeError('rate limited')
+        return {e['id']: (e['id'] != 's2') for e in entries}
+
+    plausible, screened_out, failures = rg.screen_source_emails(
+        [_S_SCHOOL, _S_PROMO], grade_screen_fn=flaky, model='grader-model')
+
+    assert calls == ['grader-model', 'grader-model']  # same family, no cross
+    assert [e['id'] for e in plausible] == ['s1']
+    assert [e['id'] for e in screened_out] == ['s2']
+    assert failures == []
+
+
+def test_a_screen_that_fails_twice_keeps_the_emails_and_says_so():
+    """Fail toward inclusion. The expensive direction is the honest one: a
+    silently dropped batch would shrink the corpus and quietly improve every
+    number computed over it."""
+    calls = []
+
+    def dead(entries, model):
+        calls.append(model)
+        raise RuntimeError('screen down')
+
+    plausible, screened_out, failures = rg.screen_source_emails(
+        [_S_SCHOOL, _S_PROMO], grade_screen_fn=dead, model='m')
+
+    assert len(calls) == rg.SCREEN_ATTEMPTS
+    assert [e['id'] for e in plausible] == ['s1', 's2']
+    assert screened_out == []
+    assert len(failures) == 1
+    assert failures[0]['ids'] == ['s1', 's2']
+    assert failures[0]['batch'] == 0
+    assert 'screen down' in failures[0]['error']
+
+
+def test_one_dead_batch_does_not_take_the_other_batches_with_it():
+    def half_dead(entries, model):
+        if any(e['id'].startswith('b') for e in entries):
+            raise RuntimeError('batch two down')
+        return {e['id']: False for e in entries}
+
+    first = [_em(f'a{i:03d}', 'x@y.test', 'S') for i in range(rg.SCREEN_BATCH_SIZE)]
+    second = [_em('b001', 'x@y.test', 'S')]
+    plausible, screened_out, failures = rg.screen_source_emails(
+        first + second, grade_screen_fn=half_dead, model='m')
+
+    assert [e['id'] for e in plausible] == ['b001']
+    assert len(screened_out) == rg.SCREEN_BATCH_SIZE
+    assert [f['batch'] for f in failures] == [1]
+
+
+# ---------------------------------------------------------------------------
+# (12) _screen_batch itself, against a fake Anthropic client
+# ---------------------------------------------------------------------------
+
+class _FakeMsg:
+    def __init__(self, text):
+        self.content = [type('C', (), {'text': text})()]
+        self.usage = None
+
+
+class _FakeClient:
+    def __init__(self, text):
+        self._text = text
+        self.kwargs = None
+
+    class _Messages:
+        def __init__(self, outer):
+            self.outer = outer
+
+        def create(self, **kwargs):
+            self.outer.kwargs = kwargs
+            return _FakeMsg(self.outer._text)
+
+    @property
+    def messages(self):
+        return self._Messages(self)
+
+
+def test_screen_batch_parses_the_verdicts_and_keys_them_by_id():
+    client = _FakeClient(
+        '{"emails": [{"email_index": 1, "plausible": true, "why": "school"},'
+        ' {"email_index": 2, "plausible": false, "why": "retail"}]}')
+    entries = [
+        {'id': 's1', 'subject': 'Picture Day', 'sender': 'office@maple.test',
+         'snippet_or_short_body': 'picture day'},
+        {'id': 's2', 'subject': '50% off', 'sender': 'promo@toystore.test',
+         'snippet_or_short_body': 'sale'},
+    ]
+    assert rg._screen_batch(entries, 'claude-opus-4-7', client=client) == {
+        's1': True, 's2': False}
+
+
+def test_screen_batch_omits_temperature_on_opus_and_sends_it_otherwise():
+    body = '{"emails": [{"email_index": 1, "plausible": true}]}'
+    entries = [{'id': 's1', 'subject': 'S', 'sender': 'a@b.test',
+                'snippet_or_short_body': 'x'}]
+
+    opus = _FakeClient(body)
+    rg._screen_batch(entries, 'claude-opus-4-7', client=opus)
+    assert 'temperature' not in opus.kwargs
+
+    sonnet = _FakeClient(body)
+    rg._screen_batch(entries, 'claude-sonnet-4-6', client=sonnet)
+    assert sonnet.kwargs['temperature'] == sim.DEFAULT_GRADER_TEMPERATURE
+
+
+def test_screen_batch_handles_code_fences_and_a_missing_row():
+    client = _FakeClient(
+        '```json\n{"emails": [{"email_index": 2, "plausible": false}]}\n```')
+    entries = [{'id': 's1', 'subject': 'S', 'sender': 'a@b.test',
+                'snippet_or_short_body': 'x'},
+               {'id': 's2', 'subject': 'S', 'sender': 'a@b.test',
+                'snippet_or_short_body': 'x'}]
+    # s1 has no row at all -> included; s2 answered false -> screened out
+    assert rg._screen_batch(entries, 'claude-opus-4-7', client=client) == {
+        's1': True, 's2': False}
+
+
+def test_screen_batch_treats_a_row_with_no_verdict_as_an_inclusion():
+    client = _FakeClient('{"emails": [{"email_index": 1, "why": "unsure"}]}')
+    entries = [{'id': 's1', 'subject': 'S', 'sender': 'a@b.test',
+                'snippet_or_short_body': 'x'}]
+    assert rg._screen_batch(entries, 'claude-opus-4-7',
+                            client=client) == {'s1': True}
+
+
+def test_screen_batch_raises_on_unparseable_json_so_the_caller_can_retry():
+    client = _FakeClient('sorry, I cannot do that')
+    entries = [{'id': 's1', 'subject': 'S', 'sender': 'a@b.test',
+                'snippet_or_short_body': 'x'}]
+    with pytest.raises(Exception):
+        rg._screen_batch(entries, 'claude-opus-4-7', client=client)
+
+
+def test_screen_batch_on_no_entries_makes_no_call():
+    client = _FakeClient('{"emails": []}')
+    assert rg._screen_batch([], 'claude-opus-4-7', client=client) == {}
+    assert client.kwargs is None
+
+
+# ---------------------------------------------------------------------------
+# (13) INDEPENDENCE from the production scanner
+# ---------------------------------------------------------------------------
+
+def _code_only(fn):
+    """A function's executable source with docstrings and comments removed, so
+    the independence assertion below tests the CODE and not the prose that
+    explains why the code is independent."""
+    import ast
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    for node in ast.walk(tree):
+        body = getattr(node, 'body', None)
+        if not isinstance(body, list) or not body:
+            continue
+        first = body[0]
+        if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)):
+            node.body = body[1:] or [ast.Pass()]
+    return ast.unparse(tree)
+
+
+def test_the_screen_borrows_nothing_from_smart_scanner():
+    """The reason the whole grader exists: a screen built out of the
+    production scanner's judgment would throw away exactly the mail the
+    scanner throws away, then report that nothing was thrown away."""
+    src = '\n'.join(_code_only(fn) for fn in (
+        rg._screen_batch, rg.screen_source_emails, rg.audit_screen_leakage))
+    src += rg._SCREEN_SYSTEM
+    assert 'smart_scanner' not in src
+    assert 'SmartScanner' not in src
+    assert '_keyword_pre_filter' not in src
+    assert '_classify_emails' not in src
+
+
+def test_importing_resend_grader_does_not_import_smart_scanner():
+    """Module-level imports only — build_demand_corpus's SmartScanner import is
+    function-local, so nothing is pulled in just by importing this module."""
+    import subprocess
+    out = subprocess.run(
+        [sys.executable, '-c',
+         'import sys; sys.path.insert(0, %r); import resend_grader; '
+         'print("smart_scanner" in sys.modules)'
+         % os.path.join(os.path.dirname(__file__), '..')],
+        capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == 'False'
+
+
+def test_a_screen_run_never_calls_smart_scanner():
+    import smart_scanner
+
+    calls = []
+    original = smart_scanner.SmartScanner.__init__
+
+    def tripwire(self, *a, **k):
+        calls.append('constructed')
+        return original(self, *a, **k)
+
+    smart_scanner.SmartScanner.__init__ = tripwire
+    try:
+        rg.screen_source_emails([_S_SCHOOL, _S_PROMO],
+                                grade_screen_fn=_fake_screen({'s1'}),
+                                model='m')
+        rg.audit_screen_leakage(
+            [_S_PROMO], grade_batch=lambda entries, model: {'emails': []},
+            model='m')
+    finally:
+        smart_scanner.SmartScanner.__init__ = original
+    assert calls == []
+
+
+# ---------------------------------------------------------------------------
+# (14) the leakage audit
+# ---------------------------------------------------------------------------
+
+def _grader(ids_with_items):
+    """A full grader that says these ids contain one real event each."""
+    def grade_batch(entries, model):
+        rows = []
+        for i, e in enumerate(entries, 1):
+            if e['id'] in ids_with_items:
+                rows.append({'email_index': i,
+                             'ideal_events': [{'title': 'Picture Day',
+                                               'date': '2025-09-12',
+                                               'kid': ''}],
+                             'ideal_tasks': [],
+                             'findings': []})
+            else:
+                rows.append({'email_index': i, 'ideal_events': [],
+                             'ideal_tasks': [],
+                             'findings': [{'class': 'OK',
+                                           'detail': 'correctly empty'}]})
+        return {'emails': rows}
+    return grade_batch
+
+
+def test_no_screened_out_emails_is_the_empty_capture_audit_shape():
+    out = rg.audit_screen_leakage([], grade_batch=_grader(set()))
+    assert out['ran'] is False
+    assert out['reason'] == 'no screened-out emails'
+    assert out['audit_kind'] == 'screen_leakage'
+
+
+def test_no_grader_is_unmeasured_never_a_clean_result():
+    out = rg.audit_screen_leakage([_S_PROMO])
+    assert out['ran'] is False
+    assert 'unmeasured' in out['reason']
+    assert 'sampled_with_real_items' not in out
+
+
+def test_a_screened_out_email_with_a_real_item_counts_as_leakage():
+    screened = [_S_PROMO, _S_SCHOOL]
+    out = rg.audit_screen_leakage(screened, grade_batch=_grader({'s1'}),
+                                  model='m')
+
+    assert out['ran'] is True
+    assert out['audit_kind'] == 'screen_leakage'
+    assert out['dropped_total'] == 2
+    assert out['sampled'] == 2
+    assert out['sampled_with_real_items'] == 1
+    assert out['miss_rate_in_sample'] == 0.5
+    assert out['estimated_dropped_emails_with_items'] == 1
+    assert out['examples'] == [{'id': 's1', 'subject': 'Picture Day Sept 12',
+                                'sender': 'office@maple.test',
+                                'lost_items': 1}]
+
+
+def test_a_clean_screen_reports_zero_leakage():
+    out = rg.audit_screen_leakage([_S_PROMO], grade_batch=_grader(set()),
+                                  model='m')
+    assert out['ran'] is True
+    assert out['sampled_with_real_items'] == 0
+    assert out['miss_rate_in_sample'] == 0.0
+    assert out['estimated_dropped_emails_with_items'] == 0
+    assert out['examples'] == []
+
+
+def test_the_audit_returns_the_capture_audit_key_shape():
+    """Drop-in for the existing capture_audit rendering: every key the sim's
+    dict carries is present, so weekly_number's report needs no change."""
+    out = rg.audit_screen_leakage([_S_PROMO, _S_SCHOOL],
+                                  grade_batch=_grader({'s1'}), model='m')
+    for key in ('ran', 'dropped_total', 'sampled', 'sampled_with_real_items',
+                'miss_rate_in_sample', 'estimated_dropped_emails_with_items',
+                'examples'):
+        assert key in out, key
+
+
+def test_the_sample_is_deterministic_and_uses_the_sims_own_stride():
+    screened = [_em(f's{i:03d}', 'a@b.test', f'Subject {i}') for i in range(100)]
+    seen = []
+
+    def spy(entries, model):
+        seen.append([e['id'] for e in entries])
+        return {'emails': [{'email_index': i, 'ideal_events': [],
+                            'ideal_tasks': [], 'findings': []}
+                           for i in range(1, len(entries) + 1)]}
+
+    first = rg.audit_screen_leakage(screened, grade_batch=spy,
+                                    sample_size=10, model='m')
+    graded_first = [i for batch in seen for i in batch]
+    seen.clear()
+    second = rg.audit_screen_leakage(list(reversed(screened)), grade_batch=spy,
+                                     sample_size=10, model='m')
+    graded_second = [i for batch in seen for i in batch]
+
+    expected = [e['id'] for e in
+                sim._stride_sample(sorted(screened,
+                                          key=lambda em: em['id']), 10)]
+    assert graded_first == expected
+    # order of the input does not move the sample: it is sorted by id first
+    assert graded_second == graded_first
+    assert first['sampled'] == second['sampled'] == 10
+    assert first['dropped_total'] == 100
+
+
+def test_the_sample_is_capped_at_the_sims_capture_audit_default():
+    screened = [_em(f's{i:03d}', 'a@b.test', 'S') for i in range(200)]
+    graded = []
+
+    def spy(entries, model):
+        graded.extend(e['id'] for e in entries)
+        return {'emails': []}
+
+    out = rg.audit_screen_leakage(screened, grade_batch=spy, model='m')
+    assert len(graded) == sim.CAPTURE_AUDIT_SAMPLE
+    assert out['sampled'] == sim.CAPTURE_AUDIT_SAMPLE
+    assert out['dropped_total'] == 200
+
+
+def test_the_audit_can_fetch_full_bodies_for_the_sample():
+    """screened_out may carry metadata only; the seam takes ids and returns
+    bodies. Note the (ids) signature, not the sim's (scanner, ids)."""
+    asked = {}
+
+    def fetch_full(ids):
+        asked['ids'] = list(ids)
+        return [_em(i, 'a@b.test', 'S', body=f'body for {i}') for i in ids]
+
+    bodies = []
+
+    def spy(entries, model):
+        bodies.extend(e['body'] for e in entries)
+        return {'emails': []}
+
+    rg.audit_screen_leakage([_em('s2', 'a@b.test', 'S'),
+                             _em('s1', 'a@b.test', 'S')],
+                            fetch_full=fetch_full, grade_batch=spy, model='m')
+
+    assert asked['ids'] == ['s1', 's2']
+    assert bodies == ['body for s1', 'body for s2']
+
+
+def test_a_grade_batch_that_fails_twice_is_reported_not_counted_as_clean():
+    """The denominator is what was GRADED. A run where the grader died must not
+    look like a run that found nothing."""
+    screened = [_em(f's{i:03d}', 'a@b.test', 'S') for i in range(20)]
+    calls = []
+
+    def half_dead(entries, model):
+        calls.append(entries[0]['id'])
+        if entries[0]['id'] == 's000':
+            raise RuntimeError('grader down')
+        return {'emails': [{'email_index': i, 'ideal_events': [
+            {'title': 'X', 'date': '', 'kid': ''}], 'ideal_tasks': [],
+            'findings': []} for i in range(1, len(entries) + 1)]}
+
+    out = rg.audit_screen_leakage(screened, grade_batch=half_dead,
+                                  sample_size=20, model='m')
+
+    assert out['batches_failed'] == 1
+    assert out['sampled_selected'] == 20
+    assert out['sampled'] == 10           # the batch that died is not counted
+    assert out['sampled_with_real_items'] == 10
+    assert out['miss_rate_in_sample'] == 1.0
+    # retried once on the same model before being written off
+    assert calls[:2] == ['s000', 's000']
+
+
+def test_a_grade_batch_that_fails_once_is_retried():
+    calls = []
+
+    def flaky(entries, model):
+        calls.append(model)
+        if len(calls) == 1:
+            raise RuntimeError('timeout')
+        return {'emails': [{'email_index': 1, 'ideal_events': [],
+                            'ideal_tasks': [], 'findings': []}]}
+
+    out = rg.audit_screen_leakage([_S_PROMO], grade_batch=flaky,
+                                  model='grader-model')
+    assert calls == ['grader-model', 'grader-model']
+    assert out['batches_failed'] == 0
+    assert out['sampled'] == 1
+
+
+# ---------------------------------------------------------------------------
+# (15) screen + audit together, on a demand corpus
+# ---------------------------------------------------------------------------
+
+def test_screen_then_audit_over_a_real_demand_corpus(demand_db, tmp_path):
+    """End to end on the offline demand corpus: the screen narrows it, the
+    audit reads what the screen refused to read, and the two numbers stay
+    separately labelled."""
+    db, uid = demand_db
+    corpus = build_demand(db, uid, tmp_path)
+
+    plausible, screened_out, failures = rg.screen_source_emails(
+        corpus['source_emails'], grade_screen_fn=_fake_screen({'m1'}),
+        model='m')
+
+    assert [e['id'] for e in plausible] == ['m1']
+    assert [e['id'] for e in screened_out] == ['m2']
+    assert failures == []
+
+    audit = rg.audit_screen_leakage(screened_out, grade_batch=_grader(set()),
+                                    model='m')
+    assert audit['audit_kind'] == 'screen_leakage'
+    assert audit['sampled_with_real_items'] == 0
+    # the scanner's own drop count is a DIFFERENT failure mode and stays apart
+    assert corpus['counts']['dropped'] == 1
