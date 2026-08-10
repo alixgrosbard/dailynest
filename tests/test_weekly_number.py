@@ -123,8 +123,181 @@ def sim_result(should_have=4, window_hits=2, window_trayed=0, item_hits=2,
 def clean_env(monkeypatch):
     for k in ('WEEKLY_NUMBER_ENABLED', 'WEEKLY_NUMBER_SEND_ENABLED',
               'WEEKLY_NUMBER_ACCOUNTS', 'WEEKLY_NUMBER_MAX_EMAILS',
-              'WEEKLY_NUMBER_RUNS', 'WEEKLY_NUMBER_BUDGET_MIN'):
+              'WEEKLY_NUMBER_RUNS', 'WEEKLY_NUMBER_BUDGET_MIN',
+              'WEEKLY_NUMBER_RESEND_GRADER_ENABLED'):
         monkeypatch.delenv(k, raising=False)
+
+
+# --- the resend basis ------------------------------------------------------
+#
+# Same posture as everything above: synthetic fixtures, every seam injected,
+# nothing here reaches Gmail, Resend or Anthropic.
+
+def resend_grade(should_have=10, window_hits=5, window_trayed=0, item_hits=6,
+                 surfaced=8, downgraded=3, unverifiable=4, status='ok',
+                 state_untouched=True, recall_by_class=None,
+                 precision_by_class=None, wrong_date_emails=None,
+                 caveats=None, graded_emails=None, graded_blocks=None):
+    """A grade_resend_window return value, in its real shape."""
+    r_bc = {'OK': item_hits, 'MISSED_EVENT': 2, 'MISSED_TASK': 0,
+            'WRONG_DATE': 0, 'WRONG_KID': 1, 'DEMOTED_TO_TRAY': window_trayed,
+            'EXTRA_ITEM': 0}
+    r_bc.update(recall_by_class or {})
+    p_bc = {'OK': item_hits, 'WRONG_DATE': 0, 'WRONG_KID': 1,
+            'EXTRA_ITEM': 1, 'MISSED_EVENT': 0, 'MISSED_TASK': 0,
+            'DEMOTED_TO_TRAY': 0}
+    p_bc.update(precision_by_class or {})
+    recall_rate = (round((window_hits + 0.5 * window_trayed) / should_have, 4)
+                   if should_have else None)
+    return {
+        'basis': 'delivered_digest_vs_real_mail',
+        'window': {'start': '2026-07-13', 'end_exclusive': '2026-08-03',
+                   'lag_days': 2},
+        'grading_status': status,
+        'headline': {
+            'recall_hit_rate_v2': recall_rate,
+            'should_have_ideal_items': should_have,
+            'window_hits': window_hits,
+            'window_trayed': window_trayed,
+            'tray_rate': (round(window_trayed / should_have, 4)
+                          if should_have else None),
+            'tray_rate_exceeded': False,
+            'precision': (round(item_hits / surfaced, 4) if surfaced else None),
+            'surfaced_items': surfaced,
+            'item_hits': item_hits,
+            'extra_items': p_bc.get('EXTRA_ITEM', 0),
+            'unverifiable_pre_window': unverifiable,
+            'wrong_date_count': r_bc.get('WRONG_DATE', 0),
+            'unplaceable_items': 0,
+        },
+        'safety': {'state_untouched': state_untouched,
+                   'state_diff': ({} if state_untouched
+                                  else {'digest_jobs': {'before': 1,
+                                                        'after': 2}})},
+        'recall': {
+            'pass': 'recall',
+            'summary': {'by_class': r_bc, 'graded_bodies_truncated': 1,
+                        'wrong_date_emails': wrong_date_emails or [],
+                        'grading_status': status},
+            'graded_emails': graded_emails if graded_emails is not None else [
+                {'id': 'e1', 'subject': 'Synthetic source subject',
+                 'findings': [{'class': 'MISSED_EVENT',
+                               'detail': 'synthetic miss'}]}],
+            'grader': {'grader_model_used': 'claude-opus-4-7',
+                       'grader_fallback_used': False},
+            'emails_graded': 12,
+        },
+        'precision': {
+            'pass': 'precision',
+            'summary': {'by_class': p_bc, 'grading_status': status},
+            'graded_blocks': graded_blocks if graded_blocks is not None else [
+                {'digest_history_id': 77, 'sent_at': '2026-07-20 11:00:00',
+                 'findings': [{'class': 'UNVERIFIABLE_PRE_WINDOW',
+                               'detail': 'synthetic unverifiable'}]}],
+            'extra_items_downgraded': downgraded,
+            'unverifiable_pre_window': unverifiable,
+            'grader': {'grader_model_used': 'claude-opus-4-7',
+                       'grader_fallback_used': False},
+        },
+        'screen': {'applied': True, 'graded': 12, 'screened_out': 40,
+                   'screen_failures': []},
+        'screen_leakage_audit': {'audit_kind': 'screen_leakage', 'ran': False,
+                                 'reason': 'no grader supplied'},
+        'degraded': False,
+        'degraded_digests': [],
+        'conservation_issues': [],
+        'digests_examined': 21,
+        'digests_resend_ok': 20,
+        'digests_fallback_used': 1,
+        'caveats': caveats or ['synthetic caveat'],
+    }
+
+
+class FakeResendGrader:
+    """Stand-in for the resend_grader module: the five entry points
+    run_account uses, each recording exactly how it was called."""
+
+    def __init__(self, grade=None, demand=None, delivered=None,
+                 screened_out=None):
+        self.grade = grade if grade is not None else resend_grade()
+        self.demand = demand if demand is not None else {
+            'source_emails': [{'id': 'e1'}, {'id': 'e2'}, {'id': 'e3'}],
+            'window': {'start': '2026-07-13', 'end_exclusive': '2026-08-03'},
+            'window_examined': 199,
+            'window_truncated': False,
+            'window_total_available': 199,
+            'window_selection': 'oldest_first',
+            'counts': {'in_window': 199, 'considered': 199, 'captured': 28,
+                       'dropped': 171, 'max_emails_cap': 400},
+            'safety': {'state_digest_before': {}, 'real_db_path': '/tmp/x.db'},
+        }
+        self.delivered = delivered if delivered is not None else {
+            'blocks': [], 'hidden_items': [], 'degraded': False,
+            'degraded_digests': [], 'conservation_issues': [],
+            'digests_examined': 21, 'digests_resend_ok': 20,
+            'digests_fallback_used': 1, 'truncated': False,
+        }
+        self.screened_out = (screened_out if screened_out is not None
+                             else [{'id': 'e3'}])
+        self.calls = {}
+
+    def build_demand_corpus(self, user_id, start_date, end_date, real_db=None,
+                            max_emails=None, shadow_dir=None, **kw):
+        self.calls['demand'] = {'user_id': user_id, 'start': start_date,
+                                'end': end_date, 'db': real_db,
+                                'max_emails': max_emails,
+                                'shadow_dir': shadow_dir}
+        return self.demand
+
+    def build_delivered_corpus(self, real_db, user_id, start_date, end_date,
+                               **kw):
+        self.calls['delivered'] = {'db': real_db, 'user_id': user_id,
+                                   'start': start_date, 'end': end_date}
+        return self.delivered
+
+    def screen_source_emails(self, source_emails, **kw):
+        self.calls['screen'] = list(source_emails)
+        kept = [em for em in source_emails
+                if em not in self.screened_out]
+        return kept, list(self.screened_out), []
+
+    def audit_screen_leakage(self, screened_out, **kw):
+        self.calls['leakage'] = list(screened_out)
+        self.calls['leakage_kwargs'] = dict(kw)
+        return {'audit_kind': 'screen_leakage', 'ran': False,
+                'reason': 'no grader supplied'}
+
+    def grade_resend_window(self, demand_corpus, delivered_corpus,
+                            screen_result=None, leakage_audit=None,
+                            roster=None, **kw):
+        self.calls['grade'] = {'demand': demand_corpus,
+                               'delivered': delivered_corpus,
+                               'screen_result': screen_result,
+                               'leakage_audit': leakage_audit,
+                               'roster': roster}
+        return self.grade
+
+
+class ExplodingModule:
+    """Any attribute access is a failure. Used to prove the OFF path never
+    reaches for the resend basis at all."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f'resend_grader.{name} touched on the OFF path')
+
+
+class ResendFakeDB(FakeDB):
+    """FakeDB plus the roster read the resend basis makes."""
+
+    def __init__(self, children=None, **kw):
+        super().__init__(**kw)
+        self.children = children if children is not None else [
+            {'name': 'Kid A', 'school': 'Synthetic School', 'grade': '3'}]
+        self.roster_calls = []
+
+    def get_user_children(self, user_id):
+        self.roster_calls.append(user_id)
+        return self.children
 
 
 # ---------------------------------------------------------------------------
@@ -997,6 +1170,388 @@ def test_flags_registered_in_known_flags(tmp_path, monkeypatch):
     assert reg['WEEKLY_NUMBER_MAX_EMAILS'] == ('int', None)
     assert reg['WEEKLY_NUMBER_RUNS'] == ('int', None)
     assert reg['WEEKLY_NUMBER_BUDGET_MIN'] == ('int', None)
+
+
+# ---------------------------------------------------------------------------
+# The resend basis (WEEKLY_NUMBER_RESEND_GRADER_ENABLED)
+# ---------------------------------------------------------------------------
+
+def _resend_on(monkeypatch):
+    monkeypatch.setenv('WEEKLY_NUMBER_ENABLED', '1')
+    monkeypatch.setenv('WEEKLY_NUMBER_RESEND_GRADER_ENABLED', '1')
+
+
+def test_resend_flag_defaults_off_and_is_chained(monkeypatch):
+    assert wn.resend_grader_enabled() is False
+    monkeypatch.setenv('WEEKLY_NUMBER_RESEND_GRADER_ENABLED', '1')
+    # CHAINED: the master switch is what decides whether anything in this
+    # module runs at all, so the basis flag alone must not read as live.
+    assert wn.resend_grader_enabled() is False
+    monkeypatch.setenv('WEEKLY_NUMBER_ENABLED', '1')
+    assert wn.resend_grader_enabled() is True
+    # Read at call time, not cached at import.
+    monkeypatch.setenv('WEEKLY_NUMBER_RESEND_GRADER_ENABLED', '0')
+    assert wn.resend_grader_enabled() is False
+
+
+def test_off_path_runs_the_sim_and_never_touches_resend_grader(monkeypatch):
+    """Not 'the output looked the same': the OFF path must never IMPORT
+    resend_grader, never call any of its functions, and must hand
+    run_september_sim exactly the arguments it always got."""
+    import sys
+    monkeypatch.delitem(sys.modules, 'resend_grader', raising=False)
+
+    seen = []
+
+    def fake_sim(**kwargs):
+        seen.append(kwargs)
+        return sim_result(should_have=10, window_hits=5, item_hits=5,
+                          surfaced=10)
+
+    row = wn.run_account(sorted(wn.CONSENTED_ACCOUNTS)[0], '2026-07-13',
+                         '2026-08-03', run_sim=fake_sim, db=ResendFakeDB(),
+                         resend_mod=ExplodingModule())
+    assert len(seen) == 1
+    assert set(seen[0]) == {'user_id', 'start_date', 'end_date', 'max_emails',
+                            'shadow_dir'}
+    assert seen[0]['start_date'] == '2026-07-13'
+    assert seen[0]['end_date'] == '2026-08-03'
+    assert row['status'] == 'ok'
+    assert row['basis'] == 'sim'
+    # The sim row gains no resend-only keys.
+    assert 'resend' not in row
+    assert 'extra_items_downgraded' not in row
+    assert 'reason' not in row['capture_audit']
+    # The import itself never happened.
+    assert 'resend_grader' not in sys.modules
+
+
+def test_on_path_calls_the_corpus_builders_and_the_window_grader(monkeypatch):
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader()
+    db = ResendFakeDB()
+    email = sorted(wn.CONSENTED_ACCOUNTS)[0]
+
+    def sim_must_not_run(**kwargs):
+        raise AssertionError('sim_september ran on the resend basis')
+
+    row = wn.run_account(email, '2026-07-13', '2026-08-03', max_emails=400,
+                         run_sim=sim_must_not_run, db=db, resend_mod=fake)
+
+    assert row['basis'] == 'resend'
+    assert row['status'] == 'ok'
+    d = fake.calls['demand']
+    assert d['user_id'] == db.users[email]['id']
+    assert (d['start'], d['end']) == ('2026-07-13', '2026-08-03')
+    assert d['db'] is db and d['max_emails'] == 400
+    assert os.path.basename(d['shadow_dir']).startswith('weekly_number_shadow')
+    v = fake.calls['delivered']
+    assert v['db'] is db and v['user_id'] == db.users[email]['id']
+    assert (v['start'], v['end']) == ('2026-07-13', '2026-08-03')
+    # The screen ran, its leftovers were audited, and both rode into the grade.
+    assert fake.calls['screen'] == fake.demand['source_emails']
+    assert fake.calls['leakage'] == fake.screened_out
+    # The leakage audit gets a REAL grader. Calling it with none would return a
+    # tidy ran=False and leave the screen an unmeasured filter in the middle of
+    # a measurement instrument.
+    assert callable(fake.calls['leakage_kwargs'].get('grade_batch'))
+    g = fake.calls['grade']
+    assert g['demand'] is fake.demand and g['delivered'] is fake.delivered
+    assert g['screen_result'][1] == fake.screened_out
+    assert g['leakage_audit']['audit_kind'] == 'screen_leakage'
+    # The real household roster reaches both passes.
+    assert g['roster'] == db.children
+    assert db.roster_calls == [db.users[email]['id']]
+    # The shadow dir the demand corpus was given is cleaned up.
+    assert not os.path.exists(d['shadow_dir'])
+
+
+def test_adapter_produces_a_sim_shaped_row_every_reader_can_consume(
+        monkeypatch):
+    """pool(), _snapshot_fields() and build_report_email() all read the sim's
+    shape. Drive a full run on the resend basis and prove none of them needs to
+    know that."""
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader(grade=resend_grade(
+        should_have=22, window_hits=11, window_trayed=2, item_hits=9,
+        surfaced=12, downgraded=0))
+    db = ResendFakeDB(users={sorted(wn.CONSENTED_ACCOUNTS)[0]: {
+        'id': 'uid-0', 'email': sorted(wn.CONSENTED_ACCOUNTS)[0],
+        'is_active': 1}})
+
+    def runner(email, start, end, **kwargs):
+        return wn.run_account(email, start, end, resend_mod=fake, **kwargs)
+
+    report = wn.run_weekly_number(
+        db=db, run_account_fn=runner, send=False,
+        token_usage_fn=lambda a, b, db=None: {
+            'calls': 4, 'tokens_in': 100, 'tokens_out': 10, 'cost_cents': 300,
+            'models': ['claude-opus-4-7'], 'error': None})
+
+    p = report['pooled']
+    assert p['should_have_ideal_items'] == 22
+    assert p['recall'] == round(12 / 22, 4)      # tray at half credit
+    assert p['precision'] == round(9 / 12, 4)
+    assert p['bases'] == ['resend']
+    assert p['quotable'] is True
+    # EXTRA_ITEM comes from the precision pass; the recall pass may not emit it.
+    assert p['by_class']['EXTRA_ITEM'] == 1
+    assert p['by_class']['MISSED_EVENT'] == 2
+    subject, html, text = wn.build_report_email(report, None)
+    assert 'recall 55% (12/22 ideal items)' in text
+    assert 'precision 75%' in text
+    stored = db.rows[report['snapshot_id']]
+    assert stored['run_status'] == 'complete'
+    assert stored['basis'] == 'resend'
+    assert stored['extra_items_downgraded'] == 0
+    assert stored['recall'] == round(12 / 22, 4)
+
+
+def test_wrong_date_is_not_double_counted_across_the_two_passes(monkeypatch):
+    """The same wrong-dated item is a finding on BOTH passes. Summing them
+    would print WRONG_DATE 2 for one wrong date, on the one class the
+    convergence plan calls a same-day incident."""
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader(grade=resend_grade(
+        recall_by_class={'WRONG_DATE': 1},
+        precision_by_class={'WRONG_DATE': 1},
+        wrong_date_emails=[{'subject': 'Synthetic wrong-dated subject'}]))
+    row = wn.run_account(sorted(wn.CONSENTED_ACCOUNTS)[0], '2026-07-13',
+                         '2026-08-03', db=ResendFakeDB(), resend_mod=fake)
+    assert row['by_class']['WRONG_DATE'] == 1
+    assert wn.pool([row])['wrong_date_count'] == 1
+
+
+def test_capture_audit_on_the_resend_basis_never_reads_as_a_clean_zero(
+        monkeypatch):
+    """This basis has no scanner-drop sampling. A zeroed audit renders as
+    'sampled 0, found 0, ESTIMATE 0', which is 'we checked and found nothing'
+    — the flattering absence the instrument exists to refuse."""
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader()
+    db = ResendFakeDB(users={sorted(wn.CONSENTED_ACCOUNTS)[0]: {
+        'id': 'uid-0', 'email': sorted(wn.CONSENTED_ACCOUNTS)[0],
+        'is_active': 1}})
+
+    row = wn.run_account(sorted(wn.CONSENTED_ACCOUNTS)[0], '2026-07-13',
+                         '2026-08-03', db=db, resend_mod=fake)
+    assert row['capture_audit']['ran'] is False
+    assert 'no scanner-drop sampling' in row['capture_audit']['reason']
+
+    def runner(email, start, end, **kwargs):
+        return wn.run_account(email, start, end, resend_mod=fake, **kwargs)
+
+    report = wn.run_weekly_number(
+        db=db, run_account_fn=runner, send=False,
+        token_usage_fn=lambda a, b, db=None: {
+            'calls': 0, 'tokens_in': 0, 'tokens_out': 0, 'cost_cents': 0,
+            'models': [], 'error': None})
+    _s, _h, text = wn.build_report_email(report, None)
+    assert 'NOT SAMPLED on this basis' in text
+    assert 'MISSED_EVENT/MISSED_TASK' in text
+    assert 'not a clean result' in text
+    assert 'ESTIMATE 0' not in text
+    assert 'sampled dropped emails had real items' not in text
+    # The counts that ARE real still print.
+    assert '28 captured of 199 examined' in text
+
+
+def _resend_report(monkeypatch, grade, db=None, previous=None):
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader(grade=grade)
+    email = sorted(wn.CONSENTED_ACCOUNTS)[0]
+    db = db or ResendFakeDB(users={email: {'id': 'uid-0', 'email': email,
+                                           'is_active': 1}})
+    db.previous = previous
+
+    def runner(e, start, end, **kwargs):
+        return wn.run_account(e, start, end, resend_mod=fake, **kwargs)
+
+    return wn.run_weekly_number(
+        db=db, run_account_fn=runner, send=False,
+        token_usage_fn=lambda a, b, db=None: {
+            'calls': 0, 'tokens_in': 0, 'tokens_out': 0, 'cost_cents': 0,
+            'models': [], 'error': None}), db
+
+
+def test_precision_ceiling_caveat_travels_with_every_resend_precision_figure(
+        monkeypatch):
+    """NON-NEGOTIABLE. The precision pass downgrades EXTRA_ITEM to unverifiable
+    whenever our own evidence was incomplete, which on a real account is nearly
+    always, so this basis's precision is a CEILING and never a hallucination
+    rate. No renderer may show it bare."""
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        should_have=22, window_hits=11, item_hits=9, surfaced=12,
+        downgraded=3))
+    assert report['pooled']['extra_items_downgraded'] == 3
+    subject, html, text = wn.build_report_email(report, None)
+
+    caveat = ('precision is a CEILING: 3 potential errors could not be '
+              'confirmed against incomplete evidence')
+    # (a) the pooled headline
+    head, _unmeasured = wn._headline(report)
+    assert caveat in head
+    assert caveat in text
+    # (b) the per-account row, where one account's precision is read alone
+    assert text.count(caveat) >= 2
+    per_account = text.split('PER ACCOUNT')[1]
+    assert caveat in per_account
+    # (c) the subject line, which is what gets forwarded unopened
+    assert '(precision = ceiling)' in subject
+    # (d) and the footer states what it means
+    assert 'Precision on the resend basis is a CEILING' in text
+
+
+def test_no_ceiling_caveat_when_nothing_was_downgraded(monkeypatch):
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        should_have=22, window_hits=11, item_hits=9, surfaced=12,
+        downgraded=0))
+    assert report['pooled']['extra_items_downgraded'] == 0
+    subject, _html, text = wn.build_report_email(report, None)
+    assert 'CEILING:' not in text
+    assert 'precision = ceiling' not in subject
+    # The plain precision figure is still there.
+    assert 'precision 75%' in text
+
+
+def test_sim_basis_never_shows_a_ceiling_caveat(monkeypatch):
+    rows = [account_row(should_have=20, window_hits=10, item_hits=10,
+                        surfaced=30)]
+    report, _db = _run(monkeypatch, rows, send=False)
+    subject, _html, text = wn.build_report_email(report, None)
+    assert 'CEILING' not in text
+    assert 'ceiling' not in subject
+    assert 'B1: this is a parse-stage number' in text
+
+
+def test_state_untouched_false_warns_on_the_resend_basis(monkeypatch):
+    """grade_resend_window computes state_untouched for real now (H7), so
+    pool's existing warning check must actually receive it."""
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        state_untouched=False))
+    row = [r for r in report['accounts'] if r.get('basis') == 'resend'][0]
+    assert row['safety']['state_untouched'] is False
+    assert not report['subject'].startswith('INCIDENT')
+    _s, _h, text = wn.build_report_email(report, None)
+    assert 'WARN (not an incident)' in text
+    assert 'digest_jobs' in text
+
+
+def test_footer_states_the_basis_for_a_resend_run(monkeypatch):
+    report, _db = _resend_report(monkeypatch, resend_grade())
+    _s, _h, text = wn.build_report_email(report, None)
+    assert ('This number is graded against the digest the family actually '
+            'received') in text
+    assert 'B1: this is a parse-stage number' not in text
+
+
+def test_footer_names_each_basis_when_the_pool_is_mixed(monkeypatch):
+    """A global flag makes this unlikely, not impossible: a hand-run row and a
+    scheduled row can land in one report. It must never print one basis
+    sentence over two different measurements."""
+    resend_row = account_row('a@example.com', should_have=10, window_hits=5,
+                             item_hits=5, surfaced=10, basis='resend',
+                             extra_items_downgraded=2)
+    sim_row = account_row('b@example.com', should_have=10, window_hits=5,
+                          item_hits=5, surfaced=10, basis='sim')
+    report, _db = _run(monkeypatch, [resend_row, sim_row], send=False)
+    _s, _h, text = wn.build_report_email(report, None)
+    assert 'MIXED BASIS this week' in text
+    assert 'a@example.com: resend' in text
+    assert 'b@example.com: sim' in text
+    # The ceiling still travels, charged only to the resend row.
+    assert report['pooled']['extra_items_downgraded'] == 2
+    assert 'precision is a CEILING: 2 potential errors' in text
+
+
+def test_grader_token_cost_sums_all_three_caller_tags(tmp_path):
+    from database import Database
+    db = Database(str(tmp_path / 'cost.db'))
+    with db._connection() as conn:
+        for caller, tin, tout in (
+                ('september_sim_grader', 1000, 100),
+                ('resend_grader', 2000, 200),
+                ('resend_grader_screen', 500, 50),
+                ('judgment_layer', 999999, 999999)):   # must NOT be counted
+            conn.execute(
+                "INSERT INTO claude_calls (caller, model, input_tokens, "
+                "output_tokens, called_at) VALUES (?, ?, ?, ?, ?)",
+                (caller, 'claude-opus-4-7', tin, tout,
+                 '2026-08-10 06:00:00'))
+    usage = wn.grader_token_usage('2026-08-10 05:00:00', '2026-08-10 07:00:00',
+                                  db=db)
+    assert usage['error'] is None
+    assert usage['calls'] == 3
+    assert usage['tokens_in'] == 3500
+    assert usage['tokens_out'] == 350
+
+
+def test_snapshot_round_trips_the_basis_and_the_ceiling(tmp_path):
+    """Next week's report reads last week's precision off the COLUMNS, so both
+    have to persist or a resend-graded week renders bare forever after."""
+    from database import Database
+    path = str(tmp_path / 'basis.db')
+    db = Database(path)
+    Database(path)          # re-init: the column migration must be idempotent
+    rid = db.save_weekly_number_snapshot(run_status='running',
+                                         window_label='live_21d')
+    assert db.finish_weekly_number_snapshot(
+        rid, run_status='complete', week_of='2026-08-03', recall=0.55,
+        precision_=0.75, should_have_items=22, recall_numerator=12,
+        item_hits=9, surfaced_items=12, basis='resend',
+        extra_items_downgraded=3) is True
+    snap = db.get_latest_weekly_number_snapshot(complete_only=True)
+    assert snap['basis'] == 'resend'
+    assert snap['extra_items_downgraded'] == 3
+
+
+def test_last_weeks_resend_precision_is_not_rendered_bare(monkeypatch):
+    prev = {'week_of': '2026-07-27', 'recall': 0.55, 'recall_numerator': 12,
+            'should_have_items': 22, 'precision_': 0.75, 'item_hits': 9,
+            'surfaced_items': 12, 'basis': 'resend',
+            'extra_items_downgraded': 3}
+    rows = [account_row(should_have=20, window_hits=10, item_hits=10,
+                        surfaced=30)]
+    report, _db = _run(monkeypatch, rows, send=False, previous=prev)
+    _s, _h, text = wn.build_report_email(report, prev)
+    assert 'Last week (2026-07-27)' in text
+    assert 'precision is a CEILING: 3 potential errors' in text
+    # And the basis change itself is stated: the two weeks are not a trend.
+    assert 'AND THE BASIS CHANGED' in text
+
+
+def test_the_wiring_matches_the_real_resend_grader_signatures():
+    """The fakes above are shaped like resend_grader, and a fake is exactly how
+    a signature drift ships unnoticed. Bind the real functions with the real
+    call sites, offline, no model calls."""
+    import inspect
+
+    import resend_grader as rg
+
+    inspect.signature(rg.build_demand_corpus).bind(
+        'uid', '2026-07-13', '2026-08-03', real_db=object(), max_emails=400,
+        shadow_dir='/tmp/x')
+    inspect.signature(rg.build_delivered_corpus).bind(
+        object(), 'uid', '2026-07-13', '2026-08-03')
+    inspect.signature(rg.screen_source_emails).bind([])
+    inspect.signature(rg.audit_screen_leakage).bind(
+        [], grade_batch=lambda entries, model: {})
+    inspect.signature(rg.grade_resend_window).bind(
+        {}, {}, screen_result=([], [], []), leakage_audit={}, roster=[])
+    # And the sim's batch grader really is the shape the audit calls it with.
+    import sim_september
+    inspect.signature(sim_september._default_grade_batch).bind([], 'model')
+
+
+def test_resend_grader_flag_registered_in_known_flags(tmp_path, monkeypatch):
+    import importlib
+    monkeypatch.setenv('ADMIN_KEY', 'wn-test-key')
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'app6.db'))
+    import web_server
+    importlib.reload(web_server)
+    reg = {name: (kind, chain) for name, kind, chain in web_server._KNOWN_FLAGS}
+    assert reg['WEEKLY_NUMBER_RESEND_GRADER_ENABLED'] == (
+        'bool', 'WEEKLY_NUMBER_ENABLED')
 
 
 def test_previous_snapshot_is_same_label_and_complete_only(tmp_path):
