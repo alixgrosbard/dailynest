@@ -503,6 +503,53 @@ def _explicit_name_attribution_enabled() -> bool:
     return env_flag('EXPLICIT_NAME_ATTRIBUTION', default_on=False)
 
 
+def _completeness_pass_attribution_enabled() -> bool:
+    """Default-OFF flag (COMPLETENESS_PASS_ATTRIBUTION_ENABLED), 2026-08-10.
+
+    THE DEFECT (lcfreeman, 2026-08-08, real production incident; the
+    community_newsletter_other_schools bench case). PROMOTION_RESPECTS_
+    ABSTENTION correctly blocks promotion when the MODEL's own row says
+    'Family'/'Unknown' -- but _extract_completeness_from_chunk's JSON schema
+    has NEVER asked the model for a `child` field at all. Every item this
+    pass produces therefore stamps `_child_model_raw = ''` not because the
+    model abstained, but because it was never asked the question --
+    model_abstained correctly reads a genuinely-blank stamp as "safe to
+    fill", so sender-history/school-promotion happily promote it. Debug-
+    traced 2026-08-10 on the real Piedmont Exedra specimen: every item
+    promoted to Isabelle carried `_extracted_via: 'completeness_pass'` and
+    `_child_model_raw: ''`; the one item the MAIN pass produced for the same
+    email correctly carried `_child_model_raw: 'Family'` and was correctly
+    withheld. The completeness pass is not a rare backstop here -- it is the
+    SOLE producer for most of this newsletter's content (claude_calls shows
+    hundreds of completeness_pass calls/day), so this is a live, high-
+    volume gap in the abstention protection PROMOTION_RESPECTS_ABSTENTION
+    was built to provide, not a one-newsletter edge case.
+
+    ON adds ONE field to the completeness pass's JSON schema (`"child"`) and
+    a condensed version of the main pass's NO-FABRICATION rule to its
+    prompt, so it can express the SAME 'Family'/'Unknown'/a-specific-kid
+    answer the main pass already can, and so stamp_attribution_provenance
+    (unchanged; it already reads item.get('child') whenever that key is
+    present) captures a real answer instead of an unasked blank. This adds
+    no new API call and no new post-extraction logic -- it only lets an
+    EXISTING call answer a question it was silently never asked, closing
+    the gap for the promotion gate machinery that already exists.
+
+    OFF = byte-identical: no `child` key in the schema, no rule text in the
+    prompt, `_child_model_raw` continues to read '' for every completeness-
+    pass item exactly as before this flag existed.
+
+    Read at call time.
+
+    SUNSET: retire once ON two clean weeks with the bench's
+    community_newsletter_other_schools case green and no rise in
+    completeness-pass items being wrongly attributed to a specific kid on
+    /admin/digest-audit, then fold the schema field and rule text into the
+    unconditional prompt and delete the flag."""
+    from user_config import env_flag
+    return env_flag('COMPLETENESS_PASS_ATTRIBUTION_ENABLED', default_on=False)
+
+
 # The four item kinds that carry a kid attribution AND are read by a
 # promotion enforcer. `entities`, `kid_profile_signals`, `class_life`,
 # `media_links` and `notable_announcements` also travel through the same
@@ -7035,6 +7082,36 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
         instruction from one chunk, resolving relative dates against the email
         send date. Returns {'events': [...], 'action_items': [...]}."""
         email_date = self._email_date_to_iso(email.get('date', ''))
+
+        # COMPLETENESS_PASS_ATTRIBUTION_ENABLED (default OFF): see
+        # _completeness_pass_attribution_enabled for the full incident this
+        # closes. OFF -> both strings stay '' and the prompt/schema below are
+        # byte-identical to before this flag existed.
+        attribution_rule = ''
+        child_schema_field = ''
+        try:
+            if _completeness_pass_attribution_enabled():
+                kid_names = [c.get('name') for c in (self.known_children or [])
+                            if c.get('name')]
+                if kid_names:
+                    roster = ', '.join(kid_names)
+                    attribution_rule = f"""
+
+WHO THIS IS ABOUT — this family's registered kids: {roster}.
+- Set "child" to a registered kid's name ONLY when the content is clearly about that one kid and their name (or an unambiguous reference to them) appears in the email.
+- Set "child" to "Family" for genuinely whole-family/whole-household content, or content that names a DIFFERENT school/organization this family has no connection to (general community news, another family's kid, a town-wide announcement).
+- Set "child" to "Unknown" when the content is clearly about a kid but you cannot tell which one.
+- NEVER guess a kid because the family only has one registered kid, or because a school/program sounds similar — an unnamed or generically-addressed item is Family or Unknown, never a name."""
+                    child_schema_field = (
+                        ', "child": "<a name from '
+                        + roster
+                        + ', or Family, or Unknown>"')
+        except Exception as e:
+            print(f"[parser] completeness-pass attribution flag read failed "
+                  f"open: {e}")
+            attribution_rule = ''
+            child_schema_field = ''
+
         prompt = f"""You are reading ONE email for a busy parent and capturing what it asks of them, by date. Be COMPLETE, but group by the REAL THING — never shred one event into many rows.
 
 EMAIL SEND DATE: {email_date or 'unknown'}
@@ -7048,12 +7125,12 @@ DECIDE THE SHAPE FIRST, then extract:
 - Emit MULTIPLE events ONLY when the email genuinely describes DIFFERENT activities/programs/registrations (e.g. three different summer programs you could sign up for). Each genuinely-distinct thing is its own event.
 - A genuine to-do WITH STAKES (submit a form, pay a balance, register before a deadline, RSVP, send medication) is its OWN action_item even when it belongs to the one event — it is NOT a packing detail. Keep these.
 
-CRITICAL — resolve relative dates against the EMAIL SEND DATE. A weekday name means the NEXT occurrence of that weekday on/after the send date. Example: "send it back on Monday" in an email sent Friday 2026-06-05 -> deadline 2026-06-08.
+CRITICAL — resolve relative dates against the EMAIL SEND DATE. A weekday name means the NEXT occurrence of that weekday on/after the send date. Example: "send it back on Monday" in an email sent Friday 2026-06-05 -> deadline 2026-06-08.{attribution_rule}
 
 Return JSON:
 {{
-  "events": [{{"title": "<short title>", "date": "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" or null, "all_day": true|false, "description": "<short summary of this event's instructions/details, or empty>"}}],
-  "action_items": [{{"task": "<imperative task with stakes>", "deadline": "YYYY-MM-DD" or null, "urgency": "low|medium|high"}}]
+  "events": [{{"title": "<short title>", "date": "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" or null, "all_day": true|false, "description": "<short summary of this event's instructions/details, or empty>"{child_schema_field}}}],
+  "action_items": [{{"task": "<imperative task with stakes>", "deadline": "YYYY-MM-DD" or null, "urgency": "low|medium|high"{child_schema_field}}}]
 }}
 
 RULES:

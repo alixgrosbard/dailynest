@@ -38690,6 +38690,21 @@ _KNOWN_FLAGS = (
     # over-attribution on /admin/digest-audit, then fold into the
     # unconditional prompt.
     ('SHARED_PROGRAM_CONTEXT', 'bool', None),
+    # COMPLETENESS_PASS_ATTRIBUTION_ENABLED (2026-08-10). The lcfreeman
+    # duplicate-provenance gap: _extract_completeness_from_chunk's JSON
+    # schema never asked the model for a `child` field, so PROMOTION_
+    # RESPECTS_ABSTENTION's fail-open on untraced producers let every
+    # completeness-pass item through regardless of content, because
+    # `_child_model_raw` always read '' -- not abstention, an unasked
+    # question. ON, the pass gains the same Family/Unknown/named-kid
+    # question the main pass already answers. Real-model bench-proven
+    # 2026-08-10: community_newsletter_other_schools FAIL to PASS,
+    # promoted_total 6 to 0 on the specimen. OFF = byte-identical prompt
+    # and schema. SUNSET: retire once ON two clean weeks with the bench
+    # green and no rise in completeness-pass items wrongly attributed to a
+    # specific kid on /admin/digest-audit, then fold into the unconditional
+    # prompt.
+    ('COMPLETENESS_PASS_ATTRIBUTION_ENABLED', 'bool', None),
     # render
     ('PROGRAM_PREFIX_ENABLED', 'bool', None),
     ('BLANK_ATTRIBUTION_ENABLED', 'bool', 'PROGRAM_PREFIX_ENABLED'),
