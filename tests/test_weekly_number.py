@@ -137,7 +137,9 @@ def resend_grade(should_have=10, window_hits=5, window_trayed=0, item_hits=6,
                  surfaced=8, downgraded=3, unverifiable=4, status='ok',
                  state_untouched=True, recall_by_class=None,
                  precision_by_class=None, wrong_date_emails=None,
-                 caveats=None, graded_emails=None, graded_blocks=None):
+                 caveats=None, graded_emails=None, graded_blocks=None,
+                 screened_out=40, screen_failures=None, corpus_omitted=0,
+                 missing_grader_row=0, leakage=None, safety_reason=None):
     """A grade_resend_window return value, in its real shape."""
     r_bc = {'OK': item_hits, 'MISSED_EVENT': 2, 'MISSED_TASK': 0,
             'WRONG_DATE': 0, 'WRONG_KID': 1, 'DEMOTED_TO_TRAY': window_trayed,
@@ -170,10 +172,11 @@ def resend_grade(should_have=10, window_hits=5, window_trayed=0, item_hits=6,
             'wrong_date_count': r_bc.get('WRONG_DATE', 0),
             'unplaceable_items': 0,
         },
-        'safety': {'state_untouched': state_untouched,
-                   'state_diff': ({} if state_untouched
-                                  else {'digest_jobs': {'before': 1,
-                                                        'after': 2}})},
+        'safety': dict(
+            {'state_untouched': state_untouched,
+             'state_diff': ({} if state_untouched
+                            else {'digest_jobs': {'before': 1, 'after': 2}})},
+            **({'reason': safety_reason} if safety_reason else {})),
         'recall': {
             'pass': 'recall',
             'summary': {'by_class': r_bc, 'graded_bodies_truncated': 1,
@@ -186,6 +189,7 @@ def resend_grade(should_have=10, window_hits=5, window_trayed=0, item_hits=6,
             'grader': {'grader_model_used': 'claude-opus-4-7',
                        'grader_fallback_used': False},
             'emails_graded': 12,
+            'emails_missing_grader_row': missing_grader_row,
         },
         'precision': {
             'pass': 'precision',
@@ -196,13 +200,17 @@ def resend_grade(should_have=10, window_hits=5, window_trayed=0, item_hits=6,
                                'detail': 'synthetic unverifiable'}]}],
             'extra_items_downgraded': downgraded,
             'unverifiable_pre_window': unverifiable,
+            'source_emails_omitted_for_size': corpus_omitted,
             'grader': {'grader_model_used': 'claude-opus-4-7',
                        'grader_fallback_used': False},
         },
-        'screen': {'applied': True, 'graded': 12, 'screened_out': 40,
-                   'screen_failures': []},
-        'screen_leakage_audit': {'audit_kind': 'screen_leakage', 'ran': False,
-                                 'reason': 'no grader supplied'},
+        'screen': {'applied': True, 'graded': 12,
+                   'screened_out': screened_out,
+                   'screen_failures': list(screen_failures or [])},
+        'screen_leakage_audit': (
+            leakage if leakage is not None
+            else {'audit_kind': 'screen_leakage', 'ran': False,
+                  'reason': 'no grader supplied'}),
         'degraded': False,
         'degraded_digests': [],
         'conservation_issues': [],
@@ -1322,6 +1330,168 @@ def test_wrong_date_is_not_double_counted_across_the_two_passes(monkeypatch):
     assert wn.pool([row])['wrong_date_count'] == 1
 
 
+def test_a_precision_only_wrong_date_still_reaches_by_class(monkeypatch):
+    """Three real paths put a WRONG_DATE on the precision pass that recall's own
+    by_class never counts: a batch where the grader silently omits a row, the
+    recall prompt's own instruction to skip generic newsletters while precision
+    still judges the shown item, and plain inter-rater disagreement. None of
+    them fails the account, so the finding used to vanish with no INCIDENT
+    prefix and nothing in the class table."""
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader(grade=resend_grade(
+        recall_by_class={'WRONG_DATE': 0, 'WRONG_KID': 0},
+        precision_by_class={'WRONG_DATE': 2, 'WRONG_KID': 3},
+        missing_grader_row=1))
+    row = wn.run_account(sorted(wn.CONSENTED_ACCOUNTS)[0], '2026-07-13',
+                         '2026-08-03', db=ResendFakeDB(), resend_mod=fake)
+    assert row['status'] == 'ok'          # nothing about this fails the account
+    assert row['by_class']['WRONG_DATE'] == 2
+    assert row['by_class']['WRONG_KID'] == 3
+    pooled = wn.pool([row])
+    assert pooled['wrong_date_count'] == 2
+    report = {'accounts': [row], 'pooled': pooled,
+              'counts_by_status': {'ok': 1}, 'accounts_requested': ['a'],
+              'window': {}}
+    assert wn._subject(report).startswith('NOT QUOTABLE')
+    assert 'INCIDENT — WRONG_DATE 2' in wn._subject(report)
+
+
+def test_wrong_date_banner_says_why_it_can_name_fewer_subjects_than_it_counts(
+        monkeypatch):
+    """wrong_date_emails names the SOURCE EMAIL a recall finding came from. A
+    precision-side wrong date is a finding against a delivered digest block and
+    has no source subject, so the count can exceed the list. Unexplained, that
+    reads as a missing-data bug in the banner."""
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        recall_by_class={'WRONG_DATE': 1},
+        precision_by_class={'WRONG_DATE': 3},
+        wrong_date_emails=[{'subject': 'Picture day moved'}]))
+    _s, html, text = wn.build_report_email(report, None)
+    for body in (html, text):
+        assert 'WRONG_DATE 3' in body
+        assert 'Picture day moved' in body
+        assert '2 of these were found on the precision pass' in body
+        assert 'no source subject to name here' in body
+
+
+def test_recall_side_wrong_date_still_wins_when_it_is_larger(monkeypatch):
+    """max(), not precision-only: the recall pass is still the primary source
+    and a class it counts higher must not be shrunk to precision's number."""
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader(grade=resend_grade(
+        recall_by_class={'WRONG_DATE': 4}, precision_by_class={'WRONG_DATE': 1}))
+    row = wn.run_account(sorted(wn.CONSENTED_ACCOUNTS)[0], '2026-07-13',
+                         '2026-08-03', db=ResendFakeDB(), resend_mod=fake)
+    assert row['by_class']['WRONG_DATE'] == 4
+
+
+def test_max_is_scoped_to_the_two_classes_both_passes_can_see(monkeypatch):
+    """MISSED_* and DEMOTED_TO_TRAY have no precision-side equivalent and
+    EXTRA_ITEM has no recall-side one. Widening the max() to them would let one
+    pass's leftover aggregate math overwrite the other's real count."""
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader(grade=resend_grade(
+        recall_by_class={'MISSED_EVENT': 3, 'MISSED_TASK': 2,
+                         'DEMOTED_TO_TRAY': 1},
+        precision_by_class={'MISSED_EVENT': 99, 'MISSED_TASK': 99,
+                            'DEMOTED_TO_TRAY': 99, 'EXTRA_ITEM': 7}))
+    row = wn.run_account(sorted(wn.CONSENTED_ACCOUNTS)[0], '2026-07-13',
+                         '2026-08-03', db=ResendFakeDB(), resend_mod=fake)
+    assert row['by_class']['MISSED_EVENT'] == 3
+    assert row['by_class']['MISSED_TASK'] == 2
+    assert row['by_class']['DEMOTED_TO_TRAY'] == 1
+    assert row['by_class']['EXTRA_ITEM'] == 7
+
+
+def test_instrument_holes_render_the_leakage_audit_the_run_paid_for(
+        monkeypatch):
+    """audit_screen_leakage runs on the real grader model at real cost, ~40
+    full-body grades per account per week, and its finding reached nobody. Same
+    for the caveat list, the unverifiable count and the screened-out count."""
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        screened_out=63, unverifiable=7, missing_grader_row=2,
+        screen_failures=[{'batch': 0, 'ids': ['e9'], 'error': 'boom'}],
+        caveats=['The source-email fetch hit its cap, so this covers the '
+                 'oldest slice of the window, not the whole of it.'],
+        leakage={'audit_kind': 'screen_leakage', 'ran': True,
+                 'dropped_total': 63, 'sampled': 40,
+                 'sampled_with_real_items': 6,
+                 'estimated_dropped_emails_with_items': 9}))
+    _s, html, text = wn.build_report_email(report, None)
+
+    for body in (html, text):
+        assert 'Instrument holes' in body or 'INSTRUMENT HOLES' in body
+        assert 'of 40 screened-out email(s) sampled and fully graded, 6 '\
+               'carried a real item' in body
+        assert 'ESTIMATE 9 screened-out email(s) with real items across the '\
+               '63' in body
+        # LABELLED as an instrument hole, never summed with the product's own
+        # miss counts.
+        assert 'holes in THIS INSTRUMENT, not in the product' in body
+        assert 'never summed into' in body
+        assert 'Screened out before grading: 63 email(s)' in body
+        assert 'whose emails were kept and graded anyway: 1' in body
+        assert 'Unverifiable: 7 shown item(s)' in body
+        assert 'returned no row for: 2' in body
+        # The caveat list, verbatim.
+        assert 'oldest slice of the window, not the whole of it.' in body
+
+
+def test_instrument_holes_say_so_loudly_when_the_leakage_audit_did_not_run(
+        monkeypatch):
+    report, _db = _resend_report(monkeypatch, resend_grade())
+    _s, _h, text = wn.build_report_email(report, None)
+    assert 'Screen leakage audit: DID NOT RUN' in text
+    assert 'no grader supplied' in text
+    assert 'the absence of an estimate is not a clean result' in text
+
+
+def test_no_instrument_holes_section_on_a_pure_sim_run(monkeypatch):
+    """A sim run has none of this data. An empty section printing zeros would
+    read as an instrument with no holes in it."""
+    rows = [account_row(should_have=20, window_hits=10, item_hits=10,
+                        surfaced=30)]
+    report, _db = _run(monkeypatch, rows, send=False)
+    _s, html, text = wn.build_report_email(report, None)
+    for body in (html, text):
+        assert 'INSTRUMENT HOLES' not in body
+        assert 'Instrument holes' not in body
+        assert 'Screen leakage audit' not in body
+
+
+def test_unverified_state_untouched_warns_and_is_not_read_as_a_write(
+        monkeypatch):
+    """_state_safety returns None WITH a reason when the read-only guarantee
+    could not be verified. The footer's `is False` check rendered nothing for
+    that, which is the silent pass the check exists to prevent — and it is a
+    different severity from a detected write."""
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        state_untouched=None,
+        safety_reason=('no before-state digest in the demand corpus; the '
+                       'read-only guarantee is UNVERIFIED for this run')))
+    row = [r for r in report['accounts'] if r.get('basis') == 'resend'][0]
+    assert row['safety']['state_untouched'] is None
+    assert 'UNVERIFIED' in row['safety']['reason']
+    _s, _h, text = wn.build_report_email(report, None)
+    assert 'WARN, UNVERIFIED' in text
+    assert 'the check itself did not run' in text
+    assert 'read-only guarantee is UNVERIFIED for this run' in text
+    # And it is NOT reported as a detected write.
+    assert 'WRITE DETECTED' not in text
+
+
+def test_a_skipped_account_does_not_manufacture_an_unverified_warning(
+        monkeypatch):
+    """A row that never ran has no safety key at all. Warning on a missing key
+    would fill the footer with noise on every skipped or failed account."""
+    rows = [account_row('gone@example.com', status='skipped_no_account',
+                        error='no user row')]
+    rows[0].pop('safety')
+    report, _db = _run(monkeypatch, rows, send=False)
+    _s, _h, text = wn.build_report_email(report, None)
+    assert 'WARN, UNVERIFIED' not in text
+
+
 def test_capture_audit_on_the_resend_basis_never_reads_as_a_clean_zero(
         monkeypatch):
     """This basis has no scanner-drop sampling. A zeroed audit renders as
@@ -1382,12 +1552,14 @@ def test_precision_ceiling_caveat_travels_with_every_resend_precision_figure(
     rate. No renderer may show it bare."""
     report, _db = _resend_report(monkeypatch, resend_grade(
         should_have=22, window_hits=11, item_hits=9, surfaced=12,
-        downgraded=3))
+        downgraded=3, unverifiable=4, screened_out=40))
     assert report['pooled']['extra_items_downgraded'] == 3
     subject, html, text = wn.build_report_email(report, None)
 
-    caveat = ('precision is a CEILING: 3 potential errors could not be '
-              'confirmed against incomplete evidence')
+    caveat = ('precision is a CEILING, not an error rate: 4 shown item(s) '
+              'could not be confirmed either way; 40 source email(s) were '
+              'withheld by our own screen; 3 EXTRA_ITEM finding(s) were '
+              'downgraded to unverifiable')
     # (a) the pooled headline
     head, _unmeasured = wn._headline(report)
     assert caveat in head
@@ -1402,13 +1574,42 @@ def test_precision_ceiling_caveat_travels_with_every_resend_precision_figure(
     assert 'Precision on the resend basis is a CEILING' in text
 
 
-def test_no_ceiling_caveat_when_nothing_was_downgraded(monkeypatch):
+def test_ceiling_caveat_fires_on_incomplete_evidence_with_zero_downgrades(
+        monkeypatch):
+    """THE COMMON CASE, and the one that used to render bare.
+
+    _RESEND_PRECISION_SYSTEM tells the grader to resolve every genuine doubt to
+    UNVERIFIABLE_PRE_WINDOW itself, so the code-level downgrade mechanism only
+    ever catches the residual. Zero downgrades is therefore normal on a run
+    whose evidence was badly incomplete, and precision is a ceiling there for
+    exactly the same reason."""
     report, _db = _resend_report(monkeypatch, resend_grade(
         should_have=22, window_hits=11, item_hits=9, surfaced=12,
-        downgraded=0))
+        downgraded=0, unverifiable=7, screened_out=63, corpus_omitted=5))
     assert report['pooled']['extra_items_downgraded'] == 0
     subject, _html, text = wn.build_report_email(report, None)
-    assert 'CEILING:' not in text
+    assert 'precision is a CEILING, not an error rate' in text
+    assert '7 shown item(s) could not be confirmed either way' in text
+    assert '63 source email(s) were withheld by our own screen' in text
+    assert '5 source email(s) did not fit the grading corpus' in text
+    # Nothing was downgraded, so that clause is absent rather than "0".
+    assert 'EXTRA_ITEM finding(s) were downgraded' not in text.split(
+        'FOOTER')[0]
+    assert '(precision = ceiling)' in subject
+    # The per-account row carries it too, not just the pooled headline.
+    assert 'precision is a CEILING' in text.split('PER ACCOUNT')[1]
+
+
+def test_no_ceiling_caveat_only_when_the_evidence_was_genuinely_complete(
+        monkeypatch):
+    """The one run that may print a bare precision: nothing screened out,
+    nothing omitted for size, nothing truncated, nothing downgraded, and
+    nothing the grader left unverifiable."""
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        should_have=22, window_hits=11, item_hits=9, surfaced=12,
+        downgraded=0, unverifiable=0, screened_out=0, corpus_omitted=0))
+    subject, _html, text = wn.build_report_email(report, None)
+    assert 'precision is a CEILING, not an error rate' not in text
     assert 'precision = ceiling' not in subject
     # The plain precision figure is still there.
     assert 'precision 75%' in text
@@ -1461,7 +1662,8 @@ def test_footer_names_each_basis_when_the_pool_is_mixed(monkeypatch):
     assert 'b@example.com: sim' in text
     # The ceiling still travels, charged only to the resend row.
     assert report['pooled']['extra_items_downgraded'] == 2
-    assert 'precision is a CEILING: 2 potential errors' in text
+    assert ('precision is a CEILING, not an error rate: 2 EXTRA_ITEM '
+            'finding(s) were downgraded to unverifiable') in text
 
 
 def test_grader_token_cost_sums_all_three_caller_tags(tmp_path):
@@ -1515,9 +1717,44 @@ def test_last_weeks_resend_precision_is_not_rendered_bare(monkeypatch):
     report, _db = _run(monkeypatch, rows, send=False, previous=prev)
     _s, _h, text = wn.build_report_email(report, prev)
     assert 'Last week (2026-07-27)' in text
-    assert 'precision is a CEILING: 3 potential errors' in text
+    assert ('precision is a CEILING, not an error rate: 3 EXTRA_ITEM '
+            'finding(s) were downgraded to unverifiable') in text
     # And the basis change itself is stated: the two weeks are not a trend.
     assert 'AND THE BASIS CHANGED' in text
+
+
+def test_last_weeks_resend_precision_is_flagged_even_with_zero_downgrades(
+        monkeypatch):
+    """Only the downgrade COUNT is persisted, so last week's full evidence gap
+    is unrecoverable. A resend week is a ceiling regardless, so the caveat still
+    renders and says its size is unknown rather than printing bare."""
+    prev = {'week_of': '2026-07-27', 'recall': 0.55, 'recall_numerator': 12,
+            'should_have_items': 22, 'precision_': 0.75, 'item_hits': 9,
+            'surfaced_items': 12, 'basis': 'resend',
+            'extra_items_downgraded': 0}
+    rows = [account_row(should_have=20, window_hits=10, item_hits=10,
+                        surfaced=30)]
+    report, _db = _run(monkeypatch, rows, send=False, previous=prev)
+    _s, _h, text = wn.build_report_email(report, prev)
+    assert 'graded on the resend basis' in text
+    assert 'is not persisted' in text
+
+
+def test_basis_changed_fires_against_a_null_basis_previous_snapshot(
+        monkeypatch):
+    """Every snapshot written before the basis column existed has basis NULL,
+    and the migration comment says NULL means 'sim'. Treating NULL as '' made
+    this warning structurally silent on the FIRST resend week, which is the one
+    week it matters."""
+    prev = {'week_of': '2026-07-27', 'recall': 0.55, 'recall_numerator': 12,
+            'should_have_items': 22, 'precision_': 0.75, 'item_hits': 9,
+            'surfaced_items': 12, 'basis': None, 'extra_items_downgraded': 0}
+    report, _db = _resend_report(monkeypatch, resend_grade(), previous=prev)
+    _s, _h, text = wn.build_report_email(report, prev)
+    assert 'AND THE BASIS CHANGED' in text
+    assert 'last week was graded on sim, this week on resend' in text
+    # A NULL-basis previous week is sim, so it gets no ceiling of its own.
+    assert 'graded on the resend basis' not in text.split('VS LAST WEEK')[1]
 
 
 def test_the_wiring_matches_the_real_resend_grader_signatures():
