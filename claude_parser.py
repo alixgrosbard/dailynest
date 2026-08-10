@@ -947,6 +947,132 @@ def apply_availability_deadline_guard(all_results, emails):
         return 0
 
 
+def _community_news_deadline_guard_enabled() -> bool:
+    """Default-OFF flag (COMMUNITY_NEWS_DEADLINE_GUARD). Same two-layer shape
+    as AVAILABILITY_DATE_SEMANTICS:
+      (1) PROMPT rule 2o: a town/community news bulletin (multiple unrelated
+          headlines bundled under one subject, each addressed to whichever
+          reader it happens to apply to, not to THIS family specifically)
+          gets an extra awareness-vs-obligation check, and any deadline it
+          does carry must belong to the SAME topic/sentence, never borrowed
+          from a different headline in the same bulletin.
+      (2) POST-EXTRACTION backstop (apply_community_news_deadline_guard):
+          deterministically nulls a stored deadline when the action item's
+          own task/description text carries soft/optional general-audience
+          language ('if your child is interested', 'if you have questions',
+          'want to enroll your child', 'for families interested') — an open
+          invitation to whoever it applies to, not a personal obligation
+          THIS family has taken on. Content-only check (no source-email
+          re-fetch, no sender/domain list) — the soft-language marker
+          survives verbatim into the extracted task/description in every
+          observed specimen, so it generalizes to any sender phrasing an
+          opportunity the same way, not just one newsletter's domain.
+
+    THE CLASS (Roadmap: "General news/community bulletins mint personal
+    deadlined action items"). Piedmont Exedra town newsletter
+    (news@piedmontexedra.com), account lcfreeman@gmail.com, 2026-08-08 — one
+    town-news roundup (a traffic-pattern change near a school, a school
+    musical audition notice, a Cub Scout join-night notice) minted THREE
+    personal action items with invented deadlines (2026-08-10, 2026-08-12,
+    2026-08-12) — none of them a real per-person due date for this family —
+    and the parent was texted "Due tomorrow" for community news nobody in
+    her household had acted on. Read at call time. OFF = byte-identical
+    prompt and byte-identical extraction."""
+    from user_config import env_flag
+    return env_flag('COMMUNITY_NEWS_DEADLINE_GUARD', default_on=False)
+
+
+# Rule 2o text as a constant so the gating test can assert exact
+# presence/absence; "\n\n"-prefixed, no trailing newline, same convention as
+# _AVAILABILITY_DATE_RULE_2N so '' leaves the prompt byte-identical.
+_COMMUNITY_NEWS_RULE_2O = (
+    "\n\n2o. COMMUNITY / TOWN NEWS BULLETINS — AWARENESS IS NOT AN OBLIGATION.\n"
+    "   A town/community newsletter (several unrelated headlines bundled\n"
+    "   under one subject -- a traffic-pattern change, a school musical\n"
+    "   audition, a Scout troop's open house -- each addressed to whichever\n"
+    "   reader it happens to apply to, not to THIS family specifically) needs\n"
+    "   two extra checks before it becomes a personal action item:\n"
+    "   a. AWARENESS vs OBLIGATION. A headline that only informs ('a new\n"
+    "      traffic pattern starts near the school', 'the town council voted\n"
+    "      on X') is NOT an action item just because it mentions a date or\n"
+    "      the words 'review' / 'be aware' / 'note'. Nothing is owed. Skip it\n"
+    "      entirely -- it is not a task, and never invent one to fill the\n"
+    "      space.\n"
+    "   b. OPEN OPPORTUNITIES ARE NOT PERSONAL DEADLINES. Phrasing like 'if\n"
+    "      your child is interested', 'if interested', 'if you have\n"
+    "      questions', 'want to enroll your child' announces an opportunity\n"
+    "      open to any reader, not an obligation THIS family has taken on.\n"
+    "      Emitting the opportunity as an action item is fine when it is\n"
+    "      genuinely useful (an audition sign-up, a troop join night) -- but\n"
+    "      NEVER invent a deadline for it. deadline stays null unless the\n"
+    "      SAME sentence/topic states an explicit due date for THAT\n"
+    "      opportunity ('materials due September 15' -> deadline=09-15).\n"
+    "      A date mentioned anywhere else in the bulletin, about a\n"
+    "      DIFFERENT headline, is never that opportunity's deadline --\n"
+    "      multi-topic bulletins bundle several unrelated dates in one\n"
+    "      email and dates do not transfer between topics.\n"
+    "   Anchor (2026-08-08, Piedmont Exedra town newsletter): a Cub Scout\n"
+    "   join-night notice ('if you have questions ... or want to enroll your\n"
+    "   child') and a school-musical audition notice ('if child is\n"
+    "   interested -- due in September') both stored deadline=2026-08-12 --\n"
+    "   a date belonging to neither topic -- and the parent was texted\n"
+    "   'Due tomorrow' for general-audience news nobody in her family had\n"
+    "   acted on."
+)
+
+
+# ---------------------------------------------------------------------------
+# COMMUNITY-NEWS backstop (layer 2 of COMMUNITY_NEWS_DEADLINE_GUARD).
+# Content-only: reads the action item's own task/description text, not the
+# source email. No sender/domain list — a hardcoded newsletter name would be
+# a per-user patch, not a fix for the class.
+# ---------------------------------------------------------------------------
+
+_SOFT_OPTIONAL_LANGUAGE_RE = re.compile(
+    r'\bif\s+(?:\w+\s+){0,3}(?:is|are)\s+interested\b'
+    r'|\bif\s+interested\b'
+    r'|\bif\s+you\s+have\s+questions\b'
+    r'|\bwant(?:s)?\s+to\s+enroll\s+(?:your|their)\s+child\b'
+    r'|\bfor\s+(?:families|those|students|parents)\s+(?:who\s+are\s+)?interested\b',
+    re.IGNORECASE)
+
+
+def apply_community_news_deadline_guard(all_results, emails=None):
+    """Layer-2 backstop: null an action item's deadline when its own
+    task/description text carries soft/optional general-audience language
+    ('if your child is interested', 'if you have questions', 'want to
+    enroll your child', 'for families interested') — the open-invitation
+    framing of a town/community bulletin, not a personal obligation this
+    family took on. The item itself is KEPT (fail-open, recoverable) — only
+    the invented personal deadline is stripped, same trade as
+    apply_availability_deadline_guard. `emails` is accepted for call-site
+    symmetry with that guard but unused — this check is content-only on
+    purpose (see module docstring: no sender/domain list, so it generalizes
+    past one newsletter). Fail-open; returns count changed."""
+    try:
+        changed = 0
+        for it in (all_results.get('action_items') or []):
+            if not isinstance(it, dict):
+                continue
+            dl = str(it.get('deadline') or '').strip()
+            if not dl:
+                continue
+            text = (str(it.get('task') or '') + ' '
+                    + str(it.get('description') or ''))
+            if not _SOFT_OPTIONAL_LANGUAGE_RE.search(text):
+                continue
+            it['_community_news_demoted_from'] = dl
+            strip_action_deadline(it, reason='community_news_soft_language')
+            changed += 1
+            print(f"[community-news-guard] deadline {dl} nulled (soft/"
+                  f"optional community-news language): "
+                  f"{str(it.get('task') or '')[:70]!r}")
+        return changed
+    except Exception as _e:
+        print(f"[community-news-guard] skipped (non-fatal): {_e}")
+        return 0
+
+
 def _title_kid_override_enabled() -> bool:
     """Default-OFF flag (TITLE_KID_OVERRIDE_ENABLED). On = the title-explicit
     kid consistency pass (attribution_rules.apply_title_kid_override): an
@@ -5615,6 +5741,23 @@ class ClaudeParser:
         except Exception as _av_e:
             print(f"[parser] availability guard skipped (non-fatal): {_av_e}")
 
+        # 4z-bis-news. COMMUNITY-NEWS backstop (COMMUNITY_NEWS_DEADLINE_GUARD,
+        #     default OFF — layer 2, see _community_news_deadline_guard_enabled
+        #     for the Piedmont Exedra "Due tomorrow" anchor). Runs alongside the
+        #     availability guard, BEFORE the past-deadline filter and the
+        #     urgency recompute, for the same reason: a nulled deadline must not
+        #     drive urgency, and a nulled item flows through as an undated
+        #     action. Content-only (no source-email dependency), so it applies
+        #     to user_submitted parses too. Fail-open.
+        try:
+            if _community_news_deadline_guard_enabled():
+                _cn = apply_community_news_deadline_guard(all_results, emails)
+                if _cn:
+                    print(f"[parser] community-news guard nulled {_cn} "
+                          f"soft-language deadline(s)")
+        except Exception as _cn_e:
+            print(f"[parser] community-news guard skipped (non-fatal): {_cn_e}")
+
         # 4z-bis. FAIL-DIRECTION GUARD for the deadline-vs-occurrence rule
         #     (DEADLINE_VS_OCCURRENCE_RULE, default OFF -> no-op, so the flag
         #     stays byte-identical end to end). A prompt change cannot be
@@ -7327,6 +7470,14 @@ Return ONLY this JSON shape, no other text:
         # backstop covers user_submitted parses either way.
         if _availability_date_semantics_enabled():
             camp_milestone_block = camp_milestone_block + _AVAILABILITY_DATE_RULE_2N
+
+        # Rule 2o (COMMUNITY / TOWN NEWS BULLETINS — awareness is not an
+        # obligation). Rides COMMUNITY_NEWS_DEADLINE_GUARD together with the
+        # deterministic backstop (apply_community_news_deadline_guard).
+        # Appended so it sits after 2k/2l/2m/2n. Flag OFF = byte-identical
+        # prompt. Main inbox prompt only, same scoping note as 2n.
+        if _community_news_deadline_guard_enabled():
+            camp_milestone_block = camp_milestone_block + _COMMUNITY_NEWS_RULE_2O
 
         # Rule 7c (NO-SCHOOL DAYS -> schedule_changes) + the matching repair of
         # rule 7's own worked example. Both ride CLOSURE_SCHEDULE_CHANGE_ROUTING;

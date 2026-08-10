@@ -38554,6 +38554,15 @@ _KNOWN_FLAGS = (
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.
     ('AVAILABILITY_DATE_SEMANTICS', 'bool', None),
+    # Community/town news bulletins mint personal deadlined action items
+    # (Piedmont Exedra incident, lcfreeman, 2026-08-08): a pure FYI item gets
+    # promoted to a task, and a soft-invitation item ("if interested") gets
+    # stamped with a deadline borrowed from a different headline in the same
+    # multi-topic bulletin. Prompt rule 2o + the deterministic backstop
+    # (apply_community_news_deadline_guard) ride this one flag, same shape as
+    # AVAILABILITY_DATE_SEMANTICS above. Real-model bench-proven 2026-08-10
+    # (community_news_bench.py) before this flag was flipped ON in Render.
+    ('COMMUNITY_NEWS_DEADLINE_GUARD', 'bool', None),
     ('CONTENT_QUALITY_FIXES', 'bool', None),
     ('SC_MARKETING_HIDE', 'bool', None),
     # attribution
