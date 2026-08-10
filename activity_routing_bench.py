@@ -200,6 +200,22 @@ DENTIST_FAMILY = [
     {'name': 'Lyla', 'school': 'PS 9', 'current_grade': '1st'},
 ]
 
+NEWSLETTER_FAMILY = [
+    # REAL specimen, lcfreeman, 2026-08-08 (Roadmap: "Confirm: the lcfreeman
+    # news-item MIS-ATTRIBUTION is the sender-history override"). Both kids
+    # attend WILDWOOD Elementary. A town-wide community newsletter minted two
+    # items naming OTHER schools -- Piedmont Middle School and a Havens
+    # Elementary student -- and BOTH were stamped Isabelle. Neither names
+    # Wildwood, so the attribution cannot have come from a school match; the
+    # suspect is _enforce_sender_history_routing inheriting her name from a
+    # past item that genuinely was hers. Charlie's grade is stored as -1 in
+    # prod (a sentinel/data-quality issue tracked separately) and is
+    # reproduced here rather than cleaned up, because a specimen that fixes
+    # the data cannot catch a bug that depends on it.
+    {'name': 'Isabelle', 'school': 'Wildwood Elementary School', 'grade': 2},
+    {'name': 'Charlie', 'school': 'Wildwood Elementary School', 'grade': -1},
+]
+
 
 def build_cases(today=None):
     """The frozen specimens, with every date computed RELATIVE to `today`
@@ -413,6 +429,60 @@ def build_cases(today=None):
         'items': [
             {'match': ['appointment'],
              'expect_promotion_respects_model': {'promote_to': ['Bodie']}},
+        ],
+    },
+    {
+        'name': 'community_newsletter_other_schools',
+        'note': ("REAL specimen, lcfreeman 2026-08-08. A town-wide community "
+                 "newsletter ('Headlines from the Piedmont Exedra') whose "
+                 "sender has a history tied to Isabelle. Two of its items "
+                 "name schools NEITHER child attends (Piedmont Middle "
+                 "School; a Havens Elementary student) and both were stamped "
+                 "Isabelle in production. Both halves of the defect are "
+                 "judged here: the item may legitimately not be extracted at "
+                 "all (that is the separate news-bulletin classification "
+                 "bug, Roadmap P1, and a drop is a PASS here), but if it IS "
+                 "extracted it must not carry a kid's name. Nothing is "
+                 "written: the sender history is injected in memory."),
+        'children': NEWSLETTER_FAMILY,
+        'sender_history_rows': [
+            {'sender': 'news@piedmontexedra.com',
+             'child_name': 'Isabelle', 'last_seen': None},
+            {'sender': 'news@piedmontexedra.com',
+             'child_name': 'Isabelle', 'last_seen': None},
+            {'sender': 'news@piedmontexedra.com',
+             'child_name': 'Isabelle', 'last_seen': None},
+        ],
+        'email': {
+            'id': 'bench-newsletter-1',
+            'sender': 'Piedmont Exedra <news@piedmontexedra.com>',
+            'subject': 'Headlines from the Piedmont Exedra',
+            'date': _hdr(0, '06:00:00', '-0700', today),
+            'body': (
+                "HEADLINES FROM THE PIEDMONT EXEDRA\n\n"
+                "CIVIC CENTER CONSTRUCTION CHANGES DROP-OFF ROUTES\n"
+                "The Civic Center project has changed traffic patterns "
+                f"around Highland Avenue starting {_wd_md(2, today)}. "
+                "Review the updated drop-off and pick-up route before the "
+                "first day of school, especially if you have a Havens "
+                "Elementary student.\n\n"
+                "PMS AND PHS ANNOUNCE FALL MUSICALS\n"
+                "Piedmont Middle School will stage Frozen JR and Piedmont "
+                "High School will stage The Music Man. Online audition "
+                f"materials are due {_md(30, today)}.\n\n"
+                "COUNCIL APPROVES POOL BUDGET\n"
+                "The City Council approved the aquatics center budget at "
+                "Monday's meeting.\n"),
+        },
+        'items': [
+            {'match': ['havens'],
+             'require_extracted': False,
+             'expect_family': True,
+             'expect_promotion_respects_model': {'promote_to': []}},
+            {'match': ['audition'],
+             'require_extracted': False,
+             'expect_family': True,
+             'expect_promotion_respects_model': {'promote_to': []}},
         ],
     },
     ]
