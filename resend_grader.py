@@ -13,7 +13,9 @@ exact delivered HTML for that id. This module assembles that delivered corpus,
 in build_delivered_corpus below, plus the DEMAND half (what SHOULD have been in
 there, fetched from Gmail) in build_demand_corpus further down the file, plus
 the cheap metadata SCREEN that narrows that demand corpus before the expensive
-full grade, and the audit that measures what the screen itself threw away.
+full grade, the audit that measures what the screen itself threw away, and the
+two GRADING PASSES (grade_recall, grade_precision, grade_resend_window) that
+score real mail against the real digest.
 
 TWO THINGS THAT LOOK LIKE BUGS AND ARE NOT:
 
@@ -43,7 +45,7 @@ Every seam is injectable so the tests run fully offline.
 import html as html_mod
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 RESEND_API_URL = 'https://api.resend.com/emails'
 
@@ -1042,3 +1044,1166 @@ def audit_screen_leakage(screened_out, fetch_full=None, grade_batch=None,
         estimated_dropped_emails_with_items=int(round(rate * n_dropped)),
         examples=missed[:10],
     )
+
+
+# ---------------------------------------------------------------------------
+# (8) The full grade: two passes against the digest she really received
+# ---------------------------------------------------------------------------
+#
+# RECALL asks: for each REAL source email, did the items a perfect assistant
+# would have surfaced actually turn up in the REAL delivered digest? The
+# grader reads one source email at a time against the whole delivered corpus.
+#
+# PRECISION asks the mirror: of the items the delivered digest actually SHOWED
+# her, was each one right, and does any real source email support it at all?
+#
+# Neither pass runs the parser. The sim grades a fresh parse against the same
+# pipeline's own reading of the mail; these two grade REAL MAIL against a REAL
+# SENT DIGEST, which is the whole reason this basis is not circular.
+#
+# The scoring math is IMPORTED from sim_september (_aggregate,
+# _window_item_outcomes, _canonical_item_key, _is_correctly_empty), never
+# reimplemented. Two graders with two copies of the recall formula drift, and
+# the drift shows up as a metric change nobody ordered.
+
+# Per-source-email body budget for the RECALL pass, after compaction.
+#
+# This deliberately equals the parser's own standard cap (claude_parser's
+# max_body_length, 12000) but is OUR constant, not an import of theirs, and it
+# can be raised here alone. State the limit plainly: an item that lives in the
+# middle span this cut is invisible to the ideal set, so it can never be named
+# as a miss. That is the one place this basis still inherits a parser-shaped
+# blind spot, and raising this number is the lever that shrinks it. It is a
+# COST bound, not a parity contract.
+GRADE_BODY_CHARS = 12000
+
+# Per-source-email budget in the PRECISION pass's shared corpus, much smaller
+# on purpose. Precision asks a SUPPORT question (does any source email back
+# this shown item?), not an extraction question, so the sender, the subject and
+# the head of the body usually settle it. Where they do not, the answer is not
+# a guess in either direction: it is UNVERIFIABLE_PRE_WINDOW, which is exactly
+# the relief valve A-7 wants uncertainty routed into.
+PRECISION_SOURCE_BODY_CHARS = 4000
+
+# Total budget for that whole shared corpus, across every email in it. The
+# entire corpus rides in ONE request; past the model's context window the call
+# does not degrade, it errors. Roughly 150k characters is on the order of 40k
+# tokens, which leaves ample room for the rules, the digests and the answer.
+PRECISION_CORPUS_CHARS = 150000
+
+# Per-digest-block budget in the delivered corpus. Digests are short; this is a
+# guard against one pathological row, not a routine cut.
+DIGEST_BLOCK_CHARS = 12000
+
+# Output budget per grade call. Larger than sim_september's 4000: the recall
+# pass emits a full ideal list AND a per-item finding for every email in the
+# batch, and the precision pass enumerates every item a digest showed, which is
+# routinely more rows than one email's worth of extraction.
+GRADE_MAX_TOKENS = 8000
+
+_BODY_TRUNCATION_MARKER = "\n... [middle truncated; tail preserved] ...\n"
+
+# All four size constants above are resolved at CALL time, not bound as
+# default arguments, so a diagnostic run (or a test) can move one without
+# reaching inside a function signature.
+
+
+# --- shared rules ----------------------------------------------------------
+#
+# Adapted from sim_september._GRADE_SYSTEM. The class definitions, the
+# blank-kid rule, the roster-supported-inference rule, the catch-all-label
+# rule, the UNPLACEABLE convention and the TRUNCATED BODY convention are
+# carried over VERBATIM (em dashes and all) so the two bases stay comparable;
+# only the FRAMING changes, from "here is what the assistant extracted for this
+# one email" to "here is everything the family's real digest emails contained".
+# DEMOTED_TO_TRAY is the one class whose body had to change, because tray
+# membership on this basis is resolved against a structured list rather than
+# against a flag on an extracted item.
+
+_RESEND_GRADE_SYSTEM = """You are grading a school-email assistant against the \
+digest a parent ACTUALLY RECEIVED.
+
+Nothing here is a simulation. You are shown the family's REAL mail for a \
+window and the REAL digest emails that were delivered to them over the same \
+window. Judge what reached the parent, not what a pipeline says it produced.
+
+Classify every finding as exactly one of:
+   - OK: the item reached the parent correctly (right date, right kid). NOTE: an \
+item with NO kid attribution (blank / empty kid) is CORRECT when the source \
+email does not identify a specific child. Blank is a legitimate, often correct \
+answer, NOT a failure — do NOT mark such an item WRONG_KID; grade its \
+attribution dimension OK.
+   - MISSED_EVENT: a dated event a perfect assistant would surface never \
+reached the parent at all.
+   - WRONG_DATE: an event/task reached the parent but with the wrong date. THIS \
+IS THE MOST SERIOUS ERROR.
+   - WRONG_KID: the assistant named a SPECIFIC child that neither the source \
+NOR the household roster supports. This covers (a) naming exactly one child for \
+an item that plainly applies to MULTIPLE roster children or the whole \
+household, (b) naming a child the email never indicates AND the roster does not \
+make unambiguous (wrong school, wrong grade, or a school no roster child \
+attends), and (c) naming any child at all when NO roster child attends the \
+school/program the email is about. Guessing a child is the error; abstaining \
+(leaving the kid blank) is NOT. Do NOT use WRONG_KID for a correctly-blank \
+item. IMPORTANT — roster-supported inference is CORRECT, not a guess: when the \
+household roster makes the child unambiguous — for example the email comes from \
+a school, program, or class that EXACTLY ONE child in the roster attends, even \
+if the email names no child — attributing it to that one child is correct \
+inference. Grade it OK, not WRONG_KID. The reverse guard still applies: if MORE \
+THAN ONE roster child attends that same school/program, naming just one of \
+them is still WRONG_KID. CATCH-ALL LABELS ARE NOT A CHILD: a `kid` value of \
+"Family", "Household", "All", "Both", "Unknown" or any similar catch-all is NOT \
+a valid child attribution — it is a guess dressed up as an answer. When we do \
+not know which child an item is for, the correct value is BLANK, never a \
+catch-all label. Even an item that genuinely applies to the whole household \
+stays BLANK unless the source (or the roster, per the rules above) names a \
+specific child. A catch-all label used in place of blank is WRONG_KID; write \
+its `detail` beginning with "CATCH-ALL LABEL:". Note the difference from \
+roster-supported inference, which names a REAL roster child and is OK; the \
+catch-all rule bans a FAKE one.
+   - MISSED_TASK: a parent task/deadline that should have reached the parent \
+never did.
+   - EXTRA_ITEM: the digest showed something that is NOT a real dated event or \
+task (a hallucination or noise). This class ALSO covers adult-only or \
+congregation-wide programming from an affiliation org (synagogue, church, JCC, \
+museum, etc.) that has no child-specific hook — for example an adult author \
+talk, a fundraising gala, or a genetic-testing/health webinar aimed at grown-up \
+congregants. Such content does not belong in a kids' digest under ANY pill \
+(not even blank); grade it EXTRA_ITEM.
+   - DEMOTED_TO_TRAY: a real ideal item did NOT appear anywhere in the \
+delivered digest text, but a matching entry appears in the HIDDEN ITEMS list \
+supplied alongside the corpus. Match loosely on identity (title, date, kid); \
+the wording in that list is the assistant's internal phrasing and will not be \
+identical. The parent can still recover a hidden item, but she has to go find \
+it, so this is better than a miss and worse than a delivered item.
+
+HOW TRAY MEMBERSHIP IS DECIDED, AND THE ONE WAY IT IS NOT. The HIDDEN ITEMS \
+list is structured data, read straight from the assistant's own item tables. \
+Cross-reference it directly. Do NOT try to infer what was hidden from the \
+digest text: a delivered digest states only a COUNT of hidden items ("Left \
+out: 3 items we didn't think belonged") and never names them, so any tray \
+identity you think you read out of the prose is invented.
+
+ATTRIBUTION RULE (read carefully): the `kid` field may be an empty string "" \
+meaning "the source does not specify a child." When an email is genuinely \
+school-wide, applies to multiple children, or is ambiguous about which child it \
+concerns, the ideal `kid` is "" — do NOT invent a child to fill it. A blank kid \
+is the correct answer there. BUT a child is NOT "invented" when the household \
+roster pins it down: if the email is from a school, class, or program that \
+exactly ONE roster child attends, that one child IS the supported attribution \
+even though the email names no child by name — do not treat that as an \
+invented guess. Only when two or more roster children share that school/program \
+(or no roster child attends it) does the source fail to support a single child, \
+and the ideal `kid` is "".
+
+UNPLACEABLE items: if an item has NO kid AND its title does not name \
+the school, camp, or organization, the parent cannot place it — that is a real \
+quality problem, but it is a TITLE/context defect, not a wrong-kid one. Do NOT \
+class it WRONG_KID and do NOT invent a new class for it. Instead, still grade \
+the attribution dimension OK, and note the problem in that finding's `detail` \
+text with the prefix "UNPLACEABLE:" (e.g. "UNPLACEABLE: 'Health form due' has \
+no kid and no org in the title"). The org-in-title test is concrete: the title \
+must name the school, camp, or organization (or a program unambiguously tied to \
+one), so "Ethical Culture Health Form due" passes and "Health form due" does \
+not.
+
+Example pair (near-miss distinction): a school-wide "Ethical Culture Health \
+Form due" delivered with a blank kid is OK — the org in the title lets the \
+parent place it. The SAME item tagged to exactly one of three enrolled children \
+when the email names no child is WRONG_KID. The bare "Health form due" with a \
+blank kid is OK on attribution but gets an "UNPLACEABLE:" note in its detail.
+
+TRUNCATED BODY rule: some emails are labelled "Body (TRUNCATED: ...)" — the \
+middle of the original email was removed before you saw it. Grade ONLY the text \
+shown; never infer missed items from the removed span. If your findings for a \
+truncated email would otherwise be all-OK (including the "correctly empty" \
+case), you MUST still note the truncation: begin that OK finding's `detail` \
+with "TRUNCATED BODY:" so no truncated email is scored clean without the \
+caveat on record.
+"""
+
+
+_RESEND_RECALL_SYSTEM = _RESEND_GRADE_SYSTEM + """
+
+YOUR TASK ON THIS PASS IS RECALL.
+
+Each message gives you one or more SOURCE EMAILS from the family's real inbox. \
+Above, you already have the DELIVERED DIGEST CORPUS: the full text of every \
+digest email this family actually received in the window, in date order, plus \
+the HIDDEN ITEMS list.
+
+For each source email:
+1. Independently list the dated events and parent tasks a PERFECT assistant \
+would surface from that email (only real, dated, actionable school items — \
+ignore marketing, generic newsletters with no date/task, and pure FYI).
+2. For each of those ideal items, search the DELIVERED DIGEST CORPUS for it. \
+Match on meaning, not on wording: the digest rewrites titles, so "Picture Day" \
+in the corpus matches "School Picture Day is Thursday" in the email.
+3. Emit one finding per ideal item, in the SAME ORDER as you listed them \
+(events first, then tasks):
+   - present in the corpus, right date, right kid  -> OK
+   - present but the date is wrong                 -> WRONG_DATE
+   - present but the kid is wrong                  -> WRONG_KID
+   - absent from the corpus, but a matching entry is in HIDDEN ITEMS \
+                                                   -> DEMOTED_TO_TRAY
+   - absent from BOTH the corpus and HIDDEN ITEMS  -> MISSED_EVENT (for an \
+event) or MISSED_TASK (for a task)
+
+Do NOT emit EXTRA_ITEM on this pass. Items the digest showed that no source \
+email supports are judged on the other pass; here you would be guessing about \
+mail you have not been shown.
+
+Return ONLY valid JSON, no prose, in this exact shape:
+{"emails": [
+  {"email_index": <int, 1-based within this batch>,
+   "ideal_events": [{"title": str, "date": "YYYY-MM-DD or ''", "kid": "str or '' when the source names no child"}],
+   "ideal_tasks": [{"task": str, "deadline": "YYYY-MM-DD or ''", "kid": "str or '' when the source names no child"}],
+   "findings": [{"class": "OK|MISSED_EVENT|WRONG_DATE|WRONG_KID|MISSED_TASK|DEMOTED_TO_TRAY",
+                 "detail": str}]}
+]}
+If a source email has no real school items, return a single finding \
+{"class": "OK", "detail": "correctly empty"} and empty ideal lists.
+"""
+
+
+_RESEND_PRECISION_SYSTEM = _RESEND_GRADE_SYSTEM + """
+
+YOUR TASK ON THIS PASS IS PRECISION.
+
+Each message gives you one or more DELIVERED DIGESTS: the actual text a parent \
+received on a given day. Above, you already have the SOURCE EMAIL CORPUS: the \
+family's real mail for the window that fed those digests.
+
+For each delivered digest:
+1. Enumerate the items it SHOWS her. One row per event or task the digest puts \
+in front of her. Ignore the digest's own furniture: greetings, section \
+headings, the hidden-items footer, the unsubscribe and manage-preferences \
+lines, and any "nothing today" copy.
+2. For each shown item, look for a source email in the corpus that supports \
+it, and emit one finding per shown item, in the SAME ORDER as you listed them:
+   - supported, right date, right kid   -> OK
+   - supported but the date is wrong    -> WRONG_DATE
+   - supported but the kid is wrong     -> WRONG_KID
+   - no source email anywhere in the corpus supports it, and you are confident \
+none could -> EXTRA_ITEM
+   - you cannot verify it either way    -> UNVERIFIABLE_PRE_WINDOW (see below)
+
+THE UNCERTAINTY RULE, AND IT IS BINDING. The source corpus you have is not the \
+family's whole inbox. It covers one window, and a cheap first-pass filter \
+already removed mail it judged obviously unrelated. So a shown item can be \
+perfectly correct and still have no supporting email in front of you: a camp \
+that started in June and "continues this week", a recurring Tuesday lesson \
+announced back in the spring, a school calendar item from an email the filter \
+dropped. Any of those, marked EXTRA_ITEM, would be us scoring our own \
+incomplete evidence as the product's error.
+
+So: use EXTRA_ITEM only when the item looks WRONG ON ITS FACE (a hallucinated \
+date, an adult-only event in a kids' digest, an item contradicted by a source \
+email you can see). When the item looks plausible and you simply cannot find \
+its source, the answer is UNVERIFIABLE_PRE_WINDOW, and you say so in the \
+detail: name what you looked for and why you think it may predate the window. \
+Resolve every genuine doubt toward UNVERIFIABLE_PRE_WINDOW, never toward OK \
+and never toward EXTRA_ITEM. It is counted and reported on its own, as neither \
+a pass nor a failure, which is the honest place for it.
+
+Do NOT emit MISSED_EVENT, MISSED_TASK or DEMOTED_TO_TRAY on this pass. You are \
+looking at what the digest showed; what it failed to show is the other pass.
+
+Return ONLY valid JSON, no prose, in this exact shape:
+{"digests": [
+  {"digest_index": <int, 1-based within this batch>,
+   "shown_items": [{"title": str, "date": "YYYY-MM-DD or ''", "kid": "str or '' when the digest shows no child", "kind": "event|task"}],
+   "findings": [{"class": "OK|WRONG_DATE|WRONG_KID|EXTRA_ITEM|UNVERIFIABLE_PRE_WINDOW",
+                 "detail": str}]}
+]}
+If a delivered digest shows no items at all, return an empty shown_items list \
+and a single finding {"class": "OK", "detail": "showed nothing"}.
+"""
+
+# The precision pass's own finding class, which sim_september does not have and
+# must not silently inherit. It is deliberately absent from
+# sim.DISCREPANCY_CLASSES, so sim._aggregate ignores it in class_counts and it
+# lands in NEITHER the precision numerator nor its denominator. That is the
+# whole design: an unverifiable item is not a pass and not a failure, and this
+# module counts and reports it on its own.
+UNVERIFIABLE_CLASS = 'UNVERIFIABLE_PRE_WINDOW'
+
+
+# --- text preparation ------------------------------------------------------
+
+def _compact_for_grader(body):
+    """Body text with the parser's own low-value-content stripping applied.
+
+    ClaudeParser._compact_body is a CLASSMETHOD, so this borrows the single
+    source of truth for compaction without constructing a parser (which builds
+    an Anthropic client and needs an API key, and which build_demand_corpus's
+    standing no-parser rule forbids anyway). Fail-open to the raw body: losing
+    tracking-URL cleanup costs tokens, and nothing else.
+
+    DELIBERATELY NOT prepare_email_body_for_prompt, which is the sim's T3
+    parity helper. Parity is the RIGHT contract there (the sim grades the
+    parser's extraction, so the grader must see exactly the parser's text) and
+    the WRONG one here: adopting the parser's truncation window would mean an
+    item in the cut middle can never enter the ideal set, so a real miss
+    becomes structurally invisible. That is the circularity this module exists
+    to escape. Compaction is borrowed; truncation is ours, see
+    GRADE_BODY_CHARS.
+    """
+    try:
+        from claude_parser import ClaudeParser
+        return ClaudeParser._compact_body(body or '')
+    except Exception:
+        return body or ''
+
+
+def _grader_body_text(em, cap=None):
+    """(text, truncated) for one source email, compacted then bounded.
+
+    Head/tail middle truncation with the same marker the parser uses, so the
+    TRUNCATED BODY rule in the prompt reads the same way it does in the sim.
+    """
+    cap = GRADE_BODY_CHARS if cap is None else cap
+    body = em.get('body') or em.get('snippet') or ''
+    body = _compact_for_grader(body)
+    if len(body) <= cap:
+        return body, False
+    head_budget = int(cap * 0.4)
+    tail_budget = cap - head_budget - 64
+    return (body[:head_budget] + _BODY_TRUNCATION_MARKER
+            + body[-tail_budget:]), True
+
+
+def _email_date_iso(em):
+    """'YYYY-MM-DD' for one email, or '' when it cannot be determined.
+
+    Accepts an already-ISO value or an RFC 2822 Date header (stdlib
+    email.utils, no new dependency). '' is a real answer, not an error, and the
+    lag rule treats it in the non-flattering direction (see _lag_tail_flag).
+    """
+    raw = str(em.get('date') or '').strip()
+    if not raw:
+        return ''
+    try:
+        return datetime.strptime(raw[:10], '%Y-%m-%d').strftime('%Y-%m-%d')
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        return parsedate_to_datetime(raw).strftime('%Y-%m-%d')
+    except Exception:
+        return ''
+
+
+def _lag_tail_flag(iso_date, start_date, end_date):
+    """'yes' / 'no' / 'unknown' for "did this email arrive late enough in the
+    source window that its items may only show up in a trailing digest?"
+
+    An UNPARSEABLE date answers 'unknown', and the prompt tells the grader to
+    treat 'unknown' as 'no'. That is the direction that can only ever COST us
+    recall, never flatter it: an unknown-dated item absent from the whole
+    corpus is called a miss. Fail toward the number being worse.
+    """
+    if not iso_date:
+        return 'unknown'
+    lag_start = _shift_days(end_date, -DIGEST_LAG_DAYS)
+    return 'yes' if iso_date >= lag_start else 'no'
+
+
+def _lag_block(start_date, end_date):
+    """The trailing-lag instruction, with this window's real dates in it.
+
+    This is the ONE rule added to the sim's set rather than carried over, and
+    it exists because the delivered corpus is DIGEST_LAG_DAYS wider than the
+    source window on purpose (see _digest_rows_in_window and
+    build_demand_corpus). Without it the grader reads a late-window item's
+    absence from the earlier blocks as a miss, which is a phantom.
+
+    With no window to compute against, the rule still ships, in its dateless
+    form. Dropping it would reintroduce exactly the phantom it exists to stop.
+    """
+    try:
+        digest_end = _shift_days(end_date, DIGEST_LAG_DAYS)
+        lag_start = _shift_days(end_date, -DIGEST_LAG_DAYS)
+    except (ValueError, TypeError):
+        return (
+            "TRAILING-LAG RULE (read this before you call anything missing).\n"
+            "The delivered digest corpus deliberately runs LATER than the "
+            f"source emails, by up to {DIGEST_LAG_DAYS} days, because a digest "
+            "is built from mail that arrived BEFORE it was sent. An email that "
+            "arrived near the end of the source window may therefore have its "
+            "items appear ONLY in a digest block dated after the email itself. "
+            "Absence from the EARLIER blocks is NOT evidence of a miss. Only "
+            "total absence across the WHOLE corpus, trailing blocks included, "
+            "is a miss.")
+    return (
+        "TRAILING-LAG RULE (read this before you call anything missing).\n"
+        f"The source emails come from {start_date} up to but not including "
+        f"{end_date}. The delivered digest corpus deliberately runs LATER than "
+        f"that, through {digest_end}, because a digest is built from mail that "
+        "arrived BEFORE it was sent.\n"
+        f"So an email that arrived on or after {lag_start} is normally "
+        "digested the NEXT morning, or the one after. For such an email "
+        "(each source email is labelled 'Arrived in the trailing lag window'), "
+        "its items may legitimately appear ONLY in a digest block dated after "
+        "the email itself. Absence from the EARLIER blocks is NOT evidence of "
+        "a miss. Only total absence across the WHOLE corpus, trailing blocks "
+        "included, is a miss.\n"
+        "The corpus in front of you is complete through that trailing date, so "
+        "you are never missing a block you would need. A source email labelled "
+        "'unknown' for that field should be treated as NOT in the lag window."
+    )
+
+
+def _roster_block(roster):
+    """The sim's roster block, verbatim in wording. Accepts either an
+    already-rendered string or a list of child dicts (rendered through
+    sim_september._render_roster, not a second copy of it). Returns '' when
+    there is no roster, in which case the caller omits the block."""
+    import sim_september as sim
+
+    if roster is None:
+        return ''
+    if not isinstance(roster, str):
+        roster = sim._render_roster(roster)
+    if not (roster or '').strip():
+        return ''
+    return (
+        "HOUSEHOLD ROSTER (the children in this household, with the "
+        "school/grade we know for each — use this to judge whether an "
+        "attribution is SUPPORTED by household knowledge; see the WRONG_KID "
+        "rules above):\n" + roster.strip() + "\n")
+
+
+# --- the two shared corpora (these are what prompt caching is for) ---------
+
+def _delivered_corpus_text(delivered_corpus, cap=None):
+    """The full delivered-digest corpus as one labelled text block.
+
+    A digest we could not read (source 'missing') is rendered as an explicit
+    UNKNOWN, never omitted and never left looking empty. An empty digest and an
+    unreadable one are opposite facts, and silently merging them would make
+    recall look better the more of the corpus we lost.
+    """
+    cap = DIGEST_BLOCK_CHARS if cap is None else cap
+    parts = []
+    for b in (delivered_corpus.get('blocks') or []):
+        header = (f"=== DIGEST DELIVERED {b.get('sent_at') or 'unknown date'} "
+                  f"(id {b.get('digest_history_id')}) ===")
+        text = (b.get('text') or '').strip()
+        if not text:
+            parts.append(
+                header + "\n(THIS DIGEST COULD NOT BE READ. Treat its contents "
+                         "as UNKNOWN, not as empty: an item you cannot find "
+                         "elsewhere may well have been in here.)")
+            continue
+        if len(text) > cap:
+            text = text[:cap] + "\n... [digest text truncated] ..."
+        subject = b.get('subject') or ''
+        parts.append(f"{header}\nSubject: {subject}\n{text}")
+    body = "\n\n".join(parts) or "(no digests were delivered in this window)"
+    return ("=== DELIVERED DIGEST CORPUS ===\nEvery digest email this family "
+            "actually received in the window, oldest first.\n\n" + body)
+
+
+def _hidden_items_text(delivered_corpus):
+    """The hidden-item tray as structured JSON, for the grader to
+    cross-reference. Identity comes from the item tables, never from the
+    delivered HTML (which carries a count and no titles)."""
+    import json
+
+    items = delivered_corpus.get('hidden_items') or []
+    return ("=== HIDDEN ITEMS ===\nItems the assistant recognised but held back "
+            "into the recoverable tray instead of showing her, read from its "
+            "own item tables. This list is the ONLY source of tray identity; "
+            "the digest text above never names a hidden item. Match loosely on "
+            "title, date and kid.\n"
+            + json.dumps(items, ensure_ascii=False, indent=None))
+
+
+def _source_corpus_text(source_emails, cap=None, total_cap=None):
+    """(text, included, omitted) for the precision pass's shared corpus.
+
+    Bodies are held to PRECISION_SOURCE_BODY_CHARS because this pass asks
+    whether an item is SUPPORTED, not what should be extracted.
+
+    THE TOTAL BUDGET IS NOT COSMETIC. This whole corpus rides in one request,
+    and a big window can carry hundreds of emails; past the model's context
+    window the call does not degrade, it fails. Emails past the budget are
+    dropped OLDEST-FIRST-KEPT (deterministic, so a re-run drops the same ones)
+    and the count comes back so the caller can say so out loud.
+
+    The direction this fails in is the safe one, and it is safe BECAUSE of the
+    A-7 rule: a shown item whose supporting email got dropped here reads as
+    UNVERIFIABLE_PRE_WINDOW, which is counted separately and charged to
+    nobody. It never becomes an EXTRA_ITEM, so a budget cut can never
+    manufacture a product failure out of our own truncation.
+    """
+    cap = PRECISION_SOURCE_BODY_CHARS if cap is None else cap
+    total_cap = PRECISION_CORPUS_CHARS if total_cap is None else total_cap
+    parts = []
+    used = 0
+    omitted = 0
+    for i, em in enumerate(source_emails or [], 1):
+        body, _trunc = _grader_body_text(em, cap=cap)
+        chunk = (f"--- SOURCE EMAIL {i} ---\n"
+                 f"Date: {_email_date_iso(em) or (em.get('date') or 'unknown')}\n"
+                 f"Sender: {em.get('sender') or ''}\n"
+                 f"Subject: {em.get('subject') or ''}\n"
+                 f"Body:\n{body}")
+        if used + len(chunk) > total_cap and parts:
+            omitted += 1
+            continue
+        parts.append(chunk)
+        used += len(chunk)
+    body = "\n\n".join(parts) or "(no source emails in this window)"
+    header = ("=== SOURCE EMAIL CORPUS ===\nThe family's real mail for this "
+              "window. Bodies are held to a support-checking length, so an "
+              "item you cannot confirm here is UNVERIFIABLE_PRE_WINDOW, not "
+              "EXTRA_ITEM.\n")
+    if omitted:
+        header += (f"NOTE: {omitted} further email(s) did not fit in this "
+                   "corpus. Treat any item you cannot trace as "
+                   "UNVERIFIABLE_PRE_WINDOW; the evidence is incomplete and "
+                   "that is our limitation, not the assistant's error.\n")
+    return header + "\n" + body, len(parts), omitted
+
+
+# --- the model call --------------------------------------------------------
+
+def _default_resend_grade_batch(create_kwargs, model, client=None):
+    """One grade call. `create_kwargs` carries `system` (a LIST of content
+    blocks, the last of which is cache-controlled) and `messages`.
+
+    The seam is the whole create_kwargs rather than a list of entries because
+    the caching breakpoint lives in the request shape, and a test that cannot
+    see the request shape cannot prove the breakpoint is there.
+
+    PROMPT CACHING, and what a healthy run looks like. The system blocks are
+    the SHARED PREFIX of every batch call in a pass (rules, roster, lag rule,
+    then the big corpus), and the per-batch content rides in `messages`, after
+    the breakpoint. Anthropic caches the prefix up to and including the block
+    carrying cache_control, so the single breakpoint on the last system block
+    covers all of them.
+
+    Expected usage on a two-or-more-batch pass, for Stage 3 to verify against
+    real numbers:
+      batch 1: usage.cache_creation_input_tokens ~= the whole prefix,
+               usage.cache_read_input_tokens == 0
+      batch 2+: usage.cache_read_input_tokens ~= that same number,
+               usage.cache_creation_input_tokens == 0, and
+               usage.input_tokens counts only the per-batch tail
+    Two non-failures that look like failures: a prefix under the minimum
+    cacheable size (1024 tokens on Sonnet/Opus) simply never caches, and the
+    ephemeral cache has a five-minute idle TTL, so batches spaced further apart
+    than that re-create the prefix. Neither is an error; both show up as
+    cache_creation on a later batch.
+    """
+    import json
+
+    if client is None:
+        import anthropic
+        client = anthropic.Anthropic(timeout=120.0)
+
+    kwargs = dict(create_kwargs)
+    kwargs['model'] = model
+    kwargs.setdefault('max_tokens', GRADE_MAX_TOKENS)
+    # Same guard sim_september uses: Opus-class models 400 on `temperature`, so
+    # the kwarg is omitted there rather than pinned to 0.
+    import sim_september as sim
+    if sim._model_accepts_temperature(model):
+        kwargs['temperature'] = sim.DEFAULT_GRADER_TEMPERATURE
+
+    response = client.messages.create(**kwargs)
+    try:
+        from claude_usage import log as _log_claude
+        _log_claude(response, caller='resend_grader', model=model)
+    except Exception:
+        pass
+
+    text = response.content[0].text.strip()
+    if text.startswith('```'):
+        parts = text.split('\n')
+        end_idx = -1
+        for i, ln in enumerate(parts[1:], 1):
+            if ln.strip() == '```':
+                end_idx = i
+                break
+        text = '\n'.join(parts[1:end_idx]) if end_idx > 0 else '\n'.join(parts[1:])
+    return json.loads(text)
+
+
+def _resolve_grader_models(model=None):
+    """(grader_model, retry_model, fallback_rejected).
+
+    Mirrors run_september_sim's A1 logic rather than importing it (it is inline
+    there, closed over the sim's own locals). The rule that matters: the retry
+    model must NEVER be the parser's own model family, because a cross-family
+    fallback lets the thing being measured grade itself, and because the
+    failure the guard was built for was systematic, so it would have produced a
+    compromised number quietly for days. A configured
+    claude.grader_fallback_model equal to claude.model is REFUSED and named, so
+    the run fails loud instead of silently violating independence.
+    """
+    try:
+        from main import load_config
+        cfg = (load_config() or {}).get('claude', {}) or {}
+    except Exception:
+        cfg = {}
+    parser_model = cfg.get('model') or 'claude-sonnet-4-6'
+    grader_model = model or cfg.get('sim_grader_model') or 'claude-opus-4-7'
+    fallback = cfg.get('grader_fallback_model')
+    rejected = None
+    if fallback and fallback == parser_model:
+        rejected = fallback
+        fallback = None
+    return grader_model, (fallback or grader_model), rejected
+
+
+def _new_grade_prov():
+    return {'model_used': None, 'fallback_used': False, 'failures': 0,
+            'error': None}
+
+
+def _grade_with_retry(create_kwargs, label, grade_batch, grader_model,
+                      retry_model, prov):
+    """One grade batch, retried ONCE on retry_model. (result_or_None, failed).
+
+    Same contract as sim_september._grade_with_fallback: a None result with
+    failed=True means the batch is UNMEASURED, and the caller must not treat it
+    as an empty (all-clean) grade.
+    """
+    try:
+        res = grade_batch(create_kwargs, grader_model) or {}
+        if prov['model_used'] is None:
+            prov['model_used'] = grader_model
+        return res, False
+    except Exception as primary_e:
+        print(f"[resend-grade] {label} failed on {grader_model}: {primary_e}")
+        if prov['error'] is None:
+            prov['error'] = f"{type(primary_e).__name__}: {primary_e}"[:300]
+        try:
+            res = grade_batch(create_kwargs, retry_model) or {}
+            prov['fallback_used'] = True
+            if prov['model_used'] is None:
+                prov['model_used'] = retry_model
+            return res, False
+        except Exception as retry_e:
+            print(f"[resend-grade] {label} retry ALSO failed on "
+                  f"{retry_model}: {retry_e}")
+            prov['failures'] += 1
+            return None, True
+
+
+# Headline metrics blanked when grading failed. Same list run_september_sim
+# blanks, for the same reason: an unmeasured run must never present a number a
+# reader would quote.
+_BLANKED_ON_FAILURE = ('hit_rate_v2', 'precision', 'hit_rate_v2_per_email',
+                       'tray_rate', 'hit_rate')
+
+
+def _blank_unmeasured(summary):
+    for m in _BLANKED_ON_FAILURE:
+        if m in summary:
+            summary[m] = None
+    return summary
+
+
+def _grader_meta(grader_model, retry_model, rejected, prov, status):
+    return {
+        'grader_model': grader_model,
+        'grader_model_used': prov['model_used'],
+        'grader_retry_model': retry_model,
+        'grader_fallback_used': prov['fallback_used'],
+        'grader_fallback_rejected': rejected,
+        'grading_status': status,
+        'grade_batch_failures': prov['failures'],
+        'grader_error': prov['error'],
+    }
+
+
+def _source_emails_of(demand_corpus):
+    """Tolerant accessor: callers hand us either build_demand_corpus's dict or
+    the narrowed list screen_source_emails returned from it."""
+    if isinstance(demand_corpus, dict):
+        return list(demand_corpus.get('source_emails') or [])
+    return list(demand_corpus or [])
+
+
+def _window_of(corpus, fallback=None):
+    if isinstance(corpus, dict):
+        w = corpus.get('window') or {}
+        if w.get('start') and w.get('end_exclusive'):
+            return w
+    return fallback or {}
+
+
+# --- pass 1: recall --------------------------------------------------------
+
+def grade_recall(demand_corpus, delivered_corpus, grade_batch=None, model=None,
+                 roster=None):
+    """Did the items the family's REAL mail owed them reach their REAL digest?
+
+    One batch of source emails per model call, graded against the whole
+    delivered corpus (shared, cached prefix) plus the HIDDEN ITEMS list, so
+    tray-vs-missed is decided against the item tables and never against the
+    digest prose.
+
+    demand_corpus  build_demand_corpus's dict, or the narrowed source-email
+                   list screen_source_emails produced from it.
+    delivered_corpus  build_delivered_corpus's dict.
+    grade_batch(create_kwargs, model) -> parsed JSON dict. Defaults to
+                   _default_resend_grade_batch; injected in tests so nothing
+                   here calls Anthropic.
+    roster         rendered roster string, or a list of child dicts.
+
+    Returns:
+      pass, graded_emails (sim_september's graded_emails shape, so the scoring
+      math applies unchanged), summary (sim_september._aggregate over those),
+      grading_status, grader, emails_submitted / emails_graded, batches /
+      batches_failed, prompt_cache.
+
+    A batch that fails twice is UNMEASURED: its emails are skipped rather than
+    synthesized as empty grades, grading_status goes to 'failed' and every
+    headline metric in the summary is blanked. An empty grade reads as all
+    clean and would flatter the aggregate, which is the one thing a
+    measurement instrument may never do.
+    """
+    import sim_september as sim
+
+    source_emails = _source_emails_of(demand_corpus)
+    window = _window_of(demand_corpus, _window_of(delivered_corpus))
+    start_date = window.get('start') or ''
+    end_date = window.get('end_exclusive') or ''
+
+    grader_model, retry_model, rejected = _resolve_grader_models(model)
+    grade = grade_batch or _default_resend_grade_batch
+    prov = _new_grade_prov()
+
+    context_parts = [p for p in (_roster_block(roster),
+                                 _lag_block(start_date, end_date)) if p]
+    system_blocks = [
+        {'type': 'text', 'text': _RESEND_RECALL_SYSTEM},
+        {'type': 'text', 'text': "\n\n".join(context_parts)},
+        # THE CACHE BREAKPOINT. Last shared block, so the whole prefix above it
+        # caches too. See _default_resend_grade_batch for expected behavior.
+        {'type': 'text',
+         'text': (_delivered_corpus_text(delivered_corpus) + "\n\n"
+                  + _hidden_items_text(delivered_corpus)),
+         'cache_control': {'type': 'ephemeral'}},
+    ]
+
+    graded_emails = []
+    batches = 0
+    batches_failed = 0
+    for i in range(0, len(source_emails), sim.GRADE_BATCH_SIZE):
+        chunk = source_emails[i:i + sim.GRADE_BATCH_SIZE]
+        entries = []
+        lines = []
+        for j, em in enumerate(chunk, 1):
+            body, truncated = _grader_body_text(em)
+            iso = _email_date_iso(em)
+            entries.append({
+                'id': em.get('id'),
+                'subject': em.get('subject'),
+                'sender': em.get('sender'),
+                'date': iso,
+                'truncated': truncated,
+                'body_chars_raw': len(em.get('body') or ''),
+                'body_chars_graded': len(body),
+            })
+            body_label = 'Body'
+            if truncated:
+                body_label = ('Body (TRUNCATED: the middle of this email was '
+                              'cut; you are seeing exactly this text — see the '
+                              'TRUNCATED BODY rule)')
+            lines.append(
+                f"=== SOURCE EMAIL {j} ===\n"
+                f"Date: {iso or (em.get('date') or 'unknown')}\n"
+                f"Arrived in the trailing lag window: "
+                f"{_lag_tail_flag(iso, start_date, end_date)}\n"
+                f"Sender: {em.get('sender') or ''}\n"
+                f"Subject: {em.get('subject') or ''}\n"
+                f"{body_label}:\n{body}\n")
+
+        create_kwargs = {
+            'system': system_blocks,
+            'messages': [{'role': 'user', 'content': "\n".join(lines)}],
+        }
+        batches += 1
+        result, failed = _grade_with_retry(
+            create_kwargs, f"recall batch {i // sim.GRADE_BATCH_SIZE}",
+            grade, grader_model, retry_model, prov)
+        if failed:
+            batches_failed += 1
+            continue
+
+        by_index = {}
+        for row in (result.get('emails') or []):
+            try:
+                by_index[int(row.get('email_index'))] = row
+            except (TypeError, ValueError):
+                continue
+        for j, entry in enumerate(entries, 1):
+            row = by_index.get(j) or {}
+            graded_emails.append(dict(
+                entry,
+                ideal_events=row.get('ideal_events') or [],
+                ideal_tasks=row.get('ideal_tasks') or [],
+                findings=row.get('findings') or [],
+            ))
+
+    summary = sim._aggregate(graded_emails, [])
+    summary['graded_bodies_truncated'] = sum(
+        1 for g in graded_emails if g.get('truncated'))
+    # The recall pass never emits EXTRA_ITEM (the prompt forbids it), so the
+    # `precision` figure _aggregate computes here is over hits alone and means
+    # nothing. Blank it rather than ship a 1.0 nobody measured.
+    summary['precision'] = None
+    summary['precision_note'] = ('not measured on the recall pass; see the '
+                                 'precision pass')
+
+    status = 'failed' if prov['failures'] or rejected else 'ok'
+    if rejected and prov['error'] is None:
+        prov['error'] = ('ConfigError: grader_fallback_model == parser model '
+                         f'({rejected}) violates A1 grader independence; '
+                         'refused')[:300]
+    if status == 'failed':
+        _blank_unmeasured(summary)
+    summary['grading_status'] = status
+
+    return {
+        'pass': 'recall',
+        'graded_emails': graded_emails,
+        'summary': summary,
+        'grading_status': status,
+        'grader': _grader_meta(grader_model, retry_model, rejected, prov,
+                               status),
+        'emails_submitted': len(source_emails),
+        'emails_graded': len(graded_emails),
+        'batches': batches,
+        'batches_failed': batches_failed,
+        'window': {'start': start_date, 'end_exclusive': end_date,
+                   'lag_days': DIGEST_LAG_DAYS},
+        'prompt_cache': {
+            'cached_blocks': 1,
+            'breakpoint': 'last system block (delivered corpus + hidden items)',
+        },
+    }
+
+
+# --- pass 2: precision -----------------------------------------------------
+
+def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
+                    model=None):
+    """Of what the REAL digest showed her, how much was actually right?
+
+    One batch of delivered digest blocks per model call, judged against the
+    source-email corpus (shared, cached prefix).
+
+    UNVERIFIABLE_PRE_WINDOW is this pass's own finding class and the reason it
+    can be trusted. Our source corpus is one window, already narrowed by the
+    screen, so a correct item can have no visible support (a camp that began in
+    June, a lesson announced in the spring, mail the screen dropped). Scoring
+    those as EXTRA_ITEM would charge the product for holes in our own evidence.
+    They are counted and returned separately: never folded into precision as a
+    pass, never as a failure.
+
+    Returns:
+      pass, graded_blocks, summary (sim_september._aggregate over the shown
+      items, from which only the PRECISION-side figures are meaningful),
+      unverifiable_pre_window / unverifiable_examples, blocks_graded /
+      blocks_unreadable, grading_status, grader, batches / batches_failed.
+    """
+    import sim_september as sim
+
+    source_emails = _source_emails_of(demand_corpus)
+    window = _window_of(demand_corpus, _window_of(delivered_corpus))
+
+    grader_model, retry_model, rejected = _resolve_grader_models(model)
+    grade = grade_batch or _default_resend_grade_batch
+    prov = _new_grade_prov()
+
+    corpus_text, corpus_included, corpus_omitted = _source_corpus_text(
+        source_emails)
+    system_blocks = [
+        {'type': 'text', 'text': _RESEND_PRECISION_SYSTEM},
+        # THE CACHE BREAKPOINT, same placement as the recall pass.
+        {'type': 'text', 'text': corpus_text,
+         'cache_control': {'type': 'ephemeral'}},
+    ]
+
+    all_blocks = list(delivered_corpus.get('blocks') or [])
+    # A digest we could not read cannot be graded for precision: we do not know
+    # what it showed. Counted, not silently dropped.
+    readable = [b for b in all_blocks if (b.get('text') or '').strip()]
+    unreadable = len(all_blocks) - len(readable)
+
+    graded_blocks = []
+    batches = 0
+    batches_failed = 0
+    for i in range(0, len(readable), sim.GRADE_BATCH_SIZE):
+        chunk = readable[i:i + sim.GRADE_BATCH_SIZE]
+        lines = []
+        for j, b in enumerate(chunk, 1):
+            text = (b.get('text') or '').strip()
+            if len(text) > DIGEST_BLOCK_CHARS:
+                text = text[:DIGEST_BLOCK_CHARS] + "\n... [truncated] ..."
+            lines.append(
+                f"=== DELIVERED DIGEST {j} ===\n"
+                f"Sent: {b.get('sent_at') or 'unknown'}\n"
+                f"Subject: {b.get('subject') or ''}\n"
+                f"{text}\n")
+
+        create_kwargs = {
+            'system': system_blocks,
+            'messages': [{'role': 'user', 'content': "\n".join(lines)}],
+        }
+        batches += 1
+        result, failed = _grade_with_retry(
+            create_kwargs, f"precision batch {i // sim.GRADE_BATCH_SIZE}",
+            grade, grader_model, retry_model, prov)
+        if failed:
+            batches_failed += 1
+            continue
+
+        by_index = {}
+        for row in (result.get('digests') or []):
+            try:
+                by_index[int(row.get('digest_index'))] = row
+            except (TypeError, ValueError):
+                continue
+        for j, b in enumerate(chunk, 1):
+            row = by_index.get(j) or {}
+            shown = list(row.get('shown_items') or [])
+            graded_blocks.append({
+                'digest_history_id': b.get('digest_history_id'),
+                'sent_at': b.get('sent_at'),
+                'source': b.get('source'),
+                'shown_items': shown,
+                'findings': row.get('findings') or [],
+            })
+
+    # Map the precision rows onto sim_september's graded_emails shape so
+    # _aggregate scores them, rather than growing a second copy of the
+    # precision formula here. Shown items play the part of ideal items: events
+    # and tasks split on `kind` purely so the counts read naturally.
+    #
+    # ONLY the precision-side figures out of this summary mean anything.
+    # _aggregate's recall math pairs ideal items with findings positionally and
+    # UNVERIFIABLE_PRE_WINDOW is not in its outcome map, so hit_rate_v2 and
+    # friends would be pairing against gaps. They are blanked below.
+    precision_rows = []
+    unverifiable = 0
+    unverifiable_examples = []
+    for gb in graded_blocks:
+        evs, tasks = [], []
+        for it in gb['shown_items']:
+            row = {'title': it.get('title'), 'date': it.get('date'),
+                   'kid': it.get('kid'),
+                   'task': it.get('title'), 'deadline': it.get('date')}
+            if str(it.get('kind') or '').lower() == 'task':
+                tasks.append(row)
+            else:
+                evs.append(row)
+        for f in gb['findings']:
+            if f.get('class') == UNVERIFIABLE_CLASS:
+                unverifiable += 1
+                if len(unverifiable_examples) < 10:
+                    unverifiable_examples.append({
+                        'digest_history_id': gb['digest_history_id'],
+                        'sent_at': gb['sent_at'],
+                        'detail': f.get('detail'),
+                    })
+        precision_rows.append({
+            'id': gb['digest_history_id'],
+            'subject': gb['sent_at'],
+            'ideal_events': evs,
+            'ideal_tasks': tasks,
+            'findings': gb['findings'],
+        })
+
+    summary = sim._aggregate(precision_rows, [])
+    for m in ('hit_rate_v2', 'hit_rate_v2_per_email', 'tray_rate', 'hit_rate'):
+        summary[m] = None
+    summary['recall_note'] = ('not measured on the precision pass; see the '
+                              'recall pass')
+    summary['unverifiable_pre_window'] = unverifiable
+    summary['unverifiable_examples'] = unverifiable_examples
+
+    status = 'failed' if prov['failures'] or rejected else 'ok'
+    if rejected and prov['error'] is None:
+        prov['error'] = ('ConfigError: grader_fallback_model == parser model '
+                         f'({rejected}) violates A1 grader independence; '
+                         'refused')[:300]
+    if status == 'failed':
+        _blank_unmeasured(summary)
+    summary['grading_status'] = status
+
+    return {
+        'pass': 'precision',
+        'graded_blocks': graded_blocks,
+        'summary': summary,
+        'grading_status': status,
+        'grader': _grader_meta(grader_model, retry_model, rejected, prov,
+                               status),
+        'unverifiable_pre_window': unverifiable,
+        'unverifiable_examples': unverifiable_examples,
+        'blocks_submitted': len(all_blocks),
+        'blocks_graded': len(graded_blocks),
+        'blocks_unreadable': unreadable,
+        'source_emails_in_corpus': corpus_included,
+        'source_emails_omitted_for_size': corpus_omitted,
+        'batches': batches,
+        'batches_failed': batches_failed,
+        'window': window,
+        'prompt_cache': {
+            'cached_blocks': 1,
+            'breakpoint': 'last system block (source email corpus)',
+        },
+    }
+
+
+# --- the whole window ------------------------------------------------------
+
+def grade_resend_window(demand_corpus, delivered_corpus, screen_result=None,
+                        leakage_audit=None, grade_batch=None, model=None,
+                        roster=None):
+    """Both passes over one account-window, plus the caveats that travel with
+    them. The entry point Stage 3 calls.
+
+    screen_result   the (plausible, screened_out, screen_failures) tuple from
+                    screen_source_emails. When given, BOTH passes work off
+                    `plausible` only (that is the point of the screen) and the
+                    screen's own failures ride out in the result. Omit it and
+                    the whole demand corpus is graded. Note what narrowing the
+                    PRECISION side means: a shown item whose supporting email
+                    the screen dropped has no visible support, which is exactly
+                    the case the UNVERIFIABLE_PRE_WINDOW rule exists to absorb
+                    rather than charge as an EXTRA_ITEM.
+    leakage_audit   audit_screen_leakage's dict. Carried through UNTOUCHED and
+                    kept under its own key. It measures a hole in OUR
+                    INSTRUMENT, not a customer-visible failure, and must never
+                    be summed with anything on the product's scoreboard.
+
+    Every field below is named for what it is, because Stage 3 assembles the
+    report off this dict and should not have to guess:
+
+      recall / precision        the two pass dicts, whole
+      headline.recall_hit_rate_v2      window-level recall (tray at half
+                                       credit), or None when unmeasured
+      headline.precision               share of SHOWN items that were right
+      headline.should_have_ideal_items recall's denominator, window-unique
+      headline.unverifiable_pre_window items precision could neither confirm
+                                       nor condemn. NOT a pass, NOT a failure
+      grading_status            'ok' only if BOTH passes graded cleanly
+      degraded                  a digest in the window could not be read at all
+      conservation_issues       from build_delivered_corpus, untouched
+      screen                    what the cheap screen kept, dropped and failed
+      caveats                   plain-language reasons this number is a floor
+                                or is unquotable, assembled here so a reader
+                                cannot skim past them
+    """
+    plausible = None
+    screened_out = []
+    screen_failures = []
+    if screen_result is not None:
+        try:
+            plausible, screened_out, screen_failures = screen_result
+        except (TypeError, ValueError):
+            plausible = None
+
+    recall_input = demand_corpus
+    if plausible is not None:
+        recall_input = dict(demand_corpus) if isinstance(demand_corpus, dict) \
+            else {'source_emails': list(plausible)}
+        recall_input['source_emails'] = list(plausible)
+
+    recall = grade_recall(recall_input, delivered_corpus,
+                          grade_batch=grade_batch, model=model, roster=roster)
+    precision = grade_precision(delivered_corpus, recall_input,
+                                grade_batch=grade_batch, model=model)
+
+    r_sum = recall.get('summary') or {}
+    p_sum = precision.get('summary') or {}
+    status = ('failed'
+              if 'failed' in (recall.get('grading_status'),
+                              precision.get('grading_status'))
+              else 'ok')
+
+    caveats = []
+    if status == 'failed':
+        caveats.append('A grade batch failed after its retry. The headline '
+                       'numbers are blanked; this window is UNMEASURED, not '
+                       'clean.')
+    if delivered_corpus.get('degraded'):
+        caveats.append('At least one digest in the window could not be read '
+                       'from Resend or from the stored copy. Recall over this '
+                       'window is a floor: an item may have been in a digest '
+                       'we could not open.')
+    if delivered_corpus.get('truncated'):
+        caveats.append('The digest read was capped, so only the oldest part of '
+                       'the window was examined.')
+    if isinstance(demand_corpus, dict) and demand_corpus.get('window_truncated'):
+        caveats.append('The source-email fetch hit its cap, so this covers the '
+                       'oldest slice of the window, not the whole of it.')
+    if screen_failures:
+        caveats.append(f'{len(screen_failures)} screen batch(es) failed; their '
+                       'emails were kept and graded, so nothing was lost, but '
+                       'the screen did not actually rule on them.')
+    if precision.get('source_emails_omitted_for_size'):
+        caveats.append(
+            f"{precision['source_emails_omitted_for_size']} source email(s) did "
+            'not fit in the precision corpus, so some shown items had less '
+            'evidence available than exists. Those land in '
+            'UNVERIFIABLE_PRE_WINDOW, never in EXTRA_ITEM.')
+    if precision.get('unverifiable_pre_window'):
+        caveats.append(
+            f"{precision['unverifiable_pre_window']} shown item(s) could not be "
+            'traced to a source email in this window and are reported '
+            'separately, as neither correct nor incorrect.')
+    if (leakage_audit or {}).get('ran') and \
+            (leakage_audit or {}).get('estimated_dropped_emails_with_items'):
+        caveats.append(
+            'The screen dropped mail that a full read says carried real items. '
+            'That is a hole in this instrument, not a product failure, and it '
+            'means recall here is over-stated by an unknown amount.')
+
+    return {
+        'basis': 'delivered_digest_vs_real_mail',
+        'window': recall.get('window'),
+        'grading_status': status,
+        'headline': {
+            'recall_hit_rate_v2': r_sum.get('hit_rate_v2'),
+            'should_have_ideal_items': r_sum.get('should_have_ideal_items'),
+            'window_hits': r_sum.get('window_hits'),
+            'window_trayed': r_sum.get('window_trayed'),
+            'tray_rate': r_sum.get('tray_rate'),
+            'tray_rate_exceeded': r_sum.get('tray_rate_exceeded'),
+            'precision': p_sum.get('precision'),
+            'surfaced_items': p_sum.get('surfaced_items'),
+            'extra_items': p_sum.get('extra_items'),
+            'unverifiable_pre_window': precision.get('unverifiable_pre_window'),
+            'wrong_date_count': r_sum.get('wrong_date_count'),
+            'unplaceable_items': r_sum.get('unplaceable_items'),
+        },
+        'recall': recall,
+        'precision': precision,
+        'screen': {
+            'applied': screen_result is not None,
+            'graded': recall.get('emails_submitted'),
+            'screened_out': len(screened_out or []),
+            'screen_failures': list(screen_failures or []),
+        },
+        # Untouched passthrough. audit_kind='screen_leakage' on this dict is
+        # what keeps it from being read as the product's capture audit.
+        'screen_leakage_audit': leakage_audit,
+        'degraded': bool(delivered_corpus.get('degraded')),
+        'degraded_digests': list(delivered_corpus.get('degraded_digests') or []),
+        'conservation_issues': list(
+            delivered_corpus.get('conservation_issues') or []),
+        'digests_examined': delivered_corpus.get('digests_examined'),
+        'digests_resend_ok': delivered_corpus.get('digests_resend_ok'),
+        'digests_fallback_used': delivered_corpus.get('digests_fallback_used'),
+        'caveats': caveats,
+        'generated_at': datetime.now(timezone.utc).isoformat(),
+    }
