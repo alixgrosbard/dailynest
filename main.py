@@ -2226,6 +2226,23 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             except Exception as e:
                 print(f"[Digest] session-weekend abstain skipped (non-fatal): {e}")
 
+            # FAR-FUTURE YEAR GUARD (FAR_FUTURE_YEAR_GUARD, default OFF): an
+            # undated recurring reference whose month already passed this year
+            # ("Camp Closed - July 5") gets resolved FORWARD to the next
+            # occurrence, minting a confident event ~11 months out that never
+            # ages out of Coming Up. Measured 2026-08-10: 9 accounts each
+            # carrying a phantom 2027-07-05. Demotes to UNDATED (recoverable)
+            # unless the source actually names that year. Rides its own flag,
+            # all users. Fail-open.
+            try:
+                import date_provenance as _dpf
+                _ffn = _dpf.demote_far_future_unyeared_dates(parsed_data, emails)
+                if _ffn:
+                    print(f"[Digest] far-future year guard demoted {_ffn} "
+                          f"unyeared far-future date(s) for {user_email}")
+            except Exception as e:
+                print(f"[Digest] far-future year guard skipped (non-fatal): {e}")
+
         # Auto-discovery, three paths. REMOVED fleet-wide (founder decision,
         # 2026-08-03) — the "That's my kid" suggestion feature is gone from
         # Settings > Children (web_server.settings_children forces

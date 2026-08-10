@@ -38570,6 +38570,21 @@ _KNOWN_FLAGS = (
     # only — no behavior change. Default OFF, independent of
     # DATE_PROVENANCE_ENABLED (its own docstring: "rides its own flag").
     ('SESSION_START_WEEKEND_ABSTAIN', 'bool', None),
+    # FAR_FUTURE_YEAR_GUARD (2026-08-10, default OFF,
+    # date_provenance.demote_far_future_unyeared_dates). An undated recurring
+    # reference whose month already passed this year ("Camp Closed - July 5")
+    # gets resolved FORWARD to the next occurrence, minting a confident event
+    # ~11 months out that never ages out of Coming Up because its date is
+    # always in the future. Measured in prod: NINE accounts each carrying a
+    # phantom 2027-07-05, plus Cub Scout rows literally titled "(TBD -
+    # Summer)" with hard July dates. ON, such a row is demoted to UNDATED
+    # (recoverable) unless the source actually names that year -- the
+    # discriminator, because every legitimate far-future row measured says
+    # its year out loud ("Journey to Poland in July 2027"). Validated 11/11
+    # on the real corpus: catches every wrong row, keeps every right one.
+    # SUNSET: retire once ON two clean weeks with no rise in undated-item
+    # complaints, then fold into strip_guessed_dates as one date-sanity pass.
+    ('FAR_FUTURE_YEAR_GUARD', 'bool', None),
     # Availability/opening dates are window STARTS, never deadlines (PUSD
     # "Due tomorrow" incident 2026-07-30): prompt rule 2n + the
     # deterministic post-extraction backstop ride this one flag.

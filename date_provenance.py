@@ -322,6 +322,110 @@ def strip_guessed_dates(parsed_data, emails, list_keys=('events',)):
         return 0
 
 
+def _far_future_year_guard_enabled():
+    """FAR-FUTURE YEAR GUARD (2026-08-10, default OFF). Set
+    FAR_FUTURE_YEAR_GUARD to a truthy string to enable. Read at call time."""
+    v = (os.environ.get('FAR_FUTURE_YEAR_GUARD') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# How far out a date has to be before it must PROVE its year. Six months is
+# past every normal school/camp planning horizon (fall registration in
+# August, a June end-of-year date sent in September) but short of the
+# next-summer rollforward this guard exists to catch.
+FAR_FUTURE_DAYS = 180
+
+_TBD_MARKERS = ('tbd', 'tba', 'to be determined', 'to be announced',
+                'date tbd', 'date tba')
+
+
+def _says_tbd(text) -> bool:
+    """True when an item's OWN text admits the date is not yet known. A row
+    titled 'Fishing (TBD - July/Aug)' that also carries a hard date of
+    2027-07-01 is contradicting itself in a single string."""
+    t = (text or '').lower()
+    return any(m in t for m in _TBD_MARKERS)
+
+
+def demote_far_future_unyeared_dates(parsed_data, emails,
+                                     list_keys=('events',), today=None):
+    """Strip the date from an event placed MORE THAN `FAR_FUTURE_DAYS` out
+    whose YEAR is nowhere in its source email, or whose own text says the
+    date is TBD. The event becomes UNDATED (recoverable, same direction as
+    strip_guessed_dates) instead of asserting a confident far-future day.
+    Mutates in place; returns the count demoted. Fail-safe to 0.
+
+    THE DEFECT (measured in prod 2026-08-10, 9 accounts): an undated
+    recurring reference ("Camp Closed - July 5", "Firefly Walk (TBD -
+    Summer)") whose month has already passed this year gets resolved
+    FORWARD to the next occurrence, minting a confident event ~11 months
+    out. Those rows never age out of "Coming Up" (the date is always in the
+    future), so nothing sweeps them, and no past-date check can see them.
+    Real examples found: 'Camp Closed (no camp)' 2027-07-05 in nine
+    different accounts, three Cub Scout rows literally titled '(TBD -
+    Summer)' dated 2027-07-01, and a NORY camp series pushed to Aug 2027
+    from a subject reading '5/25, 27 Memorial Day' (the '27' is May 27, not
+    a year).
+
+    THE DISCRIMINATOR, and why it is precise: every LEGITIMATE far-future
+    row measured in the same corpus carries its year explicitly in the
+    source -- subjects like '2027 DATES APEX 60 ANNOUNCED', 'Journey to
+    Poland in July 2027', 'Summer 2027 Early Bird Registration Now Open'.
+    Every WRONG one does not. So "if you are placing something more than
+    six months out, the source must actually say that year" separates the
+    two classes without a heuristic about content.
+
+    Deliberately NOT applied to: end_date (handled by the cross-month rule
+    above), anything inside `FAR_FUTURE_DAYS`, and any item whose source
+    email cannot be found (unprovable -> untouched, matching this module's
+    standing "err toward NOT stripping" bias)."""
+    if not _far_future_year_guard_enabled():
+        return 0
+    try:
+        base = today or datetime.now().date()
+        by_id = {}
+        for em in (emails or []):
+            gid = em.get('id') or em.get('gmail_id') or em.get('source_email_id')
+            if gid:
+                by_id[gid] = em
+        demoted = 0
+        for key in list_keys:
+            for ev in (parsed_data.get(key) or []):
+                if not isinstance(ev, dict):
+                    continue
+                raw = _event_date(ev)
+                d = _parse(raw)
+                if d is None:
+                    continue
+                if (d - base).days <= FAR_FUTURE_DAYS:
+                    continue
+                own_text = ' '.join(str(ev.get(f) or '') for f in
+                                    ('title', 'task', 'description', 'change'))
+                gid = ev.get('gmail_id') or ev.get('source_email_id')
+                em = by_id.get(gid)
+                # Self-contradiction ('(TBD - Summer)' + a hard date) is
+                # decidable from the item alone, so it does not need the
+                # source email and fires even when that lookup fails.
+                if _says_tbd(own_text):
+                    reason = 'tbd'
+                elif em is None:
+                    continue                      # unprovable -> leave alone
+                else:
+                    body = (str(em.get('subject') or '') + ' '
+                            + str(em.get('body') or em.get('snippet') or ''))
+                    if str(d.year) in body:
+                        continue                  # source names the year: trust
+                    reason = 'year_absent'
+                for f in ('date', 'start_time'):
+                    if ev.get(f):
+                        ev[f] = ''
+                ev['_far_future_demoted'] = reason
+                demoted += 1
+        return demoted
+    except Exception:
+        return 0
+
+
 def _session_weekend_abstain_enabled():
     """CLASS 8 (2026-07-10, default OFF) — plausibility tripwire for a session /
     camp-START event dated on a WEEKEND. Camp sessions don't start Sat/Sun; a
