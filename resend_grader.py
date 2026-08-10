@@ -436,3 +436,197 @@ def build_delivered_corpus(real_db, user_id, start_date, end_date,
 # DIGEST_LAG_DAYS days of [start_date, end_date) may legitimately appear only
 # in a digest from the trailing days of the delivered corpus. Its absence from
 # the earlier blocks is not a miss.
+
+
+# ---------------------------------------------------------------------------
+# (6) The demand corpus: the real inbox, read-only
+# ---------------------------------------------------------------------------
+
+def build_demand_corpus(user_id, start_date, end_date, real_db=None,
+                        fetch_metadata=None, fetch_full=None,
+                        classify_fn=None, max_emails=None, shadow_dir=None):
+    """The SOURCE EMAILS for [start_date, end_date), straight from Gmail.
+
+    This is the demand half: what a perfect assistant WOULD have surfaced.
+    Stage 2's grader reads these real emails against the REAL DELIVERED digest
+    that build_delivered_corpus assembled, which is the whole reason this basis
+    is not circular.
+
+    NO PARSER, DELIBERATELY. sim_september replays the mail through
+    ClaudeParser and grades the parse. This function stops at the fetched
+    bodies: it never instantiates ClaudeParser, never calls _parse_batch, and
+    spends NO parser AI. Grading a fresh parse is the circularity this whole
+    module exists to escape, and skipping it is also the cost win. What still
+    costs money on this basis: the scanner's own classify pass (see
+    classify_fn below, and it is skippable) and Stage 2's Opus grader.
+
+    EVERY EMAIL IN THE WINDOW, NOT JUST THE CAPTURED ONES. source_emails
+    carries the full body of every in-window email that survived
+    _exclude_own_emails and the cap, whatever the scanner thought of it. If we
+    handed Stage 2 only the captured pile, an email the scanner wrongly dropped
+    could never be graded as a miss and the number would answer "of the mail we
+    kept, how much reached the digest?" instead of the question we are asking.
+    Capture is the dominant failure mode; it has to be inside the measurement,
+    not next to it.
+
+    THE TRAILING-LAG INSTRUCTION, WHICH STAGE 2 MUST WRITE INTO ITS PROMPT.
+    The digest window is DIGEST_LAG_DAYS wider than this source window, on
+    purpose (see _digest_rows_in_window). The mirror of that fact belongs in
+    the grader prompt and nowhere else: an ideal item sourced from an email
+    dated in the LAST DIGEST_LAG_DAYS days of [start_date, end_date) may
+    legitimately appear ONLY in a digest from the trailing days of the
+    delivered corpus, and its absence from the earlier digests is NOT a miss.
+    Nothing here computes that; this function's job is to make it impossible
+    for Stage 2 to miss it.
+
+    Seams, all defaulting to the real implementation and all overridable so the
+    tests run fully offline (same shapes sim_september uses):
+      - fetch_metadata(query, cap) -> list[metadata dict]   (Gmail list+get)
+      - fetch_full(scanner, ids)   -> list[full email dict] (Gmail full get)
+      - classify_fn(scanner, meta) -> (auto_ids, ai_ids, verdicts)
+
+    classify_fn exists ONLY to fill counts.captured / counts.dropped, which is
+    what weekly_number's report reads. It does not gate source_emails. If it
+    raises, the counts come back None and counts.classification says why; they
+    are never faked, because a captured/dropped split invented here would be a
+    number about nothing.
+
+    READ-ONLY, structurally. Gmail is list + get only, never modify. Every
+    write the scanner makes lands in a fresh throwaway shadow DB seeded from
+    the real one by sim_september._seed_shadow_db, the same contract the sim
+    has run under since it was audited. The real DB is only read.
+    Proving state_untouched is the CALLER's job (weekly_number.run_account
+    does it today for the sim), so we expose shadow_db_path and real_db_path
+    and duplicate none of that logic.
+
+    Returns:
+      source_emails          full email dicts, sorted by id, the same shape
+                             sim_september's kid_emails list carries
+      window_examined / window_truncated / window_total_available /
+      window_selection       the same oldest-first truncation reporting the
+                             sim uses. Truncation is LOUD, never silent: the
+                             live fetch keeps messages[-cap:], so a truncated
+                             run examined the OLDEST slice of the window and
+                             its recall is a floor over that slice.
+      counts                 in_window / considered / captured / dropped
+      safety                 shadow_db_path + real_db_path
+    """
+    import tempfile
+    import uuid
+
+    import sim_september as sim
+    from database import Database
+    from smart_scanner import SmartScanner
+    from main import load_config
+
+    config = load_config()
+    model = config.get('claude', {}).get('model', 'claude-sonnet-4-6')
+
+    if real_db is None:
+        real_db = Database()
+    real_db_path = str(real_db.db_path)
+
+    # Same clamp as the sim, on the sim's own constants: an explicit caller
+    # value may EXCEED the default for a deliberate big-inbox run, never past
+    # the hard ceiling. Do not introduce a second ceiling here.
+    max_emails = max(1, min(int(max_emails or sim.MAX_EMAILS_PER_RUN),
+                            sim.MAX_EMAILS_HARD_CEILING))
+
+    # --- shadow DB (structural write isolation) ---------------------------
+    if shadow_dir is None:
+        shadow_dir = tempfile.mkdtemp(prefix='demand_shadow_')
+    shadow_path = os.path.join(shadow_dir, f'shadow_{uuid.uuid4().hex}.db')
+    shadow_db, shadow_user_id = sim._seed_shadow_db(real_db, user_id,
+                                                    shadow_path)
+
+    # --- read-only, date-scoped Gmail client ------------------------------
+    # When both Gmail seams are injected (the test path) we build NO real
+    # client: a stub with a .service attribute satisfies the SmartScanner
+    # constructor without touching OAuth.
+    if fetch_metadata is None or fetch_full is None:
+        from auth import get_user_credentials
+        from main import _build_gmail_client_from_creds
+        creds = get_user_credentials(user_id)
+        if not creds:
+            raise ValueError(
+                f"No OAuth credentials for user {user_id} (re-auth needed)")
+        gmail_client = _build_gmail_client_from_creds(creds)
+    else:
+        class _StubClient:
+            service = None
+        gmail_client = _StubClient()
+
+    scanner = SmartScanner(gmail_client=gmail_client, model=model,
+                           user_id=shadow_user_id, db=shadow_db)
+
+    query = sim.build_window_query(start_date, end_date,
+                                   scanner._build_scan_query)
+
+    if fetch_metadata is None:
+        def fetch_metadata(q, cap):
+            return sim._live_fetch_metadata(scanner, q, cap)
+    meta = fetch_metadata(query, max_emails) or []
+    meta = scanner._exclude_own_emails(meta)
+    total_in_window = len(meta)
+    # Truncation, reported exactly as the sim reports it. A fetch that comes
+    # back at or above the cap cannot have seen the whole window.
+    # window_total_available stays 'unknown' because the bounded fetch never
+    # pages the full inbox, so the true total is the one thing the cap forbids
+    # us to learn.
+    window_truncated = total_in_window >= max_emails
+    window_total_available = 'unknown' if window_truncated else total_in_window
+    window_selection = 'oldest_first'
+    meta = meta[:max_emails]
+
+    # --- scanner verdicts: counts only, never a gate ----------------------
+    captured = None
+    dropped = None
+    classification = 'ok'
+    if classify_fn is None:
+        def classify_fn(sc, metadata):
+            auto, remaining = sc._keyword_pre_filter(metadata)
+            v = dict(getattr(sc, '_capture_verdicts', None) or {})
+            ai = sc._classify_emails(remaining) if remaining else []
+            return list(auto), list(ai), v
+    try:
+        auto_ids, ai_ids, _verdicts = classify_fn(scanner, meta)
+        captured_ids = sorted(set(list(auto_ids) + list(ai_ids)))
+        captured = len(captured_ids)
+        dropped = len(meta) - captured
+    except Exception as e:
+        print(f"[demand] scanner classification unavailable: {e}")
+        classification = f'unavailable: {type(e).__name__}: {e}'[:200]
+
+    # --- full bodies for the whole considered window (read-only) ----------
+    if fetch_full is None:
+        def fetch_full(sc, ids):
+            return sc._fetch_full_emails(ids)
+    considered_ids = [m.get('id') for m in meta if m.get('id')]
+    source_emails = fetch_full(scanner, considered_ids) or []
+    # Sort AFTER the fetch: _fetch_full_emails may reorder or drop ids, and
+    # Stage 2 batches off this list, so a stable order here is what pins batch
+    # composition run to run.
+    source_emails = sorted(source_emails, key=lambda em: em.get('id') or '')
+
+    return {
+        'source_emails': source_emails,
+        'window': {'start': start_date, 'end_exclusive': end_date,
+                   'grader_lag_days': DIGEST_LAG_DAYS},
+        'window_examined': len(meta),
+        'window_truncated': window_truncated,
+        'window_total_available': window_total_available,
+        'window_selection': window_selection,
+        'counts': {
+            'in_window': total_in_window,
+            'considered': len(meta),
+            'captured': captured,
+            'dropped': dropped,
+            'fetched_full': len(source_emails),
+            'classification': classification,
+            'max_emails_cap': max_emails,
+        },
+        'safety': {
+            'shadow_db_path': shadow_path,
+            'real_db_path': real_db_path,
+        },
+    }

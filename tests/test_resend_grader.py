@@ -512,3 +512,258 @@ def test_build_delivered_corpus_writes_nothing(db):
         fetch_resend_fn=lambda mid: html_with_footer(
             "Left out: 1 item we didn&#x27;t think belonged."))
     assert snapshot() == before
+
+
+# ===========================================================================
+# DEMAND SIDE — the real inbox, fetched read-only
+#
+# Every Gmail seam is injected, so nothing here touches OAuth, the Gmail API
+# or Anthropic. The DB is a real sqlite Database on a temp file (the shadow-DB
+# seeding runs real SQL against it), and the load-bearing safety property —
+# a demand build leaves real customer state untouched — is asserted with
+# sim_september's own _state_tables_digest, the same instrument the sim's
+# safety contract uses.
+# ===========================================================================
+
+import sim_september as sim  # noqa: E402
+
+
+@pytest.fixture
+def demand_db(temp_db):
+    """A real DB with a real user row: _seed_shadow_db reads the user,
+    priorities, children and watched senders, so a bare user_id string is not
+    enough here."""
+    uid = temp_db.create_user(email='parent@example.test', google_id='g-1',
+                              display_name='Sam Parent')
+    temp_db.set_user_priorities(uid, priorities=['medical'],
+                                watch_keywords=['swim'], skip_topics=['galas'])
+    temp_db.add_child(uid, name='Robin', school='Maple School', grade=3)
+    return temp_db, uid
+
+
+# A tiny fake inbox. m2 is the one the fake scanner drops.
+_D_META = [
+    {'id': 'm2', 'sender': 'promo@toystore.test',
+     'subject': '50% off sitewide', 'snippet': 'sale', 'date': ''},
+    {'id': 'm1', 'sender': 'office@maple.test',
+     'subject': 'Picture Day Sept 12', 'snippet': 'picture day', 'date': ''},
+]
+_D_FULL = {
+    'm1': {'id': 'm1', 'sender': 'office@maple.test',
+           'subject': 'Picture Day Sept 12',
+           'body': 'Picture day is September 12 for all grades.'},
+    'm2': {'id': 'm2', 'sender': 'promo@toystore.test',
+           'subject': '50% off sitewide', 'body': 'Big sale this week.'},
+}
+
+
+def _d_fetch_metadata(query, cap):
+    return list(_D_META)[:cap]
+
+
+def _d_fetch_full(scanner, ids):
+    # Deliberately returns in the order asked, which is NOT id order, so the
+    # sort inside build_demand_corpus is genuinely exercised.
+    return [_D_FULL[i] for i in ids if i in _D_FULL]
+
+
+def _d_classify(scanner, meta):
+    """Capture the school mail, drop the promo. Same (auto, ai, verdicts)
+    shape the scanner's own pre-filter + classify pair returns."""
+    auto, verdicts = [], {}
+    for m in meta:
+        if 'maple.test' in (m.get('sender') or ''):
+            auto.append(m['id'])
+            verdicts[m['id']] = ('captured', 'school_token', None,
+                                 m.get('sender'), m.get('subject'))
+        else:
+            verdicts[m['id']] = ('dropped', 'marketing_sender', None,
+                                 m.get('sender'), m.get('subject'))
+    return auto, [], verdicts
+
+
+def build_demand(db, uid, tmp, **kw):
+    kw.setdefault('fetch_metadata', _d_fetch_metadata)
+    kw.setdefault('fetch_full', _d_fetch_full)
+    kw.setdefault('classify_fn', _d_classify)
+    kw.setdefault('shadow_dir', str(tmp))
+    return rg.build_demand_corpus(uid, '2025-09-01', '2025-10-01',
+                                  real_db=db, **kw)
+
+
+# ---------------------------------------------------------------------------
+# (6) demand corpus: seams, ordering, counts
+# ---------------------------------------------------------------------------
+
+def test_demand_corpus_runs_fully_offline_and_returns_the_bodies(
+        demand_db, tmp_path):
+    db, uid = demand_db
+    out = build_demand(db, uid, tmp_path)
+
+    assert [e['id'] for e in out['source_emails']] == ['m1', 'm2']
+    assert out['source_emails'][0]['body'].startswith('Picture day')
+    assert out['window'] == {'start': '2025-09-01',
+                             'end_exclusive': '2025-10-01',
+                             'grader_lag_days': rg.DIGEST_LAG_DAYS}
+
+
+def test_demand_corpus_fetches_every_email_not_only_the_captured_ones(
+        demand_db, tmp_path):
+    """The whole reason this basis is not circular. The fake scanner drops the
+    promo, and the promo body is STILL in source_emails, so Stage 2 can grade
+    a wrongly-dropped school email as a miss."""
+    db, uid = demand_db
+    asked = {}
+
+    def spy_fetch_full(scanner, ids):
+        asked['ids'] = list(ids)
+        return _d_fetch_full(scanner, ids)
+
+    out = build_demand(db, uid, tmp_path, fetch_full=spy_fetch_full)
+
+    assert sorted(asked['ids']) == ['m1', 'm2']
+    assert [e['id'] for e in out['source_emails']] == ['m1', 'm2']
+    assert out['counts']['captured'] == 1
+    assert out['counts']['dropped'] == 1
+    assert out['counts']['classification'] == 'ok'
+
+
+def test_demand_corpus_query_is_bounded_at_both_ends(demand_db, tmp_path):
+    db, uid = demand_db
+    seen = {}
+
+    def spy_metadata(query, cap):
+        seen.update(query=query, cap=cap)
+        return _d_fetch_metadata(query, cap)
+
+    build_demand(db, uid, tmp_path, fetch_metadata=spy_metadata)
+
+    assert 'after:' in seen['query']
+    assert 'before:' in seen['query']
+    after = int(seen['query'].split('after:')[1].split(' ')[0])
+    before = int(seen['query'].split('before:')[1].split(' ')[0])
+    assert after < before
+
+
+def test_source_emails_are_sorted_by_id_whatever_the_fetch_returns(
+        demand_db, tmp_path):
+    db, uid = demand_db
+
+    def shuffled(scanner, ids):
+        return list(reversed(_d_fetch_full(scanner, ids)))
+
+    out = build_demand(db, uid, tmp_path, fetch_full=shuffled)
+    assert [e['id'] for e in out['source_emails']] == ['m1', 'm2']
+
+
+# ---------------------------------------------------------------------------
+# (7) demand corpus: truncation + the cap
+# ---------------------------------------------------------------------------
+
+def test_truncation_is_reported_not_silent(demand_db, tmp_path):
+    db, uid = demand_db
+    out = build_demand(db, uid, tmp_path, max_emails=1)
+
+    assert out['window_truncated'] is True
+    assert out['window_examined'] == 1
+    assert out['window_total_available'] == 'unknown'
+    assert out['window_selection'] == 'oldest_first'
+    assert out['counts']['considered'] == 1
+    assert [e['id'] for e in out['source_emails']] == ['m2']
+
+
+def test_no_truncation_flag_when_the_window_fits(demand_db, tmp_path):
+    db, uid = demand_db
+    out = build_demand(db, uid, tmp_path, max_emails=50)
+
+    assert out['window_truncated'] is False
+    assert out['window_total_available'] == 2
+    assert out['counts']['in_window'] == 2
+
+
+def test_max_emails_uses_the_sims_own_default_and_hard_ceiling(
+        demand_db, tmp_path):
+    db, uid = demand_db
+    caps = []
+
+    def spy_metadata(query, cap):
+        caps.append(cap)
+        return _d_fetch_metadata(query, cap)
+
+    for asked in (None, 0, 10 ** 6):
+        build_demand(db, uid, tmp_path, max_emails=asked,
+                     fetch_metadata=spy_metadata)
+
+    assert caps == [sim.MAX_EMAILS_PER_RUN, sim.MAX_EMAILS_PER_RUN,
+                    sim.MAX_EMAILS_HARD_CEILING]
+
+
+# ---------------------------------------------------------------------------
+# (8) demand corpus: classification is counts-only, never a gate
+# ---------------------------------------------------------------------------
+
+def test_a_failing_classifier_leaves_the_counts_unavailable_not_faked(
+        demand_db, tmp_path):
+    db, uid = demand_db
+
+    def boom(scanner, meta):
+        raise RuntimeError('classifier down')
+
+    out = build_demand(db, uid, tmp_path, classify_fn=boom)
+
+    assert out['counts']['captured'] is None
+    assert out['counts']['dropped'] is None
+    assert 'unavailable' in out['counts']['classification']
+    assert 'classifier down' in out['counts']['classification']
+    # the corpus itself is unaffected: the bodies are what Stage 2 grades
+    assert [e['id'] for e in out['source_emails']] == ['m1', 'm2']
+
+
+# ---------------------------------------------------------------------------
+# (9) demand corpus: read-only against real state
+# ---------------------------------------------------------------------------
+
+def test_build_demand_corpus_writes_nothing_to_the_real_db(demand_db,
+                                                           tmp_path):
+    """Same property the delivered side asserts, applied to the side that runs
+    a real SmartScanner: every write it makes must land in the shadow file.
+    Checked with sim_september's own per-table state digest, which is the
+    instrument the sim's safety contract is written against."""
+    db, uid = demand_db
+    path = str(db.db_path)
+
+    def snapshot():
+        with db._connection() as conn:
+            return {
+                t: conn.execute(f'SELECT count(*) FROM {t}').fetchone()[0]
+                for t in ('digest_history', 'pending_events', 'action_items',
+                          'processed_emails', 'learned_senders', 'children')
+            }
+
+    before_tables = snapshot()
+    before_digest = sim._state_tables_digest(path)
+    assert before_digest, 'state digest must be readable for this to mean anything'
+
+    out = build_demand(db, uid, tmp_path)
+
+    assert snapshot() == before_tables
+    assert sim._state_tables_digest(path) == before_digest
+    assert out['safety']['real_db_path'] == path
+    assert out['safety']['shadow_db_path'] != path
+    assert out['safety']['shadow_db_path'].startswith(str(tmp_path))
+
+
+def test_the_shadow_db_carries_a_copy_of_the_roster_not_a_reference(
+        demand_db, tmp_path):
+    """The shadow DB is seeded from the real one, so the scanner sees the real
+    household context while writing nowhere near it."""
+    from database import Database
+
+    db, uid = demand_db
+    out = build_demand(db, uid, tmp_path)
+
+    shadow = Database(db_path=out['safety']['shadow_db_path'])
+    with shadow._connection() as conn:
+        names = [r[0] for r in
+                 conn.execute('SELECT name FROM children').fetchall()]
+    assert names == ['Robin']
