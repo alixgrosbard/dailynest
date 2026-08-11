@@ -386,26 +386,22 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
         col_list = ', '.join(use_cols)
         has_identity = bool(identity_col and identity_col in use_cols)
         overriding = ' OVERRIDING SYSTEM VALUE' if has_identity else ''
-        # ON CONFLICT DO NOTHING on the identity column turns a duplicate row
-        # (the normal case on a resumed run against a table that grew since
-        # the last attempt) into a plain no-op instead of a raised exception.
-        # That matters because the exception path below wraps every row in a
-        # SAVEPOINT and rolls it back on failure -- and a run of hundreds of
-        # thousands of rolled-back subtransactions (a table that's ~99%
-        # already migrated) is what actually exhausted the lock table on
-        # 2026-08-10/11, not fresh inserts and not anything concurrent on the
-        # server. Confirmed from the live Postgres server log: affordance_
-        # clicks and claude_calls both re-walked their entire already-
-        # migrated id range from 1, one duplicate-key error and SAVEPOINT
-        # rollback per row, because dest_count_before (from a prior attempt)
-        # was already less than source_count by the time this run started --
-        # both tables are still being written by the live app -- so the
-        # whole-table skip in the resumability check above never triggered.
-        # Tables without a single-column identity PK keep the SAVEPOINT/
-        # exception path; there's no single conflict target to name without
-        # extra schema introspection this fix doesn't need.
-        conflict_clause = f" ON CONFLICT ({identity_col}) DO NOTHING" if has_identity else ''
-        insert_sql = f"INSERT INTO {table} ({col_list}){overriding} VALUES ({placeholders}){conflict_clause}"
+        # Bare ON CONFLICT DO NOTHING (no target) turns a duplicate row (the
+        # normal case on a resumed run against a table that grew since the
+        # last attempt) into a plain no-op instead of a raised exception, for
+        # ANY unique/PK constraint shape -- identity int, text, UUID,
+        # composite. That matters because the exception path below wraps
+        # every row in a SAVEPOINT and rolls it back on failure, and a run of
+        # hundreds of thousands of rolled-back subtransactions (a table
+        # that's ~99% already migrated) is what actually exhausted the lock
+        # table on 2026-08-10/11, not fresh inserts and not anything
+        # concurrent on the server. First confirmed on affordance_clicks and
+        # claude_calls (both identity-PK); an identity-only version of this
+        # fix (ffd5986) left capture_log uncovered because its PK (log_id)
+        # isn't an identity column, and it hit the identical storm next.
+        # The bare form needs no conflict target, so it covers every table
+        # uniformly without introspecting each one's key shape.
+        insert_sql = f"INSERT INTO {table} ({col_list}){overriding} VALUES ({placeholders}) ON CONFLICT DO NOTHING"
 
         already_present = 0
 
@@ -448,7 +444,7 @@ def run_backfill(sqlite_path: str, database_url: str, execute: bool,
                 pcur.execute(insert_sql, row)
                 row_inserted = pcur.rowcount  # read before RELEASE overwrites it
                 pcur.execute("RELEASE SAVEPOINT row_sp")
-                if has_identity and row_inserted == 0:
+                if row_inserted == 0:
                     already_present += 1  # ON CONFLICT DO NOTHING no-op
                 else:
                     inserted += 1
