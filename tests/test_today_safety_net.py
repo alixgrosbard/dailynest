@@ -96,3 +96,45 @@ def test_family_today_event_added():
             children=[{'name': 'Jack', 'grade': 1}])
     te, ta, n = s._v2_today_safety_net('2026-06-04', [], [], EMPTY)
     assert n == 1 and te[0]['child'] == 'Family'
+
+
+def test_gradeless_kid_event_not_hidden(monkeypatch):
+    # 2026-08-11 incident: francesmfontaine's Carlin has no grade on file.
+    # Florie (a sibling) does, so the household grade union is non-empty and
+    # the guard runs. Carlin's own "Grades 7-12" tournament was judged
+    # against Florie's 4th grade and wrongly hidden, because this call site
+    # built kg with `if g:` and never called include_gradeless_kid_names —
+    # the fix every OTHER guard call site already got 2026-08-04. With the
+    # flag on (as it is in prod), Carlin must fail-open, not hide.
+    monkeypatch.setenv('GRADE_GUARD_NAMELIST_FULL', '1')
+    s = _ds(events=[{'event_id': 'x', 'title': 'Magnus League Tournament (Grades 7-12)',
+                     'child_name': 'Carlin', 'start_time': '2026-06-04'}],
+            children=[{'name': 'Florie', 'grade': 4}, {'name': 'Carlin'}])
+    te, ta, n = s._v2_today_safety_net('2026-06-04', [], [], EMPTY)
+    assert n == 1
+    assert te[0]['child'] == 'Carlin'
+
+
+def test_gradeless_kid_event_hidden_when_namelist_full_off(monkeypatch):
+    # Same setup, flag off: the household-union fallback is the pre-fix,
+    # documented behavior, not a bug this call site is responsible for.
+    monkeypatch.delenv('GRADE_GUARD_NAMELIST_FULL', raising=False)
+    s = _ds(events=[{'event_id': 'x', 'title': 'Magnus League Tournament (Grades 7-12)',
+                     'child_name': 'Carlin', 'start_time': '2026-06-04'}],
+            children=[{'name': 'Florie', 'grade': 4}, {'name': 'Carlin'}])
+    te, ta, n = s._v2_today_safety_net('2026-06-04', [], [], EMPTY)
+    assert n == 0
+
+
+def test_gradeless_kid_action_not_hidden(monkeypatch):
+    # Same incident, action-item side (bettyojones's Mary lost a soccer
+    # placement-practice todo the same morning). kg is one shared dict
+    # feeding both the event and action guard calls, so this is a coverage
+    # check, not a distinct code path.
+    monkeypatch.setenv('GRADE_GUARD_NAMELIST_FULL', '1')
+    s = _ds(actions=[{'item_id': 'a1', 'task': 'Breck MS Girls Soccer Placement Practice',
+                      'child_name': 'Mary', 'deadline': '2026-06-04', 'done': 0}],
+            children=[{'name': 'John', 'grade': 0}, {'name': 'Mary'}])
+    te, ta, n = s._v2_today_safety_net('2026-06-04', [], [], EMPTY)
+    assert n == 1
+    assert ta[0]['child'] == 'Mary'

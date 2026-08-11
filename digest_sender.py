@@ -20353,6 +20353,7 @@ class DigestSender:
 
             try:
                 from grade_utils import (apply_grade_mismatch_guard,
+                                         include_gradeless_kid_names,
                                          stale_unconfirmed_kid_names)
                 rg, kg = [], {}
                 _kids = self.db.get_user_children(self.user_id) or []
@@ -20365,6 +20366,16 @@ class DigestSender:
                         rg.append(g)
                         if nm:
                             kg[nm] = g
+                # Grade-less kids get a name entry (mapped to '') so the
+                # named-kid fail-open can see them, same as every other guard
+                # call site (claude_parser 6b/6d, main.py canonical). This
+                # site built kg with the same `if g:` filter but was missed
+                # when GRADE_GUARD_NAMELIST_FULL shipped 2026-08-04, so a
+                # gradeless kid's own TODAY items fell through to the
+                # household grade union and were wrongly hidden (measured
+                # 2026-08-11: Carlin/francesmfontaine lost 9 items, Mary/
+                # bettyojones lost 1, on this call path specifically).
+                include_gradeless_kid_names(kg, _kids)
                 # Kids whose stored grade predates this school year and whom the
                 # parent hasn't confirmed for it. Honored only under
                 # GRADE_STALENESS_ABSTAIN; keep-only when it is.
