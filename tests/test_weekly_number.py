@@ -139,7 +139,8 @@ def resend_grade(should_have=10, window_hits=5, window_trayed=0, item_hits=6,
                  precision_by_class=None, wrong_date_emails=None,
                  caveats=None, graded_emails=None, graded_blocks=None,
                  screened_out=40, screen_failures=None, corpus_omitted=0,
-                 missing_grader_row=0, leakage=None, safety_reason=None):
+                 missing_grader_row=0, missing_block_row=0, unjudged_shown=0,
+                 leakage=None, safety_reason=None):
     """A grade_resend_window return value, in its real shape."""
     r_bc = {'OK': item_hits, 'MISSED_EVENT': 2, 'MISSED_TASK': 0,
             'WRONG_DATE': 0, 'WRONG_KID': 1, 'DEMOTED_TO_TRAY': window_trayed,
@@ -201,6 +202,8 @@ def resend_grade(should_have=10, window_hits=5, window_trayed=0, item_hits=6,
             'extra_items_downgraded': downgraded,
             'unverifiable_pre_window': unverifiable,
             'source_emails_omitted_for_size': corpus_omitted,
+            'blocks_missing_grader_row': missing_block_row,
+            'shown_items_missing_findings': unjudged_shown,
             'grader': {'grader_model_used': 'claude-opus-4-7',
                        'grader_fallback_used': False},
         },
@@ -1395,6 +1398,23 @@ def test_wrong_date_banner_display_cap_is_not_reported_as_a_precision_gap(
                'list at 10 for length' in body
 
 
+def test_the_precision_under_answer_counters_reach_the_account_row(monkeypatch):
+    """Every reader between grade_precision and the report drops keys it does
+    not name, so a counter that is not copied onto the row is a counter that
+    was computed and thrown away, the exact shape of bug this pair exists to
+    close and one this repo has already shipped once."""
+    _resend_on(monkeypatch)
+    fake = FakeResendGrader(grade=resend_grade(missing_block_row=3,
+                                               unjudged_shown=11))
+    row = wn.run_account(sorted(wn.CONSENTED_ACCOUNTS)[0], '2026-07-13',
+                         '2026-08-03', db=ResendFakeDB(), resend_mod=fake)
+    assert row['status'] == 'ok'          # nothing about this fails the account
+    assert row['blocks_missing_grader_row'] == 3
+    assert row['shown_items_missing_findings'] == 11
+    assert row['resend']['blocks_missing_grader_row'] == 3
+    assert row['resend']['shown_items_missing_findings'] == 11
+
+
 def test_recall_side_wrong_date_still_wins_when_it_is_larger(monkeypatch):
     """max(), not precision-only: the recall pass is still the primary source
     and a class it counts higher must not be shrunk to precision's number."""
@@ -1456,6 +1476,30 @@ def test_instrument_holes_render_the_leakage_audit_the_run_paid_for(
         assert 'returned no row for: 2' in body
         # The caveat list, verbatim.
         assert 'oldest slice of the window, not the whole of it.' in body
+
+
+def test_instrument_holes_report_precisions_own_two_under_answer_shapes(
+        monkeypatch):
+    """The recall pass's missing-row counter reached this section; precision's
+    equivalents were computed by nobody and reached no one. They are rendered
+    apart because they are different holes: a missing row takes a whole
+    delivered digest out of the denominator, a short findings list takes SOME
+    of one digest's shown items out of it while the hits stay, which pushes
+    precision UP."""
+    report, _db = _resend_report(monkeypatch, resend_grade(
+        missing_grader_row=2, missing_block_row=3, unjudged_shown=11))
+    _s, html, text = wn.build_report_email(report, None)
+
+    for body in (html, text):
+        # Recall's counter, unchanged and still distinguishable.
+        assert 'Source emails a SUCCESSFUL grade batch returned no row for: 2' \
+            in body
+        assert 'Delivered digests a SUCCESSFUL precision batch returned no ' \
+               'row for: 3' in body
+        assert 'never entered the precision denominator at all' in body
+        assert 'listed but never judged (row present, findings short): 11' \
+            in body
+        assert 'precision above is over-stated' in body
 
 
 def test_instrument_holes_say_so_loudly_when_the_leakage_audit_did_not_run(

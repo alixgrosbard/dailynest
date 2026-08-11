@@ -1081,6 +1081,85 @@ def test_nothing_is_counted_missing_when_the_grader_answered_in_full():
     assert out['emails_missing_grader_row'] == 0
 
 
+def _shown(title, date='2026-09-08', kid='Robin', kind='event'):
+    return {'title': title, 'date': date, 'kid': kid, 'kind': kind}
+
+
+def test_a_digest_the_grader_skipped_in_a_good_batch_is_counted():
+    """Precision's mirror of the recall counter above. The batch succeeded and
+    the grader answered for one of two digests; the second entered graded_blocks
+    with no shown items and no findings, so whatever it actually showed her
+    never reached the precision denominator, indistinguishable until now from a
+    digest read and found empty."""
+    rec = Recorder({'digests': [digest_row(
+        1, shown=[_shown('Picture Day')], findings=[finding('OK')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Picture Day Sept 8'),
+                   block(2, '2026-09-05', 'Bake sale Sept 9')]),
+        demand([src('m1', 'Picture Day', 'Sept 8.')]), grade_batch=rec)
+    assert out['grading_status'] == 'ok'
+    assert out['blocks_graded'] == 2
+    assert out['blocks_missing_grader_row'] == 1
+    assert out['summary']['blocks_missing_grader_row'] == 1
+    # The OTHER counter must stay clean: a missing row's items are charged
+    # once, to the counter above, and never again here.
+    assert out['shown_items_missing_findings'] == 0
+
+
+def test_shown_items_the_grader_listed_but_never_judged_are_counted():
+    """The under-answer that moves the number the FLATTERING way. Three shown
+    items, one finding: _aggregate walks findings, so the two unjudged items
+    are neither hits nor failures. They vanish from the denominator while
+    item_hits stands still, and precision reads 1.0 off a digest two thirds of
+    which nobody graded."""
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[_shown('Picture Day'), _shown('Bake sale'),
+               _shown('Soccer practice')],
+        findings=[finding('OK')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Picture Day. Bake sale. Soccer.')]),
+        demand([src('m1', 'Picture Day', 'Sept 8.')]), grade_batch=rec)
+    assert out['shown_items_missing_findings'] == 2
+    assert out['summary']['shown_items_missing_findings'] == 2
+    assert out['blocks_missing_grader_row'] == 0
+    # The inflation the counter exists to expose, asserted rather than
+    # described: one graded item, one hit, a perfect score over a third of it.
+    assert out['summary']['surfaced_items'] == 1
+    assert out['summary']['precision'] == 1.0
+
+
+def test_a_fully_answered_precision_batch_trips_neither_counter():
+    rec = Recorder({'digests': [
+        digest_row(1, shown=[_shown('Picture Day')],
+                   findings=[finding('OK')]),
+        digest_row(2, shown=[_shown('Bake sale')],
+                   findings=[finding('OK'), finding('EXTRA_ITEM', 'noise')]),
+    ]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Picture Day'),
+                   block(2, '2026-09-05', 'Bake sale')]),
+        demand([src('m1', 'Picture Day', 'Sept 8.')]), grade_batch=rec)
+    assert out['blocks_missing_grader_row'] == 0
+    assert out['shown_items_missing_findings'] == 0
+
+
+def test_the_shortfall_is_measured_before_extras_are_downgraded():
+    """_downgrade_unsupportable_extras rewrites EXTRA_ITEM findings that EXIST.
+    It has nothing to say about findings the grader never returned, so the
+    shortfall is taken against the raw answer and a run whose evidence was
+    incomplete reports the same hole as one whose evidence was whole."""
+    rec = Recorder({'digests': [digest_row(
+        1, shown=[_shown('A'), _shown('B'), _shown('C')],
+        findings=[finding('EXTRA_ITEM', 'no source email')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'A. B. C.')]),
+        demand([src('m1', 'S', 'B')]), grade_batch=rec,
+        screened_out_count=12)
+    assert out['extra_items_downgraded'] == 1
+    assert out['shown_items_missing_findings'] == 2
+
+
 # ---------------------------------------------------------------------------
 # The A1 refusal costs nothing
 # ---------------------------------------------------------------------------
@@ -1113,6 +1192,20 @@ def test_an_a1_refusal_spends_no_grading_budget_on_either_pass(monkeypatch):
     assert r['emails_submitted'] == 25
     assert r['emails_graded'] == 0
     assert p['blocks_graded'] == 0
+
+
+def test_a_refused_precision_run_still_carries_both_under_answer_counters(
+        monkeypatch):
+    """Same summary SHAPE as a graded run, which is the whole point of the
+    blanked dict: a downstream reader that pulls these keys off a refused run
+    gets an honest 0 rather than a KeyError or a silently absent number."""
+    monkeypatch.setattr(rg, '_resolve_grader_models', _refusing_resolve)
+    p = rg.grade_precision(delivered([block(1, '2026-09-04', 'x')]),
+                           demand([src('m1', 'S', 'B')]),
+                           grade_batch=Recorder({}))
+    for key in ('blocks_missing_grader_row', 'shown_items_missing_findings'):
+        assert p[key] == 0
+        assert p['summary'][key] == 0
 
 
 def test_a_refused_window_still_returns_the_whole_shape(monkeypatch):

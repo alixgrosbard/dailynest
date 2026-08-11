@@ -543,6 +543,19 @@ def _resend_grade_as_sim_result(demand_corpus, delivered_corpus, grade_result,
             'emails_missing_grader_row': int(
                 recall.get('emails_missing_grader_row')
                 or r_sum.get('emails_missing_grader_row') or 0),
+            # Precision's own two under-answer counters, carried for the same
+            # reason and by the same route. They are NOT one counter split in
+            # two for tidiness: a missing row means a delivered digest's whole
+            # content sat out of the denominator, while a short findings list
+            # means SOME of one digest's shown items were never judged, which
+            # shrinks the denominator while leaving item_hits alone and so
+            # moves precision UP. A reader has to be able to tell them apart.
+            'blocks_missing_grader_row': int(
+                precision.get('blocks_missing_grader_row')
+                or p_sum.get('blocks_missing_grader_row') or 0),
+            'shown_items_missing_findings': int(
+                precision.get('shown_items_missing_findings')
+                or p_sum.get('shown_items_missing_findings') or 0),
             'screen': dict(grade_result.get('screen') or {}),
             'screen_leakage_audit': grade_result.get('screen_leakage_audit'),
             'digests_examined': delivered_corpus.get('digests_examined'),
@@ -792,6 +805,10 @@ def run_account(email, start, end, max_emails=None, runs=None,
             resend_detail.get('extra_items_downgraded') or 0)
         row['emails_missing_grader_row'] = int(
             resend_detail.get('emails_missing_grader_row') or 0)
+        row['blocks_missing_grader_row'] = int(
+            resend_detail.get('blocks_missing_grader_row') or 0)
+        row['shown_items_missing_findings'] = int(
+            resend_detail.get('shown_items_missing_findings') or 0)
         row['resend'] = resend_detail
 
     if row['grading_status'] == 'failed':
@@ -1641,6 +1658,7 @@ def build_report_email(report, prev_snapshot=None):
                 'estimated_dropped_emails_with_items': 0}
         leak_reasons = []
         screened_out = screen_failures = unverif = missing_rows = 0
+        missing_blocks = unjudged_items = 0
         for r in r_rows:
             d = r.get('resend') or {}
             sc = d.get('screen') or {}
@@ -1648,6 +1666,8 @@ def build_report_email(report, prev_snapshot=None):
             screen_failures += len(sc.get('screen_failures') or [])
             unverif += int(d.get('unverifiable_pre_window') or 0)
             missing_rows += int(d.get('emails_missing_grader_row') or 0)
+            missing_blocks += int(d.get('blocks_missing_grader_row') or 0)
+            unjudged_items += int(d.get('shown_items_missing_findings') or 0)
             audit = d.get('screen_leakage_audit') or {}
             if audit.get('ran'):
                 leak['ran'] = True
@@ -1691,6 +1711,16 @@ def build_report_email(report, prev_snapshot=None):
             f'Source emails a SUCCESSFUL grade batch returned no row for: '
             f'{missing_rows}. Non-zero means the recall failure classes above '
             f'may be incomplete for a reason other than a grading failure.')
+        holes.append(
+            f'Delivered digests a SUCCESSFUL precision batch returned no row '
+            f'for: {missing_blocks}. Non-zero means whatever those digests '
+            f'showed her never entered the precision denominator at all.')
+        holes.append(
+            f'Shown items the precision pass listed but never judged (row '
+            f'present, findings short): {unjudged_items}. These leave the '
+            f'precision denominator while the hits stay, so precision above is '
+            f'over-stated. The grader answering LESS reads as the product '
+            f'doing BETTER.')
         for r in r_rows:
             for c in ((r.get('resend') or {}).get('caveats') or []):
                 holes.append(f'CAVEAT {r.get("email")}: {c}')

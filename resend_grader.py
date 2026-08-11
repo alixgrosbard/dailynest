@@ -2066,6 +2066,8 @@ def _refuse_for_independence(pass_name, grader_model, retry_model, rejected,
         summary['unverifiable_pre_window'] = 0
         summary['unverifiable_examples'] = []
         summary['extra_items_downgraded'] = 0
+        summary['blocks_missing_grader_row'] = 0
+        summary['shown_items_missing_findings'] = 0
     else:
         summary['graded_bodies_truncated'] = 0
         summary['emails_missing_grader_row'] = 0
@@ -2300,7 +2302,9 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
       unverifiable_pre_window / unverifiable_examples, blocks_graded /
       blocks_unreadable / blocks_out_of_scope_trailing_lag,
       extra_items_downgraded, grading_status, grader, batches /
-      batches_failed.
+      batches_failed, plus the two under-answer counters
+      (blocks_missing_grader_row, shown_items_missing_findings) described at
+      the point they are incremented.
     """
     import sim_september as sim
 
@@ -2327,6 +2331,8 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
                 'extra_items_downgraded': 0,
                 'blocks_submitted': len(all_blocks),
                 'blocks_graded': 0,
+                'blocks_missing_grader_row': 0,
+                'shown_items_missing_findings': 0,
                 'blocks_unreadable': 0,
                 'blocks_out_of_scope_trailing_lag': out_of_scope,
                 'blocks_on_leading_edge': leading_edge,
@@ -2360,6 +2366,8 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
     graded_blocks = []
     batches = 0
     batches_failed = 0
+    blocks_missing_grader_row = 0
+    shown_items_missing_findings = 0
     for i in range(0, len(readable), PRECISION_GRADE_BATCH_SIZE):
         chunk = readable[i:i + PRECISION_GRADE_BATCH_SIZE]
         lines = []
@@ -2392,14 +2400,41 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
             except (TypeError, ValueError):
                 continue
         for j, b in enumerate(chunk, 1):
-            row = by_index.get(j) or {}
+            row = by_index.get(j)
+            if row is None:
+                # The batch SUCCEEDED but the grader skipped this digest's row.
+                # It still enters graded_blocks with no shown items and no
+                # findings, which contributes nothing in either direction,
+                # correct but until now indistinguishable from a digest the
+                # grader read and found genuinely empty. Whatever that digest
+                # actually showed her never reaches precision's denominator at
+                # all. Counted so an under-answering grader is visible instead
+                # of merely quiet.
+                blocks_missing_grader_row += 1
+                row = {}
             shown = list(row.get('shown_items') or [])
+            findings = list(row.get('findings') or [])
+            # THE SECOND WAY THIS PASS GETS UNDER-ANSWERED, and the one that
+            # moves the number in the flattering direction. The grader
+            # enumerated N shown items for this digest and judged only M of
+            # them; _aggregate walks findings, not shown_items, so the N-M it
+            # never judged are not OK, not WRONG_*, not EXTRA_ITEM and not
+            # UNVERIFIABLE_PRE_WINDOW. They leave the precision denominator
+            # while item_hits stays put, i.e. the score goes UP because the
+            # grader answered less. Measured against the grader's RAW answer:
+            # _downgrade_unsupportable_extras below rewrites findings that
+            # exist and has nothing to say about findings never returned.
+            # Not counted for a missing row (that is the counter above's job,
+            # and the same items must not be charged to both).
+            if by_index.get(j) is not None:
+                shown_items_missing_findings += max(0, len(shown)
+                                                    - len(findings))
             graded_blocks.append({
                 'digest_history_id': b.get('digest_history_id'),
                 'sent_at': b.get('sent_at'),
                 'source': b.get('source'),
                 'shown_items': shown,
-                'findings': row.get('findings') or [],
+                'findings': findings,
             })
 
     # A-7 WITH A MECHANISM, not a paragraph of prompt. If our own evidence was
@@ -2453,6 +2488,8 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
     summary['unverifiable_pre_window'] = unverifiable
     summary['unverifiable_examples'] = unverifiable_examples
     summary['extra_items_downgraded'] = downgraded
+    summary['blocks_missing_grader_row'] = blocks_missing_grader_row
+    summary['shown_items_missing_findings'] = shown_items_missing_findings
 
     # A1 rejection is refused before any call now, so only a genuine batch
     # failure can fail this pass.
@@ -2473,6 +2510,8 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
         'extra_items_downgraded': downgraded,
         'blocks_submitted': len(all_blocks),
         'blocks_graded': len(graded_blocks),
+        'blocks_missing_grader_row': blocks_missing_grader_row,
+        'shown_items_missing_findings': shown_items_missing_findings,
         'blocks_unreadable': unreadable,
         'blocks_out_of_scope_trailing_lag': out_of_scope,
         'blocks_on_leading_edge': leading_edge,
