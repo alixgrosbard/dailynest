@@ -11,8 +11,18 @@ fixes that fit an established pattern.
 
 ## Your job, in one sentence
 
-Work `docs/qa/REPEAT_OFFENDERS.md` and the morning report's findings until the
+Work the open findings at `/admin/qa/findings`, worst CLASS first, until the
 list is empty, then keep it empty.
+
+> **Changed 2026-08-10.** This brief used to say "work
+> `docs/qa/REPEAT_OFFENDERS.md`." That file was never a real queue. The
+> escalation that fed it ran inside the Render web service and appended to the
+> repo checkout on disposable disk, so no brief ever reached git: the file
+> carried its header and nothing else for its whole life (one commit in all of
+> history, zero briefs) while 300+ findings sat open in the database. Every
+> session that opened this repo saw an empty queue and correctly concluded
+> there was no work. The markdown path is deleted. The findings table, read
+> through `/admin/qa/findings`, is the queue and always was.
 
 ## Why this session exists (context as of 2026-07-16)
 
@@ -37,8 +47,17 @@ Nobody was assigned to actually *work* the queue this produces. That's you.
 
 ## Standing loop
 
-1. Read `docs/qa/REPEAT_OFFENDERS.md`. Each brief names a user, the finding
-   text, first-seen date, and affected digest dates.
+1. Open `/admin/qa/findings?key=$ADMIN_KEY`. Work the DEFECT CLASSES section
+   of the morning report top-down: it groups the same findings by root cause
+   and ranks them by severity then families affected, so the top entry is the
+   one root cause hurting the most families. A class hitting nine families is
+   one fix, not nine.
+   **Before filing anything as new work, check whether a built-but-OFF flag
+   already covers it.** The report names the flag and its live state per class;
+   `/admin/flags` is the authority. This is not hypothetical: for three
+   consecutive nights the nightly run diagnosed adult content attributed to a
+   child and recommended building a fix, while `ACTIVITY_ROUTING_AGE_BOUND`
+   already existed for exactly that class and sat dark.
 2. For each brief, root-cause it — pull the real row via
    `/admin/digest-audit?key=$ADMIN_KEY&user=<email>&days=N` or
    `/admin/inspect-emails` to see the source email. Decide: is this a

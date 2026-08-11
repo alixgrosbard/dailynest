@@ -25,6 +25,10 @@ email.
 Sections:
     TOPLINE          yesterday's quality pass rate + digest health deltas
                      (reused from digest_qa, not duplicated)
+    DEFECT CLASSES the same findings grouped by ROOT CAUSE and ranked by
+                     severity then families affected, each with the state of
+                     any built-but-OFF flag that already targets it
+                     (QA_CLASS_GROUPING, default OFF -> section omitted)
     FOUND LAST NIGHT the persisted QA findings from the last ~30 hours
     DIGESTS WITHHELD accounts the entitlement gate cut off, and the ones the
                      warning interlock kept sending to (flag-gated, silent
@@ -46,11 +50,24 @@ from digest_qa import quality_topline, digest_health_section, _short_user
 NEEDS_FOUNDER_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'docs', 'qa', 'NEEDS_FOUNDER.md')
 
-# Where fix briefs for repeat-offender findings accumulate — the overnight
-# fixer robot and advisor sessions read this as their work queue.
-REPEAT_OFFENDERS_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), 'docs', 'qa',
-    'REPEAT_OFFENDERS.md')
+# The repeat-offender work queue is the FINDINGS TABLE, read through
+# /admin/qa/findings. It is NOT a file.
+#
+# Until 2026-08-10 this module appended a markdown fix brief to
+# docs/qa/REPEAT_OFFENDERS.md and the Quality Fixer session brief told that
+# session to work that file. The append ran inside the Render web service,
+# whose filesystem is disposable except /var/data, and nothing ever committed
+# the result — so the file carried its header and nothing else for its entire
+# life (one commit in all of git history, zero briefs) while 300+ findings sat
+# open in the database. The escalation was deleted rather than repaired: the
+# findings table already IS a durable, queryable queue with per-fingerprint
+# sighting history, so the markdown copy was redundant as well as lossy.
+FIXER_QUEUE_URL = '/admin/qa/findings'
+
+# Where a flag's LIVE state is authoritative. Never restate a flag's state from
+# a code default; /admin/flags resolves chained gates as the running process
+# sees them.
+FLAGS_URL = '/admin/flags'
 
 # A finding seen on this many DISTINCT days (this build counts as one) is a
 # repeat offender: it moves out of FOUND LAST NIGHT into its own alarm section
@@ -116,6 +133,24 @@ def _finding_fingerprint(row):
     if not sig:
         return ''
     return f"{user}|{sig}"
+
+
+def _class_fingerprint(row):
+    """Signature for the DEFECT CLASS: the same normalized text as
+    _finding_fingerprint with the user prefix dropped.
+
+    One root cause hitting nine families produces nine per-user fingerprints
+    and ONE class fingerprint. Blast radius is the single fact that makes a
+    class obviously worth fixing, and the per-user signature structurally
+    cannot express it: an unyeared "July 5" line in a camp guide that seeded a
+    phantom 2027 event in nine accounts renders as nine unrelated minor
+    findings, none of them urgent-looking.
+
+    The per-user fingerprint is deliberately left exactly as it was. Sighting
+    history, the age suffix and repaired-marking all key off it, and none of
+    that should move.
+    """
+    return _normalize_finding_text(row.get('message'))
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +289,11 @@ def repeat_offenders_lines(repeats):
     lines = ['REPEAT OFFENDERS - FLAGGED FOR DAYS, STILL UNFIXED']
     for row, fp, days, fixed in repeats:
         lines.append(_finding_line(row, days=days, fixed=False))
+    # The section used to have an implicit destination (the markdown fix-brief
+    # queue). That queue is gone, so name the real one. Gated with the rest of
+    # this change so OFF stays byte-identical.
+    if _class_grouping_enabled():
+        lines.append(f"  Work these at {FIXER_QUEUE_URL}")
     return lines
 
 
@@ -274,77 +314,194 @@ def found_last_night_lines(fresh):
 
 
 # ---------------------------------------------------------------------------
-# FIX-BRIEF ESCALATION (docs/qa/REPEAT_OFFENDERS.md)
+# DEFECT CLASSES (QA_CLASS_GROUPING, default OFF)
+#
+# The report's unit was always the per-family finding, so one root cause
+# hitting nine families read as nine unrelated minor lines and the blast
+# radius — the fact that makes a class obviously worth fixing — could not be
+# expressed at all. This groups on the class signature, ranks worst-first, and
+# says whether a built-but-OFF flag already covers the class.
 # ---------------------------------------------------------------------------
 
-def _existing_brief_fingerprints(path):
-    """Read the fingerprints already briefed in REPEAT_OFFENDERS.md so a brief
-    is written at most once per fingerprint, not once per night. Fingerprints
-    are embedded in an HTML comment marker on each brief. Missing file -> empty
-    set. Never raises."""
-    try:
-        with open(path, 'r', encoding='utf-8') as f:
-            text = f.read()
-    except (OSError, IOError):
-        return set()
-    return set(re.findall(r'<!--\s*fp:(.+?)\s*-->', text))
+# How many classes the section lists before collapsing to "+N more".
+_CLASS_CAP = 8
 
 
-def write_fix_briefs(repeats, history=None, path=None, now=None):
-    """Append a one-paragraph fix brief for every repeat-offender fingerprint
-    not already briefed. Idempotent per fingerprint. Returns the list of
-    fingerprints newly briefed. Fail-soft: a write problem never blocks the
-    report."""
-    path = path or REPEAT_OFFENDERS_PATH
-    history = history or {}
-    now = now or datetime.utcnow()
-    if not repeats:
+def _class_grouping_enabled():
+    """Default-OFF gate, read at CALL TIME so a Render env flip takes effect on
+    the next report with no redeploy. OFF -> the email is byte-identical to the
+    pre-change build. Fail-open to OFF: a config problem must never cost the
+    founder her morning report.
+
+    Sunset: this replaces the per-family rendering rather than sitting beside
+    it. Retire the flag and make grouping unconditional once it has run 2 clean
+    weeks ON and the top class in the report matches what /admin/qa/findings
+    shows; the ungrouped path has no other use at that point.
+
+    Reads os.environ directly rather than importing user_config.env_flag, and
+    that is deliberate. user_config imports yaml, which is absent in the test
+    environment, so the shared helper raised here and the gate fell through to
+    its except branch and returned False — a flag that reports OFF no matter
+    what the founder sets is the worst failure mode a flag reader has, and it
+    would have shipped looking like it worked. Semantics below are identical to
+    env_flag(default_on=False): ON only for {1,true,yes,on}; unset, empty or
+    garbage is OFF.
+    """
+    return (os.environ.get('QA_CLASS_GROUPING') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+# Class-to-flag hints: when a defect class matches one of these keyword sets,
+# the report names the flag that already targets it and reports whether that
+# flag is set in THIS process. This exists because of a specific, repeated
+# failure: for three consecutive nights the nightly run diagnosed adult content
+# attributed to a child and filed it as work to be built, while
+# ACTIVITY_ROUTING_AGE_BOUND — a built, tested fix for exactly that class — sat
+# dark and unmentioned. Nothing connected the finding to the fix.
+#
+# Only flags present in web_server._KNOWN_FLAGS are listed. Add new entries as
+# flags ship; an unmapped class is reported LOUDLY rather than silently, because
+# a stale map fails in the direction that hurts (it implies no fix exists).
+_CLASS_FLAG_HINTS = (
+    (('wrong kid', 'adult', 'women', 'attributed to', 'assigned to',
+      'filed under', 'bible study', 'not a school'),
+     'ACTIVITY_ROUTING_AGE_BOUND',
+     'adult/community content routed onto a child'),
+    (('cut off', 'truncat', 'mid-thought', 'mid-sentence', 'never finishes',
+      'and then stops'),
+     'AUTOFIX_TRUNCATION_HARD_ONLY',
+     'text cut off mid-thought'),
+    (('comma', 'jammed'),
+     'HEADLINE_COMMA_FIX_ENABLED',
+     'comma-jammed kid names in the headline'),
+    (('repeats the title', 'title repeat', 'restates', 'appears twice',
+      'same title'),
+     'ROW_TITLE_ECHO_SUPPRESS',
+     'a row detail line restating its own title'),
+    (('grade', 'th grade', 'kindergarten'),
+     'GRADE_GUARD_NAMELIST_FULL',
+     'grade-mismatch attribution'),
+    (('self-check', 'system check', 'checks are actually broken'),
+     'QA_SELFCHECK_REPORTING_FIX',
+     'self-check alarm miscounting findings as outages'),
+)
+
+
+def _flag_state_phrase(name):
+    """Report a flag's state AS THIS PROCESS SEES IT, never from a code default.
+
+    The morning report runs inside the web service, so os.environ here is the
+    same value /admin/flags reports. Deliberately prints the raw value rather
+    than an interpreted on/off, because bool and kill-switch flags read the
+    same string with opposite meanings and a wrong summary is worse than none.
+    """
+    raw = (os.environ.get(name) or '').strip()
+    if not raw:
+        return f"{name} is NOT SET in this process"
+    return f"{name}={raw}"
+
+
+def _flag_hint_for_class(message):
+    """(flag_name, description) whose keyword set matches this class, else
+    (None, None). First match wins; the table is ordered most-specific first."""
+    text = (message or '').lower()
+    for keys, flag, desc in _CLASS_FLAG_HINTS:
+        if any(k in text for k in keys):
+            return flag, desc
+    return None, None
+
+
+def group_findings_by_class(annotated):
+    """Collapse annotated (row, fp, days, fixed) tuples into defect classes.
+
+    Ranking is SEVERITY first, blast radius second. Ranking on family count
+    alone inverts the thing that matters: a fabricated date reaching three
+    families outranks a cosmetic repeat reaching twelve, because the
+    convergence plan treats WRONG_DATE as a same-day incident while a title
+    repeat is a nuisance. Within a severity band, more families leads; then
+    the longest-running class; then the text, so the order is deterministic.
+
+    Findings already marked fixed are excluded — the disposition retires them,
+    same as split_repeat_offenders.
+    """
+    groups = {}
+    for row, fp, days, fixed in (annotated or []):
+        if fixed:
+            continue
+        cfp = _class_fingerprint(row)
+        if not cfp:
+            continue
+        g = groups.get(cfp)
+        if g is None:
+            g = {'class_fp': cfp, 'message': (row.get('message') or '').strip(),
+                 'sev_rank': _sev_key(row),
+                 'severity': (row.get('severity') or 'medium').lower(),
+                 'families': set(), 'rows': [], 'max_days': 0}
+            groups[cfp] = g
+        email = (row.get('user_email') or '').lower().strip()
+        if email:
+            g['families'].add(email)
+        g['rows'].append(row)
+        g['max_days'] = max(g['max_days'], int(days or 0))
+        if _sev_key(row) < g['sev_rank']:
+            g['sev_rank'] = _sev_key(row)
+            g['severity'] = (row.get('severity') or 'medium').lower()
+
+    out = list(groups.values())
+    for g in out:
+        g['families'] = sorted(g['families'])
+        g['family_count'] = len(g['families'])
+    out.sort(key=lambda g: (g['sev_rank'], -g['family_count'],
+                            -g['max_days'], g['message']))
+    return out
+
+
+def defect_class_lines(annotated):
+    """Render the DEFECT CLASSES section. Empty when there is nothing unfixed.
+
+    Leads with the single worst class and its family count, because the report
+    competes with a founder's attention and a ranked list of eight reads as a
+    backlog. The remaining classes follow for context, capped.
+    """
+    groups = group_findings_by_class(annotated)
+    if not groups:
         return []
-    try:
-        already = _existing_brief_fingerprints(path)
-        new_briefs = []
-        for row, fp, days, fixed in repeats:
-            if not fp or fp in already:
-                continue
-            rec = history.get(fp) or {}
-            who = (row.get('user_email') or '').strip() or 'unknown user'
-            msg = (row.get('message') or '').strip()
-            first_seen = rec.get('first_seen') or 'unknown'
-            digest_date = (row.get('digest_date') or '').strip() or 'n/a'
-            brief = (
-                f"\n<!-- fp:{fp} -->\n"
-                f"## {who} - flagged {days} days, still unfixed "
-                f"(first seen {first_seen})\n\n"
-                f"Finding: {msg}\n\n"
-                f"User: {who}. First flagged {first_seen}; still re-flagged as "
-                f"of {now.strftime('%Y-%m-%d')} after {days} distinct nights. "
-                f"Digest affected: {digest_date}. This has been surfaced in the "
-                f"morning report every night since first sighting with no "
-                f"disposition. Diagnose the root cause and either fix it or move "
-                f"it to docs/qa/NEEDS_FOUNDER.md if only the founder can act.\n")
-            new_briefs.append((fp, brief))
 
-        if not new_briefs:
-            return []
+    top = groups[0]
+    lines = ['DEFECT CLASSES (one root cause can hit many families)']
+    lines.append(
+        f"  TOP CLASS: {top['family_count']} "
+        f"{'family' if top['family_count'] == 1 else 'families'} affected"
+        f" - {top['message']}")
 
-        header_needed = not os.path.exists(path) or os.path.getsize(path) == 0
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, 'a', encoding='utf-8') as f:
-            if header_needed:
-                f.write(
-                    "# Repeat Offenders - QA findings flagged for days, "
-                    "still unfixed\n\n"
-                    "Auto-appended by morning_report.py when a QA finding "
-                    "crosses the repeat-offender threshold. One brief per "
-                    "finding fingerprint. The overnight fixer robot and advisor "
-                    "sessions read this as their work queue. Delete a brief once "
-                    "its finding is genuinely resolved.\n")
-            for fp, brief in new_briefs:
-                f.write(brief)
-        return [fp for fp, _ in new_briefs]
-    except Exception as e:                            # noqa: BLE001 — fail-soft
-        print(f"[morning-report] fix-brief write skipped (fail-open): {e}")
-        return []
+    for i, g in enumerate(groups[:_CLASS_CAP], start=1):
+        who = ', '.join(_short_user(e) for e in g['families'][:3])
+        extra = g['family_count'] - 3
+        if extra > 0:
+            who = f"{who} +{extra}"
+        age = (f", seen {g['max_days']} nights" if g['max_days'] > 1 else '')
+        lines.append(
+            f"  {i}. [{g['severity']}] {g['family_count']} "
+            f"{'family' if g['family_count'] == 1 else 'families'}{age}"
+            f" - {g['message']}")
+        lines.append(f"       {who}")
+        flag, desc = _flag_hint_for_class(g['message'])
+        if flag:
+            lines.append(
+                f"       Existing fix for this class ({desc}): "
+                f"{_flag_state_phrase(flag)}. Check {FLAGS_URL} before "
+                f"filing this as new work.")
+        else:
+            lines.append(
+                f"       No flag mapped for this class. Check {FLAGS_URL} for a "
+                f"built-but-OFF fix before filing it as new, and add the "
+                f"mapping to _CLASS_FLAG_HINTS.")
+
+    more = len(groups) - _CLASS_CAP
+    if more > 0:
+        lines.append(f"  ...and {more} more classes")
+    lines.append(f"  Work the queue at {FIXER_QUEUE_URL}")
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -929,7 +1086,10 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     today_iso     — 'YYYY-MM-DD' anchor (defaults to utcnow); the HANDLED
                     window is today + yesterday.
     needs_founder_path — override for tests.
-    repeat_offenders_path — override for the fix-brief file (tests).
+    repeat_offenders_path — DEPRECATED, accepted and ignored. The markdown
+        fix-brief queue it pointed at was deleted 2026-08-10 (see
+        FIXER_QUEUE_URL); the parameter is retained only so existing callers
+        and tests keep working. Nothing is written to it.
 
     Every read fails open. This function never raises on a data problem —
     worst case a section reads as unavailable.
@@ -999,11 +1159,17 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     repeat_lines = repeat_offenders_lines(repeats)
     found_lines = found_last_night_lines(fresh)
 
-    # Escalate every newly-crossed repeat offender to the fix-brief queue.
-    try:
-        write_fix_briefs(repeats, history=history, path=repeat_offenders_path)
-    except Exception as e:                            # noqa: BLE001 — fail-open
-        print(f"[morning-report] fix-brief escalation skipped: {e}")
+    # Defect classes, ranked by severity then blast radius. Flag-gated; OFF
+    # yields [] so the email is byte-identical to the pre-change build. There
+    # is no fix-brief escalation any more: the findings table IS the queue (see
+    # FIXER_QUEUE_URL above for why the markdown copy was deleted).
+    class_lines = []
+    if _class_grouping_enabled():
+        try:
+            class_lines = defect_class_lines(annotated)
+        except Exception as e:                        # noqa: BLE001 — fail-open
+            print(f"[morning-report] class grouping skipped (fail-open): {e}")
+            class_lines = []
 
     # --- RENDER CONTRACT (pre-send lint, last 24h shadow findings) ---
     contract_lines = render_contract_lines(db)
@@ -1091,6 +1257,11 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # the alarm that the loop hasn't closed.
     if repeat_lines:
         blocks += repeat_lines + [""]
+    # DEFECT CLASSES sits directly under the alarm and above the numbers: it is
+    # what to work today, and its whole value is being read before the reader
+    # reaches a list of individual findings. Empty (flag OFF) -> nothing added.
+    if class_lines:
+        blocks += class_lines + [""]
     if topline:
         blocks += [topline, ""]
     if health:

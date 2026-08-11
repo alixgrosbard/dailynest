@@ -6,9 +6,13 @@ no disposition. This file exercises:
 
   - fingerprint stability: same finding, different date/number tokens -> same fp
   - first sighting -> no age suffix, not a repeat offender
-  - second+ sighting -> REPEAT OFFENDERS section + age suffix + one fix brief
-  - fix brief is written exactly once per fingerprint (idempotent across nights)
+  - second+ sighting -> REPEAT OFFENDERS section + age suffix
   - a positive fix signal -> [FIXED since] disposition, drops out of repeats
+  - the markdown fix-brief queue is gone (2026-08-10); the findings table
+    behind /admin/qa/findings is the queue
+
+Class-level grouping of these same findings lives in
+tests/test_qa_class_grouping.py.
 """
 import importlib
 import json
@@ -113,7 +117,7 @@ def test_first_sighting_has_no_age_and_no_repeat_section(tmp_path):
 # --------------------------------------------------------------------------
 # Second sighting: REPEAT OFFENDERS + age suffix + exactly one fix brief
 # --------------------------------------------------------------------------
-def test_second_sighting_becomes_repeat_offender_with_age_and_brief(tmp_path):
+def test_second_sighting_becomes_repeat_offender_with_age(tmp_path):
     import morning_report
     importlib.reload(morning_report)
     f = _finding('meg.murphy@gmail.com', 'Paperless Post RSVP date wrong')
@@ -132,17 +136,23 @@ def test_second_sighting_becomes_repeat_offender_with_age_and_brief(tmp_path):
     assert text.index('REPEAT OFFENDERS') < text.index('FOUND LAST NIGHT')
     # Age suffix on the repeat line.
     assert '(3rd day)' in text
-    # Brief written to the queue.
-    assert ro.exists()
-    brief = ro.read_text()
-    assert 'meg.murphy@gmail.com' in brief
-    assert 'first seen 2026-07-14' in brief
-    assert f'<!-- fp:{fp} -->' in brief
+    # No markdown brief: the findings table is the queue (see FIXER_QUEUE_URL).
+    assert not ro.exists()
 
 
-def test_fix_brief_written_exactly_once_across_nights(tmp_path):
+def test_markdown_fix_brief_queue_is_gone(tmp_path):
+    """The escalation appended to docs/qa/REPEAT_OFFENDERS.md on the web
+    service's disposable disk and never reached git, so the fixer's work queue
+    read empty for its entire life while 300+ findings sat open in the
+    database. Deleted 2026-08-10 rather than repaired: the findings table
+    already is a durable queue with per-fingerprint sighting history."""
     import morning_report
     importlib.reload(morning_report)
+    assert not hasattr(morning_report, 'write_fix_briefs')
+    assert not hasattr(morning_report, '_existing_brief_fingerprints')
+    assert not hasattr(morning_report, 'REPEAT_OFFENDERS_PATH')
+    assert morning_report.FIXER_QUEUE_URL == '/admin/qa/findings'
+
     f = _finding('meg.murphy@gmail.com', 'Paperless Post RSVP date wrong')
     fp = morning_report._finding_fingerprint(f)
     history = {fp: {'first_seen': '2026-07-14', 'last_seen': '2026-07-16',
@@ -154,10 +164,9 @@ def test_fix_brief_written_exactly_once_across_nights(tmp_path):
         morning_report.build_morning_report(
             db, None, today_iso='2026-07-16',
             needs_founder_path=str(tmp_path / 'nf.md'),
-            repeat_offenders_path=str(ro))
+            repeat_offenders_path=str(ro))   # kwarg accepted, ignored
 
-    brief = ro.read_text()
-    assert brief.count(f'<!-- fp:{fp} -->') == 1
+    assert not ro.exists()
 
 
 # --------------------------------------------------------------------------
