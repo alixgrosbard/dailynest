@@ -34,10 +34,11 @@ same day to close the loop:
 
 1. **Finding fingerprints + REPEAT OFFENDERS section** (`morning_report.py`).
    A finding seen 2+ distinct days moves to its own section at the TOP of the
-   report with an age suffix ("3rd day"), and a one-time fix brief gets
-   appended to `docs/qa/REPEAT_OFFENDERS.md`. A conservative `[FIXED since]`
+   report with an age suffix ("3rd day"). A conservative `[FIXED since]`
    marker exists but is user-scoped, not item-scoped — it can over-claim
    fixed on a user with multiple open findings. Don't trust it blindly; verify.
+   (The one-time markdown fix brief this originally wrote was deleted
+   2026-08-10 — see the note above.)
 2. **`/admin/edit-item`** — the single-row repair tool that didn't exist
    before. `?key=...&user=<email>&kind=event|action&id=<row>&title=...
    &description=...&clear_description=1` (dry by default, `&execute=1` to
@@ -68,10 +69,11 @@ Nobody was assigned to actually *work* the queue this produces. That's you.
    should look — surgical parser prompt edit + a dark-behind-a-flag render
    guard with a precision guard so it can't over-fire).
 3. Ship the fix: tests first, `py_compile`, then commit + push (respecting
-   the deploy blackout — see below). Delete the brief from
-   `REPEAT_OFFENDERS.md` once genuinely resolved (leave it if you only
-   patched the one row and the class fix is still open — note that in the
-   file).
+   the deploy blackout — see below). Mark the finding repaired at
+   `/admin/qa/findings` once genuinely resolved. If you only patched the one
+   row and the class fix is still open, leave the finding open — a repaired
+   mark on an unfixed class is how a class disappears from the queue while
+   still shipping to families.
 4. Log every shipped fix to the Notion Production Log per `CLAUDE.md`'s
    protocol (data source `1d889967-162c-40b5-9aec-e5140265dda3`).
 5. Also read `FOUND LAST NIGHT` in the current morning report (not just
@@ -89,6 +91,12 @@ commit locally and hold the push — don't wait idle, start the next item.
 
 ## Tools
 
+- `/admin/qa/findings?key=$ADMIN_KEY` — **the work queue.** Open findings plus
+  mark-repaired. This is the durable list; there is no file.
+- `/admin/flags?key=$ADMIN_KEY` — the only authority on whether a flag is on.
+  Check it before building anything; a built-but-OFF fix for the class you're
+  about to work on is common enough that the morning report now names one per
+  class. Never state a flag's state from an `os.environ.get(..., default)` line.
 - Read-only prod SQL: `/admin/sql?key=$ADMIN_KEY` (SELECT only).
 - `/admin/digest-audit`, `/admin/inspect-emails`, `/admin/edit-item`,
   `/admin/hide-item`, `/admin/unhide-item` — your primary repair toolkit.
@@ -113,7 +121,14 @@ commit locally and hold the push — don't wait idle, start the next item.
 
 ## Definition of done for a session run
 
-`docs/qa/REPEAT_OFFENDERS.md` has no briefs older than 1 day, and you've
+`/admin/qa/findings` has no open finding older than 1 day, and you've
 checked the current morning report's FOUND LAST NIGHT section for anything
 worth a same-day fix. If the queue is genuinely empty, say so in your summary
 and stop — don't invent work.
+
+**Read that bar in CLASSES, not rows.** The queue stood at 312 open findings on
+2026-08-10, and a session that measures itself in rows cleared will quit or
+start row-patching, which is the treadmill this whole setup exists to end.
+Those 312 are on the order of eight root causes. Clearing the top class is a
+good night's work even though the row count barely moves, and the row count
+falling without a class fix is a warning sign, not progress.
