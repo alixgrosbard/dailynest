@@ -113,12 +113,14 @@ DEFAULT_BUDGET_MIN = 90
 # inside an admin view (web_server.py), so this is a module-level constant here.
 # USD per million tokens.
 PRICE_PER_MTOK = {
-    'claude-opus-4-7': (15.0, 75.0),
+    'claude-opus-5': (5.0, 25.0),
+    'claude-opus-4-8': (5.0, 25.0),
+    'claude-opus-4-7': (5.0, 25.0),
     'claude-opus-4-1': (15.0, 75.0),
     'claude-sonnet-4-6': (3.0, 15.0),
     'claude-haiku-4-5-20251001': (1.0, 5.0),
 }
-DEFAULT_PRICE_PER_MTOK = (15.0, 75.0)   # assume the Opus grader when unknown
+DEFAULT_PRICE_PER_MTOK = (5.0, 25.0)   # assume the current Opus grader when unknown
 
 # The grader's caller tag in claude_calls. NOTE: it does not distinguish a
 # weekly run from a hand-run, so a window-scoped sum can over-count if someone

@@ -620,6 +620,9 @@ def run_september_sim(user_id, start_date, end_date,
     # distinct from the parser's sonnet-4-6) without the silent-death risk a
     # non-callable id carries here. The config.claude.sim_grader_model override
     # seam is kept exactly as A1 intended, so the grader can be moved later.
+    # (Considered moving to claude-opus-5 on 2026-08-11; deferred as an
+    # unnecessary variable to introduce the same night as the precision-batch
+    # truncation fix below — see Roadmap for the tracked follow-up.)
     grader_model = (config.get('claude', {}).get('sim_grader_model')
                     or 'claude-opus-4-7')
     # Retry model for grading: a failing grade batch is retried ONCE. By default
