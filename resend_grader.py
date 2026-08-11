@@ -64,6 +64,23 @@ RESEND_FETCH_ATTEMPTS = 2
 RESEND_FETCH_TIMEOUT_S = 15
 
 
+class GraderResponseTruncatedError(RuntimeError):
+    """The model stopped because it hit max_tokens, so its JSON never closed.
+
+    Raised BEFORE any parse attempt, because the alternative is what actually
+    happened on the first live run: every precision batch on every account
+    failed with "Unterminated string" / "Expecting ',' delimiter", which reads
+    like a flaky model and cost a Render log pull to identify as a token
+    ceiling. A truncated response is a SIZE problem with two known fixes (raise
+    max_tokens, shrink the batch) and it should say so in its own message.
+
+    An ordinary exception on purpose: _grade_with_retry catches it, retries
+    once, and on a second failure marks the batch UNMEASURED exactly like any
+    other batch failure. There is no special case, and there should not be one
+    -- a batch too big to answer is still a batch we did not measure.
+    """
+
+
 def _shift_days(date_str, days):
     """'YYYY-MM-DD' plus N days, same format."""
     d = datetime.strptime(str(date_str)[:10], '%Y-%m-%d').date()
@@ -1171,7 +1188,22 @@ DIGEST_BLOCK_CHARS = 12000
 # pass emits a full ideal list AND a per-item finding for every email in the
 # batch, and the precision pass enumerates every item a digest showed, which is
 # routinely more rows than one email's worth of extraction.
-GRADE_MAX_TOKENS = 8000
+#
+# Raised 8000 -> 16000 after the first live run, where every precision batch on
+# every account hit the ceiling mid-JSON. 16000 is deliberately the boundary
+# and not past it: above roughly that, a non-streaming call starts tripping the
+# SDK's own long-request guards, and switching these calls to streaming is a
+# much larger change than this one.
+GRADE_MAX_TOKENS = 16000
+
+# Digest BLOCKS per precision call, and deliberately NOT sim.GRADE_BATCH_SIZE.
+# Recall batches one SOURCE EMAIL per slot; precision batches a whole DELIVERED
+# DIGEST per slot, and a real digest carries ~20-25 items, each of which needs
+# its own finding in the answer. Ten digests per call is therefore an answer
+# roughly twenty times the size of ten emails' worth, which is what exhausted
+# the output budget on the first live run. Three keeps a batch's answer well
+# inside GRADE_MAX_TOKENS with room for a heavy day.
+PRECISION_GRADE_BATCH_SIZE = 3
 
 _BODY_TRUNCATION_MARKER = "\n... [middle truncated; tail preserved] ...\n"
 
@@ -1713,7 +1745,10 @@ def _default_resend_grade_batch(create_kwargs, model, client=None):
 
     if client is None:
         import anthropic
-        client = anthropic.Anthropic(timeout=120.0)
+        # 180s rather than the screen pass's 120s: this pass carries a much
+        # larger output budget, and a client-side timeout on a call that was
+        # merely slow is a second failure mode wearing the first one's face.
+        client = anthropic.Anthropic(timeout=180.0)
 
     kwargs = dict(create_kwargs)
     kwargs['model'] = model
@@ -1730,6 +1765,15 @@ def _default_resend_grade_batch(create_kwargs, model, client=None):
         _log_claude(response, caller='resend_grader', model=model)
     except Exception:
         pass
+
+    # Checked BEFORE reading content: past this point the only symptom is a
+    # JSONDecodeError somewhere in the middle of a half-written answer, which
+    # names neither the cause nor either fix. See GraderResponseTruncatedError.
+    if getattr(response, 'stop_reason', None) == 'max_tokens':
+        raise GraderResponseTruncatedError(
+            f"grader response truncated: hit max_tokens="
+            f"{kwargs['max_tokens']} on {model}. The JSON was never "
+            f"completed. Raise max_tokens or shrink the batch.")
 
     text = response.content[0].text.strip()
     if text.startswith('```'):
@@ -2316,8 +2360,8 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
     graded_blocks = []
     batches = 0
     batches_failed = 0
-    for i in range(0, len(readable), sim.GRADE_BATCH_SIZE):
-        chunk = readable[i:i + sim.GRADE_BATCH_SIZE]
+    for i in range(0, len(readable), PRECISION_GRADE_BATCH_SIZE):
+        chunk = readable[i:i + PRECISION_GRADE_BATCH_SIZE]
         lines = []
         for j, b in enumerate(chunk, 1):
             text = (b.get('text') or '').strip()
@@ -2335,7 +2379,7 @@ def grade_precision(delivered_corpus, demand_corpus, grade_batch=None,
         }
         batches += 1
         result, failed = _grade_with_retry(
-            create_kwargs, f"precision batch {i // sim.GRADE_BATCH_SIZE}",
+            create_kwargs, f"precision batch {i // PRECISION_GRADE_BATCH_SIZE}",
             grade, grader_model, retry_model, prov)
         if failed:
             batches_failed += 1
