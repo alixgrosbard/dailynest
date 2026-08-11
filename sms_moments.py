@@ -184,6 +184,31 @@ def _content_words(text: str) -> set:
             if len(w) > 2}
 
 
+# Labels that name no particular child. A value from this set is not a
+# kid claim, so it can never make two items "about different kids".
+_GENERIC_KID_LABELS = frozenset({
+    'family', 'unknown', 'both', 'kids', 'the kids', 'all', 'everyone',
+    'both kids', 'all kids', 'household', 'n/a', 'none'})
+
+
+def _kid_set(kid: str) -> set:
+    """The named children in a child_name value. child_name can be a raw
+    comma-joined list ("Jack,Lucie"); generic labels and blanks yield the
+    EMPTY set, which means "no claim about which child" (same convention
+    as database._kid_scope_set)."""
+    names = {n.strip().lower() for n in (kid or '').split(',')}
+    return {n for n in names if n and n not in _GENERIC_KID_LABELS}
+
+
+def _different_kids(a: dict, b: dict) -> bool:
+    """True only when both items name children AND share none. An empty
+    (generic/unknown) side is never "different" — it may well BE the other
+    kid, and collapsing a generic twin into a named one is the behavior
+    the dedup rules were written for."""
+    ka, kb = _kid_set(a.get('kid')), _kid_set(b.get('kid'))
+    return bool(ka and kb and ka.isdisjoint(kb))
+
+
 def _consolidate(items: list) -> list:
     """Collapse multiple extracted rows about the same real-world thing to
     ONE text-worthy item (backtest 2026-07-11 findings: a tuition email
@@ -197,34 +222,43 @@ def _consolidate(items: list) -> list:
       2. Same normalized text -> one item (duplicate extraction rows).
       3. Word-containment overlap >= 0.6 -> one item (action vs event
          phrasings of the same thing, e.g. 'Dress Lucie ... for Favorite
-         Team Day' vs 'Favorite Team Day (Theme Day Week 2)')."""
+         Team Day' vs 'Favorite Team Day (Theme Day Week 2)').
+
+    NONE of the three rules applies to two items that name DIFFERENT
+    children (2026-08-11: one Jr Olympics email assigned Lucie to the
+    white team and Jack to the green team; both landed on the same Gmail
+    thread with near-identical titles, so rules 1 and 3 each independently
+    deleted Jack and the night's text named one kid of two). Every rule
+    here answers "is this the same obligation said twice" — and one
+    obligation per child is two obligations, whatever it arrived on. A
+    per-kid twin is the one shape where a duplicate costs a sentence and a
+    drop costs a child, so the kid check runs first and wins."""
     survivors = []
-    seen_sources, seen_threads, seen_norms = set(), set(), set()
     for i in items:
         src = i.get('source') or ''
-        if src and src in seen_sources:
-            continue
         thread = i.get('thread') or ''
-        if thread and thread in seen_threads:
-            continue
         norm = _clean(i['text']).lower()
-        if norm in seen_norms:
-            continue
         words = _content_words(i['text'])
-        overlaps = False
+        duplicate = False
         for s in survivors:
+            if _different_kids(i, s):
+                continue
+            if src and src == (s.get('source') or ''):
+                duplicate = True
+                break
+            if thread and thread == (s.get('thread') or ''):
+                duplicate = True
+                break
+            if norm == _clean(s['text']).lower():
+                duplicate = True
+                break
             s_words = _content_words(s['text'])
             smaller = min(len(words), len(s_words)) or 1
             if len(words & s_words) / smaller >= 0.6:
-                overlaps = True
+                duplicate = True
                 break
-        if overlaps:
+        if duplicate:
             continue
-        if src:
-            seen_sources.add(src)
-        if thread:
-            seen_threads.add(thread)
-        seen_norms.add(norm)
         survivors.append(i)
     return survivors
 

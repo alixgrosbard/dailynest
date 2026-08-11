@@ -710,6 +710,103 @@ def test_qualify_keeps_distinct_items_from_distinct_emails():
     assert len(items) == 2
 
 
+def test_per_kid_twins_on_one_thread_both_survive():
+    """2026-08-11 live defect: ONE Jr Olympics email gave Lucie the white
+    team and Jack the green team. Both rows carried the same thread_id and
+    near-identical titles, so the thread rule and the 0.6 overlap rule each
+    independently deleted Jack — the morning report and the night's text
+    named one child of two."""
+    actions = [
+        {'task': 'Dress Lucie in WHITE for Jr Olympics at Ramapo Country '
+                 'Day Camp (Team Woody)',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Lucie',
+         'item_id': 'a1', 'item_type': 'action',
+         'source_email_id': 'em1', 'thread_id': 'thread-jr-olympics'},
+        {'task': 'Dress Jack in GREEN for Jr Olympics at Ramapo Country '
+                 'Day Camp (Team Buzz)',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+         'item_id': 'a2', 'item_type': 'action',
+         'source_email_id': 'em2', 'thread_id': 'thread-jr-olympics'},
+    ]
+    items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+    assert [i['kid'] for i in items] == ['Lucie', 'Jack']
+    body = sms_moments.build_moment_text(items)
+    assert 'WHITE' in body and 'GREEN' in body
+
+
+def test_per_kid_twins_from_one_email_both_survive():
+    """Same class, single source email (the rule-1 half of the same
+    defect): two kids, two colors, one message."""
+    actions = [
+        {'task': 'Send Maya in her red team shirt for Field Day',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Maya',
+         'item_id': 'a1', 'item_type': 'action',
+         'source_email_id': 'em1', 'thread_id': 'th1'},
+        {'task': 'Send Owen in his blue team shirt for Field Day',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Owen',
+         'item_id': 'a2', 'item_type': 'action',
+         'source_email_id': 'em1', 'thread_id': 'th1'},
+    ]
+    items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+    assert len(items) == 2
+
+
+def test_generic_kid_label_still_collapses_into_named_twin():
+    """The kid guard must not become a dedup hole. Family/Unknown/blank
+    name no child, so a generic twin of a named item is still ONE
+    obligation and still collapses (it may well BE that child)."""
+    for label in ('Family', 'Unknown', '', 'Both'):
+        actions = [
+            {'task': 'Pay the $326.09 ECFS balance for Jack',
+             'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack',
+             'item_id': 'a1', 'item_type': 'action',
+             'source_email_id': 'em1', 'thread_id': 'th-ecfs'},
+            {'task': 'Pay the $326.09 ECFS balance',
+             'created_at': '2020-01-01 00:00:00', 'child_name': label,
+             'item_id': 'a2', 'item_type': 'action',
+             'source_email_id': 'em2', 'thread_id': 'th-ecfs'},
+        ]
+        items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+        assert len(items) == 1, label
+
+
+def test_overlapping_kid_lists_still_collapse():
+    """'Jack,Lucie' overlaps 'Lucie' — that is the same event said twice,
+    not one obligation per child. Unchanged behavior."""
+    actions = [
+        {'task': 'Dress Lucie in her favorite team jersey for Favorite '
+                 'Team Day at Ramapo Country Day Camp',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Lucie',
+         'item_id': 'a1', 'item_type': 'action', 'source_email_id': 'em1'},
+    ]
+    events = [
+        {'title': 'Favorite Team Day (Theme Day Week 2)',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Jack,Lucie',
+         'event_id': 'e1', 'source_email_id': 'em2'},
+    ]
+    items = sms_moments.qualify_items(events, actions, '2026-01-01 00:00:00')
+    assert len(items) == 1
+
+
+def test_same_kid_shredded_task_still_collapses():
+    """One kid, one obligation shredded across a thread: still one item.
+    The guard only fires when the two rows name DIFFERENT children."""
+    actions = [
+        {'task': 'Dress Lucie in WHITE for Jr Olympics at Ramapo Country '
+                 'Day Camp (Team Woody)',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'Lucie',
+         'item_id': 'a1', 'item_type': 'action',
+         'source_email_id': 'em1', 'thread_id': 'th1'},
+        {'task': 'Dress Lucie in WHITE for Jr Olympics at Ramapo Country '
+                 'Day Camp',
+         'created_at': '2020-01-01 00:00:00', 'child_name': 'lucie',
+         'item_id': 'a2', 'item_type': 'action',
+         'source_email_id': 'em2', 'thread_id': 'th1'},
+    ]
+    items = sms_moments.qualify_items([], actions, '2026-01-01 00:00:00')
+    assert len(items) == 1
+
+
 def test_copy_long_task_leads_with_deadline():
     """Long tasks garbled with mid-sentence 'tonight' (2026-06-21 backtest:
     '...verify your cell number tonight. It's due...'). Lead with the

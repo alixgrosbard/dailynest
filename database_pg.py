@@ -7739,7 +7739,8 @@ class PostgresDatabase:
                     "created_at, source_email_id, thread_id "
                     "FROM pending_events WHERE user_id = %s "
                     "AND date(start_time) = %s "
-                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL "
+                    "ORDER BY created_at, event_id",
                     (user_id, date_str))
                 rows = cursor.fetchall()
             return [dict(r) for r in rows]
@@ -7758,7 +7759,8 @@ class PostgresDatabase:
                     "created_at, source_email_id, thread_id "
                     "FROM action_items WHERE user_id = %s "
                     "AND date(deadline) = %s AND done = 0 "
-                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL "
+                    "ORDER BY created_at, item_id",
                     (user_id, date_str))
                 rows = cursor.fetchall()
             return [dict(r) for r in rows]
