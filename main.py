@@ -3917,6 +3917,63 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[membership-org] filter skipped (non-fatal): {_e}")
 
+                # (B4.6) Adult civic / electoral content (civic_content.py).
+                # A town newsletter minted "submit candidate nomination
+                # paperwork before the extended deadline" as a dated personal
+                # to-do on a customer's account (2026-08-11), and the SMS layer
+                # texted it to her as due tomorrow. Nobody in that household is
+                # running for office. Same recoverable shape as B4 above
+                # (reason 'adult_civic' → Hidden footer, one tap back), same
+                # shadow-first discipline: CIVIC_CONTENT_FILTER defaults OFF,
+                # so until it is flipped this logs what it WOULD hide and hides
+                # nothing. Fail-open: any error leaves parsed_data as-is.
+                try:
+                    import civic_content as _cc
+                    _clive = _cc.filter_enabled()
+                    try:
+                        _ckids = [c.get('name') for c in
+                                  (db.get_user_children(user_id) or []) if c.get('name')]
+                    except Exception:
+                        _ckids = []
+                    for _ckey, _c_is_event in (
+                        ('events', True), ('coming_up', True),
+                        ('action_items', False), ('items_to_bring', False),
+                    ):
+                        _clst = parsed_data.get(_ckey)
+                        if not (isinstance(_clst, list) and _clst):
+                            continue
+                        _ckept, _cdrop = _cc.evaluate(_clst, _ckids)
+                        if not _cdrop:
+                            continue
+                        _ct = '; '.join(
+                            str(x.get('title') or x.get('task') or x.get('item') or '')[:60]
+                            for x in _cdrop)
+                        print(f"[civic-content] {'HIDE' if _clive else 'SHADOW'} "
+                              f"{len(_cdrop)} {_ckey} for {user.get('email')}: {_ct}")
+                        if not _clive:
+                            continue  # shadow: log only, drop nothing
+                        for _cit in _cdrop:
+                            _cpid = (_cit.get('event_id') or _cit.get('_action_id')
+                                     or _cit.get('item_id') or '')
+                            if not _cpid:
+                                _ckept.append(_cit)  # no id → can't recover → keep
+                                continue
+                            try:
+                                _cok = (db.mark_event_hidden(user_id, _cpid, 'adult_civic')
+                                        if _c_is_event
+                                        else db.mark_action_hidden(user_id, _cpid, 'adult_civic'))
+                                # False = stale id, or a row the parent already
+                                # RECOVERED from the footer. Either way we can't
+                                # make this recoverable, so we never drop it.
+                                if not _cok:
+                                    _ckept.append(_cit)
+                            except Exception as _ch:
+                                _ckept.append(_cit)  # mark failed → keep, never lose
+                                print(f"[civic-content] mark_hidden failed {_cpid}: {_ch}")
+                        parsed_data[_ckey] = _ckept
+                except Exception as _e:
+                    print(f"[civic-content] pass skipped (non-fatal): {_e}")
+
                 # (B4.5) Camp week-authority contradiction guard (Aug 1 punch
                 # list Fix 2, allisonrothbart). A camp-wide weekly newsletter
                 # ("Week 6 Spirit Day") stamps its OWN season week-count onto
