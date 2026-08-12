@@ -38920,6 +38920,17 @@ _KNOWN_FLAGS = (
     # then delete the flag and make both restores unconditional.
     ('RERENDER_COUNT_RESTORE_ENABLED', 'bool', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
+    # Default OFF (grade_utils._sibling_rescue_school_text_enabled), 2026-08-11.
+    # Additive path in the sibling-rescue digit-grade branch: rescues on the
+    # item's own text naming the sibling's school, not just on the
+    # attributed kid's registered school matching the sibling's. Fixes
+    # multi-school families where the wrongly-attributed kid's own school is
+    # not the school the item is actually about. See grade_utils.py for the
+    # Morgan Sartin anchor. Chained to GRADE_SIBLING_RESCUE_ENABLED: this
+    # flag only adds a path INSIDE that killsw's branch, so if someone flips
+    # the killsw off during an incident, this must report 'effective: false'
+    # too, not 'on' for an unreachable path.
+    ('GRADE_SIBLING_RESCUE_SCHOOL_TEXT', 'bool', 'GRADE_SIBLING_RESCUE_ENABLED'),
     ('TODO_SURFACE', 'killsw', None),
     # surface kill switches (fleet-wide since 2026-07-15; =0 restores old UI).
     # NOTE: DIGEST_NEW_LAYOUT also accepts the special value 'trio' (pilot

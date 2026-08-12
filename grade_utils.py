@@ -200,12 +200,96 @@ def _normalize_grade_token(raw: Optional[str]) -> Optional[str]:
 _ENTRY_LEVEL_TOKENS = frozenset({'pre-k', 'kindergarten', 'nursery'})
 
 
+def _normalize_school_text(s):
+    """Lowercase, collapse all non-alphanumeric runs to single spaces, strip.
+    Punctuation-insensitive so "Durham Intermediate School" matches inside
+    "...at Durham Intermediate School (5th Grade..." the same as if it were
+    followed by a period or comma."""
+    return re.sub(r'[^a-z0-9]+', ' ', (s or '').lower()).strip()
+
+
+def _school_named_in_text(school, text):
+    """True when the FULL registered school name appears, literally and in
+    order, as a substring of `text` (both normalized).
+
+    Two token-based heuristics were tried and each had a real coincidental-
+    match class: set-containment let two ordinary words satisfy "all tokens
+    present" from anywhere in unrelated prose ("Lake Forest School" ->
+    {'lake', 'forest'} matching a nature-hike description); near-adjacency
+    (tolerating a 1-word gap between tokens) was STILL satisfiable by two
+    common words landing next to each other by chance in ordinary text
+    (school/outdoor content routinely puts "lake" and "forest" adjacent
+    without either being about a school). Requiring the ENTIRE registered
+    name, in its own word order, is a materially higher bar — a title
+    coincidentally reproducing a whole multi-word name in sequence is not
+    a realistic accident. A miss (the item spells the school slightly
+    differently -- "St." for "Saint", drops the "School" suffix) fails in
+    the SAFE direction: the item just doesn't rescue, exactly like before
+    this flag existed, not a wrong reassignment.
+
+    A floor of 6 normalized characters excludes a bare short/generic name
+    ("PS 6") from ever qualifying on its own."""
+    norm_school = _normalize_school_text(school)
+    if len(norm_school) < 6:
+        return False
+    return norm_school in _normalize_school_text(text)
+
+
 def _sibling_rescue_enabled() -> bool:
     """Kill switch for the sibling-grade rescue (2026-07-18, Lucie pre-K
     incident). House kill-switch idiom: unset = ON, GRADE_SIBLING_RESCUE_ENABLED
     set to 0/false/no/off turns it off. Read at call time."""
     v = (os.environ.get('GRADE_SIBLING_RESCUE_ENABLED') or '').strip().lower()
     return v not in ('0', 'false', 'no', 'off')
+
+
+def _sibling_rescue_school_text_enabled() -> bool:
+    """Default-OFF flag (GRADE_SIBLING_RESCUE_SCHOOL_TEXT), 2026-08-11.
+
+    THE DEFECT (Morgan Sartin, live incident): the digit-grade rescue's
+    same-school proof compares the SIBLING's registered school to the
+    WRONGLY-ATTRIBUTED kid's registered school -- sib_school ==
+    attributed_school. That assumes the attributed kid's own school is
+    reliable evidence of which school the item is actually about, which
+    holds for a 2-kid, 1-school family (the Samantha R. anchor this
+    protection was built for) but breaks for a family spread across several
+    schools by grade. "Meet the Teacher at Durham Intermediate School (5th
+    Grade / 6th Grade)" was attributed to Harrison (8th, Carroll Middle
+    School); his 6th-grade sibling Brady is registered at Durham
+    Intermediate School -- the school named IN THE TITLE -- but the rescue
+    never fires because Harrison's own school doesn't match Brady's. The
+    item hid instead of routing to the kid it obviously names.
+
+    ON adds ONE additional path into _rescuable's digit-grade branch: if the
+    item's own title/description TEXT literally names the candidate
+    sibling's FULL registered school (_school_named_in_text -- the entire
+    name, in order, as a substring of the text), that is direct textual
+    evidence and does not need the attributed kid's school to agree at all.
+    This is a literal whole-name match, not a token/keyword heuristic --
+    two rounds of token-based approaches (bag-of-words containment, then
+    near-adjacency with a tolerance gap) each had a real false-positive
+    class where ordinary words coincidentally satisfied the check without
+    the text actually naming the school; requiring the complete name in
+    sequence closes that (see _school_named_in_text for the history). The
+    existing sib_school == attributed_school path is UNCHANGED and still
+    fires on its own -- this is additive, not a replacement, so the
+    Samantha R. anchor (a generic "1st Grade" notice that names no school in
+    its own text) still keeps its protection: no textual evidence, no new
+    rescue path, falls through exactly as before.
+
+    OFF = byte-identical: no text match attempted, _rescuable behaves
+    exactly as it did before this flag existed.
+
+    Read at call time. Chained to GRADE_SIBLING_RESCUE_ENABLED in the
+    /admin/flags registry (web_server.py) -- this only adds a path inside a
+    branch that killsw already gates, so reporting 'effective: false' when
+    the killsw is off is correct, not a chain that could hide a live path.
+
+    SUNSET: retire once ON two clean weeks with no rise in wrong-kid
+    sibling-rescue reattribution on /admin/digest-audit, then fold the
+    text-match path into the unconditional branch and delete the flag."""
+    v = (os.environ.get('GRADE_SIBLING_RESCUE_SCHOOL_TEXT') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
 
 
 def _normalize_grade_token_rescue(raw) -> Optional[str]:
@@ -1128,8 +1212,22 @@ def apply_grade_mismatch_guard(
                 if tok in _ENTRY_LEVEL_TOKENS:
                     return True
                 sib_school = norm_kid_schools.get(disp.strip().lower(), '')
-                return bool(sib_school and attributed_school
-                            and sib_school == attributed_school)
+                if sib_school and attributed_school and sib_school == attributed_school:
+                    return True
+                # GRADE_SIBLING_RESCUE_SCHOOL_TEXT (default OFF): a
+                # multi-school family's own attributed-kid school is not
+                # reliable proof when the item's TEXT directly names the
+                # sibling's school instead (Morgan Sartin: "Durham
+                # Intermediate School" in the title, Brady registered
+                # there, Harrison wrongly attributed and at a different
+                # school entirely). Additive to the check above, not a
+                # replacement -- a generic notice naming no school in its
+                # own text still falls through unrescued.
+                if sib_school and _sibling_rescue_school_text_enabled():
+                    blob = f"{title} {it.get('description') or ''}"
+                    if _school_named_in_text(sib_school, blob):
+                        return True
+                return False
 
             matches = sorted({disp for disp, tok in rescue_kid_tokens
                               if _rescuable(disp, tok)})
