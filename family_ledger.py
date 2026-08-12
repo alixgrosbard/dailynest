@@ -44,6 +44,7 @@ LEDGER_WRITE_ENABLED — all default OFF, all chained to the master in
 
 import json
 import re
+from email.utils import parsedate_to_datetime
 
 from sender_utils import (extract_domain, is_personal_domain,
                           is_platform_domain)
@@ -55,7 +56,7 @@ __all__ = [
     'registrable_root', 'org_key_for', 'ledger_orgs_for_email',
     'org_names_from_entries', 'kids_bound_to_org',
     'family_uses_org_entries', 'augment_children_with_ledger',
-    'kid_names_confirmed_in_text',
+    'kid_names_confirmed_in_text', 'parse_evidence_date',
     'EVIDENCE_CLASSIFIER_PROMPT', 'build_classifier_input',
     'parse_classifier_verdicts', 'classify_evidence',
 ]
@@ -100,6 +101,29 @@ _NAME_KEY_STOPWORDS = frozenset({
     'news', 'update', 'updates', 'reminder', 'reminders',
     'digest', 'bulletin', 'notice', 'notices', 'email', 'emails',
 })
+
+
+def parse_evidence_date(raw):
+    """Normalize a Gmail message's raw Date header (RFC 2822, e.g.
+    'Sun, 02 Aug 2026 18:37:48 +0000 (UTC)') into an ISO 8601 string for
+    evidence_date. Both call sites (smart_scanner.py, family_ledger_lookback.py)
+    used to pass the header straight through unparsed -- SQLite's dynamic
+    typing stored it silently, but a real TIMESTAMP column rejects it outright
+    (found 2026-08-11 as 140 skipped family_ledger rows in a Postgres
+    rehearsal backfill, all failing on the trailing '(UTC)'/'(EDT)'/etc.
+    zone-name suffix that parsedate_to_datetime handles but Postgres's
+    parser doesn't). Never raises -- an evidence row with no date is fine
+    (the column is nullable and nothing sorts on it), a row silently dropped
+    at insert time is not."""
+    if not raw:
+        return None
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt is None:
+            return None
+        return dt.isoformat()
+    except Exception:  # noqa: BLE001 — module contract is "never raises"
+        return None
 
 
 def _org_name_tokens(name):

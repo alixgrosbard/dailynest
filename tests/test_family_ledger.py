@@ -437,4 +437,32 @@ class TestStrengthConstants:
     def test_enrollment_grade_set(self):
         assert fl.ENROLLMENT_GRADE_KINDS == {
             "payment", "registration", "waiver", "assignment"}
+
+
+class TestParseEvidenceDate:
+    """smart_scanner.py and family_ledger_lookback.py both used to pass a
+    Gmail message's raw Date header straight into evidence_date. SQLite's
+    dynamic typing stored it silently; found 2026-08-11 as 140 rows a
+    Postgres rehearsal backfill couldn't insert -- a real TIMESTAMP column
+    rejects the trailing zone-name suffix ('(UTC)', '(EDT)', ...) that
+    RFC 2822 allows."""
+
+    def test_parses_the_four_real_failing_specimens(self):
+        cases = {
+            "Sun, 02 Aug 2026 18:37:48 +0000 (UTC)": "2026-08-02T18:37:48+00:00",
+            "Tue, 28 Jul 2026 21:17:45 -0500 (CDT)": "2026-07-28T21:17:45-05:00",
+            "Mon, 3 Aug 2026 13:31:57 -0400 (EDT)": "2026-08-03T13:31:57-04:00",
+            "Sat, 8 Aug 2026 01:52:27 +0000 (GMT)": "2026-08-08T01:52:27+00:00",
+        }
+        for raw, expected in cases.items():
+            assert fl.parse_evidence_date(raw) == expected
+
+    def test_none_and_empty_stay_none(self):
+        assert fl.parse_evidence_date(None) is None
+        assert fl.parse_evidence_date("") is None
+
+    def test_garbage_fails_closed_not_raises(self):
+        assert fl.parse_evidence_date("not a date at all") is None
+        assert fl.parse_evidence_date(12345) is None
+        assert fl.parse_evidence_date({"not": "a string"}) is None
         assert "mention" not in fl.ENROLLMENT_GRADE_KINDS

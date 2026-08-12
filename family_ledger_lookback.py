@@ -245,7 +245,7 @@ def lookback_for_user(
                         evidence_email_id=em.get('id') or None,
                         evidence_subject=(em.get('subject') or '')[:300],
                         evidence_sender=(em.get('sender') or '')[:300],
-                        evidence_date=em.get('date'),
+                        evidence_date=fl.parse_evidence_date(em.get('date')),
                         kid_name=kid, source='lookback'):
                     written += 1
             except Exception as e:              # noqa: BLE001
