@@ -30408,6 +30408,122 @@ def admin_camp_unhide_sweep():
     })
 
 
+@app.route('/admin/civic-sweep')
+def admin_civic_sweep():
+    """RETROACTIVE cleanup for adult civic / electoral content (2026-08-11).
+
+    The go-forward pass lives in the digest pipeline behind CIVIC_CONTENT_FILTER;
+    this is the one-shot that clears what is ALREADY stored, because a flag only
+    changes what happens next and the rows sitting in customers' accounts today
+    are what reaches their digest tonight (and, if dated tomorrow, their phone).
+
+    Same decision function as the pipeline pass (civic_content.should_hide), so
+    the sweep and the live filter can never disagree about what this class is.
+    Every hide is RECOVERABLE (reason 'adult_civic' → Hidden footer, one tap
+    back), and mark_*_hidden refuses dismissed and user-kept rows, so this can
+    never override a parent's own choice.
+
+    DRY-RUN by default — it prints every row it would touch, with the user it
+    belongs to, so the list can be eyeballed BEFORE anything moves.
+
+      /admin/civic-sweep?key=...                          -> dry run, all users
+      /admin/civic-sweep?key=...&user=a@b.com             -> dry run, one user
+      /admin/civic-sweep?key=...&days=365                 -> widen the window
+      /admin/civic-sweep?key=...&execute=1                -> hide them
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import civic_content as _cc
+    user_email = (request.args.get('user') or '').strip().lower()
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        days = max(1, min(int(request.args.get('days') or 180), 3650))
+    except (TypeError, ValueError):
+        days = 180
+    from datetime import datetime as _dt, timedelta as _td
+    cutoff = (_dt.utcnow() - _td(days=days)).strftime('%Y-%m-%d %H:%M:%S')
+    db = Database()
+    only_uid = None
+    if user_email:
+        _u = db.get_user_by_email(user_email)
+        if not _u:
+            return {'error': f'no user for {user_email}'}, 404
+        only_uid = _u['id']
+
+    import sqlite3 as _sq
+    emails, kids_by_uid, matches = {}, {}, []
+    with db._connection() as conn:
+        conn.row_factory = _sq.Row
+        cur = conn.cursor()
+        for r in cur.execute("SELECT id, email FROM users").fetchall():
+            emails[r['id']] = r['email']
+        for r in cur.execute(
+                "SELECT user_id, name FROM children WHERE name IS NOT NULL"
+        ).fetchall():
+            kids_by_uid.setdefault(r['user_id'], []).append(r['name'])
+        for kind, sql in (
+            ('event',
+             "SELECT user_id, event_id AS id, title, description, "
+             "source_subject, activity_type, start_time AS when_ "
+             "FROM pending_events WHERE dismissed_at IS NULL "
+             "AND hidden_at IS NULL AND created_at >= ?"),
+            ('action',
+             "SELECT user_id, item_id AS id, task, source_subject, "
+             "activity_type, deadline AS when_ FROM action_items "
+             "WHERE dismissed_at IS NULL AND hidden_at IS NULL AND done = 0 "
+             "AND created_at >= ?"),
+        ):
+            for r in cur.execute(sql, (cutoff,)).fetchall():
+                row = dict(r)
+                if only_uid and row['user_id'] != only_uid:
+                    continue
+                if not _cc.should_hide(row, kids_by_uid.get(row['user_id'], [])):
+                    continue
+                matches.append({
+                    'kind': kind,
+                    'user': emails.get(row['user_id'], row['user_id']),
+                    'user_id': row['user_id'],
+                    'id': row['id'],
+                    'text': (row.get('title') or row.get('task') or '')[:160],
+                    'when': row.get('when_'),
+                })
+
+    hidden, refused = 0, []
+    if execute:
+        for m in matches:
+            try:
+                ok = (db.mark_event_hidden(m['user_id'], m['id'], 'adult_civic')
+                      if m['kind'] == 'event'
+                      else db.mark_action_hidden(m['user_id'], m['id'], 'adult_civic'))
+                if ok:
+                    hidden += 1
+                else:
+                    refused.append(m['id'])
+            except Exception as e:                       # noqa: BLE001
+                refused.append(f"{m['id']}:{type(e).__name__}")
+
+    per_user = {}
+    for m in matches:
+        per_user[m['user']] = per_user.get(m['user'], 0) + 1
+    return jsonify({
+        'dry_run': not execute,
+        'window_days': days,
+        'scope': user_email or 'all users',
+        'matched': len(matches),
+        'per_user': per_user,
+        'rows': matches,
+        'hidden': hidden,
+        'refused': refused,
+        'note': ('add &execute=1 to hide these recoverably (Hidden footer)'
+                 if not execute else
+                 'hidden with reason adult_civic; recoverable from the '
+                 'digest Hidden footer or /admin/unhide-item'),
+    })
+
+
 @app.route('/admin/unhide-item')
 def admin_unhide_item():
     """Generic single-row unhide — clears hidden_at on ONE event or action so a

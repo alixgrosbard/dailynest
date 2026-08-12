@@ -1081,6 +1081,85 @@ def test_nothing_is_counted_missing_when_the_grader_answered_in_full():
     assert out['emails_missing_grader_row'] == 0
 
 
+def _shown(title, date='2026-09-08', kid='Robin', kind='event'):
+    return {'title': title, 'date': date, 'kid': kid, 'kind': kind}
+
+
+def test_a_digest_the_grader_skipped_in_a_good_batch_is_counted():
+    """Precision's mirror of the recall counter above. The batch succeeded and
+    the grader answered for one of two digests; the second entered graded_blocks
+    with no shown items and no findings, so whatever it actually showed her
+    never reached the precision denominator, indistinguishable until now from a
+    digest read and found empty."""
+    rec = Recorder({'digests': [digest_row(
+        1, shown=[_shown('Picture Day')], findings=[finding('OK')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Picture Day Sept 8'),
+                   block(2, '2026-09-05', 'Bake sale Sept 9')]),
+        demand([src('m1', 'Picture Day', 'Sept 8.')]), grade_batch=rec)
+    assert out['grading_status'] == 'ok'
+    assert out['blocks_graded'] == 2
+    assert out['blocks_missing_grader_row'] == 1
+    assert out['summary']['blocks_missing_grader_row'] == 1
+    # The OTHER counter must stay clean: a missing row's items are charged
+    # once, to the counter above, and never again here.
+    assert out['shown_items_missing_findings'] == 0
+
+
+def test_shown_items_the_grader_listed_but_never_judged_are_counted():
+    """The under-answer that moves the number the FLATTERING way. Three shown
+    items, one finding: _aggregate walks findings, so the two unjudged items
+    are neither hits nor failures. They vanish from the denominator while
+    item_hits stands still, and precision reads 1.0 off a digest two thirds of
+    which nobody graded."""
+    rec = Recorder({'digests': [digest_row(
+        1,
+        shown=[_shown('Picture Day'), _shown('Bake sale'),
+               _shown('Soccer practice')],
+        findings=[finding('OK')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Picture Day. Bake sale. Soccer.')]),
+        demand([src('m1', 'Picture Day', 'Sept 8.')]), grade_batch=rec)
+    assert out['shown_items_missing_findings'] == 2
+    assert out['summary']['shown_items_missing_findings'] == 2
+    assert out['blocks_missing_grader_row'] == 0
+    # The inflation the counter exists to expose, asserted rather than
+    # described: one graded item, one hit, a perfect score over a third of it.
+    assert out['summary']['surfaced_items'] == 1
+    assert out['summary']['precision'] == 1.0
+
+
+def test_a_fully_answered_precision_batch_trips_neither_counter():
+    rec = Recorder({'digests': [
+        digest_row(1, shown=[_shown('Picture Day')],
+                   findings=[finding('OK')]),
+        digest_row(2, shown=[_shown('Bake sale')],
+                   findings=[finding('OK'), finding('EXTRA_ITEM', 'noise')]),
+    ]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'Picture Day'),
+                   block(2, '2026-09-05', 'Bake sale')]),
+        demand([src('m1', 'Picture Day', 'Sept 8.')]), grade_batch=rec)
+    assert out['blocks_missing_grader_row'] == 0
+    assert out['shown_items_missing_findings'] == 0
+
+
+def test_the_shortfall_is_measured_before_extras_are_downgraded():
+    """_downgrade_unsupportable_extras rewrites EXTRA_ITEM findings that EXIST.
+    It has nothing to say about findings the grader never returned, so the
+    shortfall is taken against the raw answer and a run whose evidence was
+    incomplete reports the same hole as one whose evidence was whole."""
+    rec = Recorder({'digests': [digest_row(
+        1, shown=[_shown('A'), _shown('B'), _shown('C')],
+        findings=[finding('EXTRA_ITEM', 'no source email')])]})
+    out = rg.grade_precision(
+        delivered([block(1, '2026-09-04', 'A. B. C.')]),
+        demand([src('m1', 'S', 'B')]), grade_batch=rec,
+        screened_out_count=12)
+    assert out['extra_items_downgraded'] == 1
+    assert out['shown_items_missing_findings'] == 2
+
+
 # ---------------------------------------------------------------------------
 # The A1 refusal costs nothing
 # ---------------------------------------------------------------------------
@@ -1115,6 +1194,20 @@ def test_an_a1_refusal_spends_no_grading_budget_on_either_pass(monkeypatch):
     assert p['blocks_graded'] == 0
 
 
+def test_a_refused_precision_run_still_carries_both_under_answer_counters(
+        monkeypatch):
+    """Same summary SHAPE as a graded run, which is the whole point of the
+    blanked dict: a downstream reader that pulls these keys off a refused run
+    gets an honest 0 rather than a KeyError or a silently absent number."""
+    monkeypatch.setattr(rg, '_resolve_grader_models', _refusing_resolve)
+    p = rg.grade_precision(delivered([block(1, '2026-09-04', 'x')]),
+                           demand([src('m1', 'S', 'B')]),
+                           grade_batch=Recorder({}))
+    for key in ('blocks_missing_grader_row', 'shown_items_missing_findings'):
+        assert p[key] == 0
+        assert p['summary'][key] == 0
+
+
 def test_a_refused_window_still_returns_the_whole_shape(monkeypatch):
     """Stage 3 reads this dict off a refused run too, so the keys it assembles
     the report from must all be there."""
@@ -1138,15 +1231,17 @@ def test_a_refused_window_still_returns_the_whole_shape(monkeypatch):
 # ---------------------------------------------------------------------------
 
 class _FakeMsg:
-    def __init__(self, text):
+    def __init__(self, text, stop_reason='end_turn'):
         self.content = [type('B', (), {'text': text})()]
         self.usage = type('U', (), {'input_tokens': 10, 'output_tokens': 5})()
         self.model = 'fake'
+        self.stop_reason = stop_reason
 
 
 class _FakeClient:
-    def __init__(self, text):
+    def __init__(self, text, stop_reason='end_turn'):
         self.text = text
+        self.stop_reason = stop_reason
         self.kwargs = None
 
     class _Messages:
@@ -1155,7 +1250,7 @@ class _FakeClient:
 
         def create(self, **kwargs):
             self.outer.kwargs = kwargs
-            return _FakeMsg(self.outer.text)
+            return _FakeMsg(self.outer.text, self.outer.stop_reason)
 
     @property
     def messages(self):
@@ -1220,6 +1315,154 @@ def test_the_grade_pass_borrows_the_sims_scoring_math_rather_than_copying_it():
     for banned in ('TRAY_HIT_WEIGHT =', 'def _canonical_item_key',
                    'def _window_item_outcomes'):
         assert banned not in inspect.getsource(rg)
+
+
+# ---------------------------------------------------------------------------
+# Output-budget exhaustion: the first live run's actual failure
+# ---------------------------------------------------------------------------
+
+class _NoContentMsg:
+    """A truncated response whose content is unreadable on purpose. If the
+    stop_reason check ever moves below the content read, this fixture turns the
+    test red with an AttributeError instead of quietly still passing."""
+
+    def __init__(self):
+        self.content = None
+        self.usage = type('U', (), {'input_tokens': 10, 'output_tokens': 5})()
+        self.model = 'fake'
+        self.stop_reason = 'max_tokens'
+
+
+class _TruncatingClient:
+    def __init__(self):
+        self.kwargs = None
+
+    class _Messages:
+        def __init__(self, outer):
+            self.outer = outer
+
+        def create(self, **kwargs):
+            self.outer.kwargs = kwargs
+            return _NoContentMsg()
+
+    @property
+    def messages(self):
+        return self._Messages(self)
+
+
+def test_a_max_tokens_stop_raises_a_named_error_before_anything_is_parsed():
+    """The live symptom was 'Unterminated string' on every precision batch,
+    which reads as a flaky model and took a log pull to identify as a token
+    ceiling. It should name itself."""
+    with pytest.raises(rg.GraderResponseTruncatedError) as exc:
+        rg._default_resend_grade_batch(
+            {'system': [{'type': 'text', 'text': 'r'}],
+             'messages': [{'role': 'user', 'content': 'b'}]},
+            'claude-opus-4-7', client=_TruncatingClient())
+    msg = str(exc.value)
+    assert 'claude-opus-4-7' in msg
+    assert str(rg.GRADE_MAX_TOKENS) in msg
+    assert 'truncated' in msg
+
+
+def test_a_normal_stop_reason_still_parses(monkeypatch):
+    """The happy path is untouched: only stop_reason == max_tokens diverts."""
+    client = _FakeClient(json.dumps({'digests': [digest_row(1)]}),
+                         stop_reason='end_turn')
+    out = rg._default_resend_grade_batch(
+        {'system': [{'type': 'text', 'text': 'r'}],
+         'messages': [{'role': 'user', 'content': 'b'}]},
+        'claude-opus-4-7', client=client)
+    assert out['digests'][0]['digest_index'] == 1
+
+
+def test_the_output_budget_is_16k_and_actually_reaches_the_request():
+    """Asserting the constant alone would pass even if the kwarg stopped being
+    sent, which is the half of this that matters."""
+    assert rg.GRADE_MAX_TOKENS == 16000
+    client = _FakeClient(json.dumps({'emails': []}))
+    rg._default_resend_grade_batch(
+        {'system': [{'type': 'text', 'text': 'r'}],
+         'messages': [{'role': 'user', 'content': 'b'}]},
+        'claude-opus-4-7', client=client)
+    assert client.kwargs['max_tokens'] == 16000
+
+
+def test_the_grade_client_gets_the_longer_timeout(monkeypatch):
+    """Only exercised when no client is injected, which is the production
+    path."""
+    import anthropic
+    seen = {}
+
+    class _Stub:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        @property
+        def messages(self):
+            outer = self
+
+            class _M:
+                def create(self, **kwargs):
+                    return _FakeMsg(json.dumps({'emails': []}))
+            return _M()
+
+    monkeypatch.setattr(anthropic, 'Anthropic', _Stub)
+    rg._default_resend_grade_batch(
+        {'system': [{'type': 'text', 'text': 'r'}],
+         'messages': [{'role': 'user', 'content': 'b'}]},
+        'claude-opus-4-7')
+    assert seen['timeout'] == 180.0
+
+
+def test_precision_batches_digest_blocks_at_its_own_smaller_constant():
+    """A digest block is not a source email: one carries ~20-25 items, each
+    needing its own finding, so precision cannot share recall's per-email batch
+    size. Seven blocks is one call at the sim's 10 and three at ours."""
+    assert rg.PRECISION_GRADE_BATCH_SIZE < sim.GRADE_BATCH_SIZE
+    blocks = [block(i, '2026-09-04', f'Item {i}') for i in range(1, 8)]
+    rec = Recorder({'digests': []})
+    rg.grade_precision(delivered(blocks), demand([src('m1', 'S', 'B')]),
+                       grade_batch=rec)
+    assert len(rec.calls) == 3
+
+
+def test_recall_still_batches_source_emails_at_the_sims_constant():
+    """Regression guard on the fix above: precision shrank, recall did not.
+    Thirteen emails is two calls at 10 and five at 3."""
+    emails = [src(f'm{i}', 'S', 'B') for i in range(sim.GRADE_BATCH_SIZE + 3)]
+    rec = Recorder(recall_response())
+    rg.grade_recall(demand(emails), delivered([block(1, '2026-09-04', 'x')]),
+                    grade_batch=rec)
+    assert len(rec.calls) == 2
+
+
+def test_a_truncated_batch_fails_the_run_like_any_other_batch_failure():
+    """The new exception gets NO special handling: retried once, then the batch
+    is UNMEASURED and the headline blanks. Same contract as
+    test_precision_failure_also_blanks_and_flags, retargeted."""
+    calls = []
+
+    def truncating(create_kwargs, model):
+        calls.append(model)
+        raise rg.GraderResponseTruncatedError('hit max_tokens=16000')
+
+    out = rg.grade_precision(delivered([block(1, '2026-09-04', 'x')]),
+                             demand([src('m1', 'S', 'B')]),
+                             grade_batch=truncating)
+    assert len(calls) == 2                     # primary + the one retry
+    assert out['grading_status'] == 'failed'
+    assert out['batches_failed'] == 1
+    assert out['summary']['precision'] is None
+    assert out['grader']['grader_error'].startswith(
+        'GraderResponseTruncatedError')
+
+
+def test_the_grade_retry_catches_broadly_enough_for_the_new_error():
+    """Belt and braces on the line above: the retry machinery was not widened
+    for this, it was already broad, and it must stay that way."""
+    import inspect
+    assert 'except Exception' in inspect.getsource(rg._grade_with_retry)
 
 
 def test_the_grader_does_not_reuse_the_parsers_truncation_window():

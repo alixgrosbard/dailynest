@@ -18901,7 +18901,8 @@ class Database:
                     "created_at, source_email_id, thread_id "
                     "FROM pending_events WHERE user_id = ? "
                     "AND date(start_time) = ? "
-                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL "
+                    "ORDER BY created_at, event_id",
                     (user_id, date_str)).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:                        # noqa: BLE001
@@ -18919,7 +18920,8 @@ class Database:
                     "created_at, source_email_id, thread_id "
                     "FROM action_items WHERE user_id = ? "
                     "AND date(deadline) = ? AND done = 0 "
-                    "AND dismissed_at IS NULL AND hidden_at IS NULL",
+                    "AND dismissed_at IS NULL AND hidden_at IS NULL "
+                    "ORDER BY created_at, item_id",
                     (user_id, date_str)).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:                        # noqa: BLE001
