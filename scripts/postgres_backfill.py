@@ -104,15 +104,7 @@ DB_PATH_DEFAULT = os.environ.get('DATABASE_PATH', '/var/data/dailynest.db')
 # Tables intentionally never backfilled by this script -- ephemeral/derived
 # state that's meaningless to copy, or created lazily and legitimately absent
 # in a given environment.
-SKIP_TABLES = {
-    # Both created ad-hoc inline (not via database.py's _init_db()), same
-    # tables tests/test_schema_drift.py already excludes from tracked
-    # schema. judge_restore_log is a one-off admin remediation audit trail
-    # (web_server.py); sms_debug_capture is a self-pruning 20-row rolling
-    # debug buffer (sms_inbound.py) with no durable value to migrate.
-    'judge_restore_log',
-    'sms_debug_capture',
-}
+SKIP_TABLES = set()
 
 CONNECTION_FATAL_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
 
