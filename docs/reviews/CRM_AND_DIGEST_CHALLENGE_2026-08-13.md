@@ -1,11 +1,12 @@
 # Challenge: CRM prompt, prior strategy, and two hard-customer digests
 
-**Date:** 2026-08-13. **Status:** review only. No lifecycle code was written.
+**Date:** 2026-08-13. **Status:** review only. No lifecycle code in this PR.
 
 This file exists because the founder asked the new team to (1) strongly
 challenge assumptions, (2) look at Meg Vlasto and Becky Katz Davis's
 customer-facing digests, and (3) implement a ChatGPT-drafted CRM prompt.
-Item 3 is **stopped**. Items 1 and 2 are below.
+Item 3 is **a later session**. Items 1 and 2 are below. Money-protection
+senders live on PR #5, not here.
 
 ---
 
