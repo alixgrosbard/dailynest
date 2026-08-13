@@ -147,6 +147,7 @@ def test_first_briefing_waits_two_hours(db, flag_on):
         'A few things you can do with your DailyNest briefing']
     assert 'See email' in rec.calls[0]['html_body']
     assert '+ Calendar' in rec.calls[0]['html_body']
+    assert 'Open my Dashboard' in rec.calls[0]['html_body']
 
 
 def test_texting_suppressed_if_already_used(db, flag_on):
@@ -220,6 +221,31 @@ def test_catchup_execute_sends_once(db, flag_on, monkeypatch):
     assert verify_unsubscribe_token(user['id'], tok) is True
     lifecycle.process_catchup(db, now=now, sender=rec)
     assert len(rec.calls) == 1
+
+
+def test_catchup_headlines_are_bold_and_cta_names_dashboard():
+    built = lifecycle.build_catchup_email('Alix')
+    html = built['html_body']
+    assert '<strong>Your briefing is yours to control.</strong>' in html
+    assert '<strong>You can text DailyNest too.</strong>' in html
+    assert '<strong>You can share the load.</strong>' in html
+    assert 'Open my Dashboard' in html
+    assert 'https://dailynest.io/dashboard' in html
+    assert 'Open my Dashboard' in built['text_body']
+
+
+def test_vague_dailynest_ctas_now_name_dashboard():
+    for builder in (
+        lifecycle.build_welcome_email,
+        lifecycle.build_first_briefing_email,
+        lifecycle.build_checkup_email,
+    ):
+        built = builder('Alix')
+        assert 'Open my Dashboard' in built['html_body']
+        assert 'Open my Dashboard' in built['text_body']
+        assert 'https://dailynest.io/dashboard' in built['html_body']
+        assert 'View my DailyNest' not in built['html_body']
+        assert 'Check my DailyNest' not in built['html_body']
 
 
 def test_catchup_waits_for_10_or_11_local(db, flag_on, monkeypatch):

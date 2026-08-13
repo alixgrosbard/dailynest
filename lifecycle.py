@@ -52,6 +52,7 @@ TRIAL_CARD_LEAD_DAYS = 1
 
 DASHBOARD_URL = 'https://dailynest.io/dashboard'
 SETTINGS_URL = 'https://dailynest.io/settings'
+DASHBOARD_CTA = 'Open my Dashboard'
 CONTINUE_SETUP_URL = 'https://dailynest.io/auth/login'
 FINISH_ONBOARD_URL = 'https://dailynest.io/onboard/children'
 
@@ -269,7 +270,7 @@ def _shell_html(first_name: str, paragraphs: list, cta_label: str,
     safe = html.escape(first_name or 'there')
     body = ''.join(
         f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
-        f'line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;font-weight:400;">'
+        f'line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">'
         f'{p}</p>' for p in paragraphs)
     return f"""<!doctype html>
 <html lang="en"><head>
@@ -927,8 +928,8 @@ def build_welcome_email(first_name: str) -> dict:
     ]
     return {
         'subject': "You're all set with DailyNest",
-        'html_body': _shell_html(first_name, paras, 'View my DailyNest settings', SETTINGS_URL),
-        'text_body': _shell_text(first_name, text, 'View my DailyNest settings', SETTINGS_URL),
+        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
     }
 
 
@@ -949,8 +950,8 @@ def build_first_briefing_email(first_name: str) -> dict:
     ]
     return {
         'subject': 'A few things you can do with your DailyNest briefing',
-        'html_body': _shell_html(first_name, paras, 'View my DailyNest', DASHBOARD_URL),
-        'text_body': _shell_text(first_name, text, 'View my DailyNest', DASHBOARD_URL),
+        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
     }
 
 
@@ -986,8 +987,8 @@ def build_household_email(first_name: str) -> dict:
         "You can send the same DailyNest briefing to a partner or other caregiver so everyone is looking at the same information.",
         "And if kid-related email goes to another parent’s Gmail too, that inbox can be connected separately so DailyNest can use information from both.",
         "Two different things:",
-        "Receive the briefing: no Gmail connection required.",
-        "Add another inbox: that person needs to connect their Gmail.",
+        "<strong>Receive the briefing:</strong> no Gmail connection required.",
+        "<strong>Add another inbox:</strong> that person needs to connect their Gmail.",
         "Less “I thought you saw that email.”",
     ]
     text = [
@@ -1025,8 +1026,8 @@ def build_checkup_email(first_name: str) -> dict:
     ]
     return {
         'subject': 'A 60-second DailyNest checkup',
-        'html_body': _shell_html(first_name, paras, 'Check my DailyNest', DASHBOARD_URL),
-        'text_body': _shell_text(first_name, text, 'Check my DailyNest', DASHBOARD_URL),
+        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
     }
 
 
@@ -1034,9 +1035,9 @@ def build_catchup_email(first_name: str) -> dict:
     paras = [
         "We paused our onboarding emails for a few weeks while we made some updates, so you may have started using DailyNest without getting the usual tips.",
         "Here are the most useful things to know:",
-        "Your briefing is yours to control.<br>See email, hide things that aren’t useful, and change your delivery time anytime.",
-        "You can text DailyNest too.<br>Send a screenshot, flyer, photo or quick reminder when kid information comes from somewhere other than Gmail.",
-        "You can share the load.<br>Add someone to receive the same briefing, or connect another parent’s Gmail if important information goes there too.",
+        "<strong>Your briefing is yours to control.</strong><br>See email, hide things that aren’t useful, and change your delivery time anytime.",
+        "<strong>You can text DailyNest too.</strong><br>Send a screenshot, flyer, photo or quick reminder when kid information comes from somewhere other than Gmail.",
+        "<strong>You can share the load.</strong><br>Add someone to receive the same briefing, or connect another parent’s Gmail if important information goes there too.",
         "And if anything ever looks wrong, reply to a DailyNest email. A real person will see it.",
         "We’ll send a few short tips over the next couple of weeks, then get out of your inbox.",
     ]
@@ -1051,8 +1052,8 @@ def build_catchup_email(first_name: str) -> dict:
     ]
     return {
         'subject': 'A few DailyNest things you may have missed',
-        'html_body': _shell_html(first_name, paras, 'View my DailyNest', DASHBOARD_URL),
-        'text_body': _shell_text(first_name, text, 'View my DailyNest', DASHBOARD_URL),
+        'html_body': _shell_html(first_name, paras, DASHBOARD_CTA, DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, DASHBOARD_CTA, DASHBOARD_URL),
     }
 
 
