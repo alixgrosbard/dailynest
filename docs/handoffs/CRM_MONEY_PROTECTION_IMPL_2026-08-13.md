@@ -1,8 +1,21 @@
 # CRM money-protection implementation (2026-08-13)
 
+**This PR is session 3 only.** Do not add onboarding Emails 1–6, catch-up,
+retention 13/16–20, drip unpause, or Postgres rehearsal here. Those are
+later sessions on later branches. Two agents must not edit
+`web_server.py` / `drip_scheduler.py` at once.
+
+| Session | Job | Where |
+|---|---|---|
+| 1 | Spec + challenge (docs only) | `cursor/go-forward-strategy-a28c` — PR #4 |
+| 2 | Last 7 Meg / Becky digests | Cursor desktop + Resend. Read-only. No branch. |
+| 3 | Emails 7–9, 14–15, 21–24 | **This branch.** Flag off. No catch-up. |
+| 4 | Onboarding + catch-up dry-run | New branch after this PR is reviewable. Not in parallel with 3. |
+| 5 | Retention 13, 16–20 | After metrics exist. |
+| 6 | Postgres rehearsal | Separate on purpose. |
+
 Built from the founder-approved spec
 `docs/handoffs/CRM_EMAIL_LIFECYCLE_FINAL_2026-08-12.md`.
-This is **session 3** of the split: Emails 7–9, 14–15, 21–24 only.
 
 **Not in this change:** onboarding Emails 1–6, catch-up Email 6, retention 13/16–20, drip 8 unpause, production deploy, flag flip.
 
