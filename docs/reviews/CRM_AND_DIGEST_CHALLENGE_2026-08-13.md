@@ -275,17 +275,55 @@ family.
 
 ---
 
-## What I will do the moment the Google Doc is pasted
+## Google Doc is now in git (2026-08-13)
 
-1. Save it verbatim as `docs/handoffs/CRM_EMAIL_LIFECYCLE_FINAL_2026-08-12.md`
-   with the founder-approved header. No copy edits.
-2. Diff it against live code (drip 8, reconnect, trial-ending, fall-check,
-   first-digest-on-schedule, Stripe handlers) and list conflicts in the
-   spec PR, including Stripe-owned vs DailyNest-owned, *before* writing
-   senders.
-3. Not build a parallel lifecycle table until that diff says `user_drips`
-   cannot carry the new fields.
-4. Not activate catch-up. Not deploy.
+Saved as `docs/handoffs/CRM_EMAIL_LIFECYCLE_FINAL_2026-08-12.md`. Copy was
+not rewritten. Implementation still has not started.
 
-If Resend is connected in the same pass, pull the last 7 Meg and Becky
-digests and fill in the "current" column this file left blank.
+Conflicts that are now visible in the approved text (flag in the first
+implementation PR; do not silently "fix" either side):
+
+- Email 2 teaches "See the original email" and "+Calendar". The digest
+  button is "See email" and "+ Calendar".
+- Email 3 CTA "links to Dashboard". Texting is turned on elsewhere.
+- Email 5 says "five things" and lists four bullets.
+- Emails 7–9 (reconnect x3) replace the live one-email reconnect, which
+  is still off. Subject is also a tone shift from the live "Your
+  DailyNest digest is paused. One click brings it back."
+- Signoff is "The DailyNest team". Existing customer mail is signed Alix.
+- Section 8 says do not send a monthly newsletter, then Email 16 is
+  "Your {{month}} with DailyNest" every 4–6 weeks.
+- Emails 13 and 16 need metrics we can actually prove. If
+  `reminders_sent` cannot be counted from customer-visible records, omit
+  the line (the Doc already says that).
+- Emails 20–23 likely duplicate Stripe receipts and dunning. Inventory
+  Stripe Customer emails before building them.
+- Emails 10–12 overlap the live incomplete-onboarding / abandoned-billing
+  rescues. Extend those, do not run both.
+- Hierarchy as written: a disconnected customer gets reconnect only, so
+  she will **not** get the 7-day / 1-day charge notice until she
+  reconnects. Implement as written if Alix confirms; otherwise allow
+  billing + reconnect together.
+
+## Split the work across Cursor sessions
+
+Yes. One Cursor agent, one job, one PR. Two agents editing
+`web_server.py` / `drip_scheduler.py` at once is how this repo gets
+hurt. Cloud agents also cannot log into Notion or Resend; that login
+is Cursor desktop → Settings → MCP.
+
+Recommended sessions, in order:
+
+1. **This one (done after the spec commit):** orientation, challenge,
+   save the Doc. Stop.
+2. **Digest read (desktop, Resend authenticated):** last 7 Meg Vlasto
+   and Becky Katz Davis delivered briefings. Read-only. No CRM code.
+3. **CRM money-protection:** Emails 7–9, 14–15, 21–23, 24. Stripe
+   inventory first. Flag off. No catch-up send.
+4. **CRM onboarding + catch-up dry-run:** Emails 1–6, 10–12. Dry-run
+   report only. Explicit activation is a later founder click.
+5. **CRM retention:** Emails 13, 16–20. Needs the metrics decision
+   from session 3.
+6. **Postgres rehearsal:** separate on purpose. Do not mix with email.
+
+Do not run 3 and 4 at the same time.
