@@ -97,7 +97,8 @@ def record_send(db, user: dict, campaign: str, step: str, *,
                 episode_id: str, trigger: str, send_status: str,
                 provider_message_id: str = None,
                 suppression_reason: str = None,
-                eligibility: str = None) -> bool:
+                eligibility: str = None,
+                created_at: str = None) -> bool:
     """Insert one lifecycle_sends row. Returns False if the unique key
     already exists (duplicate job / retry) — caller must not send again."""
     return db.insert_lifecycle_send(
@@ -113,17 +114,20 @@ def record_send(db, user: dict, campaign: str, step: str, *,
         send_status=send_status,
         provider_message_id=provider_message_id,
         episode_id=episode_id or '',
+        created_at=created_at,
     )
 
 
 def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
                     episode_id: str, trigger: str, subject: str,
                     html_body: str, text_body: str,
-                    sender: Callable = None) -> str:
+                    sender: Callable = None,
+                    now: datetime = None) -> str:
     """Claim the unique row, send, stamp provider id. Duplicate claims skip."""
+    created = (now or _now()).isoformat()
     if not record_send(db, user, campaign, step, episode_id=episode_id,
                        trigger=trigger, send_status='claimed',
-                       eligibility='eligible'):
+                       eligibility='eligible', created_at=created):
         return 'duplicate'
     sender = sender or _resend_send
     try:
@@ -422,7 +426,7 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
         db, user, 'reconnect', f'reconnect_{step}',
         episode_id=episode, trigger='gmail_disconnected',
         subject=built['subject'], html_body=built['html_body'],
-        text_body=built['text_body'], sender=sender)
+        text_body=built['text_body'], sender=sender, now=now)
     if outcome == 'sent' and step == 1:
         try:
             db.mark_reauth_email_sent(user['id'])
@@ -496,7 +500,7 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
             db, user, 'trial', 'trial_14_no_card',
             episode_id=episode, trigger='trial_end_minus_7d',
             subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender)
+            text_body=built['text_body'], sender=sender, now=now)
         if outcome == 'sent':
             try:
                 db.mark_trial_ending_email_sent(user['id'], final=False)
@@ -539,7 +543,7 @@ def process_trial_conversion_emails(db, now: datetime = None, sender=None,
             db, user, 'trial', 'trial_15_card',
             episode_id=episode, trigger='trial_end_minus_1d',
             subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender)
+            text_body=built['text_body'], sender=sender, now=now)
         if outcome == 'sent':
             try:
                 db.mark_trial_ending_email_sent(
@@ -664,7 +668,7 @@ def process_payment_dunning(db, now: datetime = None, sender=None,
             db, user, 'payment_failure', 'payment_22',
             episode_id=episode, trigger='payment_failed_plus_3d',
             subject=built['subject'], html_body=built['html_body'],
-            text_body=built['text_body'], sender=sender)
+            text_body=built['text_body'], sender=sender, now=now)
         counts[outcome] = counts.get(outcome, 0) + 1
     return counts
 

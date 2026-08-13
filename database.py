@@ -15749,7 +15749,8 @@ class Database:
                               eligibility: str = None,
                               suppression_reason: str = None,
                               send_status: str, provider_message_id: str = None,
-                              episode_id: str = '') -> bool:
+                              episode_id: str = '',
+                              created_at: str = None) -> bool:
         """Claim the unique (user_id, campaign, step, episode_id) slot.
 
         Returns False if a row already exists with send_status='sent'
@@ -15758,7 +15759,7 @@ class Database:
         permanently silence the notice. IntegrityError on a race is
         treated as a duplicate."""
         episode_id = episode_id or ''
-        now = datetime.utcnow().isoformat()
+        now = created_at or datetime.utcnow().isoformat()
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
