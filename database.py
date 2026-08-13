@@ -2826,6 +2826,26 @@ class Database:
                     except sqlite3.OperationalError as e:
                         print(f"[DB Migration] {table}.attribution_evidence warning: {e}")
 
+            # Door provenance (2026-08-13, Alembic 0031). How the clue door
+            # decided this row's kid. NOT kid_resolution_source (that name
+            # is taken by kid_profiles). NOT attribution_evidence.
+            # NULL = written before the column existed.
+            for table in ('pending_events', 'action_items'):
+                for col, decl in (
+                    ('door_kid_source', 'TEXT'),
+                    ('date_resolved', 'TEXT'),
+                    ('date_span_ok', 'INTEGER'),
+                ):
+                    try:
+                        cursor.execute(f"SELECT {col} FROM {table} LIMIT 1")
+                    except sqlite3.OperationalError:
+                        try:
+                            cursor.execute(
+                                f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                            print(f"[DB Migration] Added {col} column to {table}")
+                        except sqlite3.OperationalError as e:
+                            print(f"[DB Migration] {table}.{col} warning: {e}")
+
             # Critic historical-cleanup sweep (2026-06-13): a lightweight
             # per-row marker so the sweep reviews each renderable item ONCE
             # and the backlog drains across days. NULL = never reviewed by the
@@ -7413,7 +7433,10 @@ class Database:
                           event_group_id: int = None,
                           date_authority: int = None,
                           attribution_evidence: str = None,
-                          date_stripped: bool = False) -> str:
+                          date_stripped: bool = False,
+                          door_kid_source: str = None,
+                          date_resolved: str = None,
+                          date_span_ok: int = None) -> str:
         """
         Add a calendar event pending user confirmation.
         Skips inserting if a similar event (same user, same date, similar title)
@@ -7432,6 +7455,10 @@ class Database:
         from the OTHER empty-start_time population (demote_event_dateless), so
         get_week_ahead_events can resurface it without dragging demoted rows
         back in. Default False = today's behavior exactly.
+
+        door_kid_source / date_resolved / date_span_ok (Alembic 0031):
+        persist-time clue-door decision. NULL = door did not run or the
+        row predates the column. Dedup hits do not overwrite these.
         """
         if user_id and child_name:
             child_name = self._canonicalize_for_write(
@@ -7739,21 +7766,26 @@ class Database:
             # SELECT above is still a useful fast-path (it returns the
             # existing event_id so callers get a stable identifier),
             # but the index is the actual correctness guarantee.
+            _door = (door_kid_source or '').strip() or None
+            _date_res = (date_resolved or '').strip() or None
+            _span = None if date_span_ok is None else (1 if date_span_ok else 0)
             cursor.execute(
                 """INSERT OR IGNORE INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
-                    attribution_evidence, date_stripped)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    attribution_evidence, date_stripped,
+                    door_kid_source, date_resolved, date_span_ok)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (event_id, user_id, title, description, start_time, end_time,
                  1 if all_day else 0, child_name, source_email_id,
                  source_subject, source_sender,
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
-                 attribution_evidence, 1 if date_stripped else 0)
+                 attribution_evidence, 1 if date_stripped else 0,
+                 _door, _date_res, _span)
             )
             if cursor.rowcount == 0:
                 # Unique index suppressed the insert and Stage A's Python
@@ -8341,7 +8373,10 @@ class Database:
                         priority: bool = False,
                         thread_id: str = '', event_group_id: int = None,
                         parent_actionable: int = None,
-                        attribution_evidence: str = None) -> str:
+                        attribution_evidence: str = None,
+                        door_kid_source: str = None,
+                        date_resolved: str = None,
+                        date_span_ok: int = None) -> str:
         """
         Persist an action item. Deduplicates by (user_id, source_email_id, child_name).
         Returns the item_id (existing if dedup match, new if inserted).
@@ -8627,19 +8662,24 @@ class Database:
 
             # INSERT — same connection so the dedup SELECTs and the
             # INSERT are one atomic unit.
+            _door = (door_kid_source or '').strip() or None
+            _date_res = (date_resolved or '').strip() or None
+            _span = None if date_span_ok is None else (1 if date_span_ok else 0)
             cursor.execute(
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,
                     source_email_id, source_subject, item_type, activity_type,
                     priority, thread_id, event_group_id, parent_actionable,
-                    attribution_evidence)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    attribution_evidence,
+                    door_kid_source, date_resolved, date_span_ok)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
                  (1 if str(parent_actionable).strip() == '1'
                   else (0 if str(parent_actionable).strip() == '0' else None)),
-                 attribution_evidence)
+                 attribution_evidence,
+                 _door, _date_res, _span)
             )
             conn.commit()
             return item_id

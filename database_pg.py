@@ -1463,7 +1463,10 @@ class PostgresDatabase:
                           event_group_id: int = None,
                           date_authority: int = None,
                           attribution_evidence: str = None,
-                          date_stripped: bool = False) -> str:
+                          date_stripped: bool = False,
+                          door_kid_source: str = None,
+                          date_resolved: str = None,
+                          date_span_ok: int = None) -> str:
         """Add a calendar event pending user confirmation. Deliberately
         deferred out of the first pending_events batch (see this file's
         bottom-of-file note) because of this dependency chain — now
@@ -1684,14 +1687,18 @@ class PostgresDatabase:
             title_expr = _pending_events_title_sql('%s')
             date_col_expr = _pending_events_date_sql('start_time')
             title_col_expr = _pending_events_title_sql('title')
+            _door = (door_kid_source or '').strip() or None
+            _date_res = (date_resolved or '').strip() or None
+            _span = None if date_span_ok is None else (1 if date_span_ok else 0)
             cursor.execute(
                 f"""INSERT INTO pending_events
                    (event_id, user_id, title, description, start_time, end_time,
                     all_day, child_name, source_email_id, source_subject,
                     source_sender, memory_type, activity_type, priority,
                     thread_id, event_group_id, date_authority,
-                    attribution_evidence, date_stripped)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    attribution_evidence, date_stripped,
+                    door_kid_source, date_resolved, date_span_ok)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (user_id, {date_col_expr}, {title_col_expr})
                    DO NOTHING""",
                 (event_id, user_id, title, description, start_time, end_time,
@@ -1700,7 +1707,8 @@ class PostgresDatabase:
                  memory_type if memory_type in ('transactional', 'durable', 'milestone', 'schedule_change') else 'durable',
                  activity_type, 1 if priority else 0,
                  thread_id, event_group_id, date_authority,
-                 attribution_evidence, 1 if date_stripped else 0)
+                 attribution_evidence, 1 if date_stripped else 0,
+                 _door, _date_res, _span)
             )
             if cursor.rowcount == 0:
                 recovery_sql = (
@@ -2235,7 +2243,10 @@ class PostgresDatabase:
                         priority: bool = False,
                         thread_id: str = '', event_group_id: int = None,
                         parent_actionable: int = None,
-                        attribution_evidence: str = None) -> str:
+                        attribution_evidence: str = None,
+                        door_kid_source: str = None,
+                        date_resolved: str = None,
+                        date_span_ok: int = None) -> str:
         """Persist an action item. Four-stage dedup pipeline (exact-email,
         exact-twin, amount-signature, fuzzy word-overlap) then INSERT — all
         pure Python/SQL-read logic over already-translated helpers, no new
@@ -2409,19 +2420,24 @@ class PostgresDatabase:
             # INSERT — same connection/transaction as the dedup SELECTs
             # above (psycopg2 autocommits at _connection()'s exit, matching
             # database.py's single-connection-per-call atomicity here).
+            _door = (door_kid_source or '').strip() or None
+            _date_res = (date_resolved or '').strip() or None
+            _span = None if date_span_ok is None else (1 if date_span_ok else 0)
             cursor.execute(
                 """INSERT INTO action_items
                    (item_id, user_id, task, deadline, urgency, child_name,
                     source_email_id, source_subject, item_type, activity_type,
                     priority, thread_id, event_group_id, parent_actionable,
-                    attribution_evidence)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    attribution_evidence,
+                    door_kid_source, date_resolved, date_span_ok)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (item_id, user_id, task, deadline, urgency, child_name,
                  source_email_id, source_subject, item_type, activity_type,
                  1 if priority else 0, thread_id, event_group_id,
                  (1 if str(parent_actionable).strip() == '1'
                   else (0 if str(parent_actionable).strip() == '0' else None)),
-                 attribution_evidence)
+                 attribution_evidence,
+                 _door, _date_res, _span)
             )
             return item_id
 
