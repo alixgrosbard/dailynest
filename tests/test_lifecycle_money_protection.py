@@ -376,8 +376,10 @@ def test_payment_21_then_22_after_three_days(db, flag_on):
     lifecycle.process_payment_dunning(db, now=t0, sender=rec)
     assert len(rec.calls) == 1
 
+    sent21 = lifecycle.last_sent_at(
+        db, user['id'], 'payment_failure', 'payment_21', 'sub_fail')
     lifecycle.process_payment_dunning(
-        db, now=t0 + timedelta(days=3), sender=rec)
+        db, now=sent21 + timedelta(days=3), sender=rec)
     assert len(rec.calls) == 2
     assert rec.subjects[-1] == 'Please update your DailyNest payment method'
 
