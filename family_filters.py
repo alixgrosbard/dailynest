@@ -127,6 +127,72 @@ def festival_signal_count(text: str) -> int:
     return sum(1 for rx in _FESTIVAL_SIGNAL_RES if rx.search(t))
 
 
+# Adult life that currently wears a kid pill and therefore skips the
+# Family-only immunity gate (Meg rooftop-on-Eddie, Becky webinar-on-Millie,
+# Temple adult catalog on Millie). Same shape as festival: positive
+# evidence, runs regardless of attribution. Kid yoga / 5th birthday do
+# not match.
+_ADULT_LIFE_RES = (
+    re.compile(r'\brooftop\s+bar\b', re.IGNORECASE),
+    re.compile(r'\bbar\s*&\s*grille\b', re.IGNORECASE),
+    re.compile(r'\bthe\s+washington\s+post\b', re.IGNORECASE),
+    re.compile(r'\bmorgan\s+stanley\b.{0,60}\bwebinar\b', re.IGNORECASE),
+    re.compile(r'\bwebinar\b.{0,60}\bmorgan\s+stanley\b', re.IGNORECASE),
+    re.compile(r'\bwebinar\s+wednesday\b', re.IGNORECASE),
+    re.compile(r'\b(?:[2-9]\d)(?:st|nd|rd|th)\s+birthday\b', re.IGNORECASE),
+    re.compile(r'\byoga\s+for\s+everybody\b', re.IGNORECASE),
+    re.compile(r'\bmah[\s-]?jongg?\b', re.IGNORECASE),
+    re.compile(r'\bcanasta\b', re.IGNORECASE),
+    re.compile(r"\bwalk\s*['’]?n\s*talk\b", re.IGNORECASE),
+    re.compile(r'\bgrandparent\s+circle\b', re.IGNORECASE),
+    re.compile(r"\bwomen['’]?s\s+shelter\b", re.IGNORECASE),
+)
+
+# Vendor catalogs that the camp-title KEEP fence currently protects
+# (NORY looks like camp, so Family-attributed NORY weeks stay). Hide
+# only when the household roster does not name that vendor.
+_VENDOR_CATALOG_MARKERS = (
+    (re.compile(r'\bnory\b', re.IGNORECASE), 'nory'),
+)
+
+
+def _household_enrollment_blob(children) -> str:
+    parts = []
+    for c in children or []:
+        if not isinstance(c, dict):
+            continue
+        for k in ('camp', 'camps', 'activities', 'keywords'):
+            v = c.get(k)
+            if v:
+                parts.append(str(v).lower())
+    return ' '.join(parts)
+
+
+def is_adult_life_noise(*texts) -> bool:
+    """True when the words are the parent's own adult life, with no
+    kid-age birthday / kid-yoga ambiguity. High-precision; one token
+    never matches a real school row."""
+    combined = ' '.join(str(t) for t in texts if t and isinstance(t, str))
+    if not combined.strip():
+        return False
+    return any(rx.search(combined) for rx in _ADULT_LIFE_RES)
+
+
+def is_unenrolled_vendor_catalog(title: str, children) -> bool:
+    """True when the title names a known vendor catalog AND no roster
+    kid lists that vendor. No children → False (fail-open)."""
+    if not children:
+        return False
+    t = str(title or '')
+    if not t.strip():
+        return False
+    blob = _household_enrollment_blob(children)
+    for rx, token in _VENDOR_CATALOG_MARKERS:
+        if rx.search(t) and token not in blob:
+            return True
+    return False
+
+
 def is_entertainment_festival_noise(*texts) -> bool:
     """True when entertainment-festival marketing signals DOMINATE the
     combined texts (title + description + source subject/sender as
@@ -1372,6 +1438,7 @@ def apply_family_noise_guard(
     item_kind: str = 'event',
     use_llm: bool = True,
     _llm: Optional[Callable] = None,
+    children=None,
 ) -> Tuple[List[Dict], List[Dict]]:
     """Split items into (kept, filtered). Filtered items get
     it['_filter_reason']='family_noise'. Only Family-attributed items are
@@ -1394,19 +1461,21 @@ def apply_family_noise_guard(
         if not isinstance(it, dict):
             kept.append(it)
             continue
-        # Entertainment-festival marketing (defect 2) hides REGARDLESS of kid
-        # attribution — "Camp Flog Gnaw" rows were kid-attributed, and the
-        # signal test is high-precision (>= 2 distinct ticketing signals,
-        # zero kid/school context). Recoverable like every family_noise drop.
-        if not it.get('hidden_at') and is_entertainment_festival_noise(
-                _title_of(it, item_kind),
-                it.get('description') if isinstance(it.get('description'), str) else '',
-                it.get('source_subject') or it.get('source_subject_full') or '',
-        ):
-            it['_filter_reason'] = 'family_noise'
-            it['_family_noise_path'] = 'deterministic'
-            deterministic_drops.append(it)
-            continue
+        # High-precision adult / unenrolled / festival hides REGARDLESS of
+        # kid attribution. A wrong pill (Eddie on a rooftop, Millie on a
+        # webinar, Family on NORY they do not attend) used to immunize the
+        # row. Festival already bypassed that gate; these are the same shape.
+        if not it.get('hidden_at'):
+            _title = _title_of(it, item_kind)
+            _desc = it.get('description') if isinstance(it.get('description'), str) else ''
+            _subj = it.get('source_subject') or it.get('source_subject_full') or ''
+            if (is_entertainment_festival_noise(_title, _desc, _subj)
+                    or is_adult_life_noise(_title, _desc, _subj)
+                    or is_unenrolled_vendor_catalog(_title, children)):
+                it['_filter_reason'] = 'family_noise'
+                it['_family_noise_path'] = 'deterministic'
+                deterministic_drops.append(it)
+                continue
         # kid-attributed OR already-hidden → not our business here. (Grouping
         # now runs AFTER this filter, on survivors, so there's no group-survivor
         # to exempt here — the noise drop happens first, then clustering.)

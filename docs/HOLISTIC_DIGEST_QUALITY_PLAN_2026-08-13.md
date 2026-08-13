@@ -1,12 +1,12 @@
 # Holistic digest quality — plan for review
 
-**Status:** draft, incorporating the CTO/CPO review on PR #9
-(“CTO/CPO review — holistic pass”, 2026-08-13). Docs only. **Do not flip
-any flag in this PR or from this session.**
+**Status:** draft, incorporating the founder correction of 2026-08-13
+evening: teacher memory is part of the kid door, and junk / adult rows
+have to leave the body. This PR now also tightens the **existing**
+modules that already own those jobs. **Do not flip any flag in this PR
+or from this session.**
 
-**Not accepted yet.** The retirement table in §12 is the founder’s blocking
-item. Confirm that table, then the charter is accepted. Until then this is
-still a draft.
+**Not accepted yet.** Confirm §12, then the charter is accepted.
 
 This does **not** replace `docs/GO_FORWARD_2026-08.md` or
 `docs/CONVERGENCE_PLAN.md`. Those still govern company order of work and the
@@ -56,7 +56,11 @@ opened, for every family:
 3. **If a row has a date, that item’s own sentence had it**, and it matches
    the section header. A leftover June week cannot sit under Today in August.
 
-If we are unsure, the row still shows, with no name. We never delete it.
+If we are unsure **which kid**, the row still shows, with no name. We
+never delete a real kid row. Junk and adult rows hide recoverably
+(Hidden footer, one tap back). That is not a new idea: civic,
+family_noise, and membership-org already do it. This PR closes the
+holes that let them leak.
 
 Wrong is worse than unlabeled. Silent loss (never stored, never Hidden, never
 recoverable) is the cardinal sin.
@@ -92,21 +96,28 @@ for.
 
 ### 2.1 Kid — unique clue in **this item**, or blank
 
-In this order, only from this item’s headline + its own description + this
-email’s subject (not a sibling row, not a shared school domain, not a prior
-email from the same sender):
+In this order:
 
 1. The headline names 2+ registered kids → those kids. A sibling who is
    **not** in the headline is replaced, never kept.
 2. The headline names exactly one registered kid → that kid. Grade-band must
    not steal it.
 3. No name in the headline, but a grade / class / division / **parent-typed**
-   camp or program uniquely identifies one roster kid → that kid.
-4. Two kids fit, or none do → **blank.** Including when a sibling is already
-   stuck on the row.
+   camp or program in **this item** uniquely identifies one roster kid → that
+   kid.
+4. Still nothing, but a prior **quote** from this same full sender address
+   (salutation / class / grade only) uniquely identifies one roster kid →
+   that kid. This is Teacher X: today’s field trip names no grade; the
+   June welcome said “Dear Pre-K Parents.” Same picnic clue, later
+   envelope. **Not** a vote. **Not** the sender-binding aggregator.
+   **Not** the school domain. One clean email is enough. Two kids ever
+   quoted by this address → blank. Quote dies on August 1 of last year,
+   or when the roster grade no longer matches.
+5. Two kids fit, or none do → **blank.** Including when a sibling is
+   already stuck on the row.
 
 Shared school is not a clue. Inbox-inferred household camps are not a clue.
-“This sender once named a kid” is not a clue.
+A `kid_name` co-occurrence vote is not a clue.
 
 Label semantics:
 
@@ -146,14 +157,31 @@ No whole-body fallback for bucketing. No new tray in this sequence.
 Residue counted, not fixed here: stale copy inside folded lines
 (“phone calls on August 9” under a row dated Aug 13).
 
-### 2.3 This family — **cut from this sequence** (locked, §11.3)
+### 2.3 This family — junk and adult rows leave the body
 
-Parent-typed enrollment remains a **kid clue** (2.1.3). Fleet-wide
-unenrolled-catalog hide is a new guard in all but name. Not this charter.
-Existing `family_noise` / civic / membership-org stay as they are.
+Founder lock, 2026-08-13 evening: this is not a later PR and not a new
+matcher. Review the filters we already have and close the holes.
 
-Capture (mail never stored) is a different job. Solo-row coverage per kid
-is a diagnostic on the scoreboard, not a flip gate.
+What was leaking, and why:
+
+- `apply_family_noise_guard` only judged Family / Unknown / Both. A
+  rooftop on Eddie or a webinar on Millie was **immune**. Festival
+  already bypassed that gate; adult-life and unenrolled-vendor now do
+  the same.
+- The camp-title KEEP fence treated NORY as camp, so an unenrolled
+  catalog week stayed. Hide only when the household roster does not
+  list that vendor.
+- Civic did not match “Mayoral Candidate” / “Meet … candidate”
+  (Skerritt on Eddie). The words are now in `civic_content.py`.
+- `catalog_hide_reason` stays as the Meg/Becky retro list. It is **not**
+  deleted. Fleet path is the existing filters.
+
+Every hide is recoverable (`family_noise` or `adult_civic` → Hidden
+footer). Challah Bake / Torah Taco / a 5th birthday stay. A household
+that lists NORY on a kid keeps NORY.
+
+Capture (mail never stored) is still a different job. Solo-row coverage
+per kid stays a diagnostic.
 
 ### 2.4 Unlabeled must still show — and render must not re-guess
 
@@ -191,9 +219,9 @@ All “default” values below are **code defaults**. Live state unverified.
 |---|---|---|---|
 | WRONG_KID | `resend_grader.py:1244-1317`, `_BOTH_PASS_CLASSES` in `weekly_number.py` | Roster-aware; catch-all label used in place of blank is WRONG_KID; correctly-blank is not; unique roster inference is OK | Primary instrument. Amendment A1 human sample calibrates the grader, it is not the scoreboard. |
 | Weekly number, resend basis | `WEEKLY_NUMBER_RESEND_GRADER_ENABLED`, chained to `WEEKLY_NUMBER_ENABLED` | Switches the Monday number from the retired simulator to delivered mail | Ops action: master on, resend-grader on, SEND off for the proving week. Confirm live first. |
-| Headline 2+ names; unique grade band | `clue_attribution.py` | Last **parser** writer; `CLUE_ATTRIBUTION_ENABLED` | Does not blank a stuck sibling. Only walks `events` + `action_items`; `_headline` misses `items_to_bring.item`. |
+| Headline 2+ names; unique grade band; teacher-memory quotes | `clue_attribution.py` | Last **parser** writer; `CLUE_ATTRIBUTION_ENABLED` | Blank-if-no-clue still later (PR B). Teacher memory is in the door now: address-keyed quotes, not the aggregator. |
 | Title-roster contradiction | `TITLE_ROSTER_CONTRADICTION` | Parse-time Sawyer-class | Fold into the door; then delete (see §12). |
-| Promoters | `claude_parser.py` `_enforce_*` | Stick a kid on Family/Unknown | Run before the clue hook. Sender-history is clue 5. Do not add it to the door. |
+| Promoters | `claude_parser.py` `_enforce_*` | Stick a kid on Family/Unknown | Run before the clue hook. Sender-history **promoter** is still not the door. Teacher memory reads raw `sender_kid_signals` quotes via `list_sender_kid_quotes`. |
 | Promotion gate | `PROMOTION_RESPECTS_ABSTENTION` | Stop restick after model Unknown | Stays in the stack. |
 | Parent-typed camp in the prompt | `SHARED_PROGRAM_CONTEXT` | Prompt-only | Does not persist a pill. |
 | Dedup silent-loss floor | `DEDUP_SCOPE_ASYMMETRY_GUARD` | Don’t fold unlabeled into a **dismissed** named twin | Visible named twin still absorbs a blanked re-arrival (§5). |
@@ -206,11 +234,13 @@ All “default” values below are **code defaults**. Live state unverified.
 `docs/PIPELINE_PRECEDENCE.md` does not exist. This work writes the kid +
 date slice.
 
-Do not wire the sender-kid binding aggregator.
+Do not wire the sender-kid binding aggregator. Teacher memory never
+calls it.
 
-**Moratorium deletion this charter owes:**
-`clue_attribution.catalog_hide_reason` (per-address title list) once the
-door lands. Offset for the date-bucket gate.
+**Moratorium:** no new scanner tier. Adult / junk work is edits to
+`family_filters`, `civic_content`, and the existing clue door. Date-bucket
+PR D still owes its own deletion when that PR is written — not
+`catalog_hide_reason` (kept).
 
 ---
 
@@ -229,8 +259,8 @@ On `main` (`CLUE_ATTRIBUTION_ENABLED` code default OFF; live unverified):
    “The decision dies at persist” is true for the **row she sees** and false
    for the **word**. Two vocabularies sharing a name is a bug factory. The
    digest column must be a new name (see §5).
-4. **Kinds incomplete.** `apply_to_parsed` skips `schedule_changes` /
-   `items_to_bring`; `_headline` does not read `item`.
+4. **Kinds.** `apply_to_parsed` now walks all four lists; `_headline`
+   reads `item`. Blank-if-no-clue is still the remaining gap.
 5. **Date span is shadow, fail-open, persisted nowhere.**
 
 ---
@@ -242,7 +272,8 @@ Stored on the **digest row** (new columns; see §8 PR C):
 ```
 kid:              roster name(s) | ""
 door_kid_source:  clue_title_names | clue_title_contradiction | clue_grade
-                  | clue_class | clue_typed_program | blank
+                  | clue_class | clue_typed_program | clue_sender_memory
+                  | blank
                   (NOT kid_resolution_source — that name is taken by
                    kid_profiles.last_resolution_source)
 date_resolved:    ISO | ""
@@ -320,10 +351,17 @@ on by `WEEKLY_NUMBER_RESEND_GRADER_ENABLED`.
 
 After confirming live state at `/admin/flags`:
 
-1. `WEEKLY_NUMBER_ENABLED=1`
-2. `WEEKLY_NUMBER_RESEND_GRADER_ENABLED=1`
-3. `WEEKLY_NUMBER_SEND_ENABLED` **unset / off** (proving week; read
+1. Record `/health` SHA.
+2. `WEEKLY_NUMBER_ENABLED=1`
+3. `WEEKLY_NUMBER_RESEND_GRADER_ENABLED=1`
+4. `WEEKLY_NUMBER_SEND_ENABLED` **unset / off** (proving week; read
    `/admin/weekly-number/run?status=1`)
+5. Record `/health` SHA again. If it moved, that env-var save shipped
+   extra code. Stop.
+
+An env-var save restarts the web service and counts as a deploy. Hand-run
+`/admin/weekly-number/run` is fine outside Monday 01:00–03:00 ET. The
+cron itself is Monday 05:30 UTC.
 
 Do not hand-run a sim in the Monday 01:00–03:00 ET slot.
 
@@ -382,13 +420,16 @@ See §12 for sunsets.
 | PR | Job | Sitting size |
 |---|---|---|
 | **A** | Writer table (`PIPELINE_PRECEDENCE.md` + grep test) | XS |
-| **B** | Door semantics: unique clue or blank. Walk all four kinds; fix `_headline` to read `item`. Fold `TITLE_ROSTER_CONTRADICTION` into the door (old flag becomes a no-op alias). Goldens are classes. **Not** sender-history. **Not** class/division matchers until these goldens hold. | S |
+| **B** | Door semantics: unique clue or blank. Walk all four kinds; `_headline` reads `item`. Teacher memory (clue 4) is already in the module — blank-if-no-clue is the remaining B job. Fold `TITLE_ROSTER_CONTRADICTION` into the door. | S |
 | **C** | Persistence: Alembic **0031** (template 0027) + SQLite `_init_db`. Columns in §5. NULL = pre-column. | S |
-| **D** | Date: past range-end cannot be Today/Tomorrow; glue uses span; no whole-body bucket fallback. New enforcement flag with its own name (not `DATE_SPAN_ADMISSION_SHADOW`). Demotion-metric gate from Step 1 before this ships. Offset: delete `catalog_hide_reason`. | S |
+| **D** | Date: past range-end cannot be Today/Tomorrow; glue uses span; no whole-body bucket fallback. New enforcement flag with its own name (not `DATE_SPAN_ADMISSION_SHADOW`). Demotion-metric gate from Step 1 before this ships. Own moratorium deletion — **not** `catalog_hide_reason`. | S |
 | **E** | Unlabeled enrolled stays visible; render precedence pins (door-blank never prints Family); enrollment fill refuses `door_kid_source=blank`; General School + SMS honor the same rule. | S |
 | **F** | Dedup revive (locked §11.5): blanked incoming does not re-confirm a visible promoter-guessed survivor. **Own flag. Own metric. Own sunset.** Riskiest change in the charter. | S |
 
-**Cut:** old “this family / catalog hide” PR (locked §11.3).
+**Not cut:** junk / adult (2.3). Shipped in this PR as improvements to
+the existing filters. Still dark behind the flags those modules already
+use (`FAMILY_NOISE_FILTER` default ON in code, `CIVIC_CONTENT_FILTER`
+default OFF — live unverified, do not flip from here).
 
 After the dark PRs, before any door flip: re-run Step 1 (bytes must not
 have moved). Stored-row dry-run diff per §5, then founder-approved
@@ -413,10 +454,11 @@ The ordered ON list, the OFF/delete list, and the never-retires list are
 
 ## 9. Out of scope
 
-- Drawer cleanup / growing per-address title hides (`catalog_hide_reason`
-  is **deleted** in PR D, not extended).
-- Sender-kid auto-bindings / clue 5.
-- New scanner tier or NORY-style matcher.
+- Drawer cleanup execute on prod (`/admin/clue-cleanup`). Different session.
+- Sender-kid **auto-binding aggregator** (votes). Teacher memory quotes
+  are in the door.
+- New scanner tier. NORY is a vendor token on the existing family_noise
+  path, gated on the household roster.
 - Replacing the rule tower with the judge.
 - Shared-program fan-out (own Roadmap row).
 - Filling empty rosters.
@@ -449,7 +491,9 @@ These are locked. Do not re-open in a code PR.
 2. **No verified span → undated-shown, gated on the demotion metric first.**
    If baseline would demote more than ~10% of currently-correct Today rows,
    lower `_MIN_SPAN_LEN` **before** the rule ships.
-3. **“This family” PR → cut.**
+3. **“This family” → not cut.** Improve the existing civic / family_noise
+   / catalog path so junk and adult leave the body. Do not add a new
+   scanner tier.
 4. **Soak set → consented accounts**, inheriting
    `MIN_POOLED_IDEAL_ITEMS = 20`. Unquotable stays unquotable.
 5. **Dedup revive → extend the fold.** Own flag, own metric, own sunset.
@@ -495,7 +539,7 @@ env var: the engineer sitting at `/admin/flags`.
 | Thing | When | Who confirms |
 |---|---|---|
 | `TITLE_ROSTER_CONTRADICTION` | PR B folds it into the door as a no-op alias. Delete the flag after `CLUE_ATTRIBUTION_ENABLED` has been on two clean weeks. | Alix, after the two-week read |
-| `clue_attribution.catalog_hide_reason` + its tests | Deleted in PR D (moratorium offset for the date-bucket gate) | Reviewer of PR D |
+| `clue_attribution.catalog_hide_reason` + its tests | **Kept.** Meg/Becky retro list. Fleet junk uses family_noise / civic. | — |
 | Whole-body fallback for **bucketing** | Retired in PR D when the span path is the only bucket input | Reviewer of PR D |
 | `WEEKLY_NUMBER_RESEND_GRADER_ENABLED` **and** the `sim_september` branch inside `run_account` | Four consecutive **quotable** resend snapshots + founder approval (already in `weekly_number.py`’s docstring) | Alix |
 | `HEADLINE_COMMA_FIX_ENABLED` | After two clean weeks ON: delete the flag, make the behavior default | Alix |
@@ -505,6 +549,16 @@ env var: the engineer sitting at `/admin/flags`.
 | `CLUE_ATTRIBUTION_ENABLED` | After two clean weeks ON with WRONG_KID and named-pill alarm inside predicted band: delete, door is unconditional | Alix |
 | Date-bucket enforcement flag | After two clean weeks ON with wrong-bucket flat and demotion metric inside band: delete, bucket rule unconditional | Alix |
 | Dedup-revive flag | After two clean weeks ON with no rise in “a name I knew disappeared” reports: delete, fold is unconditional | Alix |
+
+### Not in this sequence — state unchanged
+
+Confirm at `/admin/flags` before reading the named-pill number. Do not
+flip from this charter.
+
+| Flag | Why it stays put |
+|---|---|
+| `SHARED_PROGRAM_CONTEXT` | Prompt-only camp roster. Changes how names get guessed. |
+| `PROMOTION_RESPECTS_ABSTENTION` | Stops restick after model Unknown. Same. |
 
 ### Never retires
 
@@ -531,8 +585,9 @@ A parent can trust:
 - If a date is under Today or Tomorrow, **this item’s sentence** had it and
   the range has not already ended. Stale catalog is still on the page,
   undated.
-- If we are unsure, the row is still there with no pill — rendered blank,
-  not as a ‘Family’ claim.
+- If we are unsure which kid, the row is still there with no pill —
+  rendered blank, not as a ‘Family’ claim.
+- Junk and adult rows are in the Hidden footer, not the body.
 
 The scoreboard is the weekly number on the **resend** basis, consented
 accounts, `MIN_POOLED_IDEAL_ITEMS = 20`, with a proving week that did not

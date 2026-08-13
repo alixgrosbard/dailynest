@@ -19,6 +19,15 @@ def test_the_live_anchor_is_flagged():
     assert civic_content.should_hide({'task': ANCHOR}) is True
 
 
+def test_skerritt_mayoral_meet_is_flagged_even_on_a_kid_pill():
+    """Meg digest: 'Meet Susan Skerritt Mayoral Candidate' sat on Eddie.
+    Civic must see the words, not the pill."""
+    row = {'title': 'Meet Susan Skerritt Mayoral Candidate',
+           'child_name': 'Eddie'}
+    assert civic_content.should_hide(row) is True
+    assert civic_content.is_adult_civic(row['title']) is True
+
+
 def test_adult_civic_vocabulary_is_flagged():
     for text in (
         'Vote in the municipal election on November 4',

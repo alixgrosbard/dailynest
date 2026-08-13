@@ -61,6 +61,8 @@ _CIVIC_RE = re.compile(
     r'|\babsentee\s+ballot\b|\bvote[\s-]by[\s-]mail\b'
     r'|\bpolling\s+(?:place|station|location)\b'
     r'|\bcity\s+hall\b|\bincumbent\b'
+    r'|\bmayoral\s+candidate\b'
+    r'|\bmeet\s+[^.?]{0,60}\bcandidate\b'
     r'|\bcampaign\s+(?:contribution|donation|finance)\b'
     r'|\bpublic\s+hearing\b'
     r'|\bcontact\s+your\s+(?:representative|legislator|council\s?member|'

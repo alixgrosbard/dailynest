@@ -3643,6 +3643,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         _fn_llm = family_noise_llm_enabled()
                         from family_filters import (apply_family_noise_guard,
                                                     noise_guard_lists)
+                        try:
+                            _fn_kids = db.get_user_children(user_id) or []
+                        except Exception:
+                            _fn_kids = []
                         # Admission list lives in family_filters (one list, one
                         # home) and honors NOISE_GUARD_EVENTS_EXEMPT, default
                         # OFF: ON removes events from this guard entirely.
@@ -3650,7 +3654,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             _lst = parsed_data.get(_key)
                             if isinstance(_lst, list) and _lst:
                                 _kept, _noise = apply_family_noise_guard(
-                                    _lst, item_kind=_kind, use_llm=_fn_llm)
+                                    _lst, item_kind=_kind, use_llm=_fn_llm,
+                                    children=_fn_kids)
                                 _hid = 0
                                 for _it in _noise:
                                     _pid = (_it.get('event_id') or _it.get('_action_id')
