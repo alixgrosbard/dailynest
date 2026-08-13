@@ -544,15 +544,21 @@ def test_a_raising_account_does_not_sink_the_report(monkeypatch):
 
 
 def test_wrong_date_puts_incident_first_in_the_subject(monkeypatch):
+    per_account = 2
     rows = [account_row(should_have=10, window_hits=5, item_hits=5,
-                        surfaced=10, by_class={'WRONG_DATE': 2},
+                        surfaced=10, by_class={'WRONG_DATE': per_account},
                         wrong_date_emails=[{'subject': 'Synthetic subject A'},
                                            {'subject': 'Synthetic subject B'}])
             for _ in range(len(wn.CONSENTED_ACCOUNTS))]
     report, _db = _run(monkeypatch, rows, send=False)
     subject = report['subject']
     assert subject.startswith('INCIDENT')
-    assert 'WRONG_DATE 6' in subject
+    # Derived, not hardcoded: the row list is built one-per-consented-account,
+    # so a literal here silently pins the size of CONSENTED_ACCOUNTS and breaks
+    # every time consent widens (it did, 3 -> 6, 2026-08-13). The assertion
+    # under test is "the incident class and its POOLED total lead the subject",
+    # which is what this expresses.
+    assert f'WRONG_DATE {per_account * len(wn.CONSENTED_ACCOUNTS)}' in subject
     _s, html, text = wn.build_report_email(report, None)
     assert 'same-day incident per the convergence plan' in text
     assert 'Synthetic subject A' in text

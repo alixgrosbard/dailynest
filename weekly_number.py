@@ -80,6 +80,18 @@ CONSENTED_ACCOUNTS = frozenset({
     'alixgrosbard@gmail.com',        # founder
     'meg.murphy07@gmail.com',        # consent granted 2026-08-03
     'francesmfontaine@gmail.com',    # consent granted 2026-08-03
+    # Widened 2026-08-13 to fix n, not to widen blast radius. The 2026-08-03
+    # run pooled 19 ideal items against the bar of 20 below and failed it by
+    # one, so a three-account pool is roughly a coin flip to return NOT
+    # QUOTABLE, and even when it clears, one item is ~5% of the headline --
+    # the instrument could not resolve any change smaller than that. Six
+    # accounts put the expected pool near 38 and the resolution near 2.6%.
+    # Same read-only terms as every account above; cost scales linearly
+    # (~$3-5 per account-run, so ~$18-30/week against the $50 proving-week
+    # ceiling).
+    'jpkafenbaum@gmail.com',         # consent granted 2026-08-13
+    'beckykatzdavis@gmail.com',      # consent granted 2026-08-13
+    'samanthasrappaport@gmail.com',  # consent granted 2026-08-13
 })
 
 # Below this many POOLED ideal items the headline prints NOT QUOTABLE. The
