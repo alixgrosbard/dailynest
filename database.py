@@ -1296,21 +1296,6 @@ class Database:
                 cursor.execute("ALTER TABLE users ADD COLUMN reauth_email_sent_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass  # Column already exists
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN reconnect_episode_id TEXT")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN payment_dunning_episode_id TEXT")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                cursor.execute(
-                    "ALTER TABLE users ADD COLUMN payment_dunning_started_at TIMESTAMP")
-            except sqlite3.OperationalError:
-                pass
 
             # Marketing/announcement opt-out. Set by the one-click /unsubscribe
             # route. Governs announcement blasts ONLY — never the paid daily
@@ -2126,37 +2111,6 @@ class Database:
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_email_events_user "
                 "ON email_events(user_id, event_type, occurred_at)"
-            )
-
-            # Money-protection / CRM lifecycle send log (2026-08-13). Unique
-            # on (user_id, campaign, step, episode_id) so a re-run of the
-            # hourly job cannot duplicate a send. episode_id is the Gmail
-            # disconnect episode, the trial-end date, or the Stripe
-            # subscription id.
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS lifecycle_sends (
-                    id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    household_id TEXT,
-                    campaign TEXT NOT NULL,
-                    step TEXT NOT NULL,
-                    trigger TEXT,
-                    template_version TEXT,
-                    eligibility TEXT,
-                    suppression_reason TEXT,
-                    send_status TEXT NOT NULL,
-                    provider_message_id TEXT,
-                    episode_id TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                )
-            """)
-            cursor.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS idx_lifecycle_sends_idempotency "
-                "ON lifecycle_sends(user_id, campaign, step, episode_id)"
-            )
-            cursor.execute(
-                "CREATE INDEX IF NOT EXISTS idx_lifecycle_sends_user "
-                "ON lifecycle_sends(user_id, campaign, created_at)"
             )
 
             # Affordance click telemetry — every Dismiss / Edit / Who's
@@ -4768,8 +4722,6 @@ class Database:
         # ready BODY of captured mail, which is the most sensitive thing this
         # product retains; it must leave with the account. ---
         'census_bodies',
-        # --- added 2026-08-13 CRM money-protection send log ---
-        'lifecycle_sends',
     ]
 
     def delete_user(self, user_id: str) -> bool:
@@ -15116,8 +15068,7 @@ class Database:
         is on file — that is re-read at send time so it reflects the customer's
         state now, not when she was queued."""
         if sent_column not in ('trial_ending_email_sent_at',
-                               'trial_ending_final_email_sent_at',
-                               'trial_ending_courtesy_sent_at'):
+                               'trial_ending_final_email_sent_at'):
             raise ValueError(f"unexpected column {sent_column!r}")
         # The 4-days-out pass is ONE pass that picks its variant at send time,
         # but it now writes to one of TWO one-shot columns (warning vs
@@ -15174,15 +15125,6 @@ class Database:
         return self._trial_ending_candidates(
             'trial_ending_email_sent_at', lead, now=now)
 
-    def get_trial_courtesy_eligible_users(self, lead_days: int = None,
-                                          now: datetime = None) -> List[Dict]:
-        """Card-on-file courtesy notice. Own stamp so it can never be read
-        as entitlement-warning evidence."""
-        lead = (self.TRIAL_ENDING_FINAL_LEAD_DAYS if lead_days is None
-                else lead_days)
-        return self._trial_ending_candidates(
-            'trial_ending_courtesy_sent_at', lead, now=now)
-
     def get_trial_ending_final_eligible_users(self, lead_days: int = None,
                                               now: datetime = None) -> List[Dict]:
         """The 1-day-out final nudge. Additionally requires that the 4-day
@@ -15226,20 +15168,15 @@ class Database:
     def mark_reauth_required(self, user_id: str) -> bool:
         """Stamp reauth_required_at on FIRST detection only (WHERE it IS NULL),
         so the founder gets exactly ONE 'paused for re-auth' alert per episode.
-        Mints reconnect_episode_id if the column is empty so the 3-email
-        money-protection sequence has a stable unique key. Returns True iff
-        this call newly stamped reauth_required_at (was NULL), False if it
-        was already set. Fail-safe -> False."""
+        Returns True iff this call newly stamped it (was NULL), False if it was
+        already set. Fail-safe -> False."""
         try:
-            episode = str(uuid.uuid4())
             with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "UPDATE users SET reauth_required_at = ?, "
-                    "reconnect_episode_id = COALESCE("
-                    "NULLIF(reconnect_episode_id, ''), ?) "
+                    "UPDATE users SET reauth_required_at = ? "
                     "WHERE id = ? AND reauth_required_at IS NULL",
-                    (datetime.now().isoformat(), episode, user_id))
+                    (datetime.now().isoformat(), user_id))
                 conn.commit()
                 return cursor.rowcount > 0
         except Exception as e:
@@ -15249,17 +15186,16 @@ class Database:
     def clear_reauth(self, user_id: str, keep_email_stamp: bool = False):
         """Clear the reauth pause. Two callers, two meanings:
 
-        - A REAL reconnect (OAuth callback): default — clear the pause, the
-          one-email stamp, AND reconnect_episode_id so a FUTURE revocation
-          starts a fresh episode (re-pause + a new 1-or-3 email sequence).
+        - A REAL reconnect (OAuth callback): default — clear BOTH columns so
+          the user resumes and a FUTURE revocation starts a fresh episode
+          (re-pause + one new email).
         - The ADMIN unpause (/admin/reauth/clear): keep_email_stamp=True.
           2026-08-03 incident: admin-clearing a customer whose token was STILL
           dead wiped the one-per-episode email stamp, the next sweep
           re-detected the dead token, and the customer (a 2-day-old signup)
           got the same reconnect email 4 times in 30 minutes. The unpause must
           not re-arm a customer-facing send; if the token is still dead, the
-          same episode continues (episode id kept) and the customer was
-          already told once.
+          same episode continues and the customer was already told once.
 
         Idempotent; never raises."""
         try:
@@ -15272,8 +15208,7 @@ class Database:
                 else:
                     cursor.execute(
                         "UPDATE users SET reauth_required_at = NULL, "
-                        "reauth_email_sent_at = NULL, "
-                        "reconnect_episode_id = NULL WHERE id = ?",
+                        "reauth_email_sent_at = NULL WHERE id = ?",
                         (user_id,))
                 conn.commit()
         except Exception as e:
@@ -15683,217 +15618,6 @@ class Database:
                 return [dict(row) for row in cursor.fetchall()]
         except Exception as e:
             print(f"[DB] get_reauth_email_eligible_users failed: {e}")
-            return []
-
-    def get_reauth_paused_users(self) -> List[Dict]:
-        """Every currently-paused active user, including those who already
-        received reconnect email 1. Used by the 3-email money-protection
-        sequence to send emails 2 and 3. Fail-safe -> []."""
-        try:
-            with self._connection() as conn:
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
-                           reconnect_episode_id, reauth_required_at,
-                           reauth_email_sent_at
-                    FROM users
-                    WHERE is_active = 1
-                      AND reauth_required_at IS NOT NULL
-                """)
-                return [dict(row) for row in cursor.fetchall()]
-        except Exception as e:
-            print(f"[DB] get_reauth_paused_users failed: {e}")
-            return []
-
-    def ensure_reconnect_episode(self, user_id: str) -> str:
-        """Return the current reconnect episode id, minting one if empty.
-        Does not stamp reauth_required_at. Fail-safe -> new uuid (not
-        persisted) only if the UPDATE itself fails; callers still get a
-        key for the unique send row."""
-        minted = str(uuid.uuid4())
-        try:
-            with self._connection() as conn:
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT reconnect_episode_id FROM users WHERE id = ?",
-                    (user_id,))
-                row = cursor.fetchone()
-                existing = ''
-                if row:
-                    existing = (row['reconnect_episode_id'] or '').strip()
-                if existing:
-                    return existing
-                cursor.execute(
-                    "UPDATE users SET reconnect_episode_id = ? "
-                    "WHERE id = ? AND (reconnect_episode_id IS NULL "
-                    "OR reconnect_episode_id = '')",
-                    (minted, user_id))
-                conn.commit()
-                cursor.execute(
-                    "SELECT reconnect_episode_id FROM users WHERE id = ?",
-                    (user_id,))
-                row = cursor.fetchone()
-                if row and (row['reconnect_episode_id'] or '').strip():
-                    return row['reconnect_episode_id']
-                return minted
-        except Exception as e:
-            print(f"[DB] ensure_reconnect_episode failed: {e}")
-            return minted
-
-    def insert_lifecycle_send(self, *, id: str, user_id: str,
-                              household_id: str = None, campaign: str,
-                              step: str, trigger: str = None,
-                              template_version: str = None,
-                              eligibility: str = None,
-                              suppression_reason: str = None,
-                              send_status: str, provider_message_id: str = None,
-                              episode_id: str = '') -> bool:
-        """Claim the unique (user_id, campaign, step, episode_id) slot.
-
-        Returns False if a row already exists with send_status='sent'
-        (duplicate job — caller must not send again). A 'failed' or
-        'claimed' row is retried in place so a Resend blip cannot
-        permanently silence the notice. IntegrityError on a race is
-        treated as a duplicate."""
-        episode_id = episode_id or ''
-        now = datetime.utcnow().isoformat()
-        try:
-            with self._connection() as conn:
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT send_status FROM lifecycle_sends "
-                    "WHERE user_id = ? AND campaign = ? AND step = ? "
-                    "AND episode_id = ?",
-                    (user_id, campaign, step, episode_id))
-                existing = cursor.fetchone()
-                if existing:
-                    if (existing['send_status'] or '') == 'sent':
-                        return False
-                    cursor.execute(
-                        "UPDATE lifecycle_sends SET send_status = ?, "
-                        "trigger = ?, template_version = ?, eligibility = ?, "
-                        "suppression_reason = ?, provider_message_id = NULL "
-                        "WHERE user_id = ? AND campaign = ? AND step = ? "
-                        "AND episode_id = ?",
-                        (send_status, trigger, template_version, eligibility,
-                         suppression_reason, user_id, campaign, step,
-                         episode_id))
-                    conn.commit()
-                    return True
-                cursor.execute(
-                    """INSERT INTO lifecycle_sends (
-                           id, user_id, household_id, campaign, step, trigger,
-                           template_version, eligibility, suppression_reason,
-                           send_status, provider_message_id, episode_id,
-                           created_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (id, user_id, household_id, campaign, step, trigger,
-                     template_version, eligibility, suppression_reason,
-                     send_status, provider_message_id, episode_id, now))
-                conn.commit()
-                return True
-        except sqlite3.IntegrityError:
-            return False
-        except Exception as e:
-            print(f"[DB] insert_lifecycle_send failed: {e}")
-            return False
-
-    def update_lifecycle_send_status(self, user_id: str, campaign: str,
-                                     step: str, episode_id: str,
-                                     send_status: str,
-                                     provider_message_id: str = None):
-        try:
-            with self._connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "UPDATE lifecycle_sends SET send_status = ?, "
-                    "provider_message_id = COALESCE(?, provider_message_id) "
-                    "WHERE user_id = ? AND campaign = ? AND step = ? "
-                    "AND episode_id = ?",
-                    (send_status, provider_message_id, user_id, campaign,
-                     step, episode_id or ''))
-                conn.commit()
-        except Exception as e:
-            print(f"[DB] update_lifecycle_send_status failed: {e}")
-
-    def get_lifecycle_send(self, user_id: str, campaign: str, step: str,
-                           episode_id: str) -> Optional[Dict]:
-        try:
-            with self._connection() as conn:
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT * FROM lifecycle_sends "
-                    "WHERE user_id = ? AND campaign = ? AND step = ? "
-                    "AND episode_id = ?",
-                    (user_id, campaign, step, episode_id or ''))
-                row = cursor.fetchone()
-                return dict(row) if row else None
-        except Exception as e:
-            print(f"[DB] get_lifecycle_send failed: {e}")
-            return None
-
-    def lifecycle_send_exists(self, user_id: str, campaign: str, step: str,
-                              episode_id: str) -> bool:
-        """True only when this unique key has already SENT successfully.
-        A failed/claimed row must not block a retry."""
-        row = self.get_lifecycle_send(user_id, campaign, step, episode_id)
-        return bool(row and (row.get('send_status') or '') == 'sent')
-
-    def set_payment_dunning(self, user_id: str, episode_id: str):
-        """Open (or keep) a payment-failure episode. Does not reset
-        payment_dunning_started_at if one is already open, so Email 22's
-        +3 day clock survives Stripe retries of the same invoice."""
-        if not user_id or not episode_id:
-            return
-        now = datetime.utcnow().isoformat()
-        try:
-            with self._connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "UPDATE users SET payment_dunning_episode_id = ?, "
-                    "payment_dunning_started_at = COALESCE("
-                    "payment_dunning_started_at, ?) WHERE id = ?",
-                    (episode_id, now, user_id))
-                conn.commit()
-        except Exception as e:
-            print(f"[DB] set_payment_dunning failed: {e}")
-
-    def clear_payment_dunning(self, user_id: str):
-        if not user_id:
-            return
-        try:
-            with self._connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "UPDATE users SET payment_dunning_episode_id = NULL, "
-                    "payment_dunning_started_at = NULL WHERE id = ?",
-                    (user_id,))
-                conn.commit()
-        except Exception as e:
-            print(f"[DB] clear_payment_dunning failed: {e}")
-
-    def list_open_payment_dunning(self) -> List[Dict]:
-        """Users with an open payment-failure episode. Fail-safe -> []."""
-        try:
-            with self._connection() as conn:
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT id, email, display_name, household_id, is_active,
-                           payment_dunning_episode_id,
-                           payment_dunning_started_at,
-                           stripe_subscription_id, stripe_customer_id
-                    FROM users
-                    WHERE payment_dunning_episode_id IS NOT NULL
-                      AND payment_dunning_episode_id != ''
-                """)
-                return [dict(row) for row in cursor.fetchall()]
-        except Exception as e:
-            print(f"[DB] list_open_payment_dunning failed: {e}")
             return []
 
     def get_users_with_dead_tokens(self) -> List[Dict]:

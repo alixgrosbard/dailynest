@@ -31,9 +31,7 @@ from gmail_client import GmailClient
 # has its own default-OFF SIGNUP_CONFIRMATION_EMAIL flag as its control),
 # the two onboarding rescue emails (abandoned-billing, incomplete-onboarding),
 # the reauth/reconnect notice (the customer's inbox is genuinely broken and
-# staying silent leaves the product dead), the money-protection billing/trial
-# notices behind CRM_MONEY_PROTECTION_ENABLED (a charge tomorrow is still her
-# problem even while Gmail is disconnected), forward-in confirmations and
+# staying silent leaves the product dead), forward-in confirmations and
 # household invites (both user-initiated), and the pre-signup demo funnel.
 #
 # TO RESUME: set CRM_EMAILS_PAUSED=0 in the Render web-service env. Read at
@@ -396,9 +394,6 @@ def process_reauth_rescue(db: Database = None):
     2. RECONNECT EMAIL — send the branded reconnect email once per episode to
        paused users who have not received it yet. Gated on REAUTH_RESCUE_ENABLED
        (the pause + alert in phase 1 are unconditional; only the email is gated).
-       When CRM_MONEY_PROTECTION_ENABLED is on, this phase sends the approved
-       3-email sequence instead (Emails 7–9) and does not require
-       REAUTH_RESCUE_ENABLED.
     """
     db = db or Database()
 
@@ -421,23 +416,12 @@ def process_reauth_rescue(db: Database = None):
                         f"state (revoked or expired Google tokens). Paused via the "
                         f"hourly sweep so the scheduler stops retrying + alerting. "
                         f"A one-click reconnect email is queued (sends when "
-                        f"REAUTH_RESCUE_ENABLED or CRM_MONEY_PROTECTION_ENABLED "
-                        f"is on). One alert per episode.")
+                        f"REAUTH_RESCUE_ENABLED is on). One alert per episode.")
                 except Exception as _ae:
                     print(f"[ReauthRescue] founder alert failed for "
                           f"{u.get('email')}: {_ae}")
         except Exception as e:
             print(f"[ReauthRescue] stamp failed for {u.get('email')}: {e}")
-
-    # Phase 2 — reconnect email.
-    try:
-        from lifecycle import money_protection_enabled, process_reconnect_sequence
-    except Exception:
-        money_protection_enabled = lambda: False
-        process_reconnect_sequence = None
-    if money_protection_enabled() and process_reconnect_sequence is not None:
-        process_reconnect_sequence(db)
-        return
 
     # Phase 2 — reconnect email (flag-gated, once per episode).
     try:
@@ -792,33 +776,12 @@ def process_trial_ending_emails(db: Database = None, now: datetime = None,
     """Hourly sweep: the 4-days-out notice, then the 1-day-out nudge.
 
     Returns a counter dict of outcomes (also useful in tests). Fully no-ops
-    when the CRM pause is on or TRIAL_ENDING_EMAIL_ENABLED is unset — unless
-    CRM_MONEY_PROTECTION_ENABLED is on, in which case Emails 14/15 send
-    (billing still matters during the CRM pause and during a Gmail disconnect).
+    when the CRM pause is on or TRIAL_ENDING_EMAIL_ENABLED is unset.
     """
     from email_service import trial_ending_email_enabled
 
-    try:
-        from lifecycle import (money_protection_enabled,
-                               process_trial_conversion_emails)
-    except Exception as e:
-        print(f"[TrialEnding] lifecycle import failed: {e}")
-        money_protection_enabled = lambda: False
-        process_trial_conversion_emails = None
-    if money_protection_enabled():
-        if process_trial_conversion_emails is None:
-            return {'error': 'lifecycle_import_failed'}
-        db = db or Database()
-        try:
-            return process_trial_conversion_emails(
-                db, now=now or datetime.now(), sender=sender)
-        except Exception as e:
-            print(f"[TrialEnding] money-protection send failed: {e}")
-            return {'error': str(e)}
-
-    # CRM PAUSE — no exemption on the LEGACY path. A trial-ending email is
-    # lifecycle mail, and while the whole sequence is paused this one stays
-    # paused with it. The money-protection path above is the exemption.
+    # CRM PAUSE — no exemption. A trial-ending email is lifecycle mail, and
+    # while the whole sequence is paused this one stays paused with it.
     if crm_emails_paused():
         return {'skipped_crm_paused': True}
     if not trial_ending_email_enabled():
