@@ -4,6 +4,8 @@
 
 Written by the new product + engineering team after reading the code, the last two weeks of git, the live site, and the existing CRM / Postgres / convergence docs. Notion and Resend plugins did not authenticate in this environment (see §7). Live site at review time: `https://dailynest.io/health` returned commit `4300746`, matching `origin/main`.
 
+**Challenged 2026-08-13.** The founder then asked for a hard read of this plan, a ChatGPT CRM implementation prompt, and a review of Meg Vlasto and Becky Katz Davis's digests. Several calls below were wrong or too confident (Postgres-before-CRM as *today's* queue; "digest R&D is not the default job" collapsing looking-at-real-mail with adding-another-filter). The challenge, the CRM stop (Google Doc is 401; do not implement from inferred copy), and the hard-customer specimen read are in `docs/reviews/CRM_AND_DIGEST_CHALLENGE_2026-08-13.md`. That file wins where it disagrees with this one.
+
 ---
 
 ## 1. Plain English, for Alix
