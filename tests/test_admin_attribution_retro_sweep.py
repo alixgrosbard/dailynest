@@ -10,14 +10,15 @@ rows (hidden_at IS NULL, dismissed_at IS NULL, future-or-undated):
      alongside 'Volleyball ... Lyla Ruch' rows -> the Family row adopts Lyla.
   2. COLLECTIVE PHRASES — a source collective phrase ('the girls'/'the kids')
      expands a single/generic tag to the full roster (apply_collective_kids_expansion).
-  3. TITLE-NAMES-BOTH  — a title literally naming 2+ registered kids on a single-
-     kid tag expands to the named set. Anchor: juliegessin's 'Submit medical form
-     for Ari and Levi' tagged Levi -> Levi,Ari; beckykatzdavis' Colette party
-     'for Oliver and Millie' tagged Oliver -> Oliver,Millie.
+  3. TITLE-NAMES-BOTH  — a title literally naming 2+ registered kids becomes
+     those named kids. A sibling NOT in the headline is replaced, not kept
+     (Meg Sawyer: Eddie on Charlie+Louie -> Charlie,Louie). A named kid on
+     a subset tag still expands (Lyla on Bodie+Lyla -> Bodie,Lyla).
 
-Attribution only: adopt/expand child_name, never remove a kid, never mutate a
-title, never hide, never change a date. Key-gated (404). Dry changes nothing.
-Execute applies + logs an attribution_corrections row per move. Idempotent.
+Attribution only: adopt/expand/replace child_name from the headline, never
+mutate a title, never hide, never change a date. Key-gated (404). Dry
+changes nothing. Execute applies + logs an attribution_corrections row per
+move. Idempotent.
 """
 import json
 import os
@@ -239,6 +240,38 @@ def test_rule3_title_names_both_expands(client, admin_key):
 def test_rule3_single_named_kid_untouched(client, admin_key):
     mv = _moves_by_id(_dry(client, admin_key))
     assert 'r3g-one' not in mv
+
+
+def test_rule3_wrong_sibling_is_replaced_not_kept(db_path, admin_key):
+    """Meg Sawyer: title names Charlie+Louie, pill Eddie -> Charlie,Louie.
+
+    The old additive-keep would have written Eddie,Charlie,Louie.
+    """
+    from database import Database
+    db = Database(db_path)
+    uid = 'uid-meg-sawyer'
+    _mk_user(db, uid, 'meg-sawyer@x.com')
+    db.add_child(uid, 'Charlie')
+    db.add_child(uid, 'Louie')
+    db.add_child(uid, 'Eddie')
+    _ac(db, uid, 'sawyer',
+        'Register Charlie and/or Louie for ECFS fall after school programs',
+        'Eddie', subj='Sawyer after school', gm='src-sawyer')
+
+    import importlib
+    import web_server
+    importlib.reload(web_server)
+    web_server.app.config['TESTING'] = True
+    c = web_server.app.test_client()
+    body = json.loads(
+        c.get(f'/admin/attribution-retro-sweep?key={admin_key}'
+              '&user=meg-sawyer@x.com').data)
+    mv = _moves_by_id(body)
+    assert 'sawyer' in mv
+    assert mv['sawyer']['before_kid'] == 'Eddie'
+    assert mv['sawyer']['after_kid'] == 'Charlie,Louie'
+    assert 'Eddie' not in mv['sawyer']['after_kid']
+    assert mv['sawyer']['rule'] == 'title_names_both'
 
 
 # ----- dry mutates nothing -----

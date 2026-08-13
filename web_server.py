@@ -15965,17 +15965,18 @@ def admin_attribution_retro_sweep():
         phrase ('the girls' / 'the kids' / 'both kids' / ...) that means ALL the
         household's kids expands a single-kid/generic tag to the full roster.
       * TITLE-NAMES-BOTH — a title that literally names 2+ registered kids
-        ('Submit medical form for Ari and Levi') on a row tagged to only one of
-        them expands to the named set. (This sweep implements the title-names-both
-        expansion directly against stored text; the parse-time analog is the
-        Colette-class fix. It is the strongest attribution evidence: the item's
-        own headline names the kids.)
+        ('Submit medical form for Ari and Levi') becomes those named kids.
+        A sibling who is NOT in the headline is replaced, not kept
+        (Meg Sawyer: Eddie on Charlie+Louie). The named set is the
+        strongest attribution evidence: the item's own headline.
 
     Rows ALREADY stored before those passes landed stay wrong. This walks each
     user's (and their household partner's) VISIBLE rows — hidden_at IS NULL,
     dismissed_at IS NULL, future-or-undated — grouped by source_email_id, and
-    applies the SAME three rules. Attribution ONLY: it adopts/expands child_name,
-    never removes a kid, never mutates a title, never hides, never changes a date.
+    applies the SAME three rules. Attribution ONLY: it adopts/expands child_name
+    (or, for TITLE-NAMES-BOTH, REPLACES a sibling who is not in the headline —
+    Eddie on "Register Charlie and/or Louie" becomes Charlie,Louie, never
+    Eddie,Charlie,Louie). Never mutates a title, never hides, never changes a date.
 
     Source-body limitation: stored rows do NOT carry the raw Gmail body, only the
     stored source_subject + description. The coherence + collective passes get a
@@ -16186,11 +16187,11 @@ def admin_attribution_retro_sweep():
                 low = cur_kids[0].lower().split()[0] if cur_kids else ''
                 if low not in reg_lowers:
                     continue  # current tag isn't a registered kid -> hands off
-                # Expand to the named set in roster order, keeping the current
-                # kid if the title happened to omit it (additive).
+                # Named set is the headline. A sibling who is NOT in the
+                # headline is a contradiction (Eddie on "Charlie and/or
+                # Louie") — REPLACE, do not keep them. Additive-keep made
+                # Meg's Sawyer row worse (Eddie,Charlie,Louie).
                 named_set = list(named)
-                if cur_kids[0] not in named_set:
-                    named_set = [cur_kids[0]] + named_set
                 # Re-order to roster order for a stable value.
                 disp_by_low = {lf: d for lf, d in first_names}
                 ordered = [disp_by_low[lf] for lf, _ in first_names
@@ -30564,6 +30565,172 @@ def admin_civic_sweep():
     })
 
 
+@app.route('/admin/clue-cleanup')
+def admin_clue_cleanup():
+    """Retro drawers for clue-based attribution + catalog hide.
+
+    Same last-writer as parse-time clue_attribution.apply_to_item (headline
+    names 2+ kids, or a grade band that fits one kid). Then, for Meg and
+    Becky only, hide recoverably the unenrolled-catalog / adult rows from
+    the 2026-08-13 Resend read. GYFL-on-Millie is unlabeled, not hidden.
+
+    Dry-run by default. Fail-closed on a missing/wrong ADMIN_KEY.
+
+      /admin/clue-cleanup?key=...&user=meg.murphy07@gmail.com
+      /admin/clue-cleanup?key=...&user=beckykatzdavis@gmail.com&execute=1
+      /admin/clue-cleanup?key=...&user=both                  -> both moms
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    raw = (request.args.get('user') or request.args.get('email') or '').strip().lower()
+    if not raw:
+        return {'error': 'pass &user=<email> or &user=both'}, 400
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if raw in ('both', 'meg+becky', 'all'):
+        emails = ['meg.murphy07@gmail.com', 'beckykatzdavis@gmail.com']
+    else:
+        emails = [raw]
+
+    import sqlite3 as _sq
+    import clue_attribution as _clue
+    db = Database()
+    reports = []
+    for email in emails:
+        user = db.get_user_by_email(email)
+        if not user:
+            reports.append({'user': email, 'error': 'no user'})
+            continue
+        uid = user.get('id') or user.get('user_id')
+        children = db.get_user_children(uid) or []
+        from attribution_rules import _registered_first_names
+        first_names = _registered_first_names(children)
+        reattrs, hides, unlabels = [], [], []
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT event_id AS sid, title AS label, child_name AS cur,
+                              COALESCE(description,'') AS descr,
+                              COALESCE(source_subject,'') AS subj,
+                              'event' AS kind
+                         FROM pending_events
+                        WHERE user_id = ? AND dismissed_at IS NULL
+                          AND hidden_at IS NULL""",
+                    (uid,))
+                ev_rows = [dict(r) for r in cur.fetchall()]
+                cur.execute(
+                    """SELECT item_id AS sid, task AS label, child_name AS cur,
+                              '' AS descr,
+                              COALESCE(source_subject,'') AS subj,
+                              'action' AS kind
+                         FROM action_items
+                        WHERE user_id = ? AND dismissed_at IS NULL
+                          AND hidden_at IS NULL""",
+                    (uid,))
+                act_rows = [dict(r) for r in cur.fetchall()]
+        except Exception as e:  # noqa: BLE001
+            reports.append({'user': email, 'error': f'query failed: {e}'})
+            continue
+        for row in ev_rows + act_rows:
+            kind = row['kind']
+            label = row.get('label') or ''
+            it = {
+                'title': label if kind == 'event' else '',
+                'task': label if kind == 'action' else '',
+                'description': row.get('descr') or '',
+                'source_subject': row.get('subj') or '',
+                'child_name': row.get('cur') or '',
+                'child': row.get('cur') or '',
+            }
+            src = _clue.apply_to_item(it, children, first_names=first_names)
+            if src:
+                new_kid = it.get('child_name') or it.get('child')
+                entry = {
+                    'kind': kind, 'id': row['sid'], 'title': label[:160],
+                    'before': row.get('cur'), 'after': new_kid, 'rule': src,
+                }
+                reattrs.append(entry)
+                if execute:
+                    try:
+                        with db._connection() as conn:
+                            c = conn.cursor()
+                            if kind == 'event':
+                                c.execute(
+                                    """UPDATE pending_events SET child_name = ?
+                                        WHERE user_id = ? AND event_id = ?""",
+                                    (new_kid, uid, row['sid']))
+                            else:
+                                c.execute(
+                                    """UPDATE action_items SET child_name = ?
+                                        WHERE user_id = ? AND item_id = ?""",
+                                    (new_kid, uid, row['sid']))
+                            conn.commit()
+                    except Exception as e:  # noqa: BLE001
+                        entry['error'] = str(e)
+                continue
+            hide_why = _clue.catalog_hide_reason(email, label, row.get('cur') or '')
+            if hide_why == 'unlabel':
+                entry = {
+                    'kind': kind, 'id': row['sid'], 'title': label[:160],
+                    'before': row.get('cur'), 'after': 'Unknown',
+                    'rule': 'unlabel',
+                }
+                unlabels.append(entry)
+                if execute:
+                    try:
+                        with db._connection() as conn:
+                            c = conn.cursor()
+                            if kind == 'event':
+                                c.execute(
+                                    """UPDATE pending_events SET child_name = 'Unknown'
+                                        WHERE user_id = ? AND event_id = ?""",
+                                    (uid, row['sid']))
+                            else:
+                                c.execute(
+                                    """UPDATE action_items SET child_name = 'Unknown'
+                                        WHERE user_id = ? AND item_id = ?""",
+                                    (uid, row['sid']))
+                            conn.commit()
+                    except Exception as e:  # noqa: BLE001
+                        entry['error'] = str(e)
+                continue
+            if hide_why:
+                entry = {
+                    'kind': kind, 'id': row['sid'], 'title': label[:160],
+                    'before': row.get('cur'), 'reason': hide_why,
+                }
+                hides.append(entry)
+                if execute:
+                    try:
+                        ok = (db.mark_event_hidden(uid, row['sid'], hide_why)
+                              if kind == 'event'
+                              else db.mark_action_hidden(uid, row['sid'], hide_why))
+                        entry['hidden'] = bool(ok)
+                    except Exception as e:  # noqa: BLE001
+                        entry['error'] = str(e)
+        reports.append({
+            'user': email,
+            'reattributes': len(reattrs),
+            'hides': len(hides),
+            'unlabels': len(unlabels),
+            'rows_reattribute': reattrs,
+            'rows_hide': hides,
+            'rows_unlabel': unlabels,
+        })
+    return jsonify({
+        'dry_run': not execute,
+        'execute': execute,
+        'reports': reports,
+        'note': ('add &execute=1 to apply (reattribute / Hidden footer / unlabel)'
+                 if not execute else
+                 'applied; hides are recoverable from the digest Hidden footer'),
+    }), 200
+
+
 @app.route('/admin/unhide-item')
 def admin_unhide_item():
     """Generic single-row unhide — clears hidden_at on ONE event or action so a
@@ -38771,6 +38938,17 @@ _KNOWN_FLAGS = (
     # and/or Louie..." labelled Eddie). Chained: the branch only runs when the
     # pass itself runs (attribution_rules._title_roster_contradiction_enabled).
     ('TITLE_ROSTER_CONTRADICTION', 'bool', 'TITLE_KID_OVERRIDE_ENABLED'),
+    # CLUE_ATTRIBUTION_ENABLED (2026-08-13). Last persist-time writer of a
+    # kid pill. Unique breadcrumbs only: the headline names 2+ registered
+    # kids (Meg Sawyer Charlie/Louie labelled Eddie), or a grade band that
+    # fits exactly one registered kid (Google picnic: Pre-K/Kindergarten
+    # -> Lucie). Shared school domain is not a unique clue; if the puzzle
+    # does not pick one child, the pill stays blank. OFF = byte-identical
+    # (the parser never calls it). SUNSET: retire once ON two clean weeks
+    # on Meg + Becky with no rise in unlabeled real-kid rows, then this is
+    # the only persist-time kid writer and TITLE_ROSTER_CONTRADICTION folds
+    # into it.
+    ('CLUE_ATTRIBUTION_ENABLED', 'bool', None),
     # Nickname-aware name matching (attribution_rules._registered_first_names):
     # children.nicknames aliases resolve to the ROSTER kid (Edward -> Eddie)
     # across the nine _registered_names_in_text / _possessive_or_for_names

@@ -6478,6 +6478,22 @@ class ClaudeParser:
             except Exception as _tko_e:
                 print(f"[parser] title-kid override skipped (non-fatal): {_tko_e}")
 
+            # CLUE ATTRIBUTION (CLUE_ATTRIBUTION_ENABLED, default OFF).
+            # Last writer of the kid pill: unique breadcrumbs (headline names
+            # 2+ registered kids, or a grade band that fits exactly one kid).
+            # Shared school domain is not a clue. Unknown stays unlabeled.
+            # Fail-open. OFF = this block never runs (byte-identical).
+            try:
+                import clue_attribution as _clue
+                if _clue.enabled():
+                    _cn = _clue.apply_to_parsed(
+                        all_results, self.known_children or [])
+                    if _cn:
+                        print(f"[parser] clue-attribution: {_cn} item(s) "
+                              f"corrected from unique breadcrumbs")
+            except Exception as _clue_e:
+                print(f"[parser] clue-attribution skipped (non-fatal): {_clue_e}")
+
             # PILL_EVIDENCE_BAR evidence stamping (2026-07-08). Runs AFTER every
             # attribution pass + to-do promotion settle, so it labels the FINAL
             # attribution: named_in_source / single_kid_household /
