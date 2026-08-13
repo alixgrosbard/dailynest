@@ -39,7 +39,15 @@ ANCHOR = 'Register Charlie and/or Louie for ECFS fall after school programs'
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.delenv('CLUE_ATTRIBUTION_ENABLED', raising=False)
     yield
+
+
+def test_folded_into_door_when_clue_on(monkeypatch):
+    """CLUE_ATTRIBUTION_ENABLED on → this flag is a no-op alias."""
+    monkeypatch.setenv(FLAG, '1')
+    monkeypatch.setenv('CLUE_ATTRIBUTION_ENABLED', '1')
+    assert _title_roster_contradiction_enabled() is False
 
 
 def _res(actions=None, events=None):

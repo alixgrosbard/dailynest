@@ -18,6 +18,8 @@ door for that puzzle:
      a kid_name vote. One clean email is enough. Two kids ever quoted
      by this address → blank. Expires August 1 of last year, or when
      the roster grade no longer matches the quote.
+  5. Two kids fit, or none do → blank. A promoter-guessed sibling is
+     replaced with unlabeled. A parser-asserted genuine Family stays.
 
 Not a new scanner tier. Reuses attribution_rules name + grade helpers.
 Does not read sender domain. Does not call the sender-binding aggregator.
@@ -56,11 +58,48 @@ def _clue_blob(it: dict) -> str:
     ])
 
 
+def door_kid_is_blank(item) -> bool:
+    """True when the door stamped this row as unlabeled.
+
+    Shared by persist, render, enrollment fill, and SMS so a later writer
+    cannot treat a door-blank as Family or fill a guessed sibling.
+    """
+    if not isinstance(item, dict):
+        return False
+    src = (item.get('door_kid_source') or '').strip().lower()
+    if src == 'blank':
+        return True
+    return (item.get('_routing_source') or '') == 'clue_blank'
+
+
 def _set_kid(it: dict, new_label: str, source: str) -> None:
     it['child'] = new_label
     it['child_name'] = new_label
     it['_routing_source'] = source
-    it['kid_resolution_source'] = source
+    # Digest-row provenance. Do NOT write kid_resolution_source — that
+    # name belongs to kid_profiles.last_resolution_source.
+    it['door_kid_source'] = 'blank' if source in ('blank', 'clue_blank') else source
+
+
+def _blank_kid(it: dict) -> None:
+    _set_kid(it, '', 'blank')
+
+
+def _genuine_family(it: dict, cur_l: str) -> bool:
+    """Parser-asserted whole-household Family/Both. Do not clobber.
+
+    Catch-all Family (model said Unknown or a kid, then a later writer
+    wrote Family) is not genuine and gets blanked. Missing provenance
+    fail-opens to keep Family so we do not erase a real household claim.
+    """
+    if cur_l not in ('family', 'both'):
+        return False
+    raw = (it.get('_child_model_raw') or '').strip().lower()
+    if raw in ('family', 'both'):
+        return True
+    if raw == '':
+        return True
+    return False
 
 
 def _roster_join(names, first_names) -> str:
@@ -198,7 +237,7 @@ def unique_kid_from_sender_quotes(quotes, children, today=None) -> str | None:
 
 def apply_to_item(it: dict, children, first_names=None,
                   sender_quotes=None) -> str | None:
-    """Mutate one item if a unique clue beats the current pill.
+    """Mutate one item: unique clue wins, else blank (not Family).
 
     Returns the routing source on a change, else None. Never manufactures
     a name from a shared school domain. Fail-open."""
@@ -258,7 +297,18 @@ def apply_to_item(it: dict, children, first_names=None,
         kid = unique_kid_from_sender_quotes(sender_quotes, children)
         source = 'clue_sender_memory'
     if not kid:
-        return None
+        # No unique clue. Blank a stuck sibling / Unknown / catch-all
+        # Family. Keep a parser-asserted genuine Family.
+        if _genuine_family(it, cur_l):
+            return None
+        already = (
+            (it.get('door_kid_source') or '').strip().lower() == 'blank'
+            and not (it.get('child') or it.get('child_name') or '').strip()
+        )
+        if already:
+            return None
+        _blank_kid(it)
+        return 'blank'
     if cur_l in ('', 'family', 'unknown', 'both', 'none'):
         _set_kid(it, kid, source)
         return source

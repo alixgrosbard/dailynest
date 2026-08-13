@@ -114,8 +114,9 @@ def test_picnic_kindergarten_families_does_not_match_prek_kid():
         'description': 'Dear Kindergarten Families, Tuesday at Sheep Meadow.',
         'child': 'Unknown',
     }
-    assert clue.apply_to_item(it, PICNIC_KIDS) is None
-    assert it['child'] == 'Unknown'
+    assert clue.apply_to_item(it, PICNIC_KIDS) == 'blank'
+    assert it['child'] == ''
+    assert it['door_kid_source'] == 'blank'
 
 
 def test_two_kids_in_grade_band_stays_unlabeled():
@@ -128,19 +129,22 @@ def test_two_kids_in_grade_band_stays_unlabeled():
         'description': PICNIC_BLOB,
         'child': 'Unknown',
     }
-    assert clue.apply_to_item(it, kids) is None
-    assert it['child'] == 'Unknown'
+    assert clue.apply_to_item(it, kids) == 'blank'
+    assert it['child'] == ''
+    assert it['door_kid_source'] == 'blank'
 
 
 def test_shared_school_domain_is_not_a_clue():
+    """No unique clue → blank the promoter's guessed sibling."""
     it = {
         'title': 'ECFS weekly newsletter',
         'description': 'From Ethical Culture Fieldston School. See ecfs.org.',
         'source_subject': 'News from ECFS',
         'child': 'Eddie',
     }
-    assert clue.apply_to_item(it, MEG_KIDS) is None
-    assert it['child'] == 'Eddie'
+    assert clue.apply_to_item(it, MEG_KIDS) == 'blank'
+    assert it['child'] == ''
+    assert it['door_kid_source'] == 'blank'
 
 
 def test_single_named_headline_is_not_stolen_by_grade_band():
@@ -262,22 +266,24 @@ def test_teacher_memory_two_grades_disqualifies():
          'created_at': '2026-06-11'},
     ]
     it = {'title': 'Field trip to the farm', 'child': 'Unknown'}
-    assert clue.apply_to_item(it, PICNIC_KIDS, sender_quotes=quotes) is None
-    assert it['child'] == 'Unknown'
+    assert clue.apply_to_item(it, PICNIC_KIDS, sender_quotes=quotes) == 'blank'
+    assert it['child'] == ''
 
 
 def test_teacher_memory_ignores_kid_name_votes():
     quotes = [{'kind': 'kid_name', 'value': 'Lucie', 'kid_match': 'Lucie',
                'created_at': '2026-06-10'}]
     it = {'title': 'Field trip to the farm', 'child': 'Unknown'}
-    assert clue.apply_to_item(it, PICNIC_KIDS, sender_quotes=quotes) is None
+    assert clue.apply_to_item(it, PICNIC_KIDS, sender_quotes=quotes) == 'blank'
+    assert it['child'] == ''
 
 
 def test_teacher_memory_expired_before_cutoff():
     quotes = [{'kind': 'salutation', 'value': 'Pre-K', 'kid_match': 'Lucie',
                'created_at': '2025-06-10'}]
     it = {'title': 'Field trip to the farm', 'child': 'Unknown'}
-    assert clue.apply_to_item(it, PICNIC_KIDS, sender_quotes=quotes) is None
+    assert clue.apply_to_item(it, PICNIC_KIDS, sender_quotes=quotes) == 'blank'
+    assert it['child'] == ''
 
 
 def test_teacher_memory_dies_when_roster_grade_moves():
@@ -287,7 +293,8 @@ def test_teacher_memory_dies_when_roster_grade_moves():
         {'name': 'Jack', 'current_grade': '2nd', 'grade': 2},
     ]
     it = {'title': 'Field trip to the farm', 'child': 'Unknown'}
-    assert clue.apply_to_item(it, kids, sender_quotes=quotes) is None
+    assert clue.apply_to_item(it, kids, sender_quotes=quotes) == 'blank'
+    assert it['child'] == ''
 
 
 def test_this_email_grade_beats_teacher_memory():
@@ -308,3 +315,67 @@ def test_headline_reads_item_field():
     src = clue.apply_to_item(it, MEG_KIDS)
     assert src == 'clue_title_contradiction'
     assert it['child'] == 'Charlie,Louie'
+
+
+def test_genuine_family_is_kept():
+    it = {
+        'title': 'ECFS weekly newsletter',
+        'child': 'Family',
+        '_child_model_raw': 'Family',
+    }
+    assert clue.apply_to_item(it, MEG_KIDS) is None
+    assert it['child'] == 'Family'
+
+
+def test_catchall_family_is_blanked():
+    it = {
+        'title': 'ECFS weekly newsletter',
+        'child': 'Family',
+        '_child_model_raw': 'Unknown',
+    }
+    assert clue.apply_to_item(it, MEG_KIDS) == 'blank'
+    assert it['child'] == ''
+    assert it['door_kid_source'] == 'blank'
+
+
+def test_family_without_provenance_is_kept():
+    it = {'title': 'ECFS weekly newsletter', 'child': 'Family'}
+    assert clue.apply_to_item(it, MEG_KIDS) is None
+    assert it['child'] == 'Family'
+
+
+def test_blanking_keeps_model_provenance():
+    it = {
+        'title': 'ECFS weekly newsletter',
+        'child': 'Eddie',
+        '_child_model_raw': 'Eddie',
+    }
+    assert clue.apply_to_item(it, MEG_KIDS) == 'blank'
+    assert it['_child_model_raw'] == 'Eddie'
+    assert it['door_kid_source'] == 'blank'
+
+
+def test_already_blank_is_noop():
+    it = {'title': 'ECFS weekly newsletter', 'child': '',
+          'door_kid_source': 'blank'}
+    assert clue.apply_to_item(it, MEG_KIDS) is None
+    assert it['child'] == ''
+
+
+def test_door_kid_is_blank_helper():
+    assert clue.door_kid_is_blank({'door_kid_source': 'blank'}) is True
+    assert clue.door_kid_is_blank({'_routing_source': 'clue_blank'}) is True
+    assert clue.door_kid_is_blank({'door_kid_source': 'clue_grade'}) is False
+    assert clue.door_kid_is_blank({}) is False
+    assert clue.door_kid_is_blank(None) is False
+
+
+def test_picnic_stamps_door_source():
+    it = {
+        'title': 'Welcome Picnic',
+        'description': PICNIC_BLOB,
+        'child': 'Unknown',
+    }
+    assert clue.apply_to_item(it, PICNIC_KIDS) == 'clue_grade'
+    assert it['door_kid_source'] == 'clue_grade'
+    assert 'kid_resolution_source' not in it
