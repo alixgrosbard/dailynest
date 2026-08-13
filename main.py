@@ -1787,7 +1787,22 @@ def _handle_reauth_pause(db, user_id, user, job_id, exc):
 def _maybe_send_reauth_email(db, user_id):
     """Send the reconnect email at most once per episode, only when
     REAUTH_RESCUE_ENABLED is on and the user is currently paused with no email
-    yet sent. Fail-open."""
+    yet sent. Fail-open.
+
+    When CRM_MONEY_PROTECTION_ENABLED is on, this is Email 7 of the approved
+    3-email sequence (immediate on disconnect) and does not require
+    REAUTH_RESCUE_ENABLED.
+    """
+    try:
+        from lifecycle import money_protection_enabled, send_reconnect_for_user
+        if money_protection_enabled():
+            user = db.get_user(user_id)
+            if user:
+                send_reconnect_for_user(db, user)
+            return
+    except Exception as _le:
+        print(f"[reauth-pause] money-protection reconnect failed "
+              f"(non-fatal): {_le}")
     try:
         from email_service import reauth_rescue_enabled, send_reauth_reconnect_email
     except Exception as _ie:

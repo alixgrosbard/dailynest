@@ -1,10 +1,17 @@
 # THE PLAN — one document
 
-**Single entry point.** Founder GO 2026-07-29; rewritten 2026-07-30 after
+**Superseded for "what do we do next."** As of 2026-08-13 the governing
+queue is `docs/GO_FORWARD_2026-08.md`. This file stays as the historical
+ledger of what shipped in late July / early August (flags, instruments,
+founder decisions). If a session treats the "Next steps" lists below as
+the live backlog, it is reading a frozen snapshot and will recreate the
+digest-quality spiral the go-forward doc exists to stop.
+
+**Single entry point (historical).** Founder GO 2026-07-29; rewritten 2026-07-30 after
 Phase 1 shipped, because the first version was stale within a day (it still
 said "agent running" for work that had shipped, and predated the deploy-model
-change). Detail lives in the linked docs; if they disagree, THIS doc wins and
-gets fixed.
+change). Detail lives in the linked docs. Priority disagreements are resolved
+by `docs/GO_FORWARD_2026-08.md`, not by this file.
 
 ## The goal
 
