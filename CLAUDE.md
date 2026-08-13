@@ -513,6 +513,12 @@ across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_househol
 
 ## Where to find more depth
 
+- **GO-FORWARD PLAN (2026-08-13) — read this first for what to do next:**
+  `docs/GO_FORWARD_2026-08.md`. This is the live queue: zero-downtime
+  (Postgres), CRM money-protection, delivered-mail quality loop. Digest
+  R&D is not the default job. `docs/THE_PLAN.md` is the historical ledger
+  of late-July/August ships, not the backlog.
+
 - **THE CONVERGENCE PLAN — read before any pipeline work:** `docs/CONVERGENCE_PLAN.md`.
   Governs priorities until its exit criteria are met (founder directive
   2026-07-19). Rule moratorium is IN FORCE: no new scanner tier/filter/guard
