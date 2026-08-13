@@ -316,9 +316,9 @@ is Cursor desktop → Settings → MCP.
 
 | # | Job | Branch / PR |
 |---|---|---|
-| 1 | Orientation, challenge, save the Doc, approved copy nits | `cursor/go-forward-strategy-a28c` — PR #4. Docs only. Stop. |
+| 1 | Orientation, challenge, save the Doc, approved copy nits | `cursor/go-forward-strategy-a28c` — [PR #4](https://github.com/alixgrosbard/dailynest/pull/4). Docs only. Stop. |
 | 2 | Last 7 Meg Vlasto and Becky Katz Davis delivered briefings | Cursor desktop + Resend. Read-only. No branch. |
-| 3 | Emails 7–9, 14–15, 21–24. Flag off. No catch-up | `cursor/crm-money-protection-a28c`. Own PR. |
-| 4 | Onboarding + catch-up dry-run (Emails 1–6, 10–12) | New branch after session 3 is reviewable. Not in parallel with 3. |
+| 3 | Emails 7–9, 14–15, 21–24. Flag off. No catch-up | **This PR (#5).** |
+| 4 | Onboarding + catch-up dry-run (Emails 1–6, 10–12) | New branch after this PR is reviewable. Not in parallel with 3. |
 | 5 | Retention Emails 13, 16–20 | After metrics exist. |
 | 6 | Postgres rehearsal | Separate on purpose. Do not mix with email. |

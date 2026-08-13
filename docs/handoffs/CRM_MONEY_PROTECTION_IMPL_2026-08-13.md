@@ -7,9 +7,9 @@ later sessions on later branches. Two agents must not edit
 
 | Session | Job | Where |
 |---|---|---|
-| 1 | Spec + challenge (docs only) | `cursor/go-forward-strategy-a28c` — PR #4 |
+| 1 | Spec + challenge (docs only) | [PR #4](https://github.com/alixgrosbard/dailynest/pull/4) — `cursor/go-forward-strategy-a28c` |
 | 2 | Last 7 Meg / Becky digests | Cursor desktop + Resend. Read-only. No branch. |
-| 3 | Emails 7–9, 14–15, 21–24 | **This branch.** Flag off. No catch-up. |
+| 3 | Emails 7–9, 14–15, 21–24 | **This PR (#5).** Flag off. No catch-up. |
 | 4 | Onboarding + catch-up dry-run | New branch after this PR is reviewable. Not in parallel with 3. |
 | 5 | Retention 13, 16–20 | After metrics exist. |
 | 6 | Postgres rehearsal | Separate on purpose. |
