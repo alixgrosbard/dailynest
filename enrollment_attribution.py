@@ -280,6 +280,12 @@ def resolve_enrolled_kids(item: Dict, children: List[Dict],
       * A row that asserts the whole household keeps today's label.
     """
     try:
+        try:
+            from clue_attribution import door_kid_is_blank
+            if door_kid_is_blank(item):
+                return None
+        except Exception:
+            pass
         if (current_label or '').strip().lower() not in GENERIC_LABELS:
             return None
         kids = [c for c in (children or []) if isinstance(c, dict)
