@@ -204,11 +204,57 @@ def test_catchup_execute_sends_once(db, flag_on, monkeypatch):
     rec = Recorder()
     user = _user(db, onboarding_complete=1)
     db.log_digest(0, 0, 'hi', user_id=user['id'])
-    out = lifecycle.process_catchup(db, sender=rec)
+    # Thursday 10:00 America/New_York
+    now = datetime(2026, 8, 13, 14, 0, 0)
+    out = lifecycle.process_catchup(db, now=now, sender=rec)
     assert rec.subjects == ['A few DailyNest things you may have missed']
     assert out.get('sent') == 1
-    lifecycle.process_catchup(db, sender=rec)
+    html = rec.calls[0]['html_body']
+    headers = rec.calls[0]['extra_headers']
+    assert f"/unsubscribe?u={user['id']}&amp;t=" in html
+    assert 'Unsubscribe</a>' in html
+    assert f"/unsubscribe?u={user['id']}&t=" in headers['List-Unsubscribe']
+    assert headers['List-Unsubscribe-Post'] == 'List-Unsubscribe=One-Click'
+    from email_service import verify_unsubscribe_token
+    tok = html.split('&amp;t=')[1].split('"')[0]
+    assert verify_unsubscribe_token(user['id'], tok) is True
+    lifecycle.process_catchup(db, now=now, sender=rec)
     assert len(rec.calls) == 1
+
+
+def test_catchup_waits_for_10_or_11_local(db, flag_on, monkeypatch):
+    monkeypatch.setenv(CATCH_FLAG, '1')
+    rec = Recorder()
+    user = _user(db, onboarding_complete=1)
+    db.log_digest(0, 0, 'hi', user_id=user['id'])
+    # Thursday 9:00 ET
+    lifecycle.process_catchup(db, now=datetime(2026, 8, 13, 13, 0, 0), sender=rec)
+    assert rec.calls == []
+    # Thursday 11:00 ET
+    lifecycle.process_catchup(db, now=datetime(2026, 8, 13, 15, 0, 0), sender=rec)
+    assert rec.subjects == ['A few DailyNest things you may have missed']
+
+
+def test_catchup_skips_weekend(db, flag_on, monkeypatch):
+    monkeypatch.setenv(CATCH_FLAG, '1')
+    rec = Recorder()
+    user = _user(db, onboarding_complete=1)
+    db.log_digest(0, 0, 'hi', user_id=user['id'])
+    # Saturday 10:00 ET
+    lifecycle.process_catchup(db, now=datetime(2026, 8, 15, 14, 0, 0), sender=rec)
+    assert rec.calls == []
+
+
+def test_catchup_skips_unsubscribed(db, flag_on, monkeypatch):
+    monkeypatch.setenv(CATCH_FLAG, '1')
+    rec = Recorder()
+    user = _user(db, onboarding_complete=1)
+    db.log_digest(0, 0, 'hi', user_id=user['id'])
+    db.mark_user_unsubscribed(user['id'])
+    out = lifecycle.process_catchup(
+        db, now=datetime(2026, 8, 13, 14, 0, 0), sender=rec)
+    assert rec.calls == []
+    assert user['email'] not in (out.get('would_send') or [])
 
 
 def test_catchup_skips_new_welcome_recipients(db, flag_on, monkeypatch):

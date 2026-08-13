@@ -67,6 +67,8 @@ EMAIL10_DELAY = timedelta(hours=2)
 EMAIL11_DELAY = timedelta(hours=12)
 EMAIL12_DELAY = timedelta(hours=2)
 CATCHUP_SKIP_TIPS_IF_TRIAL_WITHIN = timedelta(days=10)
+# Founder: catch-up around 10/11am local, not a midnight dump.
+CATCHUP_SEND_HOURS = (10, 11)
 
 
 def money_protection_enabled() -> bool:
@@ -178,6 +180,10 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
                        eligibility='eligible', created_at=created):
         return 'duplicate'
     sender = sender or _resend_send
+    from email_service import signed_unsubscribe_url
+    unsub_url = signed_unsubscribe_url(user['id'])
+    html_body = _with_unsubscribe_footer(html_body, unsub_url)
+    text_body = (text_body or '') + f"\n\nUnsubscribe: {unsub_url}\n"
     try:
         result = sender(
             to=user['email'],
@@ -185,7 +191,7 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
             html_body=html_body,
             text_body=text_body,
             extra_headers={
-                'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+                'List-Unsubscribe': f'<{unsub_url}>',
                 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
             },
             idempotency_key=f"lc:{user['id']}:{campaign}:{step}:{episode_id}",
@@ -209,6 +215,49 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
 def _resend_send(**kwargs):
     from email_service import send_email
     return send_email(**kwargs)
+
+
+def _with_unsubscribe_footer(html_body: str, unsub_url: str) -> str:
+    """Visible Unsubscribe control. The header alone is not a button."""
+    if not unsub_url or '/unsubscribe?u=' in (html_body or ''):
+        return html_body
+    safe = html.escape(unsub_url, quote=True)
+    footer = (
+        '<div style="height:1px;line-height:1px;font-size:0;background:#E4DCD0;'
+        'margin:28px 0 18px;">&nbsp;</div>'
+        '<p style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;'
+        'line-height:1.5;margin:0 0 8px 0;">'
+        f'<a href="{safe}" style="color:#8a8a94;text-decoration:underline;">'
+        'Unsubscribe</a></p>'
+    )
+    if '</body>' in html_body:
+        return html_body.replace('</body>', footer + '</body>', 1)
+    return html_body + footer
+
+
+def _is_catchup_send_hour(timezone_str: str, now: datetime = None) -> bool:
+    """True during 10:00–11:59 local, Monday–Friday.
+
+    Same fail-closed timezone pattern as drip_scheduler rescue emails.
+    A miss waits for the next hourly tick; we do not stamp a send."""
+    import pytz
+    if now is None:
+        now_utc = datetime.now(pytz.utc)
+    elif now.tzinfo is None:
+        now_utc = pytz.utc.localize(now)
+    else:
+        now_utc = now
+    tz_name = (timezone_str or '').strip() or 'America/New_York'
+    try:
+        local_dt = now_utc.astimezone(pytz.timezone(tz_name))
+    except Exception:
+        try:
+            local_dt = now_utc.astimezone(pytz.timezone('America/New_York'))
+        except Exception:
+            return False
+    if local_dt.weekday() >= 5:
+        return False
+    return local_dt.hour in CATCHUP_SEND_HOURS
 
 
 # ---------------------------------------------------------------------------
@@ -1133,6 +1182,8 @@ def process_catchup(db, now: datetime = None, sender=None) -> dict:
             continue
         if already_sent(db, user['id'], 'onboarding', 'catchup_6', CATCHUP_EPISODE):
             continue
+        if user.get('email_unsubscribed_at'):
+            continue
         if _first_digest_at(db, user['id']) is None:
             continue
         candidates.append(user)
@@ -1143,6 +1194,8 @@ def process_catchup(db, now: datetime = None, sender=None) -> dict:
         return {'dry_run': len(candidates), 'would_send': [
             u.get('email') for u in candidates]}
     for user in candidates:
+        if not _is_catchup_send_hour(user.get('timezone'), now):
+            continue
         built = build_catchup_email(_first_name(user))
         out = _send_lifecycle(
             db, user, 'onboarding', 'catchup_6',
@@ -1150,12 +1203,16 @@ def process_catchup(db, now: datetime = None, sender=None) -> dict:
             subject=built['subject'], html_body=built['html_body'],
             text_body=built['text_body'], sender=sender, now=now)
         sent[out] = sent.get(out, 0) + 1
-    # Post-catch-up tips 3–5 from Email 6 send time.
+    # Post-catch-up tips 3–5 from Email 6 send time, same 10–11am local window.
     for user in db.get_active_users():
         sent6 = last_sent_at(db, user['id'], 'onboarding', 'catchup_6', CATCHUP_EPISODE)
         if sent6 is None:
             continue
         if _disconnected(user) or user.get('digests_stopped_at'):
+            continue
+        if user.get('email_unsubscribed_at'):
+            continue
+        if not _is_catchup_send_hour(user.get('timezone'), now):
             continue
         if _trial_ends_soon(db.get_user(user['id']) or user, now):
             continue
