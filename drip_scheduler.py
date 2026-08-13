@@ -551,6 +551,14 @@ def process_incomplete_onboarding_emails(db: Database = None, now_utc: datetime 
     now_utc is injectable for tests; production callers pass None and get
     the real wall clock.
     """
+    try:
+        from lifecycle import onboarding_lifecycle_enabled
+        if onboarding_lifecycle_enabled():
+            print("[IncompleteOnboarding] CRM_ONBOARDING_LIFECYCLE_ENABLED — "
+                  "Email 12 owns this path; old 24h rescue is skipped")
+            return
+    except Exception:
+        pass
     db = db or Database()
 
     try:

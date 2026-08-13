@@ -1,4 +1,12 @@
-"""Money-protection lifecycle emails (CRM spec 2026-08-12, Emails 7–9, 14–15, 21–24).
+"""CRM lifecycle emails (spec 2026-08-12).
+
+Money-protection (Emails 7–9, 14–15, 21–24) is behind
+CRM_MONEY_PROTECTION_ENABLED.
+
+Onboarding + incomplete-signup + catch-up dry-run (Emails 1–6, 10–12)
+is behind CRM_ONBOARDING_LIFECYCLE_ENABLED. Catch-up Email 6 never
+sends unless CRM_CATCHUP_EMAIL_ENABLED is also on — the hourly job
+still logs who would get it (the dry-run).
 
 Default OFF behind CRM_MONEY_PROTECTION_ENABLED. Nurture stays paused
 (CRM_EMAILS_PAUSED). When this flag is on:
@@ -42,11 +50,51 @@ PAYMENT_2_DELAY = timedelta(days=3)
 TRIAL_NO_CARD_LEAD_DAYS = 7
 TRIAL_CARD_LEAD_DAYS = 1
 
+DASHBOARD_URL = 'https://dailynest.io/dashboard'
+SETTINGS_URL = 'https://dailynest.io/settings'
+CONTINUE_SETUP_URL = 'https://dailynest.io/auth/login'
+FINISH_ONBOARD_URL = 'https://dailynest.io/onboard/children'
+
+ONBOARD_EPISODE = 'onboarding'
+SIGNUP_EPISODE = 'signup'
+CATCHUP_EPISODE = 'catchup'
+
+EMAIL2_DELAY = timedelta(hours=2)
+EMAIL3_DELAY = timedelta(days=4)
+EMAIL4_DELAY = timedelta(days=9)
+EMAIL5_DELAY = timedelta(days=16)
+EMAIL10_DELAY = timedelta(hours=2)
+EMAIL11_DELAY = timedelta(hours=12)
+EMAIL12_DELAY = timedelta(hours=2)
+CATCHUP_SKIP_TIPS_IF_TRIAL_WITHIN = timedelta(days=10)
+
 
 def money_protection_enabled() -> bool:
     """Default OFF, read at call time. Rollback = unset."""
     try:
         return (os.environ.get('CRM_MONEY_PROTECTION_ENABLED') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
+def onboarding_lifecycle_enabled() -> bool:
+    """Default OFF, read at call time. Emails 1–6 and 10–12.
+    Rollback = unset. Does not unpause CRM_EMAILS_PAUSED."""
+    try:
+        return (os.environ.get('CRM_ONBOARDING_LIFECYCLE_ENABLED') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
+def catchup_email_enabled() -> bool:
+    """Email 6 actually sends. Default OFF. Chained in spirit to the
+    onboarding flag: a catch-up send still requires onboarding_lifecycle
+    to be on (the processor checks both). Dry-run logs run whenever
+    onboarding is on."""
+    try:
+        return (os.environ.get('CRM_CATCHUP_EMAIL_ENABLED') or '').strip().lower() in (
             '1', 'true', 'yes', 'on')
     except Exception:
         return False
@@ -728,3 +776,473 @@ def _unix_date_label(ts) -> str:
         return f"{dt.strftime('%A, %B')} {dt.day}"
     except Exception:
         return ''
+
+
+# ---------------------------------------------------------------------------
+# Onboarding Emails 1–5, catch-up 6 (dry-run), incomplete signup 10–12
+# ---------------------------------------------------------------------------
+
+def _disconnected(user: dict) -> bool:
+    return bool(user.get('reauth_required_at'))
+
+
+def _grandfathered(user: dict) -> bool:
+    return bool(user.get('grandfathered'))
+
+
+def _trial_ends_soon(user: dict, now: datetime) -> bool:
+    ends = _parse_dt(user.get('trial_ends_at'))
+    if ends is None:
+        return False
+    return timedelta(0) < (ends - now) <= CATCHUP_SKIP_TIPS_IF_TRIAL_WITHIN
+
+
+def _has_gmail(db, user_id: str) -> bool:
+    try:
+        return bool(db.get_user_tokens(user_id))
+    except Exception:
+        return False
+
+
+def _first_digest_at(db, user_id: str) -> Optional[datetime]:
+    try:
+        rows = db.get_user_digest_history(user_id, limit=50)
+    except Exception:
+        return None
+    times = [_parse_dt(r.get('sent_at')) for r in (rows or [])]
+    times = [t for t in times if t is not None]
+    return min(times) if times else None
+
+
+def _household_sharing_configured(db, user: dict) -> bool:
+    hid = user.get('household_id')
+    if hid:
+        try:
+            n = db.count_active_household_members(hid)
+            if n >= 2:
+                return True
+        except Exception:
+            pass
+    try:
+        recips = db.get_user_recipients(user['id']) or []
+        if recips:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def stamp_onboarding_completed(db, user_id: str, now: datetime = None) -> None:
+    try:
+        db.stamp_onboarding_completed(user_id, now or _now())
+    except Exception as e:
+        print(f"[Lifecycle] stamp onboarding_completed_at failed {user_id}: {e}")
+
+
+def maybe_send_welcome(db, user: dict, sender=None, now: datetime = None) -> str:
+    """Email 1. Hooked at onboarding complete. No backfill sweep."""
+    if not onboarding_lifecycle_enabled():
+        return 'skipped_disabled'
+    if not user or not user.get('email'):
+        return 'skip_no_user'
+    if _disconnected(user):
+        return 'suppressed_disconnected'
+    stamp_onboarding_completed(db, user['id'], now)
+    user = db.get_user(user['id']) or user
+    built = build_welcome_email(_first_name(user))
+    return _send_lifecycle(
+        db, user, 'onboarding', 'onboard_1',
+        episode_id=ONBOARD_EPISODE, trigger='onboarding_complete',
+        subject=built['subject'], html_body=built['html_body'],
+        text_body=built['text_body'], sender=sender, now=now)
+
+
+def build_welcome_email(first_name: str) -> dict:
+    paras = [
+        "DailyNest is set up and ready to go.",
+        "Your first briefing will arrive at your next scheduled delivery time. From there, DailyNest will keep turning school and activity emails into one clear briefing.",
+        "A few things worth knowing:",
+        "• DailyNest has read-only access to Gmail, and your data is never sold.",
+        "• Your briefing time can be changed anytime in your Dashboard. You can also pause Digests when you’re on vacation, add recipients, and more.",
+        "• If something doesn’t look right, just reply to any DailyNest email. A real person will help.",
+        "That’s it. We’ll take it from here.",
+    ]
+    text = [
+        "DailyNest is set up and ready to go.",
+        "Your first briefing will arrive at your next scheduled delivery time. From there, DailyNest will keep turning school and activity emails into one clear briefing.",
+        "A few things worth knowing:",
+        "- DailyNest has read-only access to Gmail, and your data is never sold.",
+        "- Your briefing time can be changed anytime in your Dashboard. You can also pause Digests when you're on vacation, add recipients, and more.",
+        "- If something doesn't look right, just reply to any DailyNest email. A real person will help.",
+        "That's it. We'll take it from here.",
+    ]
+    return {
+        'subject': "You're all set with DailyNest",
+        'html_body': _shell_html(first_name, paras, 'View my DailyNest settings', SETTINGS_URL),
+        'text_body': _shell_text(first_name, text, 'View my DailyNest settings', SETTINGS_URL),
+    }
+
+
+def build_first_briefing_email(first_name: str) -> dict:
+    paras = [
+        "Now that you’ve received your first DailyNest briefing, here are the buttons worth knowing in the Digest:",
+        "<strong>See email</strong><br>Need more context? Open the source email directly from the item in your Digest.",
+        "<strong>+ Calendar</strong><br>Tap “+ Calendar” to add an event from your Digest to your calendar.",
+        "<strong>Hide</strong><br>Tap “Hide” when something isn’t useful so it stops appearing in your Digest.",
+        "Something look wrong? Just reply to the briefing. A real person reads those replies.",
+    ]
+    text = [
+        "Now that you've received your first DailyNest briefing, here are the buttons worth knowing in the Digest:",
+        "See email\nNeed more context? Open the source email directly from the item in your Digest.",
+        "+ Calendar\nTap \"+ Calendar\" to add an event from your Digest to your calendar.",
+        "Hide\nTap \"Hide\" when something isn't useful so it stops appearing in your Digest.",
+        "Something look wrong? Just reply to the briefing. A real person reads those replies.",
+    ]
+    return {
+        'subject': 'A few things you can do with your DailyNest briefing',
+        'html_body': _shell_html(first_name, paras, 'View my DailyNest', DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, 'View my DailyNest', DASHBOARD_URL),
+    }
+
+
+def build_texting_email(first_name: str) -> dict:
+    paras = [
+        "Not everything kid-related arrives by email.",
+        "A screenshot from the class WhatsApp.",
+        "A flyer on the school door.",
+        "A text from another parent.",
+        "Something you suddenly remember at 10:30 p.m.",
+        "You can send those things to DailyNest too.",
+        "Text a screenshot, photo or quick note, and DailyNest can pull the useful information into the same system as your school emails.",
+    ]
+    text = [
+        "Not everything kid-related arrives by email.",
+        "A screenshot from the class WhatsApp.",
+        "A flyer on the school door.",
+        "A text from another parent.",
+        "Something you suddenly remember at 10:30 p.m.",
+        "You can send those things to DailyNest too.",
+        "Text a screenshot, photo or quick note, and DailyNest can pull the useful information into the same system as your school emails.",
+    ]
+    return {
+        'subject': 'The stuff that never makes it to Gmail',
+        'html_body': _shell_html(first_name, paras, 'Set up texting', DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, 'Set up texting', DASHBOARD_URL),
+    }
+
+
+def build_household_email(first_name: str) -> dict:
+    paras = [
+        "DailyNest doesn’t have to be a one-parent operation.",
+        "You can send the same DailyNest briefing to a partner or other caregiver so everyone is looking at the same information.",
+        "And if kid-related email goes to another parent’s Gmail too, that inbox can be connected separately so DailyNest can use information from both.",
+        "Two different things:",
+        "Receive the briefing: no Gmail connection required.",
+        "Add another inbox: that person needs to connect their Gmail.",
+        "Less “I thought you saw that email.”",
+    ]
+    text = [
+        "DailyNest doesn't have to be a one-parent operation.",
+        "You can send the same DailyNest briefing to a partner or other caregiver so everyone is looking at the same information.",
+        "And if kid-related email goes to another parent's Gmail too, that inbox can be connected separately so DailyNest can use information from both.",
+        "Two different things:",
+        "Receive the briefing: no Gmail connection required.",
+        "Add another inbox: that person needs to connect their Gmail.",
+        'Less "I thought you saw that email."',
+    ]
+    return {
+        'subject': 'Share the load',
+        'html_body': _shell_html(first_name, paras, 'Set up my household', DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, 'Set up my household', DASHBOARD_URL),
+    }
+
+
+def build_checkup_email(first_name: str) -> dict:
+    paras = [
+        "Now that DailyNest has been running for a couple of weeks, it’s worth checking four things:",
+        "• Are all the right children listed?",
+        "• Are the important school and activity senders showing up?",
+        "• Is the briefing arriving at the right time?",
+        "• Should anyone else receive it?",
+        "It takes about a minute.",
+    ]
+    text = [
+        "Now that DailyNest has been running for a couple of weeks, it's worth checking four things:",
+        "- Are all the right children listed?",
+        "- Are the important school and activity senders showing up?",
+        "- Is the briefing arriving at the right time?",
+        "- Should anyone else receive it?",
+        "It takes about a minute.",
+    ]
+    return {
+        'subject': 'A 60-second DailyNest checkup',
+        'html_body': _shell_html(first_name, paras, 'Check my DailyNest', DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, 'Check my DailyNest', DASHBOARD_URL),
+    }
+
+
+def build_catchup_email(first_name: str) -> dict:
+    paras = [
+        "We paused our onboarding emails for a few weeks while we made some updates, so you may have started using DailyNest without getting the usual tips.",
+        "Here are the most useful things to know:",
+        "Your briefing is yours to control.<br>See email, hide things that aren’t useful, and change your delivery time anytime.",
+        "You can text DailyNest too.<br>Send a screenshot, flyer, photo or quick reminder when kid information comes from somewhere other than Gmail.",
+        "You can share the load.<br>Add someone to receive the same briefing, or connect another parent’s Gmail if important information goes there too.",
+        "And if anything ever looks wrong, reply to a DailyNest email. A real person will see it.",
+        "We’ll send a few short tips over the next couple of weeks, then get out of your inbox.",
+    ]
+    text = [
+        "We paused our onboarding emails for a few weeks while we made some updates, so you may have started using DailyNest without getting the usual tips.",
+        "Here are the most useful things to know:",
+        "Your briefing is yours to control.\nSee email, hide things that aren't useful, and change your delivery time anytime.",
+        "You can text DailyNest too.\nSend a screenshot, flyer, photo or quick reminder when kid information comes from somewhere other than Gmail.",
+        "You can share the load.\nAdd someone to receive the same briefing, or connect another parent's Gmail if important information goes there too.",
+        "And if anything ever looks wrong, reply to a DailyNest email. A real person will see it.",
+        "We'll send a few short tips over the next couple of weeks, then get out of your inbox.",
+    ]
+    return {
+        'subject': 'A few DailyNest things you may have missed',
+        'html_body': _shell_html(first_name, paras, 'View my DailyNest', DASHBOARD_URL),
+        'text_body': _shell_text(first_name, text, 'View my DailyNest', DASHBOARD_URL),
+    }
+
+
+def build_gmail_not_connected_email(first_name: str, step: int) -> dict:
+    if step == 1:
+        paras = [
+            "You started setting up DailyNest but haven’t connected Gmail yet.",
+            "That’s the step that lets DailyNest find school and activity email and turn it into your daily briefing.",
+            "Pick up where you left off.",
+        ]
+        text = [
+            "You started setting up DailyNest but haven't connected Gmail yet.",
+            "That's the step that lets DailyNest find school and activity email and turn it into your daily briefing.",
+            "Pick up where you left off.",
+        ]
+        subject = 'Finish setting up DailyNest'
+        cta = 'Continue setup'
+    else:
+        paras = [
+            "If you’d still like to try DailyNest, your setup is waiting.",
+            "Connect Gmail, finish the few setup steps, and your first briefing will arrive at your next scheduled delivery time.",
+        ]
+        text = [
+            "If you'd still like to try DailyNest, your setup is waiting.",
+            "Connect Gmail, finish the few setup steps, and your first briefing will arrive at your next scheduled delivery time.",
+        ]
+        subject = 'Still want to try DailyNest?'
+        cta = 'Finish setting up DailyNest'
+    return {
+        'subject': subject,
+        'html_body': _shell_html(first_name, paras, cta, CONTINUE_SETUP_URL),
+        'text_body': _shell_text(first_name, text, cta, CONTINUE_SETUP_URL),
+    }
+
+
+def build_onboarding_unfinished_email(first_name: str) -> dict:
+    paras = [
+        "Gmail is connected. There are just a couple of setup steps left before DailyNest can start sending your briefing.",
+        "Pick up exactly where you left off.",
+    ]
+    text = [
+        "Gmail is connected. There are just a couple of setup steps left before DailyNest can start sending your briefing.",
+        "Pick up exactly where you left off.",
+    ]
+    return {
+        'subject': "You're almost done setting up DailyNest",
+        'html_body': _shell_html(first_name, paras, 'Finish setup', FINISH_ONBOARD_URL),
+        'text_body': _shell_text(first_name, text, 'Finish setup', FINISH_ONBOARD_URL),
+    }
+
+
+def _send_onboard_step(db, user, step, trigger, builder, sender, now) -> str:
+    built = builder(_first_name(user))
+    return _send_lifecycle(
+        db, user, 'onboarding', step,
+        episode_id=ONBOARD_EPISODE, trigger=trigger,
+        subject=built['subject'], html_body=built['html_body'],
+        text_body=built['text_body'], sender=sender, now=now)
+
+
+def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
+    """Emails 2–5 for users who completed onboarding after this shipped
+    (onboarding_completed_at set). Email 1 is hook-only, never backfilled."""
+    counts = {}
+    now = now or _now()
+    for user in db.get_active_users():
+        if not user.get('onboarding_complete'):
+            continue
+        if _disconnected(user) or user.get('digests_stopped_at'):
+            continue
+        clock = _parse_dt(user.get('onboarding_completed_at'))
+        if clock is None:
+            continue
+        if already_sent(db, user['id'], 'onboarding', 'catchup_6', CATCHUP_EPISODE):
+            # Pause-cohort path owns 3–5 after Email 6; don't also fire
+            # the new-customer clock.
+            continue
+        first = _first_digest_at(db, user['id'])
+        if first and (now - first) >= EMAIL2_DELAY:
+            if not already_sent(db, user['id'], 'onboarding', 'onboard_2', ONBOARD_EPISODE):
+                out = _send_onboard_step(
+                    db, user, 'onboard_2', 'first_briefing_plus_2h',
+                    build_first_briefing_email, sender, now)
+                counts[out] = counts.get(out, 0) + 1
+        if (now - clock) >= EMAIL3_DELAY:
+            if user.get('sms_opted_in_at'):
+                pass
+            elif not already_sent(db, user['id'], 'onboarding', 'onboard_3', ONBOARD_EPISODE):
+                out = _send_onboard_step(
+                    db, user, 'onboard_3', 'onboarding_plus_4d',
+                    build_texting_email, sender, now)
+                counts[out] = counts.get(out, 0) + 1
+        if (now - clock) >= EMAIL4_DELAY:
+            if _household_sharing_configured(db, user):
+                pass
+            elif not already_sent(db, user['id'], 'onboarding', 'onboard_4', ONBOARD_EPISODE):
+                out = _send_onboard_step(
+                    db, user, 'onboard_4', 'onboarding_plus_9d',
+                    build_household_email, sender, now)
+                counts[out] = counts.get(out, 0) + 1
+        if (now - clock) >= EMAIL5_DELAY:
+            if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
+                out = _send_onboard_step(
+                    db, user, 'onboard_5', 'onboarding_plus_16d',
+                    build_checkup_email, sender, now)
+                counts[out] = counts.get(out, 0) + 1
+    return counts
+
+
+def process_catchup(db, now: datetime = None, sender=None) -> dict:
+    """Email 6. Default dry-run: log candidates, send nothing.
+
+    Eligible: already got a briefing, never got Email 1 (pause cohort),
+    not disconnected, not canceled, no open payment-dunning episode.
+    After a real send, Emails 3–5 follow from the catch-up timestamp
+    (not 1–2). If trial ends within 10 days, send 6 only."""
+    now = now or _now()
+    candidates = []
+    for user in db.get_active_users():
+        if not user.get('onboarding_complete'):
+            continue
+        if _disconnected(user) or user.get('digests_stopped_at'):
+            continue
+        if user.get('payment_dunning_episode_id'):
+            continue
+        if already_sent(db, user['id'], 'onboarding', 'onboard_1', ONBOARD_EPISODE):
+            continue
+        if already_sent(db, user['id'], 'onboarding', 'catchup_6', CATCHUP_EPISODE):
+            continue
+        if _first_digest_at(db, user['id']) is None:
+            continue
+        candidates.append(user)
+    print(f"[lifecycle-catchup] DRY_RUN n={len(candidates)} "
+          f"execute={catchup_email_enabled()}")
+    sent = {}
+    if not catchup_email_enabled():
+        return {'dry_run': len(candidates), 'would_send': [
+            u.get('email') for u in candidates]}
+    for user in candidates:
+        built = build_catchup_email(_first_name(user))
+        out = _send_lifecycle(
+            db, user, 'onboarding', 'catchup_6',
+            episode_id=CATCHUP_EPISODE, trigger='crm_restart_catchup',
+            subject=built['subject'], html_body=built['html_body'],
+            text_body=built['text_body'], sender=sender, now=now)
+        sent[out] = sent.get(out, 0) + 1
+    # Post-catch-up tips 3–5 from Email 6 send time.
+    for user in db.get_active_users():
+        sent6 = last_sent_at(db, user['id'], 'onboarding', 'catchup_6', CATCHUP_EPISODE)
+        if sent6 is None:
+            continue
+        if _disconnected(user) or user.get('digests_stopped_at'):
+            continue
+        if _trial_ends_soon(db.get_user(user['id']) or user, now):
+            continue
+        if (now - sent6) >= EMAIL3_DELAY and not user.get('sms_opted_in_at'):
+            if not already_sent(db, user['id'], 'onboarding', 'onboard_3', ONBOARD_EPISODE):
+                out = _send_onboard_step(
+                    db, user, 'onboard_3', 'catchup_plus_4d',
+                    build_texting_email, sender, now)
+                sent[out] = sent.get(out, 0) + 1
+        if (now - sent6) >= EMAIL4_DELAY and not _household_sharing_configured(db, user):
+            if not already_sent(db, user['id'], 'onboarding', 'onboard_4', ONBOARD_EPISODE):
+                out = _send_onboard_step(
+                    db, user, 'onboard_4', 'catchup_plus_9d',
+                    build_household_email, sender, now)
+                sent[out] = sent.get(out, 0) + 1
+        if (now - sent6) >= EMAIL5_DELAY:
+            if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
+                out = _send_onboard_step(
+                    db, user, 'onboard_5', 'catchup_plus_16d',
+                    build_checkup_email, sender, now)
+                sent[out] = sent.get(out, 0) + 1
+    sent['dry_run'] = 0
+    return sent
+
+
+def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
+    """Emails 10–12. Replaces the 24h incomplete-onboarding rescue when
+    the onboarding flag is on. Does not send the old abandoned-billing
+    card-ask (that stays its own processor; card-free already no-ops it)."""
+    counts = {}
+    now = now or _now()
+    for user in db.get_active_users():
+        if _grandfathered(user) or not user.get('email'):
+            continue
+        created = _parse_dt(user.get('created_at'))
+        if created is None:
+            continue
+        has_gmail = _has_gmail(db, user['id'])
+        onboarded = bool(user.get('onboarding_complete'))
+        if not has_gmail:
+            if (now - created) < EMAIL10_DELAY:
+                continue
+            if not already_sent(db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE):
+                built = build_gmail_not_connected_email(_first_name(user), 1)
+                out = _send_lifecycle(
+                    db, user, 'signup', 'signup_10',
+                    episode_id=SIGNUP_EPISODE, trigger='no_gmail_plus_2h',
+                    subject=built['subject'], html_body=built['html_body'],
+                    text_body=built['text_body'], sender=sender, now=now)
+                counts[out] = counts.get(out, 0) + 1
+                continue
+            sent10 = last_sent_at(db, user['id'], 'signup', 'signup_10', SIGNUP_EPISODE)
+            if sent10 and (now - sent10) >= EMAIL11_DELAY:
+                if not already_sent(db, user['id'], 'signup', 'signup_11', SIGNUP_EPISODE):
+                    built = build_gmail_not_connected_email(_first_name(user), 2)
+                    out = _send_lifecycle(
+                        db, user, 'signup', 'signup_11',
+                        episode_id=SIGNUP_EPISODE, trigger='no_gmail_next_morning',
+                        subject=built['subject'], html_body=built['html_body'],
+                        text_body=built['text_body'], sender=sender, now=now)
+                    counts[out] = counts.get(out, 0) + 1
+            continue
+        if onboarded:
+            continue
+        if (now - created) < EMAIL12_DELAY:
+            continue
+        if already_sent(db, user['id'], 'signup', 'signup_12', SIGNUP_EPISODE):
+            continue
+        built = build_onboarding_unfinished_email(_first_name(user))
+        out = _send_lifecycle(
+            db, user, 'signup', 'signup_12',
+            episode_id=SIGNUP_EPISODE, trigger='gmail_onboarding_unfinished',
+            subject=built['subject'], html_body=built['html_body'],
+            text_body=built['text_body'], sender=sender, now=now)
+        counts[out] = counts.get(out, 0) + 1
+    return counts
+
+
+def process_onboarding_lifecycle(db=None, now: datetime = None, sender=None) -> dict:
+    """Hourly bundle for session 4. Dark until CRM_ONBOARDING_LIFECYCLE_ENABLED."""
+    if not onboarding_lifecycle_enabled():
+        return {'skipped_disabled': True}
+    from database import Database
+    db = db or Database()
+    now = now or _now()
+    return {
+        'tips': process_onboarding_tips(db, now=now, sender=sender),
+        'catchup': process_catchup(db, now=now, sender=sender),
+        'incomplete': process_incomplete_signup(db, now=now, sender=sender),
+    }

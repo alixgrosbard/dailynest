@@ -690,7 +690,7 @@ def _start_scheduler():
             process_reauth_rescue,
             process_trial_ending_emails,
         )
-        from lifecycle import process_money_protection
+        from lifecycle import process_money_protection, process_onboarding_lifecycle
         from apscheduler.triggers.interval import IntervalTrigger
 
         # Wrap interval-job functions so APScheduler dispatches each
@@ -779,6 +779,18 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Money-protection processor started (every 1 hour; dark until enabled)")
+
+        # Onboarding CRM (Emails 1–6, 10–12). Deploys DARK until
+        # CRM_ONBOARDING_LIFECYCLE_ENABLED. Email 6 still dry-runs unless
+        # CRM_CATCHUP_EMAIL_ENABLED is also set. Does not unpause nurture.
+        scheduler.scheduler.add_job(
+            func=_threaded(process_onboarding_lifecycle, 'onboarding_lifecycle'),
+            trigger=IntervalTrigger(hours=1),
+            id='onboarding_lifecycle_processor',
+            name='CRM onboarding lifecycle processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Onboarding-lifecycle processor started (every 1 hour; dark until enabled)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
@@ -3177,6 +3189,13 @@ def _send_signup_confirmation_async(user_id: str, source: str = 'billing_success
     if not user_id:
         return
     try:
+        from lifecycle import onboarding_lifecycle_enabled
+        if onboarding_lifecycle_enabled():
+            # Email 1 is the welcome. Do not also send the old confirmation.
+            return
+    except Exception:
+        pass
+    try:
         from email_service import (signup_confirmation_enabled,
                                    send_signup_confirmation_email)
         if not signup_confirmation_enabled():
@@ -4299,6 +4318,12 @@ def onboard_plan():
         # row. Without this sync the digest cron fires at the NY default time,
         # not the parent's choice. (2026-05-29 "6 AM instead of 7 AM" bug.)
         db.sync_household_schedule_from_primary(user_id)
+        try:
+            from lifecycle import maybe_send_welcome, onboarding_lifecycle_enabled
+            if onboarding_lifecycle_enabled():
+                maybe_send_welcome(db, db.get_user(user_id))
+        except Exception as e:
+            print(f"[Onboarding] welcome email failed for {user_id}: {e}")
         try:
             if hasattr(app, '_scheduler') and app._scheduler:
                 app._scheduler.update_user_schedule(user_id)
@@ -39290,6 +39315,20 @@ _KNOWN_FLAGS = (
     # Stripe-dunning ownership decision. Do not flip until Stripe Customer
     # emails for failed payment / receipt / cancel are inventoried.
     ('CRM_MONEY_PROTECTION_ENABLED', 'bool', None),
+    # Default OFF (lifecycle.onboarding_lifecycle_enabled). Emails 1–5
+    # (welcome / first briefing / texting / household / checkup), 10–12
+    # (incomplete signup). Replaces the 24h incomplete-onboarding rescue
+    # when on. Email 1 fires at onboarding complete; 2–5 and 10–12 are
+    # hourly. NOT chained to CRM_EMAILS_PAUSED (onboarding carve-out).
+    # Does not unpause nurture. Catch-up Email 6 is a separate flag.
+    # SUNSET: retire once ON two clean weeks with no duplicate welcomes
+    # and a recorded catch-up send (or a decision to never send Email 6).
+    ('CRM_ONBOARDING_LIFECYCLE_ENABLED', 'bool', None),
+    # Default OFF. Email 6 actually sends. Chained: flipping this alone
+    # cannot mail the pause cohort. Dry-run logs still run whenever
+    # onboarding lifecycle is on. SUNSET: delete after the one restart-day
+    # send, or keep as a permanent "never catch-up" kill switch.
+    ('CRM_CATCHUP_EMAIL_ENABLED', 'bool', 'CRM_ONBOARDING_LIFECYCLE_ENABLED'),
     ('SUMMER_CAMP_BLAST_ENABLED', 'bool', None),
     #   -- DEFAULT-ON pipeline kill switches that were live and unreadable
     #      here. Each is exactly `v not in ('0','false','no','off')` at its one

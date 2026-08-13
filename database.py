@@ -1311,6 +1311,11 @@ class Database:
                     "ALTER TABLE users ADD COLUMN payment_dunning_started_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN onboarding_completed_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
 
             # Marketing/announcement opt-out. Set by the one-click /unsubscribe
             # route. Governs announcement blasts ONLY — never the paid daily
@@ -4486,7 +4491,7 @@ class Database:
 
     def update_user(self, user_id: str, **kwargs) -> bool:
         """Update user fields. Returns True if a row was actually updated."""
-        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at']
+        allowed_fields = ['display_name', 'digest_time', 'timezone', 'onboarding_complete', 'is_active', 'last_login', 'digest_frequency', 'digest_days', 'grandfathered', 'trial_ends_at', 'saturday_recap_enabled', 'seen_first_saturday_recap', 'first_assign_nudge_seen_at', 'partner_nudge_dismissed_at', 'explainer_dismissed_at', 'household_id', 'role', 'invited_by_user_id', 'invite_accepted_at', 'partner_announcement_dismissed_at', 'kids_nudge_dismissed_at', 'camp_nudge_dismissed_at', 'phone', 'sms_opted_in_at', 'onboarding_completed_at']
         updates = {k: v for k, v in kwargs.items() if k in allowed_fields}
         if not updates:
             return False
@@ -15740,6 +15745,39 @@ class Database:
                 return minted
         except Exception as e:
             print(f"[DB] ensure_reconnect_episode failed: {e}")
+        return minted
+
+    def stamp_onboarding_completed(self, user_id: str, when=None) -> bool:
+        """Set onboarding_completed_at once. Returns True if this call wrote."""
+        stamp = when.isoformat() if hasattr(when, 'isoformat') else (
+            when or datetime.utcnow().isoformat())
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE users SET onboarding_completed_at = ? "
+                    "WHERE id = ? AND onboarding_completed_at IS NULL",
+                    (stamp, user_id))
+                conn.commit()
+                return cursor.rowcount == 1
+        except Exception as e:
+            print(f"[DB] stamp_onboarding_completed failed: {e}")
+            return False
+
+    def count_active_household_members(self, household_id: str) -> int:
+        if not household_id:
+            return 0
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT COUNT(*) FROM users WHERE household_id = ? "
+                    "AND (is_active IS NULL OR is_active = 1)",
+                    (household_id,))
+                return int(cursor.fetchone()[0] or 0)
+        except Exception as e:
+            print(f"[DB] count_active_household_members failed: {e}")
+            return 0
             return minted
 
     def insert_lifecycle_send(self, *, id: str, user_id: str,
