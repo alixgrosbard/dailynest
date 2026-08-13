@@ -312,18 +312,13 @@ Yes. One Cursor agent, one job, one PR. Two agents editing
 hurt. Cloud agents also cannot log into Notion or Resend; that login
 is Cursor desktop → Settings → MCP.
 
-Recommended sessions, in order:
+**This PR is session 1. Docs only. Do not add senders here.**
 
-1. **This one (done after the spec commit):** orientation, challenge,
-   save the Doc. Stop.
-2. **Digest read (desktop, Resend authenticated):** last 7 Meg Vlasto
-   and Becky Katz Davis delivered briefings. Read-only. No CRM code.
-3. **CRM money-protection:** Emails 7–9, 14–15, 21–23, 24. Stripe
-   inventory first. Flag off. No catch-up send.
-4. **CRM onboarding + catch-up dry-run:** Emails 1–6, 10–12. Dry-run
-   report only. Explicit activation is a later founder click.
-5. **CRM retention:** Emails 13, 16–20. Needs the metrics decision
-   from session 3.
-6. **Postgres rehearsal:** separate on purpose. Do not mix with email.
-
-Do not run 3 and 4 at the same time.
+| # | Job | Where |
+|---|---|---|
+| 1 | Orientation, challenge, save the Doc, approved copy nits | **This PR (#4).** Stop. |
+| 2 | Last 7 Meg Vlasto and Becky Katz Davis delivered briefings | Cursor desktop + Resend. Read-only. No branch. |
+| 3 | Emails 7–9, 14–15, 21–24. Flag off. No catch-up | PR #5 — `cursor/crm-money-protection-a28c` |
+| 4 | Onboarding + catch-up dry-run (Emails 1–6, 10–12) | New branch after #5 is reviewable. Not in parallel with 3. |
+| 5 | Retention Emails 13, 16–20 | After metrics exist. |
+| 6 | Postgres rehearsal | Separate on purpose. Do not mix with email. |
