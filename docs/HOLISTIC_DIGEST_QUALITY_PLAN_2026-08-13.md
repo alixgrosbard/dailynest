@@ -248,7 +248,9 @@ PR D still owes its own deletion when that PR is written — not
 
 On `main` (`CLUE_ATTRIBUTION_ENABLED` code default OFF; live unverified):
 
-1. **It does not blank.** No unique clue → leave the promoter’s guess.
+1. **Blank-if-no-clue is now in the door** (this branch). No unique clue →
+   unlabeled, including a stuck sibling. Genuine Family stays. Still dark
+   behind `CLUE_ATTRIBUTION_ENABLED`.
 2. **Parser-last ≠ product-last.** Persist/dedup/judge/render (and SMS) all
    write after the parser hook.
 3. **The door’s decision does not survive onto the digest row.**
@@ -419,11 +421,11 @@ See §12 for sunsets.
 
 | PR | Job | Sitting size |
 |---|---|---|
-| **A** | Writer table (`PIPELINE_PRECEDENCE.md` + grep test) | XS |
-| **B** | Door semantics: unique clue or blank. Walk all four kinds; `_headline` reads `item`. Teacher memory (clue 4) is already in the module — blank-if-no-clue is the remaining B job. Fold `TITLE_ROSTER_CONTRADICTION` into the door. | S |
-| **C** | Persistence: Alembic **0031** (template 0027) + SQLite `_init_db`. Columns in §5. NULL = pre-column. | S |
+| **A** | Writer table (`PIPELINE_PRECEDENCE.md` + grep test) | **done on this branch** |
+| **B** | Door semantics: unique clue or blank. Walk all four kinds; `_headline` reads `item`. Teacher memory (clue 4) is already in the module. Blank-if-no-clue + `TITLE_ROSTER_CONTRADICTION` no-op alias. | **done on this branch** |
+| **C** | Persistence: Alembic **0031** (template 0027) + SQLite `_init_db`. Columns in §5. NULL = pre-column. | **done on this branch** |
 | **D** | Date: past range-end cannot be Today/Tomorrow; glue uses span; no whole-body bucket fallback. New enforcement flag with its own name (not `DATE_SPAN_ADMISSION_SHADOW`). Demotion-metric gate from Step 1 before this ships. Own moratorium deletion — **not** `catalog_hide_reason`. | S |
-| **E** | Unlabeled enrolled stays visible; render precedence pins (door-blank never prints Family); enrollment fill refuses `door_kid_source=blank`; General School + SMS honor the same rule. | S |
+| **E** | Unlabeled enrolled stays visible; render precedence pins (door-blank never prints Family); enrollment fill refuses `door_kid_source=blank`; General School + SMS honor the same rule. | **done on this branch** |
 | **F** | Dedup revive (locked §11.5): blanked incoming does not re-confirm a visible promoter-guessed survivor. **Own flag. Own metric. Own sunset.** Riskiest change in the charter. | S |
 
 **Not cut:** junk / adult (2.3). Shipped in this PR as improvements to
