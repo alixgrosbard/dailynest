@@ -597,6 +597,10 @@ def handle_webhook(payload: str, sig_header: str) -> tuple:
         _on_subscription_updated(data, previous_attributes=previous_attributes)
     elif event_type == 'customer.subscription.deleted':
         _on_subscription_cancelled(data)
+    elif event_type == 'invoice.payment_failed':
+        _on_invoice_payment_failed(data)
+    elif event_type in ('invoice.paid', 'invoice.payment_succeeded'):
+        _on_invoice_paid(data)
 
     # Record the event after processing so a crash mid-handler retries
     # cleanly on the next delivery.
@@ -718,6 +722,11 @@ def _on_subscription_cancelled(subscription):
     For household members: clear the primary's stripe_subscription_id, then deactivate
     every active household member AND set households.is_active = 0. Partners can't keep
     using DailyNest after the primary stops paying.
+
+    Email 24 (cancellation confirmation) fires BEFORE deactivate so the
+    customer still looks active to the sender. Money-protection flag default
+    OFF — a no-op until flipped. Stripe's own cancellation receipt may also
+    send; inventory Customer emails before flipping.
     """
     customer_id = subscription.get('customer')
     db = Database()
@@ -725,6 +734,12 @@ def _on_subscription_cancelled(subscription):
     if not user:
         print(f'[Billing] Subscription cancelled but no user found: customer={customer_id}')
         return
+
+    try:
+        from lifecycle import on_subscription_cancelled
+        on_subscription_cancelled(db, user, subscription)
+    except Exception as e:
+        print(f'[Billing] lifecycle cancel email failed (non-fatal): {e}')
 
     # Existing per-user cleanup
     db.update_user_billing(user['id'], stripe_subscription_id=None)
@@ -735,6 +750,37 @@ def _on_subscription_cancelled(subscription):
         _deactivate_household(db, household_id)
 
     print(f'[Billing] Subscription cancelled: customer={customer_id} household={household_id or "none"}')
+
+
+def _on_invoice_payment_failed(invoice):
+    """Email 21 immediately, Email 23 on Stripe's last retry. Dark unless
+    CRM_MONEY_PROTECTION_ENABLED is on. Never raises into the webhook."""
+    customer_id = invoice.get('customer')
+    db = Database()
+    user = db.get_user_by_stripe_customer(customer_id) if customer_id else None
+    if not user:
+        print(f'[Billing] invoice.payment_failed but no user: customer={customer_id}')
+        return
+    try:
+        from lifecycle import on_invoice_payment_failed
+        on_invoice_payment_failed(db, user, invoice)
+    except Exception as e:
+        print(f'[Billing] lifecycle payment-failed email failed (non-fatal): {e}')
+
+
+def _on_invoice_paid(invoice):
+    """Clear an open payment-dunning episode so Email 22 cannot fire after
+    the card recovered. Safe when the flag is off (clears a stamp only)."""
+    customer_id = invoice.get('customer')
+    db = Database()
+    user = db.get_user_by_stripe_customer(customer_id) if customer_id else None
+    if not user:
+        return
+    try:
+        from lifecycle import on_invoice_paid
+        on_invoice_paid(db, user)
+    except Exception as e:
+        print(f'[Billing] lifecycle invoice.paid clear failed (non-fatal): {e}')
 
 
 def _deactivate_household(db, household_id: str):

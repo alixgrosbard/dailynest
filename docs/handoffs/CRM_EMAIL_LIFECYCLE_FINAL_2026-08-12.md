@@ -3,9 +3,17 @@ FOUNDER-APPROVED SOURCE OF TRUTH. This file supersedes earlier CRM/email lifecyc
 Saved 2026-08-13 from the Google Doc
 https://docs.google.com/document/d/1-SyT9H5yLZcw4A-YGlu3qaAyXd9uBqbanSHdtR3ET-c
 (CMO working draft • August 12, 2026 • Editable launch copy).
-Copy below is transcribed as approved. Implementation notes that were in the Doc are kept. Do not "improve" wording in this file.
 
-Conflicts with live product (button labels, Stripe-owned mail, already-built senders, drip 8 HTML vs text) are listed in `docs/reviews/CRM_AND_DIGEST_CHALLENGE_2026-08-13.md`. Flag those in the implementation PR. Do not silently change this copy or the product to make them match.
+Copy below is transcribed as approved, with three founder-approved nits applied 2026-08-13:
+- Email 2 / Email 6: button labels are **See email** and **+ Calendar** (match the live digest, not "See the original email" / "+Calendar").
+- Email 5: "four things" (the email has four bullets, not five).
+- Section 8: do not send a generic monthly newsletter; Email 16 stays a 4–6 week value receipt.
+
+Do not "improve" other wording in this file.
+
+Conflicts with live product (Stripe-owned mail, already-built senders, drip 8 HTML vs text, Email 3 CTA vs texting-on-dashboard) are listed in `docs/reviews/CRM_AND_DIGEST_CHALLENGE_2026-08-13.md`. Flag those in the implementation PR. Do not silently change this copy or the product to make them match.
+
+Money-protection implementation (Emails 7–9, 14–15, 21–24) is in `lifecycle.py`, gated on `CRM_MONEY_PROTECTION_ENABLED` (default OFF). See `docs/handoffs/CRM_MONEY_PROTECTION_IMPL_2026-08-13.md`.
 
 ---
 
@@ -94,11 +102,11 @@ Hi {{first_name}},
 
 Now that you’ve received your first DailyNest briefing, here are the buttons worth knowing in the Digest:
 
-See the original email
+See email
 Need more context? Open the source email directly from the item in your Digest.
 
-+Calendar
-Tap “+Calendar” to add an event from your Digest to your calendar.
++ Calendar
+Tap “+ Calendar” to add an event from your Digest to your calendar.
 
 Hide
 Tap “Hide” when something isn’t useful so it stops appearing in your Digest.
@@ -167,7 +175,7 @@ The DailyNest team
 
 Hi {{first_name}},
 
-Now that DailyNest has been running for a couple of weeks, it’s worth checking five things:
+Now that DailyNest has been running for a couple of weeks, it’s worth checking four things:
 
 • Are all the right children listed?
 • Are the important school and activity senders showing up?
@@ -196,7 +204,7 @@ We paused our onboarding emails for a few weeks while we made some updates, so y
 Here are the most useful things to know:
 
 Your briefing is yours to control.
-Open the original email, hide things that aren’t useful, and change your delivery time anytime.
+See email, hide things that aren’t useful, and change your delivery time anytime.
 
 You can text DailyNest too.
 Send a screenshot, flyer, photo or quick reminder when kid information comes from somewhere other than Gmail.
@@ -403,7 +411,7 @@ The DailyNest team
 
 ## 8. Paid-customer retention
 
-Do not send a monthly newsletter. Retention should mostly happen because the product works. Aim for one useful non-service lifecycle email roughly every 4–6 weeks, and suppress it if another lifecycle or service email recently went out.
+Do not send a generic monthly newsletter. Retention should mostly happen because the product works. Email 16 is a 4–6 week value receipt (not a newsletter), suppressed if another lifecycle or service email recently went out.
 
 ### EMAIL 16 — Monthly / periodic value receipt
 

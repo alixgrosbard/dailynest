@@ -690,6 +690,7 @@ def _start_scheduler():
             process_reauth_rescue,
             process_trial_ending_emails,
         )
+        from lifecycle import process_money_protection
         from apscheduler.triggers.interval import IntervalTrigger
 
         # Wrap interval-job functions so APScheduler dispatches each
@@ -764,6 +765,20 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Trial-ending notice processor started (every 1 hour; dark until enabled)")
+
+        # Money-protection CRM (Emails 7–9, 14–15, 21–24). Deploys DARK —
+        # no-ops until CRM_MONEY_PROTECTION_ENABLED is set. Reconnect 2/3 and
+        # trial 14/15 also dispatch from the existing reauth/trial jobs when
+        # the flag is on; this job is the owner of payment Email 22 and a
+        # safety net for the rest. Catch-up / onboarding emails are NOT here.
+        scheduler.scheduler.add_job(
+            func=_threaded(process_money_protection, 'money_protection'),
+            trigger=IntervalTrigger(hours=1),
+            id='money_protection_processor',
+            name='CRM money-protection processor',
+            replace_existing=True
+        )
+        print("[Scheduler] Money-protection processor started (every 1 hour; dark until enabled)")
 
         # Summer camp blast: hourly per-timezone send at each user's local 10am.
         # Deploys DORMANT — no-ops until SUMMER_CAMP_BLAST_ENABLED is set in the
@@ -39264,6 +39279,17 @@ _KNOWN_FLAGS = (
     #      inverted-sense (truthy = PAUSED), so chaining it would invert the
     #      readout. Read both lines.
     ('TRIAL_ENDING_EMAIL_ENABLED', 'bool', None),
+    # Default OFF (lifecycle.money_protection_enabled). Emails 7–9 (3-email
+    # Gmail reconnect), 14–15 (trial conversion), 21–24 (failed card + cancel).
+    # NOT chained to CRM_EMAILS_PAUSED: that flag is inverted-sense, and these
+    # notices are billing/account — they must still send during the nurture
+    # pause and during a Gmail disconnect. NOT chained to REAUTH_RESCUE_ENABLED
+    # either: this flag REPLACES the one-email reconnect path when on.
+    # SUNSET: retire (make this the only path, delete the one-email reconnect
+    # send) once ON two clean weeks with no duplicate sends and a recorded
+    # Stripe-dunning ownership decision. Do not flip until Stripe Customer
+    # emails for failed payment / receipt / cancel are inventoried.
+    ('CRM_MONEY_PROTECTION_ENABLED', 'bool', None),
     ('SUMMER_CAMP_BLAST_ENABLED', 'bool', None),
     #   -- DEFAULT-ON pipeline kill switches that were live and unreadable
     #      here. Each is exactly `v not in ('0','false','no','off')` at its one
