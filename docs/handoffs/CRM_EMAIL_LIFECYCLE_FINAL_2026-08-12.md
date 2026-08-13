@@ -89,7 +89,7 @@ That’s it. We’ll take it from here.
 
 The DailyNest team
 
-**CTA:** View my DailyNest settings
+**CTA:** Open my Dashboard
 
 ### EMAIL 2 — After the first briefing
 
@@ -115,7 +115,7 @@ Something look wrong? Just reply to the briefing. A real person reads those repl
 
 The DailyNest team
 
-**CTA:** View my DailyNest
+**CTA:** Open my Dashboard
 
 ### EMAIL 3 — Texting
 
@@ -186,7 +186,7 @@ It takes about a minute.
 
 The DailyNest team
 
-**CTA:** Check my DailyNest
+**CTA:** Open my Dashboard
 
 ## 4. Paused-cohort catch-up
 
@@ -218,7 +218,7 @@ We’ll send a few short tips over the next couple of weeks, then get out of you
 
 The DailyNest team
 
-**CTA:** View my DailyNest
+**CTA:** Open my Dashboard
 
 Implementation note: After this, send Email 3 at +4 days if texting is unused, Email 4 at +9 days if household setup is incomplete, and Email 5 at +16 days. Do not send Emails 1–2 retroactively. If the trial ends within 10 days, send this catch-up email once, skip the remaining onboarding tips, and prioritize trial/billing communications.
 
