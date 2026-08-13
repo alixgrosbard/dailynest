@@ -6486,8 +6486,32 @@ class ClaudeParser:
             try:
                 import clue_attribution as _clue
                 if _clue.enabled():
+                    _quotes_by_addr = {}
+                    try:
+                        from attribution_signals import extract_sender_address
+                        if (self.db and self.user_id and hasattr(
+                                self.db, 'list_sender_kid_quotes')):
+                            _addrs = set()
+                            for _qk in ('events', 'action_items',
+                                        'schedule_changes', 'items_to_bring'):
+                                for _qit in (all_results.get(_qk) or []):
+                                    if not isinstance(_qit, dict):
+                                        continue
+                                    _qa = extract_sender_address(
+                                        _qit.get('source_sender')
+                                        or _qit.get('sender') or '')
+                                    if _qa:
+                                        _addrs.add(_qa)
+                            for _qa in _addrs:
+                                _quotes_by_addr[_qa] = (
+                                    self.db.list_sender_kid_quotes(
+                                        self.user_id, _qa) or [])
+                    except Exception as _q_e:
+                        print(f"[parser] sender-memory quotes skipped "
+                              f"(non-fatal): {_q_e}")
                     _cn = _clue.apply_to_parsed(
-                        all_results, self.known_children or [])
+                        all_results, self.known_children or [],
+                        quotes_by_address=_quotes_by_addr)
                     if _cn:
                         print(f"[parser] clue-attribution: {_cn} item(s) "
                               f"corrected from unique breadcrumbs")

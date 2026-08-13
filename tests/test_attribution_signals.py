@@ -10,7 +10,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from attribution_signals import (
-    extract_kid_signals, extract_sender_domain,
+    extract_kid_signals, extract_sender_domain, extract_sender_address,
+    sender_memory_cutoff,
     SIGNAL_KIND_KID_NAME, SIGNAL_KIND_CLASS_ID,
     SIGNAL_KIND_GRADE, SIGNAL_KIND_SALUTATION,
 )
@@ -37,6 +38,22 @@ def test_sender_domain_no_at_returns_empty():
 def test_sender_domain_empty_input():
     assert extract_sender_domain('') == ''
     assert extract_sender_domain(None) == ''
+
+
+def test_sender_address_is_full_not_domain():
+    assert extract_sender_address(
+        'Teacher X <xavier.y@ecfs.org>') == 'xavier.y@ecfs.org'
+    assert extract_sender_address('xavier.y@ecfs.org') == 'xavier.y@ecfs.org'
+    assert extract_sender_address('Foo <USER@ECFS.ORG>') == 'user@ecfs.org'
+    assert extract_sender_address('Some Random String') == ''
+    assert extract_sender_address('') == ''
+    assert extract_sender_address(None) == ''
+
+
+def test_sender_memory_cutoff_keeps_same_year_june():
+    from datetime import date
+    assert sender_memory_cutoff(date(2026, 8, 13)) == date(2025, 8, 1)
+    assert sender_memory_cutoff(date(2026, 1, 15)) == date(2025, 8, 1)
 
 
 # ----- extract_kid_signals — basic cases ---------------------------

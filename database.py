@@ -10091,6 +10091,66 @@ class Database:
             print(f"[log_sender_kid_signals] batch failed: {e}")
         return inserted
 
+    def list_sender_kid_quotes(
+        self,
+        user_id: str,
+        sender_address: str,
+        cutoff=None,
+    ) -> List[Dict]:
+        """Prior salutation/grade/class quotes from THIS full address.
+
+        Joins processed_emails.sender so we never key on domain (every
+        teacher at a school shares sender_domain). kid_name votes are
+        excluded. Fail-open to []. Does not write bindings."""
+        if not user_id or not sender_address:
+            return []
+        try:
+            from attribution_signals import (
+                extract_sender_address, sender_memory_cutoff,
+            )
+            addr = extract_sender_address(sender_address) or (
+                sender_address or '').strip().lower()
+            if '@' not in addr:
+                return []
+            cut = cutoff or sender_memory_cutoff()
+            cut_s = cut.isoformat() if hasattr(cut, 'isoformat') else str(cut)
+        except Exception as e:
+            print(f"[list_sender_kid_quotes] setup failed: {e}")
+            return []
+        out: List[Dict] = []
+        try:
+            with self._connection() as conn:
+                conn.row_factory = __import__('sqlite3').Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT s.signal_kind, s.signal_value, s.kid_match,
+                              s.created_at, p.sender
+                       FROM sender_kid_signals s
+                       JOIN processed_emails p
+                         ON p.user_id = s.user_id AND p.email_id = s.email_id
+                       WHERE s.user_id = ?
+                         AND s.signal_kind IN ('salutation', 'grade', 'class_id')
+                         AND date(s.created_at) >= date(?)""",
+                    (user_id, cut_s),
+                )
+                for r in cursor.fetchall() or []:
+                    try:
+                        from attribution_signals import extract_sender_address
+                        if extract_sender_address(r['sender'] or '') != addr:
+                            continue
+                        out.append({
+                            'kind': r['signal_kind'],
+                            'value': r['signal_value'],
+                            'kid_match': r['kid_match'],
+                            'created_at': r['created_at'],
+                        })
+                    except Exception:
+                        continue
+        except Exception as e:
+            print(f"[list_sender_kid_quotes] query failed: {e}")
+            return []
+        return out
+
     def aggregate_sender_kid_signals(
         self,
         user_id: str,

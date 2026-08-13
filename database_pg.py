@@ -8573,6 +8573,70 @@ class PostgresDatabase:
             print(f"[log_sender_kid_signals] batch failed: {e}")
         return inserted
 
+    def list_sender_kid_quotes(
+        self,
+        user_id: str,
+        sender_address: str,
+        cutoff=None,
+    ):
+        """Prior salutation/grade/class quotes from THIS full address.
+
+        Joins processed_emails.sender so we never key on domain. kid_name
+        votes are excluded. Fail-open to []. Same contract as database.py."""
+        if not user_id or not sender_address:
+            return []
+        try:
+            from attribution_signals import (
+                extract_sender_address, sender_memory_cutoff,
+            )
+            addr = extract_sender_address(sender_address) or (
+                sender_address or '').strip().lower()
+            if '@' not in addr:
+                return []
+            cut = cutoff or sender_memory_cutoff()
+            cut_s = cut.isoformat() if hasattr(cut, 'isoformat') else str(cut)
+        except Exception as e:
+            print(f"[list_sender_kid_quotes] setup failed: {e}")
+            return []
+        out = []
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """SELECT s.signal_kind, s.signal_value, s.kid_match,
+                              s.created_at, p.sender
+                       FROM sender_kid_signals s
+                       JOIN processed_emails p
+                         ON p.user_id = s.user_id AND p.email_id = s.email_id
+                       WHERE s.user_id = %s
+                         AND s.signal_kind IN ('salutation', 'grade', 'class_id')
+                         AND s.created_at::date >= %s::date""",
+                    (user_id, cut_s),
+                )
+                rows = cursor.fetchall() or []
+            for r in rows:
+                try:
+                    from attribution_signals import extract_sender_address
+                    sender = r['sender'] if isinstance(r, dict) else r[4]
+                    kind = r['signal_kind'] if isinstance(r, dict) else r[0]
+                    value = r['signal_value'] if isinstance(r, dict) else r[1]
+                    kid = r['kid_match'] if isinstance(r, dict) else r[2]
+                    created = r['created_at'] if isinstance(r, dict) else r[3]
+                    if extract_sender_address(sender or '') != addr:
+                        continue
+                    out.append({
+                        'kind': kind,
+                        'value': value,
+                        'kid_match': kid,
+                        'created_at': created,
+                    })
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"[list_sender_kid_quotes] query failed: {e}")
+            return []
+        return out
+
     def aggregate_sender_kid_signals(
         self,
         user_id: str,

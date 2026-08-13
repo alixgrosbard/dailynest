@@ -181,15 +181,42 @@ def extract_kid_signals(
     return out
 
 
+def extract_sender_address(sender_field: str) -> str:
+    """Full lowercase address from a "Display Name <user@host.tld>" or
+    bare "user@host.tld" sender field. Empty if no '@'.
+
+    Teacher memory keys on THIS, not the domain. Every teacher at
+    ecfs.org shares extract_sender_domain(); mixing them is the
+    sibling-guess the door exists to stop."""
+    if not sender_field:
+        return ''
+    angle_match = re.search(r'<([^>]+)>', str(sender_field))
+    addr = angle_match.group(1).strip() if angle_match else str(sender_field).strip()
+    if '@' not in addr:
+        return ''
+    return addr.lower()
+
+
 def extract_sender_domain(sender_field: str) -> str:
     """Pull the domain out of a "Display Name <user@host.tld>" or bare
     "user@host.tld" sender field. Returns lowercase host or empty
     string if no '@' present."""
-    if not sender_field:
+    addr = extract_sender_address(sender_field)
+    if not addr or '@' not in addr:
         return ''
-    # Try the angle-bracketed form first
-    angle_match = re.search(r'<([^>]+)>', sender_field)
-    addr = angle_match.group(1).strip() if angle_match else sender_field.strip()
-    if '@' not in addr:
-        return ''
-    return addr.split('@', 1)[1].strip().lower()
+    return addr.split('@', 1)[1].strip()
+
+
+def sender_memory_cutoff(today=None):
+    """Quotes older than August 1 of last calendar year die.
+
+    A June welcome still counts in August of the same year (the Teacher X
+    field-trip case). A June welcome from the year before does not.
+    Roster-grade drift is a separate check in the door."""
+    from datetime import date, datetime
+    t = today
+    if t is None:
+        t = date.today()
+    elif isinstance(t, datetime):
+        t = t.date()
+    return date(t.year - 1, 8, 1)
