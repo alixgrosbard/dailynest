@@ -6,6 +6,7 @@ unlabels GYFL-on-Millie. Fencing is not touched.
 """
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 
