@@ -99,8 +99,8 @@ Per household, each morning:
    cleaned. **Attachments and linked PDFs extracted** (`link_fetcher` —
    load-bearing, not optional; Radar died because it skipped this).
    SMS / save@ always in. Cheap "is this even kid mail?" pre-filter
-   stays for the 30-day signup scan until cost is measured; daily
-   20–60 can skip it.
+   stays for the signup deep scan (back to May 1, 120-day floor — see
+   below) until cost is measured; daily 20–60 can skip it.
 2. **Remember.** Compact block from the DB: roster · **yesterday's
    briefing as sent** (the email, not the junk tables) · dismissed /
    corrected items · open to-dos · **future-dated stored items even if
