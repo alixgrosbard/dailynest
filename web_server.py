@@ -21809,6 +21809,123 @@ kid_profile_signals:
     return debug_header + digest_html
 
 
+@app.route('/admin/oneshot-preview')
+def admin_oneshot_preview():
+    """ONE-SHOT DIGEST EXPERIMENT (2026-08-14). Runs the whole briefing as a
+    single Claude call over the user's raw email window (oneshot_digest.py)
+    and returns the result — the honest prototype of "ask Claude to review
+    the Gmail account and say what matters about the kids."
+
+    Usage: /admin/oneshot-preview?key=$ADMIN_KEY&user=EMAIL
+           optional: &days=7      window width (1-30)
+                     &render=1    render through the real v2 digest template
+                                  (HTML page, no send)
+                     &compare=1   compare against the pipeline's STORED
+                                  pending_events/action_items created in the
+                                  same window (cheap comparator — not a fresh
+                                  extraction run; labeled in the output)
+
+    Side effects: one Anthropic API call (real cost; FAILS while the API
+    spend cap is in place), one Gmail read of the window. No DB writes, no
+    email sent, no customer-facing surface. See
+    docs/ONESHOT_DIGEST_EXPERIMENT.md.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    try:
+        days = int(request.args.get('days', 7) or 7)
+    except (TypeError, ValueError):
+        days = 7
+    days = max(1, min(days, 30))
+
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    user_id = user['id']
+
+    import oneshot_digest
+    result = oneshot_digest.run_oneshot(db, user_id, days=days)
+    if result.get('error'):
+        return {'error': result['error'], 'user': target_email,
+                'days': days}, 502
+
+    want_render = request.args.get('render', '') == '1'
+    want_compare = request.args.get('compare', '') == '1'
+
+    comparison = None
+    if want_compare:
+        stored = oneshot_digest.stored_window_parsed(db, user_id, days=days)
+        comparison = oneshot_digest.compare(result, stored)
+        comparison['comparison_source'] = (
+            "stored pending_events/action_items created in the same window "
+            "(what the current pipeline actually persisted — NOT a fresh "
+            "pipeline extraction run)")
+
+    if want_render:
+        # Same render path as /admin/test-recap: the real v2 template,
+        # no send. Stub the keys the renderer expects from a live run.
+        parsed = dict(result)
+        parsed.setdefault('coming_up', [])
+        parsed['new_names'] = []
+        for it in parsed.get('action_items', []):
+            it.setdefault('_done_url', '#')
+        for it in parsed.get('items_to_bring', []):
+            it.setdefault('_done_url', '#')
+
+        from digest_sender import DigestSender
+        sender = DigestSender(None, request.url_root.rstrip('/'), db,
+                              user_id=user_id)
+        sender._use_v2_layout = True
+        sender._v2_skip_survey_card = True
+        try:
+            digest_html = sender._generate_html_v2(
+                parsed, parsed.get('_email_count', 0))
+        except Exception as e:
+            import traceback
+            return (f"<pre>Render error: {e}\n\n"
+                    f"{traceback.format_exc()}</pre>"), 500
+
+        import json as _json
+        debug = {
+            'experiment': 'one-shot digest (single Claude call)',
+            'user': target_email, 'days': days,
+            'model': result.get('_model'),
+            'emails_in_window': result.get('_email_count'),
+            'events': len(result.get('events') or []),
+            'action_items': len(result.get('action_items') or []),
+            'usage': result.get('_usage'),
+        }
+        if comparison is not None:
+            debug['comparison'] = comparison
+        debug_header = f"""<details style="margin: 16px; padding: 14px; background: #FEF3C7; border: 1px solid #FCD34D; border-radius: 8px; font-family: -apple-system, sans-serif; font-size: 12px; line-height: 1.5;">
+<summary style="cursor: pointer; font-weight: 700;">One-shot experiment debug (click to expand)</summary>
+<pre style="white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 11px;">{html.escape(_json.dumps(debug, indent=2))}</pre>
+</details>
+"""
+        return debug_header + digest_html
+
+    payload = {
+        'experiment': 'one-shot digest (single Claude call)',
+        'user': target_email,
+        'days': days,
+        'model': result.get('_model'),
+        'emails_in_window': result.get('_email_count'),
+        'usage': result.get('_usage'),
+        'parsed': {k: v for k, v in result.items()
+                   if not k.startswith('_')},
+    }
+    if comparison is not None:
+        payload['compare'] = comparison
+    return jsonify(payload)
+
+
 @app.route('/admin/send-reconnect')
 def admin_send_reconnect():
     """Send a 'reconnect your Gmail' email to a user.
