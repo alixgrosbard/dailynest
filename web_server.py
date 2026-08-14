@@ -39144,6 +39144,14 @@ _KNOWN_FLAGS = (
     ('NARRATIVE_POST_FILTER_GROUNDING', 'bool', None),
     ('FACT_PRESERVING_TRUNCATION', 'bool', None),
     ('HIDE_AUTHORITY_ENABLED', 'bool', None),
+    # Rec 2 of the 2026-08-14 U-Haul incident: plain-text item lines + the
+    # "found N things" count render from the FINAL surviving rendered rows
+    # (the truth snapshot stashed where _v2_rendered_op_row_count is
+    # computed), and an EMPTY survivor list stops the subject's pre-filter
+    # bucket fallback (digest_sender._truth_list_text_enabled). Fail-open to
+    # legacy whenever the snapshot is None. Sunset: retire once ON two clean
+    # weeks and the legacy raw-list text path is deleted.
+    ('TRUTH_LIST_TEXT_ENABLED', 'bool', None),
     ('SUBJECT_STAMP_ALWAYS', 'bool', None),
     ('CAMP_MILESTONE_MULTIMINT', 'bool', None),
     # event consolidation (event_consolidation.py; absent from this registry
