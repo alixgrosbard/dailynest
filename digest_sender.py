@@ -3452,6 +3452,9 @@ class DigestSender:
         # Optional subject prefix for A/B sends ("NEW version · " etc).
         # Empty by default so prod subjects stay unchanged.
         self._subject_prefix = ''
+        # Digest 2.0 shadow/preview: HTML render must not mark_hidden on
+        # the source account. Default off = customer sends unchanged.
+        self._oneshot_read_only = False
         # Tier-4 emergency COMPACT render flag (2026-06-12). False for every
         # normal render — set ONLY by _v2_compact_rerender_if_needed for the
         # one extra assembly pass when tiers 1-3 of the byte budget couldn't
@@ -8157,7 +8160,8 @@ class DigestSender:
                 continue
             aid = str(a.get('_action_id') or a.get('item_id') or '').strip()
             marked = False
-            if self.db and self.user_id and aid:
+            if (self.db and self.user_id and aid
+                    and not getattr(self, '_oneshot_read_only', False)):
                 try:
                     marked = bool(self.db.mark_action_hidden(
                         self.user_id, aid, 'render_sanity'))
@@ -8208,7 +8212,8 @@ class DigestSender:
             eid = str(e.get('id') or e.get('_event_id')
                       or e.get('event_id') or '').strip()
             marked = False
-            if self.db and self.user_id and eid:
+            if (self.db and self.user_id and eid
+                    and not getattr(self, '_oneshot_read_only', False)):
                 try:
                     marked = bool(self.db.mark_event_hidden(
                         self.user_id, eid, 'render_sanity'))
@@ -14293,13 +14298,16 @@ class DigestSender:
         # affordance silently drops. Fallback path covers Family /
         # freshly-parsed events that didn't get an id attached upstream.
         event_id = event_dict.get('id') or event_dict.get('_event_id') or event_dict.get('event_id') or ''
-        if not event_id and self.db and self.user_id:
+        if (not event_id and self.db and self.user_id
+                and not getattr(self, '_oneshot_read_only', False)):
             try:
                 event_id = self.db.find_pending_event_id(
                     self.user_id, title, date_iso
                 ) or ''
             except Exception as e:
                 print(f"[v2] event_id fallback lookup failed: {e}")
+        elif getattr(self, '_oneshot_read_only', False):
+            event_id = ''
 
         if cal_url:
             # embed_dest=False: ship a SHORT tracked link and let /track rebuild the
@@ -15981,7 +15989,8 @@ class DigestSender:
         # Logs every re-injection so the trace surfaces in Render logs.
         # ============================================================
         try:
-            if self.user_id and self.db:
+            if (self.user_id and self.db
+                    and not getattr(self, '_oneshot_read_only', False)):
                 import sqlite3 as _sq_safety
                 existing_event_ids = {
                     (ev.get('event_id') or ev.get('_event_id') or ev.get('id') or '')
@@ -20085,7 +20094,9 @@ class DigestSender:
             # schedule_change persistence loop; fall back to a DB lookup
             # by (user, title, date) when the stamp is missing.
             event_id = sc.get('event_id') or ''
-            if not event_id and self.db and self.user_id:
+            if getattr(self, '_oneshot_read_only', False):
+                event_id = ''
+            elif not event_id and self.db and self.user_id:
                 try:
                     event_id = self.db.find_pending_event_id(
                         self.user_id, change, date_iso
@@ -20801,6 +20812,8 @@ class DigestSender:
         (today_events, today_actions, added_count). Fail-open: returns the inputs
         unchanged on any error."""
         if not (self.db and self.user_id):
+            return today_events, today_actions, 0
+        if getattr(self, '_oneshot_read_only', False):
             return today_events, today_actions, 0
         try:
             def _key(it):
@@ -22051,6 +22064,8 @@ class DigestSender:
             if _ed_mode != 'off':
                 self._editor_shadow = (_ed_mode == 'shadow')
                 _apply = _editor.editor_should_apply(self._cached_user_email or '')
+                if getattr(self, '_oneshot_read_only', False):
+                    _apply = False
                 _ed_secs = {'actions': actions, 'this_week': this_week,
                             'coming_up': coming_up}
                 try:

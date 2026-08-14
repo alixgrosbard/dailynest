@@ -1,0 +1,80 @@
+"""Day-1 fixture: conservation P1 drops Lauren's Berkeley FAQ dump."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest
+from tests.oneshot_day1_score import (
+    FIXTURE_DIR, parse_shadow_rows, score_rows, load_store,
+    net_injected_titles, conserve_scoped, drop_net_past_horizon,
+)
+
+
+def test_lauren_sept30_faqs_are_old_store_rows_not_fresh_mint():
+    store = load_store('lauren_store_events.json')
+    faqs = [e for e in store if e['start_time'] == '2026-09-30']
+    assert len(faqs) == 12
+    assert all(e['created_at'].startswith('2026-06-08') for e in faqs)
+    assert any('Add-On activity is only selected once' in e['title'] for e in faqs)
+    assert any('swimming and archery' in e['title'].lower() for e in faqs)
+
+
+def test_lauren_unbounded_net_past_remember_cap_is_the_dump():
+    store = load_store('lauren_store_events.json')
+    assert len(store) == 72
+    net = net_injected_titles(store, remember_cap=40)
+    assert len(net) == 32
+    net_titles = ' '.join(e['title'] for e in net)
+    assert 'Add-On activity is only selected once' in net_titles
+    assert 'Gabriel Iglesias' in net_titles
+
+
+def test_p1_conserve_keeps_this_week_drops_berkeley():
+    store = load_store('lauren_store_events.json')
+    kept = conserve_scoped(store)
+    titles = [e['title'] for e in kept]
+    assert any('Oakland Roots' in t for t in titles)
+    assert not any('Add-On' in t for t in titles)
+    assert not any('Gabriel Iglesias' in t for t in titles)
+    assert all(e['start_time'] <= '2026-08-21' for e in kept)
+
+
+def test_p1_drops_berkeley_from_this_morning_shadow_text():
+    shadow = (FIXTURE_DIR / 'lauren_shadow.txt').read_text(encoding='utf-8')
+    store = load_store('lauren_store_events.json')
+    before = score_rows(parse_shadow_rows(shadow))
+    after_text = drop_net_past_horizon(shadow, store)
+    after = score_rows(parse_shadow_rows(after_text))
+    assert before['berkeley_faq'] >= 10
+    assert after['berkeley_faq'] == 0
+    assert after['instruction_row'] < before['instruction_row']
+    assert after['adult_content'] < before['adult_content']
+    # Conservation must not invent a missing-item count; we cannot
+    # gold-set the Gmail window. The counter stays 0 either side.
+    assert after['missing_real_item'] == before['missing_real_item'] == 0
+
+
+def test_jordan_store_fits_remember_so_net_added_few_events():
+    store = load_store('jordan_store_events.json')
+    assert len(store) == 22
+    net = net_injected_titles(store, remember_cap=40)
+    assert net == []
+
+
+def test_conserve_open_items_replays_lauren_store():
+    store = load_store('lauren_store_events.json')
+    open_events = [{'title': e['title'], 'start_time': e['start_time'],
+                    'child_name': 'Family'} for e in store]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[],
+        open_events=open_events,
+        as_of='2026-08-14',
+    )
+    titles = [e['title'] for e in out['events']]
+    assert any('Oakland Roots' in t for t in titles)
+    assert not any('Add-On' in t for t in titles)
+    assert not any(e['start_time'] == '2026-09-30' for e in store
+                   if e['title'] in titles)

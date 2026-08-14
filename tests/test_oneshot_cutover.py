@@ -30,6 +30,12 @@ def _cutover_db(email='alixgrosbard@gmail.com'):
         {'title': "Lucie's gymnastics start", 'start_time': '2026-09-02',
          'child_name': 'Lucie', 'description': '', 'location': '',
          'source_subject': 'Gymnastics'},
+        {'title': 'Camp last day', 'start_time': '2026-08-15',
+         'child_name': 'Jack', 'description': '', 'location': '',
+         'source_subject': 'Camp'},
+        {'title': 'Ensure each Add-On activity is only selected once',
+         'start_time': '2026-09-30', 'child_name': 'Family',
+         'description': '', 'location': '', 'source_subject': 'Camp FAQ'},
     ]
     db.get_user_digest_history.return_value = [
         {'sent_at': '2026-08-14 07:00:00', 'digest_content': '<p>Today</p>'},
@@ -69,12 +75,21 @@ def test_live_allowlist_only_founder(monkeypatch):
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
 
 
-def test_shadow_four_friendlies_not_strangers(monkeypatch):
+def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
     monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
     for em in oneshot_digest.SHADOW_ALLOWLIST:
         assert oneshot_digest.user_on_shadow_path(em) is True
-    assert oneshot_digest.user_on_shadow_path('alixgrosbard@gmail.com') is False
     assert oneshot_digest.user_on_shadow_path('stranger@example.com') is False
+    # Live off → founder is a shadow test, not a live 2.0 send.
+    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is False
+
+
+def test_live_path_excludes_shadow(monkeypatch):
+    """A live 2.0 account does not also generate a shadow of itself."""
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is True
+    assert oneshot_digest.user_on_shadow_path('alixgrosbard@gmail.com') is False
 
 
 def test_shadow_accounts_can_only_narrow(monkeypatch):
@@ -84,15 +99,6 @@ def test_shadow_accounts_can_only_narrow(monkeypatch):
     assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is True
     assert oneshot_digest.user_on_shadow_path('jpkafenbaum@gmail.com') is False
     assert oneshot_digest.user_on_shadow_path('eve@evil.com') is False
-
-
-def test_live_path_excludes_shadow(monkeypatch):
-    """A live 2.0 account does not also generate a shadow of itself."""
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    # Founder is not in SHADOW_ALLOWLIST anyway; pin the gate identity.
-    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is True
-    assert oneshot_digest.user_on_shadow_path('alixgrosbard@gmail.com') is False
 
 
 def test_flags_registered_in_known_flags():
@@ -119,7 +125,10 @@ def test_remember_block_has_preferences_future_items_dismissed():
     assert 'DISMISSED' in block and 'Nanny interview' in block
     assert 'OPEN TO-DOS' in block and 'Sign camp gratuity form' in block
     assert 'FUTURE STORED ITEMS' in block
-    assert "Lucie's gymnastics start" in block
+    assert "Lucie's gymnastics start" in block  # 19 days out, inside 35-day remember
+    assert 'Camp last day' in block
+    # Sept 30 FAQ is past the 35-day remember horizon — candidate, not a dump.
+    assert 'Add-On activity' not in block
     assert 'YESTERDAY' in block and 'Picture day Friday' in block
     # Today's just-sent digest is NOT memory (delta 5).
     assert '>Today</' not in block
@@ -148,7 +157,7 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
 
 # ---------------------------------------------------------------- conserve
 
-def test_conservation_keeps_forgotten_open_todo_and_future_event():
+def test_conservation_keeps_forgotten_open_todo_and_this_week_event():
     parsed = {
         'events': [{'title': 'Picture day — wear uniform', 'date': '2026-08-21',
                     'child': 'Jack'}],
@@ -158,15 +167,36 @@ def test_conservation_keeps_forgotten_open_todo_and_future_event():
         parsed,
         open_actions=[{'task': 'Sign camp gratuity form',
                        'deadline': '2026-08-18', 'child_name': 'Jack'}],
-        open_events=[{'title': "Lucie's gymnastics start",
-                      'start_time': '2026-09-02', 'child_name': 'Lucie'}],
+        open_events=[
+            {'title': 'Camp last day', 'start_time': '2026-08-15',
+             'child_name': 'Jack'},
+            {'title': "Lucie's gymnastics start", 'start_time': '2026-09-02',
+             'child_name': 'Lucie'},
+            {'title': 'Ensure each Add-On activity is only selected once',
+             'start_time': '2026-09-30', 'child_name': 'Family'},
+        ],
+        as_of='2026-08-14',
     )
     tasks = [a['task'] for a in out['action_items']]
     titles = [e['title'] for e in out['events']]
     assert 'Sign camp gratuity form' in tasks
-    assert "Lucie's gymnastics start" in titles
+    assert 'Camp last day' in titles
+    # Far stored events are Remember candidates, not force-injected.
+    assert "Lucie's gymnastics start" not in titles
+    assert 'Add-On activity' not in ' '.join(titles)
     assert any(a.get('_conserved') for a in out['action_items'])
     assert any(e.get('_conserved') for e in out['events'])
+
+
+def test_stub_render_urls_strips_live_ids():
+    parsed = {
+        'events': [{'title': 'Picture day', 'id': 'real-event-id'}],
+        'action_items': [{'task': 'Sign slip', '_action_id': 'real-action-id'}],
+    }
+    out = oneshot_digest._stub_render_urls(parsed)
+    assert 'id' not in out['events'][0]
+    assert '_action_id' not in out['action_items'][0]
+    assert out['action_items'][0]['_done_url'] == '#'
 
 
 def test_conservation_does_not_duplicate_matching_title():
@@ -234,14 +264,16 @@ def test_run_oneshot_digest_shadow_does_not_persist():
     client = _mock_client(CANNED_JSON)
     result = oneshot_digest.run_oneshot_digest(
         db, 'u1', days=2, client=client, emails=EMAILS, persist=False,
-        check=False)
+        check=False, as_of='2026-08-14')
     assert 'error' not in result
     db.add_pending_event.assert_not_called()
     db.add_action_item.assert_not_called()
     db.mark_event_hidden.assert_not_called()
-    # Conservation still ran (Lucie's gymnastics was not in the canned brief).
     titles = [e['title'] for e in result['events']]
-    assert "Lucie's gymnastics start" in titles
+    # This-week stored event is conserved. Sept gymnastics is not (P1).
+    assert 'Camp last day' in titles
+    assert "Lucie's gymnastics start" not in titles
+    assert 'Add-On activity' not in ' '.join(titles)
     assert result.get('_conserved')
 
 
@@ -314,7 +346,7 @@ def test_maybe_spawn_shadow_requires_flag(monkeypatch):
 def test_in_shadow_allowlist_ignores_flag(monkeypatch):
     monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
     assert oneshot_digest.in_shadow_allowlist('beckykatzdavis@gmail.com')
-    assert not oneshot_digest.in_shadow_allowlist('alixgrosbard@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('alixgrosbard@gmail.com')
     assert not oneshot_digest.in_shadow_allowlist('stranger@example.com')
 
 

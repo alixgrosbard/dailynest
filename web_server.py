@@ -22023,7 +22023,7 @@ An admin run below emails <b>you only</b> and writes nothing to their
 account. Live engine stays off until you say go.</p>
 <h2>Run a copy now</h2>
 <ul>{''.join(run_links)}
-<li>all four —
+<li>all allowlisted —
 <a href="/admin/oneshot-shadows/run?key={key_q}&amp;user=all">dry</a> ·
 <a href="/admin/oneshot-shadows/run?key={key_q}&amp;user=all&amp;execute=1">
 run now</a></li>

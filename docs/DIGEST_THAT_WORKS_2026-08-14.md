@@ -2,6 +2,13 @@
 
 **Date:** 2026-08-14 (compressed timeline; founder agreed the deltas)
 **Status:** live SHA `726a29d`. Shadows on. Live engine still off.
+Day-1 review (2026-08-14, not yet deployed): Lauren's Sept 30 Berkeley
+FAQ rows are **old store rows** (`created_at=2026-06-08`), not a fresh
+2.0 mint. P1 is conservation scoping (7-day events / 35-day Remember),
+not a new filter. Only Jordan + Lauren shadows arrived this morning
+because of digest hour (Becky noon ET, Alix not on the old shadow
+allowlist). `render_sanity` hides on friendlies: **0**. Do not
+`trigger_deploy` until Alix says.
 Founder morning read 2026-08-14 (her own usual digest, not 2.0):
 org/program/school clearly listed; calendar / see email / hide are right;
 to-do list looks pretty good. That is the bar 2.0 has to keep. Do not

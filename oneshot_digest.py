@@ -40,6 +40,20 @@ MAX_OUTPUT_TOKENS = 8000
 
 VALID_URGENCIES = ('low', 'medium', 'high')
 
+# Conservation is a net for homework, not a dump of the junk tables.
+# Open TO-DOS are always kept (cardinal sin: a permission slip vanishes).
+# Stored EVENTS are only force-injected inside this many days — farther
+# dates are Remember candidates the model re-judges (Lauren 2026-08-14:
+# 12 Berkeley camp FAQ rows from 2026-06-08, all dated Sept 30, sat
+# past Remember's cap of 40 and the net pasted them anyway).
+CONSERVE_EVENT_HORIZON_DAYS = 7
+# Remember may show farther stored events so a May enrollment still
+# surfaces as a candidate (Lucie Sept 2 gymnastics = 19d; Jordan first
+# day of school Sept 10 = 27d). Past this, the model only sees it if
+# it's in today's mail. Lauren Berkeley FAQs dated Sept 30 = 47d stay
+# off both lists.
+REMEMBER_EVENT_HORIZON_DAYS = 35
+
 # --------------------------------------------------------------------------
 # Cutover gates (default OFF; read at call time)
 # --------------------------------------------------------------------------
@@ -67,9 +81,11 @@ LIVE_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
 })
 
-# Four named friendlies. 2.0 copies go to the founder ONLY.
+# Named shadow accounts. 2.0 copies go to the founder ONLY.
+# Founder is on this list as a shadow test (live engine stays off).
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
 SHADOW_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',  # shadow test only; live engine stays off
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
@@ -195,6 +211,30 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
 # Prompt
 # --------------------------------------------------------------------------
 
+def _grade_label(child: dict):
+    """Roster grade text. children.grade 0 / negatives are real (K, pre-k)
+    and must not be skipped by a truthiness check — age-fit in the prompt
+    is blind without them."""
+    g = child.get('grade') if isinstance(child, dict) else None
+    if g is None or g == '':
+        return None
+    if isinstance(g, str) and not g.strip().lstrip('-').isdigit():
+        return g.strip() or None
+    try:
+        n = int(g)
+    except (TypeError, ValueError):
+        s = str(g).strip()
+        return s or None
+    named = {-3: 'not in school yet', -2: 'nursery/3K', -1: 'pre-k',
+             0: 'kindergarten'}
+    if n in named:
+        return named[n]
+    if 1 <= n <= 12:
+        suf = 'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+        return f'{n}{suf} grade'
+    return str(n)
+
+
 def _child_line(child: dict) -> str:
     """One compact roster line per kid: name, nicknames, school, grade,
     camp/programs, activities."""
@@ -204,8 +244,9 @@ def _child_line(child: dict) -> str:
         nicknames = [nicknames]
     if nicknames:
         parts.append(f"(also called: {', '.join(str(n) for n in nicknames)})")
-    if child.get('grade'):
-        parts.append(f"grade: {child['grade']}")
+    grade = _grade_label(child)
+    if grade:
+        parts.append(f"grade: {grade}")
     if child.get('school'):
         parts.append(f"school: {child['school']}")
     if child.get('class_name'):
@@ -286,14 +327,20 @@ Rules:
 1. Only include things a parent of THESE kids would actually act on:
    kid events, deadlines, RSVPs, permission slips, payments for enrolled
    programs, schedule changes, things to bring, kid medical appointments.
+   A weekday briefing is usually under 15 rows; more than that is a catalog.
+   One registration = one row, not one row per handbook bullet ("ensure each
+   add-on is selected once" is not an event). Skip a program whose stated
+   age or grade band excludes every registered kid — keep it if ANY kid
+   fits, or if no band is stated. School-wide dates stay.
 2. Never invent dates. If an email gives no date, use null — do not guess.
+   Do not stamp one portal deadline onto every bullet in that email.
 3. "child" must be one of the registered names ({child_values}),
    'Family' (applies to the whole household), or 'Unknown'. Never guess a
    kid from weak evidence; prefer 'Unknown' over a wrong name.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
-   receipts/order confirmations, social-media notifications, and adult or
-   civic content (elections, town councils, galas, fundraising asks) unless
-   a specific kid is directly involved.
+   receipts/order confirmations, social-media notifications, adult
+   entertainment, parent-only volunteer screening, and civic/electoral
+   content unless a specific kid is directly involved.
 5. Write titles the way a capable human assistant would: specific and
    complete ("Soccer team photo day — wear uniform"), never a bare subject
    line, never 'Fwd:'/'Re:' prefixes, no trailing dates in titles.
@@ -302,12 +349,14 @@ Rules:
 7. An event with an associated to-do (RSVP, sign, pay) appears in BOTH
    lists: once as the event, once as the action item.
 8. Past events (before {today_iso}) only matter if there is still something
-   to do; otherwise leave them out.
+   to do; otherwise leave them out. A stored camp-handbook row is not
+   "coming up" just because it still has a date.
 9. "source_subject" is the subject line of the email each item came from.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
 11. FUTURE STORED ITEMS and OPEN TO-DOS are candidate facts — include a
-    row if it is still true and still relevant. Do not invent from them.
-    Do not copy junk just because it was stored.
+    row if it is still true, still for THESE kids, and still a real
+    upcoming date or deadline. A May-enrolled September class stays.
+    Do not copy a handbook dump just because it was stored.
 12. Name the school, camp, or program in the title when a parent with
     kids in several places would need it to tell rows apart.
     "Camp Birchwood: last day", not "Last day". Put a place in location.
@@ -758,14 +807,20 @@ def build_remember_block(db, user_id, user_email, today_iso,
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
     if open_events:
         lines.append('FUTURE STORED ITEMS (candidate facts — re-judge, do not copy blindly):')
-        for ev in open_events[:REMEMBER_OPEN_CAP]:
+        shown = 0
+        for ev in open_events:
             title = (ev.get('title') or '').strip()
             if not title:
                 continue
             date = (ev.get('start_time') or '')[:10]
+            if not _date_within_horizon(date, as_of, REMEMBER_EVENT_HORIZON_DAYS):
+                continue
             kid = (ev.get('child_name') or '').strip()
             extra = ' '.join(x for x in (date, kid) if x)
             lines.append(f'- {title}' + (f' ({extra})' if extra else ''))
+            shown += 1
+            if shown >= REMEMBER_OPEN_CAP:
+                break
         lines.append('')
 
     yesterday = _html_to_plain(_yesterday_sent_html(db, user_id, today_iso))
@@ -875,13 +930,37 @@ def _item_title(item, kind):
     return (item.get('title') or item.get('task') or '').strip()
 
 
-def conserve_open_items(parsed, open_actions=None, open_events=None):
-    """Dumb net: an open to-do or future event we already had cannot vanish
-    because today's call forgot it. Does not rewrite titles."""
+def _parse_iso_day(value):
+    s = (value or '')[:10]
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s, '%Y-%m-%d').date()
+    except ValueError:
+        return None
+
+
+def _date_within_horizon(value, as_of, days):
+    """True when value is as_of..as_of+days inclusive. Undated is out
+    (an undated stored event is not homework we must keep)."""
+    day = _parse_iso_day(value)
+    start = _parse_iso_day(as_of) or datetime.now().date()
+    if day is None:
+        return False
+    return start <= day <= start + timedelta(days=int(days))
+
+
+def conserve_open_items(parsed, open_actions=None, open_events=None,
+                       as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS):
+    """Dumb net: an open to-do we already had cannot vanish because today's
+    call forgot it. Stored events are only force-injected inside
+    event_horizon_days (default 7). Farther dates are Remember candidates,
+    not a catalog dump. Does not rewrite titles."""
     parsed = parsed or {}
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
     conserved = []
+    as_of = as_of or datetime.now().strftime('%Y-%m-%d')
 
     existing_event_titles = [_item_title(e, 'event') for e in events]
     existing_action_titles = [_item_title(a, 'action') for a in actions]
@@ -910,12 +989,15 @@ def conserve_open_items(parsed, open_actions=None, open_events=None):
         title = (row.get('title') or '').strip()
         if not title:
             continue
+        date = _normalize_date((row.get('start_time') or '')[:10]
+                               or row.get('date'))
+        if not _date_within_horizon(date, as_of, event_horizon_days):
+            continue
         if any(_titles_match(title, t) for t in existing_event_titles):
             continue
         events.append({
             'title': title,
-            'date': _normalize_date((row.get('start_time') or '')[:10]
-                                    or row.get('date')),
+            'date': date,
             'time': '',
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
             'location': (row.get('location') or '').strip(),
@@ -1056,22 +1138,30 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
 
 
 def _stub_render_urls(parsed):
+    """Shadow/preview: no live Done/Dismiss/Edit IDs. The v2 renderer
+    otherwise looks up pending_events by title+date and would sign
+    mutation URLs against the source account."""
     parsed.setdefault('coming_up', [])
     parsed.setdefault('new_names', [])
     parsed['new_names'] = parsed.get('new_names') or []
-    for it in parsed.get('action_items') or []:
+    for it in (parsed.get('action_items') or []) + (parsed.get('items_to_bring') or []):
         it.setdefault('_done_url', '#')
-    for it in parsed.get('items_to_bring') or []:
-        it.setdefault('_done_url', '#')
+        it.pop('_action_id', None)
+        it.pop('item_id', None)
+        it.pop('id', None)
+    for it in parsed.get('events') or []:
+        it.pop('_event_id', None)
+        it.pop('event_id', None)
+        it.pop('id', None)
     return parsed
 
 
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
-                       caller_prefix='oneshot_digest', check=True):
+                       caller_prefix='oneshot_digest', check=True, as_of=None):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
-    must not send. Never raises."""
+    must not send. Never raises. `as_of` is for offline tests."""
     try:
         user = db.get_user(user_id)
         if not user:
@@ -1079,7 +1169,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         user_email = user.get('email') or ''
-        today_iso = datetime.now().strftime('%Y-%m-%d')
+        today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
 
         if emails is None:
             emails = _fetch_window_emails(user_id, days)
@@ -1139,7 +1229,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
 
-        parsed = conserve_open_items(parsed, open_actions, open_events)
+        n_model_e = len(parsed.get('events') or [])
+        n_model_a = len(parsed.get('action_items') or [])
+        parsed = conserve_open_items(
+            parsed, open_actions, open_events, as_of=today_iso)
+        n_cons = len(parsed.get('_conserved') or [])
+        n_cons_e = sum(1 for c in (parsed.get('_conserved') or [])
+                       if c.get('kind') == 'event')
+        n_cons_a = n_cons - n_cons_e
+        print(f'[oneshot] brief events={n_model_e} actions={n_model_a} '
+              f'conserved_events={n_cons_e} conserved_actions={n_cons_a} '
+              f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_emails(parsed, emails)
 
         hide_flags = []
@@ -1270,6 +1370,11 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
     sender = DigestSender(None, base_url, db, user_id=user_id)
     sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
+    # Shadows must not hide/edit the source account. persist=False already
+    # skips oneshot writes; this stops the v2 renderer's render_sanity /
+    # editor paths from marking stored rows hidden if today-safety
+    # re-injects a DB-backed id.
+    sender._oneshot_read_only = True
     html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
     try:
         text = sender._generate_text(parsed, parsed.get('_email_count', 0))

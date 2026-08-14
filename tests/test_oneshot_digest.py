@@ -125,6 +125,29 @@ def test_prompt_rule_block_stays_short():
     assert len(prompt.split('\n')) < 80
 
 
+def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, CHILDREN, [], '2026-08-14')
+    assert 'excludes every registered kid' in prompt
+    assert 'keep it if ANY kid' in prompt
+    assert 'fits, or if no band is stated' in prompt
+    assert 'usually under 15 rows' in prompt
+    assert 'handbook bullet' in prompt
+    assert 'stored camp-handbook' in prompt
+    assert 'May-enrolled September' in prompt
+    # Folded, not appended as rules 13–20.
+    assert '13.' not in prompt.split('EMAILS')[0]
+    assert "this week's calendar" not in prompt
+
+
+def test_grade_label_does_not_drop_prek_or_kindergarten():
+    assert oneshot_digest._grade_label({'grade': -1}) == 'pre-k'
+    assert oneshot_digest._grade_label({'grade': 0}) == 'kindergarten'
+    assert oneshot_digest._grade_label({'grade': 2}) == '2nd grade'
+    assert 'pre-k' in oneshot_digest._child_line({'name': 'Charlie', 'grade': -1})
+    assert '1st' in oneshot_digest._child_line({'name': 'Jack', 'grade': '1st'})
+
+
 # --------------------------------------------------------------- run_oneshot
 
 def test_run_oneshot_returns_pipeline_shape():
