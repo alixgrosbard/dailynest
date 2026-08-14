@@ -309,11 +309,19 @@ def undo_stale(db, execute=False):
         ):
             for r in cur.execute(sql).fetchall():
                 rows.append((kind, dict(r)))
+    vocab_cache = {}
     for kind, row in rows:
         report['examined'] += 1
         row['_in_outage_window'] = True  # widest re-judge: floor applies too
+        uid = row.get('user_id')
+        # VOCAB-AWARE re-judge (first-cut lesson: judging with vocab=None
+        # meant floor verdicts could never be reproduced, so every
+        # retro_unproven row restored - including genuine window junk the
+        # boot run had correctly hidden with real vocabulary).
+        if uid not in vocab_cache:
+            vocab_cache[uid] = _build_vocab(db, uid)
         try:
-            verdict, _ = judge(row, None)
+            verdict, _ = judge(row, vocab_cache[uid])
         except Exception:  # noqa: BLE001
             verdict = 'keep'  # fail toward restoring
         if verdict == 'hide':
