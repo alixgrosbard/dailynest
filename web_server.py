@@ -667,6 +667,35 @@ def _start_scheduler():
         threading.Thread(target=_run_code_test_sends, daemon=True,
                          name='code-test-sends').start()
 
+        # Retro cleanup for the 2026-08-12 spend-cap outage
+        # (RETRO_CLEANUP_ON_BOOT='1'): recoverably hides the junk the
+        # failed-open classifier persisted while every AI call was erroring,
+        # without needing the admin key at 3am. Waits ~60s so the app
+        # settles first. Idempotent-safe: mark_*_hidden refuses already-
+        # hidden / dismissed / user-kept rows, so a double restart is
+        # harmless. rescan stays False here ON PURPOSE — re-parsing spends
+        # AI calls and must wait for the cap raise (use
+        # /admin/retro-cleanup&rescan=1 for that, deliberately).
+        # Default absent = nothing runs. NEVER raises: a cleanup failure
+        # must not affect the web app.
+        _retro_flag = (os.environ.get('RETRO_CLEANUP_ON_BOOT')
+                       or '').strip().lower()
+        if _retro_flag in ('1', 'true', 'yes', 'on'):
+            def _run_retro_cleanup_on_boot():
+                try:
+                    import time as _time
+                    _time.sleep(60)
+                    import retro_cleanup as _rc
+                    report = _rc.run(Database(), execute=True, weeks=4,
+                                     since_iso=_rc.OUTAGE_START_ISO,
+                                     rescan=False)
+                    print(f"[retro-cleanup] boot run report: {report}")
+                except Exception as e:  # noqa: BLE001
+                    print(f"[retro-cleanup] boot run failed (non-fatal): {e}")
+            threading.Thread(target=_run_retro_cleanup_on_boot, daemon=True,
+                             name='retro-cleanup').start()
+            print("[retro-cleanup] boot task armed (runs in ~60s)")
+
         # Code-queued account diagnostics (founder failure-trail emails for
         # stalled accounts; exactly-once via the same durable claim table,
         # 'diag:' key prefix; see account_diagnostics.py). Runs in a fire-once
@@ -30563,6 +30592,62 @@ def admin_civic_sweep():
                  'hidden with reason adult_civic; recoverable from the '
                  'digest Hidden footer or /admin/unhide-item'),
     })
+
+
+@app.route('/admin/retro-cleanup')
+def admin_retro_cleanup():
+    """RETROACTIVE cleanup for the 2026-08-12 spend-cap outage (2026-08-14).
+
+    The Anthropic spend cap was hit 2026-08-12T21:00Z, every AI call failed,
+    the classifier failed open, and junk was persisted and shipped in real
+    digests ("Your U-Haul Quote", newspaper articles, another product's
+    digest emails). This runs retro_cleanup.run: recoverably hides junk for
+    (a) customers who signed up in the last &weeks= weeks and (b) all users'
+    items created during the outage window. Reasons 'retro_junk' (curated
+    regex) / 'retro_unproven' (provenance floor, outage-window rows only).
+
+    Every hide is RECOVERABLE (Hidden footer, one tap back); mark_*_hidden
+    refuses dismissed and user-kept rows, so this never overrides a parent's
+    own choice. DRY-RUN by default.
+
+      /admin/retro-cleanup?key=...                         -> dry run, all users
+      /admin/retro-cleanup?key=...&user=a@b.com            -> dry run, one user
+      /admin/retro-cleanup?key=...&weeks=4&since=2026-08-12T21:00:00
+      /admin/retro-cleanup?key=...&execute=1               -> hide them
+      /admin/retro-cleanup?key=...&execute=1&rescan=1      -> also forget the
+          windowed processed_emails so the next scan re-parses them. ONLY
+          flip rescan AFTER the API spend cap is raised.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import retro_cleanup as _rc
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    rescan = (request.args.get('rescan') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        weeks = max(1, min(int(request.args.get('weeks') or 4), 52))
+    except (TypeError, ValueError):
+        weeks = 4
+    since_iso = (request.args.get('since') or '').strip() or _rc.OUTAGE_START_ISO
+    from datetime import datetime as _dt
+    try:
+        _dt.fromisoformat(since_iso)
+    except (TypeError, ValueError):
+        return {'error': f'bad since= timestamp: {since_iso!r}'}, 400
+    db = Database()
+    only_uid = None
+    user_email = (request.args.get('user') or '').strip().lower()
+    if user_email:
+        _u = db.get_user_by_email(user_email)
+        if not _u:
+            return {'error': f'no user for {user_email}'}, 404
+        only_uid = _u['id']
+    report = _rc.run(db, execute=execute, weeks=weeks, since_iso=since_iso,
+                     rescan=rescan, only_user_id=only_uid)
+    return jsonify(report)
 
 
 @app.route('/admin/clue-cleanup')
