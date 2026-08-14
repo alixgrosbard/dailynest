@@ -16052,6 +16052,11 @@ class DigestSender:
         if _pass2_dropped:
             print(f"[v2 dedup pass 2] dropped {_pass2_dropped} dup action(s) "
                   f"for user {self.user_id} after today_safety re-injection")
+        # Same gap, same fix for the duplicate collapse (Item 18): a
+        # today_safety re-injected store row bypassed the bucket-time
+        # collapse pass, so a cross-kid duplicate could still render twice.
+        # Idempotent + flag-gated + display-only, so a second call is safe.
+        actions = self._v2_collapse_duplicates(actions)
 
         # ============================================================
         # Two-state framing (Grace fix). Compute strict sub-buckets +
