@@ -103,7 +103,32 @@ Per household, each morning:
    20–60 can skip it.
 2. **Remember.** Compact block from the DB: roster · **yesterday's
    briefing as sent** (the email, not the junk tables) · dismissed /
-   corrected items · open to-dos · today's date and timezone.
+   corrected items · open to-dos · **future-dated stored items even if
+   they were not in yesterday's email** · **preference sentences** ·
+   today's date and timezone.
+
+   Two of these were proven load-bearing by the 2026-08-14 live read
+   (see Hour 0 note in §5):
+
+   - *Future-dated stored items.* Yesterday's sent email is not enough
+     on its own: Lucie's Sept 2 gymnastics start (enrolled May 29,
+     stored in `pending_events` since) was NOT in the Aug 13 sent
+     email — it sat beyond the rendered horizon. Memory must carry
+     future-dated stored rows and open to-dos from the store, with
+     their source refs, or a September enrollment registered in May
+     disappears the day we cut over. They are carried as candidate
+     facts the model re-judges — not text it must repeat (that
+     re-compose-the-junk-tables move is what killed the May rebuild;
+     delta 5 still stands). The conservation net is the backstop
+     either way.
+   - *Preference sentences.* The founder's first live correction was
+     "nanny stuff shouldn't be in there." In this architecture that
+     becomes ONE stored sentence in the Remember block ("household
+     staffing and childcare hiring are private — never in the
+     digest"), honored every morning after. In the old architecture
+     it would have been a new regex filter that eventually eats an
+     email about the school's aftercare staff. Corrections become
+     sentences, not code.
 3. **Brief.** One Claude call. ~60 lines of rules. "You are this
    family's chief of staff. Here is the family, what you told her
    yesterday, what she's dismissed, and the new mail. Write today's
@@ -185,6 +210,20 @@ too.
 
 Three questions: did it miss a real kid thing; did it include junk the
 old one had; which would you open tomorrow?
+
+**A manual Hour-0-equivalent already ran (2026-08-14).** Claude read
+the founder's real inbox (~200 emails, 7 days) through the Gmail
+connector and wrote the briefing by hand — same rules as the oneshot
+prompt. Founder read it live. Results: zero junk; found real items the
+window contained (camp-gratuity deadline, welcome picnic, religious
+school registration, first-day-of-school, the Sept 8 Wednesday-3:30
+double-booking across both kids' activities); and produced exactly two
+founder corrections, both of which are now §4 Remember requirements —
+no nanny/staffing content (preference sentence), and the missed
+May-registered September activities (future-dated stored items).
+The judgment bar is met; the memory wiring is the whole remaining gap.
+This does not replace running the real endpoint on Meg and Becky —
+their inboxes are the hard cases.
 
 If it loses on substance that lives in a PDF, that is a Gather miss
 (delta 1), not a reason to rebuild the committee.
