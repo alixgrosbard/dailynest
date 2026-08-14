@@ -15,10 +15,13 @@ Admin-only. Zero customer-facing surface, no scheduler wiring, no DB writes.
 Entry point: GET /admin/oneshot-preview (web_server.py). See
 docs/ONESHOT_DIGEST_EXPERIMENT.md for how to run it and what "wins" mean.
 
-NOTE: the Anthropic API is hard-capped as of 2026-08-14 (every call fails
-until the founder raises the spend limit), so run_oneshot accepts an injected
-`client` and injected `emails` for offline testing; the live path activates
-unchanged once the cap is raised.
+Spend cap raised 2026-08-14. `run_oneshot` stays the Hour-0 preview (no
+memory, no DB writes). `run_oneshot_digest` is the Digest 2.0 engine:
+Remember + brief + check + conserve, optional persist, fail-closed.
+Shadow copies of four friendlies send ONLY to the founder; their real
+pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
+
+`client` and `emails` stay injectable for offline tests.
 """
 
 import json
@@ -36,6 +39,93 @@ MAX_BODY_CHARS = 2500
 MAX_OUTPUT_TOKENS = 8000
 
 VALID_URGENCIES = ('low', 'medium', 'high')
+
+# --------------------------------------------------------------------------
+# Cutover gates (default OFF; read at call time)
+# --------------------------------------------------------------------------
+
+def _truthy(val):
+    return (str(val or '').strip().lower() in ('1', 'true', 'yes', 'on'))
+
+
+def oneshot_digest_enabled():
+    """Master switch for the LIVE 2.0 engine (replaces the pipeline).
+    Default OFF. Sunset: retire when 2.0 is the only path for the fleet."""
+    return _truthy(os.environ.get('ONESHOT_DIGEST_ENABLED'))
+
+
+def oneshot_shadow_enabled():
+    """Master switch for 2.0 shadow copies to the founder. Independent of
+    the live engine so friendlies can stay on the old pipeline. Default OFF.
+    Sunset: delete after friendlies cut over (or keep as a never-shadow kill
+    switch)."""
+    return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
+
+
+# Live engine allowlist — founder only until she names more.
+LIVE_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
+# Four named friendlies. 2.0 copies go to the founder ONLY.
+# Founder wrote "samantharappaport"; the account is samanthasrappaport.
+SHADOW_ALLOWLIST = frozenset({
+    'jpkafenbaum@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'samanthasrappaport@gmail.com',
+    'lcfreeman@gmail.com',
+})
+
+# Preference sentences ride in Remember. Corrections become sentences, not
+# regex filters. First stored sentence: founder, 2026-08-14.
+PREFERENCE_SENTENCES = {
+    'alixgrosbard@gmail.com': (
+        'Household staffing and childcare hiring are private — never in '
+        'the digest.',
+    ),
+}
+
+FOUNDER_SHADOW_TO = 'alixgrosbard@gmail.com'
+
+
+def _narrow_allowlist(allowed, env_name):
+    """ONESHOT_*_ACCOUNTS may only NARROW the frozenset, never widen it."""
+    raw = (os.environ.get(env_name) or '').strip()
+    if not raw:
+        return allowed
+    wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
+    return frozenset(e for e in wanted if e in allowed)
+
+
+def _norm_email(email):
+    return (email or '').strip().lower()
+
+
+def user_on_live_path(email):
+    """True when this account's morning send is the 2.0 engine."""
+    if not oneshot_digest_enabled():
+        return False
+    addr = _norm_email(email)
+    return addr in _narrow_allowlist(LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
+
+
+def user_on_shadow_path(email):
+    """True when we generate a 2.0 copy of THIS account for the founder.
+    Live-path accounts are excluded (they already ARE 2.0)."""
+    if not oneshot_shadow_enabled():
+        return False
+    addr = _norm_email(email)
+    if user_on_live_path(addr):
+        return False
+    return addr in _narrow_allowlist(SHADOW_ALLOWLIST, 'ONESHOT_SHADOW_ACCOUNTS')
+
+
+def shadow_recipient():
+    return (os.environ.get('NOTIFY_EMAIL') or FOUNDER_SHADOW_TO).strip() or FOUNDER_SHADOW_TO
+
+
+def preference_sentences_for(email):
+    return list(PREFERENCE_SENTENCES.get(_norm_email(email), ()))
 
 
 # --------------------------------------------------------------------------
@@ -134,11 +224,14 @@ def _child_line(child: dict) -> str:
     return '- ' + ' — '.join(parts)
 
 
-def build_oneshot_prompt(user_profile, children, emails, today_iso) -> str:
+def build_oneshot_prompt(user_profile, children, emails, today_iso,
+                         remember_block='') -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
     pipeline without growing back into a rule swamp, that's the finding.
+    `remember_block` is DATA (yesterday's send, open to-dos, preferences),
+    not more rules.
     """
     user_profile = user_profile or {}
     parent_name = (user_profile.get('display_name') or '').strip().split()
@@ -204,8 +297,12 @@ Rules:
 8. Past events (before {today_iso}) only matter if there is still something
    to do; otherwise leave them out.
 9. "source_subject" is the subject line of the email each item came from.
+10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
+11. FUTURE STORED ITEMS and OPEN TO-DOS are candidate facts — include a
+    row if it is still true and still relevant. Do not invent from them.
+    Do not copy junk just because it was stored.
 
-EMAILS ({len(email_blocks)} total, most recent window):
+{remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
 {emails_block}"""
 
@@ -554,3 +651,564 @@ def stored_window_parsed(db, user_id, days=7):
         print(f'[oneshot] stored-window read failed (non-fatal): {e}')
     return {'summary': '', 'events': events, 'action_items': actions,
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
+
+
+# --------------------------------------------------------------------------
+# Remember / check / conserve / persist — Digest 2.0 engine
+# --------------------------------------------------------------------------
+
+REMEMBER_BRIEFING_CHARS = 4000
+REMEMBER_DISMISSED_CAP = 60
+REMEMBER_OPEN_CAP = 40
+
+
+def _html_to_plain(html, max_chars=REMEMBER_BRIEFING_CHARS):
+    """Strip a stored digest HTML body down to readable plain text."""
+    if not html:
+        return ''
+    text = re.sub(r'(?is)<script.*?</script>', ' ', html)
+    text = re.sub(r'(?is)<style.*?</style>', ' ', text)
+    text = re.sub(r'(?i)<br\s*/?>', '\n', text)
+    text = re.sub(r'(?i)</(p|div|h[1-6]|li|tr)>', '\n', text)
+    text = re.sub(r'<[^>]+>', ' ', text)
+    text = (text.replace('&nbsp;', ' ').replace('&amp;', '&')
+            .replace('&lt;', '<').replace('&gt;', '>'))
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r'\n{3,}', '\n\n', text).strip()
+    if len(text) > max_chars:
+        text = text[:max_chars] + ' [truncated]'
+    return text
+
+
+def _yesterday_sent_html(db, user_id, today_iso):
+    """Most recent digest sent BEFORE today — not this morning's old-pipeline
+    send (feeding that in would be composing from the junk tables)."""
+    try:
+        rows = db.get_user_digest_history(user_id, limit=5) or []
+    except Exception as e:
+        print(f'[oneshot] digest_history read failed (non-fatal): {e}')
+        return ''
+    for row in rows:
+        sent = str((row or {}).get('sent_at') or '')[:10]
+        if sent and sent < today_iso:
+            return (row or {}).get('digest_content') or ''
+    return ''
+
+
+def build_remember_block(db, user_id, user_email, today_iso,
+                         as_of=None, children=None):
+    """Compact Remember block. Candidate facts, not text the model must repeat."""
+    as_of = as_of or today_iso
+    lines = []
+
+    prefs = preference_sentences_for(user_email)
+    if prefs:
+        lines.append('PREFERENCES (honor exactly):')
+        for p in prefs:
+            lines.append(f'- {p}')
+        lines.append('')
+
+    dismissed = []
+    try:
+        dismissed = list(db.get_dismissed_titles(user_id, limit=REMEMBER_DISMISSED_CAP)
+                         or [])
+    except Exception as e:
+        print(f'[oneshot] dismissed-titles read failed (non-fatal): {e}')
+    if dismissed:
+        lines.append('DISMISSED (do not re-show):')
+        for t in dismissed[:REMEMBER_DISMISSED_CAP]:
+            t = (t or '').strip()
+            if t:
+                lines.append(f'- {t}')
+        lines.append('')
+
+    open_actions = []
+    try:
+        open_actions = list(db.get_open_action_items(user_id, as_of=as_of) or [])
+    except Exception as e:
+        print(f'[oneshot] open-actions read failed (non-fatal): {e}')
+    if open_actions:
+        lines.append('OPEN TO-DOS (candidate facts — re-judge, do not copy blindly):')
+        for a in open_actions[:REMEMBER_OPEN_CAP]:
+            task = (a.get('task') or '').strip()
+            if not task:
+                continue
+            due = (a.get('deadline') or '')[:10]
+            kid = (a.get('child_name') or '').strip()
+            extra = ' '.join(x for x in (due, kid) if x)
+            lines.append(f'- {task}' + (f' ({extra})' if extra else ''))
+        lines.append('')
+
+    open_events = []
+    try:
+        open_events = list(db.get_week_ahead_events(user_id, as_of=as_of) or [])
+    except Exception as e:
+        print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
+    if open_events:
+        lines.append('FUTURE STORED ITEMS (candidate facts — re-judge, do not copy blindly):')
+        for ev in open_events[:REMEMBER_OPEN_CAP]:
+            title = (ev.get('title') or '').strip()
+            if not title:
+                continue
+            date = (ev.get('start_time') or '')[:10]
+            kid = (ev.get('child_name') or '').strip()
+            extra = ' '.join(x for x in (date, kid) if x)
+            lines.append(f'- {title}' + (f' ({extra})' if extra else ''))
+        lines.append('')
+
+    yesterday = _html_to_plain(_yesterday_sent_html(db, user_id, today_iso))
+    if yesterday:
+        lines.append("YESTERDAY'S SENT BRIEFING (what we already told her — continuity, not a source of truth):")
+        lines.append(yesterday)
+        lines.append('')
+
+    if not lines:
+        return ''
+    return 'MEMORY:\n' + '\n'.join(lines) + '\n'
+
+
+def _augment_gathered_emails(emails, children=None):
+    """link_fetcher in Gather. Camp bytes often already ride in from
+    gmail_client._get_email_details; newsletter follow is the scanner-side
+    gap this path would otherwise miss. Fail-soft."""
+    if not emails:
+        return emails
+    try:
+        import link_fetcher
+    except Exception as e:
+        print(f'[oneshot] link_fetcher import skipped: {e}')
+        return emails
+    out = []
+    for em in emails:
+        body = em.get('body') or ''
+        sender = em.get('sender') or ''
+        subject = em.get('subject') or ''
+        try:
+            body = link_fetcher.augment_body_with_newsletter_link(
+                body, sender=sender, subject=subject, children=children)
+        except Exception as e:
+            print(f'[oneshot] newsletter-link augment skipped: {e}')
+        try:
+            body = link_fetcher.augment_body_with_camp_links(
+                body, sender=sender, subject=subject)
+        except Exception as e:
+            print(f'[oneshot] camp-link augment skipped: {e}')
+        em = dict(em)
+        em['body'] = body
+        out.append(em)
+    return out
+
+
+def _log_oneshot_call(resp, caller, model, user_id):
+    try:
+        from claude_usage import log as log_claude_call
+        log_claude_call(resp, caller=caller, model=model, user_id=user_id)
+    except Exception as e:
+        print(f'[oneshot] claude_usage log skipped: {e}')
+
+
+def run_check(parsed, children, today_iso, client, model, user_id=None,
+              caller='oneshot_digest.check'):
+    """Cheap second call: flag lines a parent would object to. Fail-open
+    (empty flag list) if the call fails — the brief already exists."""
+    try:
+        payload = {
+            'summary': parsed.get('summary') or '',
+            'events': [{'title': e.get('title'), 'child': e.get('child'),
+                        'date': e.get('date')}
+                       for e in (parsed.get('events') or [])],
+            'action_items': [{'task': a.get('task'), 'child': a.get('child'),
+                              'deadline': a.get('deadline')}
+                             for a in (parsed.get('action_items') or [])],
+        }
+        kid_names = [c.get('name') for c in (children or []) if c.get('name')]
+        prompt = (
+            f"Today is {today_iso}. Kids: {', '.join(kid_names) or '(none)'}.\n"
+            "Flag any line a parent of THESE kids would object to seeing in "
+            "their daily kid briefing: wrong kid, adult/nanny/staffing, "
+            "marketing, civic/electoral, invented date, or a dismissed item "
+            "coming back.\n"
+            "Return STRICT JSON, nothing else: "
+            '{"flag": [{"title": str, "reason": str}]}\n'
+            "Empty flag list if clean.\n\n"
+            f"{json.dumps(payload)}"
+        )
+        resp = client.messages.create(
+            model=model,
+            max_tokens=1024,
+            temperature=0,
+            messages=[{'role': 'user', 'content': prompt}],
+        )
+        _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
+        data = _extract_json(resp.content[0].text)
+        flags = []
+        for item in (data.get('flag') or []):
+            if not isinstance(item, dict):
+                continue
+            title = (str(item.get('title') or '')).strip()
+            if title:
+                flags.append({
+                    'title': title,
+                    'reason': (str(item.get('reason') or '')).strip(),
+                })
+        return flags
+    except Exception as e:
+        print(f'[oneshot] check call failed (fail-open): {e}')
+        return []
+
+
+def _item_title(item, kind):
+    if kind == 'action':
+        return (item.get('task') or item.get('title') or '').strip()
+    return (item.get('title') or item.get('task') or '').strip()
+
+
+def conserve_open_items(parsed, open_actions=None, open_events=None):
+    """Dumb net: an open to-do or future event we already had cannot vanish
+    because today's call forgot it. Does not rewrite titles."""
+    parsed = parsed or {}
+    events = list(parsed.get('events') or [])
+    actions = list(parsed.get('action_items') or [])
+    conserved = []
+
+    existing_event_titles = [_item_title(e, 'event') for e in events]
+    existing_action_titles = [_item_title(a, 'action') for a in actions]
+
+    for row in (open_actions or []):
+        task = (row.get('task') or '').strip()
+        if not task:
+            continue
+        if any(_titles_match(task, t) for t in existing_action_titles):
+            continue
+        actions.append({
+            'task': task,
+            'deadline': _normalize_date(row.get('deadline')),
+            'child': (row.get('child_name') or row.get('child') or 'Unknown'),
+            'urgency': 'medium',
+            'source_subject': (row.get('source_subject') or '').strip(),
+            '_conserved': True,
+        })
+        existing_action_titles.append(task)
+        conserved.append({'kind': 'action', 'title': task})
+
+    for row in (open_events or []):
+        title = (row.get('title') or '').strip()
+        if not title:
+            continue
+        if any(_titles_match(title, t) for t in existing_event_titles):
+            continue
+        events.append({
+            'title': title,
+            'date': _normalize_date((row.get('start_time') or '')[:10]
+                                    or row.get('date')),
+            'time': '',
+            'child': (row.get('child_name') or row.get('child') or 'Unknown'),
+            'location': (row.get('location') or '').strip(),
+            'description': (row.get('description') or '').strip(),
+            'source_subject': (row.get('source_subject') or '').strip(),
+            '_conserved': True,
+        })
+        existing_event_titles.append(title)
+        conserved.append({'kind': 'event', 'title': title})
+
+    parsed['events'] = events
+    parsed['action_items'] = actions
+    parsed['_conserved'] = conserved
+    return parsed
+
+
+def _title_is_flagged(title, flags):
+    title = (title or '').strip()
+    if not title or not flags:
+        return False
+    for f in flags:
+        ft = (f.get('title') or '').strip()
+        if ft and (_titles_match(title, ft) or title.lower() == ft.lower()):
+            return True
+    return False
+
+
+def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
+    """Thin persist into existing pending_events / action_items so Dismiss,
+    Hidden footer, calendar, and SMS keep working. No promoter, no B4.x."""
+    import uuid
+    hide_flags = hide_flags or []
+    base_url = (base_url or 'https://dailynest.io').rstrip('/')
+    hidden_ids = []
+
+    filtered_actions = []
+    for item in (parsed.get('action_items') or []):
+        task = (item.get('task') or '').strip()
+        if not task:
+            continue
+        try:
+            action_id = db.add_action_item(
+                item_id=str(uuid.uuid4()),
+                task=task,
+                user_id=user_id,
+                deadline=item.get('deadline'),
+                urgency=item.get('urgency') or 'medium',
+                child_name=item.get('child'),
+                source_email_id=item.get('gmail_id') or '',
+                source_subject=item.get('source_subject') or '',
+                item_type='action',
+            )
+            if hasattr(db, 'is_action_done') and db.is_action_done(action_id):
+                continue
+            if hasattr(db, 'is_action_dismissed') and db.is_action_dismissed(action_id):
+                continue
+            if _title_is_flagged(task, hide_flags):
+                try:
+                    db.mark_action_hidden(user_id, action_id, 'oneshot_check')
+                    hidden_ids.append(('action', action_id, task))
+                except Exception as e:
+                    print(f'[oneshot] hide-action failed (non-fatal): {e}')
+                continue
+            item = dict(item)
+            item['_action_id'] = action_id
+            item['_done_url'] = f'{base_url}/done/{action_id}'
+            filtered_actions.append(item)
+        except Exception as e:
+            print(f'[oneshot] persist-action failed uid={user_id} '
+                  f'task={task!r}: {e}')
+    parsed['action_items'] = filtered_actions
+
+    filtered_events = []
+    for item in (parsed.get('events') or []):
+        title = (item.get('title') or '').strip()
+        if not title:
+            continue
+        start = item.get('date') or ''
+        try:
+            event_id = db.add_pending_event(
+                event_id=str(uuid.uuid4()),
+                title=title,
+                start_time=start,
+                description=item.get('description') or '',
+                child_name=item.get('child'),
+                source_email_id=item.get('gmail_id') or '',
+                source_subject=item.get('source_subject') or '',
+                user_id=user_id,
+            )
+            if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
+                continue
+            if _title_is_flagged(title, hide_flags):
+                try:
+                    db.mark_event_hidden(user_id, event_id, 'oneshot_check')
+                    hidden_ids.append(('event', event_id, title))
+                except Exception as e:
+                    print(f'[oneshot] hide-event failed (non-fatal): {e}')
+                continue
+            item = dict(item)
+            item['event_id'] = event_id
+            filtered_events.append(item)
+        except Exception as e:
+            print(f'[oneshot] persist-event failed uid={user_id} '
+                  f'title={title!r}: {e}')
+    parsed['events'] = filtered_events
+    parsed['_hidden_by_check'] = hidden_ids
+    return parsed
+
+
+def _stub_render_urls(parsed):
+    parsed.setdefault('coming_up', [])
+    parsed.setdefault('new_names', [])
+    parsed['new_names'] = parsed.get('new_names') or []
+    for it in parsed.get('action_items') or []:
+        it.setdefault('_done_url', '#')
+    for it in parsed.get('items_to_bring') or []:
+        it.setdefault('_done_url', '#')
+    return parsed
+
+
+def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
+                       emails=None, persist=False, base_url='https://dailynest.io',
+                       caller_prefix='oneshot_digest', check=True):
+    """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
+    Fail-closed on the brief call: returns {'error': ...} and the caller
+    must not send. Never raises."""
+    try:
+        user = db.get_user(user_id)
+        if not user:
+            return {'error': f'user {user_id} not found'}
+        children = [c for c in (db.get_user_children(user_id) or [])
+                    if c.get('name')]
+        user_email = user.get('email') or ''
+        today_iso = datetime.now().strftime('%Y-%m-%d')
+
+        if emails is None:
+            emails = _fetch_window_emails(user_id, days)
+            emails = _augment_gathered_emails(emails, children=children)
+        if len(emails) > MAX_EMAILS:
+            emails = emails[:MAX_EMAILS]
+
+        remember = build_remember_block(db, user_id, user_email, today_iso)
+        open_actions, open_events = [], []
+        try:
+            open_actions = list(db.get_open_action_items(user_id, as_of=today_iso) or [])
+        except Exception:
+            pass
+        try:
+            open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
+        except Exception:
+            pass
+
+        model = model or _config_model()
+        if not emails and not open_actions and not open_events:
+            parsed = {
+                'summary': '', 'events': [], 'action_items': [],
+                'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+                '_email_count': 0, '_model': model,
+            }
+        else:
+            prompt = build_oneshot_prompt(
+                user, children, emails or [], today_iso,
+                remember_block=remember)
+            if client is None:
+                import anthropic
+                client = anthropic.Anthropic(timeout=180.0)
+            resp = client.messages.create(
+                model=model,
+                max_tokens=MAX_OUTPUT_TOKENS,
+                temperature=0,
+                messages=[{'role': 'user', 'content': prompt}],
+            )
+            _log_oneshot_call(resp, f'{caller_prefix}.brief', model, user_id)
+            text = resp.content[0].text
+            data = _extract_json(text)
+            if not isinstance(data, dict):
+                return {'error': 'model returned JSON that is not an object'}
+            parsed = _normalize_parsed(data, children)
+            try:
+                usage = getattr(resp, 'usage', None)
+                parsed['_usage'] = {
+                    'input_tokens': int(getattr(usage, 'input_tokens', 0) or 0),
+                    'output_tokens': int(getattr(usage, 'output_tokens', 0) or 0),
+                }
+            except Exception:
+                pass
+
+        parsed['_email_count'] = len(emails or [])
+        parsed['_model'] = model
+        parsed.setdefault('schedule_changes', [])
+        parsed.setdefault('items_to_bring', [])
+        parsed.setdefault('coming_up', [])
+
+        parsed = conserve_open_items(parsed, open_actions, open_events)
+
+        hide_flags = []
+        if check and client is not None:
+            hide_flags = run_check(
+                parsed, children, today_iso, client, model, user_id=user_id,
+                caller=f'{caller_prefix}.check')
+        parsed['_check_flags'] = hide_flags
+
+        if persist:
+            parsed = persist_parsed(
+                db, user_id, parsed, base_url, hide_flags=hide_flags)
+        else:
+            # Shadow / preview: drop flagged rows from the visible lists so
+            # the founder sees what a live 2.0 send would have shown. No DB
+            # writes — their customer state stays untouched.
+            if hide_flags:
+                parsed['events'] = [
+                    e for e in (parsed.get('events') or [])
+                    if not _title_is_flagged(_item_title(e, 'event'), hide_flags)]
+                parsed['action_items'] = [
+                    a for a in (parsed.get('action_items') or [])
+                    if not _title_is_flagged(_item_title(a, 'action'), hide_flags)]
+            parsed = _stub_render_urls(parsed)
+
+        return parsed
+    except Exception as e:
+        return {'error': f'{type(e).__name__}: {e}'}
+
+
+def _shadow_banner_html(source_email):
+    return (
+        '<div style="background:#FDF8F3;border-bottom:1px solid #E4DCD0;'
+        'padding:10px 16px;font-family:Nunito,Arial,sans-serif;'
+        'font-size:13px;color:#1A1A1F;">'
+        f'2.0 shadow of {source_email}. Their usual digest already went to '
+        'them. This copy is only for you.</div>'
+    )
+
+
+def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
+    """Same v2 renderer the customer gets. No send, no digest_history."""
+    from digest_sender import DigestSender
+    parsed = _stub_render_urls(dict(parsed))
+    sender = DigestSender(None, base_url, db, user_id=user_id)
+    sender._use_v2_layout = True
+    sender._v2_skip_survey_card = True
+    html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
+    try:
+        text = sender._generate_text(parsed, parsed.get('_email_count', 0))
+    except Exception:
+        text = ''
+    try:
+        subject = sender._generate_subject(parsed)
+    except Exception:
+        subject = 'DailyNest'
+    return html, text, subject
+
+
+def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
+                       days=2, base_url='https://dailynest.io'):
+    """Generate a 2.0 briefing of `user_email` and send it ONLY to the
+    founder. Persists nothing to the source account. Never raises."""
+    local = (_norm_email(user_email).split('@')[0] if user_email else 'user')
+    try:
+        parsed = run_oneshot_digest(
+            db, user_id, days=days, client=client, emails=emails,
+            persist=False, base_url=base_url,
+            caller_prefix='oneshot_digest.shadow')
+        if parsed.get('error'):
+            print(f'[oneshot-shadow] fail-closed for {user_email}: '
+                  f'{parsed["error"]}')
+            try:
+                from notifications import send_alert_email
+                send_alert_email(
+                    f'DailyNest: 2.0 shadow failed for {user_email}',
+                    parsed['error'])
+            except Exception as e:
+                print(f'[oneshot-shadow] alert failed: {e}')
+            return parsed
+
+        html, text, subject = render_oneshot_html(
+            db, user_id, parsed, base_url=base_url)
+        html = _shadow_banner_html(_norm_email(user_email)) + (html or '')
+        shadow_subject = f'[2.0 shadow — {local}] {subject}'
+        to = shadow_recipient()
+        from email_service import send_email
+        send_email(to, shadow_subject, html, text_body=text or None)
+        print(f'[oneshot-shadow] sent {user_email} → {to} '
+              f'subject={shadow_subject!r} emails={parsed.get("_email_count")}')
+        parsed['_shadow_to'] = to
+        parsed['_shadow_subject'] = shadow_subject
+        return parsed
+    except Exception as e:
+        print(f'[oneshot-shadow] send failed for {user_email}: '
+              f'{type(e).__name__}: {e}')
+        return {'error': f'{type(e).__name__}: {e}'}
+
+
+def spawn_shadow(user_id, user_email):
+    """Fire-and-forget after the customer's real digest has already sent.
+    Must not delay or alter their send — call this AFTER generate_and_send
+    returns."""
+    import threading
+
+    def _run():
+        try:
+            from database import Database
+            db = Database()
+            send_shadow_digest(db, user_id, user_email)
+        except Exception as e:
+            print(f'[oneshot-shadow] thread failed for {user_email}: {e}')
+
+    t = threading.Thread(target=_run, name=f'oneshot-shadow-{user_email}',
+                         daemon=True)
+    t.start()
+    print(f'[oneshot-shadow] spawned for {user_email}')
+    return t

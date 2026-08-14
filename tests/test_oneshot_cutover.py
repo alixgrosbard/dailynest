@@ -1,0 +1,264 @@
+"""Digest 2.0 cutover: gates, Remember, conservation, persist, shadow.
+
+Offline — mocked Anthropic, injected emails, no Gmail. See
+docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
+"""
+
+import json
+import os
+import sys
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest
+from tests.test_oneshot_digest import (
+    CANNED_JSON, CHILDREN, EMAILS, _mock_client, _mock_db,
+)
+
+
+def _cutover_db(email='alixgrosbard@gmail.com'):
+    db = _mock_db(user={'id': 'u1', 'email': email, 'display_name': 'Alix'})
+    db.get_dismissed_titles.return_value = ['Nanny interview']
+    db.get_open_action_items.return_value = [
+        {'task': 'Sign camp gratuity form', 'deadline': '2026-08-18',
+         'child_name': 'Jack', 'source_subject': 'Camp'},
+    ]
+    db.get_week_ahead_events.return_value = [
+        {'title': "Lucie's gymnastics start", 'start_time': '2026-09-02',
+         'child_name': 'Lucie', 'description': '', 'location': '',
+         'source_subject': 'Gymnastics'},
+    ]
+    db.get_user_digest_history.return_value = [
+        {'sent_at': '2026-08-14 07:00:00', 'digest_content': '<p>Today</p>'},
+        {'sent_at': '2026-08-13 07:00:00',
+         'digest_content': '<p>Picture day Friday. Wear uniforms.</p>'},
+    ]
+    db.add_action_item.side_effect = lambda **kw: 'a-' + kw['task'][:8]
+    db.add_pending_event.side_effect = lambda **kw: 'e-' + kw['title'][:8]
+    db.is_action_done.return_value = False
+    db.is_action_dismissed.return_value = False
+    db.is_event_dismissed.return_value = False
+    return db
+
+
+@pytest.fixture(autouse=True)
+def _clear_oneshot_flags(monkeypatch):
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_DIGEST_ACCOUNTS', raising=False)
+    monkeypatch.delenv('ONESHOT_SHADOW_ACCOUNTS', raising=False)
+    monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
+
+
+# ---------------------------------------------------------------- flags
+
+def test_live_and_shadow_default_off():
+    assert oneshot_digest.oneshot_digest_enabled() is False
+    assert oneshot_digest.oneshot_shadow_enabled() is False
+    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is False
+    assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is False
+
+
+def test_live_allowlist_only_founder(monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is True
+    assert oneshot_digest.user_on_live_path('beckykatzdavis@gmail.com') is False
+    assert oneshot_digest.user_on_live_path('stranger@example.com') is False
+
+
+def test_shadow_four_friendlies_not_strangers(monkeypatch):
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    for em in oneshot_digest.SHADOW_ALLOWLIST:
+        assert oneshot_digest.user_on_shadow_path(em) is True
+    assert oneshot_digest.user_on_shadow_path('alixgrosbard@gmail.com') is False
+    assert oneshot_digest.user_on_shadow_path('stranger@example.com') is False
+
+
+def test_shadow_accounts_can_only_narrow(monkeypatch):
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ACCOUNTS',
+                       'beckykatzdavis@gmail.com,eve@evil.com')
+    assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is True
+    assert oneshot_digest.user_on_shadow_path('jpkafenbaum@gmail.com') is False
+    assert oneshot_digest.user_on_shadow_path('eve@evil.com') is False
+
+
+def test_live_path_excludes_shadow(monkeypatch):
+    """A live 2.0 account does not also generate a shadow of itself."""
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    # Founder is not in SHADOW_ALLOWLIST anyway; pin the gate identity.
+    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is True
+    assert oneshot_digest.user_on_shadow_path('alixgrosbard@gmail.com') is False
+
+
+def test_flags_registered_in_known_flags():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'web_server.py')).read()
+    assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" in src
+    assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" in src
+    # Shadow is independent of live so friendlies can shadow while the
+    # founder is still on the old engine.
+    live_idx = src.index("('ONESHOT_DIGEST_ENABLED', 'bool', None)")
+    shadow_idx = src.index("('ONESHOT_SHADOW_ENABLED', 'bool', None)")
+    assert shadow_idx > live_idx
+
+
+
+# ---------------------------------------------------------------- remember
+
+def test_remember_block_has_preferences_future_items_dismissed():
+    db = _cutover_db()
+    block = oneshot_digest.build_remember_block(
+        db, 'u1', 'alixgrosbard@gmail.com', '2026-08-14')
+    assert 'PREFERENCES' in block
+    assert 'childcare hiring are private' in block
+    assert 'DISMISSED' in block and 'Nanny interview' in block
+    assert 'OPEN TO-DOS' in block and 'Sign camp gratuity form' in block
+    assert 'FUTURE STORED ITEMS' in block
+    assert "Lucie's gymnastics start" in block
+    assert 'YESTERDAY' in block and 'Picture day Friday' in block
+    # Today's just-sent digest is NOT memory (delta 5).
+    assert '>Today</' not in block
+
+
+def test_remember_skips_todays_sent_digest():
+    html = oneshot_digest._yesterday_sent_html(
+        _cutover_db(), 'u1', '2026-08-14')
+    assert 'Picture day Friday' in html
+    assert html.count('Today') == 0 or 'Picture' in html
+
+
+def test_prompt_includes_remember_as_data_not_rule_swamp():
+    remember = oneshot_digest.build_remember_block(
+        _cutover_db(), 'u1', 'alixgrosbard@gmail.com', '2026-08-14')
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Alix'}, CHILDREN, EMAILS, '2026-08-14',
+        remember_block=remember)
+    assert 'MEMORY:' in prompt
+    assert 'Honor PREFERENCES exactly' in prompt
+    # Rules stay a human-sized brief; memory is the data blob.
+    rules = prompt.split('MEMORY:')[0]
+    assert len(rules.split('\n')) < 80
+
+
+# ---------------------------------------------------------------- conserve
+
+def test_conservation_keeps_forgotten_open_todo_and_future_event():
+    parsed = {
+        'events': [{'title': 'Picture day — wear uniform', 'date': '2026-08-21',
+                    'child': 'Jack'}],
+        'action_items': [],
+    }
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{'task': 'Sign camp gratuity form',
+                       'deadline': '2026-08-18', 'child_name': 'Jack'}],
+        open_events=[{'title': "Lucie's gymnastics start",
+                      'start_time': '2026-09-02', 'child_name': 'Lucie'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    titles = [e['title'] for e in out['events']]
+    assert 'Sign camp gratuity form' in tasks
+    assert "Lucie's gymnastics start" in titles
+    assert any(a.get('_conserved') for a in out['action_items'])
+    assert any(e.get('_conserved') for e in out['events'])
+
+
+def test_conservation_does_not_duplicate_matching_title():
+    parsed = {
+        'events': [{'title': "Lucie's gymnastics start", 'date': '2026-09-02'}],
+        'action_items': [{'task': 'Sign camp gratuity form'}],
+    }
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{'task': 'Sign camp gratuity form'}],
+        open_events=[{'title': "Lucie's gymnastics start"}],
+    )
+    assert len(out['action_items']) == 1
+    assert len(out['events']) == 1
+    assert out['_conserved'] == []
+
+
+# ---------------------------------------------------------------- persist / shadow
+
+def test_persist_writes_events_and_actions_and_hides_flags():
+    db = _cutover_db()
+    parsed = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack',
+             'source_subject': 'Picture Day'},
+            {'title': 'U-Haul quote', 'date': None, 'child': 'Unknown',
+             'source_subject': 'Move'},
+        ],
+        'action_items': [
+            {'task': 'Sign slip', 'deadline': '2026-08-19', 'child': 'Family',
+             'urgency': 'high', 'source_subject': 'Slip'},
+        ],
+    }
+    out = oneshot_digest.persist_parsed(
+        db, 'u1', parsed, 'https://dailynest.io',
+        hide_flags=[{'title': 'U-Haul quote', 'reason': 'junk'}])
+    assert db.add_pending_event.call_count == 2
+    assert db.add_action_item.call_count == 1
+    db.mark_event_hidden.assert_called_once()
+    assert out['events'][0]['title'] == 'Picture day'
+    assert all(e['title'] != 'U-Haul quote' for e in out['events'])
+    assert out['action_items'][0]['_done_url'].startswith('https://dailynest.io/done/')
+
+
+def test_run_oneshot_digest_shadow_does_not_persist():
+    db = _cutover_db(email='beckykatzdavis@gmail.com')
+    client = _mock_client(CANNED_JSON)
+    result = oneshot_digest.run_oneshot_digest(
+        db, 'u1', days=2, client=client, emails=EMAILS, persist=False,
+        check=False)
+    assert 'error' not in result
+    db.add_pending_event.assert_not_called()
+    db.add_action_item.assert_not_called()
+    db.mark_event_hidden.assert_not_called()
+    # Conservation still ran (Lucie's gymnastics was not in the canned brief).
+    titles = [e['title'] for e in result['events']]
+    assert "Lucie's gymnastics start" in titles
+    assert result.get('_conserved')
+
+
+def test_send_shadow_goes_only_to_founder_and_does_not_persist():
+    db = _cutover_db(email='beckykatzdavis@gmail.com')
+    client = _mock_client(CANNED_JSON)
+    captured = {}
+
+    def _fake_send(to, subject, html, text_body=None, **kw):
+        captured['to'] = to
+        captured['subject'] = subject
+        captured['html'] = html
+        return {'id': 're_test'}
+
+    with patch.object(oneshot_digest, 'render_oneshot_html',
+                      return_value=('<html>brief</html>', 'brief',
+                                    "Jack's picture day.")), \
+         patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, 'u1', 'beckykatzdavis@gmail.com',
+            client=client, emails=EMAILS)
+
+    assert 'error' not in result
+    assert captured['to'] == 'alixgrosbard@gmail.com'
+    assert captured['subject'].startswith('[2.0 shadow — beckykatzdavis]')
+    assert '2.0 shadow of beckykatzdavis@gmail.com' in captured['html']
+    db.add_pending_event.assert_not_called()
+    db.add_action_item.assert_not_called()
+
+
+def test_engine_fail_closed_on_brief_error():
+    db = _cutover_db()
+    client = MagicMock()
+    client.messages.create.side_effect = RuntimeError('spend cap')
+    result = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=EMAILS, persist=True)
+    assert 'error' in result
+    db.add_pending_event.assert_not_called()
+    db.add_action_item.assert_not_called()

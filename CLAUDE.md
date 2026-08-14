@@ -255,6 +255,10 @@ Web service:
 **Flag shipped 2026-08-13 (CRM money-protection, default OFF, read at call time):**
 - `CRM_MONEY_PROTECTION_ENABLED` (default OFF) — founder-approved Emails 7–9 (3-email Gmail reconnect), 14–15 (trial conversion), 21–24 (failed card + cancel). Module `lifecycle.py`. **Exempt from `CRM_EMAILS_PAUSED`.** Billing/trial still send while Gmail is disconnected; onboarding/retention stay suppressed (those senders are not in this module). When ON, the one-email reconnect (`REAUTH_RESCUE_ENABLED`) and the old 4-day/1-day trial-ending path are skipped in favor of this sequence. Email 14 is 7 days before `users.trial_ends_at` and only if there is no `stripe_subscription_id`; amount is Stripe list price from `STRIPE_PRICE_ID`, never a hardcoded $240 — unreadable price skips the send. Email 15 is 1 day before, card-on-file only, real charge label required, stamps `trial_ending_courtesy_sent_at` so it cannot be read as entitlement-warning evidence. Payment 21/23 fire from `invoice.payment_failed` (23 when `next_payment_attempt` is null); 22 is +3 days from an hourly sweep if the episode is still open; `invoice.paid` clears the episode. Cancel 24 fires from `customer.subscription.deleted` **before** household deactivate. Unique send log `lifecycle_sends`. **Do not flip until Stripe Customer emails for failed payment / receipt / cancel are inventoried** — Emails 20–23 likely duplicate Stripe's own dunning. **Do not send catch-up. Do not unpause nurture.** Rollback = unset. Sunset: retire (make this the only path, delete the one-email reconnect send) once ON two clean weeks with no duplicate sends and a recorded Stripe-dunning ownership decision. See `docs/handoffs/CRM_MONEY_PROTECTION_IMPL_2026-08-13.md` and `tests/test_lifecycle_money_protection.py`.
 
+**Flags shipped 2026-08-14 (Digest 2.0 cutover, both default OFF, read at call time, independent):**
+- `ONESHOT_DIGEST_ENABLED` (default OFF) — the LIVE 2.0 engine in `run_digest_for_user` for `oneshot_digest.LIVE_ALLOWLIST` (founder). Skips parser / promoters / B4.x. Fail-closed on the brief call. `ONESHOT_DIGEST_ACCOUNTS` may only narrow the allowlist. Rollback = unset. Sunset: retire when 2.0 is the only path. See `docs/DIGEST_THAT_WORKS_2026-08-14.md`.
+- `ONESHOT_SHADOW_ENABLED` (default OFF, **not** chained to live) — after a friendly's real pipeline digest sends, spawn a 2.0 copy emailed ONLY to `NOTIFY_EMAIL` / `alixgrosbard@gmail.com`. Subject `[2.0 shadow — localpart] …`. Persist nothing to their tables. Allowlist: jpkafenbaum, beckykatzdavis, samanthasrappaport, lcfreeman. `ONESHOT_SHADOW_ACCOUNTS` may only narrow it. Flip this for tomorrow-AM shadows; leave live off until the founder says go. Sunset: delete after friendlies cut over, or keep as a never-shadow kill switch. See `tests/test_oneshot_cutover.py`.
+
 Cron services (each is a separate service in Render and gets its own env-var scope):
 - `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
 - `dailynest-blog-drafter`: `BLOG_DRAFTER_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
@@ -287,23 +291,44 @@ written here — the count has grown three times without this line being updated
 
 ## How deploys work
 
-**DEPLOYS ARE MANUAL (founder call 2026-07-29). Pushing to `main` ships nothing.**
-`render.yaml` sets `autoDeploy: false` on the web service. Changes accumulate on `main` and are
-released in one deliberate overnight deploy, so live ad traffic never meets a mid-day restart and
-several concurrent sessions pushing does not mean several restarts. Release via the Render
-dashboard, Manual Deploy.
+**BATCHED. MANUAL. NOT AFTER EVERY MERGE (founder, 2026-08-14).**
 
-**THIS MEANS: a merged fix is NOT live until someone deploys it.** Never call something "live"
-because it was pushed. `curl https://dailynest.io/health` returns the deployed commit SHA — check
-it against `git rev-parse origin/main` before reporting anything as shipped to customers. It is
-routine for prod to run hours behind `main`; that is the policy working, not a fault.
+The site has a disk, so every deploy stops the live box before the new
+one starts. The site is down for ~90 seconds each time. Tonight
+2026-08-14 other agents called the Render deploy API after almost every
+commit (`trigger: api`) — a dozen restarts before 6am. That is the
+failure mode. Stop it.
 
-One thing not yet established: whether saving an env var in the Render dashboard (which restarts
-the service) redeploys the running commit or picks up the branch tip. If you flip a flag, re-check
-`/health` afterward rather than assuming.
+**What is already set in Render (do not flip it back on):**
+- Web service `DailyNest` (`srv-d5m2rpn5r7bs73csaq00`): `autoDeploy: no`,
+  `autoDeployTrigger: off`. Pushing to `main` does **not** deploy.
+- `render.yaml` already has `autoDeploy: false` on the web service.
 
-Cron services re-run their build on the next scheduled run. There is no staging environment. Test
-locally first.
+**What every agent must do:**
+- Merge and push. Do **not** call `trigger_deploy`. Do **not** click
+  Manual Deploy. Do **not** save a Render env var "just to ship a flag"
+  unless the founder asked for that one flip — saving an env var also
+  restarts the box.
+- Changes pile up on `main`. One release, when she says so, usually
+  overnight: Dashboard → DailyNest → Manual Deploy. That one click
+  ships the whole pile. One downtime window, not twelve.
+
+**THIS MEANS: a merged fix is NOT live until that batched deploy.**
+Never call something "live" because it was pushed. `curl
+https://dailynest.io/health` returns the deployed commit SHA — check it
+against `git rev-parse origin/main`. Prod running hours behind `main`
+is the policy working.
+
+One thing not yet established: whether saving an env var in the Render
+dashboard (which restarts the service) redeploys the running commit or
+picks up the branch tip. If you flip a flag, re-check `/health`
+afterward rather than assuming. Prefer flipping flags in the same
+batched deploy as the code that reads them.
+
+Cron services rebuild on their next scheduled run when auto-deploy is
+on for that cron. Cron rebuilds do **not** take dailynest.io down. The
+web service is the one that does. There is no staging. Test locally
+first.
 
 ## Notion logging protocol — after every meaningful change
 
@@ -525,17 +550,18 @@ across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_househol
 
 ## Where to find more depth
 
-- **GO-FORWARD PLAN (2026-08-13) — read this first for what to do next:**
-  `docs/GO_FORWARD_2026-08.md`. This is the live queue: zero-downtime
-  (Postgres), CRM money-protection, delivered-mail quality loop. Digest
-  R&D is not the default job. `docs/THE_PLAN.md` is the historical ledger
-  of late-July/August ships, not the backlog.
+- **GO-FORWARD PLAN (2026-08-13) — company queue:**
+  `docs/GO_FORWARD_2026-08.md` (Postgres, CRM, deploys). **Digest
+  architecture (2026-08-14):** `docs/DIGEST_THAT_WORKS_2026-08-14.md` —
+  one Claude briefing over the inbox, not another flag. `docs/THE_PLAN.md`
+  is the historical ledger of late-July/August ships, not the backlog.
 
-- **THE CONVERGENCE PLAN — read before any pipeline work:** `docs/CONVERGENCE_PLAN.md`.
-  Governs priorities until its exit criteria are met (founder directive
-  2026-07-19). Rule moratorium is IN FORCE: no new scanner tier/filter/guard
-  without deleting one or corpus-backed hub sign-off. Status reports lead
-  with the weekly accuracy number, never "fixed, don't worry."
+- **THE CONVERGENCE PLAN — diagnosis still right; the path is the digest
+  architecture file above, not more Phase-2 filters.** `docs/CONVERGENCE_PLAN.md`.
+  Rule moratorium stays IN FORCE for the old pipeline while it still ships:
+  no new scanner tier. Next digest action is Hour 0 in
+  `docs/DIGEST_THAT_WORKS_2026-08-14.md` (oneshot preview is live). Status reports lead with the
+  weekly accuracy number from delivered mail, never "fixed, don't worry."
 
 - **Briefing system:** `CHIEF_OF_STAFF.md` (this folder).
 - **Learned User Patterns (LUP):** `LUP.md` (this folder). The dismiss-learning system, end-to-end. Read first before touching `learned_patterns.py`, `lup_aggregator.py`, or anything LUP-adjacent.

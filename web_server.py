@@ -40159,6 +40159,18 @@ _KNOWN_FLAGS = (
     #     legacy fail-open. SUNSET: permanent kill-switch shape — the guard
     #     only acts while the AI is provably down.
     ('AI_OUTAGE_GUARD_ENABLED', 'bool', None),
+    # DIGEST 2.0 (2026-08-14). One Claude briefing replaces the parser tower
+    # for allowlisted accounts. Both default OFF; read at call time.
+    #   ONESHOT_DIGEST_ENABLED — LIVE engine for LIVE_ALLOWLIST (founder).
+    #     Instant rollback = unset. SUNSET: retire when 2.0 is the only path.
+    #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends, generate
+    #     a 2.0 copy and email it ONLY to NOTIFY_EMAIL / alixgrosbard. Their
+    #     pipeline digest is untouched; persist=False. Independent of live
+    #     (not chained) so shadows can run while the founder is still on the
+    #     old engine. SUNSET: delete after friendlies cut over, or keep as a
+    #     never-shadow kill switch.
+    ('ONESHOT_DIGEST_ENABLED', 'bool', None),
+    ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

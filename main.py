@@ -634,6 +634,55 @@ def _finalize_digest_job(db, job_id, cleanup=False):
                   f"(non-fatal): {type(e).__name__}: {e}")
 
 
+def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
+                             recipient_emails, config):
+    """Digest 2.0 live engine for one allowlisted account. Skips the parser,
+    promoters, and B4.x. Fail-closed: AI down → no send, founder alert."""
+    import oneshot_digest
+    from auth import get_user_credentials
+
+    print(f"[oneshot] LIVE path for {user_email} (job {job_id})")
+    creds = get_user_credentials(user_id)
+    if not creds:
+        raise ValueError(
+            f"Could not load OAuth credentials for user {user_id}. "
+            f"Please re-authenticate.")
+    gmail_client = _build_gmail_client_from_creds(creds)
+    base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
+
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, user_id, days=2, persist=True, base_url=base_url,
+        caller_prefix='oneshot_digest')
+    if parsed.get('error'):
+        err = parsed['error']
+        print(f"[oneshot] fail-closed for {user_email}: {err}")
+        try:
+            from notifications import send_alert_email
+            send_alert_email(
+                f"DailyNest: 2.0 digest failed closed for {user_email}",
+                f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}")
+        except Exception as alert_err:
+            print(f"[oneshot] founder alert failed: {alert_err}")
+        try:
+            db.complete_digest_job(
+                job_id, status='failed',
+                error=f"oneshot fail-closed: {err}"[:500])
+        except Exception:
+            pass
+        return None
+
+    sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+    sender._oneshot_path = True
+    success = sender.generate_and_send(
+        recipient_emails, parsed, parsed.get('_email_count', 0))
+    if not success:
+        raise ValueError(
+            f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
+    print(f"[oneshot] LIVE sent to {recipient_emails} for {user_email}")
+    _finalize_digest_job(db, job_id, cleanup=True)
+    return parsed
+
+
 def dry_run_parse_titles(user_id: str, hours_back: int = 72,
                          max_emails: int = 12) -> dict:
     """SIDE-EFFECT-FREE parser title preview (QA only — NEVER call in the live
@@ -2014,6 +2063,27 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         if not recipient_emails:
             raise ValueError("No recipients configured")
+
+        # DIGEST 2.0 live engine (default OFF). Allowlisted accounts skip the
+        # parser / promoter / B4.x tower entirely. Instant rollback = unset
+        # ONESHOT_DIGEST_ENABLED. See docs/DIGEST_THAT_WORKS_2026-08-14.md.
+        try:
+            import oneshot_digest as _oneshot
+            if _oneshot.user_on_live_path(user_email):
+                return _run_oneshot_live_digest(
+                    db, user, user_id, user_email, job_id,
+                    recipient_emails, config)
+        except Exception as _oneshot_live_err:
+            # Do not fall through into the old pipeline on a live-path
+            # exception after the branch was taken — fail closed.
+            if 'oneshot_digest' in sys.modules:
+                import oneshot_digest as _oneshot_retry
+                if _oneshot_retry.user_on_live_path(user_email):
+                    print(f"[oneshot] LIVE path raised for {user_email}: "
+                          f"{_oneshot_live_err}")
+                    raise
+            print(f"[oneshot] live-gate check skipped (non-fatal): "
+                  f"{_oneshot_live_err}")
 
         # Gmail client + scan stage. SKIPPED when _preloaded_emails was
         # passed in by run_digest_for_household — that path has already
@@ -4465,6 +4535,17 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             raise ValueError(f"Failed to send digest email to any recipient ({recipient_emails})")
 
         print(f"Digest sent to {recipient_emails}")
+
+        # DIGEST 2.0 shadow (default OFF). After the customer's REAL digest
+        # has already sent, generate a 2.0 copy of the same account and send
+        # it ONLY to the founder. Must not delay, alter, or persist against
+        # their data. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
+        try:
+            import oneshot_digest as _oshadow
+            if _oshadow.user_on_shadow_path(user_email):
+                _oshadow.spawn_shadow(user_id, user_email)
+        except Exception as _oshadow_err:
+            print(f"[oneshot-shadow] spawn skipped (non-fatal): {_oshadow_err}")
 
         # MEMBER-DARK DETECTOR (karina.rousou 2026-06-23 P0). The household
         # digest fans out to every member + co-parent, but the job reports
