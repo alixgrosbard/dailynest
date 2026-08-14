@@ -171,7 +171,28 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     }
     if not _model_rejects_temperature(model):
         kw['temperature'] = 0
+    elif max_tokens == MAX_OUTPUT_TOKENS:
+        # Thinking tokens count against max_tokens. 8k is enough for 4.6
+        # JSON; Sonnet 5's thinking block ate that budget on Jordan.
+        kw['max_tokens'] = 16000
+    elif max_tokens < 4096:
+        kw['max_tokens'] = 4096
     return kw
+
+
+def _response_text(resp):
+    """Sonnet 5 returns a thinking block, then text. 4.6 is text only.
+    Never read content[0].text — that AttributeError is what killed the
+    first Sonnet 5 Jordan shadow."""
+    parts = []
+    for block in (getattr(resp, 'content', None) or []):
+        btype = getattr(block, 'type', None) or ''
+        if btype in ('thinking', 'redacted_thinking'):
+            continue
+        text = getattr(block, 'text', None)
+        if isinstance(text, str) and text:
+            parts.append(text)
+    return ''.join(parts)
 
 
 def _narrow_allowlist(allowed, env_name):
@@ -753,12 +774,13 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
 
         if client is None:
             import anthropic
-            client = anthropic.Anthropic(timeout=180.0)  # ANTHROPIC_API_KEY env var
+            client = anthropic.Anthropic(
+                timeout=300.0 if _model_rejects_temperature(model) else 180.0)
 
         resp = client.messages.create(
             **_oneshot_create_kwargs(model, prompt),
         )
-        text = resp.content[0].text
+        text = _response_text(resp)
         data = _extract_json(text)
         if not isinstance(data, dict):
             return {'error': 'model returned JSON that is not an object'}
@@ -1060,7 +1082,7 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
         )
         _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
-        data = _extract_json(resp.content[0].text)
+        data = _extract_json(_response_text(resp))
         flags = []
         for item in (data.get('flag') or []):
             if not isinstance(item, dict):
@@ -1419,12 +1441,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 remember_block=remember)
             if client is None:
                 import anthropic
-                client = anthropic.Anthropic(timeout=180.0)
+                client = anthropic.Anthropic(
+                    timeout=300.0 if _model_rejects_temperature(model) else 180.0)
             resp = client.messages.create(
                 **_oneshot_create_kwargs(model, prompt),
             )
             _log_oneshot_call(resp, f'{caller_prefix}.brief', model, user_id)
-            text = resp.content[0].text
+            text = _response_text(resp)
             data = _extract_json(text)
             if not isinstance(data, dict):
                 return {'error': 'model returned JSON that is not an object'}

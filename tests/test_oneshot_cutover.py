@@ -387,8 +387,30 @@ def test_sonnet_5_omits_temperature_46_keeps_it():
     assert not oneshot_digest._model_rejects_temperature('claude-sonnet-4-6')
     s5 = oneshot_digest._oneshot_create_kwargs('claude-sonnet-5', 'hi')
     assert 'temperature' not in s5
+    assert s5['max_tokens'] == 16000
+    s5_check = oneshot_digest._oneshot_create_kwargs(
+        'claude-sonnet-5', 'hi', max_tokens=1024)
+    assert s5_check['max_tokens'] == 4096
     s46 = oneshot_digest._oneshot_create_kwargs('claude-sonnet-4-6', 'hi')
     assert s46['temperature'] == 0
+    assert s46['max_tokens'] == oneshot_digest.MAX_OUTPUT_TOKENS
+
+
+def test_response_text_skips_thinking_block():
+    thinking = MagicMock(spec=['type'])
+    thinking.type = 'thinking'
+    text_block = MagicMock()
+    text_block.type = 'text'
+    text_block.text = '{"summary": "ok"}'
+    resp = MagicMock()
+    resp.content = [thinking, text_block]
+    assert oneshot_digest._response_text(resp) == '{"summary": "ok"}'
+    old = MagicMock()
+    old.text = '{"summary": "legacy"}'
+    old.type = 'text'
+    legacy = MagicMock()
+    legacy.content = [old]
+    assert oneshot_digest._response_text(legacy) == '{"summary": "legacy"}'
 
 
 def test_send_shadow_labels_sonnet_5(tmp_path, monkeypatch):
