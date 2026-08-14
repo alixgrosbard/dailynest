@@ -748,6 +748,19 @@ def _start_scheduler():
         )
         print("[Scheduler] Drip email processor started (every 15 min)")
 
+        # SEND_HOLD_FOR_REVIEW releaser (2026-08-14 interim manual-review
+        # week): sends parked digests whose approval window timed out. Cheap
+        # no-op when the flag is off (no manual_review_hold rows exist).
+        scheduler.scheduler.add_job(
+            func=_threaded(_release_expired_review_holds,
+                           'send_hold_releaser'),
+            trigger=IntervalTrigger(minutes=5),
+            id='send_hold_releaser',
+            name='Send-hold review releaser',
+            replace_existing=True
+        )
+        print("[Scheduler] Send-hold review releaser started (every 5 min)")
+
         # Abandoned-billing follow-up: hourly check, one-shot send per user.
         scheduler.scheduler.add_job(
             func=_threaded(process_abandoned_billing_emails, 'abandoned_billing'),
@@ -36235,6 +36248,90 @@ def admin_digest_gate_release():
             'sent_to': sent, 'errors': errors}
 
 
+def _release_expired_review_holds():
+    """Timeout half of SEND_HOLD_FOR_REVIEW (2026-08-14): send every
+    'manual_review_hold' row older than its timeout using the EXACT held
+    snapshot, then mark it released. Approval releases earlier via the
+    existing one-click endpoints. Runs from an interval job; never raises.
+    Safety-gate holds (other reasons) are untouched - they keep their
+    founder-alert + auto-rerun semantics."""
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+        db = Database()
+        rows = db.list_held_digests(status='held', limit=200) or []
+        try:
+            t_norm = int(os.environ.get('SEND_HOLD_TIMEOUT_MINUTES') or 45)
+        except (TypeError, ValueError):
+            t_norm = 45
+        try:
+            t_first = int(os.environ.get('SEND_HOLD_FIRST_TIMEOUT_MINUTES') or 10)
+        except (TypeError, ValueError):
+            t_first = 10
+        now = _dt.utcnow()
+        released = 0
+        for row in rows:
+            reason = (row.get('reasons') or '')
+            if not reason.startswith('manual_review_hold'):
+                continue
+            try:
+                created = _dt.fromisoformat(
+                    str(row.get('created_at'))[:19])
+            except (TypeError, ValueError):
+                continue
+            timeout = t_first if reason.endswith(':first') else t_norm
+            if now - created < _td(minutes=timeout):
+                continue
+            hold = db.get_held_digest(row['id'])
+            if not hold or hold.get('status') != 'held':
+                continue
+            recipients = _held_digest_recipients(hold)
+            if not recipients or not (hold.get('html') or '').strip():
+                db.update_held_digest_status(hold['id'], 'released')
+                continue
+            sent, errors = _send_held_digest_snapshot(hold, recipients)
+            if sent:
+                db.update_held_digest_status(hold['id'], 'released')
+                released += 1
+                print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
+                      f"{timeout}m - sent to {sent}"
+                      + (f" (errors: {errors})" if errors else ""))
+            else:
+                print(f"[send-hold] hold_id={hold['id']} release send "
+                      f"FAILED for every recipient: {errors}")
+        if released:
+            print(f"[send-hold] releaser pass sent {released} digest(s)")
+    except Exception as e:  # noqa: BLE001 - the releaser must never crash
+        print(f"[send-hold] releaser pass failed (non-fatal): {e}")
+
+
+@app.route('/admin/send-hold')
+def admin_send_hold_list():
+    """Review queue for SEND_HOLD_FOR_REVIEW: every parked digest with its
+    age, timeout, and a one-click release URL. Fail-closed on the key."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    rows = db.list_held_digests(status='held', limit=200) or []
+    out = []
+    for r in rows:
+        reason = (r.get('reasons') or '')
+        if not reason.startswith('manual_review_hold'):
+            continue
+        out.append({
+            'hold_id': r.get('id'),
+            'user_email': r.get('user_email'),
+            'created_at': str(r.get('created_at')),
+            'first_digest': reason.endswith(':first'),
+            'subject': r.get('subject'),
+            'release_url': (f"{request.url_root.rstrip('/')}"
+                            f"/admin/digest-gate/release?key=YOUR_KEY"
+                            f"&hold_id={r.get('id')}"),
+        })
+    return jsonify({'held': out, 'count': len(out)})
+
+
 def _held_digest_recipients(hold):
     """Recipient list for a held_digests row: the JSON snapshot, falling
     back to the user's own address. Empty list when neither exists."""
@@ -39984,6 +40081,14 @@ _KNOWN_FLAGS = (
     #     byte-identical. SUNSET: retire (make unconditional) once ON two
     #     clean weeks.
     ('SENSITIVE_ID_REDACTION_ENABLED', 'bool', None),
+    #   SEND_HOLD_FOR_REVIEW_ENABLED — interim manual-review week
+    #     (founder, 2026-08-14): every rendered digest parks in held_digests
+    #     and sends on one-click approval or on timeout
+    #     (SEND_HOLD_TIMEOUT_MINUTES default 45; first digests
+    #     SEND_HOLD_FIRST_TIMEOUT_MINUTES default 10). Review queue:
+    #     /admin/send-hold. SUNSET: delete with the manual-review runbook
+    #     when the new architecture is live for all users.
+    ('SEND_HOLD_FOR_REVIEW_ENABLED', 'bool', None),
     #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
     #     (ai_health.is_hard_capped): classifier defers failed batches
     #     instead of failing open into junk, parser drops are logged as

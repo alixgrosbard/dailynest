@@ -4146,6 +4146,45 @@ class DigestSender:
         except Exception as _gate_err:
             print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
 
+        # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
+        # founder directive 2026-08-14, interim manual-review week): instead
+        # of racing the scheduler, every rendered digest parks in
+        # held_digests (reasons='manual_review_hold') and sends on APPROVAL
+        # (the existing one-click release) or on TIMEOUT
+        # (SEND_HOLD_TIMEOUT_MINUTES, default 45; first digests use
+        # SEND_HOLD_FIRST_TIMEOUT_MINUTES, default 10, because a new
+        # customer is actively waiting). The releaser interval job in
+        # web_server sends the EXACT snapshot. dry_run is exempt. Fail-open:
+        # any error here falls through to the normal send. Sunset: delete
+        # with the manual-review runbook when the new architecture ships.
+        try:
+            _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
+                      or '').strip().lower() in ('1', 'true', 'yes', 'on')
+            if _sh_on and not dry_run and self.db and self.user_id:
+                import json as _sh_json
+                _sh_first = bool(getattr(
+                    self, '_first_digest_gate_trigger_source', None)) or \
+                    self._is_first_ever_digest()
+                _sh_reason = ('manual_review_hold:first'
+                              if _sh_first else 'manual_review_hold')
+                _sh_user = self.db.get_user(self.user_id) or {}
+                _hold_id = self.db.create_held_digest(
+                    self.user_id,
+                    _sh_user.get('email') or '',
+                    _sh_reason,
+                    base_html,
+                    subject=self._thread_unique_subject(
+                        base_subject, force=True),
+                    text_body=base_text,
+                    recipients=_sh_json.dumps(list(to_emails)),
+                )
+                print(f"[send-hold] digest parked for review "
+                      f"(hold_id={_hold_id}, user={self.user_id}, "
+                      f"first={_sh_first}) — sends on approval or timeout")
+                return True
+        except Exception as _sh_err:
+            print(f"[send-hold] skipped (non-fatal): {_sh_err}")
+
         # PRE-SEND RENDER CONTRACT (digest_lint.py, 2026-07-12). Lints the FINAL
         # assembled base_html for the class of assembled-email defects unit tests
         # miss (row with no affordance, eyebrow/row count mismatch, empty section,
