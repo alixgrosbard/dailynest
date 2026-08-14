@@ -373,6 +373,19 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 - **Production Log** — database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`
 - **Blog posts** — data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`
 - **Email drips** — data source `4cb17bc4-08a7-4195-9422-66e2db625b30`
+- **Claude Runboard** — database `f3cb89ac-8853-4ca4-91ab-517e1899740f`, data source `collection://44f0e8e8-b826-42ea-89c7-965e7baffa8f`. How-to: `https://app.notion.com/p/3bc4f2f99ec581249e3bc3f16d2f9597`
+
+## Claude Runboard — running work lives here, not in chat
+
+**This is the one list of jobs that are actually in flight.** Same idea as [Notion + Claude](https://www.notion.com/partners/claude): Alix assigns a card, Claude picks it up, reports back on the card. Chat threads and `docs/handoffs/` files are scratch paper.
+
+Three boards, three jobs. Do not merge them:
+
+1. **Claude Runboard** — what is running right now. Query `collection://44f0e8e8-b826-42ea-89c7-965e7baffa8f` at session start. Do cards with `Waiting on = Claude`. After each meaningful step, update `Last report` and `Next action` on that same card. If stuck, set `Waiting on = Alix` instead of leaving the next step only in chat.
+2. **Roadmap** — Alix's wish list. Add a row or tick `Done`. Do not rewrite her titles or reshuffle Phase.
+3. **Production Log** — the diary of what shipped. One row per change.
+
+Digest 2.0 shadows: send to Alix immediately when the code is live, not at customer digest hours. Do not flip `ONESHOT_DIGEST_ENABLED` until she says her own 2.0 matches the Aug 14 bar.
 
 ## Roadmap protocol — keep the board true
 
