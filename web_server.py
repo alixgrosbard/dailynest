@@ -667,6 +667,35 @@ def _start_scheduler():
         threading.Thread(target=_run_code_test_sends, daemon=True,
                          name='code-test-sends').start()
 
+        # Retro cleanup for the 2026-08-12 spend-cap outage
+        # (RETRO_CLEANUP_ON_BOOT='1'): recoverably hides the junk the
+        # failed-open classifier persisted while every AI call was erroring,
+        # without needing the admin key at 3am. Waits ~60s so the app
+        # settles first. Idempotent-safe: mark_*_hidden refuses already-
+        # hidden / dismissed / user-kept rows, so a double restart is
+        # harmless. rescan stays False here ON PURPOSE — re-parsing spends
+        # AI calls and must wait for the cap raise (use
+        # /admin/retro-cleanup&rescan=1 for that, deliberately).
+        # Default absent = nothing runs. NEVER raises: a cleanup failure
+        # must not affect the web app.
+        _retro_flag = (os.environ.get('RETRO_CLEANUP_ON_BOOT')
+                       or '').strip().lower()
+        if _retro_flag in ('1', 'true', 'yes', 'on'):
+            def _run_retro_cleanup_on_boot():
+                try:
+                    import time as _time
+                    _time.sleep(60)
+                    import retro_cleanup as _rc
+                    report = _rc.run(Database(), execute=True, weeks=4,
+                                     since_iso=_rc.OUTAGE_START_ISO,
+                                     rescan=False)
+                    print(f"[retro-cleanup] boot run report: {report}")
+                except Exception as e:  # noqa: BLE001
+                    print(f"[retro-cleanup] boot run failed (non-fatal): {e}")
+            threading.Thread(target=_run_retro_cleanup_on_boot, daemon=True,
+                             name='retro-cleanup').start()
+            print("[retro-cleanup] boot task armed (runs in ~60s)")
+
         # Code-queued account diagnostics (founder failure-trail emails for
         # stalled accounts; exactly-once via the same durable claim table,
         # 'diag:' key prefix; see account_diagnostics.py). Runs in a fire-once
@@ -21780,6 +21809,123 @@ kid_profile_signals:
     return debug_header + digest_html
 
 
+@app.route('/admin/oneshot-preview')
+def admin_oneshot_preview():
+    """ONE-SHOT DIGEST EXPERIMENT (2026-08-14). Runs the whole briefing as a
+    single Claude call over the user's raw email window (oneshot_digest.py)
+    and returns the result — the honest prototype of "ask Claude to review
+    the Gmail account and say what matters about the kids."
+
+    Usage: /admin/oneshot-preview?key=$ADMIN_KEY&user=EMAIL
+           optional: &days=7      window width (1-30)
+                     &render=1    render through the real v2 digest template
+                                  (HTML page, no send)
+                     &compare=1   compare against the pipeline's STORED
+                                  pending_events/action_items created in the
+                                  same window (cheap comparator — not a fresh
+                                  extraction run; labeled in the output)
+
+    Side effects: one Anthropic API call (real cost; FAILS while the API
+    spend cap is in place), one Gmail read of the window. No DB writes, no
+    email sent, no customer-facing surface. See
+    docs/ONESHOT_DIGEST_EXPERIMENT.md.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    try:
+        days = int(request.args.get('days', 7) or 7)
+    except (TypeError, ValueError):
+        days = 7
+    days = max(1, min(days, 30))
+
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    user_id = user['id']
+
+    import oneshot_digest
+    result = oneshot_digest.run_oneshot(db, user_id, days=days)
+    if result.get('error'):
+        return {'error': result['error'], 'user': target_email,
+                'days': days}, 502
+
+    want_render = request.args.get('render', '') == '1'
+    want_compare = request.args.get('compare', '') == '1'
+
+    comparison = None
+    if want_compare:
+        stored = oneshot_digest.stored_window_parsed(db, user_id, days=days)
+        comparison = oneshot_digest.compare(result, stored)
+        comparison['comparison_source'] = (
+            "stored pending_events/action_items created in the same window "
+            "(what the current pipeline actually persisted — NOT a fresh "
+            "pipeline extraction run)")
+
+    if want_render:
+        # Same render path as /admin/test-recap: the real v2 template,
+        # no send. Stub the keys the renderer expects from a live run.
+        parsed = dict(result)
+        parsed.setdefault('coming_up', [])
+        parsed['new_names'] = []
+        for it in parsed.get('action_items', []):
+            it.setdefault('_done_url', '#')
+        for it in parsed.get('items_to_bring', []):
+            it.setdefault('_done_url', '#')
+
+        from digest_sender import DigestSender
+        sender = DigestSender(None, request.url_root.rstrip('/'), db,
+                              user_id=user_id)
+        sender._use_v2_layout = True
+        sender._v2_skip_survey_card = True
+        try:
+            digest_html = sender._generate_html_v2(
+                parsed, parsed.get('_email_count', 0))
+        except Exception as e:
+            import traceback
+            return (f"<pre>Render error: {e}\n\n"
+                    f"{traceback.format_exc()}</pre>"), 500
+
+        import json as _json
+        debug = {
+            'experiment': 'one-shot digest (single Claude call)',
+            'user': target_email, 'days': days,
+            'model': result.get('_model'),
+            'emails_in_window': result.get('_email_count'),
+            'events': len(result.get('events') or []),
+            'action_items': len(result.get('action_items') or []),
+            'usage': result.get('_usage'),
+        }
+        if comparison is not None:
+            debug['comparison'] = comparison
+        debug_header = f"""<details style="margin: 16px; padding: 14px; background: #FEF3C7; border: 1px solid #FCD34D; border-radius: 8px; font-family: -apple-system, sans-serif; font-size: 12px; line-height: 1.5;">
+<summary style="cursor: pointer; font-weight: 700;">One-shot experiment debug (click to expand)</summary>
+<pre style="white-space: pre-wrap; word-break: break-word; margin-top: 10px; font-size: 11px;">{html.escape(_json.dumps(debug, indent=2))}</pre>
+</details>
+"""
+        return debug_header + digest_html
+
+    payload = {
+        'experiment': 'one-shot digest (single Claude call)',
+        'user': target_email,
+        'days': days,
+        'model': result.get('_model'),
+        'emails_in_window': result.get('_email_count'),
+        'usage': result.get('_usage'),
+        'parsed': {k: v for k, v in result.items()
+                   if not k.startswith('_')},
+    }
+    if comparison is not None:
+        payload['compare'] = comparison
+    return jsonify(payload)
+
+
 @app.route('/admin/send-reconnect')
 def admin_send_reconnect():
     """Send a 'reconnect your Gmail' email to a user.
@@ -30565,6 +30711,62 @@ def admin_civic_sweep():
     })
 
 
+@app.route('/admin/retro-cleanup')
+def admin_retro_cleanup():
+    """RETROACTIVE cleanup for the 2026-08-12 spend-cap outage (2026-08-14).
+
+    The Anthropic spend cap was hit 2026-08-12T21:00Z, every AI call failed,
+    the classifier failed open, and junk was persisted and shipped in real
+    digests ("Your U-Haul Quote", newspaper articles, another product's
+    digest emails). This runs retro_cleanup.run: recoverably hides junk for
+    (a) customers who signed up in the last &weeks= weeks and (b) all users'
+    items created during the outage window. Reasons 'retro_junk' (curated
+    regex) / 'retro_unproven' (provenance floor, outage-window rows only).
+
+    Every hide is RECOVERABLE (Hidden footer, one tap back); mark_*_hidden
+    refuses dismissed and user-kept rows, so this never overrides a parent's
+    own choice. DRY-RUN by default.
+
+      /admin/retro-cleanup?key=...                         -> dry run, all users
+      /admin/retro-cleanup?key=...&user=a@b.com            -> dry run, one user
+      /admin/retro-cleanup?key=...&weeks=4&since=2026-08-12T21:00:00
+      /admin/retro-cleanup?key=...&execute=1               -> hide them
+      /admin/retro-cleanup?key=...&execute=1&rescan=1      -> also forget the
+          windowed processed_emails so the next scan re-parses them. ONLY
+          flip rescan AFTER the API spend cap is raised.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import retro_cleanup as _rc
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    rescan = (request.args.get('rescan') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        weeks = max(1, min(int(request.args.get('weeks') or 4), 52))
+    except (TypeError, ValueError):
+        weeks = 4
+    since_iso = (request.args.get('since') or '').strip() or _rc.OUTAGE_START_ISO
+    from datetime import datetime as _dt
+    try:
+        _dt.fromisoformat(since_iso)
+    except (TypeError, ValueError):
+        return {'error': f'bad since= timestamp: {since_iso!r}'}, 400
+    db = Database()
+    only_uid = None
+    user_email = (request.args.get('user') or '').strip().lower()
+    if user_email:
+        _u = db.get_user_by_email(user_email)
+        if not _u:
+            return {'error': f'no user for {user_email}'}, 404
+        only_uid = _u['id']
+    report = _rc.run(db, execute=execute, weeks=weeks, since_iso=since_iso,
+                     rescan=rescan, only_user_id=only_uid)
+    return jsonify(report)
+
+
 @app.route('/admin/clue-cleanup')
 def admin_clue_cleanup():
     """Retro drawers for clue-based attribution + catalog hide.
@@ -38949,6 +39151,18 @@ _KNOWN_FLAGS = (
     # the only persist-time kid writer and TITLE_ROSTER_CONTRADICTION folds
     # into it.
     ('CLUE_ATTRIBUTION_ENABLED', 'bool', None),
+    # AI_OUTAGE_GUARD_ENABLED (2026-08-14). Safe degradation during an AI
+    # hard-cap outage (Anthropic spend cap hit 2026-08-12: every model call
+    # 400'd with "usage limits" for ~2 days). ON + an active hard cap
+    # (ai_health.is_hard_capped, 30-min TTL from the last matching error):
+    # the classifier DEFERS a failed batch (rescannable after recovery)
+    # instead of failing open into "include all 50", and the parser's
+    # deterministic fallback producers stop minting events/actions from
+    # emails no batch successfully parsed this run. Healthy AI or flag OFF =
+    # byte-identical (pinned in tests/test_ai_outage_guard.py). SUNSET:
+    # permanent kill-switch shape — it only acts during an observed outage,
+    # so it retires only if the spend-cap failure class itself is retired.
+    ('AI_OUTAGE_GUARD_ENABLED', 'bool', None),
     # Nickname-aware name matching (attribution_rules._registered_first_names):
     # children.nicknames aliases resolve to the ROSTER kid (Edward -> Eddie)
     # across the nine _registered_names_in_text / _possessive_or_for_names
@@ -39144,6 +39358,14 @@ _KNOWN_FLAGS = (
     ('NARRATIVE_POST_FILTER_GROUNDING', 'bool', None),
     ('FACT_PRESERVING_TRUNCATION', 'bool', None),
     ('HIDE_AUTHORITY_ENABLED', 'bool', None),
+    # Rec 2 of the 2026-08-14 U-Haul incident: plain-text item lines + the
+    # "found N things" count render from the FINAL surviving rendered rows
+    # (the truth snapshot stashed where _v2_rendered_op_row_count is
+    # computed), and an EMPTY survivor list stops the subject's pre-filter
+    # bucket fallback (digest_sender._truth_list_text_enabled). Fail-open to
+    # legacy whenever the snapshot is None. Sunset: retire once ON two clean
+    # weeks and the legacy raw-list text path is deleted.
+    ('TRUTH_LIST_TEXT_ENABLED', 'bool', None),
     ('SUBJECT_STAMP_ALWAYS', 'bool', None),
     ('CAMP_MILESTONE_MULTIMINT', 'bool', None),
     # event consolidation (event_consolidation.py; absent from this registry
@@ -39711,6 +39933,35 @@ _KNOWN_FLAGS = (
     # consumes the pre-pass's findings instead of calling again).
     ('FIRST_DIGEST_AI_AUTOFIX_ENABLED', 'bool',
      'FIRST_DIGEST_AI_REVIEW_ENABLED'),
+    # PROVENANCE FLOOR (2026-08-14, born from the 2026-08-12 Anthropic
+    # spend-cap brownout: every model call failed 400, classifier failed
+    # open, first-digest AI review's failure read as PASS, junk shipped as
+    # kid events). Three flags, all default OFF, read at call time:
+    #   PROVENANCE_FLOOR_ENABLED — the B4.7 digest-pipeline pass
+    #     (provenance_floor.apply_floor) ENFORCES the deterministic no-AI
+    #     "prove it belongs" check: every item must connect to a known
+    #     child, school, camp, activity/keyword, watched sender, or
+    #     user-forwarded/texted content; unproven items hidden RECOVERABLY
+    #     (reason 'unproven' -> Hidden footer). OFF = shadow (log-only,
+    #     byte-identical). SUNSET: retire when the one-shot digest
+    #     architecture ships its own deterministic admission contract.
+    ('PROVENANCE_FLOOR_ENABLED', 'bool', None),
+    #   FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED — BROWNOUT = NEVER PASS: when
+    #     the first-digest AI review COULD NOT RUN (usage.call_failed, the
+    #     new marker on digest_spotcheck's fail-open), enforce the
+    #     deterministic floor as the fallback layer instead of counting the
+    #     outage as "0 findings". Recoverable hides only, never blocks a
+    #     send. SUNSET: same as PROVENANCE_FLOOR_ENABLED.
+    ('FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED', 'bool', None),
+    #   AI_REVIEW_ALL_DIGESTS_ENABLED — widens the pre-render review+autofix
+    #     pass from first digests to EVERY digest send. CHAINED: the two
+    #     first-digest flags stay prerequisites (main.py gates on all three
+    #     via digest_safety_gate.should_run_pre_render_review), so effective
+    #     is false while the autofix chain is dark. COST: one model call per
+    #     digest send. SUNSET: retire once the one-shot digest architecture
+    #     ships and the review is part of the single generation pass.
+    ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
+     'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
     # FIRST-TOUCH REDESIGN (founder directive 2026-08-04, after a new
     # signup's first-ever email was a thin digest sent by a watchdog retry
     # race). Default OFF. When on: connect fires a welcome/confirmation
