@@ -111,7 +111,9 @@ class FixDatesDB(unittest.TestCase):
         self.assertEqual(ds_.count('2026-08-20'), 2)
 
     def test_small_same_deadline_groups_stay(self):
-        for i in range(3):   # below mono_min=4
+        # The Camp OTX shape (fleet dry-run lesson): 4 enrollment steps
+        # genuinely due Feb 1 2027 - a real shared deadline, below mono_min=5.
+        for i in range(4):
             self._add_action(f'trio {i}', '2027-03-06', src='tutor-2')
         rep = rc.fix_dates(self.db, execute=True)
         self.assertEqual(rep['monoculture_deadlines'], 0)

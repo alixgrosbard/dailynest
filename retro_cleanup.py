@@ -378,7 +378,7 @@ def unpin_machine_restores(db, start_iso, end_iso, execute=False):
     return report
 
 
-def fix_dates(db, execute=False, horizon_days=730, mono_min=4,
+def fix_dates(db, execute=False, horizon_days=730, mono_min=5,
               mono_far_days=90):
     """Repair two BROKEN-DATE classes found in the 2026-08-14 manual QA.
     Items are real; only their dates are wrong, which hides them in the far
@@ -393,7 +393,10 @@ def fix_dates(db, execute=False, horizon_days=730, mono_min=4,
          SAME far-future deadline (>= mono_min actions sharing one deadline
          more than mono_far_days out) is the parser stamping an email-level
          date onto every task (a tutor email put the March 2027 SSAT date on
-         8 unrelated to-dos). Those deadlines -> NULL; the tasks keep
+         8 unrelated to-dos). mono_min is 5, not 4: the fleet dry-run showed
+         a Camp OTX enrollment email with exactly 4 steps genuinely due
+         Feb 1 2027 - a real shared deadline. Stamping produces LARGE
+         mono-cultures; small groups sharing a date are usually legitimate. Those deadlines -> NULL; the tasks keep
          rendering as undated to-dos NOW instead of hiding for months.
     """
     import sqlite3
