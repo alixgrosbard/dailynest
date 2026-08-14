@@ -235,6 +235,30 @@ and they are on the old machine again.
 Then demolition: delete the tower. Each deletion PR gated on the
 number staying flat.
 
+### Can we go faster than Claude's calendar?
+
+**Your inbox: yes. Fleet: no.**
+
+The speed-up is parallel work, not skipped safety.
+
+- **Hour 0 is already as fast as it gets.** The URL exists. Run you +
+  Meg + Becky today. Do not wait for a new build.
+- **Start the Day 1–3 wiring today, while Hour 0 is running.** Do not
+  wait for you to finish looking before the switch is coded. If Hour 0
+  looks good, your first real 2.0 send can be the next morning after
+  that wiring deploys — that can be tomorrow, not day 3.
+- **"Live as soon as you like Hour 0" is the trap.** Hour 0 has no
+  memory. Liking the preview is the go/no-go. The morning send waits
+  for Remember + Conserve + persist + fail-closed. That is hours of
+  wiring, not weeks. Skipping it is how Radar shipped and paused.
+- **Friendlies this week** only if *their* Hour 0 looked good. Same
+  switch. Instant rollback.
+- **Week-2 fleet is not a date we can beat, because it is not a date.**
+  The U-Haul bar is on the floor (don't ship junk). The Meg bar is not
+  (don't pin Eddie on Charlie's Sawyer form). Consented accounts can
+  move as soon as those mornings are clean. Everybody else waits for
+  that, whether that is day 10 or day 21.
+
 ### What we are not speeding up
 
 - Conservation net. One afternoon. Skipping it is how a permission
@@ -258,9 +282,9 @@ The extraction rules never were.
 1. ~~Raise the spend cap.~~ **Done.** 2026-08-14.
 2. **Hour 0 today.** Open the oneshot on you, then Meg, then Becky.
    Say which you'd rather get tomorrow.
-3. **Day 1–3 wiring.** Yes to the cutover switch with the five deltas
-   in §4. Your inbox goes live when you like what you see *and* memory
-   is in.
+3. **Wiring starts today, in parallel with Hour 0.** Your inbox goes
+   live when you like what you see *and* memory is in — that can be
+   the next morning, not day 3, if Hour 0 is a yes.
 4. **Friendlies Day 3–7** only after their Hour 0 looks good. Not a
    blanket yes.
 5. **Fleet is not Week 2 by default.** You call it after clean
