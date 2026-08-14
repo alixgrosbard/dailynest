@@ -67,7 +67,13 @@ JUNK_TITLE_RES = [
     re.compile(r"^\s*fwd:\s*fwd:", re.IGNORECASE),
     # Classic commercial noise: percent-off promos, flash sales, shipping
     # offers. No school/camp/activity item is titled this way.
-    re.compile(r"\b\d+% off\b", re.IGNORECASE),
+    # "% off" needs commerce context (sale/deal/shop/...): a bare percent-off
+    # bit a REAL school-uniform order ("...using code CAMPUSREADY35 for 35%
+    # off") in the fleet sweep. Schools hand out discounts on real kid gear.
+    re.compile(r"^(?=.*\b(?:sale|deal|deals|shop|clearance|sitewide|coupon|promo)\b).*\b\d+%\s*off\b",
+               re.IGNORECASE | re.DOTALL),
+    re.compile(r"\b\d+%\s*off\s+(?:everything|sitewide|storewide|your\s+(?:next\s+)?(?:order|purchase))\b",
+               re.IGNORECASE),
     re.compile(r"\bflash sale\b", re.IGNORECASE),
     re.compile(r"\bfree shipping\b", re.IGNORECASE),
     # "unsubscribe" in a TITLE means footer boilerplate leaked into the
@@ -84,10 +90,12 @@ JUNK_TITLE_RES = [
     #     real leaked item and checked against the real-kid-title battery).
     # Deal-site vocabulary ("Buy Chuck E. Cheese family deal ... code SUMMER
     # via the Groupon app" — one account carried ~30 of these).
+    # NOTE (fleet-sweep lesson, same night): generic "code XXXX ... % off"
+    # patterns were tried and REMOVED - they bit a real school-uniform task
+    # ("Order Levi's Allen-Stevenson uniforms ... code CAMPUSREADY35 for 35%
+    # off"). Schools hand out discount codes for real kid commerce; a
+    # discount code alone is not junk. Deal-SITE vocabulary stays.
     re.compile(r"\bgroupon\b", re.IGNORECASE),
-    re.compile(r"\bcode\s+[A-Z]{3,}\b.{0,40}\b(?:buy|deal|purchase|off)\b", re.IGNORECASE),
-    re.compile(r"\b(?:buy|deal|purchase|off)\b.{0,50}\b(?:using\s+)?code\s+[A-Z]{3,}\b", re.IGNORECASE),
-    re.compile(r"\bpromo\s+code\b", re.IGNORECASE),
     re.compile(r"\bBOGO\b", re.IGNORECASE),
     re.compile(r"%\s*back\s+in\s+bonus\s+rewards\b", re.IGNORECASE),
     re.compile(r"\bweekly\s+deals\b", re.IGNORECASE),
@@ -269,6 +277,61 @@ def judge(row, vocab_or_none):
             and _floor_says_unproven(row, vocab_or_none)):
         return ('hide', 'retro_unproven')
     return ('keep', None)
+
+
+def undo_stale(db, execute=False):
+    """Self-correcting undo: re-judge every row this module ever hid
+    (hidden_reason 'retro_junk' / 'retro_adult' / 'retro_unproven', not
+    dismissed, not user-touched) under the CURRENT patterns, and unhide any
+    row the current patterns no longer flag. Exists because the first fleet
+    sweep's bare-prescription and discount-code patterns caught real kid
+    items (camp medication logistics, Magnus Health forms, a school-uniform
+    order); after a pattern fix, this restores every over-hidden row without
+    hand-picking. Dry-run by default."""
+    import sqlite3
+    report = {'dry_run': not execute, 'examined': 0, 'restored': 0,
+              'still_hidden': 0, 'restored_titles': []}
+    rows = []
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        for kind, sql in (
+            ('event',
+             "SELECT user_id, event_id AS id, title, description "
+             "FROM pending_events WHERE dismissed_at IS NULL "
+             "AND user_unhidden_at IS NULL AND hidden_at IS NOT NULL "
+             "AND hidden_reason IN ('retro_junk','retro_adult','retro_unproven')"),
+            ('action',
+             "SELECT user_id, item_id AS id, task, '' AS description "
+             "FROM action_items WHERE dismissed_at IS NULL "
+             "AND user_unhidden_at IS NULL AND hidden_at IS NOT NULL "
+             "AND hidden_reason IN ('retro_junk','retro_adult','retro_unproven')"),
+        ):
+            for r in cur.execute(sql).fetchall():
+                rows.append((kind, dict(r)))
+    for kind, row in rows:
+        report['examined'] += 1
+        row['_in_outage_window'] = True  # widest re-judge: floor applies too
+        try:
+            verdict, _ = judge(row, None)
+        except Exception:  # noqa: BLE001
+            verdict = 'keep'  # fail toward restoring
+        if verdict == 'hide':
+            report['still_hidden'] += 1
+            continue
+        title = (row.get('title') or row.get('task') or '')[:80]
+        report['restored'] += 1
+        if len(report['restored_titles']) < 60:
+            report['restored_titles'].append(title)
+        if execute:
+            try:
+                if kind == 'event':
+                    db.unhide_event(row['user_id'], row['id'])
+                else:
+                    db.unhide_action(row['user_id'], row['id'])
+            except Exception as e:  # noqa: BLE001
+                print(f"[retro-cleanup] undo_stale unhide failed {row['id']}: {e}")
+    return report
 
 
 def run(db, execute=False, weeks=4, since_iso=OUTAGE_START_ISO,

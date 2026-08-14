@@ -152,11 +152,16 @@ _ADULT_LIFE_RES = (
     #     anchored to a shape found in real customer items that night and
     #     verified against a real-kid-title battery (Parents Night Out, a
     #     "5th Birthday Party", Kids Bowl Free passes never match). ---
-    # Prescriptions / pharmacy pickups ("Pick up Thomas's prescriptions at
-    # Walgreens (Bupropion XL 150mg...)"). Founder call 2026-08-14: gone,
-    # including dosage lines - a medication list does not belong in an email
-    # digest co-parents and nannies can receive.
-    re.compile(r'\bprescriptions?\b', re.IGNORECASE),
+    # Pharmacy prescription PICKUPS ("Pick up Thomas's prescriptions at
+    # Walgreens (Bupropion XL 150mg...)"). Founder call 2026-08-14: gone -
+    # a medication list does not belong in an email digest co-parents and
+    # nannies can receive. ANCHORED to the pharmacy-pickup shape on purpose:
+    # the first cut used bare \bprescriptions?\b and the fleet sweep caught
+    # REAL kid items ("Send Myla's prescription medication to Ramapo Camp
+    # Office", Magnus Health "Prescription Medication Form" school forms) -
+    # camp/school medication LOGISTICS are kid content and must never match.
+    re.compile(r'\b(?:pick\s*up|pickup|ready|refill)\b.{0,50}\bprescriptions?\b', re.IGNORECASE),
+    re.compile(r'\bprescriptions?\b.{0,50}\b(?:walgreens|cvs|rite\s*aid|pharmacy|ready\s+for\s+pick\s*up)\b', re.IGNORECASE),
     re.compile(r'\brx\b.{0,20}\b(?:refill|ready|pickup|pick up)\b', re.IGNORECASE),
     re.compile(r'\brefill\b.{0,30}\b(?:pharmacy|walgreens|cvs|rite aid)\b', re.IGNORECASE),
     # Women's / men's adult programming ("Women's Singles Boot Camp" was

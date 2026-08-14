@@ -57,6 +57,14 @@ KID = [
     "Complete back-to-school forms in Skyward Q",
     "Follow-up appointment with Dr. Sydney",
     "Upload Tdap booster immunization record to Magnus Health portal",
+    # Kid medication LOGISTICS are kid content (fleet-sweep lesson): the
+    # bare-prescription pattern bit these before it was anchored to the
+    # pharmacy-pickup shape.
+    "Send Myla's prescription medication to Ramapo Camp Office",
+    "Send any required prescription or OTC medication to camp in the original labeled container",
+    "If your child needs medication administered at school, submit a written note with dosage",
+    "Submit Magnus Health medical forms (Inhaler Prescription, Consent to Treat)",
+    "Complete Levi's Magnus Health medical forms (OTC Medication, Prescription Medication)",
     "Girls Try Hockey for Free, Long Beach Ice Arena",
     "Women in STEM assembly for 5th graders",  # kid event naming women: keep
     "Boys & Girls Club fall registration",
@@ -87,13 +95,13 @@ def test_retro_judge_hides_adult_any_window():
 
 def test_retro_judge_new_marketing_shapes():
     hides = [
-        "Buy Chuck E. Cheese family fun/pizza deal at $19.60 using code SUMMER",
         "Use promo code from Groupon email to purchase discounted tickets",
         "Shop Office Depot weekly deals: buy 3 get 1 free moving boxes",
         "Rate your recent Sam's Club purchase: Family Tree White Nectarines",
         "Leave a star rating/review for Frito Lay Snacks Back To School",
         "Write a product review for the Splendid Youth 4-piece Pajama Set",
         "Use code SUMMER in the Groupon app to buy $25 Krispy Kreme eGift Card for $19.60",
+        "Complete purchase of Great Wolf Lodge deal left in Groupon cart",
         "20% back in bonus rewards on all ink & toner",
     ]
     for t in hides:
@@ -106,6 +114,11 @@ def test_retro_judge_keeps_real_kid_rows():
         "Order Hill Elementary fall spirit gear before the sale closes",
         "Oak Hill School Fall/Winter Consignment Sale",
         "Redeem $10 birthday coupon at The Dancer's Den",  # kid studio perk
+        # Discount codes on REAL kid commerce never match (fleet-sweep
+        # lesson: a school-uniform order with code CAMPUSREADY35 was bitten
+        # by the removed generic code-pattern).
+        "Order Levi's Allen-Stevenson school uniforms from Lands' End using code CAMPUSREADY35 for 35% off",
+        "Buy Chuck E. Cheese family fun/pizza deal at $19.60 using code SUMMER",  # junk, but non-Groupon-title: AI review's job
     ]
     for t in keeps:
         assert rc.judge({'title': t, '_in_outage_window': False},

@@ -30764,6 +30764,10 @@ def admin_retro_cleanup():
         only_uid = _u['id']
     all_time = (request.args.get('all_time') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
+    undo_stale = (request.args.get('undo_stale') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    if undo_stale:
+        return jsonify(_rc.undo_stale(db, execute=execute))
     report = _rc.run(db, execute=execute, weeks=weeks, since_iso=since_iso,
                      rescan=rescan, only_user_id=only_uid, all_time=all_time)
     return jsonify(report)
