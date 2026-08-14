@@ -39958,6 +39958,28 @@ _KNOWN_FLAGS = (
     #     legacy fail-open. SUNSET: permanent kill-switch shape — the guard
     #     only acts while the AI is provably down.
     ('AI_OUTAGE_GUARD_ENABLED', 'bool', None),
+    #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
+    #     daemon thread): recoverably hides the junk minted during the
+    #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason
+    #     'retro_outage_junk'/'retro_unproven' -> Hidden footer). Idempotent
+    #     (already-hidden rows skipped), never crashes boot. SUNSET: unset
+    #     after the one cleanup deploy; the module stays for /admin/retro-cleanup.
+    ('RETRO_CLEANUP_ON_BOOT', 'bool', None),
+    # PROGRAM-SETUP FOLD (2026-08-14): related setup steps for one program
+    # (SwimUp forms, waivers, portal accounts) fold into a single grouped
+    # card instead of N near-identical to-do rows
+    # (digest_sender._program_setup_fold_enabled + logistics_grouping).
+    # OFF = byte-identical. SUNSET: retire once ON two clean weeks with no
+    # mis-grouped cross-program folds reported.
+    ('PROGRAM_SETUP_FOLD_ENABLED', 'bool', None),
+    # DUPLICATE COLLAPSE (2026-08-14, founder: GET RID OF DUPLICATES):
+    # render-time same-task duplicate collapse in the to-do bin
+    # (duplicate_collapse.collapse_enabled) — same-kid restatements and
+    # cross-kid same-task rows collapse to one row with a kid-pill union.
+    # Render-time only, nothing hidden or deleted in the DB. OFF =
+    # byte-identical. SUNSET: retire once ON two clean weeks with no
+    # distinct-task overmerge reported.
+    ('DUPLICATE_COLLAPSE_ENABLED', 'bool', None),
     # FIRST-TOUCH REDESIGN (founder directive 2026-08-04, after a new
     # signup's first-ever email was a thin digest sent by a watchdog retry
     # race). Default OFF. When on: connect fires a welcome/confirmation
