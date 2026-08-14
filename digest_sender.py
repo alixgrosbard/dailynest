@@ -5266,7 +5266,8 @@ class DigestSender:
                     _ev_title = _text_clean(
                         _item.get('title'), _t_date) or 'Event'
                     lines.append(
-                        f"  {_pfx(_item.get('child'))}EVENT: {_ev_title}")
+                        f"  {_pfx(_item.get('child') or _item.get('child_name'))}"
+                        f"EVENT: {_ev_title}")
                     _raw_d = (_t_date or '').strip()
                     if _raw_d:
                         lines.append(f"    {self._format_date(_raw_d)}")
@@ -5276,7 +5277,8 @@ class DigestSender:
                         _item.get('task') or _item.get('title'),
                         _item.get('deadline') or _item.get('date') or '')
                     lines.append(
-                        f"  {_pfx(_item.get('child'))}{urgency}{_task}")
+                        f"  {_pfx(_item.get('child') or _item.get('child_name'))}"
+                        f"{urgency}{_task}")
         else:
             for event in parsed_data.get('events', []):
                 _ev_title = _text_clean(event.get('title'), event.get('date') or '') or 'Event'
