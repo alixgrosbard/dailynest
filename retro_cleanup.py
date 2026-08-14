@@ -410,25 +410,92 @@ def fix_dates(db, execute=False, horizon_days=730, mono_min=5,
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
         # ---- class 1: impossible years, both tables.
-        # pending_events stores its date in start_time (no 'date' column;
-        # the audit endpoint aliases it).
-        for table, datecol, idcol, titlecol in (
-                ('pending_events', 'start_time', 'event_id', 'title'),
-                ('action_items', 'deadline', 'item_id', 'task')):
-            rows = cur.execute(
-                f"SELECT {idcol} AS id, {titlecol} AS title, {datecol} AS d "
-                f"FROM {table} WHERE {datecol} IS NOT NULL "
-                "AND dismissed_at IS NULL "
-                f"AND (substr({datecol},1,4) < '2020' "
-                f"     OR substr({datecol},1,10) > ?)", (horizon,)).fetchall()
-            for r in rows:
-                report['impossible_year'] += 1
+        # pending_events stores its date in start_time (no 'date' column; the
+        # audit endpoint aliases it). start_time is NOT NULL by schema, so a
+        # broken-date EVENT cannot be un-dated - it is hidden RECOVERABLY
+        # (reason 'retro_broken_date' -> Hidden footer) instead. Actions keep
+        # the null-deadline repair (task survives, surfaces now).
+        ev_rows = cur.execute(
+            "SELECT event_id AS id, user_id, title, start_time AS d "
+            "FROM pending_events WHERE start_time IS NOT NULL "
+            "AND dismissed_at IS NULL AND hidden_at IS NULL "
+            "AND (substr(start_time,1,4) < '2020' "
+            "     OR substr(start_time,1,10) > ?)", (horizon,)).fetchall()
+        act_rows = cur.execute(
+            "SELECT item_id AS id, task AS title, deadline AS d "
+            "FROM action_items WHERE deadline IS NOT NULL "
+            "AND dismissed_at IS NULL "
+            "AND (substr(deadline,1,4) < '2020' "
+            "     OR substr(deadline,1,10) > ?)", (horizon,)).fetchall()
+        hide_events = [dict(r) for r in ev_rows]
+        for r in act_rows:
+            report['impossible_year'] += 1
+            if len(report['samples']) < 40:
+                report['samples'].append(
+                    f"year:{(r['d'] or '')[:10]} {(r['title'] or '')[:60]}")
+            if execute:
+                cur.execute("UPDATE action_items SET deadline = NULL "
+                            "WHERE item_id = ?", (r['id'],))
+        # ---- class 3: wrong-year FIRST-DAY events (date_reader's 334-day
+        # roll-forward stamped "June 10" from an August email as NEXT June,
+        # ~10 months out; root cause fixed forward by date_sanity's
+        # FIRST_DAY_YEAR_SANITY guard - this heals the stored rows). A
+        # first-day-titled event whose start_time sits > 274 days after its
+        # created_at gets re-anchored to the year-earlier twin when that twin
+        # is >= created_at (announced-forward stays plausible); otherwise the
+        # reading is ambiguous and the row is hidden recoverably.
+        try:
+            from date_sanity import is_first_day_title as _ifd
+        except Exception:  # noqa: BLE001
+            _ifd = None
+        if _ifd is not None:
+            for r in cur.execute(
+                    "SELECT event_id AS id, user_id, title, "
+                    "start_time, created_at FROM pending_events "
+                    "WHERE start_time IS NOT NULL AND dismissed_at IS NULL "
+                    "AND hidden_at IS NULL "
+                    "AND substr(start_time,1,10) <= ?", (horizon,)).fetchall():
+                try:
+                    if not _ifd(r['title'] or ''):
+                        continue
+                    st = datetime.fromisoformat(str(r['start_time'])[:10])
+                    ca = datetime.fromisoformat(
+                        str(r['created_at'] or '')[:10])
+                except (TypeError, ValueError):
+                    continue
+                if (st - ca).days <= 274:
+                    continue
+                twin = st.replace(year=st.year - 1)
+                report['first_day_wrong_year'] = report.get(
+                    'first_day_wrong_year', 0) + 1
                 if len(report['samples']) < 40:
                     report['samples'].append(
-                        f"year:{(r['d'] or '')[:10]} {(r['title'] or '')[:60]}")
-                if execute:
-                    cur.execute(f"UPDATE {table} SET {datecol} = NULL "
-                                f"WHERE {idcol} = ?", (r['id'],))
+                        f"firstday:{st.date()} {(r['title'] or '')[:55]}")
+                if not execute:
+                    continue
+                if twin >= ca:
+                    new_val = (twin.strftime('%Y-%m-%d')
+                               + str(r['start_time'])[10:])
+                    cur.execute("UPDATE pending_events SET start_time = ? "
+                                "WHERE event_id = ?", (new_val, r['id']))
+                else:
+                    hide_events.append(
+                        {'id': r['id'], 'user_id': r['user_id'],
+                         'title': r['title'], 'd': str(r['start_time'])})
+        if execute:
+            conn.commit()
+        for r in hide_events:
+            report['impossible_year'] += 1
+            if len(report['samples']) < 40:
+                report['samples'].append(
+                    f"year:{(r['d'] or '')[:10]} {(r['title'] or '')[:60]}")
+            if execute:
+                try:
+                    db.mark_event_hidden(r['user_id'], r['id'],
+                                         'retro_broken_date')
+                except Exception as e:  # noqa: BLE001
+                    print(f"[retro-cleanup] hide broken-date event failed "
+                          f"{r['id']}: {e}")
         # ---- class 2: same-source deadline mono-culture (actions).
         groups = defaultdict(list)
         for r in cur.execute(

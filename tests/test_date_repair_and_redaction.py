@@ -86,6 +86,53 @@ class FixDatesDB(unittest.TestCase):
                 "SELECT deadline FROM action_items WHERE user_id = ? "
                 "ORDER BY task", (self.uid,)).fetchall()]
 
+    def _add_event(self, title, start_time, created_at='2026-08-10 00:00:00'):
+        with self.db._connection() as conn:
+            conn.execute(
+                "INSERT INTO pending_events (event_id, user_id, title, "
+                "start_time, created_at) VALUES (?,?,?,?,?)",
+                (f"e-{title}", self.uid, title, start_time, created_at))
+
+    def _event(self, title):
+        with self.db._connection() as conn:
+            return dict(zip(('start_time', 'hidden_at', 'hidden_reason'),
+                        conn.execute(
+                "SELECT start_time, hidden_at, hidden_reason FROM "
+                "pending_events WHERE event_id = ?",
+                (f"e-{title}",)).fetchone()))
+
+    def test_impossible_year_event_hidden_recoverably(self):
+        # start_time is NOT NULL by schema, so a broken-date EVENT is hidden
+        # recoverably instead of un-dated.
+        self._add_event('loan payment', '2031-07-30 00:00:00')
+        rep = rc.fix_dates(self.db, execute=True)
+        self.assertGreaterEqual(rep['impossible_year'], 1)
+        ev = self._event('loan payment')
+        self.assertIsNotNone(ev['hidden_at'])
+        self.assertEqual(ev['hidden_reason'], 'retro_broken_date')
+
+    def test_first_day_wrong_year_reanchored_to_twin(self):
+        # The date_reader roll-forward shape: "First day of dance" from an
+        # Aug 2026 email stamped 2027-06-10 (~10 months out). Twin 2026-06-10
+        # is BEFORE created_at, so ambiguous -> hidden recoverably.
+        self._add_event('First day of dance', '2027-06-10 00:00:00')
+        # Announced-forward control: twin lands after created_at -> re-anchor.
+        self._add_event('First day of tennis', '2027-08-20 00:00:00')
+        rep = rc.fix_dates(self.db, execute=True)
+        self.assertGreaterEqual(rep.get('first_day_wrong_year', 0), 2)
+        dance = self._event('First day of dance')
+        self.assertIsNotNone(dance['hidden_at'])
+        tennis = self._event('First day of tennis')
+        self.assertEqual(tennis['start_time'][:10], '2026-08-20')
+        self.assertIsNone(tennis['hidden_at'])
+
+    def test_plausible_first_day_untouched(self):
+        self._add_event('First day of golf', '2026-08-31 00:00:00')
+        rc.fix_dates(self.db, execute=True)
+        ev = self._event('First day of golf')
+        self.assertEqual(ev['start_time'][:10], '2026-08-31')
+        self.assertIsNone(ev['hidden_at'])
+
     def test_impossible_year_nulled_item_survives(self):
         self._add_action('a check spam folder', '269-06-06')
         rep = rc.fix_dates(self.db, execute=True)
