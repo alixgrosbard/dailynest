@@ -4033,6 +4033,66 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[provenance-floor] pass skipped (non-fatal): {_e}")
 
+                # (B4.8) Adult-content veto (founder directive 2026-08-14:
+                # adult events, prescriptions and other non-kid content are
+                # ALL out, even when mislabeled with a kid pill - the manual
+                # QA found "Women's Singles Boot Camp" labeled with three
+                # kids' names and an adult's antidepressant prescription with
+                # dosage rendered as a to-do). High-precision shapes only
+                # (family_filters._ADULT_LIFE_RES, corpus-verified against a
+                # real-kid-title battery). Deliberately NO kid-label
+                # override: mislabeling is exactly the failure this closes.
+                # Same recoverable shape as B4/B4.6 (reason 'adult_content'
+                # -> Hidden footer, one tap back). ADULT_CONTENT_VETO_ENABLED
+                # read at call time; OFF = shadow log only. Fail-open.
+                # Sunset: retire (make unconditional) once ON two clean weeks
+                # with no adult-content row recovered from a Hidden footer.
+                try:
+                    import family_filters as _ffv
+                    _av_on = (os.environ.get('ADULT_CONTENT_VETO_ENABLED')
+                              or '').strip().lower() in ('1', 'true', 'yes', 'on')
+                    for _avkey, _av_is_event in (
+                        ('events', True), ('coming_up', True),
+                        ('action_items', False), ('items_to_bring', False),
+                    ):
+                        _avlst = parsed_data.get(_avkey)
+                        if not (isinstance(_avlst, list) and _avlst):
+                            continue
+                        _avkept, _avdrop = [], []
+                        for _avit in _avlst:
+                            _avtxt = ' '.join(str(_avit.get(k) or '') for k in
+                                              ('title', 'task', 'item', 'description'))
+                            (_avdrop if _ffv.is_adult_life_noise(_avtxt)
+                             else _avkept).append(_avit)
+                        if not _avdrop:
+                            continue
+                        _avt = '; '.join(
+                            str(x.get('title') or x.get('task') or x.get('item') or '')[:50]
+                            for x in _avdrop)
+                        print(f"[adult-veto] {'HIDE' if _av_on else 'SHADOW'} "
+                              f"{len(_avdrop)} {_avkey} for {user.get('email')}: {_avt}")
+                        if not _av_on:
+                            continue
+                        for _avit in _avdrop:
+                            _avid = (_avit.get('event_id') or _avit.get('_action_id')
+                                     or _avit.get('item_id') or '')
+                            if not _avid:
+                                _avkept.append(_avit)
+                                continue
+                            try:
+                                if _av_is_event:
+                                    _avok = db.mark_event_hidden(user_id, _avid, 'adult_content')
+                                else:
+                                    _avok = db.mark_action_hidden(user_id, _avid, 'adult_content')
+                                if not _avok:
+                                    _avkept.append(_avit)
+                            except Exception as _avh:
+                                _avkept.append(_avit)
+                                print(f"[adult-veto] mark_hidden failed {_avid}: {_avh}")
+                        parsed_data[_avkey] = _avkept
+                except Exception as _e:
+                    print(f"[adult-veto] pass skipped (non-fatal): {_e}")
+
                 # (B4.5) Camp week-authority contradiction guard (Aug 1 punch
                 # list Fix 2, allisonrothbart). A camp-wide weekly newsletter
                 # ("Week 6 Spirit Day") stamps its OWN season week-count onto

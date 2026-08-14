@@ -543,6 +543,20 @@ _RETAIL_BRAND_ROOTS = frozenset({
     #     sent from send.statebags.com, minted 3 action items straight
     #     from ad copy -- prices, a waitlist, "act soon if interested") ---
     'statebags.com',
+    # --- 2026-08-14 manual-QA leakers (51 junk items hand-verified across
+    #     the last 3 weeks of real new customers; telemetry, not guessed).
+    #     One account carried ~30 Groupon "code SUMMER" deal to-dos; others
+    #     had Office Depot weekly-deal blasts, a Skechers bundle, Sam's Club
+    #     product-review requests, an Epoch Times promo. Deliberately NOT
+    #     added: kidsbowlfree.com, chuckecheese.com, lifetouch (real kid
+    #     content ships from those senders; their promo items are handled
+    #     at item level, never by a sender block). ---
+    'groupon.com', 'livingsocial.com',
+    'officedepot.com', 'officemax.com',
+    'skechers.com', 'baseballism.com',
+    'samsclub.com', 'costco.com',
+    'theepochtimes.com', 'epochtimes.com',
+    'hipcamp.com', 'splendid.com',
 })
 
 # HIGH-PRECISION promo SUBJECT tells. Each alternative on its own is a

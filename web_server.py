@@ -30762,8 +30762,10 @@ def admin_retro_cleanup():
         if not _u:
             return {'error': f'no user for {user_email}'}, 404
         only_uid = _u['id']
+    all_time = (request.args.get('all_time') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
     report = _rc.run(db, execute=execute, weeks=weeks, since_iso=since_iso,
-                     rescan=rescan, only_user_id=only_uid)
+                     rescan=rescan, only_user_id=only_uid, all_time=all_time)
     return jsonify(report)
 
 
@@ -39950,6 +39952,15 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
+    #   ADULT_CONTENT_VETO_ENABLED — founder directive 2026-08-14: adult
+    #     events, prescriptions and other non-kid content are ALL out of the
+    #     digest, even when mislabeled with a kid pill. B4.8 pipeline pass
+    #     hides matches RECOVERABLY (reason 'adult_content' -> Hidden
+    #     footer); shapes shared with the retro sweep via
+    #     family_filters._ADULT_LIFE_RES. OFF = shadow log only. SUNSET:
+    #     retire (make unconditional) once ON two clean weeks with no
+    #     adult-content row recovered from a Hidden footer.
+    ('ADULT_CONTENT_VETO_ENABLED', 'bool', None),
     #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
     #     (ai_health.is_hard_capped): classifier defers failed batches
     #     instead of failing open into junk, parser drops are logged as

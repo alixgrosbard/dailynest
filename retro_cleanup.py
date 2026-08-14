@@ -79,7 +79,36 @@ JUNK_TITLE_RES = [
     # "Anthropic slips an invisible signature into Claude" (shipped) — an
     # AI-company name in a kid digest title is tech-press, never kid content.
     re.compile(r"\banthropic\b", re.IGNORECASE),
+    # --- 2026-08-14 manual-QA additions (51 junk items hand-verified across
+    #     the last 3 weeks of real customers; every pattern anchored to a
+    #     real leaked item and checked against the real-kid-title battery).
+    # Deal-site vocabulary ("Buy Chuck E. Cheese family deal ... code SUMMER
+    # via the Groupon app" — one account carried ~30 of these).
+    re.compile(r"\bgroupon\b", re.IGNORECASE),
+    re.compile(r"\bcode\s+[A-Z]{3,}\b.{0,40}\b(?:buy|deal|purchase|off)\b", re.IGNORECASE),
+    re.compile(r"\b(?:buy|deal|purchase|off)\b.{0,50}\b(?:using\s+)?code\s+[A-Z]{3,}\b", re.IGNORECASE),
+    re.compile(r"\bpromo\s+code\b", re.IGNORECASE),
+    re.compile(r"\bBOGO\b", re.IGNORECASE),
+    re.compile(r"%\s*back\s+in\s+bonus\s+rewards\b", re.IGNORECASE),
+    re.compile(r"\bweekly\s+deals\b", re.IGNORECASE),
+    re.compile(r"\be?gift\s+card\b.{0,30}\b(?:deal|discount|\$)", re.IGNORECASE),
+    # Retailer review/rating requests ("Rate your recent Sam's Club
+    # purchase: White Nectarines, 4 lbs"; "Write a product review for the
+    # Splendid pajama set"). Never a kid item.
+    re.compile(r"\b(?:rate|review)\s+your\b.{0,30}\bpurchase\b", re.IGNORECASE),
+    re.compile(r"\b(?:leave|submit)\s+a\s+star\s+rating\b", re.IGNORECASE),
+    re.compile(r"\bwrite\s+a\s+product\s+review\b", re.IGNORECASE),
 ]
+
+# Adult-content veto (founder directive 2026-08-14: adult events,
+# prescriptions and other non-kid content are ALL out). The shapes live in
+# family_filters._ADULT_LIFE_RES (shared with the digest-time B4.8 pass) so
+# the retro sweep and the live pipeline can never disagree. Guarded import:
+# absent module = the class is simply off.
+try:
+    from family_filters import is_adult_life_noise as _adult_noise
+except Exception:  # noqa: BLE001
+    _adult_noise = None
 
 
 def _norm_ts(iso_or_sql):
@@ -148,7 +177,8 @@ def _floor_says_unproven(row, vocab):
     return False
 
 
-def select_targets(db, weeks=4, since_iso=OUTAGE_START_ISO, only_user_id=None):
+def select_targets(db, weeks=4, since_iso=OUTAGE_START_ISO, only_user_id=None,
+                   all_time=False):
     """Yield (user, item_kind, row) for every non-hidden, non-dismissed,
     non-user-kept pending_event / action_item that is in scope:
 
@@ -200,7 +230,7 @@ def select_targets(db, weeks=4, since_iso=OUTAGE_START_ISO, only_user_id=None):
                 if not user:
                     continue
                 in_window = _norm_ts(str(row.get('created_at') or '')) >= since
-                if uid not in recent_uids and not in_window:
+                if not all_time and uid not in recent_uids and not in_window:
                     continue
                 row['_in_outage_window'] = in_window
                 out.append((user, kind, row))
@@ -220,6 +250,19 @@ def judge(row, vocab_or_none):
     for rx in JUNK_TITLE_RES:
         if rx.search(title):
             return ('hide', 'retro_junk')
+    # Adult-content veto: shared shapes with the digest-time B4.8 pass.
+    # Applies to every cohort and any created_at (a prescription row from
+    # June is as out-of-place as one from this week). High-precision by
+    # construction; deliberately no kid-label override (mislabeling is the
+    # failure this closes).
+    if _adult_noise is not None:
+        try:
+            blob = ' '.join(str(row.get(k) or '')
+                            for k in ('title', 'task', 'description'))
+            if _adult_noise(blob):
+                return ('hide', 'retro_adult')
+        except Exception:  # noqa: BLE001  fail-open: keep
+            pass
     if (row.get('_in_outage_window')
             and _provenance_floor is not None
             and vocab_or_none is not None
@@ -229,7 +272,7 @@ def judge(row, vocab_or_none):
 
 
 def run(db, execute=False, weeks=4, since_iso=OUTAGE_START_ISO,
-        rescan=False, only_user_id=None):
+        rescan=False, only_user_id=None, all_time=False):
     """One full cleanup pass. execute=False (the default) is a DRY RUN:
     nothing is written, the report says what WOULD move.
 
@@ -252,8 +295,9 @@ def run(db, execute=False, weeks=4, since_iso=OUTAGE_START_ISO,
         'scope': only_user_id or 'all users',
         'floor_available': _provenance_floor is not None,
         'examined': 0,
-        'would_hide': {'retro_junk': 0, 'retro_unproven': 0},
-        'hidden': {'retro_junk': 0, 'retro_unproven': 0},
+        'all_time': bool(all_time),
+        'would_hide': {'retro_junk': 0, 'retro_unproven': 0, 'retro_adult': 0},
+        'hidden': {'retro_junk': 0, 'retro_unproven': 0, 'retro_adult': 0},
         'refused': 0,
         'per_user': {},
         'sample_titles': [],
@@ -261,7 +305,8 @@ def run(db, execute=False, weeks=4, since_iso=OUTAGE_START_ISO,
     }
     vocab_cache = {}
     for user, kind, row in select_targets(
-            db, weeks=weeks, since_iso=since_iso, only_user_id=only_user_id):
+            db, weeks=weeks, since_iso=since_iso, only_user_id=only_user_id,
+            all_time=all_time):
         report['examined'] += 1
         uid = user['id']
         if uid not in vocab_cache:

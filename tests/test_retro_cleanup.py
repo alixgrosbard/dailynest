@@ -142,8 +142,8 @@ def test_dry_run_hides_nothing_but_reports(db):
     report = retro_cleanup.run(db, execute=False, weeks=4, since_iso=SINCE)
     assert report['dry_run'] is True
     # Exactly the two regex-junk rows in scope.
-    assert report['would_hide'] == {'retro_junk': 2, 'retro_unproven': 0}
-    assert report['hidden'] == {'retro_junk': 0, 'retro_unproven': 0}
+    assert report['would_hide'] == {'retro_junk': 2, 'retro_unproven': 0, 'retro_adult': 0}
+    assert report['hidden'] == {'retro_junk': 0, 'retro_unproven': 0, 'retro_adult': 0}
     assert report['per_user'] == {'recent@x.com': 1, 'old@x.com': 1}
     assert sorted(report['sample_titles']) == sorted([
         'Your U-Haul Quote', 'Jason, your daily digest has arrived'])
@@ -171,7 +171,7 @@ def test_dry_run_with_rescan_flag_deletes_nothing(db):
 def test_execute_hides_exactly_the_junk(db):
     report = retro_cleanup.run(db, execute=True, weeks=4, since_iso=SINCE)
     assert report['dry_run'] is False
-    assert report['hidden'] == {'retro_junk': 2, 'retro_unproven': 0}
+    assert report['hidden'] == {'retro_junk': 2, 'retro_unproven': 0, 'retro_adult': 0}
     assert report['refused'] == 0
 
     # The two junk rows are recoverably hidden with the right reason.
@@ -211,7 +211,7 @@ def test_execute_is_idempotent_on_second_run(db):
     report2 = retro_cleanup.run(db, execute=True, weeks=4, since_iso=SINCE)
     # Second pass selects nothing new (hidden rows are excluded), so a
     # double boot-task restart is harmless.
-    assert report2['would_hide'] == {'retro_junk': 0, 'retro_unproven': 0}
+    assert report2['would_hide'] == {'retro_junk': 0, 'retro_unproven': 0, 'retro_adult': 0}
     second = _row(db, 'pending_events', 'event_id', 'e-o-junk-win')
     assert second['hidden_at'] == first['hidden_at']
 
@@ -283,7 +283,7 @@ def test_real_floor_integration(db):
     report = retro_cleanup.run(db, execute=True, weeks=4, since_iso=SINCE,
                                only_user_id=UID_OLD)
     assert report['floor_available'] is True
-    assert report['hidden'] == {'retro_junk': 1, 'retro_unproven': 1}
+    assert report['hidden'] == {'retro_junk': 1, 'retro_unproven': 1, 'retro_adult': 0}
     # Kid-named item proven and kept; the unconnected Fwd: newsletter hidden
     # via the unproven+window path (never by regex).
     assert _row(db, 'action_items', 'item_id', 'a-o-real-win')['hidden_at'] is None
