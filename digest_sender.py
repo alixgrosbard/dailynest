@@ -11132,6 +11132,86 @@ class DigestSender:
             print(f"[Digest] program-setup-fold skipped (non-fatal): {_fe}")
             return actions
 
+    def _v2_collapse_duplicates(self, actions):
+        """DUPLICATE COLLAPSE (2026-08-14, founder directive "GET RID OF
+        DUPLICATES"). Anchor: francesmfontaine's digest rendered the same
+        Continental Open chess tournament FOUR times -- three near-identical
+        "Register (Enter Now) for the Continental Open ..." to-do rows split
+        across Carlin and Florie, plus per-kid "Book hotel ..." twins.
+        _v2_dedup_actions never sees the cross-kid copies (it skips
+        prev_kid != kid), and its 60% word-overlap bar misses restatements
+        whose wording drifts.
+
+        Behind DUPLICATE_COLLAPSE_ENABLED (default OFF, read at call time,
+        OFF = byte-identical passthrough; sunset in
+        duplicate_collapse.duplicate_collapse_enabled). Runs immediately
+        AFTER _v2_dedup_actions so the folds downstream see the collapsed
+        list. Per multi-member group (same deadline day + duplicate_collapse.
+        same_task, distinctive_conflict-vetoed):
+
+          * the MOST INFORMATIVE member's dict stays the visible row --
+            signed Edit/Dismiss affordances untouched (RULE 1);
+          * its kid pill becomes the UNION of every member's kids via
+            _v2_fold_kid_union, so a cross-kid duplicate renders ONE row
+            with side-by-side pills (RULE 2);
+          * the collapsed twins ride along as `_dc_twins` metadata for the
+            audit log -- their DB rows are NOT hidden and NOT dismissed.
+            Display-only, the same safety class as the folds; nothing is
+            ever unrecoverable.
+
+        Rows already carrying `_sublines` (fold parents) are exempt both
+        ways. Fail-open: any exception returns `actions` unchanged."""
+        try:
+            import duplicate_collapse as _dc
+            if not _dc.duplicate_collapse_enabled():
+                return actions
+            shaped = []
+            for idx, a in enumerate(actions or []):
+                if a.get('_sublines'):
+                    continue                      # fold parents exempt
+                shaped.append({'title': a.get('task') or '',
+                               'date': a.get('deadline') or '',
+                               'kid': (a.get('child')
+                                       or a.get('child_name') or ''),
+                               'id': a.get('_action_id') or a.get('id'),
+                               '_idx': idx})
+            drop = set()
+            replace = {}
+            for g in _dc.collapse_groups(shaped):
+                if len(g) <= 1:
+                    continue
+                members = [actions[m['_idx']] for m in g]
+                win = _dc.most_informative(
+                    [m.get('task') or '' for m in members])
+                rep = dict(members[win])
+                union = self._v2_fold_kid_union(members)
+                if union:
+                    rep['child'] = union
+                    rep['child_name'] = union
+                rep['_dc_twins'] = [
+                    {'task': m.get('task') or '',
+                     'child': (m.get('child')
+                               or m.get('child_name') or ''),
+                     '_action_id': m.get('_action_id') or m.get('id')}
+                    for j, m in enumerate(members) if j != win]
+                first = g[0]['_idx']
+                replace[first] = rep
+                for m in g[1:]:
+                    drop.add(m['_idx'])
+                print(f"[dup-collapse] {len(g)} rows -> 1 "
+                      f"{(rep.get('task') or '')[:60]!r} kids={union}")
+            if not replace:
+                return actions
+            out = []
+            for idx, a in enumerate(actions or []):
+                if idx in drop:
+                    continue
+                out.append(replace.get(idx, a))
+            return out
+        except Exception as _fe:
+            print(f"[dup-collapse] skipped (non-fatal): {_fe}")
+            return actions
+
     def _v2_fold_honoree_cross_bin(self, actions: list, events: list) -> tuple:
         """CROSS-BIN HONOREE FOLD (2026-06-11). The founder's morning digest
         showed Benny's party as FIVE Today rows despite the action-side fold:
@@ -15213,6 +15293,11 @@ class DigestSender:
         #   action_items: "Send Lucie to school with a dollar or two..."
         #   items_to_bring: "A dollar or two for bracelet purchase"
         actions = self._v2_dedup_actions(actions)
+        # DUPLICATE_COLLAPSE_ENABLED render pass (default OFF): collapse
+        # same-task same-day restatement/cross-kid twins BEFORE the folds so
+        # the folds see the collapsed list. Display-only, never drops a DB
+        # row. See _v2_collapse_duplicates.
+        actions = self._v2_collapse_duplicates(actions)
         actions = self._v2_fold_logistics(actions)
         actions = self._v2_fold_camp_prep(actions)
         # PROGRAM-SETUP FOLD (2026-08-14, default OFF): same-child,
