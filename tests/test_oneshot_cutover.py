@@ -124,6 +124,7 @@ def test_remember_block_has_preferences_future_items_dismissed():
     assert 'childcare hiring are private' in block
     assert 'DISMISSED' in block and 'Nanny interview' in block
     assert 'OPEN TO-DOS' in block and 'Sign camp gratuity form' in block
+    assert 'still-true homework' in block
     assert 'FUTURE STORED ITEMS' in block
     assert "Lucie's gymnastics start" in block  # 19 days out, inside 35-day remember
     assert 'Camp last day' in block
@@ -186,6 +187,7 @@ def test_conservation_keeps_forgotten_open_todo_not_stored_events():
     assert 'Add-On activity' not in ' '.join(titles)
     assert any(a.get('_conserved') for a in out['action_items'])
     assert not any(e.get('_conserved') for e in out['events'])
+    assert all(a.get('parent_actionable') == 1 for a in out['action_items'])
 
 
 def test_stub_render_urls_strips_live_ids():
@@ -197,6 +199,25 @@ def test_stub_render_urls_strips_live_ids():
     assert 'id' not in out['events'][0]
     assert '_action_id' not in out['action_items'][0]
     assert out['action_items'][0]['_done_url'] == '#'
+
+
+def test_conservation_keeps_undated_homework_renderable():
+    """Alix's useful digest is undated reply/watch/schedule to-dos. The
+    renderer only shows those when parent_actionable==1."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[{
+            'task': 'Reply to Shana to schedule a phone chat',
+            'deadline': None, 'child_name': 'Jack & Lucie',
+        }],
+        open_events=[],
+        as_of='2026-08-14',
+    )
+    assert len(out['action_items']) == 1
+    row = out['action_items'][0]
+    assert row['task'].startswith('Reply to Shana')
+    assert row['parent_actionable'] == 1
+    assert row.get('_conserved') is True
 
 
 def test_conservation_does_not_duplicate_matching_title():

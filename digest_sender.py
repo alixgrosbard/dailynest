@@ -10196,6 +10196,42 @@ class DigestSender:
         except Exception:
             return False
 
+    _TITLE_INSTITUTION_KIND_RE = re.compile(
+        r'\b(School|Camp|Temple|Synagogue|Academy|Church|Preschool|'
+        r'Yeshiva|Nursery|Daycare)\b')
+
+    def _v2_title_names_other_institution(self, org: str, title: str) -> bool:
+        """True when the title already names a different school/camp/temple
+        than `org`. Becky 2026-08-14: sender Temple Sholom, title
+        'First Day of School, North Mianus School (1st Grade)' — prefixing
+        made 'OliverTemple Sholom: First Day of School, North Mianus School'.
+        Fail-safe to False (= prefix as today)."""
+        try:
+            t = (title or '').strip()
+            if not org or not t:
+                return False
+            _generic = (self._ORG_PREFIX_STOPWORDS | self._ORG_NAME_TOKENS
+                        | {'country', 'day', 'summer', 'winter', 'spring',
+                           'fall', 'new', 'old', 'greater', 'first', 'last',
+                           'open', 'meet', 'greet', 'family', 'annual',
+                           'weekly', 'community'})
+            org_words = {w.lower() for w in re.split(r'[^A-Za-z0-9]+', org)
+                         if len(w) >= 3 and w.lower() not in _generic}
+            if not org_words:
+                return False
+            for m in self._TITLE_INSTITUTION_KIND_RE.finditer(t):
+                before = t[:m.start()]
+                toks = re.findall(r"[A-Z][A-Za-z0-9'&.-]*", before)
+                if not toks:
+                    continue
+                distinctive = {w.lower() for w in toks[-4:]
+                               if len(w) >= 3 and w.lower() not in _generic}
+                if distinctive and distinctive.isdisjoint(org_words):
+                    return True
+            return False
+        except Exception:
+            return False
+
     def _detected_camp_names(self) -> list:
         """The user's active (non-dismissed) detected-camp canonical names, for
         FIX 3 org-name canonicalization. Cached per DigestSender so a digest with
@@ -10284,6 +10320,8 @@ class DigestSender:
                     pass
             if self._v2_org_in_title(org, t):
                 return title          # no-double-prefix guard
+            if self._v2_title_names_other_institution(org, t):
+                return title          # never stamp org A onto org B's title
             return f"{org}: {t}"
         except Exception as e:
             print(f"[v2 program-prefix] skipped (non-fatal): {e}")

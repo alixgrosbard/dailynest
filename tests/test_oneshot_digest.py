@@ -138,6 +138,10 @@ def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
     assert 'signup that opens in six weeks' in prompt
     assert 'synagogue-wide' in prompt
     assert 'comedy, galas' in prompt
+    assert 'Homework first' in prompt
+    assert 'OPEN TO-DOS that are still true MUST' in prompt
+    assert 'High Holiday admin' in prompt
+    assert "specific registered kid's program" in prompt
     # Folded, not appended as rules 13–20.
     assert '13.' not in prompt.split('EMAILS')[0]
     assert "this week's calendar" not in prompt
@@ -195,6 +199,8 @@ def test_run_oneshot_normalizes_child_names():
     assert action_kids[1] == 'Lucie'
     # Urgency clamped to the valid set.
     assert [a['urgency'] for a in result['action_items']] == ['high', 'medium']
+    # Undated homework only renders when parent_actionable==1.
+    assert all(a.get('parent_actionable') == 1 for a in result['action_items'])
 
 
 def test_run_oneshot_tolerates_fenced_json_with_prose():

@@ -12,6 +12,23 @@ from tests.oneshot_day1_score import (
 )
 
 
+def test_alix_useful_digest_is_homework_then_kids_programs():
+    """Founder bar 2026-08-14: her real digest is 6 to-dos, then camp/school."""
+    text = (FIXTURE_DIR / 'alix_old_engine.txt').read_text(encoding='utf-8')
+    assert text.index('Reply to Shana') < text.index('COMING UP')
+    for needle in (
+        'Reply to Shana',
+        'Registration FAQs.pdf',
+        'Grow With Beck',
+        'Ramapo Country Day Camp Early Enrollment',
+        'New York Empire Baseball',
+        'Elliston Pediatrics',
+        'Twinkle Toes',
+        'Family Funday',
+    ):
+        assert needle in text
+
+
 def test_lauren_sept30_faqs_are_old_store_rows_not_fresh_mint():
     store = load_store('lauren_store_events.json')
     faqs = [e for e in store if e['start_time'] == '2026-09-30']

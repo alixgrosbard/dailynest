@@ -73,6 +73,24 @@ class TestPrefixProgramHelper:
                                         off_passthrough=True)
         assert out == "Camp Wildwood Picnic"
 
+    def test_does_not_prefix_org_a_onto_a_title_that_names_org_b(self, sender, on):
+        # Becky 2026-08-14: Temple Sholom bulletin listed North Mianus's
+        # first day. Prefixing the sender made Oliver's school look like
+        # Temple Sholom.
+        item = {"source_sender": "Temple Sholom <connect@templesholom.org>"}
+        title = "First Day of School, North Mianus School (1st Grade)"
+        out = sender._v2_prefix_program(title, title, item,
+                                        off_passthrough=True)
+        assert out == title
+        assert not out.startswith("Temple Sholom:")
+
+    def test_generic_first_day_still_gets_sender_prefix(self, sender, on):
+        item = {"source_sender": "Temple Sholom <connect@templesholom.org>"}
+        title = "First Day of School"
+        out = sender._v2_prefix_program(title, title, item,
+                                        off_passthrough=True)
+        assert out == "Temple Sholom: First Day of School"
+
     def test_bulk_sender_no_prefix(self, sender, on):
         item = {"source_sender": BULK_SENDER}
         out = sender._v2_prefix_program("order duffel bag", "order duffel bag",

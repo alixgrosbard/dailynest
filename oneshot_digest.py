@@ -327,16 +327,21 @@ Return STRICT JSON, nothing else, exactly this shape:
 }}
 
 Rules:
-1. Only include things a parent of THESE kids would actually act on:
-   kid events, deadlines, RSVPs, permission slips, payments for enrolled
-   programs, schedule changes, things to bring, kid medical appointments.
-   A weekday briefing is usually under 15 rows; more than that is a catalog.
-   Keep today, tomorrow, the next week, and deadlines in the next 14 days.
-   A signup that opens in six weeks with nothing to do today waits.
-   One registration = one row, not one row per handbook bullet ("ensure each
+1. Homework first, then these kids' camp / school / activities. Include
+   reply, RSVP, enroll, open a form, submit, schedule, watch-for, and pay
+   — even with no date. Those are the digest. Dated events: today,
+   tomorrow, the next few weeks, and enrolled programs already on the
+   calendar. A signup that opens in six weeks with nothing to do today
+   waits, unless it is already on OPEN TO-DOS. A weekday briefing is
+   usually under 15 rows; cut newsletter events, never homework. One
+   registration = one row, not one row per handbook bullet ("ensure each
    add-on is selected once" is not an event). Skip a program whose stated
    age or grade band excludes every registered kid — keep it if ANY kid
-   fits, or if no band is stated. School-wide dates stay.
+   fits, or if no band is stated. School-wide dates for THESE kids' school
+   stay. Synagogue-/church-wide tickets, weekly e-bulletins, memorial
+   books, and High Holiday admin are not the digest unless they name a
+   specific registered kid's program (preschool class, religious school,
+   b'nai mitzvah).
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
 3. "child" must be one of the registered names ({child_values}),
@@ -362,13 +367,14 @@ Rules:
    read in August is out of season.
 9. "source_subject" is the subject line of the email each item came from.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
-11. FUTURE STORED ITEMS and OPEN TO-DOS are candidate facts — include a
-    row if it is still true, still for THESE kids, and still a real
-    upcoming date or deadline. A May-enrolled September class stays.
-    Do not copy a handbook dump just because it was stored.
+11. OPEN TO-DOS that are still true MUST appear in action_items. FUTURE
+    STORED ITEMS are candidate facts — include a row if it is still true,
+    still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
+    was stored.
 12. Name the school, camp, or program in the title when a parent with
     kids in several places would need it to tell rows apart.
     "Camp Birchwood: last day", not "Last day". Put a place in location.
+    Never put org A on a title that already names a different school.
 
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
@@ -480,6 +486,10 @@ def _normalize_parsed(data, children):
             'child': _normalize_child(a.get('child'), children),
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
+            # Undated to-dos only render when parent_actionable==1
+            # (todo_promotion.on_your_list_member). Shadows never persist,
+            # so the DB mint invariant never runs — stamp it here.
+            'parent_actionable': 1,
         })
 
     return {
@@ -798,7 +808,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
     except Exception as e:
         print(f'[oneshot] open-actions read failed (non-fatal): {e}')
     if open_actions:
-        lines.append('OPEN TO-DOS (candidate facts — re-judge, do not copy blindly):')
+        lines.append('OPEN TO-DOS (still-true homework — include in action_items):')
         for a in open_actions[:REMEMBER_OPEN_CAP]:
             task = (a.get('task') or '').strip()
             if not task:
@@ -995,6 +1005,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             continue
         if any(_titles_match(task, t) for t in existing_action_titles):
             continue
+        pa = row.get('parent_actionable')
+        if str(pa).strip() not in ('0', '1'):
+            pa = 1
         actions.append({
             'task': task,
             'deadline': deadline,
@@ -1004,6 +1017,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             'source_sender': (row.get('source_sender') or '').strip(),
             'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
                          or '').strip(),
+            'parent_actionable': int(str(pa).strip()),
             '_conserved': True,
         })
         existing_action_titles.append(task)
@@ -1113,6 +1127,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 source_email_id=item.get('gmail_id') or '',
                 source_subject=item.get('source_subject') or '',
                 item_type='action',
+                parent_actionable=item.get('parent_actionable', 1),
             )
             if hasattr(db, 'is_action_done') and db.is_action_done(action_id):
                 continue
