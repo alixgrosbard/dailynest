@@ -136,3 +136,14 @@ def test_releaser_alerts_on_empty_hold(monkeypatch):
     assert (9, 'release_failed_empty') in [
         c.args for c in dbm.update_held_digest_status.call_args_list]
     dbm.log_digest.assert_not_called()
+
+
+def test_releaser_defined_before_scheduler_start():
+    """P0 regression pin (2026-08-14): _start_scheduler references
+    _release_expired_review_holds by name at boot; when the function was
+    defined below it, registration raised NameError and the exception
+    killed every interval job registered after the drip processor."""
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'web_server.py')).read()
+    assert (src.index('def _release_expired_review_holds')
+            < src.index('def _start_scheduler'))
