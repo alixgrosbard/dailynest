@@ -2857,6 +2857,11 @@ def _focused_guide_extract(content, client, model):
         data = _json.loads(m.group(0))
         return [x for x in data if isinstance(x, dict)]
     except Exception as e:
+        try:
+            import ai_health as _ai_health
+            _ai_health.record_hard_cap(e)
+        except Exception:
+            pass
         print(f"[parser] focused guide extract failed: {e}")
         return []
 
@@ -5138,6 +5143,25 @@ class ClaudeParser:
                 print(f"  [parser] DROPPED_BATCH {batch_num}/{total_batches} "
                       f"({len(batch)} emails) gmail_ids={ids} "
                       f"exc={type(e).__name__}: {e}")
+                # AI-outage observability (unconditional, 2026-08-14 incident):
+                # remember a hard-cap/quota error process-wide. RESCAN SAFETY
+                # for this drop path needs NO flag: the end-of-run cleanup
+                # below ("Finding #8") already deletes every _dropped_email_ids
+                # row from processed_emails via forget_processed_email_ids, so
+                # a hard-cap-dropped batch is re-ingested and re-parsed by the
+                # next scheduled scan after recovery (pinned in
+                # tests/test_ai_outage_guard.py). The guard only adds the
+                # explicit deferral log so an outage reads differently from a
+                # one-off batch error in the logs.
+                try:
+                    import ai_health as _ai_health
+                    if (_ai_health.record_hard_cap(e)
+                            and _ai_health.guard_enabled()):
+                        print(f"  [ai-outage] parser hard-capped: deferred "
+                              f"{len(batch)} emails for post-recovery "
+                              f"re-parse (gmail_ids stay rescannable)")
+                except Exception:
+                    pass
                 continue
 
         # NOTE: dedup runs LATE now (after routing) so attribution is
@@ -5399,6 +5423,45 @@ class ClaudeParser:
         except Exception as _pg_e:      # noqa: BLE001
             print(f"[promotion-gate] stats reset skipped (non-fatal): {_pg_e}")
 
+        # ============ AI-OUTAGE GUARD — fallback-minting fence ============
+        # (AI_OUTAGE_GUARD_ENABLED, default OFF, read at call time; see
+        # ai_health.py for the 2026-08-12 spend-cap incident.) During a hard
+        # cap every batch above landed in _dropped_email_ids — the AI never
+        # vetted or parsed those emails — yet the deterministic recovery
+        # producers below still read their raw subjects/bodies and MINT
+        # events/actions from them ("Jason, your daily digest has arrived"
+        # became a kid event; "Fwd: Troop 216 Cary Newsletter" became a
+        # Sept 11 event). Junk in = junk minted. When the guard is ON and a
+        # hard cap is active, the MINTING producers (the ones that create new
+        # items from raw emails: completeness pass, pdf/portal pointers,
+        # party-invite / camp-guide / camp-transport / camp-date /
+        # camp-extraction-fallback recovery, first-session marking) see only
+        # the emails that a batch successfully parsed this run. Producers
+        # that only enrich/guard already-extracted items (theme-day snap,
+        # routing, availability/community-news guards, group scope, dedup)
+        # keep the full list. Flag OFF or healthy = _mint_emails IS emails,
+        # byte-identical. Fail-open: any error here falls back to no fence.
+        _mint_emails = emails
+        try:
+            import ai_health as _ai_health
+            if _ai_health.guard_enabled() and _ai_health.is_hard_capped():
+                _unparsed_ids = {i for i in (getattr(
+                    self, '_dropped_email_ids', None) or []) if i}
+                if _unparsed_ids:
+                    _kept_for_mint = []
+                    for _em in (emails or []):
+                        if (isinstance(_em, dict)
+                                and _em.get('id') in _unparsed_ids):
+                            print(f"[ai-outage] fallback minting skipped "
+                                  f"(AI hard-capped): "
+                                  f"{(_em.get('subject') or '')[:50]}")
+                        else:
+                            _kept_for_mint.append(_em)
+                    _mint_emails = _kept_for_mint
+        except Exception as _ao_e:      # noqa: BLE001
+            print(f"[ai-outage] mint fence skipped (non-fatal): {_ao_e}")
+            _mint_emails = emails
+
         # ============ COMPLETENESS — exhaustive second-pass ============
         # Multi-item emails (teacher "this week" updates, camp emails, long
         # newsletters) make the regular parse pass SAMPLE — it grabs one
@@ -5425,7 +5488,7 @@ class ClaudeParser:
         # miscount but not this root cause).
         try:
             comp_events, comp_actions = [], []
-            for email in emails:
+            for email in _mint_emails:
                 if (not getattr(self, 'user_submitted', False)
                         and self._looks_like_multi_item(email)):
                     res = self._extract_completeness_items(email)
@@ -5451,7 +5514,7 @@ class ClaudeParser:
         # after the completeness pass so a PDF that DID yield text isn't
         # double-covered; deterministic, no AI, no dates minted.
         try:
-            _ptrs = synthesize_pdf_pointer_items(all_results, emails)
+            _ptrs = synthesize_pdf_pointer_items(all_results, _mint_emails)
             if _ptrs:
                 print(f"[parser] +{len(_ptrs)} scanned-PDF pointer item(s)")
         except Exception as e:
@@ -5465,7 +5528,7 @@ class ClaudeParser:
         # no-date-minting shape as the scanned-PDF pointer; a portal email WITH
         # an in-body date is left to the normal STEP-1 extraction path.
         try:
-            _pptrs = synthesize_portal_pointer_items(all_results, emails)
+            _pptrs = synthesize_portal_pointer_items(all_results, _mint_emails)
             if _pptrs:
                 print(f"[parser] +{len(_pptrs)} portal-post pointer item(s)")
         except Exception as e:
@@ -5482,7 +5545,7 @@ class ClaudeParser:
         #    other event.
         try:
             recovered = recover_party_invite_events(
-                all_results, emails,
+                all_results, _mint_emails,
                 known_children=getattr(self, 'known_children', None))
             if recovered:
                 print(f"[parser] recovered {len(recovered)} party event(s) from invites")
@@ -5515,7 +5578,7 @@ class ClaudeParser:
         #     every camp family. Dedups vs the general parser's output.
         try:
             cg = recover_camp_guide_events(
-                all_results, emails,
+                all_results, _mint_emails,
                 known_children=getattr(self, 'known_children', None),
                 client=getattr(self, 'client', None),
                 model=getattr(self, 'model', None),
@@ -5553,7 +5616,7 @@ class ClaudeParser:
                     pass
             _anchors = _build_camp_anchors(getattr(self, 'known_children', None), _cands)
             ct = recover_camp_transportation_events(
-                all_results, emails,
+                all_results, _mint_emails,
                 known_children=getattr(self, 'known_children', None),
                 camp_anchors=_anchors,
                 authoritative_only=(not _in_allow),
@@ -5572,7 +5635,7 @@ class ClaudeParser:
         #     cue. Runs for ALL users (camp emails only); commerce dates skipped.
         try:
             cd = recover_camp_dates(
-                all_results, emails,
+                all_results, _mint_emails,
                 known_children=getattr(self, 'known_children', None),
                 detected_camp_domains=_detected_camp_domains)
             if cd:
@@ -5591,7 +5654,7 @@ class ClaudeParser:
         if _camp_extraction_fallback_enabled():
             try:
                 cf = recover_camp_dates_fallback(
-                    all_results, emails,
+                    all_results, _mint_emails,
                     known_children=getattr(self, 'known_children', None),
                     detected_camp_domains=_detected_camp_domains)
                 if cf:
@@ -5624,7 +5687,7 @@ class ClaudeParser:
         #     passes so a camp email that already produced a first-day event is
         #     skipped whole (camp stays byte-identical). Flag off = no-op.
         try:
-            fsx = mark_first_sessions(all_results, emails)
+            fsx = mark_first_sessions(all_results, _mint_emails)
             if fsx:
                 print(f"[parser] minted {len(fsx)} first-session event(s)")
         except Exception as e:
@@ -7004,6 +7067,11 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                 ev['_extracted_via'] = 'newsletter_pass'
             return events
         except Exception as e:
+            try:
+                import ai_health as _ai_health
+                _ai_health.record_hard_cap(e)
+            except Exception:
+                pass
             print(f"  [newsletter pass] error: {e}")
             return []
 
@@ -7226,6 +7294,11 @@ Return ONLY the JSON object. No commentary."""
                 _stamp(a)
             return {'events': events, 'action_items': actions}
         except Exception as e:
+            try:
+                import ai_health as _ai_health
+                _ai_health.record_hard_cap(e)
+            except Exception:
+                pass
             print(f"  [completeness pass] error: {e}")
             return {'events': [], 'action_items': []}
 
@@ -9711,7 +9784,12 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             # blocks, 2026-06-28 Frances incident). NEVER surface raw model text
             # to the customer — fall back to the deterministic summary.
             return {'summary': self._generate_simple_summary(results)}
-        except Exception:
+        except Exception as e:
+            try:
+                import ai_health as _ai_health
+                _ai_health.record_hard_cap(e)
+            except Exception:
+                pass
             # Fallback to simple summary on any API/parse error
             return {'summary': self._generate_simple_summary(results)}
 
@@ -11595,6 +11673,11 @@ Answer:"""
             # YES or UNSURE or anything weird → keep
             return True
         except Exception as e:
+            try:
+                import ai_health as _ai_health
+                _ai_health.record_hard_cap(e)
+            except Exception:
+                pass
             print(f"[verifier] error verifying {title!r} on {date_str}: {e}")
             return True  # fail-open
 
