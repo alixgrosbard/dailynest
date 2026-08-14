@@ -1,9 +1,10 @@
 # The digest that actually works
 
 **Date:** 2026-08-14 (compressed timeline; founder agreed the deltas)
-**Status:** executing. Wiring is in this branch. Shadows need
-`ONESHOT_SHADOW_ENABLED=1` after deploy (friends keep the old digest;
-you get their 2.0 copies). Live engine stays off until you say go.
+**Status:** executing, waiting on ONE batched deploy. Do not
+trigger_deploy. Shadows need `ONESHOT_SHADOW_ENABLED=1` in that same
+release (friends keep the old digest; you get their 2.0 copies). Live
+engine stays off until you say go.
 **This file wins** for digest architecture. CRM and Postgres stay in
 `docs/GO_FORWARD_2026-08.md`.
 

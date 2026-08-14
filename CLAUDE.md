@@ -291,23 +291,44 @@ written here — the count has grown three times without this line being updated
 
 ## How deploys work
 
-**DEPLOYS ARE MANUAL (founder call 2026-07-29). Pushing to `main` ships nothing.**
-`render.yaml` sets `autoDeploy: false` on the web service. Changes accumulate on `main` and are
-released in one deliberate overnight deploy, so live ad traffic never meets a mid-day restart and
-several concurrent sessions pushing does not mean several restarts. Release via the Render
-dashboard, Manual Deploy.
+**BATCHED. MANUAL. NOT AFTER EVERY MERGE (founder, 2026-08-14).**
 
-**THIS MEANS: a merged fix is NOT live until someone deploys it.** Never call something "live"
-because it was pushed. `curl https://dailynest.io/health` returns the deployed commit SHA — check
-it against `git rev-parse origin/main` before reporting anything as shipped to customers. It is
-routine for prod to run hours behind `main`; that is the policy working, not a fault.
+The site has a disk, so every deploy stops the live box before the new
+one starts. The site is down for ~90 seconds each time. Tonight
+2026-08-14 other agents called the Render deploy API after almost every
+commit (`trigger: api`) — a dozen restarts before 6am. That is the
+failure mode. Stop it.
 
-One thing not yet established: whether saving an env var in the Render dashboard (which restarts
-the service) redeploys the running commit or picks up the branch tip. If you flip a flag, re-check
-`/health` afterward rather than assuming.
+**What is already set in Render (do not flip it back on):**
+- Web service `DailyNest` (`srv-d5m2rpn5r7bs73csaq00`): `autoDeploy: no`,
+  `autoDeployTrigger: off`. Pushing to `main` does **not** deploy.
+- `render.yaml` already has `autoDeploy: false` on the web service.
 
-Cron services re-run their build on the next scheduled run. There is no staging environment. Test
-locally first.
+**What every agent must do:**
+- Merge and push. Do **not** call `trigger_deploy`. Do **not** click
+  Manual Deploy. Do **not** save a Render env var "just to ship a flag"
+  unless the founder asked for that one flip — saving an env var also
+  restarts the box.
+- Changes pile up on `main`. One release, when she says so, usually
+  overnight: Dashboard → DailyNest → Manual Deploy. That one click
+  ships the whole pile. One downtime window, not twelve.
+
+**THIS MEANS: a merged fix is NOT live until that batched deploy.**
+Never call something "live" because it was pushed. `curl
+https://dailynest.io/health` returns the deployed commit SHA — check it
+against `git rev-parse origin/main`. Prod running hours behind `main`
+is the policy working.
+
+One thing not yet established: whether saving an env var in the Render
+dashboard (which restarts the service) redeploys the running commit or
+picks up the branch tip. If you flip a flag, re-check `/health`
+afterward rather than assuming. Prefer flipping flags in the same
+batched deploy as the code that reads them.
+
+Cron services rebuild on their next scheduled run when auto-deploy is
+on for that cron. Cron rebuilds do **not** take dailynest.io down. The
+web service is the one that does. There is no staging. Test locally
+first.
 
 ## Notion logging protocol — after every meaningful change
 

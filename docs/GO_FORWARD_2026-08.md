@@ -38,7 +38,7 @@ Everything else waits. That includes Sonnet 5 bake-offs, new judge ramps, sender
 ### The product, as it runs today
 
 - Flask app in one file (`web_server.py`), one gunicorn worker, SQLite on a Render disk at `/var/data/dailynest.db`.
-- Deploys are manual (`autoDeploy: false`). A merged fix is not live until someone clicks Deploy. Confirmed: live commit equals `main` as of this writing.
+- Deploys are **batched and manual**. `autoDeploy` is already off on the web service. Pushing to `main` does not take the site down. Calling the Render deploy API after every merge does — that is what made the site "always down" on 2026-08-14 (a dozen `trigger: api` restarts before 6am). Agents must not `trigger_deploy`. One Manual Deploy when the founder says so. Saving an env var also restarts the box, so flag flips ride in the same batch as the code.
 - A Render disk can mount to only one instance. Render must stop the old copy before starting the new one. `healthCheckPath: /health` and `--graceful-timeout 600` shorten the bad window. They do not remove it. True zero-downtime requires leaving that disk.
 - Customer lifecycle email is paused (`CRM_EMAILS_PAUSED`, on by default since 2026-07-28). Digests still send. Abandoned-billing and incomplete-onboarding rescues still send. The five-email nurture and the seasonal blast do not.
 - Trial is 30 days. The old nurture was written for 14. The CRM redesign (`docs/CRM_REDESIGN_2026-07.md`) already names this and is waiting on founder go.
