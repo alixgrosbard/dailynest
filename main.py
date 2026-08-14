@@ -4009,6 +4009,30 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 except Exception as _e:
                     print(f"[civic-content] pass skipped (non-fatal): {_e}")
 
+                # (B4.7) Provenance floor (provenance_floor.py) — the
+                # deterministic no-AI "prove it belongs" check, born from the
+                # 2026-08-12 Anthropic spend-cap brownout: with every model
+                # call failing 400, the classifier failed open and junk (a
+                # U-Haul quote, a newspaper salary article, a tech
+                # newsletter, another app's "your daily digest has arrived")
+                # shipped as kid events, some mis-attributed to real kids.
+                # Every item must connect to a known child, school, camp,
+                # activity/program/keyword, a watched sender, or content the
+                # parent forwarded/texted; anything else is unproven. Same
+                # recoverable shape as B4/B4.6 (reason 'unproven' -> Hidden
+                # footer, one tap back), same shadow-first discipline:
+                # PROVENANCE_FLOOR_ENABLED defaults OFF, so until flipped
+                # this logs what it WOULD hide and hides nothing. The shadow
+                # always runs (pure regex, cheap). Fail-open: any error
+                # leaves parsed_data as-is.
+                try:
+                    import provenance_floor as _pfl
+                    _pfl.apply_floor(db, user_id, user.get('email'),
+                                     parsed_data,
+                                     enforce=_pfl.floor_enabled())
+                except Exception as _e:
+                    print(f"[provenance-floor] pass skipped (non-fatal): {_e}")
+
                 # (B4.5) Camp week-authority contradiction guard (Aug 1 punch
                 # list Fix 2, allisonrothbart). A camp-wide weekly newsletter
                 # ("Week 6 Spirit Day") stamps its OWN season week-count onto
@@ -4356,12 +4380,18 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # autofix off = no pre-pass here; the gate does its own single
         # review call with zero mutations. Fully fail-open: any error leaves
         # parsed_data untouched and the send proceeds unchanged.
+        # 2026-08-14: AI_REVIEW_ALL_DIGESTS_ENABLED (default OFF) widens the
+        # SAME pass to every digest send — the two first-digest flags stay
+        # prerequisites, so the predicate is (first-digest sentinel OR the
+        # all-digests flag) AND review AND autofix. Off = byte-identical
+        # first-digest-only behavior. One model call per send when on. The
+        # predicate lives in digest_safety_gate.should_run_pre_render_review
+        # so the gating logic is testable in one place.
         try:
             import digest_safety_gate as _fdai
-            if (getattr(sender, '_first_digest_gate_trigger_source', None)
-                    == _fdai.FIRST_DIGEST_SENTINEL
-                    and _fdai.first_digest_ai_review_enabled()
-                    and _fdai.first_digest_ai_autofix_enabled()):
+            if _fdai.should_run_pre_render_review(
+                    getattr(sender, '_first_digest_gate_trigger_source',
+                            None)):
                 _fdai.run_first_digest_review_with_autofix(
                     db, user_id, sender, parsed_data, len(emails),
                     user_email=user_email)
