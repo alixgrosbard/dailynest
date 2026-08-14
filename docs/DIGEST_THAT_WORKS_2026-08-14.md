@@ -353,6 +353,72 @@ The speed-up is parallel work, not skipped safety.
 
 ---
 
+## 5b. Execution order — founder GO, 2026-08-14 (Cursor executes)
+
+The founder said go. The plan above is final (May-1-anchored deep
+scan rule accepted). Build order:
+
+### 1. The founder's digest first
+
+Wire the Day 1–3 switch exactly as §5 specifies (per-account
+allowlist, Remember block per §4 including future-dated stored items
+and preference sentences, conservation net, persist into existing
+tables, fail-closed, no promoter tower / B4.x / render-time mutation
+on this path). First stored preference sentence for her account:
+household staffing / childcare hiring never appears in the digest
+(founder, 2026-08-14). Her account flips to the live morning send
+when she says go after reading her Hour 0 / shadow output.
+
+### 2. Shadow duplicates for four friendlies — deliverable to the
+founder ONLY
+
+Founder instruction, verbatim intent: run Digest 2.0 duplicates for
+**jpkafenbaum, beckykatzdavis, samantharappaport, lcfreeman** (resolve
+full addresses from the users table) **that only send to Alix**, while
+those four customers keep receiving their usual pipeline digests,
+completely untouched.
+
+Hard rules for the shadow run:
+
+- **Delivery:** the 2.0 version goes to `alixgrosbard@gmail.com` and
+  NOWHERE else. Subject must be unmistakably a shadow, e.g.
+  `[2.0 shadow — beckykatzdavis] <normal subject voice>`, so it can
+  never be confused with her own digest or theirs.
+- **Zero customer-visible change:** their real pipeline digest sends
+  exactly as today, same schedule, same content. The shadow run must
+  not delay, alter, or replace it.
+- **Read-only against their data:** the shadow generation reads their
+  mail window and their stored items but **persists NOTHING** to
+  their `pending_events` / `action_items` / dismissals — no shadow
+  rows, no dedup pollution, no processed_emails writes. Log the run
+  and its cost; store the rendered HTML somewhere admin-visible if
+  useful, but their customer-facing state is untouchable.
+- **Same template** (the format is pinned in §4.7): the shadow renders
+  through the real v2 renderer so Alix compares like with like —
+  identical layout, different brain.
+- **Timing:** generate at (or shortly after) each friendly's normal
+  digest hour so the comparison is same-morning, same-window.
+- **Cost:** ~4 × $0.10–0.50/day. Log per-run spend under a dedicated
+  caller name so it is separable in `claude_calls`.
+
+These four are the founder's named friendlies; shadows go only to the
+founder (who already receives their digest content in QA reports).
+If any of the four asks to opt out, drop them from the list, no
+questions.
+
+### 3. What Alix reads for the go/no-go
+
+For each shadow morning: did 2.0 miss a real kid item their real
+digest had (memory or Gather gap — fix inputs); did 2.0 carry junk
+their real digest also carried (both brains fail — fine, note it);
+did 2.0 drop junk their real digest showed (the win); wrong-kid
+claims (the Meg bar — a prompt fix, never a promoter). When a
+friendly's shadows read clean for a few mornings, that friendly is a
+cutover candidate per §5 Day 3–7 — still the founder's call,
+per-account.
+
+---
+
 ## 6. Why people pay $240
 
 A tab does not have memory, continuity, 7am to both parents, a Hidden
