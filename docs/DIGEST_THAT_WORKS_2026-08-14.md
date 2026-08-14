@@ -1,7 +1,9 @@
 # The digest that actually works
 
 **Date:** 2026-08-14 (compressed timeline; founder agreed the deltas)
-**Status:** the plan. Spend cap raised. Oneshot live. Hour 0 is a URL.
+**Status:** executing. Wiring is in this branch. Shadows need
+`ONESHOT_SHADOW_ENABLED=1` after deploy (friends keep the old digest;
+you get their 2.0 copies). Live engine stays off until you say go.
 **This file wins** for digest architecture. CRM and Postgres stay in
 `docs/GO_FORWARD_2026-08.md`.
 
@@ -373,8 +375,9 @@ when she says go after reading her Hour 0 / shadow output.
 founder ONLY
 
 Founder instruction, verbatim intent: run Digest 2.0 duplicates for
-**jpkafenbaum, beckykatzdavis, samantharappaport, lcfreeman** (resolve
-full addresses from the users table) **that only send to Alix**, while
+**jpkafenbaum@gmail.com, beckykatzdavis@gmail.com,
+samanthasrappaport@gmail.com, lcfreeman@gmail.com** (the account is
+`samanthasrappaport`, not `samantharappaport`) **that only send to Alix**, while
 those four customers keep receiving their usual pipeline digests,
 completely untouched.
 
