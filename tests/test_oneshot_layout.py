@@ -67,8 +67,15 @@ def _parsed():
             'gmail_id': 'msg-gym',
         }],
         'action_items': [{
-            'task': 'Reply to Shana about a playdate',
+            'task': 'Watch for Ramapo early enrollment',
             'deadline': None,
+            'child': 'Jack',
+            'parent_actionable': 1,
+            'source_subject': 'Ramapo',
+            'gmail_id': 'msg-watch',
+        }, {
+            'task': 'Reply to Shana about a playdate',
+            'deadline': '2026-08-21',
             'child': 'Lucie',
             'parent_actionable': 1,
             'source_subject': 'Shana',
@@ -78,7 +85,6 @@ def _parsed():
             'deadline': '2026-08-15',
             'child': 'Lucie',
             'parent_actionable': 1,
-            'related_event_title': 'Family Funday at Dan and Nehas',
             'gmail_id': 'msg-paperwork',
         }],
         'schedule_changes': [],
@@ -96,6 +102,7 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         assert 'Family Funday at Dan and Nehas' in html
         assert 'Shining Starz gymnastics class' in html
         assert 'Reply to Shana about a playdate' in html
+        assert 'Watch for Ramapo early enrollment' in html
         # Nested "To do:" subtitle under an event row = wrong buttons.
         assert 'To do:</span>' not in html
         camp = html.lower().find('camp birchwood')
@@ -106,24 +113,27 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
             onlist = html.lower().find('>to do')
         shana = html.lower().find('reply to shana')
         paper = html.lower().find('submit smns')
+        watch = html.lower().find('watch for ramapo')
         assert camp != -1 and funday != -1 and gym != -1
         assert onlist != -1 and shana != -1
-        assert paper != -1
-        # Today, then later events, THEN the to-do list — never in between.
-        assert camp < funday < gym < onlist
-        assert onlist < shana
-        assert onlist < paper
-        # 7am event buttons, not Open / Did it on calendar rows.
-        assert '+ Calendar' in html
-        assert 'See email' in html
-        cal_at = html.find('+ Calendar')
-        did_it = html.lower().find('did it')
-        if did_it != -1:
-            assert cal_at < did_it
-        # Dated homework is still a to-do (Open / checkbox), not another
-        # calendar row with + Calendar under Later.
+        assert paper != -1 and watch != -1
+        # Calendar first (today, tomorrow, later), then the undated list.
+        assert camp < paper < funday < shana < gym < onlist
+        assert onlist < watch
+        # Dated homework stays on the calendar with + Calendar, like
+        # "Reply to Shana" on Alix's 7am Later section. That is the
+        # format, not a bug.
+        cal_html = html[:onlist]
+        assert '+ Calendar' in cal_html
+        assert 'See email' in cal_html
+        assert 'Submit SMNS required paperwork' in cal_html
+        assert 'Reply to Shana about a playdate' in cal_html
+        assert 'Watch for Ramapo early enrollment' not in cal_html
+        # Undated standing tasks only: Open, not + Calendar.
         todo_html = html[onlist:]
-        assert 'Submit SMNS required paperwork' in todo_html
+        assert 'Watch for Ramapo early enrollment' in todo_html
+        assert 'Reply to Shana about a playdate' not in todo_html
+        assert 'Submit SMNS required paperwork' not in todo_html
         assert '+ Calendar' not in todo_html
         assert re.search(r'>Open( form)?<|>RSVP<', todo_html, re.I)
     finally:
