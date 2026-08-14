@@ -7,8 +7,8 @@ list truly has nothing due today or tomorrow, and never with phantom
 plain text carried a today event the HTML never rendered.
 
 Pins:
-  - compose_subject_voice can never emit the quiet next-up ("All clear")
-    voice while a TODAY candidate exists (pure-level structural pin);
+  - compose_subject_voice can never emit "All clear" (founder 2026-08-14:
+    the quiet next-up headline is deleted, empty today or not);
   - with TRUTH_LIST_TEXT_ENABLED on and an EMPTY survivor set, subject
     candidates are empty: no bucket fallback can resurrect a phantom
     "next up" item (the exact U-Haul shape);
@@ -54,6 +54,11 @@ class ComposeVoiceNeverLies(unittest.TestCase):
         subj = compose_subject_voice([cand, FUTURE_JUNK], ['Jack'], NOW)
         if subj is not None:
             self.assertFalse(subj.lower().startswith('all clear'), subj)
+
+    def test_empty_today_never_says_all_clear_either(self):
+        # Founder 2026-08-14: the phrase is gone even on a quiet day.
+        subj = compose_subject_voice([FUTURE_JUNK], ['Emmie'], NOW)
+        self.assertTrue(subj is None or 'all clear' not in subj.lower(), subj)
 
     def test_no_candidates_yields_no_voice_subject_at_all(self):
         # An empty candidate list must return None (caller uses non-item

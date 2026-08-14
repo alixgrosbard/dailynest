@@ -6476,6 +6476,10 @@ class DigestSender:
             kids = self._v2_registered_kid_first_names()
             now_local = self._v2_now_local()
             subject = _sv.compose_subject_voice(candidates, kids, now_local)
+            # Founder 2026-08-14: "All clear today" headlines are done.
+            if subject and 'all clear' in subject.lower():
+                print('[subject-voice] dropped banned all-clear headline')
+                subject = None
             if not subject:
                 return (None, None)
             # Preheader companion: the next survivors, excluding the one whose

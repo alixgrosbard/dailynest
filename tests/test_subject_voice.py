@@ -135,10 +135,12 @@ def test_multi_today_two_actionable():
     assert s == '2 things need you today'
 
 
-def test_quiet_when_today_empty_and_next_not_composable():
+def test_quiet_when_today_empty_bows_out_to_mechanical():
+    # Founder 2026-08-14: no more "All clear today" headlines. Empty today
+    # with a future event returns None so "Coming up:" can lead.
     s = _voice([_item(kind='event', text='Swim lessons at the Y',
                       child_name='Jack', date=FRI)])
-    assert s == 'All clear today. Next up: Swim lessons at the Y Friday'
+    assert s is None
 
 
 # --------------------------------------------------------------------------- #
@@ -217,10 +219,12 @@ def test_seven_days_out_gets_explicit_date():
     assert s == 'Jack has Spirit Day on Monday, Jul 13'
 
 
-def test_far_future_quiet_next_up_carries_explicit_date():
+def test_far_future_empty_today_bows_out_not_all_clear():
     s = _voice([_item(kind='event', text='Swim lessons at the Y',
                       child_name='Jack', date='2026-07-24')])
-    assert s == 'All clear today. Next up: Swim lessons at the Y Friday, Jul 24'
+    assert s is None
+    if s:
+        assert 'all clear' not in s.lower()
 
 
 # --------------------------------------------------------------------------- #
@@ -230,7 +234,7 @@ def test_far_future_quiet_next_up_carries_explicit_date():
 # body narrative said "Next up: Magic Show on July 29" — the first COMPOSABLE
 # future item won regardless of date. The future bucket now composes only
 # items on the EARLIEST upcoming date; if those fit no template, the voice
-# bows out (quiet line / mechanical lever), which always names the soonest.
+# bows out (None / mechanical lever), which always names the soonest.
 
 def test_far_theme_day_never_beats_nearer_uncomposable_event():
     now = _dt.datetime(2026, 7, 18, 7, 0)
@@ -240,8 +244,10 @@ def test_far_theme_day_never_beats_nearer_uncomposable_event():
          _item(text='Ramapo Camp Office: Theme Day, Tie-Dye Day (Week 7)',
                child_name='Jack, Lucie', date='2026-08-13')],
         ['Jack', 'Lucie'], now)
-    assert s == 'All clear today. Next up: Magic Show Wednesday, Jul 29'
-    assert 'Aug 13' not in s
+    # Founder 2026-08-14: no "All clear today" even when the soonest
+    # future item is uncomposable. Mechanical lever names it instead.
+    assert s is None
+    assert s is None or 'Aug 13' not in (s or '')
 
 
 def test_soonest_theme_day_still_composes():
@@ -291,6 +297,21 @@ def test_payment_subject_never_contains_a_dollar_amount():
     assert s is not None
     assert '$' not in s
     assert '1,250' not in s and '1250' not in s
+
+
+def test_no_composed_subject_says_all_clear():
+    # Founder 2026-08-14: the phrase is gone, quiet day or not.
+    cases = [
+        [_item(kind='event', text='Swim lessons at the Y',
+               child_name='Jack', date=FRI)],
+        [_item(kind='event', text='Family Funday at Dan & Neha\'s',
+               child_name='Family', date='2026-07-16')],
+        [_item(text='Ramapo Camp Office: Magic Show (Week 5)',
+               child_name='Jack, Lucie', date=FRI)],
+    ]
+    for cands in cases:
+        s = _voice(cands)
+        assert s is None or 'all clear' not in s.lower(), s
 
 
 def test_no_composed_subject_exceeds_65_chars():

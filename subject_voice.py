@@ -33,7 +33,10 @@ exclamation marks; no dollar amounts ever):
     closure         "No camp {when}" / "School closed {when}"
     appointment     "{kid}'s {appt} {when}"
     multi_today     "{n} things need you today"   (n>=2 actionable today)
-    quiet           "All clear today. Next up: {thing} {when}"
+
+The quiet "All clear today. Next up: {thing}" template was deleted
+2026-08-14 (founder: no more those headlines). An empty today now
+returns None so the mechanical lever leads with "Coming up:".
 """
 
 from __future__ import annotations
@@ -645,7 +648,8 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
          exactly 1 -> its specific sentence. (The founder amendment: a
          deadline due TODAY may lead when there is no today event.)
       3. Else a tomorrow item (event, then deadline).
-      4. Else, only when today is TRULY empty, the quiet next-up voice.
+      4. Else None — never "All clear today" (founder 2026-08-14). The
+         mechanical lever names the next event with "Coming up:".
     Returns None when nothing classifies confidently — the caller falls back
     to the current subject lever unchanged. ``kids`` is the registered-kid
     list (accepted for the stable signature / future validation); slot values
@@ -725,8 +729,7 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     # 11 days out (which fits no template), so the subject sold Aug 13 while
     # the body narrative said "Next up: ... July 29". If the soonest date's
     # items don't compose, bow out (None) — the mechanical lever names the
-    # soonest item, agreeing with the body — or fall to the quiet line
-    # below, which is also soonest-first now.
+    # soonest item, agreeing with the body. Never "All clear today".
     if future_ann:
         _first_d = (future_ann[0][1].get('date') or '')[:10]
         future_compose = [a for a in future_ann
@@ -748,20 +751,11 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
             if typ in _DEADLINE_TYPES:
                 return sent
 
-    # --- quiet: a genuinely calm near-term -------------------------------
-    # Only when BOTH today and tomorrow are empty and the next thing is a
-    # future EVENT (never a to-do — the subject stays events-only, matching
-    # the mechanical lever). If tomorrow has anything, the mechanical lever's
-    # "Tomorrow: ..." lead is the better voice, so we bow out (None).
-    if not tomorrow_ann and future_ann:
-        rel, it = future_ann[0]
-        if (it.get('kind') or '').strip().lower() in ('event',
-                                                       'schedule_change'):
-            thing = _short_thing(it.get('text'))
-            if thing:
-                s = f"All clear today. Next up: {thing} {_when_word(rel)}"
-                if len(s) <= max_len:
-                    return s
+    # --- empty today: never "All clear today" ----------------------------
+    # Founder 2026-08-14: that headline is done. Bow out so the mechanical
+    # lever leads with "Coming up: {thing}" (or "Tomorrow:") instead of
+    # claiming the day is clear. Item 4b already forbade it when a today
+    # item existed; this forbids the phrase even on a genuinely empty today.
     return None
 
 
