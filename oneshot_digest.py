@@ -49,6 +49,10 @@ VALID_URGENCIES = ('low', 'medium', 'high')
 # past Remember's cap of 40 and the net pasted them anyway.
 CONSERVE_EVENT_HORIZON_DAYS = 0
 CONSERVE_ACTION_HORIZON_DAYS = 14
+# Her 7am digest had 6 to-dos under the calendar. More is a catalog dump.
+ONESHOT_ACTION_CAP = 6
+ONESHOT_TITLE_CHARS = 90
+ONESHOT_BULLET_CHARS = 90
 # Remember may show farther stored events so a May enrollment still
 # surfaces as a candidate (Lucie Sept 2 gymnastics = 19d; Jordan first
 # day of school Sept 10 = 27d). Past this, the model only sees it if
@@ -318,7 +322,9 @@ Return STRICT JSON, nothing else, exactly this shape:
   "summary": "2-3 warm, concrete sentences about what matters right now",
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
-      "child": str, "location": str, "source_subject": str}}
+      "child": str, "location": str,
+      "description": "one short bullet or empty",
+      "source_subject": str}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
@@ -327,20 +333,22 @@ Return STRICT JSON, nothing else, exactly this shape:
 }}
 
 Rules:
-1. Homework first, then these kids' camp / school / activities. Include
-   reply, RSVP, enroll, open a form, submit, schedule, watch-for, and pay
-   — even with no date. Those are the digest. Dated events: today,
-   tomorrow, the next few weeks, and enrolled programs already on the
-   calendar. A signup that opens in six weeks with nothing to do today
-   waits, unless it is already on OPEN TO-DOS. A weekday briefing is
-   usually under 15 rows; cut newsletter events, never homework. One
-   registration = one row, not one row per handbook bullet ("ensure each
-   add-on is selected once" is not an event). Skip a program whose stated
-   age or grade band excludes every registered kid — keep it if ANY kid
-   fits, or if no band is stated. School-wide dates for THESE kids' school
-   stay. Synagogue-/church-wide tickets, weekly e-bulletins, memorial
-   books, and High Holiday admin are not the digest unless they name a
-   specific registered kid's program (preschool class, religious school,
+1. The briefing is the calendar first: today, tomorrow, then later.
+   Under that, a short to-do list (usually 4–6 short lines, not a
+   catalog). Include reply, RSVP, enroll, open a form, submit, schedule,
+   watch-for, and pay — even with no date — as action items, never as
+   extra sentences on an event. Dated events: today, tomorrow, the next
+   few weeks, and enrolled programs already on the calendar. A signup
+   that opens in six weeks with nothing to do today waits, unless it is
+   already on OPEN TO-DOS. A weekday briefing is usually under 15 rows;
+   cut newsletter events, never a real to-do. One registration = one
+   row, not one row per handbook bullet ("ensure each add-on is selected
+   once" is not an event). Skip a program whose stated age or grade band
+   excludes every registered kid — keep it if ANY kid fits, or if no band is stated.
+   School-wide dates for THESE kids' school stay.
+   Synagogue-/church-wide tickets, weekly e-bulletins, memorial books,
+   and High Holiday admin are not the digest unless they name a specific
+   registered kid's program (preschool class, religious school,
    b'nai mitzvah).
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
@@ -354,13 +362,17 @@ Rules:
    entertainment (comedy, galas, auction parties), parent-only volunteer
    screening or support groups, and civic/electoral content unless a
    specific kid is directly involved.
-5. Write titles the way a capable human assistant would: specific and
-   complete ("Soccer team photo day — wear uniform"), never a bare subject
-   line, never 'Fwd:'/'Re:' prefixes, no trailing dates in titles.
+5. Event titles are short headers. Name the school, camp, or program
+   ("Camp Birchwood: last day", not "Last day"). One short context bullet
+   in description — what to prepare, not a paragraph. Action titles are
+   one short line, one action ("Reply to Shana about a playdate"), never
+   steps in parentheses. Never a bare subject line, never 'Fwd:'/'Re:'
+   prefixes, no trailing dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it. Prefer the most recent, most complete version.
-7. An event with an associated to-do (RSVP, sign, pay) appears in BOTH
-   lists: once as the event, once as the action item.
+7. A calendar thing is an event. A thing she has to do is an action
+   item. Put each in its own list. Do not copy the to-do into the event
+   as extra sentences.
 8. Past events (before {today_iso}) only matter if there is still something
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
@@ -371,10 +383,8 @@ Rules:
     STORED ITEMS are candidate facts — include a row if it is still true,
     still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
     was stored.
-12. Name the school, camp, or program in the title when a parent with
-    kids in several places would need it to tell rows apart.
-    "Camp Birchwood: last day", not "Last day". Put a place in location.
-    Never put org A on a title that already names a different school.
+12. Put a place in location. Never put org A on a title that already
+    names a different school.
 
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
@@ -405,6 +415,33 @@ def _extract_json(text):
 # --------------------------------------------------------------------------
 # Normalization into the pipeline's parsed_data shape
 # --------------------------------------------------------------------------
+
+def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
+    """One short line. Cuts a run-on at a natural break. Does not invent words."""
+    t = ' '.join((text or '').split())
+    if len(t) <= int(limit):
+        return t
+    cut = t[:int(limit)]
+    for sep in (', ', '; ', ' (', ' and ', ' — ', ' - ', ' '):
+        i = cut.rfind(sep)
+        if i >= 40:
+            return cut[:i].rstrip(' ,;')
+    return cut.rstrip()
+
+
+def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
+    """Keep the briefing short. Model rows first, then conserved homework."""
+    parsed = parsed or {}
+    actions = [a for a in (parsed.get('action_items') or [])
+               if isinstance(a, dict) and (a.get('task') or '').strip()]
+    if len(actions) <= int(cap):
+        parsed['action_items'] = actions
+        return parsed
+    model = [a for a in actions if not a.get('_conserved')]
+    conserved = [a for a in actions if a.get('_conserved')]
+    parsed['action_items'] = (model + conserved)[:int(cap)]
+    return parsed
+
 
 def _normalize_date(value):
     """ISO YYYY-MM-DD or None. Never invents — anything unparseable is None."""
@@ -461,12 +498,13 @@ def _normalize_parsed(data, children):
         if not title:
             continue
         events.append({
-            'title': title,
+            'title': _shorten_oneshot_line(title),
             'date': _normalize_date(e.get('date')),
             'time': (str(e.get('time') or '')).strip(),
             'child': _normalize_child(e.get('child'), children),
             'location': (str(e.get('location') or '')).strip(),
-            'description': (str(e.get('description') or '')).strip(),
+            'description': _shorten_oneshot_line(
+                e.get('description'), ONESHOT_BULLET_CHARS),
             'source_subject': (str(e.get('source_subject') or '')).strip(),
         })
 
@@ -481,7 +519,7 @@ def _normalize_parsed(data, children):
         if urgency not in VALID_URGENCIES:
             urgency = 'medium'
         action_items.append({
-            'task': task,
+            'task': _shorten_oneshot_line(task),
             'deadline': _normalize_date(a.get('deadline')),
             'child': _normalize_child(a.get('child'), children),
             'urgency': urgency,
@@ -1009,7 +1047,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         if str(pa).strip() not in ('0', '1'):
             pa = 1
         actions.append({
-            'task': task,
+            'task': _shorten_oneshot_line(task),
             'deadline': deadline,
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
             'urgency': 'medium',
@@ -1036,12 +1074,13 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             if any(_titles_match(title, t) for t in existing_event_titles):
                 continue
             events.append({
-                'title': title,
+                'title': _shorten_oneshot_line(title),
                 'date': date,
                 'time': '',
                 'child': (row.get('child_name') or row.get('child') or 'Unknown'),
                 'location': (row.get('location') or '').strip(),
-                'description': (row.get('description') or '').strip(),
+                'description': _shorten_oneshot_line(
+                    row.get('description'), ONESHOT_BULLET_CHARS),
                 'source_subject': (row.get('source_subject') or '').strip(),
                 'source_sender': (row.get('source_sender') or '').strip(),
                 'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
@@ -1282,6 +1321,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         n_model_a = len(parsed.get('action_items') or [])
         parsed = conserve_open_items(
             parsed, open_actions, open_events, as_of=today_iso)
+        parsed = _cap_action_items(parsed)
         n_cons = len(parsed.get('_conserved') or [])
         n_cons_e = sum(1 for c in (parsed.get('_conserved') or [])
                        if c.get('kind') == 'event')
@@ -1419,6 +1459,17 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
     sender = DigestSender(None, base_url, db, user_id=user_id)
     sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
+    # Same layout her 7am digest uses (Today / Tomorrow / Later, then
+    # the short to-do list; Calendar / See email / Hide). Default
+    # '_render_variant is 'prod', which puts On your list BETWEEN
+    # event sections and the wrong buttons under events.
+    try:
+        from digest_sender import resolve_render_variant
+        sender._render_variant = resolve_render_variant(
+            sender._cached_user_email)
+    except Exception:
+        sender._render_variant = 'new'
+    sender._force_todo_surface = True
     # Shadows must not hide/edit the source account. persist=False already
     # skips oneshot writes; this stops the v2 renderer's render_sanity /
     # editor paths from marking stored rows hidden if today-safety

@@ -128,20 +128,25 @@ def test_prompt_rule_block_stays_short():
 def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
     prompt = oneshot_digest.build_oneshot_prompt(
         {'display_name': 'Pat'}, CHILDREN, [], '2026-08-14')
-    assert 'excludes every registered kid' in prompt
-    assert 'keep it if ANY kid' in prompt
-    assert 'fits, or if no band is stated' in prompt
-    assert 'usually under 15 rows' in prompt
-    assert 'handbook bullet' in prompt
-    assert 'stored camp-handbook' in prompt
-    assert 'May-enrolled September' in prompt
-    assert 'signup that opens in six weeks' in prompt
-    assert 'synagogue-wide' in prompt
-    assert 'comedy, galas' in prompt
-    assert 'Homework first' in prompt
-    assert 'OPEN TO-DOS that are still true MUST' in prompt
-    assert 'High Holiday admin' in prompt
-    assert "specific registered kid's program" in prompt
+    flat = ' '.join(prompt.split())
+    assert 'excludes every registered kid' in flat
+    assert 'keep it if ANY kid' in flat
+    assert 'fits, or if no band is stated' in flat
+    assert 'usually under 15 rows' in flat
+    assert '4–6 short lines' in flat
+    assert 'short headers' in flat
+    assert 'short context bullet' in flat
+    assert 'calendar first' in flat
+    assert 'one short line' in flat
+    assert 'handbook bullet' in flat
+    assert 'stored camp-handbook' in flat
+    assert 'May-enrolled September' in flat
+    assert 'opens in six weeks' in flat
+    assert 'synagogue-wide' in flat
+    assert 'comedy, galas' in flat
+    assert 'OPEN TO-DOS that are still true MUST' in flat
+    assert 'High Holiday admin' in flat
+    assert "specific registered kid's program" in flat
     # Folded, not appended as rules 13–20.
     assert '13.' not in prompt.split('EMAILS')[0]
     assert "this week's calendar" not in prompt

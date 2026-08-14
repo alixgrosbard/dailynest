@@ -391,3 +391,32 @@ def test_engine_fail_closed_on_brief_error():
     assert 'error' in result
     db.add_pending_event.assert_not_called()
     db.add_action_item.assert_not_called()
+
+
+def test_shorten_oneshot_line_cuts_run_on_at_a_break():
+    long_title = (
+        'Complete student enrollment form via parent portal '
+        '(add student details, select classes, confirm bus, '
+        'and upload the physical)')
+    short = oneshot_digest._shorten_oneshot_line(long_title, 90)
+    assert len(short) <= 90
+    assert 'Complete student enrollment form via parent portal' in short
+    assert 'upload the physical' not in short
+
+
+def test_cap_action_items_keeps_model_rows_then_conserved():
+    parsed = {
+        'action_items': [
+            {'task': f'Model task {i}', 'parent_actionable': 1}
+            for i in range(4)
+        ] + [
+            {'task': f'Conserved {i}', 'parent_actionable': 1,
+             '_conserved': True}
+            for i in range(5)
+        ],
+    }
+    out = oneshot_digest._cap_action_items(parsed, cap=6)
+    tasks = [a['task'] for a in out['action_items']]
+    assert len(tasks) == 6
+    assert tasks[:4] == [f'Model task {i}' for i in range(4)]
+    assert tasks[4:] == ['Conserved 0', 'Conserved 1']

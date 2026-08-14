@@ -7612,6 +7612,26 @@ class DigestSender:
             f'text-transform:uppercase;margin:{_margin};">{_label}{_count_html}</div>'
         )
 
+    def _v2_undated_section_parts(self, undated_actions, undated_overflow):
+        """HTML fragments for the to-do list. Empty if there are no rows."""
+        parts = []
+        rows = self._v2_render_sorted_rows(undated_actions or [], [])
+        if not rows:
+            return parts
+        if self._is_new_variant():
+            parts.append(self._v2_on_your_list_eyebrow(len(undated_actions)))
+            parts.append(
+                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                f'style="width:100%;border-collapse:collapse;">{rows}</table>')
+            parts.append(self._v2_todo_show_more_link(undated_overflow))
+        else:
+            parts.append(self._v2_eyebrow('On your list'))
+            parts.append(
+                f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+                f'style="width:100%;border-collapse:collapse;">{rows}</table>')
+            parts.append(self._v2_overflow_link(undated_overflow))
+        return parts
+
     def _v2_proof_line_html(self, email_count: int, has_items: bool) -> str:
         """The 'quantify the silence' proof-of-work line (brief item 6), new
         variant only. Renders under the hero on empty/quiet states — the days
@@ -8942,65 +8962,68 @@ class DigestSender:
         # entirely, which lost real information the parent needs ("what
         # do I bring?"). Attaching preserves the info AND removes the
         # duplicate row. Triggered by Rachel Senio's 2026-05-17 digest.
-        actions, events = self._v2_attach_brings_to_events(actions, events)
-        # B-7/B-8: same idea but uses the parser-emitted
-        # related_event_title field instead of word-overlap. Runs after
-        # brings so a "Bring: X" action with related_event_title can't
-        # be claimed twice — brings get nested via the bring helper
-        # first, only non-bring linked actions reach this pass.
-        actions, events = self._v2_attach_linked_actions_to_events(actions, events)
-        # Same-day THEME attach (2026-07-18): a stored dated gear/theme task
-        # nests under a same-day event carrying the same theme token, so
-        # "Bring a white t-shirt for tie-dyeing" can't render beside
-        # "Tie-Dye Day". Render-time on purpose — parse-time synthesis
-        # can't reach rows already in the store.
-        actions, events = self._v2_attach_theme_actions_to_events(actions, events)
-        # Fold an RSVP/sign/register action into its matching event so a party
-        # doesn't render as two near-identical rows (e.g. "RSVP for Charlie's
-        # 4th Birthday Party" action + the "Charlie's 4th Birthday" event —
-        # which Gmail then collapses to a "•••" trimmed-content row). Conservative
-        # match: same date + same effective kid + title-core word overlap.
-        actions, events = self._v2_attach_rsvp_actions_to_events(actions, events)
-        # CLASS 5 (CANCELLATION_COMPANION_FOLD, default OFF): fold a companion
-        # action into a same-source, same/adjacent-day, same-kid CANCELLATION /
-        # schedule-change event so 'Lesson cancelled' + 'Confirm attendance...'
-        # render as ONE card (cancellation leads, action folds as the action
-        # line). Runs after the RSVP attach so a genuine RSVP-to-event pairing is
-        # claimed first. Flag OFF -> no-op.
-        actions, events = self._v2_fold_cancellation_companion(actions, events)
-        # Event clustering (Bug 2). For users on
-        # EVENT_CLUSTER_ALLOWLIST, collapse 2+ same-day same-theme
-        # same-school events into a single virtual event with a "from
-        # N source emails" badge. The cluster only runs WITHIN this
-        # section's events (today / rest-of-week / coming-up), not
-        # across sections — different action contexts.
-        events = self._v2_apply_event_clustering(events or [])
-        # CROSS-BIN INSTRUCTION DEDUP (FIX 1, INSTRUCTION_CROSS_DEDUP default
-        # OFF): a single instruction extracted as BOTH an event and an action
-        # (rain jacket 4x) would render as an event row + fold sub-line + To-do.
-        # Runs FIRST — before the folds — so the duplicate is removed in-memory
-        # once and can't be re-surfaced as a fold sub-line. DB rows untouched.
-        actions, events = self._v2_dedup_cross_bin_instructions(actions, events)
-        # CROSS-BIN HONOREE FOLD (2026-06-11): same-day rows about one party
-        # from BOTH bins nest under the true party event. Runs HERE — at
-        # section render, after every bucket-time filter, dedup, and the
-        # today-safety re-injection — because the action-side fold in
-        # _v2_bucket_items runs too early to see re-injected store rows and
-        # never sees the events bin at all (the five-row Benny digest).
-        actions, events = self._v2_fold_honoree_cross_bin(actions, events)
-        # CAMP FIRST-DAY CROSS-BIN FOLD (2026-06-11 pm): same-date, same-camp
-        # first-day-prep rows from BOTH bins nest under one "First day of
-        # camp" event parent with restatement-deduped sub-lines (the triple
-        # Ramapo Jun-29 digest). Runs AFTER the honoree fold so party rows
-        # are already claimed — the camp bucket can never eat them.
-        actions, events = self._v2_fold_camp_firstday_cross_bin(
-            actions, events, getattr(self, '_cached_user_email', '') or '')
-        # GENERAL SAME-SOURCE SAME-DAY FOLD (2026-06-12): the step-back that
-        # replaces shape-specific whack-a-mole. Runs LAST so the two specific
-        # folds above take precedence (their parents are exempt); any
-        # remaining pile of >= 4 same-day rows from ONE source email renders
-        # as one parent row with full-text sub-lines.
-        actions, events = self._v2_fold_same_source_day(actions, events)
+        # 2.0 shadows: to-dos stay in the list, not nested under events as
+        # a "To do:" line with the wrong buttons. Old engine unchanged.
+        if not getattr(self, '_oneshot_read_only', False):
+            actions, events = self._v2_attach_brings_to_events(actions, events)
+            # B-7/B-8: same idea but uses the parser-emitted
+            # related_event_title field instead of word-overlap. Runs after
+            # brings so a "Bring: X" action with related_event_title can't
+            # be claimed twice — brings get nested via the bring helper
+            # first, only non-bring linked actions reach this pass.
+            actions, events = self._v2_attach_linked_actions_to_events(actions, events)
+            # Same-day THEME attach (2026-07-18): a stored dated gear/theme task
+            # nests under a same-day event carrying the same theme token, so
+            # "Bring a white t-shirt for tie-dyeing" can't render beside
+            # "Tie-Dye Day". Render-time on purpose — parse-time synthesis
+            # can't reach rows already in the store.
+            actions, events = self._v2_attach_theme_actions_to_events(actions, events)
+            # Fold an RSVP/sign/register action into its matching event so a party
+            # doesn't render as two near-identical rows (e.g. "RSVP for Charlie's
+            # 4th Birthday Party" action + the "Charlie's 4th Birthday" event —
+            # which Gmail then collapses to a "•••" trimmed-content row). Conservative
+            # match: same date + same effective kid + title-core word overlap.
+            actions, events = self._v2_attach_rsvp_actions_to_events(actions, events)
+            # CLASS 5 (CANCELLATION_COMPANION_FOLD, default OFF): fold a companion
+            # action into a same-source, same/adjacent-day, same-kid CANCELLATION /
+            # schedule-change event so 'Lesson cancelled' + 'Confirm attendance...'
+            # render as ONE card (cancellation leads, action folds as the action
+            # line). Runs after the RSVP attach so a genuine RSVP-to-event pairing is
+            # claimed first. Flag OFF -> no-op.
+            actions, events = self._v2_fold_cancellation_companion(actions, events)
+            # Event clustering (Bug 2). For users on
+            # EVENT_CLUSTER_ALLOWLIST, collapse 2+ same-day same-theme
+            # same-school events into a single virtual event with a "from
+            # N source emails" badge. The cluster only runs WITHIN this
+            # section's events (today / rest-of-week / coming-up), not
+            # across sections — different action contexts.
+            events = self._v2_apply_event_clustering(events or [])
+            # CROSS-BIN INSTRUCTION DEDUP (FIX 1, INSTRUCTION_CROSS_DEDUP default
+            # OFF): a single instruction extracted as BOTH an event and an action
+            # (rain jacket 4x) would render as an event row + fold sub-line + To-do.
+            # Runs FIRST — before the folds — so the duplicate is removed in-memory
+            # once and can't be re-surfaced as a fold sub-line. DB rows untouched.
+            actions, events = self._v2_dedup_cross_bin_instructions(actions, events)
+            # CROSS-BIN HONOREE FOLD (2026-06-11): same-day rows about one party
+            # from BOTH bins nest under the true party event. Runs HERE — at
+            # section render, after every bucket-time filter, dedup, and the
+            # today-safety re-injection — because the action-side fold in
+            # _v2_bucket_items runs too early to see re-injected store rows and
+            # never sees the events bin at all (the five-row Benny digest).
+            actions, events = self._v2_fold_honoree_cross_bin(actions, events)
+            # CAMP FIRST-DAY CROSS-BIN FOLD (2026-06-11 pm): same-date, same-camp
+            # first-day-prep rows from BOTH bins nest under one "First day of
+            # camp" event parent with restatement-deduped sub-lines (the triple
+            # Ramapo Jun-29 digest). Runs AFTER the honoree fold so party rows
+            # are already claimed — the camp bucket can never eat them.
+            actions, events = self._v2_fold_camp_firstday_cross_bin(
+                actions, events, getattr(self, '_cached_user_email', '') or '')
+            # GENERAL SAME-SOURCE SAME-DAY FOLD (2026-06-12): the step-back that
+            # replaces shape-specific whack-a-mole. Runs LAST so the two specific
+            # folds above take precedence (their parents are exempt); any
+            # remaining pile of >= 4 same-day rows from ONE source email renders
+            # as one parent row with full-text sub-lines.
+            actions, events = self._v2_fold_same_source_day(actions, events)
         items = []
         for a in actions or []:
             key = ((a.get('deadline') or '')[:16]) or '9999'
@@ -22364,6 +22387,14 @@ class DigestSender:
         elif os.environ.get('TODO_LIST_ENABLED', '').strip().lower() not in (
                 '1', 'true', 'yes', 'on'):
             undated_actions = []
+        if getattr(self, '_oneshot_read_only', False):
+            # 7am bar: events stay in Today / Tomorrow / Later. Homework
+            # is one short list UNDER that. Mixing dated to-dos into
+            # calendar rows puts Open / Did it under events.
+            parked = (list(today_actions) + list(rest_actions)
+                      + list(late_actions) + list(undated_actions))
+            today_actions, rest_actions, late_actions = [], [], []
+            undated_actions = parked
         today_combined = today_actions + today_events
         if len(today_combined) > 15:
             today_combined = today_combined[:15]
@@ -23087,32 +23118,10 @@ class DigestSender:
                 # full timeline instead of dropping it unseen.
                 sections.append(_overflow_link(rest_actions_overflow + rest_events_overflow))
 
-            # Ongoing — standing to-dos with no due date (party RSVPs, forms,
-            # sign-ups). Previously rendered nowhere in v3; each row shows an
-            # 'Ongoing' date label. Surfaced inside the email (no separate
-            # to-do list), so an undated RSVP/form is never silently hidden.
-            # NEW VARIANT (founder design): blue count-bearing 'On your list'
-            # eyebrow, serif to-do titles + contextual buttons per row, NO
-            # tinted band (her design distinguishes via the buttons), and a
-            # 'Show N more →' link when >6. Prod path unchanged (plain eyebrow +
-            # table, byte-identical).
-            _new = self._is_new_variant()
-            v3_undated_rows = self._v2_render_sorted_rows(undated_actions, [])
-            if v3_undated_rows:
-                if _new:
-                    sections.append(
-                        self._v2_on_your_list_eyebrow(len(undated_actions)))
-                    sections.append(
-                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                        f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>')
-                    sections.append(self._v2_todo_show_more_link(undated_overflow))
-                else:
-                    sections.append(self._v2_eyebrow('On your list'))
-                    sections.append(
-                        f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                        f'style="width:100%;border-collapse:collapse;">{v3_undated_rows}</table>'
-                    )
-                    sections.append(_overflow_link(undated_overflow))
+            # Ongoing — standing to-dos with no due date. 7am bar: this
+            # sits UNDER Today / Tomorrow / Later, never between them.
+            sections.extend(self._v2_undated_section_parts(
+                undated_actions, undated_overflow))
 
             # Looking ahead — events beyond this calendar week, INTERLEAVED with
             # far-future to-dos (v3_late_a) and sorted by date, so chronology
@@ -23168,27 +23177,10 @@ class DigestSender:
                     f'style="width:100%;border-collapse:collapse;">{rest_html}</table>'
                 )
                 sections.append(_overflow_link(rest_overflow_count))
-            # Ongoing — undated standing to-dos (mirror of the v3 'Ongoing'
-            # section) so the legacy fallback also surfaces them. Same
-            # new-variant treatment as the v3 path (no band, buttons, show-more).
-            if undated_actions:
-                _new_leg = self._is_new_variant()
-                _legacy_und_rows = self._v2_render_sorted_rows(undated_actions, [])
-                if _legacy_und_rows:
-                    if _new_leg:
-                        sections.append(
-                            self._v2_on_your_list_eyebrow(len(undated_actions)))
-                        sections.append(
-                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                            f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>')
-                        sections.append(self._v2_todo_show_more_link(undated_overflow))
-                    else:
-                        sections.append(self._v2_eyebrow('On your list'))
-                        sections.append(
-                            f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
-                            f'style="width:100%;border-collapse:collapse;">{_legacy_und_rows}</table>'
-                        )
-                        sections.append(_overflow_link(undated_overflow))
+            # Ongoing — undated standing to-dos. 7am bar: under the
+            # calendar, not on top and not between event sections.
+            sections.extend(self._v2_undated_section_parts(
+                undated_actions, undated_overflow))
             # Looking ahead — events beyond this week, interleaved with far-future
             # to-dos (late_actions) and date-sorted, matching the v3 path.
             _la_row_sink.clear()  # a failed v3 attempt may have part-filled it

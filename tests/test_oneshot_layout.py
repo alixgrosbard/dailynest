@@ -1,0 +1,137 @@
+"""2.0 shadows must look like Alix's 7am digest: calendar first, then a short to-do list."""
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime
+from unittest.mock import MagicMock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from database import Database
+from digest_sender import DigestSender
+import oneshot_digest
+
+
+def _sender(tmp):
+    db = Database(db_path=os.path.join(tmp, 'oneshot_layout.db'))
+    uid = db.create_user('alixgrosbard@gmail.com', 'g-oneshot', 'Alix')
+    s = DigestSender(gmail_client=MagicMock(), base_url='https://dailynest.io',
+                     database=db, user_id=uid)
+    s._use_v2_layout = True
+    s._oneshot_read_only = True
+    s._render_variant = 'new'
+    s._force_todo_surface = True
+    try:
+        from zoneinfo import ZoneInfo
+        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0,
+                                         tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0)
+    return s, db, uid
+
+
+def _parsed():
+    return {
+        'summary': 'Camp wraps this week. Funday Sunday.',
+        'events': [{
+            'title': 'Camp Birchwood: last day',
+            'date': '2026-08-14',
+            'time': '',
+            'child': 'Jack',
+            'location': 'Ramapo',
+            'description': 'Pack up cubbies.',
+            'source_sender': 'Ramapo Country Day Camp <camp@example.com>',
+            'source_subject': 'Week 7',
+            'gmail_id': 'msg-camp',
+        }, {
+            'title': 'Family Funday at Dan and Nehas',
+            'date': '2026-08-16',
+            'time': '12:00 PM',
+            'child': 'Jack',
+            'location': '',
+            'description': 'Noon at their house.',
+            'source_sender': 'Dan <dan@example.com>',
+            'source_subject': 'Funday',
+            'gmail_id': 'msg-funday',
+        }, {
+            'title': 'Shining Starz gymnastics class',
+            'date': '2026-09-02',
+            'time': '',
+            'child': 'Lucie',
+            'location': '',
+            'description': 'Fall session starts.',
+            'source_sender': 'Shining Starz <starz@example.com>',
+            'source_subject': 'Fall',
+            'gmail_id': 'msg-gym',
+        }],
+        'action_items': [{
+            'task': 'Reply to Shana about a playdate',
+            'deadline': None,
+            'child': 'Lucie',
+            'parent_actionable': 1,
+            'source_subject': 'Shana',
+        }, {
+            'task': 'Monitor Lucie waitlist and confirm enrollment',
+            'deadline': '2026-08-16',
+            'child': 'Lucie',
+            'parent_actionable': 1,
+            'related_event_title': 'Family Funday at Dan and Nehas',
+        }],
+        'schedule_changes': [],
+        'items_to_bring': [],
+        'coming_up': [],
+    }
+
+
+def test_oneshot_calendar_then_short_todo_list_like_7am():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        html = s._generate_html_v2(_parsed(), 3)
+        assert 'Camp Birchwood: last day' in html
+        assert 'Family Funday at Dan and Nehas' in html
+        assert 'Shining Starz gymnastics class' in html
+        assert 'Reply to Shana about a playdate' in html
+        # Nested "To do:" subtitle under an event row = wrong buttons.
+        assert 'To do:</span>' not in html
+        camp = html.lower().find('camp birchwood')
+        funday = html.lower().find('family funday')
+        gym = html.lower().find('shining starz')
+        onlist = html.lower().find('on your list')
+        if onlist < 0:
+            onlist = html.lower().find('>to do')
+        shana = html.lower().find('reply to shana')
+        assert camp != -1 and funday != -1 and gym != -1
+        assert onlist != -1 and shana != -1
+        # Today, then later events, THEN the to-do list — never in between.
+        assert camp < funday < gym < onlist
+        assert onlist < shana
+        # 7am event buttons, not Open / Did it on calendar rows.
+        assert '+ Calendar' in html
+        assert 'See email' in html
+        cal_at = html.find('+ Calendar')
+        did_it = html.lower().find('did it')
+        if did_it != -1:
+            assert cal_at < did_it
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_render_oneshot_html_uses_the_live_7am_variant():
+    d = tempfile.mkdtemp()
+    try:
+        _s, db, uid = _sender(d)
+        html, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, _parsed())
+        assert 'Family Funday at Dan and Nehas' in html
+        assert '+ Calendar' in html
+        assert 'To do:</span>' not in html
+        funday = html.lower().find('family funday')
+        onlist = html.lower().find('on your list')
+        if onlist < 0:
+            onlist = html.lower().find('>to do')
+        assert funday != -1 and onlist != -1
+        assert funday < onlist
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
