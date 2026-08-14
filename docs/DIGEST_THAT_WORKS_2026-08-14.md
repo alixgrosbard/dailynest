@@ -156,6 +156,41 @@ Per household, each morning:
 8. **Fail safe.** AI down → **nothing ships.** Honest "delayed" note +
    founder alert.
 
+### The signup deep scan (one-time, founder amendment 2026-08-14)
+
+A fixed 30-day look-back at signup is wrong, and so is any fixed
+window: a family signs up in December, but Lucie's September
+gymnastics was enrolled in **May**, Jack's fall baseball in **May**,
+school forms in **July**. Most of a school year's enrollments land
+May–September. Even 120 days back from December misses May.
+
+**Rule: the one-time signup scan reaches back to the most recent
+May 1, with a 120-day minimum.**
+
+- December signup → back to May 1 (~7 months): catches the whole
+  May–Sept registration season.
+- June signup → the 120-day floor (~February): catches the Dec–Mar
+  summer-camp booking season.
+- March signup → back to *last* May 1: catches the school year's
+  enrollments AND the current camp-booking season.
+
+Cost is tamed by two tiers, not by shrinking the window: the recent
+~30 days go through in full fidelity; older mail passes an
+enrollment-oriented pre-filter first (registration/confirmation/
+schedule shapes, known activity platforms — iClassPro, LeagueApps,
+CampMinder, TeamSnap, school portals). A June newsletter is dead by
+December; a June enrollment confirmation with a future date is
+exactly what the scan exists to find. Survivors go to the model in
+chunks with one merge call. Estimated one-time cost: ~$2–5 per
+signup — acquisition cost against a $240/year subscription, and it is
+the difference between a first digest that already knows the family
+and one that starts blind.
+
+Existing customers get the same sweep **once at cutover** (their
+stored items already cover most of it; the sweep back-fills what the
+old scanner dropped). Not part of the Day 1–3 wiring — it ships with
+the friendlies/fleet phase.
+
 ### Five deltas that are the plan, not footnotes
 
 These are the disagreements with the first Digest 2.0 draft. Founder
@@ -184,8 +219,8 @@ promoter. Delete after cutover. One team, one branch.
 ### Cost
 
 Daily incremental: brief ≈ $0.06–0.12; check ≈ $0.02–0.04 → about $3–5
-per household per month. Replaces the judge layer. Signup scan
-chunk-and-merge ~$1.50 once. Hour 0 preview ~$0.30–0.50.
+per household per month. Replaces the judge layer. Signup deep
+scan (back to May 1, 120-day floor, two-tier) ~$2-5 once. Hour 0 preview ~$0.30–0.50.
 
 ### What gets deleted / what stays
 
@@ -356,7 +391,8 @@ Compressed calendar means fewer graded shadow days. We are betting
 the current pipeline is the worse risk. True for junk. Only true for
 wrong-kid if Meg's Hour 0 is actually good.
 
-Long windows still need chunk-and-merge. Signup scan is not Day 1–3.
+Long windows still need chunk-and-merge. The signup deep scan (back to
+May 1, 120-day floor) is not Day 1–3 — it ships with friendlies/fleet.
 
 API down → no digest today. Correct trade.
 
