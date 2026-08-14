@@ -157,7 +157,7 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
 
 # ---------------------------------------------------------------- conserve
 
-def test_conservation_keeps_forgotten_open_todo_and_this_week_event():
+def test_conservation_keeps_forgotten_open_todo_not_stored_events():
     parsed = {
         'events': [{'title': 'Picture day — wear uniform', 'date': '2026-08-21',
                     'child': 'Jack'}],
@@ -180,12 +180,12 @@ def test_conservation_keeps_forgotten_open_todo_and_this_week_event():
     tasks = [a['task'] for a in out['action_items']]
     titles = [e['title'] for e in out['events']]
     assert 'Sign camp gratuity form' in tasks
-    assert 'Camp last day' in titles
-    # Far stored events are Remember candidates, not force-injected.
+    # Events are Remember candidates. The net does not paste them.
+    assert 'Camp last day' not in titles
     assert "Lucie's gymnastics start" not in titles
     assert 'Add-On activity' not in ' '.join(titles)
     assert any(a.get('_conserved') for a in out['action_items'])
-    assert any(e.get('_conserved') for e in out['events'])
+    assert not any(e.get('_conserved') for e in out['events'])
 
 
 def test_stub_render_urls_strips_live_ids():
@@ -270,8 +270,8 @@ def test_run_oneshot_digest_shadow_does_not_persist():
     db.add_action_item.assert_not_called()
     db.mark_event_hidden.assert_not_called()
     titles = [e['title'] for e in result['events']]
-    # This-week stored event is conserved. Sept gymnastics is not (P1).
-    assert 'Camp last day' in titles
+    # Stored events are not conserved (P1). The canned brief's own rows stay.
+    assert 'Camp last day' not in titles
     assert "Lucie's gymnastics start" not in titles
     assert 'Add-On activity' not in ' '.join(titles)
     assert result.get('_conserved')

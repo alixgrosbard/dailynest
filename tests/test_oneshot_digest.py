@@ -135,6 +135,9 @@ def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
     assert 'handbook bullet' in prompt
     assert 'stored camp-handbook' in prompt
     assert 'May-enrolled September' in prompt
+    assert 'signup that opens in six weeks' in prompt
+    assert 'synagogue-wide' in prompt
+    assert 'comedy, galas' in prompt
     # Folded, not appended as rules 13–20.
     assert '13.' not in prompt.split('EMAILS')[0]
     assert "this week's calendar" not in prompt

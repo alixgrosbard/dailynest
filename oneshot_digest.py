@@ -41,12 +41,14 @@ MAX_OUTPUT_TOKENS = 8000
 VALID_URGENCIES = ('low', 'medium', 'high')
 
 # Conservation is a net for homework, not a dump of the junk tables.
-# Open TO-DOS are always kept (cardinal sin: a permission slip vanishes).
-# Stored EVENTS are only force-injected inside this many days — farther
-# dates are Remember candidates the model re-judges (Lauren 2026-08-14:
+# Open TO-DOS with a deadline in the next 14 days (or no deadline —
+# a permission slip with no date is still homework) are kept if the
+# brief forgot them. Stored EVENTS are not force-injected: they ride
+# in Remember as candidates the model already judged. Lauren 2026-08-14:
 # 12 Berkeley camp FAQ rows from 2026-06-08, all dated Sept 30, sat
-# past Remember's cap of 40 and the net pasted them anyway).
-CONSERVE_EVENT_HORIZON_DAYS = 7
+# past Remember's cap of 40 and the net pasted them anyway.
+CONSERVE_EVENT_HORIZON_DAYS = 0
+CONSERVE_ACTION_HORIZON_DAYS = 14
 # Remember may show farther stored events so a May enrollment still
 # surfaces as a candidate (Lucie Sept 2 gymnastics = 19d; Jordan first
 # day of school Sept 10 = 27d). Past this, the model only sees it if
@@ -308,7 +310,8 @@ Today is {today_iso}. You work for {parent_first}. Kids on file:
 
 Read every email below and produce the daily briefing a capable human \
 assistant would hand this parent: what is coming up for the kids, and what \
-the parent needs to do.
+the parent needs to do. The summary must describe what is actually in the \
+lists, not a shorter version of a longer inventory.
 
 Return STRICT JSON, nothing else, exactly this shape:
 {{
@@ -328,6 +331,8 @@ Rules:
    kid events, deadlines, RSVPs, permission slips, payments for enrolled
    programs, schedule changes, things to bring, kid medical appointments.
    A weekday briefing is usually under 15 rows; more than that is a catalog.
+   Keep today, tomorrow, the next week, and deadlines in the next 14 days.
+   A signup that opens in six weeks with nothing to do today waits.
    One registration = one row, not one row per handbook bullet ("ensure each
    add-on is selected once" is not an event). Skip a program whose stated
    age or grade band excludes every registered kid — keep it if ANY kid
@@ -335,12 +340,15 @@ Rules:
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
 3. "child" must be one of the registered names ({child_values}),
-   'Family' (applies to the whole household), or 'Unknown'. Never guess a
-   kid from weak evidence; prefer 'Unknown' over a wrong name.
+   'Family' (applies to the whole household), or 'Unknown'. A school- or
+   synagogue-wide event, and a task the parent does (volunteer shift,
+   background check), is Family. Never guess a kid from weak evidence;
+   prefer 'Unknown' over a wrong name.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
-   entertainment, parent-only volunteer screening, and civic/electoral
-   content unless a specific kid is directly involved.
+   entertainment (comedy, galas, auction parties), parent-only volunteer
+   screening or support groups, and civic/electoral content unless a
+   specific kid is directly involved.
 5. Write titles the way a capable human assistant would: specific and
    complete ("Soccer team photo day — wear uniform"), never a bare subject
    line, never 'Fwd:'/'Re:' prefixes, no trailing dates in titles.
@@ -350,7 +358,8 @@ Rules:
    lists: once as the event, once as the action item.
 8. Past events (before {today_iso}) only matter if there is still something
    to do; otherwise leave them out. A stored camp-handbook row is not
-   "coming up" just because it still has a date.
+   "coming up" just because it still has a date. A summer-camp signup
+   read in August is out of season.
 9. "source_subject" is the subject line of the email each item came from.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
 11. FUTURE STORED ITEMS and OPEN TO-DOS are candidate facts — include a
@@ -950,12 +959,24 @@ def _date_within_horizon(value, as_of, days):
     return start <= day <= start + timedelta(days=int(days))
 
 
+def _action_in_conserve_horizon(deadline, as_of, days):
+    """Undated homework stays (cardinal sin). Dated to-dos only inside
+    as_of .. as_of+days. Past deadlines are out."""
+    day = _parse_iso_day(deadline)
+    if day is None:
+        return True
+    start = _parse_iso_day(as_of) or datetime.now().date()
+    return start <= day <= start + timedelta(days=int(days))
+
+
 def conserve_open_items(parsed, open_actions=None, open_events=None,
-                       as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS):
-    """Dumb net: an open to-do we already had cannot vanish because today's
-    call forgot it. Stored events are only force-injected inside
-    event_horizon_days (default 7). Farther dates are Remember candidates,
-    not a catalog dump. Does not rewrite titles."""
+                       as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
+                       action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS):
+    """Dumb net for homework. Open to-dos with a deadline in the next
+    14 days (or no deadline) cannot vanish because today's call forgot
+    them. Stored events are Remember candidates the model already
+    judged — not re-injected (event_horizon_days default 0). Does not
+    rewrite titles. Merges by date, never as a second sorted run."""
     parsed = parsed or {}
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
@@ -969,11 +990,14 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         task = (row.get('task') or '').strip()
         if not task:
             continue
+        deadline = _normalize_date(row.get('deadline'))
+        if not _action_in_conserve_horizon(deadline, as_of, action_horizon_days):
+            continue
         if any(_titles_match(task, t) for t in existing_action_titles):
             continue
         actions.append({
             'task': task,
-            'deadline': _normalize_date(row.get('deadline')),
+            'deadline': deadline,
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
             'urgency': 'medium',
             'source_subject': (row.get('source_subject') or '').strip(),
@@ -984,33 +1008,43 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         })
         existing_action_titles.append(task)
         conserved.append({'kind': 'action', 'title': task})
+        print(f'[oneshot-conserve] re-added action {task[:80]!r}')
 
-    for row in (open_events or []):
-        title = (row.get('title') or '').strip()
-        if not title:
-            continue
-        date = _normalize_date((row.get('start_time') or '')[:10]
-                               or row.get('date'))
-        if not _date_within_horizon(date, as_of, event_horizon_days):
-            continue
-        if any(_titles_match(title, t) for t in existing_event_titles):
-            continue
-        events.append({
-            'title': title,
-            'date': date,
-            'time': '',
-            'child': (row.get('child_name') or row.get('child') or 'Unknown'),
-            'location': (row.get('location') or '').strip(),
-            'description': (row.get('description') or '').strip(),
-            'source_subject': (row.get('source_subject') or '').strip(),
-            'source_sender': (row.get('source_sender') or '').strip(),
-            'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
-                         or '').strip(),
-            '_conserved': True,
-        })
-        existing_event_titles.append(title)
-        conserved.append({'kind': 'event', 'title': title})
+    if int(event_horizon_days or 0) > 0:
+        for row in (open_events or []):
+            title = (row.get('title') or '').strip()
+            if not title:
+                continue
+            date = _normalize_date((row.get('start_time') or '')[:10]
+                                   or row.get('date'))
+            if not _date_within_horizon(date, as_of, event_horizon_days):
+                continue
+            if any(_titles_match(title, t) for t in existing_event_titles):
+                continue
+            events.append({
+                'title': title,
+                'date': date,
+                'time': '',
+                'child': (row.get('child_name') or row.get('child') or 'Unknown'),
+                'location': (row.get('location') or '').strip(),
+                'description': (row.get('description') or '').strip(),
+                'source_subject': (row.get('source_subject') or '').strip(),
+                'source_sender': (row.get('source_sender') or '').strip(),
+                'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
+                             or '').strip(),
+                '_conserved': True,
+            })
+            existing_event_titles.append(title)
+            conserved.append({'kind': 'event', 'title': title})
+            print(f'[oneshot-conserve] re-added event {title[:80]!r}')
 
+    def _date_key(item, kind):
+        d = ((item.get('deadline') if kind == 'action' else item.get('date'))
+             or '9999-99-99')[:10]
+        return d
+
+    events.sort(key=lambda e: _date_key(e, 'event'))
+    actions.sort(key=lambda a: _date_key(a, 'action'))
     parsed['events'] = events
     parsed['action_items'] = actions
     parsed['_conserved'] = conserved

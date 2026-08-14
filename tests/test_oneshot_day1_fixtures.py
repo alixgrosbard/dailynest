@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import oneshot_digest
 from tests.oneshot_day1_score import (
     FIXTURE_DIR, parse_shadow_rows, score_rows, load_store,
-    net_injected_titles, conserve_scoped, drop_net_past_horizon,
+    net_injected_titles, drop_net_past_horizon,
 )
 
 
@@ -31,21 +31,27 @@ def test_lauren_unbounded_net_past_remember_cap_is_the_dump():
     assert 'Gabriel Iglesias' in net_titles
 
 
-def test_p1_conserve_keeps_this_week_drops_berkeley():
+def test_p1_conserve_injects_no_stored_events():
     store = load_store('lauren_store_events.json')
-    kept = conserve_scoped(store)
-    titles = [e['title'] for e in kept]
-    assert any('Oakland Roots' in t for t in titles)
-    assert not any('Add-On' in t for t in titles)
-    assert not any('Gabriel Iglesias' in t for t in titles)
-    assert all(e['start_time'] <= '2026-08-21' for e in kept)
+    open_events = [{'title': e['title'], 'start_time': e['start_time'],
+                    'child_name': 'Family'} for e in store]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[],
+        open_events=open_events,
+        as_of='2026-08-14',
+    )
+    assert out['events'] == []
+    assert out['_conserved'] == []
 
 
 def test_p1_drops_berkeley_from_this_morning_shadow_text():
     shadow = (FIXTURE_DIR / 'lauren_shadow.txt').read_text(encoding='utf-8')
     store = load_store('lauren_store_events.json')
     before = score_rows(parse_shadow_rows(shadow))
-    after_text = drop_net_past_horizon(shadow, store)
+    # Honest P1: drop the rows the unbounded net pasted after Remember's cap.
+    far = net_injected_titles(store, remember_cap=40)
+    after_text = drop_net_past_horizon(shadow, far)
     after = score_rows(parse_shadow_rows(after_text))
     assert before['berkeley_faq'] >= 10
     assert after['berkeley_faq'] == 0
@@ -73,8 +79,5 @@ def test_conserve_open_items_replays_lauren_store():
         open_events=open_events,
         as_of='2026-08-14',
     )
-    titles = [e['title'] for e in out['events']]
-    assert any('Oakland Roots' in t for t in titles)
-    assert not any('Add-On' in t for t in titles)
-    assert not any(e['start_time'] == '2026-09-30' for e in store
-                   if e['title'] in titles)
+    assert out['events'] == []
+    assert not any('Add-On' in (e.get('title') or '') for e in out['events'])
