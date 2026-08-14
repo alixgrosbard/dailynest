@@ -128,6 +128,20 @@ def _surfaced(item: dict, last_digest_sent_at: str) -> bool:
     return bool(created) and created < last_digest_sent_at
 
 
+def _sms_kid(item) -> str:
+    """Kid label for a text. A door-blank is unlabeled, even if a leftover
+    child_name is still on the row."""
+    try:
+        from clue_attribution import door_kid_is_blank
+        if door_kid_is_blank(item):
+            return ''
+    except Exception:
+        pass
+    if not isinstance(item, dict):
+        return ''
+    return item.get('child_name') or item.get('child') or ''
+
+
 def qualify_items(events: list, actions: list,
                   last_digest_sent_at: str) -> list:
     """Filter tomorrow's raw items down to prep-style, already-surfaced ones.
@@ -142,7 +156,7 @@ def qualify_items(events: list, actions: list,
             continue
         out.append({'kind': 'form_due', 'priority': 0,
                     'text': a.get('task') or '',
-                    'kid': a.get('child_name') or '',
+                    'kid': _sms_kid(a),
                     'key': a.get('item_id') or '',
                     'source': a.get('source_email_id') or '',
                     'thread': a.get('thread_id') or ''})
@@ -152,14 +166,14 @@ def qualify_items(events: list, actions: list,
             continue
         if is_gear_theme(title):
             out.append({'kind': 'gear', 'priority': 1, 'text': title,
-                        'kid': e.get('child_name') or '',
+                        'kid': _sms_kid(e),
                         'key': e.get('event_id') or '',
                         'source': e.get('source_email_id') or '',
                         'thread': e.get('thread_id') or ''})
         elif is_schedule_shift(title):
             out.append({'kind': 'schedule_shift', 'priority': 2,
                         'text': title,
-                        'kid': e.get('child_name') or '',
+                        'kid': _sms_kid(e),
                         'key': e.get('event_id') or '',
                         'source': e.get('source_email_id') or '',
                         'thread': e.get('thread_id') or ''})

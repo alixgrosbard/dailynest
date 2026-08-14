@@ -11,10 +11,18 @@ door for that puzzle:
      kid -> that kid. Several grades that still point at one child (the
      Google picnic: "Pre-K and Kindergarten families") count. Two kids in
      the band -> leave unlabeled.
-  3. Otherwise do not guess. Shared school domain is not a unique clue.
+  3. Otherwise do not guess from THIS email. Shared school domain is
+     not a unique clue.
+  4. Teacher memory (below this-email clues): a prior QUOTE from this
+     same full sender address — salutation / class / grade only, never
+     a kid_name vote. One clean email is enough. Two kids ever quoted
+     by this address → blank. Expires August 1 of last year, or when
+     the roster grade no longer matches the quote.
+  5. Two kids fit, or none do → blank. A promoter-guessed sibling is
+     replaced with unlabeled. A parser-asserted genuine Family stays.
 
 Not a new scanner tier. Reuses attribution_rules name + grade helpers.
-Does not read sender domain.
+Does not read sender domain. Does not call the sender-binding aggregator.
 
 Flag CLUE_ATTRIBUTION_ENABLED, default OFF, read at call time.
 OFF = this module is never invoked (byte-identical).
@@ -38,7 +46,8 @@ def _field(it: dict) -> str:
 
 
 def _headline(it: dict) -> str:
-    return str(it.get('title') or it.get('task') or it.get('change') or '')
+    return str(it.get('title') or it.get('task') or it.get('change')
+               or it.get('item') or '')
 
 
 def _clue_blob(it: dict) -> str:
@@ -49,11 +58,48 @@ def _clue_blob(it: dict) -> str:
     ])
 
 
+def door_kid_is_blank(item) -> bool:
+    """True when the door stamped this row as unlabeled.
+
+    Shared by persist, render, enrollment fill, and SMS so a later writer
+    cannot treat a door-blank as Family or fill a guessed sibling.
+    """
+    if not isinstance(item, dict):
+        return False
+    src = (item.get('door_kid_source') or '').strip().lower()
+    if src == 'blank':
+        return True
+    return (item.get('_routing_source') or '') == 'clue_blank'
+
+
 def _set_kid(it: dict, new_label: str, source: str) -> None:
     it['child'] = new_label
     it['child_name'] = new_label
     it['_routing_source'] = source
-    it['kid_resolution_source'] = source
+    # Digest-row provenance. Do NOT write kid_resolution_source — that
+    # name belongs to kid_profiles.last_resolution_source.
+    it['door_kid_source'] = 'blank' if source in ('blank', 'clue_blank') else source
+
+
+def _blank_kid(it: dict) -> None:
+    _set_kid(it, '', 'blank')
+
+
+def _genuine_family(it: dict, cur_l: str) -> bool:
+    """Parser-asserted whole-household Family/Both. Do not clobber.
+
+    Catch-all Family (model said Unknown or a kid, then a later writer
+    wrote Family) is not genuine and gets blanked. Missing provenance
+    fail-opens to keep Family so we do not erase a real household claim.
+    """
+    if cur_l not in ('family', 'both'):
+        return False
+    raw = (it.get('_child_model_raw') or '').strip().lower()
+    if raw in ('family', 'both'):
+        return True
+    if raw == '':
+        return True
+    return False
 
 
 def _roster_join(names, first_names) -> str:
@@ -99,8 +145,99 @@ def unique_kid_from_grade_band(blob: str, children) -> str | None:
     return None
 
 
-def apply_to_item(it: dict, children, first_names=None) -> str | None:
-    """Mutate one item if a unique clue beats the current pill.
+_SENDER_QUOTE_KINDS = frozenset({'salutation', 'grade', 'class_id'})
+
+
+def _as_date(val):
+    if val is None or val == '':
+        return None
+    try:
+        from datetime import date, datetime
+        if isinstance(val, datetime):
+            return val.date()
+        if isinstance(val, date):
+            return val
+        s = str(val).strip()[:10]
+        return date.fromisoformat(s)
+    except Exception:
+        return None
+
+
+def _quote_still_fits(quote: dict, children) -> bool:
+    """A stored quote dies when the roster grade moved off it."""
+    kind = (quote.get('kind') or quote.get('signal_kind') or '').strip()
+    value = (quote.get('value') or quote.get('signal_value') or '').strip()
+    kid = (quote.get('kid_match') or '').strip()
+    if not kid or not value:
+        return False
+    kid_l = kid.lower().split()[0]
+    on_roster = False
+    for c in children or []:
+        if not isinstance(c, dict):
+            continue
+        n = (c.get('name') or '').strip()
+        if n and n.lower().split()[0] == kid_l:
+            on_roster = True
+            if kind == 'class_id':
+                cid = str(c.get('class_identifier') or '').strip().lower()
+                return bool(cid) and cid == value.lower()
+            break
+    if not on_roster:
+        return False
+    if kind in ('salutation', 'grade'):
+        resolved = unique_kid_from_grade_band(value, children)
+        if not resolved:
+            return False
+        return resolved.lower().split()[0] == kid_l
+    return kind == 'class_id'
+
+
+def unique_kid_from_sender_quotes(quotes, children, today=None) -> str | None:
+    """One roster kid from prior QUOTES of this exact sender address.
+
+    Votes (kid_name) do not count. Two kids quoted → None. Expired or
+    grade-drifted quotes are skipped. Pure; never raises."""
+    try:
+        from attribution_signals import sender_memory_cutoff
+        cutoff = sender_memory_cutoff(today)
+    except Exception:
+        return None
+    hits = []
+    for q in quotes or []:
+        if not isinstance(q, dict):
+            continue
+        kind = (q.get('kind') or q.get('signal_kind') or '').strip()
+        if kind not in _SENDER_QUOTE_KINDS:
+            continue
+        created = _as_date(q.get('created_at'))
+        if created is not None and created < cutoff:
+            continue
+        kid = (q.get('kid_match') or '').strip()
+        if not kid:
+            continue
+        kid_l = kid.lower().split()[0]
+        on_roster = any(
+            isinstance(c, dict)
+            and (c.get('name') or '').strip().lower().split()[:1] == [kid_l]
+            for c in (children or [])
+        )
+        if not on_roster:
+            continue
+        hits.append((kid, q))
+    names = list(dict.fromkeys(k for k, _ in hits))
+    if len(names) != 1:
+        return None
+    try:
+        if not any(_quote_still_fits(q, children) for _, q in hits):
+            return None
+    except Exception:
+        return None
+    return names[0]
+
+
+def apply_to_item(it: dict, children, first_names=None,
+                  sender_quotes=None) -> str | None:
+    """Mutate one item: unique clue wins, else blank (not Family).
 
     Returns the routing source on a change, else None. Never manufactures
     a name from a shared school domain. Fail-open."""
@@ -155,28 +292,51 @@ def apply_to_item(it: dict, children, first_names=None) -> str | None:
 
     # No headline names. Unique grade band in this item + subject.
     kid = unique_kid_from_grade_band(_clue_blob(it), children)
+    source = 'clue_grade'
     if not kid:
-        return None
+        kid = unique_kid_from_sender_quotes(sender_quotes, children)
+        source = 'clue_sender_memory'
+    if not kid:
+        # No unique clue. Blank a stuck sibling / Unknown / catch-all
+        # Family. Keep a parser-asserted genuine Family.
+        if _genuine_family(it, cur_l):
+            return None
+        already = (
+            (it.get('door_kid_source') or '').strip().lower() == 'blank'
+            and not (it.get('child') or it.get('child_name') or '').strip()
+        )
+        if already:
+            return None
+        _blank_kid(it)
+        return 'blank'
     if cur_l in ('', 'family', 'unknown', 'both', 'none'):
-        _set_kid(it, kid, 'clue_grade')
-        return 'clue_grade'
+        _set_kid(it, kid, source)
+        return source
     if cur_l.split(',')[0].split()[0] in registered and cur_l != kid.lower():
-        _set_kid(it, kid, 'clue_grade')
-        return 'clue_grade'
+        _set_kid(it, kid, source)
+        return source
     return None
 
 
-def apply_to_parsed(parsed_data, children) -> int:
-    """Run the last-writer over events + action_items. Returns count changed."""
+def apply_to_parsed(parsed_data, children, quotes_by_address=None) -> int:
+    """Run the last-writer over events + actions + schedule + bring-items."""
     try:
         from attribution_rules import _registered_first_names
+        from attribution_signals import extract_sender_address
         first_names = _registered_first_names(children)
         changed = 0
         if not isinstance(parsed_data, dict):
             return 0
-        for key in ('events', 'action_items'):
+        by_addr = quotes_by_address or {}
+        for key in ('events', 'action_items', 'schedule_changes', 'items_to_bring'):
             for it in (parsed_data.get(key) or []):
-                if apply_to_item(it, children, first_names=first_names):
+                if not isinstance(it, dict):
+                    continue
+                addr = extract_sender_address(
+                    it.get('source_sender') or it.get('sender') or '')
+                quotes = by_addr.get(addr) if addr else None
+                if apply_to_item(it, children, first_names=first_names,
+                                 sender_quotes=quotes):
                     changed += 1
         return changed
     except Exception as e:  # noqa: BLE001 — fail-open

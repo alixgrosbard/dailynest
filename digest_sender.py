@@ -10032,6 +10032,12 @@ class DigestSender:
         parser passes only reshape newly-extracted ones). Fail-open: any error
         returns None and the resolver's existing chain runs unchanged."""
         try:
+            from clue_attribution import door_kid_is_blank as _door_blank
+            if _door_blank(item):
+                return None
+        except Exception:
+            pass
+        try:
             children, profiles, bindings = self._v2_enrollment_context()
             if not children:
                 return None
@@ -10138,6 +10144,16 @@ class DigestSender:
             shadow-logged 'family:no-org-residual' so that bucket is measurable.
         CHANGE 1 must run BEFORE this. Shadow-logs each decision."""
         item = item or {}
+        # Door-blank is an explicit decision. Do not print Family, do not
+        # let enrollment fill invent a sibling. Marker-gated: OFF door
+        # writes no stamp, so this is byte-identical until the door runs.
+        try:
+            from clue_attribution import door_kid_is_blank as _door_blank
+            if _door_blank(item):
+                self._v2_log_pill_decision(item, None, 'door:blank')
+                return (None, title)
+        except Exception:
+            pass
         # Read child OR child_name — action rows loaded from action_items carry
         # the kid in child_name, and only some upstream passes copy it into
         # child. Reading only `child` treated a KNOWN, registered kid as Unknown

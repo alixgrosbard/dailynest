@@ -1,5 +1,10 @@
 # Session brief — clue + quality (project 2)
 
+**Superseded for what to build:**
+`docs/HOLISTIC_DIGEST_QUALITY_PLAN_2026-08-13.md` (fleet-wide kid + date +
+this-family door; flags stay off). Keep this file as the same-day scaffold
+and the gold examples. Do not execute this brief as the build plan.
+
 Paste this as the opening prompt. Today is 2026-08-13. Project 1
 (Meg/Becky drawer cleanup) is a different PR/session. Do not mix them.
 

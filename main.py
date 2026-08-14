@@ -218,6 +218,14 @@ def _normalize_activity_type(raw):
     return s if s in _VALID_ACTIVITY_TYPES else 'other'
 
 
+def _door_kid_source_of(item):
+    """Persist the clue door's decision. None if the door did not run."""
+    if not isinstance(item, dict):
+        return None
+    src = (item.get('door_kid_source') or '').strip()
+    return src or None
+
+
 def _surfacing_gate_pass(distinct_email_count: int,
                            distinct_sender_count: int) -> bool:
     """Gate that decides whether a discovered_kids row is strong enough
@@ -553,6 +561,7 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 event_group_id=item.get('event_group_id'),
                 parent_actionable=item.get('parent_actionable'),
                 attribution_evidence=item.get('_attribution_evidence'),
+                door_kid_source=_door_kid_source_of(item),
             )
             if db.is_action_done(action_id):
                 continue
@@ -589,6 +598,7 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
                 thread_id=item.get('thread_id') or '',
                 event_group_id=item.get('event_group_id'),
                 attribution_evidence=item.get('_attribution_evidence'),
+                door_kid_source=_door_kid_source_of(item),
             )
             if not db.is_action_done(action_id):
                 item['_action_id'] = action_id
@@ -2596,6 +2606,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     date_authority=_date_auth_of(event),
                     attribution_evidence=event.get('_attribution_evidence'),
                     date_stripped=date_stripped,
+                    door_kid_source=_door_kid_source_of(event),
                 )
                 if persisted_id:
                     event['event_id'] = persisted_id
@@ -2667,6 +2678,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     date_authority=_date_auth_of(h_event),
                     attribution_evidence=h_event.get('_attribution_evidence'),
                     date_stripped=date_stripped,
+                    door_kid_source=_door_kid_source_of(h_event),
                 )
                 if persisted_id:
                     reason = h_event.get('_filter_reason') or 'unknown'
@@ -2697,6 +2709,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     event_group_id=h_act.get('event_group_id'),
                     parent_actionable=h_act.get('parent_actionable'),
                     attribution_evidence=h_act.get('_attribution_evidence'),
+                    door_kid_source=_door_kid_source_of(h_act),
                 )
                 if action_id:
                     reason = h_act.get('_filter_reason') or 'unknown'
@@ -2726,6 +2739,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     thread_id=h_bring.get('thread_id') or '',
                     event_group_id=h_bring.get('event_group_id'),
                     attribution_evidence=h_bring.get('_attribution_evidence'),
+                    door_kid_source=_door_kid_source_of(h_bring),
                 )
                 if action_id:
                     reason = h_bring.get('_filter_reason') or 'unknown'
@@ -2821,6 +2835,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     thread_id=sc.get('thread_id') or '',
                     event_group_id=sc.get('event_group_id'),
                     date_authority=_date_auth_of(sc),
+                    door_kid_source=_door_kid_source_of(sc),
                 )
                 if persisted_id:
                     sc['event_id'] = persisted_id
@@ -3643,6 +3658,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         _fn_llm = family_noise_llm_enabled()
                         from family_filters import (apply_family_noise_guard,
                                                     noise_guard_lists)
+                        try:
+                            _fn_kids = db.get_user_children(user_id) or []
+                        except Exception:
+                            _fn_kids = []
                         # Admission list lives in family_filters (one list, one
                         # home) and honors NOISE_GUARD_EVENTS_EXEMPT, default
                         # OFF: ON removes events from this guard entirely.
@@ -3650,7 +3669,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                             _lst = parsed_data.get(_key)
                             if isinstance(_lst, list) and _lst:
                                 _kept, _noise = apply_family_noise_guard(
-                                    _lst, item_kind=_kind, use_llm=_fn_llm)
+                                    _lst, item_kind=_kind, use_llm=_fn_llm,
+                                    children=_fn_kids)
                                 _hid = 0
                                 for _it in _noise:
                                     _pid = (_it.get('event_id') or _it.get('_action_id')
@@ -4961,7 +4981,8 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
                         activity_type=_normalize_activity_type(event.get('activity_type')),
                         priority=bool(event.get('priority')),
                         thread_id=event.get('thread_id') or '',
-                        event_group_id=event.get('event_group_id'))
+                        event_group_id=event.get('event_group_id'),
+                        door_kid_source=_door_kid_source_of(event))
                     counts['events_persisted'] += 1
                 except Exception as _pe:
                     counts['errors'] += 1
@@ -4985,7 +5006,8 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
                         priority=bool(item.get('priority')),
                         thread_id=item.get('thread_id') or '',
                         event_group_id=item.get('event_group_id'),
-                        parent_actionable=item.get('parent_actionable'))
+                        parent_actionable=item.get('parent_actionable'),
+                        door_kid_source=_door_kid_source_of(item))
                     counts['actions_persisted'] += 1
                 except Exception as _pa:
                     counts['errors'] += 1
@@ -5128,6 +5150,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     priority=bool(event.get('priority')),
                     thread_id=event.get('thread_id') or '',
                     event_group_id=event.get('event_group_id'),
+                    door_kid_source=_door_kid_source_of(event),
                 )
                 counts['events_persisted'] += 1
             except Exception as e:
@@ -5164,6 +5187,7 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
                     thread_id=item.get('thread_id') or '',
                     event_group_id=item.get('event_group_id'),
                     parent_actionable=item.get('parent_actionable'),
+                    door_kid_source=_door_kid_source_of(item),
                 )
                 counts['action_items_persisted'] += 1
             except Exception as e:
@@ -5384,6 +5408,7 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
                     thread_id=item.get('thread_id') or '',
                     event_group_id=item.get('event_group_id'),
                     parent_actionable=item.get('parent_actionable'),
+                    door_kid_source=_door_kid_source_of(item),
                 )
                 if not db.is_action_done(action_id):
                     item['_action_id'] = action_id

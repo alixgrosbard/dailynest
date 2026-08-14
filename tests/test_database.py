@@ -187,6 +187,23 @@ class TestPendingEvents:
         assert event["child_name"] == "Jack"
         assert event["confirmed"] == 0
 
+    def test_door_kid_source_roundtrip(self, temp_db):
+        uid = temp_db.create_user("door@x.com", "g-door-persist", "Door")
+        eid = str(uuid.uuid4())
+        temp_db.add_pending_event(
+            eid, "ECFS weekly newsletter", "2026-09-01",
+            user_id=uid, child_name='', door_kid_source='blank')
+        event = temp_db.get_pending_event(eid)
+        assert event["door_kid_source"] == "blank"
+        assert event["date_resolved"] in (None, '')
+        assert event["date_span_ok"] in (None, '')
+        aid = str(uuid.uuid4())
+        temp_db.add_action_item(
+            aid, "Return the form", uid, deadline="2026-09-02",
+            child_name='', door_kid_source='clue_grade')
+        action = temp_db.get_action_item(aid)
+        assert action["door_kid_source"] == "clue_grade"
+
     def test_confirm_event(self, temp_db):
         uid = temp_db.create_user("ev2@x.com", "g-81", "EV2")
         eid = str(uuid.uuid4())

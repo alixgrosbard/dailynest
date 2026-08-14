@@ -1510,6 +1510,15 @@ def _title_roster_contradiction_enabled() -> bool:
     by finding "Fieldston Middle" elsewhere in the body). Read at call time;
     fail-open False. OFF = byte-identical (shadow-print only)."""
     try:
+        import clue_attribution as _clue
+        if _clue.enabled():
+            # Folded into the door (PR B). The door already replaces a
+            # sibling excluded by a 2+ name headline. Leave this flag
+            # as a no-op alias while CLUE_ATTRIBUTION_ENABLED is on.
+            return False
+    except Exception:
+        pass
+    try:
         return (os.environ.get('TITLE_ROSTER_CONTRADICTION', '') or '') \
             .strip().lower() in ('1', 'true', 'yes', 'on')
     except Exception:  # noqa: BLE001 — fail-open

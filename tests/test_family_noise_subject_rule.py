@@ -36,6 +36,8 @@ from family_filters import (
     build_residue_prompt,
     deterministic_verdict,
     family_noise_subject_rule_enabled,
+    is_adult_life_noise,
+    is_unenrolled_vendor_catalog,
 )
 
 # The exact shipped (flag-OFF) prompt head, frozen here as a literal. If a
@@ -416,3 +418,80 @@ def test_specimen_lists_are_documented_and_disjoint():
     assert set(SPECIMENS_MUST_FLIP).isdisjoint(SPECIMENS_MUST_STAY_DROPPED)
     assert len(SPECIMENS_MUST_FLIP) >= 6
     assert len(SPECIMENS_MUST_STAY_DROPPED) >= 5
+
+
+def test_rooftop_on_named_kid_drops():
+    """Meg: Raebo rooftop sat on Eddie and the immunity gate kept it."""
+    assert is_adult_life_noise("Raebo's Rooftop Bar & Grille Summerfest 2.0")
+    items = [{'title': "Raebo's Rooftop Bar & Grille Summerfest 2.0",
+              'child_name': 'Eddie', 'source_sender': 'invite@raebo.com'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='event', use_llm=False)
+    assert not kept and len(filtered) == 1
+
+
+def test_webinar_on_named_kid_drops():
+    items = [{'title': 'Register for any Morgan Stanley Webinar Wednesday sessions',
+              'child_name': 'Millie'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='action', use_llm=False)
+    assert not kept and len(filtered) == 1
+
+
+def test_fifth_birthday_is_not_adult_life():
+    assert not is_adult_life_noise("Jack's 5th birthday party Saturday")
+    items = [{'title': "Jack's 5th birthday party Saturday",
+              'child_name': 'Jack'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='event', use_llm=False)
+    assert kept and not filtered
+
+
+def test_nory_drops_when_household_does_not_attend():
+    kids = [{'name': 'Louie', 'camp': 'Ramapo'},
+            {'name': 'Charlie', 'camp': 'Takajo'}]
+    assert is_unenrolled_vendor_catalog(
+        'NORY Explorers Week 3 (Boston & NYC)', kids)
+    items = [{'title': 'NORY Explorers Week 3 (Boston & NYC)',
+              'child_name': 'Family'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='event', use_llm=False, children=kids)
+    assert not kept and len(filtered) == 1
+
+
+def test_nory_stays_when_household_lists_it():
+    kids = [{'name': 'Louie', 'camp': 'NORY; Camp Ramapo'}]
+    assert not is_unenrolled_vendor_catalog(
+        'NORY Explorers Week 3 (Boston & NYC)', kids)
+    items = [{'title': 'NORY Explorers Week 3 (Boston & NYC)',
+              'child_name': 'Family'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='event', use_llm=False, children=kids)
+    # Camp-title fence still keeps an enrolled NORY week.
+    assert kept and not filtered
+
+
+def test_nory_without_roster_fail_opens():
+    """No children passed → do not invent an unenrolled hide."""
+    assert not is_unenrolled_vendor_catalog('NORY Explorers Week 3', None)
+    items = [{'title': 'NORY Explorers Week 3', 'child_name': 'Family'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='event', use_llm=False)
+    assert kept and not filtered
+
+
+def test_temple_adult_catalog_drops_on_named_kid():
+    items = [{'title': 'Yoga for EveryBODY at Temple Sholom',
+              'child_name': 'Millie'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='event', use_llm=False)
+    assert not kept and len(filtered) == 1
+
+
+def test_challah_bake_is_not_adult_life():
+    """Kid-adjacent synagogue, not the adult catalog."""
+    assert not is_adult_life_noise('Challah Bake at Temple Sholom')
+    items = [{'title': 'Challah Bake at Temple Sholom', 'child_name': 'Millie'}]
+    kept, filtered = apply_family_noise_guard(
+        items, item_kind='event', use_llm=False)
+    assert kept and not filtered
