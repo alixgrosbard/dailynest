@@ -65,6 +65,16 @@ def _parsed():
             'source_sender': 'Shining Starz <starz@example.com>',
             'source_subject': 'Fall',
             'gmail_id': 'msg-gym',
+        }, {
+            'title': 'Lucie after-school soccer begins',
+            'date': '2026-09-14',
+            'time': '',
+            'child': 'Lucie',
+            'location': '',
+            'description': 'Mondays after school.',
+            'source_sender': 'PS 87 <school@example.com>',
+            'source_subject': 'Afterschool',
+            'gmail_id': 'msg-afterschool',
         }],
         'action_items': [{
             'task': 'Watch for Ramapo early enrollment',
@@ -116,6 +126,7 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         paper = html.lower().find('submit smns')
         watch = html.lower().find('watch for ramapo')
         assert camp != -1 and funday != -1 and gym != -1
+        assert 'after-school soccer' in html
         assert onlist != -1 and shana != -1
         assert paper != -1 and watch != -1
         # Calendar first (today, tomorrow, later), then the undated list.

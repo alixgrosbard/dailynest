@@ -15981,8 +15981,14 @@ class DigestSender:
         # cutoff from the shared constant.
         from datetime import datetime as _dt30, timedelta as _td30
         try:
+            _horizon_days = DIGEST_RENDER_HORIZON_DAYS
+            # 2.0: first month of school (after-school, baby class) sits
+            # ~31d out in August. The 30-day cut dropped Mason's
+            # Multi-Sport from Jordan's HTML while plaintext still had it.
+            if getattr(self, '_oneshot_read_only', False):
+                _horizon_days = 45
             _horizon_30 = (_dt30.strptime(today_str, '%Y-%m-%d')
-                           + _td30(days=DIGEST_RENDER_HORIZON_DAYS)
+                           + _td30(days=_horizon_days)
                            ).strftime('%Y-%m-%d')
         except Exception:
             _horizon_30 = '9999-12-31'
@@ -22328,7 +22334,8 @@ class DigestSender:
         # digest once their deadline crosses into the 30-day window.
         try:
             from datetime import timedelta as _td_lah
-            _la_horizon = (today + _td_lah(days=30)).strftime('%Y-%m-%d')
+            _la_days = (45 if getattr(self, '_oneshot_read_only', False) else 30)
+            _la_horizon = (today + _td_lah(days=_la_days)).strftime('%Y-%m-%d')
             _beyond = [a for a in late_actions
                        if (a.get('deadline') or '')[:10] > _la_horizon]
             if _beyond:
@@ -23869,7 +23876,13 @@ class DigestSender:
         # end of EVERY render, a per-recipient re-render is enforced too.
         # The 'old' A/B baseline keeps the legacy clip-prone behavior visible.
         try:
-            if getattr(self, '_render_variant', 'prod') != 'old':
+            # 2.0 shadows: do not hide after-school / baby classes behind
+            # a byte-budget trim. The founder is scoring content, and
+            # Jordan's Multi-Sport after-school sat in plaintext but
+            # vanished from HTML (2026-08-14).
+            if getattr(self, '_oneshot_read_only', False):
+                pass
+            elif getattr(self, '_render_variant', 'prod') != 'old':
                 html_out = self._v2_enforce_final_byte_budget(
                     html_out, _la_row_sink,
                     tw_rows=_tw_row_sink, gs_rows=_gs_row_sink)

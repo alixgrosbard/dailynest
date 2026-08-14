@@ -236,6 +236,74 @@ def test_conservation_does_not_duplicate_matching_title():
     assert out['_conserved'] == []
 
 
+def test_jordan_synagogue_preferences_in_remember():
+    db = _cutover_db(email='jpkafenbaum@gmail.com')
+    block = oneshot_digest.build_remember_block(
+        db, 'u1', 'jpkafenbaum@gmail.com', '2026-08-14')
+    assert "Julian's nursery school is at the family synagogue" in block
+    assert 'never Julian' in block
+    assert 'Do not drop Spencer' in block
+
+
+def test_congregation_adult_drops_services_keeps_tot_and_family_tickets():
+    parsed = {
+        'events': [
+            {'title': 'Central Synagogue: Erev Rosh Hashanah, David Geffen Hall',
+             'date': '2026-09-11', 'child': 'Julian'},
+            {'title': 'Reverse Tashlich Park Cleanup',
+             'date': '2026-09-06', 'child': 'Julian'},
+            {'title': 'Tot Shabbat at Central Synagogue',
+             'date': '2026-09-05', 'child': 'Julian'},
+            {'title': 'NY Preschool: Endless Summer Camp Ends',
+             'date': '2026-09-03', 'child': 'Julian'},
+        ],
+        'action_items': [
+            {'task': 'Access and share Central Synagogue High Holy Day tickets',
+             'deadline': None, 'child': 'Julian', 'parent_actionable': 1},
+            {'task': 'Register for Reverse Tashlich Park Cleanup',
+             'deadline': None, 'child': 'Julian', 'parent_actionable': 1},
+        ],
+    }
+    out = oneshot_digest.apply_congregation_adult(parsed)
+    titles = [e['title'] for e in out['events']]
+    tasks = [a['task'] for a in out['action_items']]
+    assert 'Erev Rosh Hashanah' not in ' '.join(titles)
+    assert 'Reverse Tashlich' not in ' '.join(titles)
+    assert any('Tot Shabbat' in t for t in titles)
+    assert any('Endless Summer' in t for t in titles)
+    assert any('High Holy Day tickets' in t for t in tasks)
+    ticket = [a for a in out['action_items'] if 'tickets' in a['task'].lower()][0]
+    assert ticket['child'] == 'Family'
+    assert not any('Reverse Tashlich' in t for t in tasks)
+
+
+def test_conservation_keeps_named_kid_afterschool_not_high_holiday():
+    children = [{'name': 'Mason'}, {'name': 'Spencer'}, {'name': 'Julian'}]
+    parsed = {'events': [], 'action_items': []}
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[],
+        open_events=[
+            {'title': 'Mason: Multi-Sport Afterschool Program Begins',
+             'start_time': '2026-09-14', 'child_name': 'Mason'},
+            {'title': 'Spencer baby music class',
+             'start_time': '2026-09-08', 'child_name': 'Spencer'},
+            {'title': 'Central Synagogue: Erev Rosh Hashanah',
+             'start_time': '2026-09-11', 'child_name': 'Julian'},
+            {'title': 'Camp last day',
+             'start_time': '2026-08-15', 'child_name': 'Mason'},
+        ],
+        as_of='2026-08-14',
+        children=children,
+    )
+    titles = [e['title'] for e in out['events']]
+    joined = ' '.join(titles)
+    assert 'Afterschool' in joined
+    assert 'baby music' in joined
+    assert 'Erev Rosh Hashanah' not in joined
+    assert 'Camp last day' not in joined
+
+
 def test_attach_source_stamps_sender_and_gmail_id():
     parsed = {
         'events': [{'title': 'Picture day', 'source_subject': 'Picture Day'}],

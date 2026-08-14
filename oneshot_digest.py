@@ -107,6 +107,14 @@ PREFERENCE_SENTENCES = {
         'Household staffing and childcare hiring are private — never in '
         'the digest.',
     ),
+    'jpkafenbaum@gmail.com': (
+        "Julian's nursery school is at the family synagogue. Adult "
+        'services, High Holidays, sanctuary worship, and congregation '
+        'tickets are household — never Julian. Keep nursery/preschool '
+        'class, tot shabbat, and anything that names him.',
+        'Do not drop Spencer (the baby) or enrolled after-school classes '
+        "just because today's mail named the older kids more.",
+    ),
 }
 
 FOUNDER_SHADOW_TO = 'alixgrosbard@gmail.com'
@@ -399,8 +407,9 @@ Today is {today_iso}. You work for {parent_first}. Kids on file:
 
 Read every email below and produce the daily briefing a capable human \
 assistant would hand this parent: what is coming up for the kids, and what \
-the parent needs to do. The summary must describe what is actually in the \
-lists, not a shorter version of a longer inventory.
+the parent needs to do. Every registered kid belongs, including a baby \
+whose inbox was quiet today. The summary must describe what is actually \
+in the lists, not a shorter version of a longer inventory.
 
 Return STRICT JSON, nothing else, exactly this shape:
 {{
@@ -432,17 +441,20 @@ Rules:
    add-on is selected once" is not an event). Skip a program whose stated
    age or grade band excludes every registered kid — keep it if ANY kid
    fits, or if no band is stated. School-wide dates for THESE kids' school
-   stay. Synagogue-/church-wide tickets, weekly e-bulletins, memorial
+   stay. Synagogue-/church-wide tickets, weekly services, memorial
    books, and High Holiday admin are not the digest unless they name a
-   specific registered kid's program (preschool class, religious school,
-   b'nai mitzvah).
+   kid program (preschool, tot shabbat, religious school). A school
+   sitting AT that building is not enough. Enrolled after-school and
+   baby/toddler classes on the roster or in FUTURE STORED ITEMS stay.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
 3. "child" must be one of the registered names ({child_values}),
    'Family' (applies to the whole household), or 'Unknown'. A school- or
    synagogue-wide event, and a task the parent does (volunteer shift,
-   background check), is Family. Never guess a kid from weak evidence;
-   prefer 'Unknown' over a wrong name.
+   background check), is Family. Adult services, High Holidays, and
+   congregation tickets stay Family or skip — never the child whose
+   nursery happens to share that building. Never guess a kid from weak
+   evidence; prefer 'Unknown' over a wrong name.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -1153,14 +1165,92 @@ def _conserve_is_catalog_noise(task):
     return False
 
 
+# Adult congregation worship. A kid's nursery sitting at that building
+# is not evidence the service is theirs (Jordan/Julian, 2026-08-14).
+_CONGREGATION_ADULT_RE = re.compile(
+    r'\b(?:erev\s+rosh|rosh\s+hashanah|yom\s+kippur|kol\s+nidre|'
+    r's[\']?lichot|tashlich|high\s+hol(?:y|i)\s*days?|'
+    r'main\s+sanctuary|david\s+geffen\s+hall|'
+    r'(?:friday|saturday|shabbat)\s+services?|'
+    r'memorial\s+book|yizkor|yahrzeit|'
+    r'high\s+hol(?:y|i)\s*day\s+tickets?)\b',
+    re.IGNORECASE)
+_CONGREGATION_KID_HOOK_RE = re.compile(
+    r'\b(?:tot\s+shabbat|nursery|preschool|pre-?k|3k|4k|'
+    r'religious\s+school|hebrew\s+school|sunday\s+school|'
+    r'youth\s+group|consecration|naming(?:\s+ceremony)?|'
+    r'red\s+room|blue\s+room)\b',
+    re.IGNORECASE)
+_CONGREGATION_TICKET_RE = re.compile(
+    r'\b(?:tickets?|access|share)\b', re.IGNORECASE)
+_ENROLLED_KID_PROGRAM_RE = re.compile(
+    r'\b(?:after[\s-]?school|afterschool|multi-sport|'
+    r'\bbaby\b|\btoddler\b|\binfant\b|music together|'
+    r'gymboree|my\s+gym|playgroup|'
+    r'swim(?:ming)?(?:\s+class|\s+lesson)s?|'
+    r'class begins)\b',
+    re.IGNORECASE)
+
+
+def _is_congregation_adult(title):
+    t = title or ''
+    if not _CONGREGATION_ADULT_RE.search(t):
+        return False
+    return not _CONGREGATION_KID_HOOK_RE.search(t)
+
+
+def _is_enrolled_kid_program(title, child, registered_names):
+    kid = (child or '').strip().lower()
+    if kid not in registered_names:
+        return False
+    t = title or ''
+    if _is_congregation_adult(t):
+        return False
+    return bool(_ENROLLED_KID_PROGRAM_RE.search(t))
+
+
+def apply_congregation_adult(parsed):
+    """Drop adult synagogue/church services from the kid briefing.
+    Keep a household ticket to-do as Family. Never pin them on the
+    child whose school shares the building."""
+    parsed = parsed or {}
+    dropped = []
+    events = []
+    for e in (parsed.get('events') or []):
+        title = _item_title(e, 'event')
+        if _is_congregation_adult(title):
+            dropped.append(title)
+            continue
+        events.append(e)
+    actions = []
+    for a in (parsed.get('action_items') or []):
+        title = _item_title(a, 'action')
+        if _is_congregation_adult(title):
+            if _CONGREGATION_TICKET_RE.search(title):
+                a = dict(a)
+                a['child'] = 'Family'
+                actions.append(a)
+            else:
+                dropped.append(title)
+            continue
+        actions.append(a)
+    parsed['events'] = events
+    parsed['action_items'] = actions
+    parsed['_congregation_dropped'] = dropped
+    return parsed
+
+
 def conserve_open_items(parsed, open_actions=None, open_events=None,
                        as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
-                       action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS):
+                       action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
+                       children=None):
     """Dumb net for homework. Open to-dos with a deadline in the next
     14 days (or no deadline) cannot vanish because today's call forgot
     them. Stored events are Remember candidates the model already
-    judged — not re-injected (event_horizon_days default 0). Does not
-    rewrite titles. Merges by date, never as a second sorted run."""
+    judged — not re-injected (event_horizon_days default 0), except
+    enrolled after-school / baby classes for a named kid (Jordan:
+    Mason's after-school and Spencer's classes went missing).
+    Does not rewrite titles. Merges by date, never as a second sorted run."""
     parsed = parsed or {}
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
@@ -1169,6 +1259,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
 
     existing_event_titles = [_item_title(e, 'event') for e in events]
     existing_action_titles = [_item_title(a, 'action') for a in actions]
+    registered = {(c.get('name') or '').strip().lower()
+                  for c in (children or []) if c.get('name')}
 
     for row in (open_actions or []):
         task = (row.get('task') or '').strip()
@@ -1200,34 +1292,41 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         conserved.append({'kind': 'action', 'title': task})
         print(f'[oneshot-conserve] re-added action {task[:80]!r}')
 
-    if int(event_horizon_days or 0) > 0:
-        for row in (open_events or []):
-            title = (row.get('title') or '').strip()
-            if not title:
-                continue
-            date = _normalize_date((row.get('start_time') or '')[:10]
-                                   or row.get('date'))
-            if not _date_within_horizon(date, as_of, event_horizon_days):
-                continue
-            if any(_titles_match(title, t) for t in existing_event_titles):
-                continue
-            events.append({
-                'title': _shorten_oneshot_line(title),
-                'date': date,
-                'time': '',
-                'child': (row.get('child_name') or row.get('child') or 'Unknown'),
-                'location': (row.get('location') or '').strip(),
-                'description': _shorten_oneshot_line(
-                    row.get('description'), ONESHOT_BULLET_CHARS),
-                'source_subject': (row.get('source_subject') or '').strip(),
-                'source_sender': (row.get('source_sender') or '').strip(),
-                'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
-                             or '').strip(),
-                '_conserved': True,
-            })
-            existing_event_titles.append(title)
-            conserved.append({'kind': 'event', 'title': title})
-            print(f'[oneshot-conserve] re-added event {title[:80]!r}')
+    for row in (open_events or []):
+        title = (row.get('title') or '').strip()
+        if not title:
+            continue
+        date = _normalize_date((row.get('start_time') or '')[:10]
+                               or row.get('date'))
+        kid = (row.get('child_name') or row.get('child') or '')
+        enrolled = _is_enrolled_kid_program(title, kid, registered)
+        horizon = (REMEMBER_EVENT_HORIZON_DAYS if enrolled
+                   else event_horizon_days)
+        if int(horizon or 0) <= 0:
+            continue
+        if not _date_within_horizon(date, as_of, horizon):
+            continue
+        if any(_titles_match(title, t) for t in existing_event_titles):
+            continue
+        if _is_congregation_adult(title):
+            continue
+        events.append({
+            'title': _shorten_oneshot_line(title),
+            'date': date,
+            'time': '',
+            'child': kid or 'Unknown',
+            'location': (row.get('location') or '').strip(),
+            'description': _shorten_oneshot_line(
+                row.get('description'), ONESHOT_BULLET_CHARS),
+            'source_subject': (row.get('source_subject') or '').strip(),
+            'source_sender': (row.get('source_sender') or '').strip(),
+            'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
+                         or '').strip(),
+            '_conserved': True,
+        })
+        existing_event_titles.append(title)
+        conserved.append({'kind': 'event', 'title': title})
+        print(f'[oneshot-conserve] re-added event {title[:80]!r}')
 
     def _date_key(item, kind):
         d = ((item.get('deadline') if kind == 'action' else item.get('date'))
@@ -1470,7 +1569,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         n_model_e = len(parsed.get('events') or [])
         n_model_a = len(parsed.get('action_items') or [])
         parsed = conserve_open_items(
-            parsed, open_actions, open_events, as_of=today_iso)
+            parsed, open_actions, open_events, as_of=today_iso,
+            children=children)
+        parsed = apply_congregation_adult(parsed)
         parsed = _cap_action_items(parsed)
         n_cons = len(parsed.get('_conserved') or [])
         n_cons_e = sum(1 for c in (parsed.get('_conserved') or [])
