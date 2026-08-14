@@ -22391,8 +22391,18 @@ class DigestSender:
             # 7am bar: events stay in Today / Tomorrow / Later. Homework
             # is one short list UNDER that. Mixing dated to-dos into
             # calendar rows puts Open / Did it under events.
-            parked = (list(today_actions) + list(rest_actions)
-                      + list(late_actions) + list(undated_actions))
+            # Copy + drop deadline so the new-variant action row uses the
+            # checkbox / Open / Did it anatomy (not + Calendar + a date
+            # eyebrow). Mutating in place would strip dates from the
+            # plaintext path if it reused the same dicts.
+            parked = []
+            for a in (list(today_actions) + list(rest_actions)
+                      + list(late_actions) + list(undated_actions)):
+                if not isinstance(a, dict):
+                    continue
+                row = dict(a)
+                row['deadline'] = ''
+                parked.append(row)
             today_actions, rest_actions, late_actions = [], [], []
             undated_actions = parked
         today_combined = today_actions + today_events

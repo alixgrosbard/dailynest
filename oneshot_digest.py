@@ -416,17 +416,32 @@ def _extract_json(text):
 # Normalization into the pipeline's parsed_data shape
 # --------------------------------------------------------------------------
 
+_DANGLING_ENDS = (
+    ' to', ' for', ' with', ' and', ' or', ' of', ' the', ' a', ' an',
+    ' at', ' in', ' on',
+)
+
+
 def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
     t = ' '.join((text or '').split())
     if len(t) <= int(limit):
         return t
     cut = t[:int(limit)]
+    picked = None
     for sep in (', ', '; ', ' (', ' and ', ' — ', ' - ', ' '):
         i = cut.rfind(sep)
         if i >= 40:
-            return cut[:i].rstrip(' ,;')
-    return cut.rstrip()
+            picked = cut[:i].rstrip(' ,;')
+            break
+    if picked is None:
+        picked = cut.rstrip()
+    low = picked.lower()
+    for dangle in _DANGLING_ENDS:
+        if low.endswith(dangle):
+            picked = picked[:len(picked) - len(dangle)].rstrip(' ,;')
+            break
+    return picked
 
 
 def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
@@ -506,6 +521,8 @@ def _normalize_parsed(data, children):
             'description': _shorten_oneshot_line(
                 e.get('description'), ONESHOT_BULLET_CHARS),
             'source_subject': (str(e.get('source_subject') or '')).strip(),
+            'gmail_id': (str(e.get('gmail_id') or e.get('source_email_id')
+                             or '')).strip(),
         })
 
     action_items = []
@@ -524,6 +541,8 @@ def _normalize_parsed(data, children):
             'child': _normalize_child(a.get('child'), children),
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
+            'gmail_id': (str(a.get('gmail_id') or a.get('source_email_id')
+                             or '')).strip(),
             # Undated to-dos only render when parent_actionable==1
             # (todo_promotion.on_your_list_member). Shadows never persist,
             # so the DB mint invariant never runs — stamp it here.
@@ -1017,6 +1036,22 @@ def _action_in_conserve_horizon(deadline, as_of, days):
     return start <= day <= start + timedelta(days=int(days))
 
 
+def _conserve_is_catalog_noise(task):
+    """Conservation is a net for homework, not a dump of the junk
+    tables. Photos, donation asks, and optional FYIs are not a missed
+    to-do — the model dropped them on purpose. Oneshot-only."""
+    t = (task or '').strip().lower()
+    if not t:
+        return True
+    if re.search(r'\bphotos?\b|\bphoto (album|gallery)\b', t):
+        return True
+    if re.search(r'\bdonat(?:e|ion|ing)\b', t):
+        return True
+    if t.startswith('optional:') or t.startswith('consider '):
+        return True
+    return False
+
+
 def conserve_open_items(parsed, open_actions=None, open_events=None,
                        as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS):
@@ -1042,6 +1077,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         if not _action_in_conserve_horizon(deadline, as_of, action_horizon_days):
             continue
         if any(_titles_match(task, t) for t in existing_action_titles):
+            continue
+        if _conserve_is_catalog_noise(task):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
@@ -1107,19 +1144,33 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
 def attach_source_from_emails(parsed, emails):
     """Stamp source_sender + gmail_id from the gathered window so the
     existing v2 renderer can prefix the org/school/program and wire
-    See email. Does not persist. First exact subject match wins
-    (gathered list is newest-first)."""
+    See email. Does not persist. Exact subject first, then a long
+    substring (the model often paraphrases Re:/Fwd: off)."""
     parsed = parsed or {}
     by_subject = {}
     for em in emails or []:
         subj = (em.get('subject') or '').strip().lower()
         if subj and subj not in by_subject:
             by_subject[subj] = em
+
+    def _match(subj):
+        if not subj:
+            return None
+        em = by_subject.get(subj)
+        if em:
+            return em
+        if len(subj) < 16:
+            return None
+        for k, v in by_subject.items():
+            if subj in k or k in subj:
+                return v
+        return None
+
     for item in (parsed.get('events') or []) + (parsed.get('action_items') or []):
         if not isinstance(item, dict):
             continue
         subj = (item.get('source_subject') or '').strip().lower()
-        em = by_subject.get(subj)
+        em = _match(subj)
         if not em:
             continue
         sender = (em.get('sender') or '').strip()

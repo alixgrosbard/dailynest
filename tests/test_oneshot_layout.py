@@ -1,5 +1,6 @@
 """2.0 shadows must look like Alix's 7am digest: calendar first, then a short to-do list."""
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -71,12 +72,14 @@ def _parsed():
             'child': 'Lucie',
             'parent_actionable': 1,
             'source_subject': 'Shana',
+            'gmail_id': 'msg-shana',
         }, {
-            'task': 'Monitor Lucie waitlist and confirm enrollment',
-            'deadline': '2026-08-16',
+            'task': 'Submit SMNS required paperwork',
+            'deadline': '2026-08-15',
             'child': 'Lucie',
             'parent_actionable': 1,
             'related_event_title': 'Family Funday at Dan and Nehas',
+            'gmail_id': 'msg-paperwork',
         }],
         'schedule_changes': [],
         'items_to_bring': [],
@@ -102,11 +105,14 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         if onlist < 0:
             onlist = html.lower().find('>to do')
         shana = html.lower().find('reply to shana')
+        paper = html.lower().find('submit smns')
         assert camp != -1 and funday != -1 and gym != -1
         assert onlist != -1 and shana != -1
+        assert paper != -1
         # Today, then later events, THEN the to-do list — never in between.
         assert camp < funday < gym < onlist
         assert onlist < shana
+        assert onlist < paper
         # 7am event buttons, not Open / Did it on calendar rows.
         assert '+ Calendar' in html
         assert 'See email' in html
@@ -114,6 +120,12 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         did_it = html.lower().find('did it')
         if did_it != -1:
             assert cal_at < did_it
+        # Dated homework is still a to-do (Open / checkbox), not another
+        # calendar row with + Calendar under Later.
+        todo_html = html[onlist:]
+        assert 'Submit SMNS required paperwork' in todo_html
+        assert '+ Calendar' not in todo_html
+        assert re.search(r'>Open( form)?<|>RSVP<', todo_html, re.I)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

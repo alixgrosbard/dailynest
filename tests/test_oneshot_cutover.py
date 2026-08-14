@@ -253,6 +253,41 @@ def test_attach_source_stamps_sender_and_gmail_id():
     assert out['action_items'][0]['gmail_id'] == 'g2'
 
 
+def test_attach_source_matches_paraphrased_subject():
+    parsed = {
+        'events': [{'title': 'Funday',
+                    'source_subject': 'Family Funday at Dan and Nehas'}],
+        'action_items': [],
+    }
+    emails = [{
+        'gmail_id': 'g-funday',
+        'sender': 'Dan <dan@example.com>',
+        'subject': 'Re: Family Funday at Dan and Nehas this Sunday',
+    }]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['gmail_id'] == 'g-funday'
+
+
+def test_conservation_skips_photo_and_donation_catalog():
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': "View Millie's 14 new Mohawk Day Camp photos",
+             'deadline': '2026-08-15', 'child_name': 'Millie'},
+            {'task': 'Consider donating to Experience Camps',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Submit Millie SMNS paperwork',
+             'deadline': '2026-08-15', 'child_name': 'Millie'},
+        ],
+        open_events=[],
+        as_of='2026-08-14',
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert 'Submit Millie SMNS paperwork' in tasks
+    assert not any('photos' in t.lower() for t in tasks)
+    assert not any('donat' in t.lower() for t in tasks)
+
+
 # ---------------------------------------------------------------- persist / shadow
 
 def test_persist_writes_events_and_actions_and_hides_flags():
@@ -402,6 +437,16 @@ def test_shorten_oneshot_line_cuts_run_on_at_a_break():
     assert len(short) <= 90
     assert 'Complete student enrollment form via parent portal' in short
     assert 'upload the physical' not in short
+
+
+def test_shorten_oneshot_line_drops_a_dangling_to():
+    title = (
+        'Schedule back-to-school physicals and submit any required '
+        'school or sports forms to Elliston Pediatrics tomorrow morning')
+    short = oneshot_digest._shorten_oneshot_line(title, 90)
+    assert len(short) <= 90
+    assert not short.lower().endswith((' to', ' for', ' with'))
+    assert 'Elliston' not in short or len(short) < 90
 
 
 def test_cap_action_items_keeps_model_rows_then_conserved():
