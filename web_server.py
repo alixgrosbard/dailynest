@@ -39950,6 +39950,14 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
+    #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
+    #     (ai_health.is_hard_capped): classifier defers failed batches
+    #     instead of failing open into junk, parser drops are logged as
+    #     deferrals (rows stay rescannable), and the nine fallback minting
+    #     producers are fenced off never-parsed emails. OFF = byte-identical
+    #     legacy fail-open. SUNSET: permanent kill-switch shape — the guard
+    #     only acts while the AI is provably down.
+    ('AI_OUTAGE_GUARD_ENABLED', 'bool', None),
     # FIRST-TOUCH REDESIGN (founder directive 2026-08-04, after a new
     # signup's first-ever email was a thin digest sent by a watchdog retry
     # race). Default OFF. When on: connect fires a welcome/confirmation
