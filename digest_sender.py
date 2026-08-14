@@ -2207,6 +2207,40 @@ def _hide_authority_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _truth_list_text_enabled() -> bool:
+    """TRUTH_LIST_TEXT_ENABLED (default OFF). Rec 2 of the 2026-08-14 incident
+    review: a digest shipped with subject "All clear today. Next up: Your
+    U-Haul Quote Saturday" while the PLAIN-TEXT part said "Today's digest
+    includes: 1 upcoming event(s). EVENT: First day of science" and the HTML
+    showed neither — subject, preheader, plain text and HTML each derived
+    from DIFFERENT data. The founder's rule: subject, opening sentence, item
+    count and body must all come from the exact same FINAL rendered list.
+
+    When ON, two consumers read the truth snapshot (self._v2_truth_items, the
+    deduped (kind, item) pairs whose recorded row HTML actually survives into
+    the final rendered body — stashed at the same finalize point that computes
+    _v2_rendered_op_row_count):
+      1. _generate_text renders its event/action lines from the truth list
+         instead of the raw parsed_data loops, so the text part can never
+         name an item the HTML dropped. An EMPTY truth list takes the quiet
+         copy path instead of dumping raw lists.
+      2. _v2_subject_voice_candidates stops falling back to the pre-filter
+         buckets when the survivor set is an EMPTY LIST (not None) — empty
+         means the body is genuinely empty, so the subject takes the
+         all-clear path with no phantom item names.
+
+    Fail-open everywhere: whenever the snapshot is None (trackers unavailable,
+    inconsistent, or belonging to a discarded compact/hard-fit inner render),
+    every consumer behaves byte-identically to today. Read at call time so a
+    Render env-var flip takes effect on the next send, no redeploy.
+
+    SUNSET: retire once ON two clean weeks with no text-vs-HTML mismatch
+    reports — then the truth path becomes the only path and the legacy
+    raw-list text loops (and this flag) are deleted together."""
+    v = (os.environ.get('TRUTH_LIST_TEXT_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 ASSEMBLY_CONTRACT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
 
@@ -5105,6 +5139,62 @@ class DigestSender:
                 _text_intro = QUIET_SUMMARY_LINE
         except Exception as _qs_e:
             print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
+        # TRUTH-LIST MODE (TRUTH_LIST_TEXT_ENABLED, rec 2 of the U-Haul
+        # incident): when ON and the truth snapshot is a LIST (may be empty),
+        # the item lines below render from the survivors of the FINAL HTML
+        # body instead of the raw parsed_data loops, so the text part can
+        # never name an item the HTML dropped. None (snapshot unavailable /
+        # inconsistent / discarded-inner-render) = legacy path, byte-identical
+        # to today. Fail-open on any error reading the flag or snapshot.
+        _truth_mode = False
+        _truth_items: list = []
+        try:
+            if _truth_list_text_enabled():
+                _t_snap = getattr(self, '_v2_truth_items', None)
+                if isinstance(_t_snap, list):
+                    _truth_mode = True
+                    _truth_items = _t_snap
+        except Exception as _tm_e:
+            _truth_mode = False
+            print(f"[truth-list] text-part mode skipped (non-fatal): {_tm_e}")
+        # An EMPTY truth body (no surviving rows AND no schedule changes)
+        # takes the existing quiet copy path rather than dumping raw lists —
+        # the summary was written before the hide guards ran, so it can
+        # narrate items the body no longer contains.
+        if _truth_mode and not _truth_items \
+                and not parsed_data.get('schedule_changes'):
+            _text_intro = (QUIET_SUMMARY_LINE
+                           if _quiet_summary_coherence_enabled()
+                           else 'No updates today.')
+        elif _truth_mode and (_text_intro or '').startswith(
+                "Today's digest includes:"):
+            # The deterministic fallback summary counts RAW parsed lists
+            # (claude_parser._generate_simple_summary), which is exactly the
+            # count the incident text carried while the body was empty.
+            # Rebuild it in the same format from the truth list + the
+            # always-rendered schedule changes.
+            try:
+                _ti_parts = []
+                _ti_sched = len(parsed_data.get('schedule_changes', []) or [])
+                if _ti_sched:
+                    _ti_parts.append(
+                        f"{_ti_sched} schedule change(s) to note")
+                _ti_urgent = sum(
+                    1 for _k, _it in _truth_items
+                    if _k == 'action' and isinstance(_it, dict)
+                    and _it.get('urgency') == 'high')
+                if _ti_urgent:
+                    _ti_parts.append(f"{_ti_urgent} urgent action item(s)")
+                _ti_events = sum(1 for _k, _it in _truth_items
+                                 if _k == 'event')
+                if _ti_events:
+                    _ti_parts.append(f"{_ti_events} upcoming event(s)")
+                if _ti_parts:
+                    _text_intro = ("Today's digest includes: "
+                                   + ", ".join(_ti_parts) + ".")
+            except Exception as _ti_e:
+                print(f"[truth-list] intro rebuild skipped "
+                      f"(non-fatal): {_ti_e}")
         lines = [
             "DAILYNEST",
             today,
@@ -5163,36 +5253,61 @@ class DigestSender:
                     lines.append(f"    New time: {change.get('new_time')}")
             lines.append("")
 
-        for event in parsed_data.get('events', []):
-            _ev_title = _text_clean(event.get('title'), event.get('date') or '') or 'Event'
-            lines.append(f"  {_pfx(event.get('child'))}EVENT: {_ev_title}")
-            _raw_d = (event.get('date') or '').strip()
-            if _raw_d:
-                lines.append(f"    {self._format_date(_raw_d)}")
+        if _truth_mode:
+            # Item lines come from the truth list — the exact survivors of
+            # the final rendered HTML body — never the raw parsed lists.
+            # Same line shapes and _text_clean hygiene as the legacy loops.
+            for _kind, _item in _truth_items:
+                if not isinstance(_item, dict):
+                    continue
+                if _kind == 'event':
+                    _t_date = (_item.get('date')
+                               or _item.get('start_time') or '')
+                    _ev_title = _text_clean(
+                        _item.get('title'), _t_date) or 'Event'
+                    lines.append(
+                        f"  {_pfx(_item.get('child'))}EVENT: {_ev_title}")
+                    _raw_d = (_t_date or '').strip()
+                    if _raw_d:
+                        lines.append(f"    {self._format_date(_raw_d)}")
+                elif _kind == 'action':
+                    urgency = '[!] ' if _item.get('urgency') == 'high' else ''
+                    _task = _text_clean(
+                        _item.get('task') or _item.get('title'),
+                        _item.get('deadline') or _item.get('date') or '')
+                    lines.append(
+                        f"  {_pfx(_item.get('child'))}{urgency}{_task}")
+        else:
+            for event in parsed_data.get('events', []):
+                _ev_title = _text_clean(event.get('title'), event.get('date') or '') or 'Event'
+                lines.append(f"  {_pfx(event.get('child'))}EVENT: {_ev_title}")
+                _raw_d = (event.get('date') or '').strip()
+                if _raw_d:
+                    lines.append(f"    {self._format_date(_raw_d)}")
 
-        for item in parsed_data.get('action_items', []):
-            urgency = '[!] ' if item.get('urgency') == 'high' else ''
-            _task = _text_clean(item.get('task'), item.get('deadline') or '')
-            lines.append(f"  {_pfx(item.get('child'))}{urgency}{_task}")
+            for item in parsed_data.get('action_items', []):
+                urgency = '[!] ' if item.get('urgency') == 'high' else ''
+                _task = _text_clean(item.get('task'), item.get('deadline') or '')
+                lines.append(f"  {_pfx(item.get('child'))}{urgency}{_task}")
 
-        for item in parsed_data.get('items_to_bring', []):
-            _bring = _text_clean(item.get('item'), item.get('date_needed') or '')
-            lines.append(f"  {_pfx(item.get('child'))}BRING: {_bring}")
+            for item in parsed_data.get('items_to_bring', []):
+                _bring = _text_clean(item.get('item'), item.get('date_needed') or '')
+                lines.append(f"  {_pfx(item.get('child'))}BRING: {_bring}")
 
-        for reminder in parsed_data.get('reminders', []):
-            lines.append(f"  STILL PENDING: {reminder.get('title')} (not added to calendar)")
+            for reminder in parsed_data.get('reminders', []):
+                lines.append(f"  STILL PENDING: {reminder.get('title')} (not added to calendar)")
 
-        coming_up = parsed_data.get('coming_up', [])
-        if coming_up:
-            lines.append("")
-            lines.append("COMING UP")
-            for event in coming_up:
-                title = _text_clean(event.get('title'),
-                                    event.get('start_time') or '') or 'Event'
-                date = self._format_date(event.get('start_time', ''))
-                child = event.get('child_name') or ''
-                child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
-                lines.append(f"  {title}: {date}{child_str}")
+            coming_up = parsed_data.get('coming_up', [])
+            if coming_up:
+                lines.append("")
+                lines.append("COMING UP")
+                for event in coming_up:
+                    title = _text_clean(event.get('title'),
+                                        event.get('start_time') or '') or 'Event'
+                    date = self._format_date(event.get('start_time', ''))
+                    child = event.get('child_name') or ''
+                    child_str = f" ({child})" if child and child.lower() not in ('family', 'both', 'unknown', '') else ''
+                    lines.append(f"  {title}: {date}{child_str}")
 
         # Surface discovered kid suggestions in plain text too. Same
         # hybrid threshold as the HTML render: Surface A only.
@@ -5231,12 +5346,20 @@ class DigestSender:
                     lines.append(f"    Yes, that's my kid: {self.base_url}/discovered/{s['id']}/yes")
                     lines.append(f"    Not my kid:        {self.base_url}/discovered/{s['id']}/no")
 
-        total_items = (
-            len(parsed_data.get('events', [])) +
-            len(parsed_data.get('action_items', [])) +
-            len(parsed_data.get('schedule_changes', [])) +
-            len(parsed_data.get('items_to_bring', []))
-        )
+        if _truth_mode:
+            # "Found N things" must count what the reader actually sees: the
+            # truth-list survivors plus the always-rendered schedule changes
+            # block above. Empty truth + no changes = 0.
+            total_items = (
+                len(_truth_items)
+                + len(parsed_data.get('schedule_changes', []) or []))
+        else:
+            total_items = (
+                len(parsed_data.get('events', [])) +
+                len(parsed_data.get('action_items', [])) +
+                len(parsed_data.get('schedule_changes', [])) +
+                len(parsed_data.get('items_to_bring', []))
+            )
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
         lines.append("")
         lines.append(f"DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this?")
@@ -6017,6 +6140,28 @@ class DigestSender:
         out: list = []
         try:
             rendered = getattr(self, '_v2_rendered_op_items', None)
+            # EMPTY-TRUTH GUARD (TRUTH_LIST_TEXT_ENABLED, rec 2): an EMPTY
+            # LIST survivor set means the body genuinely rendered zero
+            # operational rows — falling back to the pre-filter buckets here
+            # is exactly how an empty body got the item-bearing "Next up:
+            # Your U-Haul Quote Saturday" subject. When the flag is ON and
+            # either the truth snapshot or the op-items tracker is an empty
+            # LIST (not None), skip the bucket fallback so the subject takes
+            # the all-clear/quiet path. None (tracker unavailable) keeps
+            # today's fallback. Fail-open to no guard on any error.
+            _empty_truth = False
+            try:
+                if _truth_list_text_enabled():
+                    _t_snap = getattr(self, '_v2_truth_items', None)
+                    if isinstance(_t_snap, list) and not _t_snap:
+                        _empty_truth = True
+                    elif (_t_snap is None and isinstance(rendered, list)
+                            and not rendered):
+                        _empty_truth = True
+            except Exception as _et_e:
+                _empty_truth = False
+                print(f"[truth-list] empty-truth subject guard skipped "
+                      f"(non-fatal): {_et_e}")
             if rendered:
                 for kind, it in rendered:
                     if not isinstance(it, dict):
@@ -6041,6 +6186,11 @@ class DigestSender:
                             'item_type': (it.get('item_type')
                                           or it.get('action_type') or ''),
                         })
+            elif _empty_truth:
+                # Body-truth says EMPTY: no operational candidates at all.
+                # Schedule changes (always-rendered block) are still added
+                # below, so a real closure can still lead the subject.
+                pass
             else:
                 # No survivor set — recompute from cached buckets (unit-test /
                 # reordered-pipeline path). No survivor guard here, but the
@@ -8093,6 +8243,19 @@ class DigestSender:
         )
 
     @staticmethod
+    def _marker_strip_fn():
+        """The marker-stripping comparator shared by BOTH survivor scans
+        (_distinct_surviving_row_count and _surviving_op_item_pairs), so the
+        rendered-row COUNT and the truth-list PAIRS can never drift apart on
+        how a recorded row is matched against the final html. Fail-open to
+        identity when render_manifest is unavailable."""
+        try:
+            import render_manifest as _rm
+            return _rm.strip_markers
+        except Exception:
+            return lambda s: s
+
+    @staticmethod
     def _distinct_surviving_row_count(rows, html) -> int:
         """DISTINCT row strings from `rows` that survive into `html` — dedup
         first (so a row recorded more than once, e.g. by an exploratory
@@ -8109,11 +8272,7 @@ class DigestSender:
         branches) would otherwise never collide in `seen` and would be
         double- or under-counted. Stripping first restores exactly the
         flag-OFF comparison (no markers present = no-op)."""
-        try:
-            import render_manifest as _rm
-            _strip = _rm.strip_markers
-        except Exception:
-            _strip = lambda s: s
+        _strip = DigestSender._marker_strip_fn()
         n = 0
         try:
             seen = set()
@@ -8130,6 +8289,34 @@ class DigestSender:
         except Exception:
             return 0
         return n
+
+    @staticmethod
+    def _surviving_op_item_pairs(rows, items, html) -> list:
+        """The surviving (kind, item) pairs — the SAME dedup-then-presence
+        scan as _distinct_surviving_row_count (same shared marker-stripping
+        comparator, same skip-falsy / dedup-first ordering), but returning
+        the (kind, item) tuples whose recorded row HTML survives into `html`
+        rather than just the count. `rows` and `items` are the two parallel
+        per-render ledgers (_v2_rendered_op_rows / _v2_rendered_op_items);
+        the caller must verify they are the same length BEFORE calling.
+        Deliberately raises on error (unlike the count's fail-open-to-0):
+        for the truth list, [] means "genuinely empty body" while a failure
+        must become None at the call site so consumers fall back to legacy
+        behavior. Feeds TRUTH_LIST_TEXT_ENABLED."""
+        _strip = DigestSender._marker_strip_fn()
+        out = []
+        seen = set()
+        _final = _strip(html or '')
+        for r, pair in zip(rows or [], items or []):
+            if not r:
+                continue
+            r_key = _strip(r)
+            if r_key in seen:
+                continue
+            seen.add(r_key)
+            if r_key in _final:
+                out.append(pair)
+        return out
 
     def _contract_surviving_op_row_count(self, html: str) -> int:
         """DISTINCT operational rows that still survive into `html` — the
@@ -21529,6 +21716,13 @@ class DigestSender:
         self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
+        # TRUTH SNAPSHOT (TRUTH_LIST_TEXT_ENABLED). Reset to None every render
+        # so a prior render's survivor list never leaks into this render's
+        # text part; set at the finalize point below (right where the rendered
+        # row count is computed) and only when the parallel ledgers are
+        # consistent. None = unavailable = every consumer falls back to
+        # legacy behavior.
+        self._v2_truth_items = None
         # SUBJECT_VOICE cache — computed at the preheader step below (survivor
         # set known), consumed by _generate_subject_v2. Reset each render so a
         # compact/hard-fit re-render recomputes and stale values never leak.
@@ -23462,6 +23656,38 @@ class DigestSender:
         except Exception as _rc_e:
             self._v2_rendered_count_available = False
             print(f"[v2 rendered-count] skipped (non-fatal): {_rc_e}")
+        # TRUTH SNAPSHOT (TRUTH_LIST_TEXT_ENABLED, rec 2): stash the deduped
+        # (kind, item) pairs whose recorded row HTML survives into html_out —
+        # the SAME survival matching the count above uses (shared
+        # marker-stripping comparator), so subject count, text-part items and
+        # body rows all read one list. Populated regardless of the flag
+        # (cheap), read only when ON. None on ANY inconsistency, and every
+        # consumer falls back to legacy behavior on None:
+        #   - parallel ledgers missing or of different lengths;
+        #   - rows were recorded but ZERO survive into html_out — the
+        #     signature of the discarded compact/hard-fit inner render
+        #     (ledgers belong to the inner render, html_out to the outer;
+        #     see the RERENDER_COUNT_RESTORE_ENABLED note above), where an
+        #     empty result would mean "body empty" when it is not;
+        #   - pair count disagrees with the row count computed above.
+        try:
+            _op_items = getattr(self, '_v2_rendered_op_items', None)
+            if (_op_items is None or not isinstance(_op_items, list)
+                    or len(_op_items) != len(_rows)):
+                self._v2_truth_items = None
+            else:
+                _pairs = self._surviving_op_item_pairs(
+                    _rows, _op_items, html_out)
+                if _rows and not _pairs:
+                    self._v2_truth_items = None
+                elif (getattr(self, '_v2_rendered_count_available', False)
+                        and len(_pairs) != self._v2_rendered_op_row_count):
+                    self._v2_truth_items = None
+                else:
+                    self._v2_truth_items = _pairs
+        except Exception as _ts_e:
+            self._v2_truth_items = None
+            print(f"[truth-list] snapshot skipped (non-fatal): {_ts_e}")
         # House-rule dash chokepoint (2026-06-12): no em-dash may reach
         # customer-visible copy from ANY block. Text nodes only — tags,
         # hrefs and signed links are untouched. Runs LAST so the byte-budget
