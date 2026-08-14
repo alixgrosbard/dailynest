@@ -534,8 +534,8 @@ across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_househol
 - **THE CONVERGENCE PLAN — diagnosis still right; the path is the digest
   architecture file above, not more Phase-2 filters.** `docs/CONVERGENCE_PLAN.md`.
   Rule moratorium stays IN FORCE for the old pipeline while it still ships:
-  no new scanner tier. Next digest action is Sitting 0 in
-  `docs/DIGEST_THAT_WORKS_2026-08-14.md`. Status reports lead with the
+  no new scanner tier. Next digest action is Hour 0 in
+  `docs/DIGEST_THAT_WORKS_2026-08-14.md` (oneshot preview is live). Status reports lead with the
   weekly accuracy number from delivered mail, never "fixed, don't worry."
 
 - **Briefing system:** `CHIEF_OF_STAFF.md` (this folder).
