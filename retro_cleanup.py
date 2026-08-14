@@ -1,0 +1,314 @@
+"""Retroactive cleanup for the 2026-08-12 spend-cap outage (2026-08-14).
+
+INCIDENT: the Anthropic spend cap was hit 2026-08-12T21:00Z. Every AI call
+failed, the classifier failed open, and junk was persisted as
+pending_events / action_items rows that then shipped in real digests
+("Your U-Haul Quote", "Every S.F. worker's salary", "Anthropic slips an
+invisible signature into Claude", "Jason, your daily digest has arrived",
+double-forwarded chains).
+
+This module RECOVERABLY hides that junk (Hidden footer, one-tap restore —
+never a hard delete) for:
+  (a) all customers who signed up in the last `weeks` weeks (their whole
+      account is young enough that outage junk dominates it), and
+  (b) all users' items created during the outage window (since_iso -> now).
+
+Two hide paths, two reasons:
+  - 'retro_junk'     — the title/task matches a curated JUNK_TITLE_RES
+    regex (near-zero false positive on kid content; applies to both
+    cohorts, any created_at).
+  - 'retro_unproven' — the sibling provenance_floor module (may not exist
+    in this worktree; imported with a guard) says the item connects to no
+    known kid/school/camp/activity/watched-sender, AND the row was created
+    during the outage window. The floor ALONE never hides a pre-outage row.
+
+HOUSE RULES honored here:
+  - recoverable hides only (db.mark_event_hidden / db.mark_action_hidden,
+    which themselves refuse dismissed and user-kept rows — so a double run
+    or a double restart is a no-op by construction);
+  - dry-run by default (execute=False);
+  - fail-open everywhere: a per-row error skips the row, a floor error
+    means 'keep', a missing provenance_floor means the regex path only.
+"""
+
+import re
+from datetime import datetime, timedelta
+
+# When the Anthropic spend cap was hit and the classifier started failing open.
+OUTAGE_START_ISO = '2026-08-12T21:00:00'
+
+# Sibling team's module — landed mid-overnight in this shared checkout, but
+# treat it as optional: it may NOT exist in a given worktree/deploy yet.
+# Absent module = the 'retro_unproven' path is simply off (fail-open to keep).
+try:
+    import provenance_floor as _provenance_floor  # noqa: F401
+except Exception:  # noqa: BLE001  (ImportError or anything a broken module raises)
+    _provenance_floor = None
+
+
+# Curated, conservative junk shapes. RULE: only patterns defensible as
+# near-zero false positive on KID content — a parent's real item wrongly
+# hidden is worse than junk kept (hides are recoverable, but still).
+# Deliberately left OUT: "webinar" (schools/PTAs run real parent webinars),
+# and any "newsletter for <name>" shape (a scout-troop newsletter forwarded
+# by the other parent is real; those are junk only via the unproven+window
+# path, never by regex).
+JUNK_TITLE_RES = [
+    # "Your U-Haul Quote" (shipped in the incident). Commercial price-quote
+    # emails; no kid event/action is titled "your ... quote".
+    re.compile(r"\byour .{0,20}quote\b", re.IGNORECASE),
+    # "Jason, your daily digest has arrived" (shipped). Another product's
+    # digest email. Two shapes so either half leaking into a title matches.
+    re.compile(r"\byour daily digest\b", re.IGNORECASE),
+    re.compile(r"\bdigest has arrived\b", re.IGNORECASE),
+    # Double-forward chains are inbox flotsam, never a minted kid item.
+    # A SINGLE "Fwd:" must NOT match — forwarded newsletters can be real
+    # (e.g. "Fwd: Troop 216 Cary Newsletter for Rob Morrow").
+    re.compile(r"^\s*fwd:\s*fwd:", re.IGNORECASE),
+    # Classic commercial noise: percent-off promos, flash sales, shipping
+    # offers. No school/camp/activity item is titled this way.
+    re.compile(r"\b\d+% off\b", re.IGNORECASE),
+    re.compile(r"\bflash sale\b", re.IGNORECASE),
+    re.compile(r"\bfree shipping\b", re.IGNORECASE),
+    # "unsubscribe" in a TITLE means footer boilerplate leaked into the
+    # extraction — kid items are never titled with it.
+    re.compile(r"\bunsubscribe\b", re.IGNORECASE),
+    # "Every S.F. worker's salary" (shipped) — newspaper labor-data article.
+    # Workers'-salary phrasing is journalism/HR vocabulary, not kid content.
+    re.compile(r"\bworkers?'?s?\s+salar(?:y|ies)\b", re.IGNORECASE),
+    # "Anthropic slips an invisible signature into Claude" (shipped) — an
+    # AI-company name in a kid digest title is tech-press, never kid content.
+    re.compile(r"\banthropic\b", re.IGNORECASE),
+]
+
+
+def _norm_ts(iso_or_sql):
+    """Normalize an ISO-8601 timestamp to SQLite CURRENT_TIMESTAMP format
+    ('YYYY-MM-DD HH:MM:SS') so plain string comparison is correct."""
+    return (iso_or_sql or '').strip().replace('T', ' ')[:19]
+
+
+def _build_vocab(db, user_id):
+    """Per-user vocab for provenance_floor. Primary path is the real API,
+    build_vocabulary(children, detected_camps, watched_senders); a
+    build_vocab(db, user_id) callable is honored as a fallback shape.
+
+    Returns None (floor OFF for this user) when the module is absent, when
+    anything errors, or when the vocabulary is EMPTY — a profile-less
+    account has nothing to prove against and enforcing there would hide
+    every item (north star: never filter plausible kid content on no
+    signal; same skip provenance_floor.apply_floor makes)."""
+    if _provenance_floor is None:
+        return None
+    try:
+        build = getattr(_provenance_floor, 'build_vocabulary', None)
+        if callable(build):
+            try:
+                children = db.get_user_children(user_id) or []
+            except Exception:  # noqa: BLE001
+                children = []
+            try:
+                detected_camps = db.get_detected_camps(user_id) or []
+            except Exception:  # noqa: BLE001
+                detected_camps = []
+            try:
+                watched = db.get_user_watched_senders(user_id) or []
+            except Exception:  # noqa: BLE001
+                watched = []
+            vocab = build(children, detected_camps, watched)
+            is_empty = getattr(_provenance_floor, '_vocab_is_empty', None)
+            if callable(is_empty) and is_empty(vocab):
+                return None
+            return vocab
+        fn = getattr(_provenance_floor, 'build_vocab', None)
+        if callable(fn):
+            return fn(db, user_id)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _floor_says_unproven(row, vocab):
+    """Adapter for the provenance_floor API. Primary path:
+    item_provenance(item, vocab) -> reason-or-None (None = unproven).
+    An is_proven(row, vocab) callable is honored as a fallback shape.
+    Fail-open: any error, unknown shape, or missing callable means
+    'proven' -> keep."""
+    if _provenance_floor is None or vocab is None:
+        return False
+    try:
+        fn = getattr(_provenance_floor, 'item_provenance', None)
+        if callable(fn):
+            return fn(row, vocab) is None
+        fn = getattr(_provenance_floor, 'is_proven', None)
+        if callable(fn):
+            return fn(row, vocab) is False
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def select_targets(db, weeks=4, since_iso=OUTAGE_START_ISO, only_user_id=None):
+    """Yield (user, item_kind, row) for every non-hidden, non-dismissed,
+    non-user-kept pending_event / action_item that is in scope:
+
+      cohort (a): the row belongs to a user created within `weeks` weeks
+                  (any created_at), OR
+      cohort (b): the row was created during the outage window
+                  (since_iso -> now), any user.
+
+    `user` is a dict with id/email/created_at; `item_kind` is 'event' or
+    'action'; `row` carries the id/title-or-task/created_at plus a stamped
+    `_in_outage_window` bool so judge() can enforce the floor-only-in-window
+    rule. Rows are materialized before yielding so no read connection is
+    held open while the caller writes hides."""
+    import sqlite3
+    since = _norm_ts(since_iso)
+    user_cutoff = (datetime.utcnow() - timedelta(weeks=weeks)).strftime(
+        '%Y-%m-%d %H:%M:%S')
+    out = []
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        users = {r['id']: dict(r) for r in cur.execute(
+            "SELECT id, email, created_at FROM users").fetchall()}
+        recent_uids = {uid for uid, u in users.items()
+                       if _norm_ts(str(u.get('created_at') or '')) >= user_cutoff}
+        # description / source_sender / source_email_id ride along so the
+        # provenance floor can prove items via family vocabulary, known
+        # senders, and the sms-/fwd- user-submitted prefixes (a texted or
+        # forwarded item must never be floor-hidden).
+        for kind, sql in (
+            ('event',
+             "SELECT user_id, event_id AS id, title, description, "
+             "source_sender, source_email_id, created_at "
+             "FROM pending_events WHERE dismissed_at IS NULL "
+             "AND hidden_at IS NULL AND user_unhidden_at IS NULL"),
+            ('action',
+             "SELECT user_id, item_id AS id, task, "
+             "source_email_id, created_at "
+             "FROM action_items WHERE dismissed_at IS NULL "
+             "AND hidden_at IS NULL AND user_unhidden_at IS NULL "
+             "AND done = 0"),
+        ):
+            for r in cur.execute(sql).fetchall():
+                row = dict(r)
+                uid = row.get('user_id')
+                if only_user_id and uid != only_user_id:
+                    continue
+                user = users.get(uid)
+                if not user:
+                    continue
+                in_window = _norm_ts(str(row.get('created_at') or '')) >= since
+                if uid not in recent_uids and not in_window:
+                    continue
+                row['_in_outage_window'] = in_window
+                out.append((user, kind, row))
+    return iter(out)
+
+
+def judge(row, vocab_or_none):
+    """('hide', reason) / ('keep', None) for one selected row.
+
+    hide when:
+      - a JUNK_TITLE_RES matches the title/task -> 'retro_junk'; OR
+      - provenance_floor is importable AND vocab provided AND the item
+        evaluates unproven AND the row was created during the outage
+        window -> 'retro_unproven'. The floor ALONE never hides a
+        pre-outage row (that guard is the `_in_outage_window` stamp)."""
+    title = (row.get('title') or row.get('task') or '').strip()
+    for rx in JUNK_TITLE_RES:
+        if rx.search(title):
+            return ('hide', 'retro_junk')
+    if (row.get('_in_outage_window')
+            and _provenance_floor is not None
+            and vocab_or_none is not None
+            and _floor_says_unproven(row, vocab_or_none)):
+        return ('hide', 'retro_unproven')
+    return ('keep', None)
+
+
+def run(db, execute=False, weeks=4, since_iso=OUTAGE_START_ISO,
+        rescan=False, only_user_id=None):
+    """One full cleanup pass. execute=False (the default) is a DRY RUN:
+    nothing is written, the report says what WOULD move.
+
+    When execute=True, hides go through db.mark_event_hidden /
+    db.mark_action_hidden with their built-in guards (dismissed and
+    user-kept rows are refused; a False/exception is counted as refused
+    and skipped, never retried destructively).
+
+    rescan=True AND execute=True additionally deletes processed_emails
+    rows in the outage window for the selected scope, so the next
+    scheduled scan re-parses those Gmail messages with a working
+    classifier (mirrors /admin/forget-emails; parser fuzzy-dedup absorbs
+    re-extraction). ONLY flip rescan AFTER the API spend cap is raised —
+    re-parsing during the outage would just fail open again.
+    """
+    report = {
+        'dry_run': not execute,
+        'weeks': weeks,
+        'since': since_iso,
+        'scope': only_user_id or 'all users',
+        'floor_available': _provenance_floor is not None,
+        'examined': 0,
+        'would_hide': {'retro_junk': 0, 'retro_unproven': 0},
+        'hidden': {'retro_junk': 0, 'retro_unproven': 0},
+        'refused': 0,
+        'per_user': {},
+        'sample_titles': [],
+        'rescan': {'requested': bool(rescan), 'deleted_processed_emails': 0},
+    }
+    vocab_cache = {}
+    for user, kind, row in select_targets(
+            db, weeks=weeks, since_iso=since_iso, only_user_id=only_user_id):
+        report['examined'] += 1
+        uid = user['id']
+        if uid not in vocab_cache:
+            vocab_cache[uid] = _build_vocab(db, uid)
+        try:
+            verdict, reason = judge(row, vocab_cache[uid])
+        except Exception:  # noqa: BLE001  fail-open: a broken row is kept
+            continue
+        if verdict != 'hide':
+            continue
+        report['would_hide'][reason] += 1
+        user_key = user.get('email') or uid
+        report['per_user'][user_key] = report['per_user'].get(user_key, 0) + 1
+        if len(report['sample_titles']) < 50:
+            report['sample_titles'].append(
+                (row.get('title') or row.get('task') or '')[:160])
+        if execute:
+            try:
+                ok = (db.mark_event_hidden(uid, row['id'], reason)
+                      if kind == 'event'
+                      else db.mark_action_hidden(uid, row['id'], reason))
+                if ok:
+                    report['hidden'][reason] += 1
+                else:
+                    report['refused'] += 1
+            except Exception:  # noqa: BLE001
+                report['refused'] += 1
+
+    if rescan and execute:
+        # Mirror /admin/forget-emails' SQL shape: delete the dedupe rows in
+        # the window so the next scan re-fetches + re-parses those messages.
+        # ONLY do this after the spend cap is raised (documented above).
+        try:
+            since = _norm_ts(since_iso)
+            with db._connection() as conn:
+                cur = conn.cursor()
+                if only_user_id:
+                    cur.execute(
+                        """DELETE FROM processed_emails
+                           WHERE user_id = ? AND processed_at >= ?""",
+                        (only_user_id, since))
+                else:
+                    cur.execute(
+                        "DELETE FROM processed_emails WHERE processed_at >= ?",
+                        (since,))
+                conn.commit()
+                report['rescan']['deleted_processed_emails'] = cur.rowcount
+        except Exception as e:  # noqa: BLE001  fail-open; hides already landed
+            report['rescan']['error'] = f'{type(e).__name__}: {e}'
+    return report
