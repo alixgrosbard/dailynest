@@ -146,6 +146,38 @@ _ADULT_LIFE_RES = (
     re.compile(r"\bwalk\s*['’]?n\s*talk\b", re.IGNORECASE),
     re.compile(r'\bgrandparent\s+circle\b', re.IGNORECASE),
     re.compile(r"\bwomen['’]?s\s+shelter\b", re.IGNORECASE),
+    # --- 2026-08-14 manual-QA additions (founder directive: adult events,
+    #     prescriptions and other non-kid content are ALL out of the digest,
+    #     even when mislabeled with a kid pill). Every pattern below is
+    #     anchored to a shape found in real customer items that night and
+    #     verified against a real-kid-title battery (Parents Night Out, a
+    #     "5th Birthday Party", Kids Bowl Free passes never match). ---
+    # Pharmacy prescription PICKUPS ("Pick up Thomas's prescriptions at
+    # Walgreens (Bupropion XL 150mg...)"). Founder call 2026-08-14: gone -
+    # a medication list does not belong in an email digest co-parents and
+    # nannies can receive. ANCHORED to the pharmacy-pickup shape on purpose:
+    # the first cut used bare \bprescriptions?\b and the fleet sweep caught
+    # REAL kid items ("Send Myla's prescription medication to Ramapo Camp
+    # Office", Magnus Health "Prescription Medication Form" school forms) -
+    # camp/school medication LOGISTICS are kid content and must never match.
+    re.compile(r'\b(?:pick\s*up|pickup|ready|refill)\b.{0,50}\bprescriptions?\b', re.IGNORECASE),
+    re.compile(r'\bprescriptions?\b.{0,50}\b(?:walgreens|cvs|rite\s*aid|pharmacy|ready\s+for\s+pick\s*up)\b', re.IGNORECASE),
+    re.compile(r'\brx\b.{0,20}\b(?:refill|ready|pickup|pick up)\b', re.IGNORECASE),
+    re.compile(r'\brefill\b.{0,30}\b(?:pharmacy|walgreens|cvs|rite aid)\b', re.IGNORECASE),
+    # Women's / men's adult programming ("Women's Singles Boot Camp" was
+    # labeled with three kids' names; "First Women Joshua Bible Study" sat
+    # on a 5-year-old).
+    re.compile(r"\bwomen['’]?s?\b.{0,30}\b(?:singles|doubles|auxiliary|boot\s*camp)\b", re.IGNORECASE),
+    re.compile(r"\bwomen['’]?s?\b.{0,30}\bbible\s+study\b", re.IGNORECASE),
+    re.compile(r"\bmen['’]?s\s+(?:league|night|golf|bible\s+study)\b", re.IGNORECASE),
+    # Adult social shapes.
+    re.compile(r'\bcocktails?\b', re.IGNORECASE),
+    re.compile(r'\bgala\b', re.IGNORECASE),
+    re.compile(r'\bwine\s+(?:tasting|night|club|dinner)\b', re.IGNORECASE),
+    re.compile(r'\bhappy\s+hour\b', re.IGNORECASE),
+    re.compile(r'\badults?[\s-]only\b', re.IGNORECASE),
+    re.compile(r'\b21\+', re.IGNORECASE),
+    re.compile(r'\b(?:[2-9]\d)(?:st|nd|rd|th)\s+anniversary\s+party\b', re.IGNORECASE),
 )
 
 # Vendor catalogs that the camp-title KEEP fence currently protects

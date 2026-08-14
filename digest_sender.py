@@ -176,6 +176,61 @@ _DASH_ENTITY_RE = re.compile(r'&(?:mdash|ndash|#8212|#8211|#x2014|#x2013);',
                              re.IGNORECASE)
 
 
+_SENSITIVE_ID_RE = re.compile(
+    r"(\b(?:member\s*id|policy|account|acct|id)\s*(?:number|no\.?|#)?\s*[:#]?\s*)"
+    r"(\d[\d\- ]{5,})",
+    re.IGNORECASE)
+
+
+def _sensitive_id_redaction_enabled() -> bool:
+    """SENSITIVE_ID_REDACTION_ENABLED — DEFAULT OFF. Founder call 2026-08-14
+    (privacy): an insurance member ID rendered verbatim inside a to-do
+    ("...Aetna Star Kids, ID 826195380..."), in an email digest that
+    co-parents and nannies can receive. When ON, contextual long numbers
+    (member id / policy / account / id + 6 or more digits) are masked to
+    their last two digits in customer-visible TEXT NODES of the assembled
+    email and in the plain-text part. The task survives; the number does
+    not. Deliberately contextual: bare digit runs (phone numbers, dates,
+    prices) are never touched. Read at call time; OFF = byte-identical.
+    Sunset: retire (make unconditional) once ON two clean weeks."""
+    v = (os.environ.get('SENSITIVE_ID_REDACTION_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _redact_sensitive_ids(text: str) -> str:
+    """Mask contextual long identifiers: 'ID 826195380' -> 'ID •••80'.
+    Pure and idempotent; text without a digit-run returns unchanged."""
+    if not text or not any(ch.isdigit() for ch in text):
+        return text
+
+    def _mask(m):
+        digits = re.sub(r"[^\d]", "", m.group(2))
+        if len(digits) < 6:
+            return m.group(0)
+        return f"{m.group(1)}\u2022\u2022\u2022{digits[-2:]}"
+
+    try:
+        return _SENSITIVE_ID_RE.sub(_mask, text)
+    except Exception:
+        return text
+
+
+def _redact_sensitive_ids_in_text_nodes(html_out: str) -> str:
+    """Apply the sensitive-id mask to the assembled email's TEXT NODES only,
+    reusing the dash-chokepoint splitter so tags, hrefs and signed tokens
+    are never touched. Fail-open at the call site."""
+    if not html_out or not _SENSITIVE_ID_RE.search(html_out):
+        return html_out
+    parts = _TAG_TEXT_SPLIT_RE.split(html_out)
+    out = []
+    for part in parts:
+        if part.startswith('<'):
+            out.append(part)
+        else:
+            out.append(_redact_sensitive_ids(part))
+    return ''.join(out)
+
+
 def _soften_dashes_in_text_nodes(html_out: str) -> str:
     """FINAL-PASS dash chokepoint (2026-06-12). _soften_dashes covers
     titles / why-subtitles / sub-lines / narrative at their assembly sites,
@@ -4091,6 +4146,45 @@ class DigestSender:
         except Exception as _gate_err:
             print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
 
+        # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
+        # founder directive 2026-08-14, interim manual-review week): instead
+        # of racing the scheduler, every rendered digest parks in
+        # held_digests (reasons='manual_review_hold') and sends on APPROVAL
+        # (the existing one-click release) or on TIMEOUT
+        # (SEND_HOLD_TIMEOUT_MINUTES, default 45; first digests use
+        # SEND_HOLD_FIRST_TIMEOUT_MINUTES, default 10, because a new
+        # customer is actively waiting). The releaser interval job in
+        # web_server sends the EXACT snapshot. dry_run is exempt. Fail-open:
+        # any error here falls through to the normal send. Sunset: delete
+        # with the manual-review runbook when the new architecture ships.
+        try:
+            _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
+                      or '').strip().lower() in ('1', 'true', 'yes', 'on')
+            if _sh_on and not dry_run and self.db and self.user_id:
+                import json as _sh_json
+                _sh_first = bool(getattr(
+                    self, '_first_digest_gate_trigger_source', None)) or \
+                    self._is_first_ever_digest()
+                _sh_reason = ('manual_review_hold:first'
+                              if _sh_first else 'manual_review_hold')
+                _sh_user = self.db.get_user(self.user_id) or {}
+                _hold_id = self.db.create_held_digest(
+                    self.user_id,
+                    _sh_user.get('email') or '',
+                    _sh_reason,
+                    base_html,
+                    subject=self._thread_unique_subject(
+                        base_subject, force=True),
+                    text_body=base_text,
+                    recipients=_sh_json.dumps(list(to_emails)),
+                )
+                print(f"[send-hold] digest parked for review "
+                      f"(hold_id={_hold_id}, user={self.user_id}, "
+                      f"first={_sh_first}) — sends on approval or timeout")
+                return True
+        except Exception as _sh_err:
+            print(f"[send-hold] skipped (non-fatal): {_sh_err}")
+
         # PRE-SEND RENDER CONTRACT (digest_lint.py, 2026-07-12). Lints the FINAL
         # assembled base_html for the class of assembled-email defects unit tests
         # miss (row with no affordance, eyebrow/row count mismatch, empty section,
@@ -5373,7 +5467,14 @@ class DigestSender:
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
-        return '\n'.join(lines)
+        _text_out = '\n'.join(lines)
+        # Sensitive-id chokepoint, plain-text twin (see the HTML pass).
+        try:
+            if _sensitive_id_redaction_enabled():
+                _text_out = _redact_sensitive_ids(_text_out)
+        except Exception as _sid_e:
+            print(f"[text id-redaction] skipped (non-fatal): {_sid_e}")
+        return _text_out
 
     # ------------------------------------------------------------------ #
     #  Week Ahead email
@@ -23788,4 +23889,13 @@ class DigestSender:
             html_out = _soften_dashes_in_text_nodes(html_out)
         except Exception as _sd_e:
             print(f"[v2 dash chokepoint] skipped (non-fatal): {_sd_e}")
+        # Sensitive-id chokepoint (SENSITIVE_ID_REDACTION_ENABLED, founder
+        # privacy call 2026-08-14): contextual member/policy/account numbers
+        # are masked in text nodes only, same splitter discipline as the
+        # dash pass above. OFF = byte-identical.
+        try:
+            if _sensitive_id_redaction_enabled():
+                html_out = _redact_sensitive_ids_in_text_nodes(html_out)
+        except Exception as _sid_e:
+            print(f"[v2 id-redaction] skipped (non-fatal): {_sid_e}")
         return html_out
