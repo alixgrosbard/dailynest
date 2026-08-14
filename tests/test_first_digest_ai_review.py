@@ -610,9 +610,12 @@ def test_temperature_pinned_and_tokens_bounded():
 def test_usage_returned_and_zero_on_failure():
     _, _, usage = review_first_digest(_FakeClient('{"findings": []}'), 'd', [])
     assert usage == {'input_tokens': 1000, 'output_tokens': 200}
+    # A FAILED call additionally carries the call_failed marker (2026-08-14
+    # brownout fix) so callers can tell "ran clean" from "could not run".
     _, _, usage = review_first_digest(
         _FakeClient(raise_exc=RuntimeError('down')), 'd', [])
-    assert usage == {'input_tokens': 0, 'output_tokens': 0}
+    assert usage == {'input_tokens': 0, 'output_tokens': 0,
+                     'call_failed': True}
 
 
 def test_markdown_fenced_json_tolerated():
