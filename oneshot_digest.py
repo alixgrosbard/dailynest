@@ -109,6 +109,13 @@ def user_on_live_path(email):
     return addr in _narrow_allowlist(LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
 
 
+def in_shadow_allowlist(email):
+    """Hard allowlist (env may only narrow). Flag-independent so an admin
+    run can fire a copy without waiting on ONESHOT_SHADOW_ENABLED."""
+    addr = _norm_email(email)
+    return addr in _narrow_allowlist(SHADOW_ALLOWLIST, 'ONESHOT_SHADOW_ACCOUNTS')
+
+
 def user_on_shadow_path(email):
     """True when we generate a 2.0 copy of THIS account for the founder.
     Live-path accounts are excluded (they already ARE 2.0)."""
@@ -117,7 +124,7 @@ def user_on_shadow_path(email):
     addr = _norm_email(email)
     if user_on_live_path(addr):
         return False
-    return addr in _narrow_allowlist(SHADOW_ALLOWLIST, 'ONESHOT_SHADOW_ACCOUNTS')
+    return in_shadow_allowlist(addr)
 
 
 def shadow_recipient():
@@ -1134,6 +1141,89 @@ def _shadow_banner_html(source_email):
     )
 
 
+def shadow_artifact_dir():
+    db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
+    root = os.path.dirname(db_path) or '/var/data'
+    return os.path.join(root, 'oneshot_shadows')
+
+
+def save_shadow_artifact(source_email, subject, html):
+    """Write the shadow HTML onto the persistent disk so the founder can
+    read it even if the email is buried. Not a customer-state write."""
+    folder = shadow_artifact_dir()
+    os.makedirs(folder, exist_ok=True)
+    local = re.sub(r'[^a-z0-9._-]+', '',
+                   (_norm_email(source_email).split('@')[0] or 'user'))[:40]
+    stamp = datetime.now().strftime('%Y-%m-%dT%H%M%S')
+    path = os.path.join(folder, f'{stamp}_{local}.html')
+    header = (
+        f'<!-- subject: {subject} -->\n'
+        f'<!-- source: {_norm_email(source_email)} -->\n'
+        f'<!-- saved: {stamp} -->\n'
+    )
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(header + (html or ''))
+    print(f'[oneshot-shadow] saved {path}')
+    return path
+
+
+_ARTIFACT_NAME_RE = re.compile(
+    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}_[a-z0-9._-]+\.html$')
+
+
+def resolve_shadow_artifact(name):
+    """Return the real path for a listed artifact, or None. Refuses
+    anything that is not a basename we ourselves wrote."""
+    base = os.path.basename(name or '')
+    if not _ARTIFACT_NAME_RE.fullmatch(base):
+        return None
+    folder = os.path.realpath(shadow_artifact_dir())
+    path = os.path.realpath(os.path.join(folder, base))
+    if path != folder and not path.startswith(folder + os.sep):
+        return None
+    if not os.path.isfile(path):
+        return None
+    return path
+
+
+def _peek_artifact_headers(path):
+    subject = source = ''
+    try:
+        with open(path, encoding='utf-8') as f:
+            for _ in range(4):
+                line = f.readline()
+                if not line:
+                    break
+                if line.startswith('<!-- subject:'):
+                    subject = line[len('<!-- subject:'):].rstrip(' -->\n').strip()
+                elif line.startswith('<!-- source:'):
+                    source = line[len('<!-- source:'):].rstrip(' -->\n').strip()
+    except OSError:
+        pass
+    return subject, source
+
+
+def list_shadow_artifacts(limit=40):
+    folder = shadow_artifact_dir()
+    if not os.path.isdir(folder):
+        return []
+    names = sorted(
+        (n for n in os.listdir(folder) if _ARTIFACT_NAME_RE.fullmatch(n)),
+        reverse=True)
+    out = []
+    for name in names[:limit]:
+        path = os.path.join(folder, name)
+        try:
+            st = os.stat(path)
+            subject, source = _peek_artifact_headers(path)
+            out.append({'name': name, 'bytes': st.st_size,
+                        'mtime': int(st.st_mtime),
+                        'subject': subject, 'source': source})
+        except OSError:
+            continue
+    return out
+
+
 def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
     """Same v2 renderer the customer gets. No send, no digest_history."""
     from digest_sender import DigestSender
@@ -1179,6 +1269,11 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
             db, user_id, parsed, base_url=base_url)
         html = _shadow_banner_html(_norm_email(user_email)) + (html or '')
         shadow_subject = f'[2.0 shadow — {local}] {subject}'
+        try:
+            parsed['_shadow_path'] = save_shadow_artifact(
+                user_email, shadow_subject, html)
+        except Exception as e:
+            print(f'[oneshot-shadow] disk save skipped: {e}')
         to = shadow_recipient()
         from email_service import send_email
         send_email(to, shadow_subject, html, text_body=text or None)
@@ -1194,9 +1289,9 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
 
 
 def spawn_shadow(user_id, user_email):
-    """Fire-and-forget after the customer's real digest has already sent.
-    Must not delay or alter their send — call this AFTER generate_and_send
-    returns."""
+    """Fire-and-forget 2.0 copy to the founder. Must not delay or alter
+    the customer's send — call AFTER generate_and_send returns, or from
+    the pause-skip path / an admin run. persist=False inside."""
     import threading
 
     def _run():
@@ -1212,3 +1307,15 @@ def spawn_shadow(user_id, user_email):
     t.start()
     print(f'[oneshot-shadow] spawned for {user_email}')
     return t
+
+
+def maybe_spawn_shadow(user_id, user_email):
+    """Scheduled-path helper. Honors ONESHOT_SHADOW_ENABLED + allowlist.
+    Never raises. Returns True if a thread was started."""
+    try:
+        if user_on_shadow_path(user_email):
+            spawn_shadow(user_id, user_email)
+            return True
+    except Exception as e:
+        print(f'[oneshot-shadow] spawn skipped (non-fatal): {e}')
+    return False

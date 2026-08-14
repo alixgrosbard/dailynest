@@ -1,10 +1,10 @@
 # The digest that actually works
 
 **Date:** 2026-08-14 (compressed timeline; founder agreed the deltas)
-**Status:** executing, waiting on ONE batched deploy. Do not
-trigger_deploy. Shadows need `ONESHOT_SHADOW_ENABLED=1` in that same
-release (friends keep the old digest; you get their 2.0 copies). Live
-engine stays off until you say go.
+**Status:** live code `fc72938` has the engine + shadows (`ONESHOT_SHADOW_ENABLED=1`,
+live engine still off). Overnight follow-up: disk backups, `/admin/oneshot-shadows`,
+pause-skip spawn, `&memory=1` preview. Bundle + one deploy. Live engine stays
+off until you say go.
 **This file wins** for digest architecture. CRM and Postgres stay in
 `docs/GO_FORWARD_2026-08.md`.
 
@@ -401,7 +401,12 @@ Hard rules for the shadow run:
   through the real v2 renderer so Alix compares like with like —
   identical layout, different brain.
 - **Timing:** generate at (or shortly after) each friendly's normal
-  digest hour so the comparison is same-morning, same-window.
+  digest hour so the comparison is same-morning, same-window. If
+  `DIGESTS_PAUSED` skips their real send, the shadow still fires
+  (pause-skip path). Admin recovery:
+  `/admin/oneshot-shadows` (disk backups) and
+  `/admin/oneshot-shadows/run?user=EMAIL&execute=1` (founder-only,
+  persist=False, does not wait on their send).
 - **Cost:** ~4 × $0.10–0.50/day. Log per-run spend under a dedicated
   caller name so it is separable in `claude_calls`.
 

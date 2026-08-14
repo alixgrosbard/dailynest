@@ -257,7 +257,7 @@ Web service:
 
 **Flags shipped 2026-08-14 (Digest 2.0 cutover, both default OFF, read at call time, independent):**
 - `ONESHOT_DIGEST_ENABLED` (default OFF) — the LIVE 2.0 engine in `run_digest_for_user` for `oneshot_digest.LIVE_ALLOWLIST` (founder). Skips parser / promoters / B4.x. Fail-closed on the brief call. `ONESHOT_DIGEST_ACCOUNTS` may only narrow the allowlist. Rollback = unset. Sunset: retire when 2.0 is the only path. See `docs/DIGEST_THAT_WORKS_2026-08-14.md`.
-- `ONESHOT_SHADOW_ENABLED` (default OFF, **not** chained to live) — after a friendly's real pipeline digest sends, spawn a 2.0 copy emailed ONLY to `NOTIFY_EMAIL` / `alixgrosbard@gmail.com`. Subject `[2.0 shadow — localpart] …`. Persist nothing to their tables. Allowlist: jpkafenbaum, beckykatzdavis, samanthasrappaport, lcfreeman. `ONESHOT_SHADOW_ACCOUNTS` may only narrow it. Flip this for tomorrow-AM shadows; leave live off until the founder says go. Sunset: delete after friendlies cut over, or keep as a never-shadow kill switch. See `tests/test_oneshot_cutover.py`.
+- `ONESHOT_SHADOW_ENABLED` (default OFF, **not** chained to live) — after a friendly's real pipeline digest sends **or** when `DIGESTS_PAUSED` skips that send, spawn a 2.0 copy emailed ONLY to `NOTIFY_EMAIL` / `alixgrosbard@gmail.com`. Subject `[2.0 shadow — localpart] …`. Persist nothing to their tables. Disk backup + admin viewer `/admin/oneshot-shadows` (list / view / `&execute=1` run). Allowlist: jpkafenbaum, beckykatzdavis, samanthasrappaport, lcfreeman. `ONESHOT_SHADOW_ACCOUNTS` may only narrow it. Leave live off until the founder says go. Sunset: delete after friendlies cut over, or keep as a never-shadow kill switch. See `tests/test_oneshot_cutover.py`.
 
 Cron services (each is a separate service in Render and gets its own env-var scope):
 - `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
@@ -277,6 +277,7 @@ written here — the count has grown three times without this line being updated
 - **Site:** https://dailynest.io
 - **Customer dashboard:** https://dailynest.io/dashboard (logged-in)
 - **Admin dashboard:** https://dailynest.io/admin?key=$ADMIN_KEY  (value lives only in Render env vars and your password manager — never paste it into git or chat)
+- **Digest 2.0 shadows:** https://dailynest.io/admin/oneshot-shadows?key=... (disk backups of founder-only copies; `&execute=1` on `/admin/oneshot-shadows/run` fires one without waiting on their real send)
 - **Briefing regenerate:** https://dailynest.io/admin/briefing/regenerate?key=...
 - **Blog draft trigger:** https://dailynest.io/admin/blog/draft-next?key=...
 - **Publish reminder trigger:** https://dailynest.io/admin/blog/publish-reminders?key=...
@@ -291,33 +292,32 @@ written here — the count has grown three times without this line being updated
 
 ## How deploys work
 
-**BATCHED. MANUAL. NOT AFTER EVERY MERGE (founder, 2026-08-14).**
+**BATCHED. NOT AFTER EVERY MERGE (founder, 2026-08-14; clarified same night).**
 
 The site has a disk, so every deploy stops the live box before the new
-one starts. The site is down for ~90 seconds each time. Tonight
-2026-08-14 other agents called the Render deploy API after almost every
-commit (`trigger: api`) — a dozen restarts before 6am. That is the
-failure mode. Stop it.
+one starts. The site is down for ~90 seconds each time. Don't restart
+after every tiny commit. Pile the work, then one deploy.
 
-**What is already set in Render (do not flip it back on):**
+Overnight / nobody-on-the-site is fine to ship a coherent bundle
+yourself, including the Render env flip that belongs with that bundle.
+Do not wait for morning if the pile is ready.
+
+**What is already set in Render (do not flip auto-deploy back on):**
 - Web service `DailyNest` (`srv-d5m2rpn5r7bs73csaq00`): `autoDeploy: no`,
   `autoDeployTrigger: off`. Pushing to `main` does **not** deploy.
 - `render.yaml` already has `autoDeploy: false` on the web service.
 
 **What every agent must do:**
-- Merge and push. Do **not** call `trigger_deploy`. Do **not** click
-  Manual Deploy. Do **not** save a Render env var "just to ship a flag"
-  unless the founder asked for that one flip — saving an env var also
-  restarts the box.
-- Changes pile up on `main`. One release, when she says so, usually
-  overnight: Dashboard → DailyNest → Manual Deploy. That one click
-  ships the whole pile. One downtime window, not twelve.
+- Merge and push as you go. Call `trigger_deploy` (or Manual Deploy)
+  **once per bundle**, not after every commit. Saving a Render env var
+  also restarts the box — fold that into the same bundle when you can.
+- Changes pile up on `main` until that one restart.
 
 **THIS MEANS: a merged fix is NOT live until that batched deploy.**
 Never call something "live" because it was pushed. `curl
 https://dailynest.io/health` returns the deployed commit SHA — check it
 against `git rev-parse origin/main`. Prod running hours behind `main`
-is the policy working.
+is the policy working, until someone ships the pile.
 
 One thing not yet established: whether saving an env var in the Render
 dashboard (which restarts the service) redeploys the running commit or

@@ -21837,6 +21837,8 @@ def admin_oneshot_preview():
                                   pending_events/action_items created in the
                                   same window (cheap comparator — not a fresh
                                   extraction run; labeled in the output)
+                     &memory=1    run the Digest 2.0 engine (Remember + check
+                                  + conserve). Still no DB writes, no send.
 
     Side effects: one Anthropic API call (real cost; FAILS while the API
     spend cap is in place), one Gmail read of the window. No DB writes, no
@@ -21864,7 +21866,12 @@ def admin_oneshot_preview():
     user_id = user['id']
 
     import oneshot_digest
-    result = oneshot_digest.run_oneshot(db, user_id, days=days)
+    want_memory = request.args.get('memory', '') == '1'
+    if want_memory:
+        result = oneshot_digest.run_oneshot_digest(
+            db, user_id, days=days, persist=False)
+    else:
+        result = oneshot_digest.run_oneshot(db, user_id, days=days)
     if result.get('error'):
         return {'error': result['error'], 'user': target_email,
                 'days': days}, 502
@@ -21908,6 +21915,7 @@ def admin_oneshot_preview():
         import json as _json
         debug = {
             'experiment': 'one-shot digest (single Claude call)',
+            'engine': 'digest_2_0_memory' if want_memory else 'hour0_preview',
             'user': target_email, 'days': days,
             'model': result.get('_model'),
             'emails_in_window': result.get('_email_count'),
@@ -21926,6 +21934,7 @@ def admin_oneshot_preview():
 
     payload = {
         'experiment': 'one-shot digest (single Claude call)',
+        'engine': 'digest_2_0_memory' if want_memory else 'hour0_preview',
         'user': target_email,
         'days': days,
         'model': result.get('_model'),
@@ -21936,6 +21945,165 @@ def admin_oneshot_preview():
     }
     if comparison is not None:
         payload['compare'] = comparison
+    return jsonify(payload)
+
+
+@app.route('/admin/oneshot-shadows')
+def admin_oneshot_shadows():
+    """Digest 2.0 shadow copies: list disk backups + fire a founder-only
+    run without waiting on a friendly's real send.
+
+    Usage: /admin/oneshot-shadows?key=$ADMIN_KEY
+           /admin/oneshot-shadows/view?key=...&file=NAME.html
+           /admin/oneshot-shadows/run?key=...&user=EMAIL|all
+               dry default; &execute=1 actually spawns (persist=False,
+               email only to NOTIFY_EMAIL / alixgrosbard).
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import oneshot_digest
+    from datetime import datetime as _dt
+    key_q = html.escape(admin_key)
+    artifacts = oneshot_digest.list_shadow_artifacts(limit=40)
+    rows = []
+    for a in artifacts:
+        when = _dt.utcfromtimestamp(a['mtime']).strftime('%Y-%m-%d %H:%M UTC')
+        name = html.escape(a['name'])
+        subj = html.escape(a.get('subject') or '')
+        src = html.escape(a.get('source') or '')
+        href = f'/admin/oneshot-shadows/view?key={key_q}&file={name}'
+        rows.append(
+            f'<tr><td><a href="{href}">{name}</a></td>'
+            f'<td>{src}</td><td>{subj}</td>'
+            f'<td>{when}</td><td>{a["bytes"]}</td></tr>'
+        )
+    table = ('<p>None saved yet. Shadows write here after a send or an '
+             'admin run.</p>' if not rows else
+             '<table><thead><tr><th>file</th><th>source</th><th>subject</th>'
+             '<th>saved</th><th>bytes</th></tr></thead><tbody>'
+             + ''.join(rows) + '</tbody></table>')
+
+    run_links = []
+    for em in sorted(oneshot_digest.SHADOW_ALLOWLIST):
+        if not oneshot_digest.in_shadow_allowlist(em):
+            continue
+        q = html.escape(em)
+        run_links.append(
+            f'<li>{q} — '
+            f'<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user={q}">'
+            f'dry</a> · '
+            f'<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user={q}'
+            f'&amp;execute=1">run now</a></li>'
+        )
+    flag = 'on' if oneshot_digest.oneshot_shadow_enabled() else 'off'
+    html_page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Digest 2.0 shadows</title>
+<style>
+body {{ font-family: Nunito, Arial, sans-serif; background: #FDF8F3;
+       color: #1A1A1F; margin: 0; padding: 24px; }}
+h1 {{ font-family: Fraunces, Georgia, serif; font-weight: 500; }}
+h1 em {{ font-style: italic; color: #4A7AE5; }}
+a {{ color: #4A7AE5; }}
+table {{ border-collapse: collapse; width: 100%; background: #fff;
+         border: 1px solid #E4DCD0; border-radius: 12px; }}
+th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #E4DCD0;
+          font-size: 13px; vertical-align: top; }}
+th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: #E8726A; }}
+.note {{ color: #5C5854; font-size: 14px; max-width: 640px; }}
+</style></head><body>
+<h1>Digest 2.0 <em>shadows</em></h1>
+<p class="note">Flag <code>ONESHOT_SHADOW_ENABLED</code> is <b>{flag}</b>.
+Scheduled copies still wait for a friendly's real send (or a pause-skip).
+An admin run below emails <b>you only</b> and writes nothing to their
+account. Live engine stays off until you say go.</p>
+<h2>Run a copy now</h2>
+<ul>{''.join(run_links)}
+<li>all four —
+<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user=all">dry</a> ·
+<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user=all&amp;execute=1">
+run now</a></li>
+</ul>
+<h2>Saved on disk</h2>
+{table}
+</body></html>"""
+    return html_page
+
+
+@app.route('/admin/oneshot-shadows/view')
+def admin_oneshot_shadows_view():
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import oneshot_digest
+    path = oneshot_digest.resolve_shadow_artifact(request.args.get('file'))
+    if not path:
+        return {'error': 'not found'}, 404
+    with open(path, encoding='utf-8') as f:
+        body = f.read()
+    return body, 200, {'Content-Type': 'text/html; charset=utf-8'}
+
+
+@app.route('/admin/oneshot-shadows/run')
+def admin_oneshot_shadows_run():
+    """Spawn founder-only 2.0 copies. Dry default. persist=False.
+    Allowlist cannot be widened. Does not require the env flag — the
+    admin key is the gate — so a missed morning can still be recovered."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import oneshot_digest
+    raw = (request.args.get('user') or '').strip().lower()
+    if not raw:
+        return {'error': "missing 'user' (email or all)"}, 400
+    if raw == 'all':
+        wanted = sorted(
+            e for e in oneshot_digest.SHADOW_ALLOWLIST
+            if oneshot_digest.in_shadow_allowlist(e))
+    else:
+        if not oneshot_digest.in_shadow_allowlist(raw):
+            return {'error': 'not on the shadow allowlist', 'user': raw}, 400
+        wanted = [raw]
+
+    execute = request.args.get('execute', '') == '1'
+    db = Database()
+    planned = []
+    for em in wanted:
+        user = db.get_user_by_email(em)
+        planned.append({
+            'email': em,
+            'user_id': user['id'] if user else None,
+            'ok': bool(user),
+        })
+    payload = {
+        'execute': execute,
+        'to': oneshot_digest.shadow_recipient(),
+        'persist': False,
+        'planned': planned,
+        'flag_on': oneshot_digest.oneshot_shadow_enabled(),
+    }
+    if not execute:
+        payload['note'] = 'dry run — add &execute=1 to spawn'
+        return jsonify(payload)
+
+    spawned = []
+    for row in planned:
+        if not row['ok']:
+            continue
+        oneshot_digest.spawn_shadow(row['user_id'], row['email'])
+        spawned.append(row['email'])
+    payload['spawned'] = spawned
+    payload['note'] = (
+        'threads started; copies email you and save under '
+        '/admin/oneshot-shadows when each finishes'
+    )
     return jsonify(payload)
 
 
@@ -40101,12 +40269,14 @@ _KNOWN_FLAGS = (
     # for allowlisted accounts. Both default OFF; read at call time.
     #   ONESHOT_DIGEST_ENABLED — LIVE engine for LIVE_ALLOWLIST (founder).
     #     Instant rollback = unset. SUNSET: retire when 2.0 is the only path.
-    #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends, generate
-    #     a 2.0 copy and email it ONLY to NOTIFY_EMAIL / alixgrosbard. Their
-    #     pipeline digest is untouched; persist=False. Independent of live
-    #     (not chained) so shadows can run while the founder is still on the
-    #     old engine. SUNSET: delete after friendlies cut over, or keep as a
-    #     never-shadow kill switch.
+    #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends (or
+    #     when DIGESTS_PAUSED skips that send), generate a 2.0 copy and email
+    #     it ONLY to NOTIFY_EMAIL / alixgrosbard. Their pipeline digest is
+    #     untouched; persist=False. Disk backup + admin viewer:
+    #     /admin/oneshot-shadows. Independent of live (not chained) so
+    #     shadows can run while the founder is still on the old engine.
+    #     SUNSET: delete after friendlies cut over, or keep as a never-shadow
+    #     kill switch.
     ('ONESHOT_DIGEST_ENABLED', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler

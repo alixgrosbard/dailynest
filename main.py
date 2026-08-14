@@ -2013,6 +2013,15 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 print(f"[digests-paused] job mark failed (non-fatal): "
                       f"{_pause_err}")
             _dn_gate.record_pause_skip(db, user_id, user_email)
+            # Their customer digest is skipped. Still spawn a founder-only
+            # 2.0 copy if they're on the shadow allowlist — otherwise a
+            # fleet pause silently eats tomorrow's shadows. persist=False.
+            try:
+                import oneshot_digest as _oshadow
+                _oshadow.maybe_spawn_shadow(user_id, user_email)
+            except Exception as _oshadow_err:
+                print(f"[oneshot-shadow] pause-skip spawn skipped "
+                      f"(non-fatal): {_oshadow_err}")
             return None
 
         # NEVER-CONNECTED GUARD (2026-07-31, email-first signup). An account
@@ -4542,8 +4551,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # their data. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
         try:
             import oneshot_digest as _oshadow
-            if _oshadow.user_on_shadow_path(user_email):
-                _oshadow.spawn_shadow(user_id, user_email)
+            _oshadow.maybe_spawn_shadow(user_id, user_email)
         except Exception as _oshadow_err:
             print(f"[oneshot-shadow] spawn skipped (non-fatal): {_oshadow_err}")
 
@@ -4974,6 +4982,13 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         except Exception as _pause_err:
             print(f"[digests-paused] job mark failed (non-fatal): {_pause_err}")
         _dn_gate.record_pause_skip(db, skip_user_id, members[0].get('email'))
+        try:
+            import oneshot_digest as _oshadow
+            for _m in members:
+                _oshadow.maybe_spawn_shadow(_m.get('id'), _m.get('email'))
+        except Exception as _oshadow_err:
+            print(f"[oneshot-shadow] household pause-skip spawn skipped "
+                  f"(non-fatal): {_oshadow_err}")
         return None
 
     # Paired (2+ member) household → merge-then-extract path.

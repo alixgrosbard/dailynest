@@ -8,7 +8,7 @@ and no Gmail/API call ever happens (the real API is hard-capped as of
 import json
 import os
 import sys
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -361,3 +361,52 @@ def test_endpoint_error_result_returns_502(client, temp_db, monkeypatch):
                    '&user=two@example.com')
     assert r.status_code == 502
     assert 'spend cap' in r.get_json()['error']
+
+
+def test_preview_memory_1_uses_engine_not_hour0(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    temp_db.create_user('one@example.com', 'g-one-1', 'One Shot')
+    called = {}
+
+    def fake_engine(*a, **kw):
+        called['persist'] = kw.get('persist')
+        return {
+            'summary': 'x', 'events': [], 'action_items': [],
+            'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+            '_email_count': 1, '_model': 't',
+        }
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', fake_engine)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot',
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError('hour0 should not run')))
+    r = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                   '&user=one@example.com&memory=1')
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d['engine'] == 'digest_2_0_memory'
+    assert called.get('persist') is False
+
+
+def test_shadow_endpoints_no_key_404(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'right-key')
+    assert client.get('/admin/oneshot-shadows').status_code == 404
+    assert client.get('/admin/oneshot-shadows/view?file=x').status_code == 404
+    assert client.get('/admin/oneshot-shadows/run?user=all').status_code == 404
+
+
+def test_shadow_run_refuses_stranger_and_dry_does_not_spawn(
+        client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    r = client.get('/admin/oneshot-shadows/run?key=test-admin-key-only'
+                   '&user=eve@evil.com&execute=1')
+    assert r.status_code == 400
+    with patch.object(oneshot_digest, 'spawn_shadow') as spawn:
+        r = client.get('/admin/oneshot-shadows/run?key=test-admin-key-only'
+                       '&user=beckykatzdavis@gmail.com')
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d['execute'] is False
+    assert d['persist'] is False
+    spawn.assert_not_called()

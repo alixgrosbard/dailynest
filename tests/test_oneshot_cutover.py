@@ -226,7 +226,8 @@ def test_run_oneshot_digest_shadow_does_not_persist():
     assert result.get('_conserved')
 
 
-def test_send_shadow_goes_only_to_founder_and_does_not_persist():
+def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     db = _cutover_db(email='beckykatzdavis@gmail.com')
     client = _mock_client(CANNED_JSON)
     captured = {}
@@ -251,6 +252,62 @@ def test_send_shadow_goes_only_to_founder_and_does_not_persist():
     assert '2.0 shadow of beckykatzdavis@gmail.com' in captured['html']
     db.add_pending_event.assert_not_called()
     db.add_action_item.assert_not_called()
+    saved = list(tmp_path.joinpath('oneshot_shadows').glob('*.html'))
+    assert len(saved) == 1
+    assert 'beckykatzdavis' in saved[0].name
+    assert captured['html'] in saved[0].read_text(encoding='utf-8')
+
+
+def test_shadow_artifact_rejects_path_traversal(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    oneshot_digest.save_shadow_artifact(
+        'beckykatzdavis@gmail.com', '[2.0 shadow — beckykatzdavis] Hi',
+        '<html>ok</html>')
+    listed = oneshot_digest.list_shadow_artifacts()
+    assert len(listed) == 1
+    assert listed[0]['source'] == 'beckykatzdavis@gmail.com'
+    good = listed[0]['name']
+    assert oneshot_digest.resolve_shadow_artifact(good)
+    assert oneshot_digest.resolve_shadow_artifact('../etc/passwd') is None
+    assert oneshot_digest.resolve_shadow_artifact('/etc/passwd') is None
+    assert oneshot_digest.resolve_shadow_artifact('not-a-real.html') is None
+    evil = tmp_path / 'oneshot_shadows' / 'evil.html'
+    evil.write_text('nope')
+    assert oneshot_digest.resolve_shadow_artifact('evil.html') is None
+
+
+def test_maybe_spawn_shadow_requires_flag(monkeypatch):
+    monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
+    with patch.object(oneshot_digest, 'spawn_shadow') as spawn:
+        assert oneshot_digest.maybe_spawn_shadow(
+            'u1', 'beckykatzdavis@gmail.com') is False
+        spawn.assert_not_called()
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    with patch.object(oneshot_digest, 'spawn_shadow') as spawn:
+        assert oneshot_digest.maybe_spawn_shadow(
+            'u1', 'beckykatzdavis@gmail.com') is True
+        spawn.assert_called_once_with('u1', 'beckykatzdavis@gmail.com')
+        assert oneshot_digest.maybe_spawn_shadow(
+            'u1', 'stranger@example.com') is False
+        assert spawn.call_count == 1
+
+
+def test_in_shadow_allowlist_ignores_flag(monkeypatch):
+    monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
+    assert oneshot_digest.in_shadow_allowlist('beckykatzdavis@gmail.com')
+    assert not oneshot_digest.in_shadow_allowlist('alixgrosbard@gmail.com')
+    assert not oneshot_digest.in_shadow_allowlist('stranger@example.com')
+
+
+def test_admin_shadow_routes_exist():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'web_server.py')).read()
+    assert "@app.route('/admin/oneshot-shadows')" in src
+    assert "@app.route('/admin/oneshot-shadows/view')" in src
+    assert "@app.route('/admin/oneshot-shadows/run')" in src
+    assert 'want_memory' in src
+    assert 'maybe_spawn_shadow' in open(os.path.join(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
 
 
 def test_engine_fail_closed_on_brief_error():
