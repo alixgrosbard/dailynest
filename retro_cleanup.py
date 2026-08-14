@@ -448,6 +448,13 @@ def fix_dates(db, execute=False, horizon_days=730, mono_min=5,
             from date_sanity import is_first_day_title as _ifd
         except Exception:  # noqa: BLE001
             _ifd = None
+        # Camp rows are EXEMPT from the retro heal: sleepaway camps genuinely
+        # announce next-summer sessions a year out ("Camp Walden First
+        # Session (Summer 2027)" is real), and unlike the parse-time guard we
+        # no longer have the email text to disambiguate. A row that NAMES its
+        # stamped year is likewise announced-forward and real.
+        _camp_re = re.compile(r'\bcamp\b|\bvisiting\s+day\b|\bsession\b',
+                              re.IGNORECASE)
         if _ifd is not None:
             for r in cur.execute(
                     "SELECT event_id AS id, user_id, title, "
@@ -457,6 +464,10 @@ def fix_dates(db, execute=False, horizon_days=730, mono_min=5,
                     "AND substr(start_time,1,10) <= ?", (horizon,)).fetchall():
                 try:
                     if not _ifd(r['title'] or ''):
+                        continue
+                    if _camp_re.search(r['title'] or ''):
+                        continue
+                    if str(r['start_time'])[:4] in (r['title'] or ''):
                         continue
                     st = datetime.fromisoformat(str(r['start_time'])[:10])
                     ca = datetime.fromisoformat(

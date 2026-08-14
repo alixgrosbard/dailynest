@@ -126,6 +126,18 @@ class FixDatesDB(unittest.TestCase):
         self.assertEqual(tennis['start_time'][:10], '2026-08-20')
         self.assertIsNone(tennis['hidden_at'])
 
+    def test_camp_and_named_year_rows_exempt_from_retro_heal(self):
+        # Sleepaway camps genuinely announce next summer a year out.
+        self._add_event('First Day of Camp Central', '2027-06-28 00:00:00')
+        self._add_event('Camp Walden First Session (Summer 2027)',
+                        '2027-06-24 00:00:00')
+        rc.fix_dates(self.db, execute=True)
+        for t in ('First Day of Camp Central',
+                  'Camp Walden First Session (Summer 2027)'):
+            ev = self._event(t)
+            self.assertIsNone(ev['hidden_at'], t)
+            self.assertEqual(ev['start_time'][:4], '2027', t)
+
     def test_plausible_first_day_untouched(self):
         self._add_event('First day of golf', '2026-08-31 00:00:00')
         rc.fix_dates(self.db, execute=True)
