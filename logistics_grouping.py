@@ -835,6 +835,154 @@ def classify_same_source_bucket(members):
             "anchors": anchors, "attach": attach, "loose": loose}
 
 
+# ---- Program-setup fold (2026-08-14, founder ask) --------------------------
+# One digest listed essentially the same TeamSideline instruction three times
+# ("Download the TeamSideline app", "Sign in using the registration email",
+# "Use TeamSideline for team communication") as three separate rows. The same
+# scatter shape covers several forms from one school and several registration
+# steps for one camp. Package the steps into ONE card. The founder's rule is
+# the trigger, verbatim: combine ONLY when the items concern the same child,
+# the same program and the same deadline. Separate events remain separate.
+#
+# Program identity must be PROVABLE, never guessed:
+#   * Trigger A — a CamelCase product/program token ("TeamSideline",
+#     "ClassDojo", "SignUpGenius") present in EVERY member's title. Real
+#     events are named ("Championship Game"), not step-led, so the
+#     step-shape requirement keeps two genuine events that happen to name
+#     the same platform from folding.
+#   * Trigger B — the same SOURCE EMAIL, for steps that carry no deadline
+#     at all (the registration-confirmation email whose instructions are
+#     undated; the existing same-source-day fold requires a dated bucket,
+#     which is exactly why this shape escaped it).
+
+# Setup/instruction verbs that lead a program step. Deliberately SEPARATE
+# from _INSTRUCTION_LEAD_RE: that regex feeds classify_same_source_bucket
+# (gate-ON behavior of the same-source fold), so widening it would move
+# existing folds. This one is consulted only by the program-setup fold.
+_PROGRAM_STEP_LEAD_RE = re.compile(
+    r"^\s*(?:please\s+|kindly\s+|don'?t\s+forget\s+(?:to\s+)?|"
+    r"remember\s+to\s+)?"
+    r"(?:download|install|log\s*in(?:to)?|login|sign(?:\s*(?:in|up|into))?|"
+    r"create|register|activate|set\s*up|use|join|add|open|complete|"
+    r"submit|upload|verify|update|enable|confirm|fill\s*(?:in|out)|"
+    r"return|pay|review|choose|select|check|visit|go\s+to|bookmark)\b",
+    re.I,
+)
+
+# CamelCase product token: two+ internal capitalized runs ("TeamSideline",
+# "GoHealth"). Surname shapes (McKenna, MacAllister) are people, never
+# programs — a kid named McKenna must not mint a "McKenna setup" card.
+_CAMEL_TOKEN_RE = re.compile(r"\b([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+)\b")
+_SURNAME_CAMEL_RE = re.compile(r"^(?:Mc|Mac)[A-Z]")
+
+
+def is_program_step(title: str) -> bool:
+    """True when the title is a setup/instruction step (download/sign in/
+    register/upload/...) — an instruction ABOUT a program, never an event."""
+    return bool(_PROGRAM_STEP_LEAD_RE.match(_normalize_quotes(title or "")))
+
+
+def program_tokens(title: str) -> dict:
+    """CamelCase program tokens in the title, keyed lowercase ->
+    display-case ("teamsideline" -> "TeamSideline"). Surname shapes
+    (Mc*/Mac*) excluded."""
+    out: dict = {}
+    for m in _CAMEL_TOKEN_RE.finditer(_normalize_quotes(title or "")):
+        tok = m.group(1)
+        if _SURNAME_CAMEL_RE.match(tok):
+            continue
+        out.setdefault(tok.lower(), tok)
+    return out
+
+
+def group_program_steps(items: list) -> list:
+    """Cluster program-setup steps per the founder's rule: same child, same
+    program, same deadline. Items are shaped {'title', 'date', 'kid',
+    'source'}. Returns a list of dicts, input order preserved:
+
+        {'items': [original items], 'program': 'TeamSideline' or ''}
+
+    A group folds at >= 2 members; everything else passes through as a
+    1-item group. Never drops.
+
+      * Trigger A: step-shaped items sharing a CamelCase program token,
+        the same kid label AND the same deadline day (undated '' is its
+        own day — a dated and an undated step never fold).
+      * Trigger B: UNDATED step-shaped items sharing the same source email
+        and kid ('program' is '' — the caller labels the card from the
+        sender org instead).
+
+    Different kids never fold (the key carries the kid), different
+    deadline days never fold, and non-step titles never participate — so
+    two distinct events naming the same platform stay separate rows."""
+    n = len(items or [])
+    stepish = []
+    for it in (items or []):
+        title = _field(it, "title") or ""
+        stepish.append(is_program_step(title))
+
+    def _kid(it):
+        return (_field(it, "kid") or "").strip().lower()
+
+    def _day(it):
+        return (_field(it, "date") or "")[:10]
+
+    # ---- Trigger A: shared CamelCase program token.
+    token_buckets = {}      # (kid, day, token_lower) -> [indexes]
+    for i, it in enumerate(items or []):
+        if not stepish[i]:
+            continue
+        for low, disp in program_tokens(_field(it, "title") or "").items():
+            token_buckets.setdefault(
+                (_kid(it), _day(it), low), {"disp": disp, "idx": []}
+            )["idx"].append(i)
+    assigned = {}           # index -> group id
+    groups = {}             # group id -> {'items': [...], 'program': str}
+    # Biggest bucket wins when an item names two programs; each item folds
+    # at most once.
+    for key, b in sorted(token_buckets.items(),
+                         key=lambda kv: -len(kv[1]["idx"])):
+        free = [i for i in b["idx"] if i not in assigned]
+        if len(free) < 2:
+            continue
+        gid = ("token",) + key
+        groups[gid] = {"items": [], "program": b["disp"]}
+        for i in free:
+            assigned[i] = gid
+
+    # ---- Trigger B: same source email, all members undated.
+    src_buckets = {}        # (kid, source) -> [indexes]
+    for i, it in enumerate(items or []):
+        if i in assigned or not stepish[i] or _day(it):
+            continue
+        src = (_field(it, "source") or "").strip()
+        if not src:
+            continue
+        src_buckets.setdefault((_kid(it), src), []).append(i)
+    for key, idxs in src_buckets.items():
+        if len(idxs) < 2:
+            continue
+        gid = ("source",) + key
+        groups[gid] = {"items": [], "program": ""}
+        for i in idxs:
+            assigned[i] = gid
+
+    # ---- Emit, input order preserved; a group sits at its first member.
+    out = []
+    emitted = set()
+    for i in range(n):
+        gid = assigned.get(i)
+        if gid is None:
+            out.append({"items": [items[i]], "program": ""})
+        elif gid not in emitted:
+            emitted.add(gid)
+            g = groups[gid]
+            g["items"] = [items[j] for j in range(n)
+                          if assigned.get(j) == gid]
+            out.append(g)
+    return out
+
+
 def group_logistics(items: list) -> list:
     """Cluster logistics lines about the same party (same honoree), with a date
     guard so two different same-honoree events on different dates don't fold.

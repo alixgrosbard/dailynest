@@ -2344,6 +2344,34 @@ def _row_title_echo_suppress_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _program_setup_fold_enabled() -> bool:
+    """PROGRAM_SETUP_FOLD_ENABLED — DEFAULT OFF. Founder ask 2026-08-14:
+    "package related information together." One digest listed essentially the
+    same TeamSideline instruction three times (download the app / sign in with
+    the registration email / use it for team communication) as three separate
+    to-do rows; the same scatter covers several forms from one school and
+    several registration steps for one camp.
+
+    ON folds program-setup steps into ONE card ("Nash's TeamSideline setup")
+    with every step as a full-text sub-line keeping its own signed
+    Edit/Dismiss affordances — display grouping only, nothing dropped. The
+    founder's combine rule is the trigger, verbatim: same child + same
+    program + same deadline, where program identity must be provable (a
+    shared CamelCase product token in every member title, or the same source
+    email for steps with no deadline at all). Separate events stay separate:
+    the key carries kid and deadline day, and non-step titles never
+    participate, so two real events naming the same platform cannot fold.
+
+    Read at call time. OFF = byte-identical to today. Also honors the
+    LOGISTICS_FOLD_DISABLED kill switch shared by every display fold.
+    Sunset: retire (make the fold unconditional, delete the flag) once ON two
+    clean weeks with no wrong-merge report on /admin/digest-audit and no
+    folded card recovered via Edit/Dismiss complaints.
+    """
+    v = (os.environ.get('PROGRAM_SETUP_FOLD_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _kid_name_stopwords_derived_enabled() -> bool:
     """KID_NAME_STOPWORDS_DERIVED — DEFAULT OFF. Founder directive 2026-07-30:
     "do not ignore peoples' kids names."
@@ -10835,6 +10863,88 @@ class DigestSender:
             print(f"[Digest] camp-prep-fold skipped (non-fatal): {_fe}")
             return actions
 
+    def _v2_fold_program_steps(self, actions):
+        """Fold program-setup steps into ONE card (PROGRAM_SETUP_FOLD_ENABLED,
+        default OFF). Founder ask 2026-08-14: the same TeamSideline
+        instruction rendered three times as three rows. Combine rule,
+        verbatim: same child + same program + same deadline; separate events
+        remain separate. Display grouping only — every step survives as a
+        full-text sub-line with its own signed Edit/Dismiss. Fail-open, and
+        shares the LOGISTICS_FOLD_DISABLED kill switch."""
+        import os as _os
+        if not _program_setup_fold_enabled():
+            return actions
+        if (_os.environ.get('LOGISTICS_FOLD_DISABLED') or '').strip().lower() in (
+                '1', 'true', 'yes', 'on'):
+            return actions
+        try:
+            import logistics_grouping as _lg
+            # A row already carrying _sublines is an earlier fold's parent —
+            # exempt (title '' means it can never be step-shaped).
+            shaped = [{'_a': a,
+                       'title': ('' if a.get('_sublines')
+                                 else (a.get('task') or '')),
+                       'date': a.get('deadline') or '',
+                       'kid': a.get('child') or '',
+                       'source': (a.get('gmail_id')
+                                  or a.get('source_email_id') or '')}
+                      for a in (actions or [])]
+            out = []
+            for g in _lg.group_program_steps(shaped):
+                members = [s['_a'] for s in g['items']]
+                if len(members) <= 1:
+                    out.append(members[0])
+                    continue
+                rep = dict(members[0])
+                prog = (g.get('program') or '').strip()
+                if not prog:
+                    # Trigger-B group (same source email, undated): label the
+                    # card from the sender org, refusing a bare person name
+                    # (the camp-prep-fold defect-4 lesson).
+                    sender = next((m.get('source_sender') for m in members
+                                   if m.get('source_sender')), '') or ''
+                    org = self._v2_extract_org_name(sender)
+                    try:
+                        from title_utils import is_person_name_only
+                        if org and is_person_name_only(org):
+                            org = ''
+                    except Exception:
+                        pass
+                    base = 'Setup steps'
+                    title = f'{base} ({org})' if org else base
+                else:
+                    kid_union = self._v2_fold_kid_union(members)
+                    one_kid = (kid_union.strip()
+                               if kid_union and ',' not in kid_union else '')
+                    if one_kid:
+                        poss = ("'" if one_kid.endswith(('s', 'S'))
+                                else "'s")
+                        title = f'{one_kid}{poss} {prog} setup'
+                    else:
+                        title = f'{prog} setup'
+                rep['task'] = title
+                _u = self._v2_fold_kid_union(members)
+                if _u:
+                    rep['child'] = _u
+                    rep['child_name'] = _u
+                # Members share the same deadline day by construction; keep
+                # the earliest full timestamp so sorting is stable.
+                deadlines = sorted(d for d in (m.get('deadline')
+                                               for m in members) if d)
+                if deadlines:
+                    rep['deadline'] = deadlines[0]
+                # Sub-lines keep the FULL step text — the headline is
+                # synthetic, so nothing may be paraphrased away.
+                rep['_sublines'] = [{'text': (m.get('task') or '').strip(),
+                                     'action': m} for m in members]
+                out.append(rep)
+                print(f"[program-fold] folded {len(members)} step(s) into "
+                      f"one card {title[:60]!r}")
+            return out
+        except Exception as _fe:
+            print(f"[Digest] program-setup-fold skipped (non-fatal): {_fe}")
+            return actions
+
     def _v2_fold_honoree_cross_bin(self, actions: list, events: list) -> tuple:
         """CROSS-BIN HONOREE FOLD (2026-06-11). The founder's morning digest
         showed Benny's party as FIVE Today rows despite the action-side fold:
@@ -14918,6 +15028,11 @@ class DigestSender:
         actions = self._v2_dedup_actions(actions)
         actions = self._v2_fold_logistics(actions)
         actions = self._v2_fold_camp_prep(actions)
+        # PROGRAM-SETUP FOLD (2026-08-14, default OFF): same-child,
+        # same-program, same-deadline setup steps (the triple-TeamSideline
+        # scatter) fold into one card. Runs AFTER the party + camp folds so
+        # their parents (already carrying _sublines) are exempt.
+        actions = self._v2_fold_program_steps(actions)
 
         def action_sort_key(a):
             d = a.get('deadline') or ''
