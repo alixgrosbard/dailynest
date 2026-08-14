@@ -381,6 +381,16 @@ def test_resolve_oneshot_model_allowlist():
         oneshot_digest.resolve_oneshot_model('gpt-4')
 
 
+def test_sonnet_5_omits_temperature_46_keeps_it():
+    assert oneshot_digest._model_rejects_temperature('claude-sonnet-5')
+    assert oneshot_digest._model_rejects_temperature('claude-sonnet-5-20260630')
+    assert not oneshot_digest._model_rejects_temperature('claude-sonnet-4-6')
+    s5 = oneshot_digest._oneshot_create_kwargs('claude-sonnet-5', 'hi')
+    assert 'temperature' not in s5
+    s46 = oneshot_digest._oneshot_create_kwargs('claude-sonnet-4-6', 'hi')
+    assert s46['temperature'] == 0
+
+
 def test_send_shadow_labels_sonnet_5(tmp_path, monkeypatch):
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     db = _cutover_db(email='jpkafenbaum@gmail.com')
@@ -408,6 +418,7 @@ def test_send_shadow_labels_sonnet_5(tmp_path, monkeypatch):
     assert 'Model: sonnet-5' in captured['html']
     create_kw = client.messages.create.call_args.kwargs
     assert create_kw['model'] == 'claude-sonnet-5'
+    assert 'temperature' not in create_kw
     db.add_pending_event.assert_not_called()
     db.add_action_item.assert_not_called()
 

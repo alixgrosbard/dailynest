@@ -152,6 +152,28 @@ def _shadow_model_tag(model):
     return re.sub(r'^claude-', '', name)
 
 
+def _model_rejects_temperature(model):
+    """Sonnet 5 (and newer) reject `temperature`. 4.6 still wants it."""
+    name = (model or '').strip().lower()
+    return (
+        'sonnet-5' in name
+        or name.startswith('claude-opus-4-8')
+        or 'fable-5' in name
+    )
+
+
+def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
+    """messages.create kwargs. Omit temperature on models that 400 on it."""
+    kw = {
+        'model': model,
+        'max_tokens': max_tokens,
+        'messages': [{'role': 'user', 'content': prompt}],
+    }
+    if not _model_rejects_temperature(model):
+        kw['temperature'] = 0
+    return kw
+
+
 def _narrow_allowlist(allowed, env_name):
     """ONESHOT_*_ACCOUNTS may only NARROW the frozenset, never widen it."""
     raw = (os.environ.get(env_name) or '').strip()
@@ -734,10 +756,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             client = anthropic.Anthropic(timeout=180.0)  # ANTHROPIC_API_KEY env var
 
         resp = client.messages.create(
-            model=model,
-            max_tokens=MAX_OUTPUT_TOKENS,
-            temperature=0,
-            messages=[{'role': 'user', 'content': prompt}],
+            **_oneshot_create_kwargs(model, prompt),
         )
         text = resp.content[0].text
         data = _extract_json(text)
@@ -1038,10 +1057,7 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             f"{json.dumps(payload)}"
         )
         resp = client.messages.create(
-            model=model,
-            max_tokens=1024,
-            temperature=0,
-            messages=[{'role': 'user', 'content': prompt}],
+            **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
         )
         _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
         data = _extract_json(resp.content[0].text)
@@ -1405,10 +1421,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 import anthropic
                 client = anthropic.Anthropic(timeout=180.0)
             resp = client.messages.create(
-                model=model,
-                max_tokens=MAX_OUTPUT_TOKENS,
-                temperature=0,
-                messages=[{'role': 'user', 'content': prompt}],
+                **_oneshot_create_kwargs(model, prompt),
             )
             _log_oneshot_call(resp, f'{caller_prefix}.brief', model, user_id)
             text = resp.content[0].text
