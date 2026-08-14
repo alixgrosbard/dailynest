@@ -6752,6 +6752,31 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] out-of-season guard (6e) failed: {e}")
 
+        # 6e.5. First-day year-plausibility guard (flag
+        #      FIRST_DAY_YEAR_SANITY_ENABLED, default OFF). Anchor: tonight's
+        #      QA found "First day of dance" stamped 2027-06-10 by an
+        #      August-2026 email — date_reader._build_date rolls a bare
+        #      month/day that is 31+ days past to NEXT year, landing a
+        #      synthesized program start 9-10 months out. Re-anchor when the
+        #      year-earlier twin lands in the forward window, else NULL the
+        #      date (the item always survives). Runs AFTER 0f so it covers
+        #      the first_session mints, the camp first-day mint, and
+        #      model-extracted first-day titles alike. Flag off = no-op.
+        try:
+            from date_sanity import apply_first_day_year_guard
+            _fd_anchors = {}
+            for _em in (emails or []):
+                _g = _em.get('id')
+                if _g:
+                    _fd_anchors[_g] = _party_anchor(_em)
+            _fd_touched = apply_first_day_year_guard(
+                all_results.get('events'), anchors=_fd_anchors)
+            if _fd_touched:
+                print(f"[parser] first-day year sanity touched "
+                      f"{len(_fd_touched)} event(s)")
+        except Exception as e:
+            print(f"[parser] first-day year guard (6e.5) failed: {e}")
+
         # 6g0. Camp-TIER stamp for the FIX-A/B camp passes (belt & suspenders on
         #      the _is_camp content test). The scanner force-includes a family's
         #      camp mail even on an unlisted domain whose title isn't camp-shaped
