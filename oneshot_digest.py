@@ -308,6 +308,9 @@ Rules:
 11. FUTURE STORED ITEMS and OPEN TO-DOS are candidate facts — include a
     row if it is still true and still relevant. Do not invent from them.
     Do not copy junk just because it was stored.
+12. Name the school, camp, or program in the title when a parent with
+    kids in several places would need it to tell rows apart.
+    "Camp Birchwood: last day", not "Last day". Put a place in location.
 
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
@@ -496,6 +499,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS):
         if 'dailynest' in sender:
             continue
         emails.append({
+            'gmail_id': mid,
             'sender': details.get('sender', ''),
             'subject': details.get('subject', ''),
             'date': details.get('date', ''),
@@ -555,6 +559,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children)
+        parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
         try:
@@ -893,6 +898,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None):
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
             'urgency': 'medium',
             'source_subject': (row.get('source_subject') or '').strip(),
+            'source_sender': (row.get('source_sender') or '').strip(),
+            'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
+                         or '').strip(),
             '_conserved': True,
         })
         existing_action_titles.append(task)
@@ -913,6 +921,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None):
             'location': (row.get('location') or '').strip(),
             'description': (row.get('description') or '').strip(),
             'source_subject': (row.get('source_subject') or '').strip(),
+            'source_sender': (row.get('source_sender') or '').strip(),
+            'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
+                         or '').strip(),
             '_conserved': True,
         })
         existing_event_titles.append(title)
@@ -921,6 +932,33 @@ def conserve_open_items(parsed, open_actions=None, open_events=None):
     parsed['events'] = events
     parsed['action_items'] = actions
     parsed['_conserved'] = conserved
+    return parsed
+
+
+def attach_source_from_emails(parsed, emails):
+    """Stamp source_sender + gmail_id from the gathered window so the
+    existing v2 renderer can prefix the org/school/program and wire
+    See email. Does not persist. First exact subject match wins
+    (gathered list is newest-first)."""
+    parsed = parsed or {}
+    by_subject = {}
+    for em in emails or []:
+        subj = (em.get('subject') or '').strip().lower()
+        if subj and subj not in by_subject:
+            by_subject[subj] = em
+    for item in (parsed.get('events') or []) + (parsed.get('action_items') or []):
+        if not isinstance(item, dict):
+            continue
+        subj = (item.get('source_subject') or '').strip().lower()
+        em = by_subject.get(subj)
+        if not em:
+            continue
+        sender = (em.get('sender') or '').strip()
+        if sender and not (item.get('source_sender') or '').strip():
+            item['source_sender'] = sender
+        gid = (em.get('gmail_id') or em.get('id') or '').strip()
+        if gid and not (item.get('gmail_id') or '').strip():
+            item['gmail_id'] = gid
     return parsed
 
 
@@ -1102,6 +1140,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed.setdefault('coming_up', [])
 
         parsed = conserve_open_items(parsed, open_actions, open_events)
+        parsed = attach_source_from_emails(parsed, emails)
 
         hide_flags = []
         if check and client is not None:

@@ -140,9 +140,10 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
         remember_block=remember)
     assert 'MEMORY:' in prompt
     assert 'Honor PREFERENCES exactly' in prompt
+    assert 'school, camp, or program' in prompt
     # Rules stay a human-sized brief; memory is the data blob.
     rules = prompt.split('MEMORY:')[0]
-    assert len(rules.split('\n')) < 80
+    assert len(rules.split('\n')) < 85
 
 
 # ---------------------------------------------------------------- conserve
@@ -181,6 +182,24 @@ def test_conservation_does_not_duplicate_matching_title():
     assert len(out['action_items']) == 1
     assert len(out['events']) == 1
     assert out['_conserved'] == []
+
+
+def test_attach_source_stamps_sender_and_gmail_id():
+    parsed = {
+        'events': [{'title': 'Picture day', 'source_subject': 'Picture Day'}],
+        'action_items': [{'task': 'Sign slip', 'source_subject': 'Practice moved'}],
+    }
+    emails = [
+        {'gmail_id': 'g1', 'sender': 'PS 87 <news@ps87.org>',
+         'subject': 'Picture Day'},
+        {'gmail_id': 'g2', 'sender': 'Coach <coach@soccer.org>',
+         'subject': 'Practice moved'},
+    ]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['source_sender'] == 'PS 87 <news@ps87.org>'
+    assert out['events'][0]['gmail_id'] == 'g1'
+    assert out['action_items'][0]['source_sender'].startswith('Coach')
+    assert out['action_items'][0]['gmail_id'] == 'g2'
 
 
 # ---------------------------------------------------------------- persist / shadow

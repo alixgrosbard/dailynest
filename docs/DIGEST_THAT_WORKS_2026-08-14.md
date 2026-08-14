@@ -1,10 +1,11 @@
 # The digest that actually works
 
 **Date:** 2026-08-14 (compressed timeline; founder agreed the deltas)
-**Status:** live code `fc72938` has the engine + shadows (`ONESHOT_SHADOW_ENABLED=1`,
-live engine still off). Overnight follow-up: disk backups, `/admin/oneshot-shadows`,
-pause-skip spawn, `&memory=1` preview. Bundle + one deploy. Live engine stays
-off until you say go.
+**Status:** live SHA `726a29d`. Shadows on. Live engine still off.
+Founder morning read 2026-08-14 (her own usual digest, not 2.0):
+org/program/school clearly listed; calendar / see email / hide are right;
+to-do list looks pretty good. That is the bar 2.0 has to keep. Do not
+cut her over until 2.0 matches it.
 **This file wins** for digest architecture. CRM and Postgres stay in
 `docs/GO_FORWARD_2026-08.md`.
 
@@ -156,6 +157,14 @@ Per household, each morning:
    a redesign. A session that wants to change the layout is reading
    the wrong doc — that is a separate founder decision, not part of
    this cutover.
+
+   **Founder bar, her own Aug 14 digest (old engine, still live):**
+   the school/camp/program is clearly named on the row; Calendar /
+   See email / Hide are the right buttons; the to-do list looks
+   pretty good. 2.0 must keep all three. Org names come from
+   `source_sender` into the existing renderer prefix, not a new
+   layout. Hide needs a persisted row (live path). Shadows can show
+   Calendar + See email without writing to their account.
 8. **Fail safe.** AI down → **nothing ships.** Honest "delayed" note +
    founder alert.
 
