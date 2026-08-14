@@ -18,11 +18,10 @@ finding.
 Everything lives in `oneshot_digest.py` plus one admin endpoint. Admin-only,
 no customer-facing surface, no scheduler wiring, no DB writes.
 
-## How to run it (once the API spend cap is raised)
+## How to run it
 
-The Anthropic API is hard-capped as of 2026-08-14 — every call fails until
-the founder raises the limit. Once raised, run against the founder's own
-account:
+Spend cap raised 2026-08-14. Live `/health` `1964f7e` includes this
+endpoint. Run against the founder's own account:
 
 ```
 https://dailynest.io/admin/oneshot-preview?key=$ADMIN_KEY&user=alixgrosbard@gmail.com&days=7&render=1&compare=1
@@ -41,7 +40,7 @@ https://dailynest.io/admin/oneshot-preview?key=$ADMIN_KEY&user=alixgrosbard@gmai
 Cost per run: one Sonnet call over up to 120 emails × ~2,500 chars —
 roughly 75–100k input tokens, ~$0.30–0.50 on `claude-sonnet-4-6`.
 
-Remember: deploys are manual. This must be deployed before the URL works.
+Deployed as of live `/health` `1964f7e`.
 
 ## What "wins" would justify migrating to one-shot architecture
 

@@ -43,8 +43,10 @@ not a rule.
 delivery, and safety. Code does not edit content it disagrees with — if
 the briefing is wrong, we fix the briefing call.
 
-The prototype already exists (`oneshot_digest.py`, a ~60-line prompt). It
-has never run. The spend cap is still on.
+The prototype already exists (`oneshot_digest.py`, a ~60-line prompt).
+**Spend cap: raised (founder, 2026-08-14).** Live `/health` is `1964f7e`,
+which includes the oneshot. It has still never been *run* on a real
+inbox. That is the next click, not another flag.
 
 ---
 
@@ -218,20 +220,18 @@ scoreboard, account by account.
 
 ### Week 0 — this week — stop the bleeding
 
-1. **Raise the Anthropic spend cap.** Blocking everything, including
-   current customers' digests.
-2. **Before deploying `main`:** gate the family-noise widening
-   (`is_adult_life_noise` / unenrolled-vendor path) behind a
-   **default-off** flag, or narrow the birthday regex so a 70th cannot
-   hide. This is the one tonight-change that is *not* default-off.
-3. Deploy. Run retro cleanup: dry-run → you look → execute. Customers
-   stop seeing outage junk.
-4. Flip the two **honesty floors** (brownout + AI outage guard). A
-   future outage must not ship junk. Leave duplicate-collapse,
+1. ~~**Raise the Anthropic spend cap.**~~ **Done** 2026-08-14.
+2. **Oneshot is live** (`1964f7e` includes it). Run it. Do not wait.
+3. Family-noise widening is also already live (`844e879`, default ON).
+   Next quiet deploy: gate it default-off or narrow the 20th–99th
+   birthday regex. Do not block the oneshot read on a rollback.
+4. Retro cleanup: dry-run → you look → execute. Flip the two **honesty
+   floors** (brownout + AI outage guard). Leave duplicate-collapse,
    program-setup fold, provenance floor, truth-list, and clue-door
    **off**.
-5. **Hard freeze** on new rules in the old pipeline. Incident response
-   only. No B4.8. No flag 219.
+5. **Hard freeze** on new rules in the old pipeline. Already slipping:
+   `6205152` added B4.8 after the freeze was named. Incident response
+   only from here.
 
 ### Week 1 — prove it
 
@@ -290,12 +290,17 @@ That's a subscription. The extraction rules never were.
 
 ## 7. Your decisions (five, in order)
 
-1. Raise the Anthropic spend cap. Blocking.
-2. Approve Week 0: gate the family-noise widening, deploy, retro-cleanup
-   execute, flip the two honesty floors. Leave the rest off.
+1. ~~Raise the Anthropic spend cap.~~ **Done.** 2026-08-14. Stop asking.
+2. Week 0 remainder: family-noise widening is **already on live**
+   (`1964f7e` includes `844e879`). Gate or narrow it when we can; do not
+   block the oneshot read on it. Retro-cleanup execute + honesty floors
+   still need a yes. Leave duplicate-collapse / folds / truth-list off.
 3. Bless the shadow week on the three consented accounts (~$10–15).
+   **Right now:** open the oneshot on your inbox (and Meg/Becky):
+   `/admin/oneshot-preview?key=…&user=alixgrosbard@gmail.com&days=7&render=1&compare=1`
 4. Accept the hard freeze on new old-pipeline rules. This only works if
-   the tower stops growing while we replace it.
+   the tower stops growing while we replace it. (`6205152` already added
+   B4.8 after the freeze was named — that is the failure mode.)
 5. Week 3 cutover of your own inbox is your call, after the blind
    side-by-sides.
 
