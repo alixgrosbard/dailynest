@@ -27,18 +27,38 @@ in-flight scan, parse, digest build, and admin job. There is no staging.
    silent drops, billing) ships immediately, blackout windows excepted.
    Say so in the commit message.
 
-5. **Long admin jobs must be paginated.** The web service runs a single
-   gunicorn worker. Any admin endpoint that iterates all users MUST
-   either paginate (LUP-aggregator pattern: process N, return
-   resume-cursor) or accept a `user=` scope and be driven per-user.
-   A synchronous full-fleet loop blocks every customer request behind it,
-   including /health, until it finishes or the edge kills it at ~100s.
+5. **Long admin jobs must be paginated or async.** The web service runs a
+   single gunicorn worker (and, until the dashboard start command is
+   pasted, a *sync* worker — it can only handle one request at a time).
+   Any admin endpoint that iterates all users MUST either paginate
+   (LUP-aggregator pattern: process N, return resume-cursor) or accept a
+   `user=` scope and be driven per-user. A request that holds the worker
+   for tens of seconds (Gmail fetch, Claude call, fleet sweep) makes
+   `/health` queue behind it; Render then marks the instance unhealthy
+   and restarts it. That restart loop is what made the site "keep going
+   down" on 2026-08-14 after `/admin/oneshot-preview?render=1`. Oneshot
+   is now async by default; do not use `&unsafe_sync=1` on live.
 
-6. **Shared checkout discipline (existing, restated):** sessions stage and
+6. **Dashboard start command is the source of truth.** Editing
+   `render.yaml` does not change the running gunicorn flags. As of
+   2026-08-14 the live command was still
+   `gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 240`
+   (sync, one request at a time). The yaml line is
+   `--worker-class gthread --threads 4 --timeout 600 --graceful-timeout 600`.
+   Paste it into Settings → Build & Deploy, then one Manual Deploy.
+
+7. **A persistent disk means every deploy takes the site down.** Render
+   cannot rolling-restart a service whose disk mounts to one instance.
+   `instance_count` drops to 0 for ~1–2 minutes per deploy. Overnight
+   2026-08-14 there were ~14 API deploys; that alone is a night of 502s.
+   Batch. Do not API-deploy in a loop. `autoDeploy` is already false —
+   a merge still ships nothing until someone deploys.
+
+8. **Shared checkout discipline (existing, restated):** sessions stage and
    commit ONLY their own files. Before building a new admin endpoint or
    helper, `git pull` and grep for it — two sessions built the same
    /admin/unhide-item within hours of each other today.
 
-7. **CI is a gate, not a suggestion.** After every push, confirm the run's
+9. **CI is a gate, not a suggestion.** After every push, confirm the run's
    conclusion with `gh run view --json conclusion` (never a piped watch).
    If your push turned main red, fixing it outranks your next task.

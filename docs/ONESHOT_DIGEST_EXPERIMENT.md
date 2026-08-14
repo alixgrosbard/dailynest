@@ -28,6 +28,13 @@ account:
 https://dailynest.io/admin/oneshot-preview?key=$ADMIN_KEY&user=alixgrosbard@gmail.com&days=7&render=1&compare=1
 ```
 
+The Gmail + Claude work runs **off the web worker** (2026-08-14). The first
+hit returns a wait page (`render=1`) or `{status: started, run_id, poll}`
+(JSON) so `/health` keeps answering. The wait page refreshes itself. A
+second click while a run is in flight reuses the same job — it does not
+stack Claude calls. `&unsafe_sync=1` is the old blocking path; do not use
+it on the live site.
+
 - `render=1` — the one-shot result rendered through the REAL v2 digest
   template (same renderer as production), returned as an HTML page with a
   collapsible debug header. Drop it to get raw JSON instead.

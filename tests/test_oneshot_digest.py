@@ -326,7 +326,10 @@ def test_endpoint_unknown_user_404(client, monkeypatch):
 
 def test_endpoint_happy_path_with_mocked_runner(client, temp_db, monkeypatch):
     """run_oneshot is monkeypatched so no Gmail/Anthropic call happens; the
-    route's JSON envelope + compare wiring is what's under test."""
+    route's JSON envelope + compare wiring is what's under test.
+
+    Uses unsafe_sync=1 so the payload is returned on this request (the
+    live default is async so it cannot pin the gunicorn worker)."""
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     temp_db.create_user('one@example.com', 'g-one-1', 'One Shot')
 
@@ -341,7 +344,7 @@ def test_endpoint_happy_path_with_mocked_runner(client, temp_db, monkeypatch):
                         lambda *a, **kw: dict(canned))
 
     r = client.get('/admin/oneshot-preview?key=test-admin-key-only'
-                   '&user=one@example.com&days=7&compare=1')
+                   '&user=one@example.com&days=7&compare=1&unsafe_sync=1')
     assert r.status_code == 200
     d = r.get_json()
     assert d['parsed']['events'][0]['title'] == 'Picture Day'
@@ -358,6 +361,115 @@ def test_endpoint_error_result_returns_502(client, temp_db, monkeypatch):
     monkeypatch.setattr(oneshot_digest, 'run_oneshot',
                         lambda *a, **kw: {'error': 'API spend cap reached'})
     r = client.get('/admin/oneshot-preview?key=test-admin-key-only'
-                   '&user=two@example.com')
+                   '&user=two@example.com&unsafe_sync=1')
     assert r.status_code == 502
     assert 'spend cap' in r.get_json()['error']
+
+
+def test_endpoint_default_returns_before_oneshot_finishes(
+        client, temp_db, monkeypatch):
+    """The live path must free the worker before Gmail/Claude run. A
+    blocking Event stands in for the slow call: the HTTP response has to
+    come back while that Event is still unset."""
+    import threading
+    oneshot_digest.reset_oneshot_jobs()
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    temp_db.create_user('async@example.com', 'g-async-1', 'Async Shot')
+
+    started = threading.Event()
+    release = threading.Event()
+    canned = {
+        'summary': 'One thing.', 'events': [], 'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+        '_email_count': 0, '_model': 'test-model',
+    }
+
+    def _slow(*a, **kw):
+        started.set()
+        assert release.wait(timeout=5)
+        return dict(canned)
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot', _slow)
+    r = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                   '&user=async@example.com&days=7')
+    assert r.status_code == 202
+    d = r.get_json()
+    assert d['status'] in ('started', 'already_running')
+    run_id = d['run_id']
+    assert run_id
+    # Worker already returned. Health must still be servable on the
+    # same process — that is the outage class this path exists to stop.
+    h = client.get('/health')
+    # 200 or 503 (degraded env in tests) — either means the worker answered
+    # while the oneshot thread was still blocked. A hang is the outage.
+    assert h.status_code in (200, 503)
+    assert started.wait(timeout=2), 'background thread never started'
+    release.set()
+
+    # Poll until done (the thread is unblocked).
+    for _ in range(40):
+        p = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                       f'&run_id={run_id}')
+        if p.status_code != 202:
+            break
+        threading.Event().wait(0.05)
+    else:
+        raise AssertionError('oneshot job never finished')
+    assert p.status_code == 200
+    assert p.get_json()['emails_in_window'] == 0
+
+
+def test_endpoint_refresh_coalesces_in_flight_job(
+        client, temp_db, monkeypatch):
+    import threading
+    oneshot_digest.reset_oneshot_jobs()
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    temp_db.create_user('coal@example.com', 'g-coal-1', 'Coal Shot')
+    release = threading.Event()
+
+    def _slow(*a, **kw):
+        release.wait(timeout=5)
+        return {'summary': '', 'events': [], 'action_items': [],
+                'schedule_changes': [], 'items_to_bring': [],
+                'coming_up': [], '_email_count': 0, '_model': 't'}
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot', _slow)
+    r1 = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                    '&user=coal@example.com')
+    r2 = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                    '&user=coal@example.com')
+    assert r1.status_code == 202 and r2.status_code == 202
+    assert r1.get_json()['run_id'] == r2.get_json()['run_id']
+    assert r2.get_json()['status'] == 'already_running'
+    release.set()
+    threading.Event().wait(0.05)
+
+
+def test_endpoint_render_start_returns_wait_page(
+        client, temp_db, monkeypatch):
+    import threading
+    oneshot_digest.reset_oneshot_jobs()
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    temp_db.create_user('html@example.com', 'g-html-1', 'Html Shot')
+    release = threading.Event()
+
+    def _slow(*a, **kw):
+        release.wait(timeout=5)
+        return {'summary': '', 'events': [], 'action_items': [],
+                'schedule_changes': [], 'items_to_bring': [],
+                'coming_up': [], '_email_count': 0, '_model': 't'}
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot', _slow)
+    r = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                   '&user=html@example.com&render=1')
+    assert r.status_code == 202
+    body = r.get_data(as_text=True)
+    assert 'refresh' in body.lower()
+    assert 'one-shot preview' in body.lower()
+    # Auto-refresh must target the poll URL (with run_id), not this
+    # start URL. Refreshing the start URL would kick off a new Claude
+    # call every 2s once the first job finished.
+    assert 'run_id=' in body
+    assert 'content="2;url=' in body
+    release.set()
+    threading.Event().wait(0.05)

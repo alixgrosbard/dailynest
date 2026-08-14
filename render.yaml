@@ -29,7 +29,20 @@ services:
     # is finishing is its in-flight background digest. Without this,
     # mid-day deploys orphan billing_success / scheduled digest jobs
     # (Heather Carraway hit this 2026-05-06).
-    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 600 --graceful-timeout 600
+    #
+    # gthread --threads 4 (2026-08-14): still ONE worker / ONE process so
+    # in-process APScheduler stays a singleton, but /health and /track can
+    # be served while a long request is in flight. The sync worker class
+    # is what turned a 30s admin preview into a Render health-check
+    # restart loop (instance_count dropped to 0 repeatedly).
+    #
+    # LIVE DASHBOARD START COMMAND IS THE SOURCE OF TRUTH. This yaml line
+    # does not update the running service. As of 2026-08-14 the dashboard
+    # still ran `gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1
+    # --timeout 240` (sync, 240s). Paste the startCommand below into
+    # Settings → Build & Deploy, then Manual Deploy, or it never takes
+    # effect.
+    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --worker-class gthread --threads 4 --timeout 600 --graceful-timeout 600
     # Without this, Render starts routing traffic the moment the process
     # exists, before gunicorn can actually serve, which is why every deploy
     # threw 502s at live ad traffic. /health returns 200 only after the app

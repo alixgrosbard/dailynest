@@ -24,6 +24,9 @@ unchanged once the cap is raised.
 import json
 import os
 import re
+import threading
+import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -554,3 +557,93 @@ def stored_window_parsed(db, user_id, days=7):
         print(f'[oneshot] stored-window read failed (non-fatal): {e}')
     return {'summary': '', 'events': events, 'action_items': actions,
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
+
+
+# --------------------------------------------------------------------------
+# Async job wrapper (2026-08-14)
+# --------------------------------------------------------------------------
+# The web service is ONE gunicorn sync worker. /admin/oneshot-preview used
+# to run Gmail fetch + a Claude call + optional v2 render ON that worker.
+# Measured live 2026-08-14: the request held the worker for 21-34s (then
+# 499s as the browser gave up), /health queued behind it, Render marked
+# the instance unhealthy and restarted it. That restart loop is what made
+# the site "keep going down" after the overnight deploy storm.
+#
+# Same shape as activity_routing_bench.start_bench_async (2026-08-08):
+# start_oneshot_async returns a run_id immediately; get_oneshot_status
+# polls the in-memory result. A second start for the same user while a
+# run is in flight reuses that run_id so a refresh-storm does not stack
+# Claude calls. Bounded store; lost on process restart (admin-only).
+_JOBS = {}
+_JOBS_LOCK = threading.Lock()
+_JOBS_MAX = 20
+
+
+def reset_oneshot_jobs():
+    """Test helper. Production never calls this."""
+    with _JOBS_LOCK:
+        _JOBS.clear()
+
+
+def start_oneshot_async(user_id, days=7, user_email=''):
+    """Kick off run_oneshot() in a background thread. Returns (run_id,
+    reused). Never blocks on Gmail or Claude. `reused` is True when an
+    in-flight job for this user was already running (refresh coalesce)."""
+    with _JOBS_LOCK:
+        for rid, job in _JOBS.items():
+            if (job.get('user_id') == user_id
+                    and job.get('status') == 'running'):
+                return rid, True
+        run_id = uuid.uuid4().hex[:12]
+        _JOBS[run_id] = {
+            'status': 'running',
+            'result': None,
+            'started_at': time.time(),
+            'user_id': user_id,
+            'user_email': user_email or '',
+            'days': days,
+        }
+        if len(_JOBS) > _JOBS_MAX:
+            oldest = min(_JOBS, key=lambda k: _JOBS[k]['started_at'])
+            if oldest != run_id and _JOBS[oldest].get('status') != 'running':
+                del _JOBS[oldest]
+
+    def _run():
+        try:
+            # Fresh Database() in this thread. Connections are per-call and
+            # not shared across threads (see ARCHITECTURE_REVIEW_2026-06-13).
+            from database import Database
+            result = run_oneshot(Database(), user_id, days=days)
+            status = 'done'
+        except Exception as e:  # noqa: BLE001
+            result = {'error': f'{type(e).__name__}: {e}'}
+            status = 'error'
+        with _JOBS_LOCK:
+            prior = _JOBS.get(run_id) or {}
+            _JOBS[run_id] = {
+                'status': status,
+                'result': result,
+                'started_at': prior.get('started_at', time.time()),
+                'user_id': prior.get('user_id', user_id),
+                'user_email': prior.get('user_email', user_email or ''),
+                'days': prior.get('days', days),
+            }
+
+    threading.Thread(target=_run, daemon=True,
+                     name=f'oneshot-preview-{run_id}').start()
+    return run_id, False
+
+
+def get_oneshot_status(run_id):
+    """{'status': 'running'|'done'|'error', 'result': ..., 'elapsed_s': ...,
+    'user_id', 'user_email', 'days'} or None if unknown/expired."""
+    run_id = (run_id or '').strip()
+    if not run_id:
+        return None
+    with _JOBS_LOCK:
+        job = _JOBS.get(run_id)
+        if job is None:
+            return None
+        out = dict(job)
+    out['elapsed_s'] = round(time.time() - out.pop('started_at'), 1)
+    return out

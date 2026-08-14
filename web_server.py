@@ -21809,55 +21809,43 @@ kid_profile_signals:
     return debug_header + digest_html
 
 
-@app.route('/admin/oneshot-preview')
-def admin_oneshot_preview():
-    """ONE-SHOT DIGEST EXPERIMENT (2026-08-14). Runs the whole briefing as a
-    single Claude call over the user's raw email window (oneshot_digest.py)
-    and returns the result — the honest prototype of "ask Claude to review
-    the Gmail account and say what matters about the kids."
+def _oneshot_wait_html(poll_url, elapsed_s=None):
+    """Tiny auto-refresh page so a browser hitting render=1 does not sit
+    on a hung tab while the Gmail+Claude work runs off-thread."""
+    elapsed_line = ''
+    if elapsed_s is not None:
+        elapsed_line = (
+            f'<p style="color:#6B6560;font-size:14px;">Running for '
+            f'{int(elapsed_s)}s.</p>')
+    return (
+        "<!doctype html><html><head><meta charset=\"utf-8\">"
+        f"<meta http-equiv=\"refresh\" content=\"2;url={html.escape(poll_url)}\">"
+        f"<link rel=\"canonical\" href=\"{html.escape(poll_url)}\">"
+        "<title>DailyNest — one-shot preview</title></head>"
+        "<body style=\"background:#FDF8F3;margin:0;padding:48px 20px;"
+        "font-family:'Nunito',sans-serif;color:#2D2A26;\">"
+        "<div style=\"max-width:520px;margin:0 auto;background:#FFFFFF;"
+        "border:1px solid #E4DCD0;border-radius:16px;padding:32px;\">"
+        "<p style=\"font-family:'Fraunces',Georgia,serif;font-size:24px;"
+        "margin:0 0 12px;\">Working on the one-shot preview.</p>"
+        "<p style=\"margin:0 0 8px;\">This page refreshes by itself. "
+        "The site stays up while it runs.</p>"
+        f"{elapsed_line}"
+        f"<p style=\"margin:16px 0 0;font-size:13px;color:#6B6560;\">"
+        f"<a href=\"{html.escape(poll_url)}\" style=\"color:#4A7AE5;\">"
+        "Refresh now</a></p>"
+        "</div></body></html>"
+    )
 
-    Usage: /admin/oneshot-preview?key=$ADMIN_KEY&user=EMAIL
-           optional: &days=7      window width (1-30)
-                     &render=1    render through the real v2 digest template
-                                  (HTML page, no send)
-                     &compare=1   compare against the pipeline's STORED
-                                  pending_events/action_items created in the
-                                  same window (cheap comparator — not a fresh
-                                  extraction run; labeled in the output)
 
-    Side effects: one Anthropic API call (real cost; FAILS while the API
-    spend cap is in place), one Gmail read of the window. No DB writes, no
-    email sent, no customer-facing surface. See
-    docs/ONESHOT_DIGEST_EXPERIMENT.md.
-    """
-    admin_key = request.args.get('key', '')
-    expected_key = os.environ.get('ADMIN_KEY', '')
-    if not expected_key or admin_key != expected_key:
-        return {'error': 'not found'}, 404
-
-    target_email = (request.args.get('user') or '').strip()
-    if not target_email:
-        return {'error': "missing 'user' query parameter"}, 400
-    try:
-        days = int(request.args.get('days', 7) or 7)
-    except (TypeError, ValueError):
-        days = 7
-    days = max(1, min(days, 30))
-
-    db = Database()
-    user = db.get_user_by_email(target_email)
-    if not user:
-        return {'error': f'no user found for {target_email}'}, 404
-    user_id = user['id']
-
+def _oneshot_preview_response(db, result, target_email, days,
+                              want_render, want_compare, user_id):
+    """Turn a finished run_oneshot dict into the JSON or HTML the
+    founder sees. Used by both the async poll path and unsafe_sync."""
     import oneshot_digest
-    result = oneshot_digest.run_oneshot(db, user_id, days=days)
     if result.get('error'):
         return {'error': result['error'], 'user': target_email,
                 'days': days}, 502
-
-    want_render = request.args.get('render', '') == '1'
-    want_compare = request.args.get('compare', '') == '1'
 
     comparison = None
     if want_compare:
@@ -21869,8 +21857,6 @@ def admin_oneshot_preview():
             "pipeline extraction run)")
 
     if want_render:
-        # Same render path as /admin/test-recap: the real v2 template,
-        # no send. Stub the keys the renderer expects from a live run.
         parsed = dict(result)
         parsed.setdefault('coming_up', [])
         parsed['new_names'] = []
@@ -21924,6 +21910,110 @@ def admin_oneshot_preview():
     if comparison is not None:
         payload['compare'] = comparison
     return jsonify(payload)
+
+
+@app.route('/admin/oneshot-preview')
+def admin_oneshot_preview():
+    """ONE-SHOT DIGEST EXPERIMENT (2026-08-14). Runs the whole briefing as a
+    single Claude call over the user's raw email window (oneshot_digest.py)
+    and returns the result — the honest prototype of "ask Claude to review
+    the Gmail account and say what matters about the kids."
+
+    ASYNC by default (2026-08-14, same night the sync path 502'd the live
+    site): Gmail+Claude run in a background thread so /health keeps
+    answering. The first hit returns a run_id (JSON) or a self-refreshing
+    wait page (render=1). Poll the same URL with &run_id=...
+
+    Usage: /admin/oneshot-preview?key=$ADMIN_KEY&user=EMAIL
+           optional: &days=7      window width (1-30)
+                     &render=1    render through the real v2 digest template
+                                  (HTML page, no send)
+                     &compare=1   compare against the pipeline's STORED
+                                  pending_events/action_items created in the
+                                  same window (cheap comparator — not a fresh
+                                  extraction run; labeled in the output)
+                     &run_id=     poll a started job
+                     &unsafe_sync=1  old blocking path (pins the worker;
+                                     named that because it is)
+
+    Side effects: one Anthropic API call (real cost; FAILS while the API
+    spend cap is in place), one Gmail read of the window. No DB writes, no
+    email sent, no customer-facing surface. See
+    docs/ONESHOT_DIGEST_EXPERIMENT.md.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import oneshot_digest
+    want_render = request.args.get('render', '') == '1'
+    want_compare = request.args.get('compare', '') == '1'
+    run_id = (request.args.get('run_id') or '').strip()
+
+    if run_id:
+        job = oneshot_digest.get_oneshot_status(run_id)
+        if job is None:
+            return {'error': 'unknown_run_id', 'run_id': run_id}, 404
+        poll_url = (
+            f"/admin/oneshot-preview?key={admin_key}&run_id={run_id}"
+            f"{'&render=1' if want_render else ''}"
+            f"{'&compare=1' if want_compare else ''}"
+        )
+        if job['status'] == 'running':
+            if want_render:
+                return _oneshot_wait_html(poll_url, job.get('elapsed_s')), 202
+            return jsonify({
+                'status': 'running',
+                'run_id': run_id,
+                'elapsed_s': job.get('elapsed_s'),
+                'poll': poll_url,
+            }), 202
+        db = Database()
+        return _oneshot_preview_response(
+            db, job.get('result') or {},
+            job.get('user_email') or '',
+            job.get('days') or 7,
+            want_render, want_compare,
+            job.get('user_id'))
+
+    target_email = (request.args.get('user') or '').strip()
+    if not target_email:
+        return {'error': "missing 'user' query parameter"}, 400
+    try:
+        days = int(request.args.get('days', 7) or 7)
+    except (TypeError, ValueError):
+        days = 7
+    days = max(1, min(days, 30))
+
+    db = Database()
+    user = db.get_user_by_email(target_email)
+    if not user:
+        return {'error': f'no user found for {target_email}'}, 404
+    user_id = user['id']
+
+    if request.args.get('unsafe_sync'):
+        result = oneshot_digest.run_oneshot(db, user_id, days=days)
+        return _oneshot_preview_response(
+            db, result, target_email, days,
+            want_render, want_compare, user_id)
+
+    run_id, reused = oneshot_digest.start_oneshot_async(
+        user_id, days=days, user_email=target_email)
+    poll_url = (
+        f"/admin/oneshot-preview?key={admin_key}&run_id={run_id}"
+        f"{'&render=1' if want_render else ''}"
+        f"{'&compare=1' if want_compare else ''}"
+    )
+    if want_render:
+        return _oneshot_wait_html(poll_url), 202
+    return jsonify({
+        'status': 'started' if not reused else 'already_running',
+        'run_id': run_id,
+        'user': target_email,
+        'days': days,
+        'poll': poll_url,
+    }), 202
 
 
 @app.route('/admin/send-reconnect')
