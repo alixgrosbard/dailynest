@@ -1,15 +1,9 @@
 # The digest that actually works
 
-**Date:** 2026-08-14
-**Status:** one plan, awaiting Alix's five decisions in §7.
-**Production:** nothing flipped or deployed.
+**Date:** 2026-08-14 (compressed timeline; founder agreed the deltas)
+**Status:** the plan. Spend cap raised. Oneshot live. Hour 0 is a URL.
 **This file wins** for digest architecture. CRM and Postgres stay in
 `docs/GO_FORWARD_2026-08.md`.
-
-Merged from two same-day reviews (this branch + Claude's Digest 2.0
-write-up). Same disease, same medicine. Claude's Week 0 and daily shape
-are better. The Radar / `link_fetcher` lesson stays. Defects named in
-Claude's review were checked in code; they are real.
 
 If a session wants to add another scanner filter, it is reading the wrong
 doc.
@@ -43,84 +37,54 @@ not a rule.
 delivery, and safety. Code does not edit content it disagrees with — if
 the briefing is wrong, we fix the briefing call.
 
-The prototype already exists (`oneshot_digest.py`, a ~60-line prompt).
-**Spend cap: raised (founder, 2026-08-14).** Live `/health` is `1964f7e`,
-which includes the oneshot. It has still never been *run* on a real
-inbox. That is the next click, not another flag.
+The prototype is live (`oneshot_digest.py`, `/admin/oneshot-preview`).
+**Spend cap: raised (founder, 2026-08-14).** Live `/health` is `1964f7e`.
+It has still never been *run* on a real inbox. That is Hour 0.
 
 ---
 
 ## 2. Tonight, reviewed
 
-Good incident response. And more flags on the tower.
-
-All of it is on `main`. Not deployed. Deploys are manual.
+Good incident response. And more flags on the tower. Live as of `1964f7e`.
 
 | Feature | Read |
 |---|---|
 | Retro cleanup of Aug 12 junk | Run it (dry-run → you look → execute) |
-| Brownout guard (failed AI review ≠ PASS) | Flip. This is honesty, not R&D |
+| Brownout guard (failed AI review ≠ PASS) | Flip. Honesty, not R&D |
 | AI outage guard (defer mail instead of fail-open) | Flip. Same |
-| Provenance floor | Emergency floor. Another filter. Leave off until you need it |
-| Truth-list text | Good idea; has holes (below). Leave off |
-| Duplicate collapse | Treats the symptom. **Leave off** — twins vanish with no Hidden footer |
+| Provenance floor | Emergency floor. Leave off |
+| Truth-list text | Has holes. Leave off |
+| Duplicate collapse | **Leave off** — twins vanish with no Hidden footer |
 | Program-setup fold | Cosmetic. Leave off |
-| **One-shot digest** | **The one that matters** |
+| **One-shot digest** | **The one that matters. Run it.** |
 
-Tonight: ~7,500 lines added, ~120 removed, 8 flags added, 0 retired, 2
-commits that only exist to un-collide parallel Cursor sessions. Four of
-tonight's own commit messages say the sunset is "when the one-shot
-architecture ships." The codebase is telling us where this goes.
+Tonight added ~7,500 lines, 8 flags, 0 retired. Then `6205152` added B4.8
+after a freeze was named. Four of tonight's own commit messages say the
+sunset is "when the one-shot architecture ships."
 
-### Defects checked in code (fix these in Week 0, whatever else happens)
+### Defects still true on live (do not block Hour 0)
 
-1. **Family-noise widening ships live.** Commit `844e879` made adult-life
-   patterns run on *every* row, not just Family-labelled ones, behind
-   `FAMILY_NOISE_FILTER` which **defaults ON**. One pattern is
-   `20th`–`99th birthday`. A grandparent's 70th the kids are invited to
-   gets hidden on the next deploy. Gate it default-off, or narrow the
-   regex, **before** deploying `main`.
-2. **Duplicate collapse is a silent hide.** Collapsed twins are dropped
-   from the render list. They are not written to the Hidden footer. A
-   wrong merge has no recovery and re-merges tomorrow. Leave the flag
-   off until twins land in the footer.
-3. **Tonight's folds can restick a kid name.** Duplicate collapse and
-   program-setup fold both run `_v2_fold_kid_union` and write `child` /
-   `child_name`. They do not honor `door_kid_source=blank`. A blanked
-   row merged with a named sibling gets a name back. Writers 32 and 33,
-   the same night as the charter that mapped 1–31.
-4. **Truth-list mode drops "Still pending"** (and bring-items / Coming
-   Up extra loops) from the plain-text part — the exact text-vs-HTML
-   bug it exists to kill. The `STILL PENDING` block sits only in the
-   legacy `else` branch.
-5. Smaller, real: provenance floor strips generic tokens (`school`,
-   `elementary`, `community`), so a family at "Community School" may
-   never "prove" a row; retro-cleanup timestamps are naive strings with
-   no `Z`; `_KNOWN_FLAGS` documents hide-reason `retro_outage_junk` and
-   the code writes `retro_junk`.
+1. **Family-noise widening is ON.** `844e879` + `FAMILY_NOISE_FILTER`
+   default ON. `20th`–`99th birthday` can hide a grandparent's 70th.
+   Gate it default-off on the next quiet deploy.
+2. **Duplicate collapse is a silent hide.** Twins dropped from render,
+   not in the Hidden footer. Leave the flag off.
+3. **Folds restick kid names.** Duplicate collapse and program-setup
+   fold run `_v2_fold_kid_union` and ignore `door_kid_source=blank`.
+4. **Truth-list mode drops "Still pending"** from plain text (legacy
+   `else` only).
+5. Smaller: provenance floor strips generic school tokens;
+   retro-cleanup timestamps are naive; flag docs say `retro_outage_junk`,
+   code writes `retro_junk`.
 
 ---
 
 ## 3. Why the current codebase cannot do the job
 
-Judgment is applied per email, then destroyed. Once an email is rows, the
-context that would let anything reason is gone. Dedup and "whose is
-this?" get re-litigated by string matching on titles.
-
-31 writers, no owner. Finding which one was wrong is archaeology. Fixing
-it safely means adding writer 32. Tonight did that twice.
-
-The model is called ~28,000 times a month (July judge layer: 199M input
-tokens, two-thirds of the AI bill) to ask "hide this one row?" with none
-of the surrounding inbox.
-
-Fail-open everywhere. Aug 12: cap hit → classifier fails open → junk
-enters → AI review fails → counted as PASS → junk ships. 218 flags, and
-not one that meant "the AI is down, stop."
-
-None of this is because anyone wrote bad code. Each layer was a
-reasonable answer to a real bug. The architecture — deterministic code
-owning judgment — manufactures bugs faster than rules can catch them.
+Judgment is applied per email, then destroyed. 31 writers, no owner.
+The model is called ~28,000 times a month to hide one row at a time.
+Fail-open shipped the U-Haul quote. Each layer was a reasonable answer
+to a real bug. The architecture manufactures the next one.
 
 ---
 
@@ -133,196 +97,195 @@ Per household, each morning:
 
 1. **Gather.** New mail since the last digest (both parents). Lightly
    cleaned. **Attachments and linked PDFs extracted** (`link_fetcher` —
-   this stays; Radar died because it skipped it). SMS / save@ always in.
-2. **Remember.** Compact block from the DB: roster (names, nicknames,
-   grades, schools, parent-typed camps) · **yesterday's briefing as
-   sent** · dismissed / corrected items · open to-dos · today's date and
-   timezone.
-3. **Brief.** One Claude call. ~60 lines of rules: never invent dates,
-   blank beats a guessed kid, skip marketing and adult content, one
-   entry per real-world event. "You are this family's chief of staff.
-   Here is the family, what you told her yesterday, what she's
-   dismissed, and the new mail. Write today's briefing."
-4. **Check.** One cheap second call, different framing: "Here is the
-   briefing about to send and the source emails. Flag any line a parent
-   would object to." Flags drop to the Hidden footer, recoverably. This
-   replaces the 137-guard tower because it sees the whole page.
-5. **Conserve (dumb, not judgment).** If an open to-do we already had is
-   missing from the briefing, keep it. The model may not silently lose
-   something she already knew. This is a net, not a rewriter of titles.
-6. **Persist.** Thin layer: stable keys so dismissals, Hidden footer,
-   calendar, SMS, and the grader keep working.
-7. **Render.** The template prints what the model wrote. Fonts and
-   buttons. Not truth.
-8. **Fail safe.** AI down → **nothing ships.** A short honest "this
-   morning's briefing is delayed" + founder alert. Aug 12 proved the
-   alternative.
+   load-bearing, not optional; Radar died because it skipped this).
+   SMS / save@ always in. Cheap "is this even kid mail?" pre-filter
+   stays for the 30-day signup scan until cost is measured; daily
+   20–60 can skip it.
+2. **Remember.** Compact block from the DB: roster · **yesterday's
+   briefing as sent** (the email, not the junk tables) · dismissed /
+   corrected items · open to-dos · today's date and timezone.
+3. **Brief.** One Claude call. ~60 lines of rules. "You are this
+   family's chief of staff. Here is the family, what you told her
+   yesterday, what she's dismissed, and the new mail. Write today's
+   briefing."
+4. **Check.** One cheap second call: "Flag any line a parent would
+   object to." Flags → Hidden footer, recoverably.
+5. **Conserve (dumb, not judgment).** If an open to-do we already had
+   is missing from the briefing, keep it. The model may not silently
+   lose her homework. This is a net, not a rewriter of titles.
+6. **Persist.** Thin layer into the **existing** `pending_events` /
+   `action_items` tables so Dismiss, Hidden footer, calendar, SMS, and
+   the grader keep working.
+7. **Render.** Fonts and buttons. Not truth. No render-time kid/date
+   mutation on the oneshot path.
+8. **Fail safe.** AI down → **nothing ships.** Honest "delayed" note +
+   founder alert.
 
-### Why this is the briefing you're imagining
+### Five deltas that are the plan, not footnotes
 
-Because it *is* that briefing, plus two things a tab does not have:
-the family roster, and memory of every previous day. Attribution
-improves because the model sees "Dear Pre-K Families" and knows Lucie
-is the Pre-K kid in the same breath. Dedup improves because it sees
-every picnic email plus yesterday's row — "one entry" is a sentence,
-not a module.
+These are the disagreements with the first Digest 2.0 draft. Founder
+agreed. They are load-bearing.
 
-Four months of lessons survive as **prompt lines and golden tests**,
-not Python. "Never guess a kid." "Never invent dates." "Payments for
-enrolled programs stay." The knowledge is not discarded. It is finally
-in a form the system can apply.
+| # | Delta | Why it is not optional |
+|---|---|---|
+| 1 | **`link_fetcher` in Gather** | Last rebuild looked nicer and was worse because the camp PDF never reached the model. |
+| 2 | **Cheap pre-filter until signup-scan cost is measured** | Daily 20–60 can go straight to Claude. A 30-day / 480-email scan cannot, until we have a receipt. |
+| 3 | **Conservation net** | Open permission slip cannot vanish because today's call forgot it. Cardinal sin. Small code. Do not skip for speed. |
+| 4 | **Hour 0 is a look, not the live engine** | Today's preview has no memory. Cutting an account over on Hour 0 quality without wiring Remember + Conserve re-shows dismissed junk and drops open to-dos. |
+| 5 | **Yesterday's *sent email* is memory. The junk tables are not.** | May holistic failed by asking Claude to compose from already-wrong stored rows. |
 
-### Cost (pre-measurement; Week 1 replaces this with receipts)
-
-Daily is incremental: typically 20–60 new emails, not a 7-day redo.
-Brief ≈ $0.06–0.12/day; check ≈ $0.02–0.04/day → about $3–5 per
-household per month against a $20–24 price. It replaces the judge
-layer's 199M tokens/month, so spend likely goes **down**. Signup's
-30-day scan needs chunk-and-merge (~$1.50 once). The 7-day oneshot
-preview (~$0.30–0.50) is the experiment, not the forever daily shape.
-
-### What gets deleted (the point)
-
-Once cutover is proven per-account: scanner *tier stack* (keep a cheap
-pre-filter only until signup-scan cost is measured), the 9,500-line
-parser prompt and its six promoters, the judgment layer, the
-consolidation/filter stack as digest-path logic, and the render-time
-mutation functions. Target: a digest path a new engineer can read in
-an afternoon. Most of the 218 flags modulate code that no longer runs.
-They retire with it.
-
-### What stays (most of the company, and it's good)
-
-Gmail + `link_fetcher`, token manager, scheduler, household, billing,
-CRM, Resend, dashboard, Hidden footer, SMS, and the **delivered-mail
-grader / weekly number** — that scoreboard referees this migration.
-Postgres and CRM money-protection are untouched.
-
-### Why the last rebuilds failed (so this one doesn't)
+### Why the last rebuilds failed
 
 | Attempt | Why it didn't become the product |
 |---|---|
-| Holistic briefing (May) | Composed from the **already-wrong stored rows**, not raw mail. Paused May 31. |
-| Radar (June) | Cleanup nicer, **substance worse** — never called `link_fetcher`, so the camp PDF was invisible. Paused June 21. Correct call. |
+| Holistic briefing (May) | Composed from the already-wrong stored rows. Paused May 31. |
+| Radar (June) | Never called `link_fetcher`. Paused June 21. Correct call. |
 | "Live is the engine" | Two more months of flags. Eddie still on Charlie's Sawyer form. |
-| Tonight's oneshot | First version that reads **raw mail** with a short prompt. Not run. |
+| Tonight's oneshot | First version that reads raw mail. Not run. Hour 0. |
 
-Rules: feed the call the PDF. Do not treat the current event store as
-the briefing. When the model is wrong, add input or edit the 60-line
-prompt — never a promoter. Delete after cutover. One team, one branch.
+When the model is wrong: add input or edit the 60-line prompt. Never a
+promoter. Delete after cutover. One team, one branch.
+
+### Cost
+
+Daily incremental: brief ≈ $0.06–0.12; check ≈ $0.02–0.04 → about $3–5
+per household per month. Replaces the judge layer. Signup scan
+chunk-and-merge ~$1.50 once. Hour 0 preview ~$0.30–0.50.
+
+### What gets deleted / what stays
+
+After cutover: parser prompt + promoters, judge-as-quality, B4.x as
+digest-path logic, render-time mutation, most of the 218 flags.
+Scanner *tier stack* deletes after the pre-filter measurement.
+
+Stays: Gmail + `link_fetcher`, scheduler, household, billing, CRM,
+Resend, dashboard, Hidden footer, SMS, delivered-mail grader.
 
 ---
 
-## 5. Four weeks. Measured. Reversible.
+## 5. Compressed timeline — yes, with one brake
 
-The old pipeline keeps sending until the new one beats it on the
-scoreboard, account by account.
+Claude's compressed calendar is right for **your** inbox and the
+friendlies. It is too fast for **fleet**. The U-Haul bar is on the
+floor (don't ship junk). The Meg bar is not (don't pin Eddie on
+Charlie's Sawyer form). We trade the two-week graded shadow for speed
+on consented accounts. We do not trade Meg.
 
-### Week 0 — this week — stop the bleeding
+Every step reverses per-account with one flag.
 
-1. ~~**Raise the Anthropic spend cap.**~~ **Done** 2026-08-14.
-2. **Oneshot is live** (`1964f7e` includes it). Run it. Do not wait.
-3. Family-noise widening is also already live (`844e879`, default ON).
-   Next quiet deploy: gate it default-off or narrow the 20th–99th
-   birthday regex. Do not block the oneshot read on a rollback.
-4. Retro cleanup: dry-run → you look → execute. Flip the two **honesty
-   floors** (brownout + AI outage guard). Leave duplicate-collapse,
-   program-setup fold, provenance floor, truth-list, and clue-door
-   **off**.
-5. **Hard freeze** on new rules in the old pipeline. Already slipping:
-   `6205152` added B4.8 after the freeze was named. Incident response
-   only from here.
+### Hour 0 — today
 
-### Week 1 — prove it
+Run the preview that already exists. You, Meg, Becky. Same day. Not
+just you — friendlies-by-day-3 is only honest if you saw their Hour 0
+too.
 
-**Day 1:** run the oneshot already on `main` against Meg and Becky's
-last 7 days (`/admin/oneshot-preview?…&days=7&render=1&compare=1`).
-You read both. Three questions: did it miss a real kid thing; did it
-include junk the old one had; which would you open tomorrow?
+```
+/admin/oneshot-preview?key=…&user=alixgrosbard@gmail.com&days=7&render=1&compare=1
+```
 
-**Then:** daily shadow on the three consented accounts (you, Meg,
-Frances) alongside the real send. Nobody's morning email changes. Grade
-both with the Resend grader. You blind-read both. Win: capture parity,
-zero junk, you prefer it. If it loses, we learned that for ~$10–15 and
-this proposal dies cheaply.
+Three questions: did it miss a real kid thing; did it include junk the
+old one had; which would you open tomorrow?
 
-If Day 1 misses substance that lives in a PDF, that is Sitting 1
-input, not a reason to rebuild the committee.
+If it loses on substance that lives in a PDF, that is a Gather miss
+(delta 1), not a reason to rebuild the committee.
 
-### Week 2 — wire memory
+Old pipeline keeps sending everyone until you flip a person.
 
-Stable keys. Yesterday's briefing, dismissals, and open to-dos in the
-prompt. `link_fetcher` bytes in the bag. Check call + conservation net.
-Fix graded misses by editing the prompt and goldens, never a Python
-guard. Shadow continues.
+### Day 1–3 — wire the cutover, then you go live
 
-### Week 3 — first real sends
+Not a new engine. A switch in `run_digest_for_user`:
 
-Cut over **your** account, then the friendlies. Old pipeline still
-runs in shadow. Per-account flag. Per-account instant rollback. Your
-call, after a week of side-by-sides.
+- Per-account flag / allowlist (`ONESHOT_DIGEST_ENABLED` or a
+  three-email frozenset). Default off. Instant rollback = unset.
+- Gather includes `link_fetcher` bytes.
+- Prompt includes roster, dismissed titles, yesterday's **sent**
+  briefing, open to-dos.
+- One brief call + one check call.
+- Conservation net before persist.
+- Persist into existing rows so Dismiss / Hidden / calendar / SMS
+  keep working.
+- Fail closed: AI down → no send, founder alert.
+- Oneshot path does **not** run the promoter tower, B4.x quality
+  stack, or render-time kid mutation.
 
-### Week 4+ — fleet, then demolition
+Your account goes live **when you like Hour 0 and this wiring exists.**
+Hour 0 itself is not the morning send. First real send can be the
+same day the wiring deploys, if you say go.
 
-Cohorts as the weekly number holds. Then delete the tower. Each
-deletion PR gated on the number staying flat.
+### Day 3–7 — friendlies
+
+Meg, Frances, Becky — **only if their Hour 0 (or a Day-2 memory
+preview) looked good.** Each send gets the check call. Per-account
+instant rollback. Old pipeline still runs for everyone else.
+
+If Meg's Hour 0 still says Eddie on Charlie's form, she does not
+cut over. We edit the prompt. We do not add a promoter.
+
+### Week 2 — not automatic fleet
+
+Consented accounts + anyone you name. Spot-grade the real sends +
+your eyes. That is the safety we are trading for the two-week shadow,
+and it is enough **on this set**.
+
+Fleet (everybody else) is **not** a calendar date. It is: three hard
+accounts have had a few clean real mornings, wrong-kid is not back,
+junk is not back. Could be day 10. Could be day 21. Unset one flag
+and they are on the old machine again.
+
+Then demolition: delete the tower. Each deletion PR gated on the
+number staying flat.
+
+### What we are not speeding up
+
+- Conservation net. One afternoon. Skipping it is how a permission
+  slip vanishes on her first 2.0 morning.
+- `link_fetcher` in Gather. Same.
+- Meg/Becky Hour 0 before *their* cutover.
+- Fleet before those mornings are clean.
 
 ---
 
 ## 6. Why people pay $240
 
-"Anyone can ask Claude to read their inbox" is why the rule tower was
-never the moat. Claude already out-judges it. What a tab does not have:
-
-- **Memory.** Lucie moved up a grade. Chess-club spam was dismissed
-  three weeks ago. Day 40 is better than day 1.
-- **Continuity.** Yesterday feeds today. Nothing real falls through.
-  Nothing dismissed comes back.
-- **Zero effort.** 7am, both parents, every day.
-- **Trust surfaces.** Hidden footer, one tap back. Nothing silently
-  deleted.
-- **A daily quality gate.** One reviewer over the whole page, plus a
-  weekly grade of the mail Resend actually sent.
-
-That's a subscription. The extraction rules never were.
+A tab does not have memory, continuity, 7am to both parents, a Hidden
+footer, or a daily check over the whole page. That's the subscription.
+The extraction rules never were.
 
 ---
 
-## 7. Your decisions (five, in order)
+## 7. Your decisions
 
-1. ~~Raise the Anthropic spend cap.~~ **Done.** 2026-08-14. Stop asking.
-2. Week 0 remainder: family-noise widening is **already on live**
-   (`1964f7e` includes `844e879`). Gate or narrow it when we can; do not
-   block the oneshot read on it. Retro-cleanup execute + honesty floors
-   still need a yes. Leave duplicate-collapse / folds / truth-list off.
-3. Bless the shadow week on the three consented accounts (~$10–15).
-   **Right now:** open the oneshot on your inbox (and Meg/Becky):
-   `/admin/oneshot-preview?key=…&user=alixgrosbard@gmail.com&days=7&render=1&compare=1`
-4. Accept the hard freeze on new old-pipeline rules. This only works if
-   the tower stops growing while we replace it. (`6205152` already added
-   B4.8 after the freeze was named — that is the failure mode.)
-5. Week 3 cutover of your own inbox is your call, after the blind
-   side-by-sides.
+1. ~~Raise the spend cap.~~ **Done.** 2026-08-14.
+2. **Hour 0 today.** Open the oneshot on you, then Meg, then Becky.
+   Say which you'd rather get tomorrow.
+3. **Day 1–3 wiring.** Yes to the cutover switch with the five deltas
+   in §4. Your inbox goes live when you like what you see *and* memory
+   is in.
+4. **Friendlies Day 3–7** only after their Hour 0 looks good. Not a
+   blanket yes.
+5. **Fleet is not Week 2 by default.** You call it after clean
+   mornings on the hard accounts.
+6. Hard freeze on new old-pipeline rules while this ships. Incident
+   response only. (`6205152` already slipped.)
+7. Retro-cleanup execute + honesty floors: yes, in parallel, do not
+   block Hour 0. Leave duplicate-collapse / folds / truth-list off.
 
 ---
 
 ## 8. Risks, honestly
 
-The oneshot has never produced a result. Week 1 is the gate: capture
-parity fails → we stop.
+Hour 0 has never produced a result. If capture parity fails, we stop.
 
-Long windows (120+ email weeks, 30-day scans) need chunk-and-merge.
-Engineering, not research. Untested.
+Hour 0 has no memory. Liking it is necessary, not sufficient, for a
+live send.
 
-Deeper model dependence. An API outage becomes "no digest today"
-instead of "wrong digest today." That trade is correct. Aug 12 proved
-the alternative.
+Compressed calendar means fewer graded shadow days. We are betting
+the current pipeline is the worse risk. True for junk. Only true for
+wrong-kid if Meg's Hour 0 is actually good.
 
-Costs are pre-measurement. Week 1 produces real numbers. Worst case
-still sits inside the margin.
+Long windows still need chunk-and-merge. Signup scan is not Day 1–3.
 
-The organizational risk is the real one: the last four plans were also
-confident. What's different is the shape — this plan **deletes on a
-schedule**, is refereed by delivered-mail grades, and moves judgment
-from the part that has failed for four months (rules) to the part you
-keep comparing us to (the model).
+API down → no digest today. Correct trade.
+
+The last four plans were also confident. This one deletes on a
+schedule, reverses per-account, and is killed by one Hour 0 read.
