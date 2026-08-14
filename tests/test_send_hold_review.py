@@ -55,7 +55,10 @@ def test_flag_on_parks_and_completes(monkeypatch):
     assert result is True
     assert s.db.create_held_digest.called
     args, kwargs = s.db.create_held_digest.call_args
-    assert args[2] == 'manual_review_hold'          # reason
+    assert args[2].split('|', 1)[0] == 'manual_review_hold'   # reason kind
+    import json
+    meta = json.loads(args[2].split('|', 1)[1])                # meta payload
+    assert meta['email_count'] == 3 and meta['items_count'] == 1
     assert 'hold@example.com' in (kwargs.get('recipients') or '')
 
 
@@ -71,7 +74,7 @@ def test_first_digest_reason_suffix(monkeypatch):
     s = _sender_with_db(first=True)
     s.generate_and_send(['hold@example.com'], PARSED, 3)
     args, _ = s.db.create_held_digest.call_args
-    assert args[2] == 'manual_review_hold:first'
+    assert args[2].split('|', 1)[0] == 'manual_review_hold:first'
 
 
 # ---- releaser -----------------------------------------------------------------
@@ -108,3 +111,28 @@ def test_releaser_sends_expired_only(monkeypatch):
     assert (1, 'released') in released and (3, 'released') in released
     assert all(c.args[0] != 4 for c in
                dbm.update_held_digest_status.call_args_list)
+    # Review fix: every released hold writes the digest_history row a
+    # normal send writes.
+    hist_users = [c.kwargs.get('user_id') for c in
+                  dbm.log_digest.call_args_list]
+    assert len(hist_users) == 2
+
+
+def test_releaser_alerts_on_empty_hold(monkeypatch):
+    import web_server as ws
+    row = _hold_row(9, 'manual_review_hold', age_minutes=60)
+    row['html'] = ''
+    dbm = mock.MagicMock()
+    dbm.list_held_digests.return_value = [row]
+    dbm.get_held_digest.return_value = row
+    alerts = []
+    with mock.patch.object(ws, 'Database', return_value=dbm), \
+         mock.patch.object(ws, '_send_held_digest_snapshot') as snap, \
+         mock.patch.object(ws, '_alert_founder_empty_hold',
+                           side_effect=lambda h: alerts.append(h['id'])):
+        ws._release_expired_review_holds()
+    snap.assert_not_called()
+    assert alerts == [9]
+    assert (9, 'release_failed_empty') in [
+        c.args for c in dbm.update_held_digest_status.call_args_list]
+    dbm.log_digest.assert_not_called()

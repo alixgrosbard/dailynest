@@ -4165,8 +4165,26 @@ class DigestSender:
                 _sh_first = bool(getattr(
                     self, '_first_digest_gate_trigger_source', None)) or \
                     self._is_first_ever_digest()
-                _sh_reason = ('manual_review_hold:first'
-                              if _sh_first else 'manual_review_hold')
+                # Reason carries a meta payload after '|' so the RELEASE
+                # paths can write the SAME digest_history row a normal send
+                # writes (review fix 2026-08-14: a held-then-released digest
+                # previously never got a history row, which broke Recent
+                # days, open-rate reconciliation, and the is-first-digest
+                # check for anyone whose first digest went through a hold).
+                _sh_items = (
+                    len(parsed_data.get('events', []) or [])
+                    + len(parsed_data.get('action_items', []) or [])
+                    + len(parsed_data.get('schedule_changes', []) or [])
+                    + len(parsed_data.get('items_to_bring', []) or []))
+                _sh_meta = _sh_json.dumps({
+                    'email_count': email_count,
+                    'items_count': _sh_items,
+                    'digest_state': getattr(self, '_v2_digest_state', None),
+                    'base_subject': (base_subject or '').strip() or None,
+                })
+                _sh_reason = (('manual_review_hold:first'
+                               if _sh_first else 'manual_review_hold')
+                              + '|' + _sh_meta)
                 _sh_user = self.db.get_user(self.user_id) or {}
                 _hold_id = self.db.create_held_digest(
                     self.user_id,

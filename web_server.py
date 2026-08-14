@@ -36410,10 +36410,63 @@ def admin_digest_gate_release():
                 'details': errors}, 502
 
     db.update_held_digest_status(hold['id'], 'released')
+    _write_history_for_released_hold(db, hold)
     print(f"[safety-gate] hold_id={hold['id']} RELEASED by admin — "
           f"sent to {sent}")
     return {'status': 'released', 'hold_id': hold['id'],
             'sent_to': sent, 'errors': errors}
+
+
+def _write_history_for_released_hold(db, hold):
+    """Review fix 2026-08-14: a released hold must write the SAME
+    digest_history row a normal send writes - Recent days, open-rate
+    reconciliation, and the is-first-digest check all key on it. Meta
+    (email/items counts, digest_state, base subject) rides in the hold's
+    reasons string after '|'; safety-gate holds have no meta and get
+    conservative zeros. Fail-open: the send already happened, so a history
+    error only logs."""
+    import json
+    try:
+        meta = {}
+        reason = (hold.get('reasons') or '')
+        if '|' in reason:
+            try:
+                meta = json.loads(reason.split('|', 1)[1])
+            except (TypeError, ValueError):
+                meta = {}
+        db.log_digest(
+            int(meta.get('email_count') or 0),
+            int(meta.get('items_count') or 0),
+            hold.get('html') or '',
+            user_id=hold.get('user_id'),
+            digest_state=meta.get('digest_state'),
+            resend_message_id=None,
+            subject=(meta.get('base_subject')
+                     or (hold.get('subject') or '').strip() or None),
+        )
+    except Exception as e:  # noqa: BLE001
+        print(f"[send-hold] history write failed for hold "
+              f"{hold.get('id')} (non-fatal): {e}")
+
+
+def _alert_founder_empty_hold(hold):
+    """Review fix 2026-08-14 (edge): a hold with no recipients or no HTML
+    used to be marked released silently - a silent drop. Alert instead."""
+    try:
+        import email_service
+        notify = os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com'
+        email_service.send_email(
+            to=notify,
+            subject=f"[DailyNest Alert] send-hold {hold.get('id')} is empty",
+            html_body=(f"<p>Held digest {hold.get('id')} for "
+                       f"{hold.get('user_email')} has no recipients or no "
+                       f"HTML snapshot and could not be released. It is "
+                       f"marked release_failed_empty and needs a manual "
+                       f"look.</p>"),
+            text_body=None,
+        )
+    except Exception as e:  # noqa: BLE001
+        print(f"[send-hold] empty-hold alert failed (non-fatal): {e}")
 
 
 def _release_expired_review_holds():
@@ -36446,7 +36499,8 @@ def _release_expired_review_holds():
                     str(row.get('created_at'))[:19])
             except (TypeError, ValueError):
                 continue
-            timeout = t_first if reason.endswith(':first') else t_norm
+            _kind = reason.split('|', 1)[0]
+            timeout = t_first if _kind.endswith(':first') else t_norm
             if now - created < _td(minutes=timeout):
                 continue
             hold = db.get_held_digest(row['id'])
@@ -36454,11 +36508,18 @@ def _release_expired_review_holds():
                 continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
-                db.update_held_digest_status(hold['id'], 'released')
+                # Silent-drop edge (review fix): mark it distinctly and
+                # alert the founder instead of pretending it released.
+                db.update_held_digest_status(hold['id'],
+                                             'release_failed_empty')
+                print(f"[send-hold] hold_id={hold['id']} EMPTY "
+                      "(no recipients or no html) - alerted, not sent")
+                _alert_founder_empty_hold(hold)
                 continue
             sent, errors = _send_held_digest_snapshot(hold, recipients)
             if sent:
                 db.update_held_digest_status(hold['id'], 'released')
+                _write_history_for_released_hold(db, hold)
                 released += 1
                 print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
                       f"{timeout}m - sent to {sent}"
@@ -36491,7 +36552,7 @@ def admin_send_hold_list():
             'hold_id': r.get('id'),
             'user_email': r.get('user_email'),
             'created_at': str(r.get('created_at')),
-            'first_digest': reason.endswith(':first'),
+            'first_digest': reason.split('|', 1)[0].endswith(':first'),
             'subject': r.get('subject'),
             'release_url': (f"{request.url_root.rstrip('/')}"
                             f"/admin/digest-gate/release?key=YOUR_KEY"
@@ -36593,6 +36654,7 @@ def digest_gate_release_signed(hold_id):
                      'minute, or release it from /admin.'), 502
 
     db.update_held_digest_status(hold['id'], 'released')
+    _write_history_for_released_hold(db, hold)
     print(f"[safety-gate] hold_id={hold['id']} RELEASED via signed link — "
           f"sent to {sent}")
     return _page('Digest released and sent.',
