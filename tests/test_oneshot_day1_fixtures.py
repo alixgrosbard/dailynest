@@ -12,21 +12,34 @@ from tests.oneshot_day1_score import (
 )
 
 
-def test_alix_useful_digest_is_homework_then_kids_programs():
-    """Founder bar 2026-08-14: her real digest is 6 to-dos, then camp/school."""
-    text = (FIXTURE_DIR / 'alix_old_engine.txt').read_text(encoding='utf-8')
-    assert text.index('Reply to Shana') < text.index('COMING UP')
-    for needle in (
-        'Reply to Shana',
-        'Registration FAQs.pdf',
-        'Grow With Beck',
-        'Ramapo Country Day Camp Early Enrollment',
-        'New York Empire Baseball',
-        'Elliston Pediatrics',
-        'Twinkle Toes',
-        'Family Funday',
-    ):
-        assert needle in text
+def test_alix_7am_html_is_the_format_bar():
+    """Alix 2026-08-14 7am scheduled digest (Resend fe79e8ed). ~80% excellent.
+
+    Score 2.0 against this HTML, never the plaintext MIME
+    (`alix_old_engine.txt` lists to-dos first; the email she reads does not).
+    """
+    html = (FIXTURE_DIR / 'alix_7am.html').read_text(encoding='utf-8')
+    later = html.find('>Later<')
+    todo = html.lower().find('>to do')
+    assert later != -1 and todo != -1 and later < todo
+    shana = html.find('Reply to Shana')
+    faq = html.find('Registration FAQs.pdf')
+    funday = html.find("Family Funday")
+    assert later < funday < shana < todo
+    assert todo < faq
+    # Dated homework sits on the calendar as an action row with + Calendar.
+    shana_block = html[shana:todo]
+    assert 'kind=action' in shana_block
+    assert '+ Calendar' in shana_block
+    # Undated standing tasks: Open / Did it, no date eyebrow.
+    todo_block = html[todo:]
+    assert 'Grow With Beck' in todo_block
+    assert 'Elliston Pediatrics' in todo_block
+    assert 'Ramapo Country Day Camp Early Enrollment' in todo_block
+    assert 'New York Empire Baseball' in todo_block
+    assert 'Open' in todo_block
+    assert 'Did it' in todo_block
+    assert '+ Calendar' not in todo_block
 
 
 def test_lauren_sept30_faqs_are_old_store_rows_not_fresh_mint():

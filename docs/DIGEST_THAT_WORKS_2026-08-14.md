@@ -9,10 +9,12 @@ not a new filter. Only Jordan + Lauren shadows arrived this morning
 because of digest hour (Becky noon ET, Alix not on the old shadow
 allowlist). `render_sanity` hides on friendlies: **0**. Do not
 `trigger_deploy` until Alix says.
-Founder morning read 2026-08-14 (her own usual digest, not 2.0):
-org/program/school clearly listed; calendar / see email / hide are right;
-to-do list looks pretty good. That is the bar 2.0 has to keep. Do not
-cut her over until 2.0 matches it.
+**FORMAT BAR (founder, 2026-08-14 evening):** her 7am scheduled digest
+is the right format, about 80% excellent. Frozen HTML:
+`tests/fixtures/oneshot_2026_08_14/alix_7am.html` (Resend `fe79e8ed`).
+Copy that. Do not redesign. Do not score against `alix_old_engine.txt`
+(plaintext MIME puts to-dos first; the email she reads does not).
+Do not cut her over until 2.0 matches that HTML.
 **This file wins** for digest architecture. CRM and Postgres stay in
 `docs/GO_FORWARD_2026-08.md`.
 

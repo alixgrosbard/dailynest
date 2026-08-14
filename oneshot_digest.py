@@ -1,9 +1,10 @@
 """One-shot digest experiment (2026-08-14).
 
-The founder's quality bar, verbatim: "someone going into Claude, asking it to
-review their Gmail account and telling them what is important about their
-kids. Claude would spit out something beautiful and accurate. That is the
-quality we need every single day."
+Format bar (founder, 2026-08-14): her 7am scheduled digest HTML is the
+right format, about 80% excellent. Frozen at
+`tests/fixtures/oneshot_2026_08_14/alix_7am.html` (Resend fe79e8ed).
+Copy that. Do not redesign. Content judgment is still "what matters
+about the kids"; the layout is already in that email.
 
 This module is the honest prototype of that: ONE Claude call over the user's
 raw email window that produces the whole briefing, plus a comparison harness

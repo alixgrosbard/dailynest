@@ -202,8 +202,9 @@ def test_stub_render_urls_strips_live_ids():
 
 
 def test_conservation_keeps_undated_homework_renderable():
-    """Alix's useful digest is undated reply/watch/schedule to-dos. The
-    renderer only shows those when parent_actionable==1."""
+    """Alix's 7am To do list is undated watch/schedule/open tasks.
+    Dated homework (Reply to Shana) stays on the calendar. The
+    renderer only shows undated rows when parent_actionable==1."""
     out = oneshot_digest.conserve_open_items(
         {'events': [], 'action_items': []},
         open_actions=[{
