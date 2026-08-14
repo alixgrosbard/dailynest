@@ -623,6 +623,78 @@ def _run_boot_lane_queues(label='boot'):
 
 
 # Start the multi-user digest scheduler in the background
+# Defined ABOVE _start_scheduler on purpose (P0 lesson, 2026-08-14):
+# _start_scheduler runs at boot and references this name directly in
+# add_job; when this function lived below it, registration raised
+# NameError and the exception killed EVERY interval job registered
+# after the drip processor (rescue/lifecycle/catch-up were down for
+# ~10.5h). Helpers it calls (_held_digest_recipients,
+# _send_held_digest_snapshot, ...) resolve lazily at call time and may
+# stay where they are.
+def _release_expired_review_holds():
+    """Timeout half of SEND_HOLD_FOR_REVIEW (2026-08-14): send every
+    'manual_review_hold' row older than its timeout using the EXACT held
+    snapshot, then mark it released. Approval releases earlier via the
+    existing one-click endpoints. Runs from an interval job; never raises.
+    Safety-gate holds (other reasons) are untouched - they keep their
+    founder-alert + auto-rerun semantics."""
+    try:
+        from datetime import datetime as _dt, timedelta as _td
+        db = Database()
+        rows = db.list_held_digests(status='held', limit=200) or []
+        try:
+            t_norm = int(os.environ.get('SEND_HOLD_TIMEOUT_MINUTES') or 45)
+        except (TypeError, ValueError):
+            t_norm = 45
+        try:
+            t_first = int(os.environ.get('SEND_HOLD_FIRST_TIMEOUT_MINUTES') or 10)
+        except (TypeError, ValueError):
+            t_first = 10
+        now = _dt.utcnow()
+        released = 0
+        for row in rows:
+            reason = (row.get('reasons') or '')
+            if not reason.startswith('manual_review_hold'):
+                continue
+            try:
+                created = _dt.fromisoformat(
+                    str(row.get('created_at'))[:19])
+            except (TypeError, ValueError):
+                continue
+            _kind = reason.split('|', 1)[0]
+            timeout = t_first if _kind.endswith(':first') else t_norm
+            if now - created < _td(minutes=timeout):
+                continue
+            hold = db.get_held_digest(row['id'])
+            if not hold or hold.get('status') != 'held':
+                continue
+            recipients = _held_digest_recipients(hold)
+            if not recipients or not (hold.get('html') or '').strip():
+                # Silent-drop edge (review fix): mark it distinctly and
+                # alert the founder instead of pretending it released.
+                db.update_held_digest_status(hold['id'],
+                                             'release_failed_empty')
+                print(f"[send-hold] hold_id={hold['id']} EMPTY "
+                      "(no recipients or no html) - alerted, not sent")
+                _alert_founder_empty_hold(hold)
+                continue
+            sent, errors = _send_held_digest_snapshot(hold, recipients)
+            if sent:
+                db.update_held_digest_status(hold['id'], 'released')
+                _write_history_for_released_hold(db, hold)
+                released += 1
+                print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
+                      f"{timeout}m - sent to {sent}"
+                      + (f" (errors: {errors})" if errors else ""))
+            else:
+                print(f"[send-hold] hold_id={hold['id']} release send "
+                      f"FAILED for every recipient: {errors}")
+        if released:
+            print(f"[send-hold] releaser pass sent {released} digest(s)")
+    except Exception as e:  # noqa: BLE001 - the releaser must never crash
+        print(f"[send-hold] releaser pass failed (non-fatal): {e}")
+
+
 def _start_scheduler():
     # Only start scheduler in the first worker (use a lock file)
     import fcntl
@@ -36467,70 +36539,6 @@ def _alert_founder_empty_hold(hold):
         )
     except Exception as e:  # noqa: BLE001
         print(f"[send-hold] empty-hold alert failed (non-fatal): {e}")
-
-
-def _release_expired_review_holds():
-    """Timeout half of SEND_HOLD_FOR_REVIEW (2026-08-14): send every
-    'manual_review_hold' row older than its timeout using the EXACT held
-    snapshot, then mark it released. Approval releases earlier via the
-    existing one-click endpoints. Runs from an interval job; never raises.
-    Safety-gate holds (other reasons) are untouched - they keep their
-    founder-alert + auto-rerun semantics."""
-    try:
-        from datetime import datetime as _dt, timedelta as _td
-        db = Database()
-        rows = db.list_held_digests(status='held', limit=200) or []
-        try:
-            t_norm = int(os.environ.get('SEND_HOLD_TIMEOUT_MINUTES') or 45)
-        except (TypeError, ValueError):
-            t_norm = 45
-        try:
-            t_first = int(os.environ.get('SEND_HOLD_FIRST_TIMEOUT_MINUTES') or 10)
-        except (TypeError, ValueError):
-            t_first = 10
-        now = _dt.utcnow()
-        released = 0
-        for row in rows:
-            reason = (row.get('reasons') or '')
-            if not reason.startswith('manual_review_hold'):
-                continue
-            try:
-                created = _dt.fromisoformat(
-                    str(row.get('created_at'))[:19])
-            except (TypeError, ValueError):
-                continue
-            _kind = reason.split('|', 1)[0]
-            timeout = t_first if _kind.endswith(':first') else t_norm
-            if now - created < _td(minutes=timeout):
-                continue
-            hold = db.get_held_digest(row['id'])
-            if not hold or hold.get('status') != 'held':
-                continue
-            recipients = _held_digest_recipients(hold)
-            if not recipients or not (hold.get('html') or '').strip():
-                # Silent-drop edge (review fix): mark it distinctly and
-                # alert the founder instead of pretending it released.
-                db.update_held_digest_status(hold['id'],
-                                             'release_failed_empty')
-                print(f"[send-hold] hold_id={hold['id']} EMPTY "
-                      "(no recipients or no html) - alerted, not sent")
-                _alert_founder_empty_hold(hold)
-                continue
-            sent, errors = _send_held_digest_snapshot(hold, recipients)
-            if sent:
-                db.update_held_digest_status(hold['id'], 'released')
-                _write_history_for_released_hold(db, hold)
-                released += 1
-                print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
-                      f"{timeout}m - sent to {sent}"
-                      + (f" (errors: {errors})" if errors else ""))
-            else:
-                print(f"[send-hold] hold_id={hold['id']} release send "
-                      f"FAILED for every recipient: {errors}")
-        if released:
-            print(f"[send-hold] releaser pass sent {released} digest(s)")
-    except Exception as e:  # noqa: BLE001 - the releaser must never crash
-        print(f"[send-hold] releaser pass failed (non-fatal): {e}")
 
 
 @app.route('/admin/send-hold')
