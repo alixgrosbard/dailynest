@@ -525,17 +525,18 @@ across 4 new files (`test_households.py`, `test_pairing_flow.py`, `test_househol
 
 ## Where to find more depth
 
-- **GO-FORWARD PLAN (2026-08-13) — read this first for what to do next:**
-  `docs/GO_FORWARD_2026-08.md`. This is the live queue: zero-downtime
-  (Postgres), CRM money-protection, delivered-mail quality loop. Digest
-  R&D is not the default job. `docs/THE_PLAN.md` is the historical ledger
-  of late-July/August ships, not the backlog.
+- **GO-FORWARD PLAN (2026-08-13) — company queue:**
+  `docs/GO_FORWARD_2026-08.md` (Postgres, CRM, deploys). **Digest
+  architecture (2026-08-14):** `docs/DIGEST_THAT_WORKS_2026-08-14.md` —
+  one Claude briefing over the inbox, not another flag. `docs/THE_PLAN.md`
+  is the historical ledger of late-July/August ships, not the backlog.
 
-- **THE CONVERGENCE PLAN — read before any pipeline work:** `docs/CONVERGENCE_PLAN.md`.
-  Governs priorities until its exit criteria are met (founder directive
-  2026-07-19). Rule moratorium is IN FORCE: no new scanner tier/filter/guard
-  without deleting one or corpus-backed hub sign-off. Status reports lead
-  with the weekly accuracy number, never "fixed, don't worry."
+- **THE CONVERGENCE PLAN — diagnosis still right; the path is the digest
+  architecture file above, not more Phase-2 filters.** `docs/CONVERGENCE_PLAN.md`.
+  Rule moratorium stays IN FORCE for the old pipeline while it still ships:
+  no new scanner tier. Next digest action is Sitting 0 in
+  `docs/DIGEST_THAT_WORKS_2026-08-14.md`. Status reports lead with the
+  weekly accuracy number from delivered mail, never "fixed, don't worry."
 
 - **Briefing system:** `CHIEF_OF_STAFF.md` (this folder).
 - **Learned User Patterns (LUP):** `LUP.md` (this folder). The dismiss-learning system, end-to-end. Read first before touching `learned_patterns.py`, `lup_aggregator.py`, or anything LUP-adjacent.

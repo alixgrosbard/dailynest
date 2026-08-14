@@ -1,6 +1,10 @@
 # DailyNest go-forward — August 13, 2026
 
-**This is the governing plan.** If another doc disagrees on *what to do next*, this one wins and the other gets a pointer. Historical plans stay as history. They are not a to-do list.
+**This is the governing plan for company order of work** (Postgres, CRM,
+deploys). **Digest architecture is now
+`docs/DIGEST_THAT_WORKS_2026-08-14.md`.** If a session wants to add a
+scanner filter, a render fold, or a 219th flag, it is reading the wrong
+file. Historical plans stay as history. They are not a to-do list.
 
 Written by the new product + engineering team after reading the code, the last two weeks of git, the live site, and the existing CRM / Postgres / convergence docs. Notion and Resend plugins did not authenticate in this environment (see §7). Live site at review time: `https://dailynest.io/health` returned commit `4300746`, matching `origin/main`.
 
@@ -23,7 +27,7 @@ We are stopping the spiral. Quality work continues, but only as a measured weekl
 |---|---|---|
 | **A. Stop the outage on every deploy** | You cannot ship, test, or hire against a site that 502s when you save an env var or hit Deploy. | Postgres rehearsal finishes; dual-write stays dark until October as already chartered; then a second web worker and daytime deploys. |
 | **B. Turn on the CRM that already exists, then build the two emails that don't** | A parent whose Gmail connection drops currently hears nothing. A failed card currently hears nothing. A trial ending currently hears nothing unless a flag is on. Those are silent churn and silent chargebacks, not digest bugs. | Reconnect email on. Trial-ending email on (after the old drip backlog is expired). Failed-card and cancel-save emails built. Old "how to use buttons we removed" sequence stays off. |
-| **C. Hold digest quality to a weekly number from the email she actually got** | We already built a grader that reads Resend (the real send). We will use it. We will not add another scanner tier, another overnight rebuild, or another plan. | One Monday number from delivered mail. Fixes only for silent loss or a confident wrong-kid claim, each behind a default-off flag, each deleting a rule or stating why not. |
+| **C. Digest quality = one Claude briefing, not another flag** | Architecture: `docs/DIGEST_THAT_WORKS_2026-08-14.md`. Next action is Sitting 0 (run the oneshot already on `main` against Meg/Becky). Do not add a scanner tier, a render fold, or a 219th flag. | Founder prefers the oneshot render to last week's delivered mail. Then shadow, then replace extraction. Scoreboard stays the Resend grader. |
 
 Everything else waits. That includes Sonnet 5 bake-offs, new judge ramps, sender-kid auto-binding, and any "while we're in there" digest patch.
 
@@ -79,18 +83,13 @@ What happened after that diagnosis is the problem we are here to stop:
 - Fixes apply forward. Hidden rows stay hidden. That is why Alix keeps finding "the same bug." Retro replay exists and is read-only until she says execute.
 - Cost: one documented night was ~$960 of Claude Code against ~$42.52/day of product AI. Overnight agent swarms reading 33,000-line files are how you spend tens of thousands without moving conversion.
 
-Two failures still matter more than everything else, and they are the *only* digest work we will take without a separate founder ask:
-
-1. A confident, specific, **wrong** claim about a named child.
-2. **Silently losing** something real (never stored, never in the Hidden footer, never recoverable).
-
-A slightly messy row that is visible and recoverable is not an incident. It is the product working under uncertainty.
+Those two failures still matter. As of 2026-08-14 they are not the *path*. The path is `docs/DIGEST_THAT_WORKS_2026-08-14.md`: one Claude call over the inbox (the oneshot already on `main`), not another promoter, fold, or B4.x pass. A slightly messy row that is visible and recoverable is still better than a silent drop. It is not a reason to keep the committee.
 
 ---
 
 ## 3. The operating rules (in force now)
 
-1. **One plan.** This file. `docs/THE_PLAN.md` remains the historical ledger of what shipped in late July / early August. It is not the queue.
+1. **One company plan, one digest architecture.** This file for Postgres / CRM / deploys. `docs/DIGEST_THAT_WORKS_2026-08-14.md` for how the briefing is produced. `docs/THE_PLAN.md` remains the historical ledger of what shipped in late July / early August. It is not the queue.
 2. **One quality number, from delivered mail.** Monday, from the Resend grader on consented accounts. If it cannot run, we say "unmeasured," we do not quote a proxy. WRONG_DATE on a named child is still a same-day incident.
 3. **Rule moratorium stays.** No new scanner tier, filter, guard, or rescue without deleting one, or a written exception in this file. Prefer flipping something already built and dark over writing a new flag.
 4. **Deploys are scarce until Postgres cutover.** Manual, outside 6:30–8:30 AM/PM Eastern, never during the 11:00 UTC or 23:00 UTC send piles. An env-var save that restarts the service counts as a deploy. Check `/health` after.
