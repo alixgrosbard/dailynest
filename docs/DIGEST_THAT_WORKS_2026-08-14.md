@@ -424,7 +424,11 @@ Hard rules for the shadow run:
   (pause-skip path). Admin recovery:
   `/admin/oneshot-shadows` (disk backups) and
   `/admin/oneshot-shadows/run?user=EMAIL&execute=1` (founder-only,
-  persist=False, does not wait on their send).
+  persist=False, does not wait on their send). Optional
+  `&model=claude-sonnet-5` trials a labeled copy on that model only;
+  live 7am stays on `config.yaml` (`claude-sonnet-4-6`). Unknown ids
+  400. Subject is `[2.0 shadow — local · sonnet-5]` so the two
+  Jordans are distinguishable.
 - **Cost:** ~4 × $0.10–0.50/day. Log per-run spend under a dedicated
   caller name so it is separable in `claude_calls`.
 

@@ -22030,6 +22030,8 @@ def admin_oneshot_shadows():
            /admin/oneshot-shadows/run?key=...&user=EMAIL|all
                dry default; &execute=1 actually spawns (persist=False,
                email only to NOTIFY_EMAIL / alixgrosbard).
+               Optional &model=claude-sonnet-5 (trial ids only; live
+               7am stays on config.yaml).
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -22068,7 +22070,9 @@ def admin_oneshot_shadows():
             f'<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user={q}">'
             f'dry</a> · '
             f'<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user={q}'
-            f'&amp;execute=1">run now</a></li>'
+            f'&amp;execute=1">run now</a> · '
+            f'<a href="/admin/oneshot-shadows/run?key={key_q}&amp;user={q}'
+            f'&amp;model=claude-sonnet-5&amp;execute=1">sonnet 5</a></li>'
         )
     flag = 'on' if oneshot_digest.oneshot_shadow_enabled() else 'off'
     html_page = f"""<!DOCTYPE html>
@@ -22092,7 +22096,9 @@ th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
 <p class="note">Flag <code>ONESHOT_SHADOW_ENABLED</code> is <b>{flag}</b>.
 Scheduled copies still wait for a friendly's real send (or a pause-skip).
 An admin run below emails <b>you only</b> and writes nothing to their
-account. Live engine stays off until you say go.</p>
+account. Live engine stays off until you say go. <code>run now</code>
+uses Sonnet 4.6 (same as 7am). <code>sonnet 5</code> is a labeled
+trial of that one copy — it does not change the live digest.</p>
 <h2>Run a copy now</h2>
 <ul>{''.join(run_links)}
 <li>all allowlisted —
@@ -22145,6 +22151,14 @@ def admin_oneshot_shadows_run():
         wanted = [raw]
 
     execute = request.args.get('execute', '') == '1'
+    raw_model = (request.args.get('model') or '').strip()
+    try:
+        model = oneshot_digest.resolve_oneshot_model(raw_model)
+    except ValueError as e:
+        return {
+            'error': str(e),
+            'allowed': sorted(oneshot_digest.ONESHOT_TRIAL_MODELS),
+        }, 400
     db = Database()
     planned = []
     for em in wanted:
@@ -22158,6 +22172,7 @@ def admin_oneshot_shadows_run():
         'execute': execute,
         'to': oneshot_digest.shadow_recipient(),
         'persist': False,
+        'model': model or 'config.yaml',
         'planned': planned,
         'flag_on': oneshot_digest.oneshot_shadow_enabled(),
     }
@@ -22169,7 +22184,7 @@ def admin_oneshot_shadows_run():
     for row in planned:
         if not row['ok']:
             continue
-        oneshot_digest.spawn_shadow(row['user_id'], row['email'])
+        oneshot_digest.spawn_shadow(row['user_id'], row['email'], model=model)
         spawned.append(row['email'])
     payload['spawned'] = spawned
     payload['note'] = (

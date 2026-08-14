@@ -111,6 +111,46 @@ PREFERENCE_SENTENCES = {
 
 FOUNDER_SHADOW_TO = 'alixgrosbard@gmail.com'
 
+# Admin &model= for 2.0 shadows / previews only. Does NOT change
+# config.yaml (live 7am stays on claude-sonnet-4-6). Unknown ids are
+# refused so a typo cannot spend on a random Anthropic snapshot.
+ONESHOT_TRIAL_MODELS = frozenset({
+    'claude-sonnet-4-6',
+    'claude-sonnet-5',
+    'claude-opus-4-7',
+    'claude-opus-4-8',
+})
+_ONESHOT_MODEL_ALIASES = {
+    'sonnet-5': 'claude-sonnet-5',
+    'sonnet5': 'claude-sonnet-5',
+    'sonnet-4-6': 'claude-sonnet-4-6',
+    'sonnet-4.6': 'claude-sonnet-4-6',
+    'opus-4-7': 'claude-opus-4-7',
+    'opus-4-8': 'claude-opus-4-8',
+}
+
+
+def resolve_oneshot_model(raw):
+    """Map an admin &model= value onto a trial id. Empty → None (use
+    config.yaml). Unknown → ValueError. Never widens past the frozenset."""
+    name = (raw or '').strip().lower()
+    if not name:
+        return None
+    name = _ONESHOT_MODEL_ALIASES.get(name, name)
+    if name not in ONESHOT_TRIAL_MODELS:
+        raise ValueError(
+            'unknown model %r; allowed: %s' % (
+                raw, ', '.join(sorted(ONESHOT_TRIAL_MODELS))))
+    return name
+
+
+def _shadow_model_tag(model):
+    """claude-sonnet-5 → sonnet-5 for the shadow subject line."""
+    name = (model or '').strip().lower()
+    if not name:
+        return ''
+    return re.sub(r'^claude-', '', name)
+
 
 def _narrow_allowlist(allowed, env_name):
     """ONESHOT_*_ACCOUNTS may only NARROW the frozenset, never widen it."""
@@ -1433,13 +1473,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         return {'error': f'{type(e).__name__}: {e}'}
 
 
-def _shadow_banner_html(source_email):
+def _shadow_banner_html(source_email, model=None):
+    tag = _shadow_model_tag(model)
+    model_bit = f' Model: {tag}.' if tag else ''
     return (
         '<div style="background:#FDF8F3;border-bottom:1px solid #E4DCD0;'
         'padding:10px 16px;font-family:Nunito,Arial,sans-serif;'
         'font-size:13px;color:#1A1A1F;">'
-        f'2.0 shadow of {source_email}. Their usual digest already went to '
-        'them. This copy is only for you.</div>'
+        f'2.0 shadow of {source_email}.{model_bit} Their usual digest '
+        'already went to them. This copy is only for you.</div>'
     )
 
 
@@ -1562,14 +1604,15 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
 
 
 def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
-                       days=2, base_url='https://dailynest.io'):
+                       days=2, base_url='https://dailynest.io', model=None):
     """Generate a 2.0 briefing of `user_email` and send it ONLY to the
-    founder. Persists nothing to the source account. Never raises."""
+    founder. Persists nothing to the source account. Never raises.
+    `model` is a trial override (admin shadows); None uses config.yaml."""
     local = (_norm_email(user_email).split('@')[0] if user_email else 'user')
     try:
         parsed = run_oneshot_digest(
             db, user_id, days=days, client=client, emails=emails,
-            persist=False, base_url=base_url,
+            persist=False, base_url=base_url, model=model,
             caller_prefix='oneshot_digest.shadow')
         if parsed.get('error'):
             print(f'[oneshot-shadow] fail-closed for {user_email}: '
@@ -1585,8 +1628,14 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
 
         html, text, subject = render_oneshot_html(
             db, user_id, parsed, base_url=base_url)
-        html = _shadow_banner_html(_norm_email(user_email)) + (html or '')
-        shadow_subject = f'[2.0 shadow — {local}] {subject}'
+        used = parsed.get('_model') or model
+        html = (_shadow_banner_html(_norm_email(user_email), model=used)
+                + (html or ''))
+        tag = _shadow_model_tag(used)
+        prefix = f'[2.0 shadow — {local}'
+        if tag:
+            prefix += f' · {tag}'
+        shadow_subject = f'{prefix}] {subject}'
         try:
             parsed['_shadow_path'] = save_shadow_artifact(
                 user_email, shadow_subject, html)
@@ -1606,24 +1655,26 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
         return {'error': f'{type(e).__name__}: {e}'}
 
 
-def spawn_shadow(user_id, user_email):
+def spawn_shadow(user_id, user_email, model=None):
     """Fire-and-forget 2.0 copy to the founder. Must not delay or alter
     the customer's send — call AFTER generate_and_send returns, or from
-    the pause-skip path / an admin run. persist=False inside."""
+    the pause-skip path / an admin run. persist=False inside.
+    Scheduled path leaves `model` None (config.yaml). Admin may pass a
+    trial id from ONESHOT_TRIAL_MODELS."""
     import threading
 
     def _run():
         try:
             from database import Database
             db = Database()
-            send_shadow_digest(db, user_id, user_email)
+            send_shadow_digest(db, user_id, user_email, model=model)
         except Exception as e:
             print(f'[oneshot-shadow] thread failed for {user_email}: {e}')
 
     t = threading.Thread(target=_run, name=f'oneshot-shadow-{user_email}',
                          daemon=True)
     t.start()
-    print(f'[oneshot-shadow] spawned for {user_email}')
+    print(f'[oneshot-shadow] spawned for {user_email} model={model or "config"}')
     return t
 
 

@@ -448,3 +448,29 @@ def test_shadow_run_refuses_stranger_and_dry_does_not_spawn(
     assert d['execute'] is False
     assert d['persist'] is False
     spawn.assert_not_called()
+
+
+def test_shadow_run_refuses_unknown_model(client, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    r = client.get('/admin/oneshot-shadows/run?key=test-admin-key-only'
+                   '&user=jpkafenbaum@gmail.com&model=gpt-4&execute=1')
+    assert r.status_code == 400
+    d = r.get_json()
+    assert 'unknown model' in d['error']
+    assert 'claude-sonnet-5' in d['allowed']
+
+
+def test_shadow_run_passes_sonnet_5_to_spawn(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    temp_db.create_user('jpkafenbaum@gmail.com', 'g-jordan', 'Jordan')
+    with patch.object(oneshot_digest, 'spawn_shadow') as spawn:
+        r = client.get('/admin/oneshot-shadows/run?key=test-admin-key-only'
+                       '&user=jpkafenbaum@gmail.com&model=sonnet-5'
+                       '&execute=1')
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d['model'] == 'claude-sonnet-5'
+    spawn.assert_called_once()
+    args, kwargs = spawn.call_args
+    assert kwargs.get('model') == 'claude-sonnet-5' or (
+        len(args) >= 3 and args[2] == 'claude-sonnet-5')

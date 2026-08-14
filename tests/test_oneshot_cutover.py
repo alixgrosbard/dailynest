@@ -356,7 +356,7 @@ def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeyp
 
     assert 'error' not in result
     assert captured['to'] == 'alixgrosbard@gmail.com'
-    assert captured['subject'].startswith('[2.0 shadow — beckykatzdavis]')
+    assert captured['subject'].startswith('[2.0 shadow — beckykatzdavis ·')
     assert '2.0 shadow of beckykatzdavis@gmail.com' in captured['html']
     db.add_pending_event.assert_not_called()
     db.add_action_item.assert_not_called()
@@ -364,6 +364,52 @@ def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeyp
     assert len(saved) == 1
     assert 'beckykatzdavis' in saved[0].name
     assert captured['html'] in saved[0].read_text(encoding='utf-8')
+
+
+def test_resolve_oneshot_model_allowlist():
+    assert oneshot_digest.resolve_oneshot_model('') is None
+    assert oneshot_digest.resolve_oneshot_model(None) is None
+    assert oneshot_digest.resolve_oneshot_model('claude-sonnet-5') == (
+        'claude-sonnet-5')
+    assert oneshot_digest.resolve_oneshot_model('sonnet-5') == (
+        'claude-sonnet-5')
+    assert oneshot_digest.resolve_oneshot_model('claude-sonnet-4-6') == (
+        'claude-sonnet-4-6')
+    with pytest.raises(ValueError):
+        oneshot_digest.resolve_oneshot_model('claude-opus-9000')
+    with pytest.raises(ValueError):
+        oneshot_digest.resolve_oneshot_model('gpt-4')
+
+
+def test_send_shadow_labels_sonnet_5(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    db = _cutover_db(email='jpkafenbaum@gmail.com')
+    client = _mock_client(CANNED_JSON)
+    captured = {}
+
+    def _fake_send(to, subject, html, text_body=None, **kw):
+        captured['to'] = to
+        captured['subject'] = subject
+        captured['html'] = html
+        return {'id': 're_test'}
+
+    with patch.object(oneshot_digest, 'render_oneshot_html',
+                      return_value=('<html>brief</html>', 'brief',
+                                    "First day of school.")), \
+         patch('email_service.send_email', _fake_send):
+        result = oneshot_digest.send_shadow_digest(
+            db, 'u1', 'jpkafenbaum@gmail.com',
+            client=client, emails=EMAILS, model='claude-sonnet-5')
+
+    assert 'error' not in result
+    assert captured['to'] == 'alixgrosbard@gmail.com'
+    assert captured['subject'].startswith(
+        '[2.0 shadow — jpkafenbaum · sonnet-5]')
+    assert 'Model: sonnet-5' in captured['html']
+    create_kw = client.messages.create.call_args.kwargs
+    assert create_kw['model'] == 'claude-sonnet-5'
+    db.add_pending_event.assert_not_called()
+    db.add_action_item.assert_not_called()
 
 
 def test_shadow_artifact_rejects_path_traversal(tmp_path, monkeypatch):
