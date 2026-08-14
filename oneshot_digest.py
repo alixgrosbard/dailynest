@@ -50,8 +50,9 @@ VALID_URGENCIES = ('low', 'medium', 'high')
 # past Remember's cap of 40 and the net pasted them anyway.
 CONSERVE_EVENT_HORIZON_DAYS = 0
 CONSERVE_ACTION_HORIZON_DAYS = 14
-# Her 7am digest had 6 to-dos under the calendar. More is a catalog dump.
-ONESHOT_ACTION_CAP = 6
+# 7am HTML (fe79e8ed): To do · 5 open, undated only. Dated homework
+# sits on the calendar, so this cap is the undated list, not all actions.
+ONESHOT_ACTION_CAP = 5
 ONESHOT_TITLE_CHARS = 90
 ONESHOT_BULLET_CHARS = 90
 # Remember may show farther stored events so a May enrollment still
@@ -329,27 +330,28 @@ Return STRICT JSON, nothing else, exactly this shape:
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str}}
+      "urgency": "low|medium|high", "source_subject": str,
+      "description": "one short context bullet or empty"}}
   ]
 }}
 
 Rules:
-1. The briefing is the calendar first: today, tomorrow, then later.
-   Under that, a short to-do list (usually 4–6 short lines, not a
-   catalog). Include reply, RSVP, enroll, open a form, submit, schedule,
-   watch-for, and pay — even with no date — as action items, never as
-   extra sentences on an event. Dated events: today, tomorrow, the next
-   few weeks, and enrolled programs already on the calendar. A signup
-   that opens in six weeks with nothing to do today waits, unless it is
-   already on OPEN TO-DOS. A weekday briefing is usually under 15 rows;
-   cut newsletter events, never a real to-do. One registration = one
-   row, not one row per handbook bullet ("ensure each add-on is selected
-   once" is not an event). Skip a program whose stated age or grade band
-   excludes every registered kid — keep it if ANY kid fits, or if no band is stated.
-   School-wide dates for THESE kids' school stay.
-   Synagogue-/church-wide tickets, weekly e-bulletins, memorial books,
-   and High Holiday admin are not the digest unless they name a specific
-   registered kid's program (preschool class, religious school,
+1. Calendar first: today, tomorrow, later. Dated homework (reply, RSVP,
+   submit by a date) is an action WITH a deadline — it sits on that
+   calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
+   form, pay, schedule, watch-for). Skip "if interested", optional,
+   donate, photos. Never nest a to-do under an event. Dated events: today,
+   tomorrow, the next few weeks, and enrolled programs already on the
+   calendar. A signup that opens in six weeks with nothing to do today
+   waits, unless it is already on OPEN TO-DOS. A weekday briefing is
+   usually under 15 rows; cut newsletter events, never a real to-do. One
+   registration = one row, not one row per handbook bullet ("ensure each
+   add-on is selected once" is not an event). Skip a program whose stated
+   age or grade band excludes every registered kid — keep it if ANY kid
+   fits, or if no band is stated. School-wide dates for THESE kids' school
+   stay. Synagogue-/church-wide tickets, weekly e-bulletins, memorial
+   books, and High Holiday admin are not the digest unless they name a
+   specific registered kid's program (preschool class, religious school,
    b'nai mitzvah).
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
@@ -365,10 +367,10 @@ Rules:
    specific kid is directly involved.
 5. Event titles are short headers. Name the school, camp, or program
    ("Camp Birchwood: last day", not "Last day"). One short context bullet
-   in description — what to prepare, not a paragraph. Action titles are
-   one short line, one action ("Reply to Shana about a playdate"), never
-   steps in parentheses. Never a bare subject line, never 'Fwd:'/'Re:'
-   prefixes, no trailing dates in titles.
+   in description. Dated actions get the same header + bullet. Action
+   titles are one short line, one action ("Reply to Shana about a
+   playdate"). Never a bare subject, never 'Fwd:'/'Re:', no trailing
+   dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it. Prefer the most recent, most complete version.
 7. A calendar thing is an event. A thing she has to do is an action
@@ -445,17 +447,33 @@ def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
     return picked
 
 
+def _is_weak_todo(task):
+    """Optional / catalog lines are not the 7am To do list."""
+    t = (task or '').strip().lower()
+    if not t:
+        return True
+    if t.startswith('if interested') or 'if interested,' in t:
+        return True
+    if t.startswith('optional:') or t.startswith('consider '):
+        return True
+    return _conserve_is_catalog_noise(task)
+
+
 def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
-    """Keep the briefing short. Model rows first, then conserved homework."""
+    """Keep the undated To do list short (7am: 5 open). Dated homework
+    stays on the calendar, so it is not counted against this cap.
+    Model rows first, then conserved homework."""
     parsed = parsed or {}
     actions = [a for a in (parsed.get('action_items') or [])
                if isinstance(a, dict) and (a.get('task') or '').strip()]
-    if len(actions) <= int(cap):
-        parsed['action_items'] = actions
-        return parsed
-    model = [a for a in actions if not a.get('_conserved')]
-    conserved = [a for a in actions if a.get('_conserved')]
-    parsed['action_items'] = (model + conserved)[:int(cap)]
+    dated = [a for a in actions if a.get('deadline')]
+    undated = [a for a in actions if not a.get('deadline')
+               and not _is_weak_todo(a.get('task'))]
+    if len(undated) > int(cap):
+        model = [a for a in undated if not a.get('_conserved')]
+        conserved = [a for a in undated if a.get('_conserved')]
+        undated = (model + conserved)[:int(cap)]
+    parsed['action_items'] = dated + undated
     return parsed
 
 
@@ -544,6 +562,8 @@ def _normalize_parsed(data, children):
             'source_subject': (str(a.get('source_subject') or '')).strip(),
             'gmail_id': (str(a.get('gmail_id') or a.get('source_email_id')
                              or '')).strip(),
+            'description': _shorten_oneshot_line(
+                a.get('description'), ONESHOT_BULLET_CHARS),
             # Undated to-dos only render when parent_actionable==1
             # (todo_promotion.on_your_list_member). Shadows never persist,
             # so the DB mint invariant never runs — stamp it here.
@@ -1049,6 +1069,8 @@ def _conserve_is_catalog_noise(task):
     if re.search(r'\bdonat(?:e|ion|ing)\b', t):
         return True
     if t.startswith('optional:') or t.startswith('consider '):
+        return True
+    if t.startswith('if interested') or 'if interested,' in t:
         return True
     return False
 

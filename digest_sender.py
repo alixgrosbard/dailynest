@@ -7563,11 +7563,17 @@ class DigestSender:
         confirm). Founder design: it now reads as a button alongside the
         primary — radius 8px, min-height 40px, 13px/800 — matching her
         btn-done. Label is 'Did it' + U+2713 text glyph, never emoji. Href is
-        the existing /done/<id> route; the tap logs the marked_done LUP
-        positive signal server-side. Returns '' with no action_id."""
+        Returns a visual Did-it button with href '#' on 2.0 shadows
+        (no action_id — must not mark the real account done)."""
         if not action_id:
-            return ''
-        href = f'{self.base_url}/done/{action_id}'
+            # Shadows must not hit /done on the real account. Still show
+            # the 7am Did-it button so the format matches.
+            if getattr(self, '_oneshot_read_only', False):
+                href = '#'
+            else:
+                return ''
+        else:
+            href = f'{self.base_url}/done/{action_id}'
         return (
             f'<a href="{href}" style="display:inline-block;'
             f'background:#DCE7FB;color:#3565C7;'
@@ -9054,9 +9060,12 @@ class DigestSender:
             # line, single mute "See email" link, tighter padding). The flag is
             # read per-row by both renderers and cleared in finally so it never
             # leaks into another section. No-op when compress_after is None.
+            # 2.0 / 7am: keep the context bullet on later rows. Compression
+            # drops the why-line; Alix's 7am headers keep it.
             _compress = (compress_after is not None
                          and _emit_counter['n'] >= compress_after
-                         and self._is_new_variant())
+                         and self._is_new_variant()
+                         and not getattr(self, '_oneshot_read_only', False))
             _emit_counter['n'] += 1
             if _compress:
                 self._v2_row_compressed = True
@@ -13338,6 +13347,12 @@ class DigestSender:
                         _hide_link = self._v2_new_quiet_link(_tracked_hide, 'Hide')
                 except Exception as e:
                     print(f"[new variant] action Hide link failed for {action_id}: {e}")
+            if (not _hide_link
+                    and getattr(self, '_oneshot_read_only', False)
+                    and not getattr(self, '_v2_hard_fit_mode', False)):
+                # Shadow preview: show the 7am Hide link without mutating
+                # the real account.
+                _hide_link = self._v2_new_quiet_link('#', 'Hide')
             if _is_undated:
                 # Button anatomy. Primary button links to the task URL (none
                 # extracted yet → See-email source), then Did-it, then Hide right.
@@ -14551,6 +14566,11 @@ class DigestSender:
                             self._v2_new_quiet_link(_tracked_hide_ev, 'Hide'))
                 except Exception as e:
                     print(f"[new variant] event Hide link failed for {event_id}: {e}")
+            elif (getattr(self, '_oneshot_read_only', False)
+                    and not getattr(self, '_v2_hard_fit_mode', False)):
+                # Shadow preview: 7am buttons are + Calendar / Hide / See
+                # email. Hide must not mutate the real account.
+                _mute_links.append(self._v2_new_quiet_link('#', 'Hide'))
             if source_url:
                 _tracked_src_ev = signed_track_url(
                     self.base_url, self.user_id, 'event', event_id,

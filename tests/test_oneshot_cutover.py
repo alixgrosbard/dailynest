@@ -450,6 +450,36 @@ def test_shorten_oneshot_line_drops_a_dangling_to():
     assert 'Elliston' not in short or len(short) < 90
 
 
+def test_cap_undated_todos_keeps_dated_on_the_calendar():
+    parsed = {
+        'action_items': (
+            [{'task': 'Reply to Shana about a playdate',
+              'deadline': '2026-08-21'}]
+            + [{'task': f'Watch item {i}', 'deadline': None}
+               for i in range(8)]
+        ),
+    }
+    out = oneshot_digest._cap_action_items(parsed)
+    tasks = [a['task'] for a in out['action_items']]
+    assert 'Reply to Shana about a playdate' in tasks
+    undated = [a for a in out['action_items'] if not a.get('deadline')]
+    assert len(undated) == 5
+
+
+def test_optional_if_interested_is_not_a_todo():
+    parsed = {
+        'action_items': [
+            {'task': 'If interested, register Jack for ECFS Chess Club',
+             'deadline': None},
+            {'task': 'Watch for Ramapo early enrollment', 'deadline': None},
+        ],
+    }
+    out = oneshot_digest._cap_action_items(parsed)
+    tasks = [a['task'] for a in out['action_items']]
+    assert 'Watch for Ramapo early enrollment' in tasks
+    assert not any('if interested' in t.lower() for t in tasks)
+
+
 def test_cap_action_items_keeps_model_rows_then_conserved():
     parsed = {
         'action_items': [

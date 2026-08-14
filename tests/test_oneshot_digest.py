@@ -133,10 +133,11 @@ def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
     assert 'keep it if ANY kid' in flat
     assert 'fits, or if no band is stated' in flat
     assert 'usually under 15 rows' in flat
-    assert '4–6 short lines' in flat
+    assert '4–5' in flat
+    assert 'UNDATED' in flat
     assert 'short headers' in flat
     assert 'short context bullet' in flat
-    assert 'calendar first' in flat
+    assert 'Calendar first' in flat
     assert 'one short line' in flat
     assert 'handbook bullet' in flat
     assert 'stored camp-handbook' in flat

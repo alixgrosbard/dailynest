@@ -80,6 +80,7 @@ def _parsed():
             'parent_actionable': 1,
             'source_subject': 'Shana',
             'gmail_id': 'msg-shana',
+            'description': 'Evenings work better — Skylar gets home wiped.',
         }, {
             'task': 'Submit SMNS required paperwork',
             'deadline': '2026-08-15',
@@ -126,16 +127,22 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         cal_html = html[:onlist]
         assert '+ Calendar' in cal_html
         assert 'See email' in cal_html
+        assert 'Hide' in cal_html
         assert 'Submit SMNS required paperwork' in cal_html
         assert 'Reply to Shana about a playdate' in cal_html
         assert 'Watch for Ramapo early enrollment' not in cal_html
-        # Undated standing tasks only: Open, not + Calendar.
+        # Header + one context bullet (7am anatomy).
+        assert 'Noon at their house.' in cal_html
+        assert 'Evenings work better' in cal_html
+        # Undated standing tasks: Open / Did it / Hide, not + Calendar.
         todo_html = html[onlist:]
         assert 'Watch for Ramapo early enrollment' in todo_html
         assert 'Reply to Shana about a playdate' not in todo_html
         assert 'Submit SMNS required paperwork' not in todo_html
         assert '+ Calendar' not in todo_html
         assert re.search(r'>Open( form)?<|>RSVP<', todo_html, re.I)
+        assert 'Did it' in todo_html
+        assert 'Hide' in todo_html
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
