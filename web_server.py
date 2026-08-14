@@ -30768,6 +30768,15 @@ def admin_retro_cleanup():
         '1', 'true', 'yes', 'on')
     if undo_stale:
         return jsonify(_rc.undo_stale(db, execute=execute))
+    unpin = (request.args.get('unpin_window') or '').strip()
+    if unpin and ',' in unpin:
+        _ps, _pe = unpin.split(',', 1)
+        try:
+            _dt.fromisoformat(_ps.strip()); _dt.fromisoformat(_pe.strip())
+        except (TypeError, ValueError):
+            return {'error': f'bad unpin_window: {unpin!r}'}, 400
+        return jsonify(_rc.unpin_machine_restores(
+            db, _ps.strip(), _pe.strip(), execute=execute))
     report = _rc.run(db, execute=execute, weeks=weeks, since_iso=since_iso,
                      rescan=rescan, only_user_id=only_uid, all_time=all_time)
     return jsonify(report)

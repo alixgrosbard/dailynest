@@ -333,12 +333,48 @@ def undo_stale(db, execute=False):
             report['restored_titles'].append(title)
         if execute:
             try:
+                # source='machine': an administrative restore must never be
+                # recorded as a PARENT keep (the user_unhidden_source column
+                # exists precisely so a bulk sweep cannot forge one).
                 if kind == 'event':
-                    db.unhide_event(row['user_id'], row['id'])
+                    db.unhide_event(row['user_id'], row['id'], source='machine')
                 else:
-                    db.unhide_action(row['user_id'], row['id'])
+                    db.unhide_action(row['user_id'], row['id'], source='machine')
             except Exception as e:  # noqa: BLE001
                 print(f"[retro-cleanup] undo_stale unhide failed {row['id']}: {e}")
+    return report
+
+
+def unpin_machine_restores(db, start_iso, end_iso, execute=False):
+    """Repair for the 2026-08-14 undo pass: rows it restored were stamped
+    user_unhidden_at with the DEFAULT source ('user'), pinning them against
+    every future machine hide as if a parent had tapped Add. For rows whose
+    user_unhidden_at falls inside the given administrative window, clear
+    user_unhidden_at/user_unhidden_source so the normal hide machinery can
+    judge them again. Bounded by an explicit window so a real parent keep
+    from any other time is never touched. Dry-run by default."""
+    import sqlite3
+    s, e = _norm_ts(start_iso), _norm_ts(end_iso)
+    report = {'dry_run': not execute, 'window': [s, e], 'unpinned': 0}
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        for table in ('pending_events', 'action_items'):
+            n = cur.execute(
+                f"SELECT COUNT(*) c FROM {table} "
+                "WHERE user_unhidden_at IS NOT NULL "
+                "AND user_unhidden_at >= ? AND user_unhidden_at <= ?",
+                (s, e)).fetchone()['c']
+            report['unpinned'] += n
+            if execute and n:
+                cur.execute(
+                    f"UPDATE {table} SET user_unhidden_at = NULL, "
+                    "user_unhidden_source = NULL "
+                    "WHERE user_unhidden_at IS NOT NULL "
+                    "AND user_unhidden_at >= ? AND user_unhidden_at <= ?",
+                    (s, e))
+        if execute:
+            conn.commit()
     return report
 
 
