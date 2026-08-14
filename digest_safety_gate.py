@@ -263,6 +263,77 @@ def first_digest_ai_autofix_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def first_digest_brownout_floor_enabled() -> bool:
+    """FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED — BROWNOUT = NEVER PASS
+    (2026-08-14, after the 2026-08-12 Anthropic spend-cap outage). The
+    first-digest AI review FAILS OPEN by design, but its failure was
+    indistinguishable from "ran clean, 0 findings", so an outage was
+    counted as PASS and embarrassing digests shipped to brand-new
+    customers. When ON and the review's usage dict carries call_failed
+    (digest_spotcheck.review_first_digest sets it on the fail-open path),
+    the deterministic provenance floor (provenance_floor.py, no AI) is
+    applied in ENFORCE mode as the fallback quality layer: unproven items
+    are hidden RECOVERABLY (reason 'unproven' -> Hidden footer), never
+    deleted, and the send is NEVER blocked. Default OFF (ships dark); read
+    at call time; rollback = unset this one env var. SUNSET: retire once
+    the one-shot digest architecture ships with its own no-AI admission
+    contract. FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED=1/true/yes/on."""
+    v = (os.environ.get('FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED')
+         or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def ai_review_all_digests_enabled() -> bool:
+    """AI_REVIEW_ALL_DIGESTS_ENABLED — run the pre-render review+autofix
+    pass for EVERY digest send, not just the one carrying the first-digest
+    sentinel (2026-08-14, same incident: the brownout junk reached
+    non-first digests too, and only first digests had the AI review layer).
+    The existing flags stay PREREQUISITES: main.py's runner (via
+    should_run_pre_render_review) requires FIRST_DIGEST_AI_REVIEW_ENABLED
+    AND FIRST_DIGEST_AI_AUTOFIX_ENABLED AND (first-digest sentinel OR this
+    flag) — so with this OFF, first-digest behavior is byte-identical to
+    before. COST: one model call per digest send
+    (digest_spotcheck.review_first_digest, bounded, max_retries=0, total
+    fail-open). Default OFF; read at call time; rollback = unset this one
+    env var. SUNSET: retire once the one-shot digest architecture ships
+    and the pre-send review is part of the single generation pass.
+    AI_REVIEW_ALL_DIGESTS_ENABLED=1/true/yes/on."""
+    v = (os.environ.get('AI_REVIEW_ALL_DIGESTS_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def should_run_pre_render_review(trigger_source) -> bool:
+    """The main.py pre-render review+autofix predicate, in one place so the
+    gating logic is testable: the send is a FIRST digest (trigger_source ==
+    FIRST_DIGEST_SENTINEL) OR AI_REVIEW_ALL_DIGESTS_ENABLED is on, AND both
+    FIRST_DIGEST_AI_REVIEW_ENABLED and FIRST_DIGEST_AI_AUTOFIX_ENABLED are
+    on. All three flags read at call time."""
+    return ((trigger_source == FIRST_DIGEST_SENTINEL
+             or ai_review_all_digests_enabled())
+            and first_digest_ai_review_enabled()
+            and first_digest_ai_autofix_enabled())
+
+
+def _apply_brownout_floor(db, user_id, user_email, parsed_data):
+    """BROWNOUT fallback: the AI review could not run (call_failed) and
+    FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED is on — enforce the deterministic
+    provenance floor instead. Only ever HIDES RECOVERABLY
+    (provenance_floor.apply_floor: mark_event_hidden/mark_action_hidden,
+    reason 'unproven'; missing id / False / exception = KEEP) and never
+    blocks the send. Fully fail-open; never raises."""
+    try:
+        if not isinstance(parsed_data, dict):
+            return
+        import provenance_floor as _pf
+        n = _pf.apply_floor(db, user_id, user_email, parsed_data,
+                            enforce=True, reason='unproven')
+        print(f'[first-digest-review] BROWNOUT: AI unavailable, '
+              f'deterministic floor enforced ({n} hidden) for '
+              f'{user_email or user_id}')
+    except Exception as e:
+        print(f'[first-digest-review] brownout floor failed open: {e}')
+
+
 def first_digest_on_schedule_enabled() -> bool:
     """FIRST_DIGEST_ON_SCHEDULE_ENABLED — the first-touch redesign (founder
     directive 2026-08-04, after a new customer's first-ever email was a thin
@@ -461,6 +532,16 @@ def check_first_digest_ai_review(db, user_id, digest_text, children,
                         usage.get('output_tokens', 0), user_id=user_id)
             except Exception:
                 pass
+            # BROWNOUT = NEVER PASS (2026-08-14). call_failed means the
+            # review COULD NOT RUN (spend cap, network, SDK) — not "ran
+            # clean". With the flag on, enforce the deterministic floor:
+            # recoverable hides only (the render for THIS send already
+            # happened, so the value here is the persisted hide — the item
+            # lands in the Hidden footer and never recurs), never a held
+            # send. Flag OFF = the old fail-open, byte-identical.
+            if (usage.get('call_failed')
+                    and first_digest_brownout_floor_enabled()):
+                _apply_brownout_floor(db, user_id, user_email, parsed_data)
         out = []
         for f in (findings or []):
             if f.severity != 'major':
@@ -825,6 +906,15 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                     usage.get('output_tokens', 0), user_id=user_id)
         except Exception:
             pass
+        # BROWNOUT = NEVER PASS (2026-08-14 spend-cap incident): call_failed
+        # means the review COULD NOT RUN — during the outage this fail-open
+        # was read as "0 findings -> PASS" and embarrassing first digests
+        # shipped. With FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED on, enforce the
+        # deterministic provenance floor on parsed_data instead (recoverable
+        # hides only, reason 'unproven'; the real render below then renders
+        # post-floor). Never blocks the send; flag OFF = old behavior.
+        if usage.get('call_failed') and first_digest_brownout_floor_enabled():
+            _apply_brownout_floor(db, user_id, user_email, parsed_data)
         applied, leftover = apply_first_digest_fixes(
             db, user_id, findings, verdicts, parsed_data,
             children=children, user_email=user_email)

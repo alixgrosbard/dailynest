@@ -289,6 +289,15 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         resp = client.messages.create(**create_kwargs)
     except Exception as e:
         print(f"[first-digest-review] call failed open for {user or '?'}: {e}")
+        # BROWNOUT MARKER (2026-08-14 spend-cap incident): callers must be
+        # able to tell "review ran clean, 0 findings" from "review COULD NOT
+        # RUN" — during the outage this fail-open was counted as PASS and
+        # embarrassing first digests shipped. Both call sites
+        # (digest_safety_gate.check_first_digest_ai_review and
+        # run_first_digest_review_with_autofix) read usage with .get(), so
+        # the extra key is safe; record_claude_call is skipped anyway on
+        # zero tokens.
+        zero["call_failed"] = True
         return [], [], zero
 
     usage = {

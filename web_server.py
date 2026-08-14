@@ -39719,6 +39719,35 @@ _KNOWN_FLAGS = (
     # consumes the pre-pass's findings instead of calling again).
     ('FIRST_DIGEST_AI_AUTOFIX_ENABLED', 'bool',
      'FIRST_DIGEST_AI_REVIEW_ENABLED'),
+    # PROVENANCE FLOOR (2026-08-14, born from the 2026-08-12 Anthropic
+    # spend-cap brownout: every model call failed 400, classifier failed
+    # open, first-digest AI review's failure read as PASS, junk shipped as
+    # kid events). Three flags, all default OFF, read at call time:
+    #   PROVENANCE_FLOOR_ENABLED — the B4.7 digest-pipeline pass
+    #     (provenance_floor.apply_floor) ENFORCES the deterministic no-AI
+    #     "prove it belongs" check: every item must connect to a known
+    #     child, school, camp, activity/keyword, watched sender, or
+    #     user-forwarded/texted content; unproven items hidden RECOVERABLY
+    #     (reason 'unproven' -> Hidden footer). OFF = shadow (log-only,
+    #     byte-identical). SUNSET: retire when the one-shot digest
+    #     architecture ships its own deterministic admission contract.
+    ('PROVENANCE_FLOOR_ENABLED', 'bool', None),
+    #   FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED — BROWNOUT = NEVER PASS: when
+    #     the first-digest AI review COULD NOT RUN (usage.call_failed, the
+    #     new marker on digest_spotcheck's fail-open), enforce the
+    #     deterministic floor as the fallback layer instead of counting the
+    #     outage as "0 findings". Recoverable hides only, never blocks a
+    #     send. SUNSET: same as PROVENANCE_FLOOR_ENABLED.
+    ('FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED', 'bool', None),
+    #   AI_REVIEW_ALL_DIGESTS_ENABLED — widens the pre-render review+autofix
+    #     pass from first digests to EVERY digest send. CHAINED: the two
+    #     first-digest flags stay prerequisites (main.py gates on all three
+    #     via digest_safety_gate.should_run_pre_render_review), so effective
+    #     is false while the autofix chain is dark. COST: one model call per
+    #     digest send. SUNSET: retire once the one-shot digest architecture
+    #     ships and the review is part of the single generation pass.
+    ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
+     'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
     # FIRST-TOUCH REDESIGN (founder directive 2026-08-04, after a new
     # signup's first-ever email was a thin digest sent by a watchdog retry
     # race). Default OFF. When on: connect fires a welcome/confirmation
