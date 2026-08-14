@@ -143,6 +143,16 @@ Per household, each morning:
    the grader keep working.
 7. **Render.** Fonts and buttons. Not truth. No render-time kid/date
    mutation on the oneshot path.
+
+   **The customer-facing format does not change (founder, 2026-08-14:
+   "the format of the Digest should be the same as the existing one.
+   People know it and like it.").** The oneshot emits the pipeline's
+   exact `parsed_data` shape and renders through the SAME v2 template:
+   same Today / Tomorrow / Coming Up sections, same kid pills, same
+   Hidden footer, same subject voice. Digest 2.0 is a brain swap, not
+   a redesign. A session that wants to change the layout is reading
+   the wrong doc — that is a separate founder decision, not part of
+   this cutover.
 8. **Fail safe.** AI down → **nothing ships.** Honest "delayed" note +
    founder alert.
 
