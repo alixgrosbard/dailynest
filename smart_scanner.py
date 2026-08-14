@@ -756,6 +756,13 @@ Return ONLY the JSON, no other text."""
                 all_categorized.extend(result.get('kid_related', []))
 
             except Exception as e:
+                # AI-outage observability (unconditional): a hard-cap error
+                # here (scan_preview path) feeds the same process-wide state.
+                try:
+                    import ai_health as _ai_health
+                    _ai_health.record_hard_cap(e)
+                except Exception:
+                    pass
                 print(f"    Classification error: {e}")
                 continue
 
@@ -3041,6 +3048,61 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
                             print(f"    [LearnedSenders] skip upsert failed: {_e}")
 
             except Exception as e:
+                # AI-outage observability (unconditional, 2026-08-14 incident):
+                # remember a hard-cap/quota error process-wide so the guarded
+                # sites can see "the AI is down for the month", not "one batch
+                # hiccuped". Recording is not behavior — it happens with the
+                # flag off too. Fail-open: the guard itself may never crash a
+                # scan.
+                _outage_defer = False
+                try:
+                    import ai_health as _ai_health
+                    _matched = _ai_health.record_hard_cap(e)
+                    _outage_defer = (_matched
+                                     and _ai_health.guard_enabled()
+                                     and _ai_health.is_hard_capped())
+                except Exception:
+                    _outage_defer = False
+
+                if _outage_defer:
+                    # AI_OUTAGE_GUARD (flag ON + active hard cap): failing
+                    # OPEN is the right call for a transient error, but during
+                    # a month-long spend-cap outage it floods the digest with
+                    # EVERY unclassified email (incident 2026-08-12: one new
+                    # user got 480 "kid-related" emails). Instead include only
+                    # emails that passed a deterministic POSITIVE tier — and
+                    # everything in this batch already failed every one of
+                    # those (_keyword_pre_filter auto-included positives
+                    # before we got here), so the correct subset is EMPTY.
+                    # RESCAN SAFETY: these emails are NOT marked processed —
+                    # scan() calls mark_email_processed only for KEPT emails,
+                    # and the scheduled scan re-fetches every in-window email
+                    # regardless, so after recovery they are re-classified
+                    # normally; the recall/camp-lookback recovery paths (which
+                    # DO skip is_email_processed rows) also stay eligible.
+                    try:
+                        # Honest capture-log trail: without this the flush
+                        # would finalize these ids as 'ai_not_kid_related'
+                        # ("AI: not kid-related") — a false verdict the recall
+                        # net would read as a real AI rejection.
+                        for em in batch:
+                            eid = em.get('id')
+                            if not eid:
+                                continue
+                            if not hasattr(self, '_capture_verdicts'):
+                                self._capture_verdicts = {}
+                            self._capture_verdicts.setdefault(eid, (
+                                'dropped', 'ai_hard_capped_deferred',
+                                'AI hard-capped; deferred for post-recovery '
+                                'rescan',
+                                em.get('sender') or '', em.get('subject') or '',
+                            ))
+                    except Exception:
+                        pass
+                    print(f"    [ai-outage] classifier hard-capped: deferred "
+                          f"{len(batch)} emails for post-recovery rescan")
+                    continue
+
                 # Fail OPEN, not closed. Honors the module's own stated bias
                 # ("Missing a school email is worse than including an
                 # irrelevant one", prompt above): on a transient classify
