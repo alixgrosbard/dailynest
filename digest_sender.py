@@ -176,6 +176,61 @@ _DASH_ENTITY_RE = re.compile(r'&(?:mdash|ndash|#8212|#8211|#x2014|#x2013);',
                              re.IGNORECASE)
 
 
+_SENSITIVE_ID_RE = re.compile(
+    r"(\b(?:member\s*id|policy|account|acct|id)\s*(?:number|no\.?|#)?\s*[:#]?\s*)"
+    r"(\d[\d\- ]{5,})",
+    re.IGNORECASE)
+
+
+def _sensitive_id_redaction_enabled() -> bool:
+    """SENSITIVE_ID_REDACTION_ENABLED — DEFAULT OFF. Founder call 2026-08-14
+    (privacy): an insurance member ID rendered verbatim inside a to-do
+    ("...Aetna Star Kids, ID 826195380..."), in an email digest that
+    co-parents and nannies can receive. When ON, contextual long numbers
+    (member id / policy / account / id + 6 or more digits) are masked to
+    their last two digits in customer-visible TEXT NODES of the assembled
+    email and in the plain-text part. The task survives; the number does
+    not. Deliberately contextual: bare digit runs (phone numbers, dates,
+    prices) are never touched. Read at call time; OFF = byte-identical.
+    Sunset: retire (make unconditional) once ON two clean weeks."""
+    v = (os.environ.get('SENSITIVE_ID_REDACTION_ENABLED') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def _redact_sensitive_ids(text: str) -> str:
+    """Mask contextual long identifiers: 'ID 826195380' -> 'ID •••80'.
+    Pure and idempotent; text without a digit-run returns unchanged."""
+    if not text or not any(ch.isdigit() for ch in text):
+        return text
+
+    def _mask(m):
+        digits = re.sub(r"[^\d]", "", m.group(2))
+        if len(digits) < 6:
+            return m.group(0)
+        return f"{m.group(1)}\u2022\u2022\u2022{digits[-2:]}"
+
+    try:
+        return _SENSITIVE_ID_RE.sub(_mask, text)
+    except Exception:
+        return text
+
+
+def _redact_sensitive_ids_in_text_nodes(html_out: str) -> str:
+    """Apply the sensitive-id mask to the assembled email's TEXT NODES only,
+    reusing the dash-chokepoint splitter so tags, hrefs and signed tokens
+    are never touched. Fail-open at the call site."""
+    if not html_out or not _SENSITIVE_ID_RE.search(html_out):
+        return html_out
+    parts = _TAG_TEXT_SPLIT_RE.split(html_out)
+    out = []
+    for part in parts:
+        if part.startswith('<'):
+            out.append(part)
+        else:
+            out.append(_redact_sensitive_ids(part))
+    return ''.join(out)
+
+
 def _soften_dashes_in_text_nodes(html_out: str) -> str:
     """FINAL-PASS dash chokepoint (2026-06-12). _soften_dashes covers
     titles / why-subtitles / sub-lines / narrative at their assembly sites,
@@ -5373,7 +5428,14 @@ class DigestSender:
         lines.append("")
         lines.append("--")
         lines.append("DailyNest")
-        return '\n'.join(lines)
+        _text_out = '\n'.join(lines)
+        # Sensitive-id chokepoint, plain-text twin (see the HTML pass).
+        try:
+            if _sensitive_id_redaction_enabled():
+                _text_out = _redact_sensitive_ids(_text_out)
+        except Exception as _sid_e:
+            print(f"[text id-redaction] skipped (non-fatal): {_sid_e}")
+        return _text_out
 
     # ------------------------------------------------------------------ #
     #  Week Ahead email
@@ -23788,4 +23850,13 @@ class DigestSender:
             html_out = _soften_dashes_in_text_nodes(html_out)
         except Exception as _sd_e:
             print(f"[v2 dash chokepoint] skipped (non-fatal): {_sd_e}")
+        # Sensitive-id chokepoint (SENSITIVE_ID_REDACTION_ENABLED, founder
+        # privacy call 2026-08-14): contextual member/policy/account numbers
+        # are masked in text nodes only, same splitter discipline as the
+        # dash pass above. OFF = byte-identical.
+        try:
+            if _sensitive_id_redaction_enabled():
+                html_out = _redact_sensitive_ids_in_text_nodes(html_out)
+        except Exception as _sid_e:
+            print(f"[v2 id-redaction] skipped (non-fatal): {_sid_e}")
         return html_out

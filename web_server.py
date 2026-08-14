@@ -30768,6 +30768,9 @@ def admin_retro_cleanup():
         '1', 'true', 'yes', 'on')
     if undo_stale:
         return jsonify(_rc.undo_stale(db, execute=execute))
+    if (request.args.get('fix_dates') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on'):
+        return jsonify(_rc.fix_dates(db, execute=execute))
     unpin = (request.args.get('unpin_window') or '').strip()
     if unpin and ',' in unpin:
         _ps, _pe = unpin.split(',', 1)
@@ -39974,6 +39977,13 @@ _KNOWN_FLAGS = (
     #     retire (make unconditional) once ON two clean weeks with no
     #     adult-content row recovered from a Hidden footer.
     ('ADULT_CONTENT_VETO_ENABLED', 'bool', None),
+    #   SENSITIVE_ID_REDACTION_ENABLED — founder privacy call 2026-08-14:
+    #     contextual member/policy/account numbers (6+ digits) are masked to
+    #     their last two digits in the rendered email's text nodes and the
+    #     plain-text part. The task survives; the number does not. OFF =
+    #     byte-identical. SUNSET: retire (make unconditional) once ON two
+    #     clean weeks.
+    ('SENSITIVE_ID_REDACTION_ENABLED', 'bool', None),
     #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
     #     (ai_health.is_hard_capped): classifier defers failed batches
     #     instead of failing open into junk, parser drops are logged as

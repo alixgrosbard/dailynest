@@ -378,6 +378,81 @@ def unpin_machine_restores(db, start_iso, end_iso, execute=False):
     return report
 
 
+def fix_dates(db, execute=False, horizon_days=730, mono_min=4,
+              mono_far_days=90):
+    """Repair two BROKEN-DATE classes found in the 2026-08-14 manual QA.
+    Items are real; only their dates are wrong, which hides them in the far
+    future instead of surfacing when needed. Nulling a date NEVER deletes an
+    item (an undated action renders in the to-do list; the extraction stays
+    recoverable). Dry-run by default.
+
+      1. IMPOSSIBLE YEARS: a deadline/date with year < 2020 or beyond
+         today + horizon_days (default 2y) is garbage ("269-06-06" shipped
+         in prod). Date -> NULL.
+      2. DEADLINE MONO-CULTURE: one source email whose actions ALL carry the
+         SAME far-future deadline (>= mono_min actions sharing one deadline
+         more than mono_far_days out) is the parser stamping an email-level
+         date onto every task (a tutor email put the March 2027 SSAT date on
+         8 unrelated to-dos). Those deadlines -> NULL; the tasks keep
+         rendering as undated to-dos NOW instead of hiding for months.
+    """
+    import sqlite3
+    from collections import defaultdict
+    today = datetime.utcnow()
+    horizon = (today + timedelta(days=horizon_days)).strftime('%Y-%m-%d')
+    far = (today + timedelta(days=mono_far_days)).strftime('%Y-%m-%d')
+    report = {'dry_run': not execute, 'impossible_year': 0,
+              'monoculture_deadlines': 0, 'samples': []}
+    with db._connection() as conn:
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        # ---- class 1: impossible years, both tables.
+        # pending_events stores its date in start_time (no 'date' column;
+        # the audit endpoint aliases it).
+        for table, datecol, idcol, titlecol in (
+                ('pending_events', 'start_time', 'event_id', 'title'),
+                ('action_items', 'deadline', 'item_id', 'task')):
+            rows = cur.execute(
+                f"SELECT {idcol} AS id, {titlecol} AS title, {datecol} AS d "
+                f"FROM {table} WHERE {datecol} IS NOT NULL "
+                "AND dismissed_at IS NULL "
+                f"AND (substr({datecol},1,4) < '2020' "
+                f"     OR substr({datecol},1,10) > ?)", (horizon,)).fetchall()
+            for r in rows:
+                report['impossible_year'] += 1
+                if len(report['samples']) < 40:
+                    report['samples'].append(
+                        f"year:{(r['d'] or '')[:10]} {(r['title'] or '')[:60]}")
+                if execute:
+                    cur.execute(f"UPDATE {table} SET {datecol} = NULL "
+                                f"WHERE {idcol} = ?", (r['id'],))
+        # ---- class 2: same-source deadline mono-culture (actions).
+        groups = defaultdict(list)
+        for r in cur.execute(
+                "SELECT item_id, user_id, source_email_id, deadline, task "
+                "FROM action_items WHERE deadline IS NOT NULL "
+                "AND dismissed_at IS NULL AND hidden_at IS NULL "
+                "AND source_email_id IS NOT NULL AND source_email_id != '' "
+                "AND substr(deadline,1,10) > ?", (far,)).fetchall():
+            groups[(r['user_id'], r['source_email_id'],
+                    (r['deadline'] or '')[:10])].append(dict(r))
+        for key, members in groups.items():
+            if len(members) < mono_min:
+                continue
+            report['monoculture_deadlines'] += len(members)
+            for m in members[:6]:
+                if len(report['samples']) < 40:
+                    report['samples'].append(
+                        f"mono:{key[2]} {(m['task'] or '')[:60]}")
+            if execute:
+                for m in members:
+                    cur.execute("UPDATE action_items SET deadline = NULL "
+                                "WHERE item_id = ?", (m['item_id'],))
+        if execute:
+            conn.commit()
+    return report
+
+
 def run(db, execute=False, weeks=4, since_iso=OUTAGE_START_ISO,
         rescan=False, only_user_id=None, all_time=False):
     """One full cleanup pass. execute=False (the default) is a DRY RUN:
