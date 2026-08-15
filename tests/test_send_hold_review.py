@@ -9,7 +9,10 @@ Pins:
   - dry_run is exempt;
   - first digests park with the ':first' reason (shorter timeout);
   - the releaser sends only rows past their timeout, honors the shorter
-    first-digest window, and never touches safety-gate holds.
+    first-digest window, and never touches safety-gate holds;
+  - first park of a wave emails the founder (doorbell);
+  - a fresh unannounced hold gets a roster email; expired holds do not;
+  - timeout send also emails "sent without a human look."
 """
 import os
 import sys
@@ -19,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from digest_sender import DigestSender
+import send_hold_review as shr
 
 
 def _sender_with_db(first=False):
@@ -28,6 +32,8 @@ def _sender_with_db(first=False):
     s.db.create_held_digest.return_value = 77
     # _is_first_ever_digest reads digest history.
     s.db.get_user_digest_history.return_value = [] if first else [{'id': 1}]
+    # Empty queue so notify_first_park does not iterate a MagicMock.
+    s.db.list_held_digests.return_value = []
     return s
 
 
@@ -96,15 +102,20 @@ def test_releaser_sends_expired_only(monkeypatch):
         _hold_row(3, 'manual_review_hold:first', age_minutes=12),  # expired (10m)
         _hold_row(4, 'first_digest_ai_review', age_minutes=999),   # gate hold: never
     ]
+    for r in rows:
+        r['user_id'] = f"u-{r['id']}"
     dbm = mock.MagicMock()
     dbm.list_held_digests.return_value = rows
     dbm.get_held_digest.side_effect = lambda hid: next(
         (r for r in rows if r['id'] == hid), None)
     sent = []
+    alerts = []
     with mock.patch.object(ws, 'Database', return_value=dbm), \
          mock.patch.object(ws, '_send_held_digest_snapshot',
                            side_effect=lambda h, r: (sent.append(h['id'])
-                                                     or (r, []))):
+                                                     or (r, []))), \
+         mock.patch('notifications.send_alert_email',
+                    side_effect=lambda s, b: alerts.append(s)):
         ws._release_expired_review_holds()
     assert sent == [1, 3]
     released = [c.args for c in dbm.update_held_digest_status.call_args_list]
@@ -116,6 +127,11 @@ def test_releaser_sends_expired_only(monkeypatch):
     hist_users = [c.kwargs.get('user_id') for c in
                   dbm.log_digest.call_args_list]
     assert len(hist_users) == 2
+    # Fresh hold 2 is the doorbell roster; expired 1+3 are the
+    # unreviewed-timeout alert. Safety-gate hold 4 is in neither.
+    assert any('waiting for review' in (s or '') for s in alerts)
+    assert any('without a human look' in (s or '') for s in alerts)
+    dbm.mark_hold_reminder_sent.assert_called_with(2)
 
 
 def test_releaser_alerts_on_empty_hold(monkeypatch):
@@ -129,7 +145,8 @@ def test_releaser_alerts_on_empty_hold(monkeypatch):
     with mock.patch.object(ws, 'Database', return_value=dbm), \
          mock.patch.object(ws, '_send_held_digest_snapshot') as snap, \
          mock.patch.object(ws, '_alert_founder_empty_hold',
-                           side_effect=lambda h: alerts.append(h['id'])):
+                           side_effect=lambda h: alerts.append(h['id'])), \
+         mock.patch('notifications.send_alert_email'):
         ws._release_expired_review_holds()
     snap.assert_not_called()
     assert alerts == [9]
@@ -147,3 +164,98 @@ def test_releaser_defined_before_scheduler_start():
         os.path.abspath(__file__))), 'web_server.py')).read()
     assert (src.index('def _release_expired_review_holds')
             < src.index('def _start_scheduler'))
+    assert 'IntervalTrigger(minutes=1)' in src
+    assert "name='Send-hold review releaser'" in src
+
+
+# ---- doorbell ----------------------------------------------------------------
+
+def test_first_park_ping_only_when_alone():
+    dbm = mock.MagicMock()
+    dbm.list_held_digests.return_value = [
+        {'id': 77, 'reasons': 'manual_review_hold', 'reminder_sent_at': None},
+    ]
+    sent = []
+    with mock.patch('notifications.send_alert_email',
+                    side_effect=lambda s, b: sent.append((s, b))):
+        assert shr.notify_first_park(dbm, 'hold@example.com', 'Swim meet')
+    assert len(sent) == 1
+    assert 'hold@example.com' in sent[0][0]
+    assert 'Swim meet' in sent[0][1]
+    dbm.mark_hold_reminder_sent.assert_not_called()
+
+    dbm.list_held_digests.return_value = [
+        {'id': 77, 'reasons': 'manual_review_hold', 'reminder_sent_at': None},
+        {'id': 78, 'reasons': 'manual_review_hold', 'reminder_sent_at': None},
+    ]
+    sent.clear()
+    with mock.patch('notifications.send_alert_email',
+                    side_effect=lambda s, b: sent.append((s, b))):
+        assert shr.notify_first_park(dbm, 'hold@example.com', 'Swim meet') is False
+    assert sent == []
+
+
+def test_park_calls_first_park_ping(monkeypatch):
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    s = _sender_with_db()
+    s.db.list_held_digests.return_value = [
+        {'id': 77, 'reasons': 'manual_review_hold', 'reminder_sent_at': None},
+    ]
+    pings = []
+    with mock.patch.object(shr, 'notify_first_park',
+                           side_effect=lambda *a, **k: pings.append(a) or True):
+        # The import inside generate_and_send rebinds the name from the
+        # module; patch the module the call site imports.
+        with mock.patch('send_hold_review.notify_first_park',
+                        side_effect=lambda *a, **k: pings.append(a) or True):
+            assert s.generate_and_send(['hold@example.com'], PARSED, 3) is True
+    assert pings
+    assert pings[0][1] == 'hold@example.com'
+
+
+def test_doorbell_roster_fresh_only_and_stamps():
+    fresh = _hold_row(2, 'manual_review_hold', age_minutes=5)
+    fresh['user_id'] = 'u-2'
+    fresh['text_body'] = 'Pick up Devon at Lincoln Center'
+    expired = _hold_row(1, 'manual_review_hold', age_minutes=50)
+    expired['user_id'] = 'u-1'
+    announced = _hold_row(3, 'manual_review_hold', age_minutes=8)
+    announced['user_id'] = 'u-3'
+    announced['reminder_sent_at'] = '2026-08-15 11:10:00'
+    dbm = mock.MagicMock()
+    dbm.list_held_digests.return_value = [expired, fresh, announced]
+    dbm.get_held_digest.side_effect = lambda hid: next(
+        (r for r in (expired, fresh, announced) if r['id'] == hid), None)
+    sent = []
+    with mock.patch('notifications.send_alert_email',
+                    side_effect=lambda s, b: sent.append((s, b))), \
+         mock.patch('digest_safety_gate.signed_release_url',
+                    return_value='https://dailynest.io/digest-gate/release/2?t=abc'):
+        assert shr.notify_roster(dbm) == 1
+    assert len(sent) == 1
+    assert 'waiting for review' in sent[0][0]
+    assert 'hold@example.com' in sent[0][1]
+    assert 'RELEASE:' in sent[0][1]
+    assert 'Lincoln Center' in sent[0][1]
+    dbm.mark_hold_reminder_sent.assert_called_once_with(2)
+
+
+def test_timeout_unreviewed_copy():
+    body = shr.timeout_unreviewed_body([
+        {'id': 1, 'user_email': 'a@x.com', 'subject': 'Today: Camp'},
+    ])
+    assert 'without a human' in shr.timeout_unreviewed_subject(1)
+    assert 'a@x.com' in body
+    assert 'hold 1' in body
+
+
+def test_list_held_digests_selects_subject():
+    """Admin queue showed subject=None on 2026-08-15 because the light
+    listing omitted the column. Both backends must select it."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ('database.py', 'database_pg.py'):
+        src = open(os.path.join(root, name)).read()
+        assert 'def list_held_digests' in src
+        idx = src.index('def list_held_digests')
+        chunk = src[idx:idx + 900]
+        assert 'subject' in chunk

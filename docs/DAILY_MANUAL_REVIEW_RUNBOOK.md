@@ -10,14 +10,21 @@ Founder adjustments 2026-08-14 (second pass):
   interim week (minimal render surface while the new architecture lands).
   Consequence: reviewers must catch duplicates and subject/body mismatches
   by hand — they are review items now, not solved layers.
-- Reviews happen inside a SEND-HOLD window, not in a race against the
-  scheduler: with `SEND_HOLD_FOR_REVIEW_ENABLED=1`, every rendered digest
-  parks in `held_digests` and sends on one-click approval or on timeout
-  (`SEND_HOLD_TIMEOUT_MINUTES`, default 45; first digests
-  `SEND_HOLD_FIRST_TIMEOUT_MINUTES`, default 10 — a new customer is
-  actively waiting). Queue: `GET /admin/send-hold?key=...`; approve with
-  the release URL each row carries. Un-reviewed digests still go out on
-  time(ish) — the hold is a review window, never a dam.
+Reviews happen inside a SEND-HOLD window, not in a race against the
+scheduler: with `SEND_HOLD_FOR_REVIEW_ENABLED=1`, every rendered digest
+parks in `held_digests` and sends on one-click approval or on timeout
+(`SEND_HOLD_TIMEOUT_MINUTES`, default 45; first digests
+`SEND_HOLD_FIRST_TIMEOUT_MINUTES`, default 10 — a new customer is
+actively waiting).
+
+**Doorbell (shipped 2026-08-15 after a silent 7am wave):** the first park
+of a wave emails the founder immediately. Within a minute a roster email
+lists every waiting briefing with a one-tap RELEASE link and a short
+preview. If the 45-minute window ends with nobody looking, the digest
+still goes out and a second email says it was unreviewed. Queue:
+`GET /admin/send-hold?key=...`. Un-reviewed digests still go out on
+time(ish) — the hold is a review window, never a dam. Silence is the
+defect the doorbell exists to close.
 
 ## Cycle (per send wave; the big waves are ~09:00–14:00 UTC and 23:00 UTC)
 
@@ -52,11 +59,10 @@ Founder adjustments 2026-08-14 (second pass):
 
 ### Wave 2 — held-digest review DURING the wave
 
-1. Watch `GET /admin/send-hold?key=...` while a wave renders. For each held
-   digest: skim subject + the plain-text body (subject honesty, junk,
-   duplicates, adult content).
-2. Clean digest → release it (one-click URL on the row). Problem digest →
-   hide the offending rows first (step 4 above), then release: the release
+1. The doorbell email is the trigger. Do not wait to be asked. Skim
+   subject + preview (subject honesty, junk, duplicates, adult content).
+2. Clean digest → tap RELEASE on that row. Problem digest → hide the
+   offending rows first (step 4 above), then release: the release
    sends the EXACT snapshot, so for render-level problems prefer letting
    the timeout pass after hides and trigger a re-render, or use
    `/trigger-digest` semantics via the admin tools. Never let a known-bad

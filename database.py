@@ -18277,7 +18277,8 @@ class Database:
         status=None lists hold-lifecycle rows (everything except the
         'alerted' throttle markers)."""
         q = ("SELECT id, user_id, user_email, created_at, reasons, status, "
-             "       rerun_attempted_at, reminder_sent_at, released_at "
+             "       subject, rerun_attempted_at, reminder_sent_at, "
+             "       released_at "
              "FROM held_digests ")
         params: list = []
         if status:

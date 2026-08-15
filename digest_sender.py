@@ -4178,10 +4178,12 @@ class DigestSender:
         # (the existing one-click release) or on TIMEOUT
         # (SEND_HOLD_TIMEOUT_MINUTES, default 45; first digests use
         # SEND_HOLD_FIRST_TIMEOUT_MINUTES, default 10, because a new
-        # customer is actively waiting). The releaser interval job in
-        # web_server sends the EXACT snapshot. dry_run is exempt. Fail-open:
-        # any error here falls through to the normal send. Sunset: delete
-        # with the manual-review runbook when the new architecture ships.
+        # customer is actively waiting). A founder doorbell fires on the
+        # first park of a wave plus a roster email within a minute
+        # (send_hold_review.py) — the 2026-08-15 7am wave parked silently,
+        # which is the defect. dry_run is exempt. Fail-open: any error
+        # here falls through to the normal send. Sunset: delete with the
+        # manual-review runbook when the new architecture ships.
         try:
             _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
                       or '').strip().lower() in ('1', 'true', 'yes', 'on')
@@ -4211,19 +4213,28 @@ class DigestSender:
                                if _sh_first else 'manual_review_hold')
                               + '|' + _sh_meta)
                 _sh_user = self.db.get_user(self.user_id) or {}
+                _sh_subject = self._thread_unique_subject(
+                    base_subject, force=True)
                 _hold_id = self.db.create_held_digest(
                     self.user_id,
                     _sh_user.get('email') or '',
                     _sh_reason,
                     base_html,
-                    subject=self._thread_unique_subject(
-                        base_subject, force=True),
+                    subject=_sh_subject,
                     text_body=base_text,
                     recipients=_sh_json.dumps(list(to_emails)),
                 )
                 print(f"[send-hold] digest parked for review "
                       f"(hold_id={_hold_id}, user={self.user_id}, "
                       f"first={_sh_first}) — sends on approval or timeout")
+                try:
+                    import send_hold_review as _shr
+                    _shr.notify_first_park(
+                        self.db, _sh_user.get('email') or '',
+                        _sh_subject or '')
+                except Exception as _sh_ping_err:  # noqa: BLE001
+                    print(f"[send-hold] first-park ping skipped "
+                          f"(non-fatal): {_sh_ping_err}")
                 return True
         except Exception as _sh_err:
             print(f"[send-hold] skipped (non-fatal): {_sh_err}")
