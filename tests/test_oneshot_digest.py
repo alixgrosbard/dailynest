@@ -122,7 +122,7 @@ def test_prompt_rule_block_stays_short():
     stays a human-sized brief, not a rule swamp."""
     prompt = oneshot_digest.build_oneshot_prompt(
         {'display_name': 'Pat'}, CHILDREN, [], '2026-08-14')
-    assert len(prompt.split('\n')) < 90
+    assert len(prompt.split('\n')) < 110
 
 
 def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
@@ -152,6 +152,9 @@ def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
     assert 'Every registered kid belongs' in flat
     assert 'after-school' in flat
     assert 'tot shabbat' in flat
+    assert 'phase-in' in flat
+    assert '4a. This is a KID briefing' in prompt
+    assert 'adult education' in flat
     # Folded, not appended as rules 13–20.
     assert '13.' not in prompt.split('EMAILS')[0]
     assert "this week's calendar" not in prompt

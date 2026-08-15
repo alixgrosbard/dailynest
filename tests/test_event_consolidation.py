@@ -51,3 +51,25 @@ def test_reschedule_detector_precision():
         assert looks_like_reschedule(yes), yes
     for no in ('Birthday Party Reminder', 'Re: Thursday pick-up', 'Reminder', 'Welcome packet'):
         assert not looks_like_reschedule(no), no
+
+
+def test_prek_phase_in_days_do_not_consolidate_across_dates():
+    """Non-camp _same_event has no date gate. Lucie's ramp must not
+    collapse into the first morning."""
+    from event_consolidation import consolidate_event_lists
+    parsed = {
+        'events': [
+            {'title': 'ECFS: Pre-K Transition, Group A (shortened day, no lunch)',
+             'date': '2026-09-10', 'child': 'Lucie'},
+            {'title': 'ECFS: Pre-K Transition, Group A (shortened day, no lunch)',
+             'date': '2026-09-11', 'child': 'Lucie'},
+            {'title': 'ECFS: Pre-K Transition, Whole Group',
+             'date': '2026-09-14', 'child': 'Lucie'},
+            {'title': 'ECFS: Pre-K Regular Schedule Begins',
+             'date': '2026-09-22', 'child': 'Lucie'},
+        ],
+        'coming_up': [],
+    }
+    consolidate_event_lists(parsed, known_children=[{'name': 'Lucie'}])
+    dates = sorted((e.get('date') or '')[:10] for e in parsed['events'])
+    assert dates == ['2026-09-10', '2026-09-11', '2026-09-14', '2026-09-22']

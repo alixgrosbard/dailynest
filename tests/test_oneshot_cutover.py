@@ -36,6 +36,9 @@ def _cutover_db(email='alixgrosbard@gmail.com'):
         {'title': 'Ensure each Add-On activity is only selected once',
          'start_time': '2026-09-30', 'child_name': 'Family',
          'description': '', 'location': '', 'source_subject': 'Camp FAQ'},
+        {'title': 'Winter concert save the date',
+         'start_time': '2026-11-15', 'child_name': 'Jack',
+         'description': '', 'location': '', 'source_subject': 'School'},
     ]
     db.get_user_digest_history.return_value = [
         {'sent_at': '2026-08-14 07:00:00', 'digest_content': '<p>Today</p>'},
@@ -126,10 +129,13 @@ def test_remember_block_has_preferences_future_items_dismissed():
     assert 'OPEN TO-DOS' in block and 'Sign camp gratuity form' in block
     assert 'still-true homework' in block
     assert 'FUTURE STORED ITEMS' in block
-    assert "Lucie's gymnastics start" in block  # 19 days out, inside 35-day remember
+    assert "Lucie's gymnastics start" in block  # 19 days out, inside 60-day remember
     assert 'Camp last day' in block
-    # Sept 30 FAQ is past the 35-day remember horizon — candidate, not a dump.
-    assert 'Add-On activity' not in block
+    # Sept 30 FAQ is 47d — inside 60, so it is a Remember CANDIDATE.
+    # Conservation still will not paste it (CONSERVE_EVENT_HORIZON_DAYS=0).
+    assert 'Add-On activity' in block
+    # Nov 15 is 93d — still past Remember. Horizon is not "everything."
+    assert 'Winter concert' not in block
     assert 'YESTERDAY' in block and 'Picture day Friday' in block
     # Today's just-sent digest is NOT memory (delta 5).
     assert '>Today</' not in block
@@ -153,7 +159,7 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
     assert 'school, camp, or program' in prompt
     # Rules stay a human-sized brief; memory is the data blob.
     rules = prompt.split('MEMORY:')[0]
-    assert len(rules.split('\n')) < 85
+    assert len(rules.split('\n')) < 100
 
 
 # ---------------------------------------------------------------- conserve
@@ -302,6 +308,44 @@ def test_conservation_keeps_named_kid_afterschool_not_high_holiday():
     assert 'baby music' in joined
     assert 'Erev Rosh Hashanah' not in joined
     assert 'Camp last day' not in joined
+
+
+def test_conservation_keeps_each_prek_phase_in_day():
+    """Alix 2026-08-15: model listed Lucie's ramp; HTML then ate it.
+    Conservation must still be able to re-add every day, not one title."""
+    children = [{'name': 'Lucie'}, {'name': 'Jack'}]
+    parsed = {'events': [], 'action_items': []}
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[],
+        open_events=[
+            {'title': 'Pre-K Transition — Group A (8:45–10:00am)',
+             'start_time': '2026-09-10', 'child_name': 'Lucie'},
+            {'title': 'Pre-K Transition — Group A (10:30–11:45am)',
+             'start_time': '2026-09-11', 'child_name': 'Lucie'},
+            {'title': 'Pre-K Transition — Whole Group (8:45–11:00am)',
+             'start_time': '2026-09-14', 'child_name': 'Family'},
+            {'title': 'Pre-K Regular Schedule Begins (8:45am–2:50pm)',
+             'start_time': '2026-09-22', 'child_name': 'Lucie'},
+            {'title': 'Camp last day',
+             'start_time': '2026-08-21', 'child_name': 'Jack'},
+        ],
+        as_of='2026-08-14',
+        children=children,
+    )
+    dates = sorted(e['date'] for e in out['events'])
+    assert dates == ['2026-09-10', '2026-09-11', '2026-09-14', '2026-09-22']
+    assert not any('Camp last day' in (e.get('title') or '') for e in out['events'])
+
+
+def test_remember_horizon_is_sixty_days():
+    assert oneshot_digest.REMEMBER_EVENT_HORIZON_DAYS == 60
+    assert oneshot_digest._date_within_horizon(
+        '2026-09-19', '2026-08-14', oneshot_digest.REMEMBER_EVENT_HORIZON_DAYS)
+    assert oneshot_digest._date_within_horizon(
+        '2026-09-30', '2026-08-14', oneshot_digest.REMEMBER_EVENT_HORIZON_DAYS)
+    assert not oneshot_digest._date_within_horizon(
+        '2026-11-15', '2026-08-14', oneshot_digest.REMEMBER_EVENT_HORIZON_DAYS)
 
 
 def test_attach_source_stamps_sender_and_gmail_id():

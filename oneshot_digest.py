@@ -58,9 +58,25 @@ ONESHOT_BULLET_CHARS = 90
 # Remember may show farther stored events so a May enrollment still
 # surfaces as a candidate (Lucie Sept 2 gymnastics = 19d; Jordan first
 # day of school Sept 10 = 27d). Past this, the model only sees it if
-# it's in today's mail. Lauren Berkeley FAQs dated Sept 30 = 47d stay
-# off both lists.
-REMEMBER_EVENT_HORIZON_DAYS = 35
+# it's in today's mail.
+#
+# Raised 35 -> 60 on 2026-08-14 (Claude Code 5e85098, ported onto main
+# so we keep the synagogue / 7am-layout fixes). At 35 the window ended
+# mid-September for a briefing sent in mid-August, which amputated the
+# fall season exactly as it forms. Measured on Jordan's 20:00 shadow:
+# Multi-Sport Sept 14 (31d) and a Sept 18 ceremony (35d) survived, while
+# Fastbreak Sept 19 (36d) and both Dribbl programs Sept 20 (37d) were
+# dropped -- a hard cliff landing four days before every real activity
+# start. Fall starts cluster Sept 1-30, so any August briefing needs
+# ~47d of reach; 60 covers the whole season from anywhere in August.
+# The 35 was set to stop 12 duplicate Berkeley camp FAQ rows dated
+# Sept 30 (47d) from flooding Lauren -- but that is a DUPLICATION
+# problem answered with a horizon, and the horizon also removed real
+# kid activities for everyone. These are Remember CANDIDATES the model
+# re-judges, not force-injections (CONSERVE_EVENT_HORIZON_DAYS stays 0),
+# so the blast radius of a bad candidate is one row the model can
+# decline, not a pasted row it cannot.
+REMEMBER_EVENT_HORIZON_DAYS = 60
 
 # --------------------------------------------------------------------------
 # Cutover gates (default OFF; read at call time)
@@ -446,6 +462,8 @@ Rules:
    kid program (preschool, tot shabbat, religious school). A school
    sitting AT that building is not enough. Enrolled after-school and
    baby/toddler classes on the roster or in FUTURE STORED ITEMS stay.
+   A child's phase-in / staggered-start / Pre-K transition days are
+   one calendar row per day. Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
 3. "child" must be one of the registered names ({child_values}),
@@ -460,6 +478,19 @@ Rules:
    entertainment (comedy, galas, auction parties), parent-only volunteer
    screening or support groups, and civic/electoral content unless a
    specific kid is directly involved.
+4a. This is a KID briefing. Leave out adult activity even when it comes
+   from a school, synagogue, church or camp the family belongs to.
+   Specifically out: worship services and High Holy Day/holiday services,
+   adult education and adult congregational programming, member meetings,
+   fundraisers and donation appeals, alumni and reunion events, and
+   ceremonies for OTHER families' children (namings, showers) that the
+   parent attends as a guest with nothing for her own child to do.
+   Specifically IN, and never removed by this rule: a child's religious
+   school, Hebrew school or Sunday school class; youth group and youth
+   service programming; a family service a child attends or performs in;
+   and an invitation where the child is the guest (a classmate's bar or
+   bat mitzvah the child must RSVP to). When a row is adult programming
+   and a kid hook at once, keep it and name the kid hook in the detail.
 5. Event titles are short headers. Name the school, camp, or program
    ("Camp Birchwood: last day", not "Last day"). One short context bullet
    in description. Dated actions get the same header + bullet. Action
@@ -1190,6 +1221,18 @@ _ENROLLED_KID_PROGRAM_RE = re.compile(
     r'swim(?:ming)?(?:\s+class|\s+lesson)s?|'
     r'class begins)\b',
     re.IGNORECASE)
+_PHASE_IN_SCHEDULE_RE = re.compile(
+    r'\b(?:phase[\s-]?in|staggered[\s-]?start|'
+    r'pre-?k\s+transition|transition\b.{0,40}\bgroup|'
+    r'whole\s+group|shortened\s+day|'
+    r'regular\s+schedule\s+begins)\b',
+    re.IGNORECASE)
+
+
+def _is_phase_in_schedule(title):
+    """Lucie's Pre-K ramp: similar titles, different days. Conserve
+    each day even when the kid pill is Family."""
+    return bool(_PHASE_IN_SCHEDULE_RE.search(title or ''))
 
 
 def _is_congregation_adult(title):
@@ -1300,13 +1343,19 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                                or row.get('date'))
         kid = (row.get('child_name') or row.get('child') or '')
         enrolled = _is_enrolled_kid_program(title, kid, registered)
-        horizon = (REMEMBER_EVENT_HORIZON_DAYS if enrolled
+        phase_in = _is_phase_in_schedule(title)
+        horizon = (REMEMBER_EVENT_HORIZON_DAYS if (enrolled or phase_in)
                    else event_horizon_days)
         if int(horizon or 0) <= 0:
             continue
         if not _date_within_horizon(date, as_of, horizon):
             continue
-        if any(_titles_match(title, t) for t in existing_event_titles):
+        if phase_in:
+            if any(_titles_match(title, _item_title(e, 'event'))
+                   and _normalize_date(e.get('date')) == date
+                   for e in events):
+                continue
+        elif any(_titles_match(title, t) for t in existing_event_titles):
             continue
         if _is_congregation_adult(title):
             continue

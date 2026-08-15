@@ -105,6 +105,17 @@ def _is_closure_row(row):
         return False
 
 
+def _is_phase_in_row(row):
+    """True iff the row is a staggered-start / Pre-K transition day.
+    Lazy import of digest_sender._is_phase_in_grid_title so the regex
+    cannot drift from the 3-day dedup abstain. Fail-open: False."""
+    try:
+        from digest_sender import _is_phase_in_grid_title
+        return bool(_is_phase_in_grid_title(row.get('title') or ''))
+    except Exception:
+        return False
+
+
 def _closure_days_differ(a, b):
     """True iff BOTH rows carry a real calendar day and those days differ.
 
@@ -456,6 +467,17 @@ def _same_event(a, b, reg_lowers=frozenset()):
     if (_closure_day_merge_abstain_enabled()
             and _closure_days_differ(a, b)
             and _is_closure_row(a) and _is_closure_row(b)):
+        return False
+    # PHASE-IN DAY GRID (2026-08-15). The non-camp branch has no date gate,
+    # so Lucie's Pre-K Transition days (Sep 10, 11, 14…) collapsed into
+    # ONE HTML row on Alix's 2.0 shadow even though plaintext listed
+    # every day. Staggered-start / phase-in / Pre-K transition on
+    # DIFFERENT dates are distinct childcare mornings, same harm class
+    # as the two-day closure above. Unconditional: losing a phase-in
+    # day is the cardinal miss; a leftover duplicate is recoverable.
+    if (_is_phase_in_row(a) and _is_phase_in_row(b)
+            and _get_date(a)[:10] and _get_date(b)[:10]
+            and _get_date(a)[:10] != _get_date(b)[:10]):
         return False
     # CAMP-PREP FOLD (Track C, founder 2026-06-23). Prep instructions in a camp's
     # bus/welcome/packing email are often extracted WITHOUT the camp sender, so

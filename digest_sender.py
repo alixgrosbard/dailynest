@@ -2810,6 +2810,24 @@ _DDA_ANCHORED_ORDINAL_RE = re.compile(
     r',?\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b', re.I)
 
 
+# Phase-in / staggered-start / Pre-K transition is a DAY GRID: same
+# kid, similar titles, adjacent dates. _v2_dedup_events' 3-day fuzzy
+# merge was built for hallucinated neighbor dates ("Picture day" on
+# Friday and Saturday). On Alix's 2026-08-15 2.0 shadow it ate Lucie's
+# whole Pre-K ramp (plaintext had Sep 10–18; HTML kept one row). Same
+# class as CLOSURE_SCHEDULE_CHANGE_ROUTING: distinct days, not twins.
+_PHASE_IN_GRID_RE = re.compile(
+    r'\b(?:phase[\s-]?in|staggered[\s-]?start|'
+    r'pre-?k\s+transition|transition\b.{0,40}\bgroup|'
+    r'whole\s+group|shortened\s+day|'
+    r'regular\s+schedule\s+begins)\b',
+    re.I)
+
+
+def _is_phase_in_grid_title(title: str) -> bool:
+    return bool(_PHASE_IN_GRID_RE.search(title or ''))
+
+
 def _dates_within_days(a: str, b: str, n: int) -> bool:
     """True iff both 'YYYY-MM-DD' strings parse and are <= n days apart.
     Fail-safe: anything unparseable returns False (no collapse)."""
@@ -15982,11 +16000,13 @@ class DigestSender:
         from datetime import datetime as _dt30, timedelta as _td30
         try:
             _horizon_days = DIGEST_RENDER_HORIZON_DAYS
-            # 2.0: first month of school (after-school, baby class) sits
-            # ~31d out in August. The 30-day cut dropped Mason's
-            # Multi-Sport from Jordan's HTML while plaintext still had it.
+            # 2.0: match REMEMBER_EVENT_HORIZON_DAYS (60). At 30, Mason's
+            # Multi-Sport (31d) died in HTML; at 45, Fastbreak / Dribbl
+            # (36–37d) and late-September fall starts still clip. Keep
+            # Remember and render on the same window so a candidate the
+            # model kept cannot vanish from HTML.
             if getattr(self, '_oneshot_read_only', False):
-                _horizon_days = 45
+                _horizon_days = 60
             _horizon_30 = (_dt30.strptime(today_str, '%Y-%m-%d')
                            + _td30(days=_horizon_days)
                            ).strftime('%Y-%m-%d')
@@ -18486,6 +18506,18 @@ class DigestSender:
                     d1 = datetime.strptime(date_iso, '%Y-%m-%d').date()
                     d2 = datetime.strptime(kd, '%Y-%m-%d').date()
                     if abs((d1 - d2).days) <= 3:
+                        # 2.0 already judged each dated row. The 3-day
+                        # neighbor merge is a 1.0 hallucination net; on
+                        # oneshot it ate Lucie's Pre-K phase-in grid.
+                        if (getattr(self, '_oneshot_read_only', False)
+                                and date_iso != kd):
+                            continue
+                        # Live 1.0 too: a phase-in ramp is distinct days,
+                        # same shape as the closure-day abstain above.
+                        if (date_iso != kd
+                                and _is_phase_in_grid_title(ev.get('title') or '')
+                                and _is_phase_in_grid_title(kt)):
+                            continue
                         is_dup = True
                         print(f"[v2 dedup] dropping {ev.get('title')!r} on {date_iso} (duplicate of {kt!r} on {kd})")
                         break
@@ -22334,7 +22366,7 @@ class DigestSender:
         # digest once their deadline crosses into the 30-day window.
         try:
             from datetime import timedelta as _td_lah
-            _la_days = (45 if getattr(self, '_oneshot_read_only', False) else 30)
+            _la_days = (60 if getattr(self, '_oneshot_read_only', False) else 30)
             _la_horizon = (today + _td_lah(days=_la_days)).strftime('%Y-%m-%d')
             _beyond = [a for a in late_actions
                        if (a.get('deadline') or '')[:10] > _la_horizon]

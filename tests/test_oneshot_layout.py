@@ -175,3 +175,70 @@ def test_render_oneshot_html_uses_the_live_7am_variant():
         assert funday < onlist
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def _phase_in_events():
+    """Lucie's real 2026 ECFS ramp — the rows the 2.0 model emitted
+    and `_v2_dedup_events` then collapsed to one HTML line."""
+    rows = [
+        ('2026-09-10', 'ECFS: Pre-K Transition, Group A (shortened day, no lunch)'),
+        ('2026-09-11', 'ECFS: Pre-K Transition, Group A (shortened day, no lunch)'),
+        ('2026-09-14', 'ECFS: Pre-K Transition, Whole Group'),
+        ('2026-09-15', 'ECFS: Pre-K Transition, Group A (lunch day)'),
+        ('2026-09-16', 'ECFS: Pre-K Transition, Group A (lunch day)'),
+        ('2026-09-17', 'ECFS: Pre-K Transition, Whole Group (lunch for all)'),
+        ('2026-09-18', 'ECFS: Pre-K Transition, Whole Group (lunch for all)'),
+        ('2026-09-22', 'ECFS: Pre-K Regular Schedule Begins'),
+    ]
+    return [{'title': t, 'date': d, 'child': 'Lucie', 'time': ''}
+            for d, t in rows]
+
+
+def test_oneshot_dedup_keeps_every_prek_phase_in_day():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        out = s._v2_dedup_events(_phase_in_events())
+        dates = [e['date'] for e in out]
+        assert dates == [
+            '2026-09-10', '2026-09-11', '2026-09-14', '2026-09-15',
+            '2026-09-16', '2026-09-17', '2026-09-18', '2026-09-22',
+        ]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_live_dedup_also_keeps_prek_phase_in_grid():
+    """1.0 7am used the same 3-day merge and also lost the ramp."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._oneshot_read_only = False
+        out = s._v2_dedup_events(_phase_in_events())
+        assert [e['date'] for e in out] == [
+            '2026-09-10', '2026-09-11', '2026-09-14', '2026-09-15',
+            '2026-09-16', '2026-09-17', '2026-09-18', '2026-09-22',
+        ]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_html_shows_the_phase_in_days():
+    d = tempfile.mkdtemp()
+    try:
+        _s, db, uid = _sender(d)
+        parsed = {
+            'summary': 'Lucie starts Pre-K next month.',
+            'events': _phase_in_events(),
+            'action_items': [],
+        }
+        html, text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        for needle in ('Sep 10', 'Sep 11', 'Sep 14', 'Sep 15',
+                       'Sep 16', 'Sep 17', 'Sep 18', 'Sep 22'):
+            assert needle in html, needle
+        assert html.lower().count('pre-k transition') >= 6
+        assert text.lower().count('pre-k transition') >= 6
+        assert 'September 10' in text
+        assert 'September 22' in text
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
