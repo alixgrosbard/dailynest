@@ -689,6 +689,11 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         raise ValueError(
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
     print(f"[oneshot] LIVE sent to {recipient_emails} for {user_email}")
+    try:
+        from lifecycle import note_founder_checkin_digest
+        note_founder_checkin_digest(db, user)
+    except Exception as _fc_err:
+        print(f"[founder-checkin] note skipped: {_fc_err}")
     _finalize_digest_job(db, job_id, cleanup=True)
     return parsed
 
@@ -4554,6 +4559,11 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             raise ValueError(f"Failed to send digest email to any recipient ({recipient_emails})")
 
         print(f"Digest sent to {recipient_emails}")
+        try:
+            from lifecycle import note_founder_checkin_digest
+            note_founder_checkin_digest(db, user)
+        except Exception as _fc_err:
+            print(f"[founder-checkin] note skipped: {_fc_err}")
 
         # DIGEST 2.0 shadow (default OFF). After the customer's REAL digest
         # has already sent, generate a 2.0 copy of the same account and send

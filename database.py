@@ -15984,6 +15984,24 @@ class Database:
         row = self.get_lifecycle_send(user_id, campaign, step, episode_id)
         return bool(row and (row.get('send_status') or '') == 'sent')
 
+    def list_lifecycle_sends(self, user_id: str, campaign: str,
+                             step: str) -> list:
+        """Successful rows for one campaign/step, oldest first."""
+        try:
+            with self._connection() as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT * FROM lifecycle_sends "
+                    "WHERE user_id = ? AND campaign = ? AND step = ? "
+                    "AND send_status = 'sent' "
+                    "ORDER BY created_at ASC",
+                    (user_id, campaign, step))
+                return [dict(r) for r in cursor.fetchall()]
+        except Exception as e:
+            print(f"[DB] list_lifecycle_sends failed: {e}")
+            return []
+
     def set_payment_dunning(self, user_id: str, episode_id: str):
         """Open (or keep) a payment-failure episode. Does not reset
         payment_dunning_started_at if one is already open, so Email 22's

@@ -894,9 +894,9 @@ def _start_scheduler():
         )
         print("[Scheduler] Money-protection processor started (every 1 hour; dark until enabled)")
 
-        # Onboarding CRM (Emails 1–6, 10–12). Deploys DARK until
-        # CRM_ONBOARDING_LIFECYCLE_ENABLED. Email 6 still dry-runs unless
-        # CRM_CATCHUP_EMAIL_ENABLED is also set. Does not unpause nurture.
+        # Onboarding CRM (Emails 1–6, 10–12) plus Alix digest-1/5 check-in.
+        # CRM stays dark until CRM_ONBOARDING_LIFECYCLE_ENABLED. The check-in
+        # still runs for 2.0 live-path accounts (no extra env flip).
         scheduler.scheduler.add_job(
             func=_threaded(process_onboarding_lifecycle, 'onboarding_lifecycle'),
             trigger=IntervalTrigger(hours=1),
@@ -19204,6 +19204,48 @@ def admin_preview_trial_ending():
 
     return {'target': email_target, 'trial_end_label': ends_label,
             'charge_label': charge_label, 'results': results}
+
+
+@app.route('/admin/preview-founder-checkin')
+def admin_preview_founder_checkin():
+    """Render Alix's digest-1 and digest-5 notes. Optional send.
+
+    Usage: /admin/preview-founder-checkin?key=...
+           /admin/preview-founder-checkin?key=...&email=you@example.com&send=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import lifecycle
+    one = lifecycle.build_founder_checkin_email('digest_1')
+    five = lifecycle.build_founder_checkin_email('digest_5')
+    send_to = (request.args.get('email') or '').strip()
+    sent = []
+    if request.args.get('send') == '1' and send_to:
+        from email_service import send_email
+        for label, built in (('digest_1', one), ('digest_5', five)):
+            try:
+                send_email(
+                    to=send_to,
+                    subject=f"[PREVIEW {label}] {built['subject']}",
+                    html_body=built['html_body'],
+                    text_body=built['text_body'],
+                    from_name='Alix at DailyNest',
+                )
+                sent.append({'step': label, 'status': 'sent'})
+            except Exception as e:
+                sent.append({'step': label, 'status': f'error: {e}'})
+    return (
+        '<!doctype html><meta charset="utf-8">'
+        f'<p>digest 1 subject: {one["subject"]}</p>'
+        + one['html_body']
+        + '<hr style="margin:40px 0;">'
+        f'<p>digest 5 subject: {five["subject"]}</p>'
+        + five['html_body']
+        + (f'<pre>{sent}</pre>' if sent else '')
+    )
 
 
 @app.route('/admin/preview-signup-confirmation')
@@ -40442,6 +40484,20 @@ _KNOWN_FLAGS = (
     #     kill switch.
     ('ONESHOT_DIGEST_ENABLED', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
+    #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
+    #     onboarding customers (needs onboarding_completed_at). Default OFF.
+    #     2.0 LIVE_ALLOWLIST accounts get the notes without this flag so
+    #     Saturday's first 2.0 morning is covered with no env flip.
+    #     +2h after digest 1 and digest 5. Reply-To hi@dailynest.io.
+    #     When this applies, CRM Email 2 (buttons) waits +26h after first
+    #     digest instead of +2h so they never share a morning. Email 5
+    #     checkup waits 48h if digest-5 just sent. No catch-up to old
+    #     customers. Exempt from CRM_EMAILS_PAUSED. Preview:
+    #     /admin/preview-founder-checkin. SUNSET: retire once 2.0 is fleet
+    #     and this is the only first-week human path, or keep as a
+    #     never-widen kill switch (live-path branch still sends until
+    #     ONESHOT_DIGEST_ENABLED is unset).
+    ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

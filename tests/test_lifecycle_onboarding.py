@@ -96,7 +96,7 @@ def test_flag_off_sends_nothing(db, flag_off):
     rec = Recorder()
     _user(db, onboarding_complete=1)
     out = lifecycle.process_onboarding_lifecycle(db, sender=rec)
-    assert out == {'skipped_disabled': True}
+    assert out.get('skipped_disabled') is True
     assert rec.calls == []
 
 

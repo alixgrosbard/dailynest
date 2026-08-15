@@ -1,0 +1,148 @@
+"""Alix digest-1 / digest-5 check-in. Must not pile onto CRM Email 2."""
+from datetime import datetime, timedelta
+
+import pytest
+
+from database import Database
+import lifecycle
+import web_server
+
+
+class Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        return {'id': f're_{len(self.calls)}'}
+
+    @property
+    def subjects(self):
+        return [c['subject'] for c in self.calls]
+
+
+@pytest.fixture
+def db(tmp_path):
+    return Database(db_path=str(tmp_path / 'checkin.db'))
+
+
+def _user(db, email='mom@example.com', name='Sarah Klein', **updates):
+    uid = db.create_user(email, f'g-{email}', name)
+    if updates:
+        db.update_user(uid, **updates)
+    return db.get_user(uid)
+
+
+def test_flag_defaults_off(monkeypatch):
+    monkeypatch.delenv('FOUNDER_CHECKIN_ENABLED', raising=False)
+    assert lifecycle.founder_checkin_enabled() is False
+
+
+def test_flag_registered():
+    names = [n for n, _k, _c in web_server._KNOWN_FLAGS]
+    assert 'FOUNDER_CHECKIN_ENABLED' in names
+    src = open(web_server.__file__).read()
+    assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
+
+
+def test_old_customers_are_not_a_catchup(db, monkeypatch):
+    monkeypatch.delenv('FOUNDER_CHECKIN_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    user = _user(db, onboarding_complete=1)
+    for _ in range(8):
+        db.log_digest(0, 0, 'hi', user_id=user['id'])
+    rec = Recorder()
+    assert lifecycle.note_founder_checkin_digest(db, user) == 'skipped'
+    out = lifecycle.process_founder_checkin(db, sender=rec)
+    assert rec.calls == []
+    assert out == {}
+
+
+def test_live_path_digest_1_waits_two_hours(db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    user = _user(db, email='alixgrosbard@gmail.com')
+    now = datetime(2026, 8, 15, 11, 0, 0)
+    assert lifecycle.note_founder_checkin_digest(db, user, now=now) == 'ticked'
+    assert lifecycle.note_founder_checkin_digest(db, user, now=now) == 'duplicate'
+    rec = Recorder()
+    lifecycle.process_founder_checkin(db, now=now + timedelta(hours=1), sender=rec)
+    assert rec.calls == []
+    lifecycle.process_founder_checkin(db, now=now + timedelta(hours=2), sender=rec)
+    assert rec.subjects == ['A note from Alix at DailyNest']
+    html = rec.calls[0]['html_body']
+    assert "Hey, it's Alix, founder of DailyNest. I wanted to check in." in html
+    assert "If a name is wrong or something doesn't look right, reply here and we'll fix it." in html
+    assert 'Thanks for trying it out.' in html
+    assert 'I read' not in html
+    assert 'I looked' not in html
+    assert rec.calls[0]['from_name'] == 'Alix at DailyNest'
+    rec2 = Recorder()
+    lifecycle.process_founder_checkin(db, now=now + timedelta(hours=3), sender=rec2)
+    assert rec2.calls == []
+
+
+def test_digest_5_after_five_days(db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    user = _user(db, email='beckykatzdavis@gmail.com')
+    rec = Recorder()
+    base = datetime(2026, 8, 15, 11, 0, 0)
+    for i in range(5):
+        assert lifecycle.note_founder_checkin_digest(
+            db, user, now=base + timedelta(days=i)) == 'ticked'
+    lifecycle.process_founder_checkin(
+        db, now=base + timedelta(hours=2), sender=rec)
+    assert rec.subjects == ['A note from Alix at DailyNest']
+    rec5 = Recorder()
+    lifecycle.process_founder_checkin(
+        db, now=base + timedelta(days=4, hours=2), sender=rec5)
+    assert rec5.subjects == ['Checking in from Alix']
+    html = rec5.calls[0]['html_body']
+    assert 'Quick check-in. Anything look off this week?' in html
+    assert "Let me know and we'll fix it." in html
+    assert 'I read' not in html
+
+
+def test_widen_flag_needs_onboarding_stamp(db, monkeypatch):
+    monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    old = _user(db, onboarding_complete=1)
+    assert lifecycle.founder_checkin_applies(old) is False
+    new = _user(db, email='new@example.com', onboarding_complete=1,
+                onboarding_completed_at='2026-08-15T10:00:00')
+    new = db.get_user(new['id'])
+    assert lifecycle.founder_checkin_applies(new) is True
+
+
+def test_email2_waits_a_day_when_checkin_applies(db, monkeypatch):
+    monkeypatch.setenv('CRM_ONBOARDING_LIFECYCLE_ENABLED', '1')
+    monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
+    rec = Recorder()
+    now = datetime(2026, 8, 13, 15, 0, 0)
+    user = _user(db)
+    db.update_user(user['id'], onboarding_complete=1,
+                   onboarding_completed_at=(now - timedelta(hours=3)).isoformat())
+    user = db.get_user(user['id'])
+    db.log_digest(0, 0, 'hi', user_id=user['id'])
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE digest_history SET sent_at = ? WHERE user_id = ?",
+            ((now - timedelta(hours=3)).isoformat(), user['id']))
+        conn.commit()
+    lifecycle.process_onboarding_tips(db, now=now, sender=rec)
+    assert rec.calls == []
+    lifecycle.process_onboarding_tips(
+        db, now=now + timedelta(hours=24), sender=rec)
+    assert rec.subjects == [
+        'A few things you can do with your DailyNest briefing']
+
+
+def test_unsubscribed_is_skipped(db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    user = _user(db, email='alixgrosbard@gmail.com')
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET email_unsubscribed_at = ? WHERE id = ?",
+            ('2026-08-15T00:00:00', user['id']))
+        conn.commit()
+    user = db.get_user(user['id'])
+    assert lifecycle.note_founder_checkin_digest(db, user) == 'skipped'

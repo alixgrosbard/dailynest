@@ -8,6 +8,11 @@ is behind CRM_ONBOARDING_LIFECYCLE_ENABLED. Catch-up Email 6 never
 sends unless CRM_CATCHUP_EMAIL_ENABLED is also on — the hourly job
 still logs who would get it (the dry-run).
 
+Alix digest-1 / digest-5 check-in lives in this module too
+(FOUNDER_CHECKIN_ENABLED). 2.0 live-path accounts get it without that
+flag. Exempt from CRM_EMAILS_PAUSED. When it applies, Email 2 waits a
+day so the notes never share a morning with the buttons email.
+
 Default OFF behind CRM_MONEY_PROTECTION_ENABLED. Nurture stays paused
 (CRM_EMAILS_PAUSED). When this flag is on:
 
@@ -64,6 +69,12 @@ EMAIL2_DELAY = timedelta(hours=2)
 EMAIL3_DELAY = timedelta(days=4)
 EMAIL4_DELAY = timedelta(days=9)
 EMAIL5_DELAY = timedelta(days=16)
+# Alix check-in sits in Email 2's old +2h slot. Email 2 (buttons) waits
+# until the next day so the first morning is one letter from Alix, not two.
+FOUNDER_CHECKIN_DELAY = timedelta(hours=2)
+FOUNDER_CHECKIN_EMAIL2_EXTRA = timedelta(hours=24)
+FOUNDER_CHECKIN_CAMPAIGN = 'founder_checkin'
+FOUNDER_CHECKIN_EPISODE = 'v1'
 EMAIL10_DELAY = timedelta(hours=2)
 EMAIL11_DELAY = timedelta(hours=12)
 EMAIL12_DELAY = timedelta(hours=2)
@@ -98,6 +109,20 @@ def catchup_email_enabled() -> bool:
     onboarding is on."""
     try:
         return (os.environ.get('CRM_CATCHUP_EMAIL_ENABLED') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
+def founder_checkin_enabled() -> bool:
+    """Widen Alix's digest-1 / digest-5 notes to new onboarding customers.
+    Default OFF. 2.0 live-path accounts get the notes without this flag
+    (ONESHOT_DIGEST_ENABLED + LIVE_ALLOWLIST). Rollback = unset. Exempt
+    from CRM_EMAILS_PAUSED. Sunset: retire once 2.0 is fleet and this is
+    the only first-week human path, or keep as a never-send kill switch
+    by also stopping the live-path branch."""
+    try:
+        return (os.environ.get('FOUNDER_CHECKIN_ENABLED') or '').strip().lower() in (
             '1', 'true', 'yes', 'on')
     except Exception:
         return False
@@ -173,7 +198,8 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
                     episode_id: str, trigger: str, subject: str,
                     html_body: str, text_body: str,
                     sender: Callable = None,
-                    now: datetime = None) -> str:
+                    now: datetime = None,
+                    from_name: str = None) -> str:
     """Claim the unique row, send, stamp provider id. Duplicate claims skip."""
     created = (now or _now()).isoformat()
     if not record_send(db, user, campaign, step, episode_id=episode_id,
@@ -186,7 +212,7 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
     html_body = _with_unsubscribe_footer(html_body, unsub_url)
     text_body = (text_body or '') + f"\n\nUnsubscribe: {unsub_url}\n"
     try:
-        result = sender(
+        send_kwargs = dict(
             to=user['email'],
             subject=subject,
             html_body=html_body,
@@ -197,6 +223,9 @@ def _send_lifecycle(db, user: dict, campaign: str, step: str, *,
             },
             idempotency_key=f"lc:{user['id']}:{campaign}:{step}:{episode_id}",
         )
+        if from_name:
+            send_kwargs['from_name'] = from_name
+        result = sender(**send_kwargs)
         provider_id = None
         if isinstance(result, dict):
             provider_id = result.get('id')
@@ -1114,6 +1143,145 @@ def _send_onboard_step(db, user, step, trigger, builder, sender, now) -> str:
         text_body=built['text_body'], sender=sender, now=now)
 
 
+def founder_checkin_applies(user: dict) -> bool:
+    """2.0 live-path accounts, or new onboarding customers when the
+    widen flag is on. Never the old pause cohort (no onboarding_completed_at,
+    not on LIVE_ALLOWLIST)."""
+    if not user or not user.get('email'):
+        return False
+    if _disconnected(user) or user.get('digests_stopped_at'):
+        return False
+    if user.get('email_unsubscribed_at'):
+        return False
+    try:
+        import oneshot_digest
+        if oneshot_digest.user_on_live_path(user.get('email')):
+            return True
+    except Exception:
+        pass
+    return bool(founder_checkin_enabled() and user.get('onboarding_completed_at'))
+
+
+def _local_ymd(user: dict, now: datetime = None) -> str:
+    import pytz
+    now = now or _now()
+    if now.tzinfo is None:
+        now_utc = pytz.utc.localize(now)
+    else:
+        now_utc = now
+    tz_name = (user.get('timezone') or 'America/New_York').strip()
+    try:
+        local = now_utc.astimezone(pytz.timezone(tz_name))
+    except Exception:
+        local = now_utc.astimezone(pytz.timezone('America/New_York'))
+    return local.strftime('%Y-%m-%d')
+
+
+def note_founder_checkin_digest(db, user: dict, now: datetime = None) -> str:
+    """One tick per local send-day. Call after a successful digest send.
+    Does not email. Fail-open."""
+    now = now or _now()
+    try:
+        if not founder_checkin_applies(user):
+            return 'skipped'
+        day = _local_ymd(user, now)
+        if already_sent(db, user['id'], FOUNDER_CHECKIN_CAMPAIGN,
+                        'digest_day', day):
+            return 'duplicate'
+        ok = record_send(
+            db, user, FOUNDER_CHECKIN_CAMPAIGN, 'digest_day',
+            episode_id=day, trigger='digest_sent',
+            send_status='sent', eligibility='tick',
+            created_at=now.isoformat())
+        return 'ticked' if ok else 'duplicate'
+    except Exception as e:
+        print(f"[founder-checkin] tick skipped {user.get('email')}: {e}")
+        return 'error'
+
+
+def build_founder_checkin_email(step: str, unsub_url: str = None) -> dict:
+    """Founder-approved check-in copy. No 'I read your briefing'."""
+    from drip_emails import _branded_shell, _para, _signoff_alix
+    if step == 'digest_5':
+        subject = 'Checking in from Alix'
+        paras = [
+            "Quick check-in. Anything look off this week?",
+            "Let me know and we'll fix it.",
+        ]
+        text = (
+            "Quick check-in. Anything look off this week?\n\n"
+            "Let me know and we'll fix it.\n\n"
+            "Alix"
+        )
+        content = (
+            _para(paras[0])
+            + _para(paras[1])
+            + _signoff_alix()
+        )
+    else:
+        subject = 'A note from Alix at DailyNest'
+        paras = [
+            "Hey, it's Alix, founder of DailyNest. I wanted to check in.",
+            "If a name is wrong or something doesn't look right, reply here and we'll fix it.",
+            "Thanks for trying it out.",
+        ]
+        text = (
+            "Hey, it's Alix, founder of DailyNest. I wanted to check in. "
+            "If a name is wrong or something doesn't look right, reply here "
+            "and we'll fix it. Thanks for trying it out."
+        )
+        content = ''.join(_para(p) for p in paras)
+    return {
+        'subject': subject,
+        'html_body': _branded_shell(content, unsubscribe_url=unsub_url),
+        'text_body': text,
+    }
+
+
+def _send_founder_checkin_step(db, user: dict, step: str, trigger: str,
+                               sender=None, now: datetime = None) -> str:
+    from email_service import signed_unsubscribe_url
+    unsub = signed_unsubscribe_url(user['id'])
+    built = build_founder_checkin_email(step, unsub_url=unsub)
+    return _send_lifecycle(
+        db, user, FOUNDER_CHECKIN_CAMPAIGN, step,
+        episode_id=FOUNDER_CHECKIN_EPISODE, trigger=trigger,
+        subject=built['subject'], html_body=built['html_body'],
+        text_body=built['text_body'], sender=sender, now=now,
+        from_name='Alix at DailyNest')
+
+
+def process_founder_checkin(db, now: datetime = None, sender=None) -> dict:
+    """Digest 1 note +2h, digest 5 note +2h after the fifth tick.
+    No catch-up: ticks only exist for sends after this shipped."""
+    counts = {}
+    now = now or _now()
+    for user in db.get_active_users():
+        if not founder_checkin_applies(user):
+            continue
+        ticks = db.list_lifecycle_sends(
+            user['id'], FOUNDER_CHECKIN_CAMPAIGN, 'digest_day')
+        if (len(ticks) >= 1
+                and not already_sent(db, user['id'], FOUNDER_CHECKIN_CAMPAIGN,
+                                     'digest_1', FOUNDER_CHECKIN_EPISODE)):
+            t0 = _parse_dt(ticks[0].get('created_at'))
+            if t0 and (now - t0) >= FOUNDER_CHECKIN_DELAY:
+                out = _send_founder_checkin_step(
+                    db, user, 'digest_1', 'digest_1_plus_2h',
+                    sender=sender, now=now)
+                counts[out] = counts.get(out, 0) + 1
+        if (len(ticks) >= 5
+                and not already_sent(db, user['id'], FOUNDER_CHECKIN_CAMPAIGN,
+                                     'digest_5', FOUNDER_CHECKIN_EPISODE)):
+            t4 = _parse_dt(ticks[4].get('created_at'))
+            if t4 and (now - t4) >= FOUNDER_CHECKIN_DELAY:
+                out = _send_founder_checkin_step(
+                    db, user, 'digest_5', 'digest_5_plus_2h',
+                    sender=sender, now=now)
+                counts[out] = counts.get(out, 0) + 1
+    return counts
+
+
 def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
     """Emails 2–5 for users who completed onboarding after this shipped
     (onboarding_completed_at set). Email 1 is hook-only, never backfilled."""
@@ -1132,7 +1300,12 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
             # the new-customer clock.
             continue
         first = _first_digest_at(db, user['id'])
-        if first and (now - first) >= EMAIL2_DELAY:
+        email2_delay = EMAIL2_DELAY
+        if founder_checkin_applies(user):
+            # Digest-1 Alix note uses the +2h window. Buttons email waits
+            # until the next day so they never share a morning.
+            email2_delay = EMAIL2_DELAY + FOUNDER_CHECKIN_EMAIL2_EXTRA
+        if first and (now - first) >= email2_delay:
             if not already_sent(db, user['id'], 'onboarding', 'onboard_2', ONBOARD_EPISODE):
                 out = _send_onboard_step(
                     db, user, 'onboard_2', 'first_briefing_plus_2h',
@@ -1156,10 +1329,16 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
                 counts[out] = counts.get(out, 0) + 1
         if (now - clock) >= EMAIL5_DELAY:
             if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                out = _send_onboard_step(
-                    db, user, 'onboard_5', 'onboarding_plus_16d',
-                    build_checkup_email, sender, now)
-                counts[out] = counts.get(out, 0) + 1
+                checkin5 = last_sent_at(
+                    db, user['id'], FOUNDER_CHECKIN_CAMPAIGN, 'digest_5',
+                    FOUNDER_CHECKIN_EPISODE)
+                if checkin5 and (now - checkin5) < timedelta(hours=48):
+                    pass
+                else:
+                    out = _send_onboard_step(
+                        db, user, 'onboard_5', 'onboarding_plus_16d',
+                        build_checkup_email, sender, now)
+                    counts[out] = counts.get(out, 0) + 1
     return counts
 
 
@@ -1231,10 +1410,16 @@ def process_catchup(db, now: datetime = None, sender=None) -> dict:
                 sent[out] = sent.get(out, 0) + 1
         if (now - sent6) >= EMAIL5_DELAY:
             if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                out = _send_onboard_step(
-                    db, user, 'onboard_5', 'catchup_plus_16d',
-                    build_checkup_email, sender, now)
-                sent[out] = sent.get(out, 0) + 1
+                checkin5 = last_sent_at(
+                    db, user['id'], FOUNDER_CHECKIN_CAMPAIGN, 'digest_5',
+                    FOUNDER_CHECKIN_EPISODE)
+                if checkin5 and (now - checkin5) < timedelta(hours=48):
+                    pass
+                else:
+                    out = _send_onboard_step(
+                        db, user, 'onboard_5', 'catchup_plus_16d',
+                        build_checkup_email, sender, now)
+                    sent[out] = sent.get(out, 0) + 1
     sent['dry_run'] = 0
     return sent
 
@@ -1293,14 +1478,18 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
 
 
 def process_onboarding_lifecycle(db=None, now: datetime = None, sender=None) -> dict:
-    """Hourly bundle for session 4. Dark until CRM_ONBOARDING_LIFECYCLE_ENABLED."""
-    if not onboarding_lifecycle_enabled():
-        return {'skipped_disabled': True}
+    """Hourly bundle: Alix check-in (always, cheap no-op if nobody is due)
+    plus session-4 CRM when CRM_ONBOARDING_LIFECYCLE_ENABLED."""
     from database import Database
     db = db or Database()
     now = now or _now()
-    return {
-        'tips': process_onboarding_tips(db, now=now, sender=sender),
-        'catchup': process_catchup(db, now=now, sender=sender),
-        'incomplete': process_incomplete_signup(db, now=now, sender=sender),
+    out = {
+        'founder_checkin': process_founder_checkin(db, now=now, sender=sender),
     }
+    if not onboarding_lifecycle_enabled():
+        out['skipped_disabled'] = True
+        return out
+    out['tips'] = process_onboarding_tips(db, now=now, sender=sender)
+    out['catchup'] = process_catchup(db, now=now, sender=sender)
+    out['incomplete'] = process_incomplete_signup(db, now=now, sender=sender)
+    return out
