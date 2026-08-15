@@ -632,37 +632,40 @@ def _run_boot_lane_queues(label='boot'):
 # _send_held_digest_snapshot, ...) resolve lazily at call time and may
 # stay where they are.
 def _release_expired_review_holds():
-    """Timeout half of SEND_HOLD_FOR_REVIEW (2026-08-14): send every
-    'manual_review_hold' row older than its timeout using the EXACT held
-    snapshot, then mark it released. Approval releases earlier via the
-    existing one-click endpoints. Runs from an interval job; never raises.
-    Safety-gate holds (other reasons) are untouched - they keep their
-    founder-alert + auto-rerun semantics."""
+    """SEND_HOLD_FOR_REVIEW queue job (doorbell + timeout).
+
+    1. Email the founder every unannounced hold still inside the window
+       (the doorbell the 2026-08-15 7am wave did not have).
+    2. Send every 'manual_review_hold' row older than its timeout using
+       the EXACT held snapshot, then mark it released, and say so if
+       nobody looked. Approval still releases earlier via the one-click
+       endpoints. Runs from an interval job; never raises. Safety-gate
+       holds (other reasons) are untouched.
+    """
     try:
         from datetime import datetime as _dt, timedelta as _td
+        import send_hold_review as _shr
         db = Database()
+        try:
+            _shr.notify_roster(db)
+        except Exception as _dbell_err:  # noqa: BLE001
+            print(f"[send-hold] doorbell call failed (non-fatal): {_dbell_err}")
         rows = db.list_held_digests(status='held', limit=200) or []
-        try:
-            t_norm = int(os.environ.get('SEND_HOLD_TIMEOUT_MINUTES') or 45)
-        except (TypeError, ValueError):
-            t_norm = 45
-        try:
-            t_first = int(os.environ.get('SEND_HOLD_FIRST_TIMEOUT_MINUTES') or 10)
-        except (TypeError, ValueError):
-            t_first = 10
+        t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0
+        timed_out = []
         for row in rows:
             reason = (row.get('reasons') or '')
-            if not reason.startswith('manual_review_hold'):
+            if not _shr.is_manual_review_hold(reason):
                 continue
             try:
                 created = _dt.fromisoformat(
                     str(row.get('created_at'))[:19])
             except (TypeError, ValueError):
                 continue
-            _kind = reason.split('|', 1)[0]
-            timeout = t_first if _kind.endswith(':first') else t_norm
+            timeout = _shr.timeout_minutes(reason, t_norm=t_norm,
+                                           t_first=t_first)
             if now - created < _td(minutes=timeout):
                 continue
             hold = db.get_held_digest(row['id'])
@@ -683,6 +686,7 @@ def _release_expired_review_holds():
                 db.update_held_digest_status(hold['id'], 'released')
                 _write_history_for_released_hold(db, hold)
                 released += 1
+                timed_out.append(hold)
                 print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
                       f"{timeout}m - sent to {sent}"
                       + (f" (errors: {errors})" if errors else ""))
@@ -691,6 +695,11 @@ def _release_expired_review_holds():
                       f"FAILED for every recipient: {errors}")
         if released:
             print(f"[send-hold] releaser pass sent {released} digest(s)")
+            try:
+                _shr.notify_timeout_unreviewed(timed_out)
+            except Exception as _to_err:  # noqa: BLE001
+                print(f"[send-hold] unreviewed-timeout alert call failed "
+                      f"(non-fatal): {_to_err}")
     except Exception as e:  # noqa: BLE001 - the releaser must never crash
         print(f"[send-hold] releaser pass failed (non-fatal): {e}")
 
@@ -820,18 +829,18 @@ def _start_scheduler():
         )
         print("[Scheduler] Drip email processor started (every 15 min)")
 
-        # SEND_HOLD_FOR_REVIEW releaser (2026-08-14 interim manual-review
-        # week): sends parked digests whose approval window timed out. Cheap
-        # no-op when the flag is off (no manual_review_hold rows exist).
+        # SEND_HOLD_FOR_REVIEW queue (doorbell + timeout). 1 min so a
+        # wave's roster email lands while there is still time to look.
+        # Cheap no-op when the flag is off (no manual_review_hold rows).
         scheduler.scheduler.add_job(
             func=_threaded(_release_expired_review_holds,
                            'send_hold_releaser'),
-            trigger=IntervalTrigger(minutes=5),
+            trigger=IntervalTrigger(minutes=1),
             id='send_hold_releaser',
             name='Send-hold review releaser',
             replace_existing=True
         )
-        print("[Scheduler] Send-hold review releaser started (every 5 min)")
+        print("[Scheduler] Send-hold review releaser started (every 1 min)")
 
         # Abandoned-billing follow-up: hourly check, one-shot send per user.
         scheduler.scheduler.add_job(
@@ -40703,9 +40712,12 @@ _KNOWN_FLAGS = (
     #     (founder, 2026-08-14): every rendered digest parks in held_digests
     #     and sends on one-click approval or on timeout
     #     (SEND_HOLD_TIMEOUT_MINUTES default 45; first digests
-    #     SEND_HOLD_FIRST_TIMEOUT_MINUTES default 10). Review queue:
-    #     /admin/send-hold. SUNSET: delete with the manual-review runbook
-    #     when the new architecture is live for all users.
+    #     SEND_HOLD_FIRST_TIMEOUT_MINUTES default 10). Doorbell: first park
+    #     of a wave emails the founder immediately; a roster with RELEASE
+    #     links follows within a minute. Timeout send also emails
+    #     "sent without a human look." Review queue: /admin/send-hold.
+    #     SUNSET: delete with the manual-review runbook when the new
+    #     architecture is live for all users.
     ('SEND_HOLD_FOR_REVIEW_ENABLED', 'bool', None),
     #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
     #     (ai_health.is_hard_capped): classifier defers failed batches
@@ -40748,6 +40760,18 @@ _KNOWN_FLAGS = (
     #     this is the only first-week human path, or keep as a never-send
     #     kill switch.
     ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
+    #   CHECK_RUBRIC_ENABLED — the 2.0 check call returns named classes
+    #     with per-class ACTIONS instead of one flat "flag" list where
+    #     every finding meant hide. wrong_kid RELABELS (blank pill, row
+    #     survives) instead of deleting a real kid's event; duplicate
+    #     folds the twin to the Hidden footer keeping a survivor;
+    #     marketing/adult/civic/stale hide recoverably; date_suspect
+    #     keeps the row and drops the date; an unknown class is
+    #     report-only. Roster carries grade+school so "wrong kid" is
+    #     answerable. Default OFF = the original prompt and shape.
+    #     SUNSET: retire once ON 2 clean weeks with no rise in
+    #     Hidden-footer recoveries, then delete the pre-rubric branch.
+    ('CHECK_RUBRIC_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.

@@ -1247,32 +1247,133 @@ def _log_oneshot_call(resp, caller, model, user_id):
         print(f'[oneshot] claude_usage log skipped: {e}')
 
 
+def check_rubric_enabled():
+    """Rubric check (classes + per-row actions + severity). Default OFF;
+    OFF keeps the original single-question prompt and hide-everything
+    shape byte-identical. Read at call time."""
+    return (os.environ.get('CHECK_RUBRIC_ENABLED') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+# Per-class actions. The action is the point: a flag is NOT a synonym for
+# "hide". Hiding a real event because we mislabelled the kid is the
+# cardinal sin (north-star-never-filter-plausible-kid-content), so
+# wrong_kid RELABELS and never removes. Every action below already has a
+# precedent in this codebase — nothing new is invented here.
+CHECK_ACTIONS = {
+    'wrong_kid': 'relabel',        # clue_attribution door-blank
+    'duplicate': 'fold',           # survivor renders, twin to Hidden footer
+    'marketing': 'hide',           # Hidden footer, recoverable
+    'adult': 'hide',
+    'civic': 'hide',
+    'stale': 'hide',
+    'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
+    'dismissed_returning': 'hide',
+    'systemic': 'hold',            # whole briefing looks wrong — park it
+}
+# Severity ladder the send-hold gate reads. 'severe' is the only verdict
+# that must not reach a customer without a human.
+CHECK_SEVERITY = {
+    'hold': 'severe', 'relabel': 'fixable', 'fold': 'fixable',
+    'undate': 'fixable', 'hide': 'fixable',
+}
+_CHECK_RUBRIC = (
+    "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
+    "                 including a grade or school that fits a different\n"
+    "                 registered kid, or a sibling swap.\n"
+    "  duplicate    — two rows are the same real-world event or task.\n"
+    "                 Name the one that should survive in `keep`.\n"
+    "  marketing    — a retailer/promotion, not the family's own activity.\n"
+    "  adult        — adult-only programming: worship services, galas,\n"
+    "                 fundraisers, staffing/nanny, parent-only groups.\n"
+    "  civic        — electoral/municipal content with no kid hook.\n"
+    "  stale        — already happened and nothing is left to do.\n"
+    "  date_suspect — the date looks invented or contradicts the source.\n"
+    "  dismissed_returning — parent already dismissed this.\n"
+    "  systemic     — the briefing as a whole looks wrong (mass wrong-kid,\n"
+    "                 mostly junk, empty when mail existed). Use sparingly.\n"
+)
+
+
 def run_check(parsed, children, today_iso, client, model, user_id=None,
               caller='oneshot_digest.check'):
-    """Cheap second call: flag lines a parent would object to. Fail-open
-    (empty flag list) if the call fails — the brief already exists."""
+    """Cheap second call over the whole briefing. Fail-open (empty flag
+    list) if the call fails — the brief already exists.
+
+    Returns a list of dicts. Legacy shape `{title, reason}` is preserved
+    so existing callers keep working; the rubric adds `cls`, `action`,
+    `severity`, `kind` and `idx`. `idx` is the row's index in its list —
+    title matching alone silently misses paraphrased or repeated titles.
+    """
+    rubric = check_rubric_enabled()
     try:
+        events = list(parsed.get('events') or [])
+        actions = list(parsed.get('action_items') or [])
         payload = {
             'summary': parsed.get('summary') or '',
-            'events': [{'title': e.get('title'), 'child': e.get('child'),
-                        'date': e.get('date')}
-                       for e in (parsed.get('events') or [])],
-            'action_items': [{'task': a.get('task'), 'child': a.get('child'),
+            'events': [{'idx': i, 'title': e.get('title'),
+                        'child': e.get('child'), 'date': e.get('date')}
+                       for i, e in enumerate(events)],
+            'action_items': [{'idx': i, 'task': a.get('task'),
+                              'child': a.get('child'),
                               'deadline': a.get('deadline')}
-                             for a in (parsed.get('action_items') or [])],
+                             for i, a in enumerate(actions)],
         }
+        if not rubric:
+            payload['events'] = [
+                {k: v for k, v in e.items() if k != 'idx'}
+                for e in payload['events']]
+            payload['action_items'] = [
+                {k: v for k, v in a.items() if k != 'idx'}
+                for a in payload['action_items']]
         kid_names = [c.get('name') for c in (children or []) if c.get('name')]
-        prompt = (
-            f"Today is {today_iso}. Kids: {', '.join(kid_names) or '(none)'}.\n"
-            "Flag any line a parent of THESE kids would object to seeing in "
-            "their daily kid briefing: wrong kid, adult/nanny/staffing, "
-            "marketing, civic/electoral, invented date, or a dismissed item "
-            "coming back.\n"
-            "Return STRICT JSON, nothing else: "
-            '{"flag": [{"title": str, "reason": str}]}\n'
-            "Empty flag list if clean.\n\n"
-            f"{json.dumps(payload)}"
-        )
+        if rubric:
+            # Names alone cannot answer "wrong kid". Grade and school are
+            # what catch the real cases ("5th Grade Celebration" sitting on
+            # a 1st grader; a sibling's school on the other sibling's row).
+            roster = []
+            for c in (children or []):
+                nm = (c.get('name') or '').strip()
+                if not nm:
+                    continue
+                bits = [nm]
+                for key, label in (('grade', 'grade'), ('school', 'school')):
+                    val = (c.get(key) or '').strip()
+                    if val:
+                        bits.append(f'{label} {val}')
+                roster.append(' — '.join(bits))
+            prompt = (
+                f"Today is {today_iso}.\n"
+                f"Registered kids:\n" +
+                ('\n'.join(f'  - {r}' for r in roster) or '  (none)') + "\n\n"
+                "You are checking one family's daily kid briefing before it "
+                "sends. Report every row that is wrong, by CLASS:\n"
+                + _CHECK_RUBRIC +
+                "\nRules: judge the WHOLE briefing at once — duplicates are "
+                "only visible that way. Do NOT report a row merely because "
+                "it is unfamiliar; report it because it is wrong. A row you "
+                "are unsure about is not a finding. Never use `systemic` for "
+                "one bad row.\n"
+                "Return STRICT JSON, nothing else:\n"
+                '{"flag": [{"kind": "event"|"action", "idx": int, '
+                '"title": str, "cls": str, "reason": str, '
+                '"keep": str|null}]}\n'
+                "Empty flag list if clean.\n\n"
+                f"{json.dumps(payload)}"
+            )
+        else:
+            prompt = (
+                f"Today is {today_iso}. Kids: "
+                f"{', '.join(kid_names) or '(none)'}.\n"
+                "Flag any line a parent of THESE kids would object to seeing "
+                "in their daily kid briefing: wrong kid, adult/nanny/staffing, "
+                "marketing, civic/electoral, invented date, or a dismissed "
+                "item coming back.\n"
+                "Return STRICT JSON, nothing else: "
+                '{"flag": [{"title": str, "reason": str}]}\n'
+                "Empty flag list if clean.\n\n"
+                f"{json.dumps(payload)}"
+            )
         resp = client.messages.create(
             **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
         )
@@ -1283,15 +1384,133 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             if not isinstance(item, dict):
                 continue
             title = (str(item.get('title') or '')).strip()
-            if title:
-                flags.append({
-                    'title': title,
-                    'reason': (str(item.get('reason') or '')).strip(),
+            if not title:
+                continue
+            flag = {
+                'title': title,
+                'reason': (str(item.get('reason') or '')).strip(),
+            }
+            if rubric:
+                cls = (str(item.get('cls') or '')).strip().lower()
+                # An unrecognised class must not silently become a hide.
+                # Unknown -> relabel-free, report-only: it is recorded and
+                # counted, and changes nothing.
+                action = CHECK_ACTIONS.get(cls, 'report')
+                flag.update({
+                    'cls': cls or 'unknown',
+                    'action': action,
+                    'severity': CHECK_SEVERITY.get(action, 'report'),
+                    'kind': (str(item.get('kind') or '')).strip().lower(),
+                    'idx': (item.get('idx')
+                            if isinstance(item.get('idx'), int) else None),
+                    'keep': (str(item.get('keep') or '')).strip() or None,
                 })
+            flags.append(flag)
+        if rubric and flags:
+            _counts = {}
+            for f in flags:
+                _counts[f.get('cls')] = _counts.get(f.get('cls'), 0) + 1
+            print(f'[check-rubric] uid={user_id} findings={len(flags)} '
+                  f'by_class={_counts}')
         return flags
     except Exception as e:
         print(f'[oneshot] check call failed (fail-open): {e}')
         return []
+
+
+def check_verdict(flags):
+    """'clean' | 'fixable' | 'severe' — what the send-hold gate reads.
+
+    Legacy flags (no severity) count as 'fixable': they are hides, which
+    is a recoverable action, not a reason to keep a customer waiting.
+    """
+    worst = 'clean'
+    for f in (flags or []):
+        sev = (f or {}).get('severity')
+        if sev is None:
+            sev = 'fixable'
+        if sev == 'severe':
+            return 'severe'
+        # 'report' is an unrecognised class: it changes nothing, but a
+        # briefing full of findings we could not classify is NOT clean.
+        if sev in ('fixable', 'report'):
+            worst = 'fixable'
+    return worst
+
+
+def apply_check_actions(parsed, flags):
+    """Apply non-hide rubric actions in place. Never removes a row —
+    removal is the `hide` path, which the existing hidden-flag filter
+    and persist_parsed already own (and which routes to the Hidden
+    footer, recoverably). Returns the count applied per action."""
+    applied = {}
+    if not flags:
+        return applied
+    events = list(parsed.get('events') or [])
+    actions = list(parsed.get('action_items') or [])
+
+    def _row(flag):
+        idx, kind = flag.get('idx'), (flag.get('kind') or '')
+        seq = events if kind == 'event' else actions if kind == 'action' else None
+        if seq is not None and isinstance(idx, int) and 0 <= idx < len(seq):
+            return seq[idx]
+        want = (flag.get('title') or '').strip()
+        for seq2, k in ((events, 'event'), (actions, 'action')):
+            for row in seq2:
+                if _titles_match(_item_title(row, k), want):
+                    return row
+        return None
+
+    def _survivor_exists(flag, twin):
+        """A fold may only hide a twin while at least one copy remains.
+        Never let a duplicate finding remove the last copy of an event."""
+        want = (flag.get('keep') or '').strip()
+        title = _item_title(twin, 'event' if twin in events else 'action')
+        for seq, k in ((events, 'event'), (actions, 'action')):
+            for row in seq:
+                if row is twin or _row_marked_hidden(row):
+                    continue
+                other = _item_title(row, k)
+                if want and _titles_match(other, want):
+                    return True
+                if not want and _titles_match(other, title):
+                    return True
+        return False
+
+    for flag in flags:
+        action = (flag or {}).get('action')
+        if action not in ('relabel', 'undate', 'hide', 'fold'):
+            continue
+        row = _row(flag)
+        if row is None:
+            continue
+        if action == 'relabel':
+            # Blank, never guess a replacement. A wrong pill becomes no
+            # pill; the row itself always survives.
+            row['child'] = ''
+            row['_check_relabelled'] = flag.get('reason') or 'wrong kid'
+        elif action == 'undate':
+            for key in ('date', 'deadline'):
+                if row.get(key):
+                    row[key] = None
+            row['_check_undated'] = flag.get('reason') or 'date not supported'
+        elif action == 'fold':
+            # The flagged row is the TWIN; `keep` names the survivor. The
+            # twin routes to the Hidden footer through the normal hide
+            # path, so a fold is recoverable, never a silent drop.
+            if not _survivor_exists(flag, row):
+                print('[check-rubric] fold skipped — would remove the last '
+                      f'copy of {_item_title(row, "event") or "row"!r}')
+                continue
+            row['_check_hidden'] = flag.get('reason') or 'duplicate'
+            flag['_resolved'] = True
+        elif action == 'hide':
+            # Resolved onto this exact row so a same-title sibling is not
+            # hidden with it.
+            row['_check_hidden'] = flag.get('reason') or 'check flagged'
+            flag['_resolved'] = True
+        applied[action] = applied.get(action, 0) + 1
+    return applied
 
 
 def _item_title(item, kind):
@@ -1631,15 +1850,59 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None):
     return parsed
 
 
+def _hides_only(flags):
+    """Flags whose action actually REMOVES the row.
+
+    A flag is not a synonym for a hide. Legacy flags carry no `action`
+    and stay hides (backward-compatible). Rubric flags only hide when
+    their class says so — a wrong_kid finding relabels, so letting it
+    through here would delete a real kid's event, which is the exact
+    cardinal sin the rubric exists to stop.
+
+    `fold` is deliberately NOT here: a duplicate is resolved per-ROW in
+    apply_check_actions (which can tell the twin from the survivor), not
+    by title — two twins share a title, so a title-matched hide would
+    remove BOTH and the event would vanish entirely.
+    """
+    out = []
+    for f in (flags or []):
+        action = (f or {}).get('action')
+        if action is None or action == 'hide':
+            out.append(f)
+    return out
+
+
+def _row_marked_hidden(row):
+    """True when apply_check_actions resolved a hide/fold onto THIS row.
+
+    Row-level and index-based, so it is exact where title matching is
+    not: repeated or paraphrased titles, and duplicate twins that share
+    a title by definition.
+    """
+    return bool(isinstance(row, dict) and row.get('_check_hidden'))
+
+
 def _title_is_flagged(title, flags):
     title = (title or '').strip()
     if not title or not flags:
         return False
-    for f in flags:
+    for f in _hides_only(flags):
+        # A flag already resolved onto a specific row is honored there,
+        # not here — otherwise a same-title sibling gets hidden too.
+        if f.get('_resolved'):
+            continue
         ft = (f.get('title') or '').strip()
         if ft and (_titles_match(title, ft) or title.lower() == ft.lower()):
             return True
     return False
+
+
+def _row_is_hidden(row, kind, flags):
+    """Single hide predicate for render + persist: row-level first, then
+    the legacy title match for flags that never resolved to a row."""
+    if _row_marked_hidden(row):
+        return True
+    return _title_is_flagged(_item_title(row, kind), flags)
 
 
 def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
@@ -1672,7 +1935,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 continue
             if hasattr(db, 'is_action_dismissed') and db.is_action_dismissed(action_id):
                 continue
-            if _title_is_flagged(task, hide_flags):
+            if _row_is_hidden(item, 'action', hide_flags):
                 try:
                     db.mark_action_hidden(user_id, action_id, 'oneshot_check')
                     hidden_ids.append(('action', action_id, task))
@@ -1707,7 +1970,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
             )
             if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
                 continue
-            if _title_is_flagged(title, hide_flags):
+            if _row_is_hidden(item, 'event', hide_flags):
                 try:
                     db.mark_event_hidden(user_id, event_id, 'oneshot_check')
                     hidden_ids.append(('event', event_id, title))
@@ -1875,6 +2138,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 hide_flags = list(hide_flags or []) + extra
             parsed['_first_double_check'] = extra
         parsed['_check_flags'] = hide_flags
+        # Rubric actions that are NOT hides (relabel a wrong pill, drop an
+        # unsupported date) apply to the rows themselves before persist or
+        # render. No-op when the rubric flag is off.
+        try:
+            _acted = apply_check_actions(parsed, hide_flags)
+            if _acted:
+                print(f'[check-rubric] uid={user_id} applied={_acted}')
+            parsed['_check_actions'] = _acted
+            parsed['_check_verdict'] = check_verdict(hide_flags)
+        except Exception as _ca_e:
+            print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
 
         if persist:
             parsed = persist_parsed(
@@ -1886,10 +2160,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if hide_flags:
                 parsed['events'] = [
                     e for e in (parsed.get('events') or [])
-                    if not _title_is_flagged(_item_title(e, 'event'), hide_flags)]
+                    if not _row_is_hidden(e, 'event', hide_flags)]
                 parsed['action_items'] = [
                     a for a in (parsed.get('action_items') or [])
-                    if not _title_is_flagged(_item_title(a, 'action'), hide_flags)]
+                    if not _row_is_hidden(a, 'action', hide_flags)]
             parsed = _stub_render_urls(parsed)
 
         return parsed
