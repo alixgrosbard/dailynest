@@ -310,3 +310,73 @@ date; this morning's digest should show 9/10 in Coming Up, not 9/21.
 `c78c49e`. One deploy of this branch on current `main` is the batched
 restart. Do not check out that SHA — it would drop synagogue, 7am
 layout, See email, May 1, and the founder check-in.
+
+---
+
+## Addendum — founder review of `6572f54`, 2026-08-15
+
+Two requirements the first build does not cover. Both founder-stated.
+
+### C. Coverage means EVERY school, whatever the format
+
+"Just making sure we have the school calendar for every school.
+Whether it's been sent in a PDF or not." (founder, 2026-08-15)
+
+`6572f54` ingests ICS feeds and hand-entered date lists. Schools mail
+calendar **PDFs** constantly, and ECFS itself is currently a hardcoded
+preset — so the automatic path has not yet succeeded against any real
+school. Close both:
+
+1. **PDF / attachment ingest** (`school_calendar.ingest_document`):
+   reuse `link_fetcher` (already extracts attachment + linked-PDF text
+   elsewhere — do NOT write a second extractor). Given a school key and
+   a PDF's text, one Claude call returns the SAME shape `apply_dates`
+   already takes: `[{date, end_date?, title, kind}]`. `source='pdf'`.
+   Ambiguous year → resolve against the school year in progress, and
+   drop any row whose date cannot be resolved rather than guessing.
+2. **Discovery finds those PDFs**: extend `/admin/school-calendar/discover`
+   to also match attachments and linked PDFs whose filename or link
+   text hits `calendar|school year|important dates|year at a glance`.
+   A hit becomes a `needs_user` candidate with its extracted dates
+   previewed, never auto-applied.
+3. **Work the ledger, don't just print it**: `coverage?...&sweep=1` runs
+   discovery + site-probe for every uncovered school in one pass and
+   reports per-school outcome (found feed / found PDF / nothing —
+   needs a human). The remaining "nothing" rows are the concierge
+   worklist, and that list should shrink weekly, not sit.
+4. **Prove the general path before trusting it**: at least one school
+   other than the ECFS preset must reach `active` through fetch or PDF
+   ingest. Until then coverage is one hand-typed calendar, not a system.
+
+### D. Say it at the top of her email
+
+"Add to the top of the user's email that we have their school calendar
+and made sure to input any days off or other major events they need to
+take action for." (founder, 2026-08-15)
+
+`_v2_school_calendar_assurance(parsed_data)` in `digest_sender.py`,
+rendered above the conflict callout, oneshot path + flag only.
+
+**Deterministic, never model-written.** This line is a claim about our
+own coverage, so it is derived from stored state — an assurance the
+model could hallucinate is worse than no assurance at all.
+
+- Renders ONLY when the user's school resolves to an `active` calendar
+  carrying at least one structure date in the next 30 days.
+- Copy (BRAND.md voice — calm, contractions, no exclamation):
+  *"We've got Ethical Culture Fieldston's calendar. Two days off in
+  the next 30 days are below."* Count = structure kinds inside 30
+  days. Exactly one → "One day off". Multiple schools → name each.
+- Zero days off inside 30 but calendar active: *"We've got Ethical
+  Culture Fieldston's calendar. No days off in the next 30 days."*
+  Coverage is the reassurance; silence reads as "you forgot."
+- **No calendar → renders NOTHING.** Never "we couldn't find it" in
+  the digest. The nudge to upload stays where it already is (E),
+  in the footer.
+- Styling: eyebrow + one line, existing tokens. No new colors.
+- Tests: active-with-dates, active-zero-dates, no-calendar (empty),
+  multi-school, flag off byte-identical.
+
+**Sunset (C + D):** D retires when calendar coverage is universal
+enough that saying it is no longer news — revisit at fleet. C does not
+retire; it is the ingest surface.
