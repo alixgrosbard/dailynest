@@ -629,6 +629,8 @@ Rules:
    dates in titles.
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it. Prefer the most recent, most complete version.
+   Same-day picnic from two school emails (Welcome Picnic + Link Family
+   picnic) is one event. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.

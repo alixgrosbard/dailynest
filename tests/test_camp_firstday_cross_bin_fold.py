@@ -429,6 +429,139 @@ def test_camp_display_name_prefers_the_full_name():
     assert lg.camp_display_name("summer camp drop-off") is None
 
 
+def _elite_cluster():
+    """Alix 2026-08-15: Lucie's Elite Gymnastics items, folded under
+    'Camp Ramapo: camp prep' because she is enrolled at Ramapo."""
+    return [
+        {
+            "row": {
+                "title": "NYC Elite Gymnastics: Shining Starz class begins",
+                "child": "Lucie",
+                "description": (
+                    "Tuesdays 4:30–5:20 PM; currently on waitlist, "
+                    "confirm enrollment status before this date."
+                ),
+                "source_sender": (
+                    "NYC Elite Gymnastics <info@nycelitegym.com>"
+                ),
+            },
+            "text": "NYC Elite Gymnastics: Shining Starz class begins",
+            "desc": (
+                "Tuesdays 4:30–5:20 PM; currently on waitlist, "
+                "confirm enrollment status before this date."
+            ),
+            "kind": "event",
+            "domain": None,
+        },
+        {
+            "row": {
+                "task": (
+                    "Monitor Lucie's waitlist status for NYC Elite "
+                    "Gymnastics Shining Starz"
+                ),
+                "child": "Lucie",
+            },
+            "text": (
+                "Monitor Lucie's waitlist status for NYC Elite "
+                "Gymnastics Shining Starz"
+            ),
+            "desc": "",
+            "kind": "action",
+            "domain": None,
+        },
+        {
+            "row": {
+                "task": (
+                    "Accept NYC Elite required policies for fall gymnastics"
+                ),
+                "child": "Lucie",
+            },
+            "text": (
+                "Accept NYC Elite required policies for fall gymnastics"
+            ),
+            "desc": "",
+            "kind": "action",
+            "domain": None,
+        },
+    ]
+
+
+def _generic_prep_cluster():
+    return [
+        {
+            "row": {
+                "task": "Pack 2 towels in a disposable bag",
+                "child": "Lucie",
+                "description": "",
+            },
+            "text": "Pack 2 towels in a disposable bag",
+            "desc": "",
+            "kind": "action",
+            "domain": None,
+        },
+        {
+            "row": {
+                "task": "Label ALL of your child's belongings",
+                "child": "Lucie",
+            },
+            "text": "Label ALL of your child's belongings",
+            "desc": "",
+            "kind": "action",
+            "domain": None,
+        },
+    ]
+
+
+def test_registered_camp_does_not_rename_elite_cluster(camp_db):
+    db, uid = camp_db
+    db.add_child(uid, "Lucie", camp="Camp Ramapo")
+    s = _sender(db, uid)
+    name = s._v2_camp_cluster_display_name(_elite_cluster())
+    assert name is None or "ramapo" not in name.lower(), name
+    blob = (name or "").lower()
+    assert "ramapo" not in blob
+
+
+def test_registered_camp_still_names_nameless_prep(camp_db):
+    db, uid = camp_db
+    db.add_child(uid, "Lucie", camp="Camp Ramapo")
+    s = _sender(db, uid)
+    assert s._v2_camp_cluster_display_name(_generic_prep_cluster()) == (
+        "Camp Ramapo"
+    )
+
+
+def test_elite_fold_never_promotes_to_ramapo_camp_prep(camp_db):
+    db, uid = camp_db
+    db.add_child(uid, "Lucie", camp="Camp Ramapo")
+    s = _sender(db, uid)
+    date = "2026-09-01"
+    events = [{
+        "title": "NYC Elite Gymnastics: Shining Starz class begins",
+        "description": (
+            "Tuesdays 4:30–5:20 PM; currently on waitlist, "
+            "confirm enrollment status before this date."
+        ),
+        "child": "Lucie", "date": date, "gmail_id": "e-elite",
+        "event_id": "ev-elite",
+        "source_sender": "NYC Elite Gymnastics <info@nycelitegym.com>",
+    }]
+    actions = [
+        {"task": "Monitor Lucie's waitlist status for NYC Elite Gymnastics Shining Starz",
+         "child": "Lucie", "deadline": date, "gmail_id": "e-wl",
+         "_action_id": "a-wl"},
+        {"task": "Accept NYC Elite required policies for fall gymnastics",
+         "child": "Lucie", "deadline": date, "gmail_id": "e-pol",
+         "_action_id": "a-pol"},
+    ]
+    oa, oe = s._v2_fold_camp_firstday_cross_bin(actions, events)
+    titles = [e.get("title") or "" for e in oe]
+    titles += [a.get("task") or a.get("title") or "" for a in oa]
+    blob = " | ".join(titles)
+    assert "Camp Ramapo: camp prep" not in blob, blob
+    assert "Ramapo" not in blob, blob
+
+
 def test_near_identical_instruction_dedupe():
     assert lg.instructions_near_identical(A6, FL_BATHING)
     assert lg.instructions_near_identical(
