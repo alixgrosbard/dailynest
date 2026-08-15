@@ -11683,6 +11683,51 @@ class DigestSender:
             print(f"[v2 honoree-fold] skipped (non-fatal): {_fe}")
             return actions, events
 
+    @staticmethod
+    def _cluster_conflicts_with_registered_camp(cluster, registered):
+        """True when this cluster is about a different org than `registered`.
+
+        Alix 2026-08-15: Lucie's Elite Gymnastics / Shining Starz items
+        rendered under "Camp Ramapo: camp prep" because she is enrolled at
+        Ramapo. Registered camp is a FILL for nameless camp prep, not a
+        rename of a cluster that already names another program.
+        """
+        import logistics_grouping as _lg
+        registered = (registered or '').strip()
+        if not registered:
+            return False
+        reg_toks = _lg.camp_name_tokens(registered)
+        texts = []
+        for r in cluster or []:
+            texts.append(r.get('text') or '')
+            texts.append(r.get('desc') or '')
+            row = r.get('row') or {}
+            texts.append(row.get('source_sender') or '')
+            texts.append(row.get('source_subject') or '')
+            texts.append(row.get('title') or '')
+            texts.append(row.get('task') or '')
+        cluster_toks = _lg.camp_name_tokens(*texts)
+        if reg_toks and (reg_toks & cluster_toks):
+            return False
+        if cluster_toks and not (reg_toks & cluster_toks):
+            return True
+        reg_l = registered.lower()
+        for t in texts:
+            if ':' not in (t or ''):
+                continue
+            prefix = t.split(':', 1)[0].strip()
+            if len(prefix.split()) < 2:
+                continue
+            if _lg.is_camp_firstday_prep(prefix) or _lg.is_first_day_claim(prefix):
+                continue
+            pl = prefix.lower()
+            if reg_l and (reg_l in pl or pl in reg_l):
+                continue
+            if reg_toks and any(tok in pl for tok in reg_toks):
+                continue
+            return True
+        return False
+
     def _v2_camp_cluster_display_name(self, cluster):
         """CHANGE 4 (2026-06-29): camp-name precedence for the structural camp
         fold (gate-ON only). Returns a clean camp name, or None — NEVER an
@@ -11690,7 +11735,8 @@ class DigestSender:
         nameless "camp prep". Precedence:
 
           1. Registered children.camp for the cluster's kid (clean), when a
-             single unambiguous registered camp resolves.
+             single unambiguous registered camp resolves AND the cluster
+             does not already name a different program.
           2. The dominant camp-sender DISPLAY name (the part before '<' of the
              cluster's most common camp_sender_key), validated to carry a camp
              token via link_fetcher._SENDER_DISPLAY_CAMP_RE, then cleaned
@@ -11726,7 +11772,10 @@ class DigestSender:
                             if cv:
                                 camps.add(cv)
                     if len(camps) == 1:
-                        return next(iter(camps))
+                        name = next(iter(camps))
+                        if not self._cluster_conflicts_with_registered_camp(
+                                cluster, name):
+                            return name
         except Exception:
             pass
         # ---- 2) dominant camp-sender display name ----
@@ -12263,10 +12312,19 @@ class DigestSender:
                         if _has_fd:
                             promoted_title = (f'First day of camp at {camp_name}'
                                               if camp_name else 'First day of camp')
-                        else:
+                        elif camp_name:
                             # Brand rule: NO em-dashes in customer copy. Use a colon.
-                            promoted_title = (f'{camp_name}: camp prep'
-                                              if camp_name else 'camp prep')
+                            promoted_title = f'{camp_name}: camp prep'
+                        elif _lg.is_camp_firstday_prep(
+                                ' '.join(m['text'] or '' for m in cluster),
+                                ' '.join(m['desc'] or '' for m in cluster
+                                         if m.get('desc'))):
+                            promoted_title = 'camp prep'
+                        else:
+                            # Cluster is not camp prep (Alix 2026-08-15:
+                            # Elite Gymnastics under a Ramapo camp-prep
+                            # heading). Keep the parent program title.
+                            promoted_title = p_title or 'camp prep'
                     else:
                         camp_name = _lg.camp_display_name(
                             *([m['text'] for m in cluster]

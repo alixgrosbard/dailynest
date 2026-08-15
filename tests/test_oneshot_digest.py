@@ -92,6 +92,10 @@ def test_prompt_includes_kids_date_and_rules():
     assert "'Family'" in prompt and "'Unknown'" in prompt
     assert 'STRICT JSON' in prompt
     assert 'Picture day is Friday August 21' in prompt
+    # Alix 2026-08-15: two school emails, one picnic. RSVP is a to-do,
+    # not a second calendar row.
+    assert 'one entry per real-world event' in prompt
+    assert 'Welcome Picnic' in prompt and 'Link Family' in prompt
 
 
 def test_prompt_trims_long_bodies():
