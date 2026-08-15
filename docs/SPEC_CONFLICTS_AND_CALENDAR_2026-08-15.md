@@ -361,21 +361,51 @@ rendered above the conflict callout, oneshot path + flag only.
 own coverage, so it is derived from stored state — an assurance the
 model could hallucinate is worse than no assurance at all.
 
-- Renders ONLY when the user's school resolves to an `active` calendar
-  carrying at least one structure date in the next 30 days.
-- Copy (BRAND.md voice — calm, contractions, no exclamation):
-  *"We've got Ethical Culture Fieldston's calendar. Two days off in
-  the next 30 days are below."* Count = structure kinds inside 30
-  days. Exactly one → "One day off". Multiple schools → name each.
-- Zero days off inside 30 but calendar active: *"We've got Ethical
-  Culture Fieldston's calendar. No days off in the next 30 days."*
-  Coverage is the reassurance; silence reads as "you forgot."
-- **No calendar → renders NOTHING.** Never "we couldn't find it" in
-  the digest. The nudge to upload stays where it already is (E),
-  in the footer.
+**Announced ONCE, then it only speaks when something changed**
+(founder, 2026-08-15: "do we send this once so the user knows we have
+it then never again?"). A static line pinned to the top of every
+digest trains her to skip that region — and that region is where the
+conflict callout lives, so a permanent assurance would cost us the
+more valuable feature. Three states:
+
+1. **Announcement (once per user per school).** First digest after
+   that school's calendar reaches `active` for her. Copy (BRAND.md
+   voice — calm, contractions, no exclamation): *"We've got Ethical
+   Culture Fieldston's calendar. Two days off in the next 30 days are
+   below."* Count = structure kinds inside 30 days; exactly one →
+   "One day off"; zero → *"...no days off in the next 30 days."*
+   Multiple schools → one line each, each announced on its own
+   activation. Stamped in a new `school_calendar_announcements`
+   (user_id, calendar_id, announced_at, UNIQUE(user_id, calendar_id))
+   so it cannot repeat — and so a NEW school (second kid, next
+   school year, re-activation after `error`) is a fresh "once."
+2. **Change notice (recurring, only on real deltas).** After the
+   announcement the line reports what moved, never itself. Diff each
+   refresh against stored rows for that calendar:
+   a date **added**, **removed**, or **moved**. Copy: *"Heads up —
+   the Nov 25 conference day moved to Dec 2."* / *"Ethical Culture
+   Fieldston added a closure: Fri Mar 5."* This is the highest-value
+   half of the feature and only we can do it: her own subscribed
+   calendar updates silently and she never sees the change. Diffing
+   requires keeping the prior value, so `apply_dates`/`refresh` must
+   record a change row rather than blind-upserting over it —
+   `school_calendar_changes(calendar_id, date, old_date, title,
+   change, detected_at, reported_at)`. Report each change once.
+3. **Steady state → renders NOTHING.** The days off are already in
+   Coming Up; the content is the proof we hold the calendar, so the
+   claim does not need repeating.
+
+- **No calendar → renders NOTHING**, in every state. Never "we
+  couldn't find it" in the digest. The nudge to upload stays where it
+  already is (E), in the footer.
+- The permanent, always-checkable "do we have your school's calendar"
+  answer belongs on the **dashboard**, not in the daily email — that
+  is where a static fact should live.
 - Styling: eyebrow + one line, existing tokens. No new colors.
-- Tests: active-with-dates, active-zero-dates, no-calendar (empty),
-  multi-school, flag off byte-identical.
+- Tests: first-digest announcement fires once and never again;
+  second school announces separately; date-move produces one change
+  notice and only one; unchanged refresh renders nothing;
+  no-calendar empty in all states; flag off byte-identical.
 
 **Sunset (C + D):** D retires when calendar coverage is universal
 enough that saying it is no longer news — revisit at fleet. C does not
