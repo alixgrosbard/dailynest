@@ -5351,6 +5351,14 @@ class DigestSender:
             "",
         ])
         try:
+            for _line in (self._school_calendar_assurance_lines(
+                    stamp_if_live=False) or []):
+                if _line:
+                    lines.append(_line)
+                    lines.append("")
+        except Exception as _sc_e:
+            print(f"[school-calendar] text-part skipped (non-fatal): {_sc_e}")
+        try:
             import conflict_heads_up as _ch_txt
             if (self._is_oneshot_render()
                     and _ch_txt.enabled_for(self._cached_user_email or '')):
@@ -20166,6 +20174,65 @@ class DigestSender:
             f'{rows_html}</div>'
         )
 
+    def _v2_school_calendar_assurance(self, parsed_data: dict) -> str:
+        """Once-per-school announcement, then only real calendar changes.
+
+        Deterministic from stored state — never model-written. Flag off,
+        no calendar, or steady state → ''. Shadows do not stamp.
+        """
+        lines = self._school_calendar_assurance_lines(stamp_if_live=True)
+        if not lines:
+            return ''
+        body = ''.join(
+            f'<p style="font-family:Nunito,sans-serif;font-weight:400;'
+            f'font-size:15px;line-height:1.5;color:#1A1A1F;'
+            f'margin:0 0 {8 if i < len(lines) - 1 else 0}px 0;">'
+            f'{_esc(line)}</p>'
+            for i, line in enumerate(lines)
+        )
+        return (
+            '<div style="margin:0 0 22px 0;">'
+            '<div style="font-family:Nunito,sans-serif;font-size:11px;'
+            'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            'text-transform:uppercase;margin:0 0 8px 0;">'
+            'School calendar</div>'
+            f'{body}</div>'
+        )
+
+    def _school_calendar_assurance_lines(self, stamp_if_live=False):
+        cached = getattr(self, '_cached_school_cal_assurance', None)
+        if cached is not None:
+            return cached
+        if not self._is_oneshot_render():
+            self._cached_school_cal_assurance = []
+            return []
+        try:
+            import school_calendar as _sc
+        except Exception:
+            self._cached_school_cal_assurance = []
+            return []
+        email = (self._cached_user_email or '')
+        if not _sc.enabled_for(email) or not self.db or not self.user_id:
+            self._cached_school_cal_assurance = []
+            return []
+        stamp = bool(
+            stamp_if_live
+            and getattr(self, '_oneshot_path', False)
+            and not getattr(self, '_oneshot_read_only', False))
+        try:
+            today_iso = self._v2_now_local().strftime('%Y-%m-%d')
+        except Exception:
+            from datetime import datetime as _dt_a
+            today_iso = _dt_a.now().strftime('%Y-%m-%d')
+        try:
+            lines = _sc.assurance_lines(
+                self.db, self.user_id, today_iso, stamp=stamp) or []
+        except Exception as e:
+            print('[school-calendar] assurance skipped (non-fatal): %s' % e)
+            lines = []
+        self._cached_school_cal_assurance = list(lines)
+        return self._cached_school_cal_assurance
+
     def _v2_conflict_callout(self, parsed_data: dict) -> str:
         """One pullquote above Today when Digest 2.0 reported a time overlap.
         Flag off or empty list → ''. Never has buttons (the rows below do)."""
@@ -23007,6 +23074,13 @@ class DigestSender:
                     sections.append(needs_you_html)
         except Exception as e:
             print(f"[Needs you] block render failed for user_id={self.user_id}: {e}")
+
+        try:
+            assurance_html = self._v2_school_calendar_assurance(parsed_data)
+            if assurance_html:
+                sections.append(assurance_html)
+        except Exception as e:
+            print(f"[school-calendar] assurance render skipped (non-fatal): {e}")
 
         try:
             conflict_html = self._v2_conflict_callout(parsed_data)

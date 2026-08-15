@@ -6458,6 +6458,110 @@ class PostgresDatabase:
             })
         return out
 
+    def list_user_ids_for_school(self, school_key_val: str):
+        key = (school_key_val or '').strip()
+        if not key:
+            return []
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT DISTINCT c.user_id, TRIM(c.school) AS school
+                  FROM children c
+                  JOIN users u ON u.id = c.user_id
+                 WHERE TRIM(COALESCE(c.school, '')) != ''
+                   AND u.is_active = 1
+            """)
+            rows = cursor.fetchall()
+        try:
+            import school_calendar as _sc
+        except Exception:
+            return []
+        out, seen = [], set()
+        for r in rows:
+            if _sc.school_key(r['school']) != key:
+                continue
+            uid = r['user_id']
+            if uid not in seen:
+                seen.add(uid)
+                out.append(uid)
+        return out
+
+    def insert_school_calendar_changes(self, calendar_id: int, changes) -> int:
+        n = 0
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            for ch in changes or []:
+                kind = (ch.get('change') or '').strip()
+                if kind not in ('added', 'removed', 'moved'):
+                    continue
+                date = (ch.get('date') or '')[:10] or None
+                old_date = (ch.get('old_date') or '')[:10] or None
+                title = (ch.get('title') or '').strip()
+                cursor.execute(
+                    """SELECT id FROM school_calendar_changes
+                        WHERE calendar_id = %s AND change = %s
+                          AND COALESCE(date,'') = COALESCE(%s, '')
+                          AND COALESCE(old_date,'') = COALESCE(%s, '')
+                          AND COALESCE(title,'') = COALESCE(%s, '')
+                          AND reported_at IS NULL
+                        LIMIT 1""",
+                    (calendar_id, kind, date, old_date, title))
+                if cursor.fetchone():
+                    continue
+                cursor.execute(
+                    """INSERT INTO school_calendar_changes
+                           (calendar_id, date, old_date, title, change)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    (calendar_id, date, old_date, title, kind))
+                n += 1
+        return n
+
+    def list_unreported_school_calendar_changes(self, calendar_id: int):
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                """SELECT * FROM school_calendar_changes
+                    WHERE calendar_id = %s AND reported_at IS NULL
+                    ORDER BY detected_at, id""",
+                (calendar_id,))
+            return [dict(r) for r in cursor.fetchall()]
+
+    def mark_school_calendar_changes_reported(self, ids):
+        ids = [int(i) for i in (ids or []) if i is not None]
+        if not ids:
+            return
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE school_calendar_changes SET reported_at = NOW() "
+                "WHERE id IN (%s)" % ','.join(['%s'] * len(ids)),
+                ids)
+
+    def school_calendar_announced(self, user_id: str, calendar_id: int) -> bool:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT 1 FROM school_calendar_announcements
+                    WHERE user_id = %s AND calendar_id = %s""",
+                (user_id, calendar_id))
+            return bool(cursor.fetchone())
+
+    def stamp_school_calendar_announcement(self, user_id: str, calendar_id: int):
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO school_calendar_announcements
+                       (user_id, calendar_id) VALUES (%s, %s)
+                   ON CONFLICT (user_id, calendar_id) DO NOTHING""",
+                (user_id, calendar_id))
+
+    def clear_school_calendar_announcements(self, calendar_id: int):
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM school_calendar_announcements WHERE calendar_id = %s",
+                (calendar_id,))
+
     def log_editor_action(self, user_id: str = None, user_email: str = None,
                           digest_history_id: int = None, item_kind: str = None,
                           item_id: str = None, action: str = '',

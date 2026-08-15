@@ -22321,6 +22321,8 @@ def admin_school_calendar_coverage():
     """Coverage ledger: every distinct children.school on active users.
 
     Usage: /admin/school-calendar/coverage?key=...
+           &sweep=1  run discovery+site-probe for every uncovered school
+           &execute=1 with sweep stores ICS-with-structure (PDF stays needs_user)
     """
     denied = _admin_key_or_404()
     if denied:
@@ -22329,13 +22331,22 @@ def admin_school_calendar_coverage():
     db = Database()
     rows = _sc.coverage_rows(db)
     uncovered = [r for r in rows if not r.get('covered')]
-    return jsonify({
+    payload = {
         'flag_on': _sc.school_calendar_spine_enabled(),
         'schools': rows,
         'n': len(rows),
         'covered': len(rows) - len(uncovered),
         'uncovered': uncovered,
-    })
+    }
+    if request.args.get('sweep', '') == '1':
+        execute = request.args.get('execute', '') == '1'
+        try:
+            limit = int(request.args.get('limit', '40'))
+        except (TypeError, ValueError):
+            limit = 40
+        payload['sweep'] = _sc.sweep_uncovered(
+            db, execute=execute, limit=limit)
+    return jsonify(payload)
 
 
 @app.route('/admin/school-calendar/set')
@@ -22471,12 +22482,12 @@ def admin_school_calendar_set_dates():
 
 @app.route('/admin/school-calendar/discover')
 def admin_school_calendar_discover():
-    """Site-probe common public ICS patterns. Email-body scan is optional.
+    """Site-probe ICS + calendar PDFs. Email-body scan is optional.
 
     Usage: /admin/school-calendar/discover?key=...&school=ecfs.org
            optional &domain=ecfs.org &user=EMAIL &days=90 &execute=1
     Site probe first. An ICS with no closure kinds is reported but not
-    stored as active (ECFS ?ical=1 is the events calendar, not closures).
+    stored as active. Calendar PDFs are previewed, never auto-applied.
     """
     denied = _admin_key_or_404()
     if denied:
@@ -22487,70 +22498,75 @@ def admin_school_calendar_discover():
     execute = request.args.get('execute', '') == '1'
     if not school and not domain:
         return {'error': 'missing school or domain'}, 400
-    domain = domain or school
-    if domain.startswith('http'):
-        from urllib.parse import urlparse as _urlparse
-        domain = (_urlparse(domain).hostname or domain)
-    probed_url, probed = _sc.probe_domain(domain)
-    structure = []
-    if probed and probed.ok:
-        structure = [e for e in (probed.events or [])
-                     if e.get('kind') in _sc.STRUCTURE_KINDS]
-    email_urls = []
+    user_id = None
     user_arg = (request.args.get('user') or '').strip()
     if user_arg:
-        try:
-            days = int(request.args.get('days', '90'))
-        except (TypeError, ValueError):
-            days = 90
-        days = max(1, min(days, 365))
         db = Database()
         user = db.get_user_by_email(user_arg) if '@' in user_arg else db.get_user(user_arg)
         if user:
-            cutoff = '-%s days' % days
-            with db._connection() as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    """SELECT subject, sender FROM processed_emails
-                        WHERE user_id = ?
-                          AND processed_at >= datetime('now', ?)
-                        ORDER BY processed_at DESC LIMIT 400""",
-                    (user['id'], cutoff))
-                for subj, sender in cur.fetchall():
-                    blob = '%s %s' % (subj or '', sender or '')
-                    for u in _sc.find_calendar_urls(blob):
-                        if u not in email_urls:
-                            email_urls.append(u)
-    payload = {
-        'school': school or domain,
-        'school_key': _sc.school_key(school or domain),
-        'domain': domain,
-        'site_probe_url': probed_url,
-        'site_probe_ok': bool(probed and probed.ok),
-        'site_probe_n': len(probed.events) if probed and probed.ok else 0,
-        'site_probe_n_structure': len(structure),
-        'site_probe_preview': (probed.events[:8] if probed and probed.ok else []),
-        'email_urls': email_urls[:20],
-        'execute': execute,
-        'note': (
-            'ECFS public ?ical=1 is the WordPress events feed, not academic '
-            'closures. Closures live on /ecfs-short-calendar/ — use '
-            'set-dates&preset=ecfs-2026-27.'
-        ),
-    }
+            user_id = user['id']
+    try:
+        days = int(request.args.get('days', '90'))
+    except (TypeError, ValueError):
+        days = 90
+    result = _sc.discover_school(
+        Database(), school or domain, domain=domain or None,
+        user_id=user_id, days=days, execute=execute)
     if not execute:
-        payload['dry'] = True
-        return jsonify(payload)
-    if probed and probed.ok and structure:
-        cal = _sc.apply_dates(
-            Database(), school or domain, school or domain,
-            probed.events, source='web', feed_url=probed_url)
-        payload['stored'] = True
-        payload['calendar'] = cal
-        return jsonify(payload)
-    payload['stored'] = False
-    payload['reason'] = (
-        'no_structure_kinds' if (probed and probed.ok) else 'no_ics')
+        result['dry'] = True
+        result['note'] = (
+            'Dry run — add &execute=1 to store an ICS with structure '
+            'kinds. PDFs stay needs_user until ingest-pdf&execute=1. '
+            'ECFS public ?ical=1 is the WordPress events feed, not '
+            'academic closures — use set-dates&preset=ecfs-2026-27.'
+        )
+    return jsonify(result)
+
+
+@app.route('/admin/school-calendar/ingest-pdf')
+def admin_school_calendar_ingest_pdf():
+    """Fetch a calendar PDF via link_fetcher and extract dates.
+
+    Usage: /admin/school-calendar/ingest-pdf?key=...&school=KEY&url=...
+           add &execute=1 to store (source=pdf) when structure kinds exist.
+    Dry default. Reuses link_fetcher — no second extractor.
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar as _sc
+    school = (request.args.get('school') or '').strip()
+    url = (request.args.get('url') or '').strip()
+    execute = request.args.get('execute', '') == '1'
+    if not school or not url:
+        return {'error': 'missing school or url'}, 400
+    text, outcome = _sc.fetch_document_text(url)
+    payload = {
+        'school': school,
+        'school_key': _sc.school_key(school),
+        'url': url,
+        'fetch': outcome,
+        'execute': execute,
+    }
+    if outcome != 'ok':
+        payload['stored'] = False
+        payload['error'] = outcome
+        return jsonify(payload), 400
+    result = _sc.ingest_document(
+        Database(), school, text, school_name=school,
+        source='pdf', apply=execute, feed_url=url)
+    payload.update({
+        'n': result.get('n'),
+        'n_structure': result.get('n_structure'),
+        'preview': (result.get('dates') or [])[:12],
+        'stored': result.get('applied'),
+        'calendar': result.get('calendar'),
+    })
+    if execute and not result.get('applied'):
+        payload['note'] = (
+            'PDF extracted but has no closure/structure kinds. Not marked active.')
+    elif not execute:
+        payload['note'] = 'dry run — add &execute=1 to store'
     return jsonify(payload)
 
 
@@ -40755,10 +40771,15 @@ _KNOWN_FLAGS = (
     #     and delete the flag.
     #   SCHOOL_CALENDAR_SPINE — published closures in Remember (60d) /
     #     Coming Up (30d notice). School-scoped shared rows. Admin:
-    #     /admin/school-calendar/coverage, /set, /set-dates, /discover.
-    #     SUNSET: widen to friendlies after 2 clean founder weeks, fleet
-    #     when the coverage ledger is green; flag retires when calendar
-    #     setup is a real onboarding surface.
+    #     /admin/school-calendar/coverage, /set, /set-dates, /discover,
+    #     /ingest-pdf. coverage?sweep=1 works the ledger. PDF ingest
+    #     reuses link_fetcher. Assurance line (Gap D) is once per user
+    #     per school, then silent unless the calendar changed.
+    #     SUNSET: D retires when coverage is universal (revisit at
+    #     fleet). C (PDF ingest) does not retire. Flag widens to
+    #     friendlies after 2 clean founder weeks, fleet when the
+    #     coverage ledger is green; flag retires when calendar setup
+    #     is a real onboarding surface.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
