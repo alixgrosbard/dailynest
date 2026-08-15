@@ -5,7 +5,10 @@
 This is the $20 bet: *class texts, flyers, and ParentSquare posts are
 not in Gmail — tell the truth, and make a screenshot the way in.*
 
-**Status:** scoped, not built. Do not implement until Alix says go.
+**Status:** HELD 2026-08-15. Founder: "Let's hold on this one."
+Do not implement. Do not flip a flag. Copy and customer-fit are
+unresolved (we only see a Gmail notification, never the post; Alix
+does not get ParentSquare mail). Spec stays as a parked plan.
 **Scope when built:** founder account first, Digest 2.0 only.
 **Roadmap:** [ParentSquare / class texts / flyers are not in Gmail](https://app.notion.com/p/3bd4f2f99ec581df8aa4e035c06f28d1)
 
