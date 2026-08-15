@@ -3473,6 +3473,10 @@ class DigestSender:
         # Digest 2.0 shadow/preview: HTML render must not mark_hidden on
         # the source account. Default off = customer sends unchanged.
         self._oneshot_read_only = False
+        # Digest 2.0 LIVE send (persist=True, real Hide / Did-it URLs).
+        # Shares render rules with shadows (60-day horizon, no 1.0 editor)
+        # via _is_oneshot_render. Default off.
+        self._oneshot_path = False
         # Tier-4 emergency COMPACT render flag (2026-06-12). False for every
         # normal render — set ONLY by _v2_compact_rerender_if_needed for the
         # one extra assembly pass when tiers 1-3 of the byte budget couldn't
@@ -7558,6 +7562,13 @@ class DigestSender:
         path. Treat every `if self._is_new_variant():` branch as customer-facing."""
         return getattr(self, '_render_variant', 'prod') == 'new'
 
+    def _is_oneshot_render(self) -> bool:
+        """2.0 shadow OR live 2.0. Same render rules (60-day horizon, skip
+        the 1.0 editor / today-safety / byte-trim) without dummy Hide links.
+        Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
+        return bool(getattr(self, '_oneshot_read_only', False)
+                    or getattr(self, '_oneshot_path', False))
+
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
         only ever applies on top of the new variant. Default OFF: every
@@ -8209,7 +8220,7 @@ class DigestSender:
             aid = str(a.get('_action_id') or a.get('item_id') or '').strip()
             marked = False
             if (self.db and self.user_id and aid
-                    and not getattr(self, '_oneshot_read_only', False)):
+                    and not self._is_oneshot_render()):
                 try:
                     marked = bool(self.db.mark_action_hidden(
                         self.user_id, aid, 'render_sanity'))
@@ -8261,7 +8272,7 @@ class DigestSender:
                       or e.get('event_id') or '').strip()
             marked = False
             if (self.db and self.user_id and eid
-                    and not getattr(self, '_oneshot_read_only', False)):
+                    and not self._is_oneshot_render()):
                 try:
                     marked = bool(self.db.mark_event_hidden(
                         self.user_id, eid, 'render_sanity'))
@@ -8988,7 +8999,7 @@ class DigestSender:
         # duplicate row. Triggered by Rachel Senio's 2026-05-17 digest.
         # 2.0 shadows: to-dos stay in the list, not nested under events as
         # a "To do:" line with the wrong buttons. Old engine unchanged.
-        if not getattr(self, '_oneshot_read_only', False):
+        if not self._is_oneshot_render():
             actions, events = self._v2_attach_brings_to_events(actions, events)
             # B-7/B-8: same idea but uses the parser-emitted
             # related_event_title field instead of word-overlap. Runs after
@@ -9083,7 +9094,7 @@ class DigestSender:
             _compress = (compress_after is not None
                          and _emit_counter['n'] >= compress_after
                          and self._is_new_variant()
-                         and not getattr(self, '_oneshot_read_only', False))
+                         and not self._is_oneshot_render())
             _emit_counter['n'] += 1
             if _compress:
                 self._v2_row_compressed = True
@@ -9444,12 +9455,21 @@ class DigestSender:
         except Exception:
             return iso_date[:10]
 
-    def _v2_source_url(self, gmail_id: str) -> str:
-        if gmail_id and self.user_id:
+    def _v2_source_url(self, gmail_id: str, source_subject: str = '') -> str:
+        """Signed /email/<id> when we have a Gmail id; otherwise a Gmail
+        search by subject so the See email button still exists. Empty
+        only when both are missing (caller falls back to the dashboard)."""
+        gid = (gmail_id or '').strip()
+        if gid and self.user_id:
             try:
-                return signed_email_url(self.base_url, self.user_id, gmail_id)
+                return signed_email_url(self.base_url, self.user_id, gid)
             except Exception:
                 pass
+        subj = (source_subject or '').strip()
+        if subj:
+            from urllib.parse import quote
+            search_query = quote(f'subject:({subj})')
+            return f'https://mail.google.com/mail/u/0/#search/{search_query}'
         return ''
 
     # ============ ON DECK render helpers ============
@@ -13204,8 +13224,10 @@ class DigestSender:
         task = self._v2_prefix_program(
             task, raw_task, action_dict, kid=kid, off_passthrough=True)
         date_label = self._v2_format_date(deadline) if deadline else 'Ongoing'
-        gmail_id = action_dict.get('gmail_id', '')
-        source_url = self._v2_source_url(gmail_id)
+        gmail_id = (action_dict.get('gmail_id')
+                    or action_dict.get('source_email_id') or '')
+        source_url = self._v2_source_url(
+            gmail_id, action_dict.get('source_subject') or '')
         action_id = action_dict.get('_action_id') or ''
 
         # Primary tier (blue 700, 11px): + Calendar, Edit, Dismiss, assignee chip.
@@ -13343,12 +13365,15 @@ class DigestSender:
         if self._is_new_variant():
             _is_undated = (date_label == 'Ongoing')
             # The See-email source link (also the button's URL fallback).
-            _tracked_src2 = ''
+            # Always a real href: signed /email/id, Gmail search, or dashboard.
+            # 7am rows never ship without the third button.
             if source_url:
                 _tracked_src2 = signed_track_url(
                     self.base_url, self.user_id, 'action', action_id,
                     'see_email', source_url, source='digest',
                 ) if action_id else source_url
+            else:
+                _tracked_src2 = f'{(self.base_url or "https://dailynest.io").rstrip("/")}/dashboard'
             # Hide link (shared by both row kinds).
             _hide_link = ''
             if (action_id and self._dismiss_enabled()
@@ -13426,9 +13451,8 @@ class DigestSender:
                 # (Hide + See email); compression = meta + padding only.
                 if _hide_link:
                     quiet_links.append(_hide_link)
-                if _tracked_src2:
-                    quiet_links.append(
-                        self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                quiet_links.append(
+                    self._v2_new_quiet_link(_tracked_src2, 'See email'))
                 _new_sep = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
                 _links_html = _new_sep.join(quiet_links)
                 affordances_html = (
@@ -14112,8 +14136,10 @@ class DigestSender:
                 print(f"[v2 affordance-drop] +Calendar missing for "
                       f"{str(title)[:60]!r} date={date_iso!r}: {e2}")
 
-        gmail_id = event_dict.get('gmail_id', '')
-        source_url = self._v2_source_url(gmail_id)
+        gmail_id = (event_dict.get('gmail_id')
+                    or event_dict.get('source_email_id') or '')
+        source_url = self._v2_source_url(
+            gmail_id, event_dict.get('source_subject') or '')
         # Bug 2 — event clustering. When the event is a synthetic
         # canonical row produced by _v2_apply_event_clustering,
         # _cluster_member_count > 1 means we collapsed N source emails
@@ -14594,8 +14620,12 @@ class DigestSender:
                     self.base_url, self.user_id, 'event', event_id,
                     'see_email', source_url, source='digest',
                 ) if event_id else source_url
-                _mute_links.append(
-                    self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
+            else:
+                _tracked_src_ev = (
+                    f'{(self.base_url or "https://dailynest.io").rstrip("/")}'
+                    f'/dashboard')
+            _mute_links.append(
+                self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
             affordances_html = (
@@ -16005,7 +16035,7 @@ class DigestSender:
             # (36–37d) and late-September fall starts still clip. Keep
             # Remember and render on the same window so a candidate the
             # model kept cannot vanish from HTML.
-            if getattr(self, '_oneshot_read_only', False):
+            if self._is_oneshot_render():
                 _horizon_days = 60
             _horizon_30 = (_dt30.strptime(today_str, '%Y-%m-%d')
                            + _td30(days=_horizon_days)
@@ -16101,7 +16131,7 @@ class DigestSender:
         # ============================================================
         try:
             if (self.user_id and self.db
-                    and not getattr(self, '_oneshot_read_only', False)):
+                    and not self._is_oneshot_render()):
                 import sqlite3 as _sq_safety
                 existing_event_ids = {
                     (ev.get('event_id') or ev.get('_event_id') or ev.get('id') or '')
@@ -18509,7 +18539,7 @@ class DigestSender:
                         # 2.0 already judged each dated row. The 3-day
                         # neighbor merge is a 1.0 hallucination net; on
                         # oneshot it ate Lucie's Pre-K phase-in grid.
-                        if (getattr(self, '_oneshot_read_only', False)
+                        if (self._is_oneshot_render()
                                 and date_iso != kd):
                             continue
                         # Live 1.0 too: a phase-in ramp is distinct days,
@@ -20936,7 +20966,7 @@ class DigestSender:
         unchanged on any error."""
         if not (self.db and self.user_id):
             return today_events, today_actions, 0
-        if getattr(self, '_oneshot_read_only', False):
+        if self._is_oneshot_render():
             return today_events, today_actions, 0
         try:
             def _key(it):
@@ -22187,7 +22217,7 @@ class DigestSender:
             if _ed_mode != 'off':
                 self._editor_shadow = (_ed_mode == 'shadow')
                 _apply = _editor.editor_should_apply(self._cached_user_email or '')
-                if getattr(self, '_oneshot_read_only', False):
+                if self._is_oneshot_render():
                     _apply = False
                 _ed_secs = {'actions': actions, 'this_week': this_week,
                             'coming_up': coming_up}
@@ -22366,7 +22396,7 @@ class DigestSender:
         # digest once their deadline crosses into the 30-day window.
         try:
             from datetime import timedelta as _td_lah
-            _la_days = (60 if getattr(self, '_oneshot_read_only', False) else 30)
+            _la_days = (60 if self._is_oneshot_render() else 30)
             _la_horizon = (today + _td_lah(days=_la_days)).strftime('%Y-%m-%d')
             _beyond = [a for a in late_actions
                        if (a.get('deadline') or '')[:10] > _la_horizon]
@@ -23912,7 +23942,7 @@ class DigestSender:
             # a byte-budget trim. The founder is scoring content, and
             # Jordan's Multi-Sport after-school sat in plaintext but
             # vanished from HTML (2026-08-14).
-            if getattr(self, '_oneshot_read_only', False):
+            if self._is_oneshot_render():
                 pass
             elif getattr(self, '_render_variant', 'prod') != 'old':
                 html_out = self._v2_enforce_final_byte_budget(

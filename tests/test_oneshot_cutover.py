@@ -71,11 +71,12 @@ def test_live_and_shadow_default_off():
     assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is False
 
 
-def test_live_allowlist_only_founder(monkeypatch):
+def test_live_allowlist_friendlies(monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is True
-    assert oneshot_digest.user_on_live_path('beckykatzdavis@gmail.com') is False
+    for em in oneshot_digest.LIVE_ALLOWLIST:
+        assert oneshot_digest.user_on_live_path(em) is True
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
+    assert oneshot_digest.LIVE_ALLOWLIST == oneshot_digest.SHADOW_ALLOWLIST
 
 
 def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
@@ -93,6 +94,8 @@ def test_live_path_excludes_shadow(monkeypatch):
     monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
     assert oneshot_digest.user_on_live_path('alixgrosbard@gmail.com') is True
     assert oneshot_digest.user_on_shadow_path('alixgrosbard@gmail.com') is False
+    assert oneshot_digest.user_on_live_path('beckykatzdavis@gmail.com') is True
+    assert oneshot_digest.user_on_shadow_path('beckykatzdavis@gmail.com') is False
 
 
 def test_shadow_accounts_can_only_narrow(monkeypatch):
@@ -605,8 +608,44 @@ def test_admin_shadow_routes_exist():
     assert "@app.route('/admin/oneshot-shadows/view')" in src
     assert "@app.route('/admin/oneshot-shadows/run')" in src
     assert 'want_memory' in src
-    assert 'maybe_spawn_shadow' in open(os.path.join(os.path.dirname(
+    main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
+    assert 'maybe_spawn_shadow' in main_src
+    assert 'sender._oneshot_path = True' in main_src
+    assert 'sender._force_todo_surface = True' in main_src
+    assert "sender._render_variant = 'new'" in main_src
+
+
+def test_attach_source_from_store_stamps_gmail_id():
+    parsed = {
+        'events': [{
+            'title': 'ECFS Pre-K Orientation',
+            'date': '2026-09-09',
+            'gmail_id': '',
+            'source_subject': '',
+        }],
+        'action_items': [{
+            'task': 'Sign camp gratuity form',
+            'deadline': '2026-08-18',
+            'gmail_id': '',
+        }],
+    }
+    events = [{
+        'title': 'ECFS: Pre-K Orientation for Parents',
+        'start_time': '2026-09-09',
+        'source_email_id': 'msg-orient',
+        'source_subject': 'Welcome to Pre-K',
+    }]
+    actions = [{
+        'task': 'Sign the camp gratuity form',
+        'deadline': '2026-08-18',
+        'source_email_id': 'msg-grat',
+        'source_subject': 'Gratuity',
+    }]
+    out = oneshot_digest.attach_source_from_store(parsed, events, actions)
+    assert out['events'][0]['gmail_id'] == 'msg-orient'
+    assert out['events'][0]['source_subject'] == 'Welcome to Pre-K'
+    assert out['action_items'][0]['gmail_id'] == 'msg-grat'
 
 
 def test_engine_fail_closed_on_brief_error():

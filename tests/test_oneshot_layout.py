@@ -240,5 +240,46 @@ def test_oneshot_html_shows_the_phase_in_days():
         assert text.lower().count('pre-k transition') >= 6
         assert 'September 10' in text
         assert 'September 22' in text
+        # Every event keeps the 7am three buttons even with no gmail_id.
+        assert html.count('<!--dn-acts:3-->') >= 8
+        assert html.count('+ Calendar') >= 8
+        assert html.count('See email') >= 8
+        assert html.count('>Hide<') >= 8
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_remember_event_without_gmail_id_still_has_see_email():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        parsed = {
+            'summary': 'Chess starts in September.',
+            'events': [{
+                'title': 'chess lessons begin (every Thursday)',
+                'date': '2026-09-10',
+                'child': 'Jack',
+                'time': '',
+            }],
+            'action_items': [],
+        }
+        html = s._generate_html_v2(parsed, 0)
+        assert '+ Calendar' in html
+        assert 'See email' in html
+        assert '>Hide<' in html
+        assert '<!--dn-acts:3-->' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_live_oneshot_path_counts_as_oneshot_render():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._oneshot_read_only = False
+        s._oneshot_path = True
+        assert s._is_oneshot_render() is True
+        s._oneshot_path = False
+        assert s._is_oneshot_render() is False
     finally:
         shutil.rmtree(d, ignore_errors=True)

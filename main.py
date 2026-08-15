@@ -673,6 +673,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
 
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
+    sender._force_todo_surface = True
+    sender._render_variant = 'new'
     success = sender.generate_and_send(
         recipient_emails, parsed, parsed.get('_email_count', 0))
     if not success:

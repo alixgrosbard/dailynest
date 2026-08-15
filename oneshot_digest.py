@@ -100,9 +100,15 @@ def oneshot_shadow_enabled():
     return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
 
 
-# Live engine allowlist — founder only until she names more.
+# Live engine allowlist — founder + the four friendlies she named
+# for first real 2.0 mornings (2026-08-15). Env ONESHOT_DIGEST_ACCOUNTS
+# may only NARROW this, never widen it.
 LIVE_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
+    'jpkafenbaum@gmail.com',
+    'beckykatzdavis@gmail.com',
+    'samanthasrappaport@gmail.com',
+    'lcfreeman@gmail.com',
 })
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
@@ -1431,6 +1437,54 @@ def attach_source_from_emails(parsed, emails):
     return parsed
 
 
+def attach_source_from_store(parsed, open_events=None, open_actions=None):
+    """Copy gmail_id / source_subject from stored rows the model already
+    listed. Conserve skips those (they're already in the brief), so
+    Remember items otherwise ship with no See email. Title+date match;
+    same-source phase-in days may share one gmail_id — that's the PDF."""
+    parsed = parsed or {}
+
+    def _stamp(item, rows, kind):
+        if not isinstance(item, dict):
+            return
+        if (item.get('gmail_id') or '').strip() and (
+                item.get('source_subject') or '').strip():
+            return
+        title = _item_title(item, kind)
+        date = _normalize_date(
+            item.get('deadline') if kind == 'action' else item.get('date'))
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            rt = (row.get('title') or row.get('task') or '').strip()
+            if not rt or not _titles_match(title, rt):
+                continue
+            raw_d = ((row.get('deadline') if kind == 'action'
+                      else (row.get('start_time') or row.get('date')))
+                     or '')
+            rd = _normalize_date(str(raw_d)[:10])
+            if date and rd and date != rd:
+                continue
+            gid = (row.get('source_email_id') or row.get('gmail_id')
+                   or '').strip()
+            subj = (row.get('source_subject') or '').strip()
+            sender = (row.get('source_sender') or '').strip()
+            if gid and not (item.get('gmail_id') or '').strip():
+                item['gmail_id'] = gid
+            if subj and not (item.get('source_subject') or '').strip():
+                item['source_subject'] = subj
+            if sender and not (item.get('source_sender') or '').strip():
+                item['source_sender'] = sender
+            if gid or subj:
+                return
+
+    for e in parsed.get('events') or []:
+        _stamp(e, open_events, 'event')
+    for a in parsed.get('action_items') or []:
+        _stamp(a, open_actions, 'action')
+    return parsed
+
+
 def _title_is_flagged(title, flags):
     title = (title or '').strip()
     if not title or not flags:
@@ -1630,6 +1684,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
               f'conserved_events={n_cons_e} conserved_actions={n_cons_a} '
               f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_emails(parsed, emails)
+        parsed = attach_source_from_store(parsed, open_events, open_actions)
 
         hide_flags = []
         if check and client is not None:
