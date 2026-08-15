@@ -40051,6 +40051,10 @@ _KNOWN_FLAGS = (
     # actionable lead no longer discards the other sentences
     # (digest_sender._desc_sentence_fidelity_enabled, 2026-08-03).
     ('DESC_SENTENCE_FIDELITY', 'bool', None),
+    # School/event context as scannable bullets (picnic gold: when / where
+    # / who / Possibly for). Default OFF. Off = the why line stays a
+    # paragraph. See context_bullets.py.
+    ('CONTEXT_BULLETS_ENABLED', 'bool', None),
     ('TITLE_COMPLETENESS_PROMPT', 'bool', None),
     # Deadline-vs-occurrence bucket rule. One rubric (todo_promotion.
     # event_vs_task_rubric) shared by the shared inbox prompt AND the SMS

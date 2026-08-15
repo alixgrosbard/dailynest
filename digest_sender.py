@@ -754,20 +754,50 @@ def _split_camp_logistics(text: str) -> 'list[str]':
     return out
 
 
-def _v2_why_body_html(why: str, item: dict) -> str:
+def _context_bullets_enabled() -> bool:
+    """CONTEXT_BULLETS_ENABLED — school/event context as scannable bullets
+    (picnic gold: when / where / who / Possibly for). Default OFF.
+    Read at call time. OFF = this helper is never asked to extract."""
+    try:
+        from context_bullets import enabled as _cb_on
+        return _cb_on()
+    except Exception:
+        return False
+
+
+def _v2_why_body_html(why: str, item: dict, children=None) -> str:
     """Render the event-row 'why'/description body.
 
-    Default (flag OFF, non-camp, or single-line): the existing one-paragraph
-    <div>, byte-identical to prior prod. When CAMP_LOGISTICS_BULLETS is ON
-    AND the row is a camp row AND the body splits into >= 2 distinct logistics
-    lines, render an email-safe bullet list instead. Fully fail-open: any
-    exception falls back to the paragraph render, never raises."""
+    Default (both flags OFF, or a single leftover line): the existing
+    one-paragraph <div>, byte-identical to prior prod.
+
+    CONTEXT_BULLETS_ENABLED (default OFF): when the row's own words
+    yield >= 2 grounded facts (when / where / who / possibly-for),
+    render those as an email-safe list. Picnic-class school rows
+    qualify; camp walls still fall through to CAMP_LOGISTICS_BULLETS.
+
+    CAMP_LOGISTICS_BULLETS (default OFF): camp rows with >= 2 split
+    logistics sentences render as a list.
+
+    Fully fail-open: any exception falls back to the paragraph."""
     paragraph = (
         f'<div style="font-family:Nunito,-apple-system,sans-serif;'
         f'font-size:13px;line-height:1.45;color:#6b6b73;'
         f'margin:5px 0 0 0;">{_esc(why)}</div>'
     )
     try:
+        if _context_bullets_enabled():
+            from context_bullets import extract_context_bullets
+            facts = extract_context_bullets(item, why, children=children)
+            if len(facts) >= 2:
+                lis = ''.join(
+                    f'<li style="margin:0 0 3px 0;">{_esc(ln)}</li>'
+                    for ln in facts)
+                return (
+                    f'<ul style="font-family:Nunito,-apple-system,sans-serif;'
+                    f'font-size:13px;line-height:1.45;color:#6b6b73;'
+                    f'margin:5px 0 0 0;padding-left:18px;">{lis}</ul>'
+                )
         if not _camp_logistics_bullets_enabled():
             return paragraph
         if not _is_camp_row(item):
@@ -3441,6 +3471,7 @@ class DigestSender:
         self.base_url = base_url.rstrip('/')
         self.db = database
         self.user_id = user_id
+        self._render_children_cache = None
         # Cache user email + Fix-It allowlist membership once at init so
         # the per-row affordance render doesn't have to round-trip the DB
         # for every event/action.
@@ -10857,9 +10888,24 @@ class DigestSender:
             print(f"[evidence-bar] org-force skipped (non-fatal): {e}")
             return None
 
+    def _render_children(self):
+        """Roster for context bullets ('Possibly for'). Cached per send."""
+        cached = getattr(self, '_render_children_cache', None)
+        if cached is not None:
+            return cached
+        kids = []
+        try:
+            if getattr(self, 'db', None) and getattr(self, 'user_id', None):
+                kids = self.db.get_user_children(self.user_id) or []
+        except Exception:
+            kids = []
+        self._render_children_cache = kids
+        return kids
+
     @staticmethod
     def _v2_why_subtitle(item: dict, source_org: str = '',
-                         suppress_texts=None, send_date_str: str = '') -> str:
+                         suppress_texts=None, send_date_str: str = '',
+                         children=None) -> str:
         """One-line grounded 'why' subtitle, set by the synthesis pass
         (item['_why']). Empty when absent — so it only renders for
         synthesis-enabled users, and is byte-identical to today otherwise.
@@ -11129,7 +11175,7 @@ class DigestSender:
             # one body; CAMP_LOGISTICS_BULLETS (default OFF) renders that body
             # as a scannable bullet list. Off / non-camp / single-line =
             # byte-identical paragraph. Fail-open inside the helper.
-            out += _v2_why_body_html(why, item)
+            out += _v2_why_body_html(why, item, children=children)
         # Fallback: ANY standalone action with no why/description shows WHERE
         # it's from (e.g. "Packer Summer Camp") — a bring materials list, an
         # orphan RSVP, a form/payment/sign-up — so a context-poor row isn't
@@ -13605,7 +13651,7 @@ class DigestSender:
             _meta_block = (
                 f'{self._v2_sublines_html(action_dict)}'
                 f'{self._v2_attached_actions_html(action_dict)}'
-                f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"))}')
+                f'{"" if (getattr(self, "_render_variant", "prod") == "old" or getattr(self, "_v2_compact_mode", False)) else self._v2_why_subtitle(action_dict, source_org=self._v2_extract_org_name(action_dict.get("source_sender") or ""), suppress_texts=[((sl.get("text") if isinstance(sl, dict) else sl) or "") for sl in (action_dict.get("_sublines") or [])], send_date_str=self._v2_now_local().strftime("%Y-%m-%d"), children=self._render_children())}')
             _row_pad = '0 0 36px 0' if _refresh_row else '18px 0'
         # RENDER CONTRACT markers (digest_lint.py). Two HTML comments emitted
         # identically in BOTH variants so the pre-send lint can detect a row and
@@ -14413,7 +14459,8 @@ class DigestSender:
                    or getattr(self, '_v2_compact_mode', False))
             else self._v2_why_subtitle(
                 event_dict, suppress_texts=_subline_texts,
-                send_date_str=self._v2_now_local().strftime('%Y-%m-%d')))
+                send_date_str=self._v2_now_local().strftime('%Y-%m-%d'),
+                children=self._render_children()))
         # CROSS-FIELD dedup (2026-07-08 spot check, PURE-ADDITIVE): a folded
         # description line can restate a sentence already shown in the why-
         # subtitle. anne.s.bruder's audiology row rendered "Bring necessary
