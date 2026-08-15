@@ -196,14 +196,17 @@ below stays for schools where this is not true.
      uncovered rows, and the ledger names each gap so the (b) sweep
      can close it. A weekly line in the founder QA email once the flag
      widens past the founder.
-   - **(e) User upload — last resort, not step one:** if a school
-     stays uncovered after (a)–(c), the digest may carry ONE gentle
-     footer line pointing at the existing schedule-upload feature
-     ("Want no-school days ahead of time? Upload your school
-     calendar" → dashboard). Deterministic render-side line gated on
-     flag + state (an addition in the footer, not a content edit);
-     suppressed once a calendar is `active`. Founder-only while the
-     flag is founder-only.
+   - **(e) User upload — last resort, not step one. HOLD
+     (founder, 2026-08-15).** Do not build a customer ask yet. Asking
+     is right only after inbox + public + sweep have actually missed,
+     and only then. `/upload` writes to `pending_events` (her pile),
+     not `school_calendars` (the shared spine) — pointing her there
+     would fill one digest and still leave every other family at that
+     school uncovered. When this unblocks: ask once per *school* (not
+     per user), never at the top of the digest, never "we couldn't
+     find it," preview what she sends, do not auto-apply. Unblock
+     when `coverage?sweep=1` has a real needs-human list and
+     user-sent PDFs land on `school_calendars`.
 
 4. **Injection — Remember block** (`oneshot_digest.py`, the MEMORY
    builder ~line 770), flag on only:
@@ -310,3 +313,131 @@ date; this morning's digest should show 9/10 in Coming Up, not 9/21.
 `c78c49e`. One deploy of this branch on current `main` is the batched
 restart. Do not check out that SHA — it would drop synagogue, 7am
 layout, See email, May 1, and the founder check-in.
+
+---
+
+## Addendum — founder review of `6572f54`, 2026-08-15
+
+Two requirements the first build does not cover. Both founder-stated.
+
+### C. Coverage means EVERY school, whatever the format
+
+"Just making sure we have the school calendar for every school.
+Whether it's been sent in a PDF or not." (founder, 2026-08-15)
+
+`6572f54` ingests ICS feeds and hand-entered date lists. Schools mail
+calendar **PDFs** constantly, and ECFS itself is currently a hardcoded
+preset — so the automatic path has not yet succeeded against any real
+school. Close both:
+
+1. **PDF / attachment ingest** (`school_calendar.ingest_document`):
+   reuse `link_fetcher` (already extracts attachment + linked-PDF text
+   elsewhere — do NOT write a second extractor). Given a school key and
+   a PDF's text, one Claude call returns the SAME shape `apply_dates`
+   already takes: `[{date, end_date?, title, kind}]`. `source='pdf'`.
+   Ambiguous year → resolve against the school year in progress, and
+   drop any row whose date cannot be resolved rather than guessing.
+2. **Discovery finds those PDFs**: extend `/admin/school-calendar/discover`
+   to also match attachments and linked PDFs whose filename or link
+   text hits `calendar|school year|important dates|year at a glance`.
+   A hit becomes a `needs_user` candidate with its extracted dates
+   previewed, never auto-applied.
+3. **Work the ledger, don't just print it**: `coverage?...&sweep=1` runs
+   discovery + site-probe for every uncovered school in one pass and
+   reports per-school outcome (found feed / found PDF / nothing —
+   needs a human). The remaining "nothing" rows are the concierge
+   worklist, and that list should shrink weekly, not sit.
+4. **Prove the general path before trusting it**: at least one school
+   other than the ECFS preset must reach `active` through fetch or PDF
+   ingest. Until then coverage is one hand-typed calendar, not a system.
+
+### D. Say it at the top of her email
+
+"Add to the top of the user's email that we have their school calendar
+and made sure to input any days off or other major events they need to
+take action for." (founder, 2026-08-15)
+
+`_v2_school_calendar_assurance(parsed_data)` in `digest_sender.py`,
+rendered above the conflict callout, oneshot path + flag only.
+
+**Deterministic, never model-written.** This line is a claim about our
+own coverage, so it is derived from stored state — an assurance the
+model could hallucinate is worse than no assurance at all.
+
+**Announced ONCE, then it only speaks when something changed**
+(founder, 2026-08-15: "do we send this once so the user knows we have
+it then never again?"). A static line pinned to the top of every
+digest trains her to skip that region — and that region is where the
+conflict callout lives, so a permanent assurance would cost us the
+more valuable feature. Three states:
+
+1. **Announcement (once per user per school).** First digest after
+   that school's calendar reaches `active` for her. Copy (BRAND.md
+   voice — calm, contractions, no exclamation): *"We've got Ethical
+   Culture Fieldston's calendar. Two days off in the next 30 days are
+   below."* Count = structure kinds inside 30 days; exactly one →
+   "One day off"; zero → *"...no days off in the next 30 days."*
+   Multiple schools → one line each, each announced on its own
+   activation. Stamped in a new `school_calendar_announcements`
+   (user_id, calendar_id, announced_at, UNIQUE(user_id, calendar_id))
+   so it cannot repeat — and so a NEW school (second kid, next
+   school year, re-activation after `error`) is a fresh "once."
+2. **Change notice (recurring, only on real deltas).** After the
+   announcement the line reports what moved, never itself. Diff each
+   refresh against stored rows for that calendar:
+   a date **added**, **removed**, or **moved**. Copy: *"Heads up —
+   the Nov 25 conference day moved to Dec 2."* / *"Ethical Culture
+   Fieldston added a closure: Fri Mar 5."* This is the highest-value
+   half of the feature and only we can do it: her own subscribed
+   calendar updates silently and she never sees the change. Diffing
+   requires keeping the prior value, so `apply_dates`/`refresh` must
+   record a change row rather than blind-upserting over it —
+   `school_calendar_changes(calendar_id, date, old_date, title,
+   change, detected_at, reported_at)`. Report each change once.
+3. **Steady state → renders NOTHING.** The days off are already in
+   Coming Up; the content is the proof we hold the calendar, so the
+   claim does not need repeating.
+
+- **No calendar → renders NOTHING**, in every state. Never "we
+  couldn't find it" in the digest. The (e) ask is **held**
+  (founder, 2026-08-15) — do not add a footer nudge until the
+  sweep has been run and uploads write to the shared school
+  calendar, not `/upload`'s personal event pile.
+- The permanent, always-checkable "do we have your school's calendar"
+  answer belongs on the **dashboard**, not in the daily email — that
+  is where a static fact should live.
+- Styling: eyebrow + one line, existing tokens. No new colors.
+- Tests: first-digest announcement fires once and never again;
+  second school announces separately; date-move produces one change
+  notice and only one; unchanged refresh renders nothing;
+  no-calendar empty in all states; flag off byte-identical.
+
+**Sunset (C + D):** D retires when calendar coverage is universal
+enough that saying it is no longer news — revisit at fleet. C does not
+retire; it is the ingest surface.
+
+---
+
+## Addendum — email ICS + HTML follow, 2026-08-15
+
+Founder: if the digest already showed a phase-in schedule, the camp PDF
+reader exists. Gap C's attachment hunt is not the coverage path.
+
+Year calendars in this inbox were **links** (kyle@ecfs.org → family-portal
+calendar page), not attached PDFs. Camp already follows HTML "click here"
+shells (Ramapo). Discover now does the same for school calendars, without
+a second extractor:
+
+1. **Email ICS / webcal** — `find_calendar_urls` on census bodies. A
+   feed with structure kinds stores as `source='email_link'` on execute.
+2. **One-hop HTML follow** — opaque `Click here` next to "calendar"
+   (`find_calendar_page_urls`). Fetch the page, hunt nested ICS, then
+   calendar PDFs, then published-dates HTML (Dalton/Brearley
+   `/academic-calendar`). ICS with closures auto-stores; HTML/PDF still
+   `needs_user`.
+3. **Concierge seeds** — `SCHOOL_CALENDAR_PAGES` / updated Horace Mann
+   ICS from an agent Google sweep of the known NYC schools. Not product
+   automation. Remaining `coverage?sweep=1` `needs_human` rows are the
+   next Google list.
+
+Do not build the parent ask. Do not treat attached PDFs as fleet coverage.

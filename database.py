@@ -4413,6 +4413,33 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_school_cal_events_cal_date "
                 "ON school_calendar_events(calendar_id, date)"
             )
+            # Gap D (2026-08-15 addendum): once-per-user-per-school
+            # announcement stamp + change history so refresh can diff
+            # instead of blind-upserting. Alembic 0033 mirrors Postgres.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS school_calendar_announcements (
+                    user_id TEXT NOT NULL,
+                    calendar_id INTEGER NOT NULL,
+                    announced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, calendar_id)
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS school_calendar_changes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    calendar_id INTEGER NOT NULL,
+                    date TEXT,
+                    old_date TEXT,
+                    title TEXT,
+                    change TEXT,
+                    detected_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    reported_at TIMESTAMP
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_school_cal_changes_cal "
+                "ON school_calendar_changes(calendar_id, reported_at)"
+            )
 
             conn.commit()
 
@@ -18796,6 +18823,107 @@ class Database:
                                 and event_count > 0),
             })
         return out
+
+    def list_user_ids_for_school(self, school_key_val: str):
+        """Active users whose children.school normalizes to this key."""
+        key = (school_key_val or '').strip()
+        if not key:
+            return []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT DISTINCT c.user_id, TRIM(c.school) AS school
+                  FROM children c
+                  JOIN users u ON u.id = c.user_id
+                 WHERE TRIM(COALESCE(c.school, '')) != ''
+                   AND u.is_active = 1
+            """).fetchall()
+        try:
+            import school_calendar as _sc
+        except Exception:
+            return []
+        out = []
+        seen = set()
+        for r in rows:
+            if _sc.school_key(r['school']) != key:
+                continue
+            uid = r['user_id']
+            if uid not in seen:
+                seen.add(uid)
+                out.append(uid)
+        return out
+
+    def insert_school_calendar_changes(self, calendar_id: int, changes) -> int:
+        """Append added/removed/moved rows. Dedupes against unreported twins."""
+        n = 0
+        with self._connection() as conn:
+            cur = conn.cursor()
+            for ch in changes or []:
+                kind = (ch.get('change') or '').strip()
+                if kind not in ('added', 'removed', 'moved'):
+                    continue
+                date = (ch.get('date') or '')[:10] or None
+                old_date = (ch.get('old_date') or '')[:10] or None
+                title = (ch.get('title') or '').strip()
+                cur.execute(
+                    """SELECT id FROM school_calendar_changes
+                        WHERE calendar_id = ? AND change = ?
+                          AND IFNULL(date,'') = IFNULL(?, '')
+                          AND IFNULL(old_date,'') = IFNULL(?, '')
+                          AND IFNULL(title,'') = IFNULL(?, '')
+                          AND reported_at IS NULL
+                        LIMIT 1""",
+                    (calendar_id, kind, date, old_date, title))
+                if cur.fetchone():
+                    continue
+                cur.execute(
+                    """INSERT INTO school_calendar_changes
+                           (calendar_id, date, old_date, title, change)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (calendar_id, date, old_date, title, kind))
+                n += 1
+        return n
+
+    def list_unreported_school_calendar_changes(self, calendar_id: int):
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT * FROM school_calendar_changes
+                    WHERE calendar_id = ? AND reported_at IS NULL
+                    ORDER BY detected_at, id""",
+                (calendar_id,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def mark_school_calendar_changes_reported(self, ids):
+        ids = [int(i) for i in (ids or []) if i is not None]
+        if not ids:
+            return
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE school_calendar_changes SET reported_at = CURRENT_TIMESTAMP "
+                "WHERE id IN (%s)" % ','.join('?' * len(ids)),
+                ids)
+
+    def school_calendar_announced(self, user_id: str, calendar_id: int) -> bool:
+        with self._connection() as conn:
+            row = conn.execute(
+                """SELECT 1 FROM school_calendar_announcements
+                    WHERE user_id = ? AND calendar_id = ?""",
+                (user_id, calendar_id)).fetchone()
+            return bool(row)
+
+    def stamp_school_calendar_announcement(self, user_id: str, calendar_id: int):
+        with self._connection() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO school_calendar_announcements
+                       (user_id, calendar_id) VALUES (?, ?)""",
+                (user_id, calendar_id))
+
+    def clear_school_calendar_announcements(self, calendar_id: int):
+        with self._connection() as conn:
+            conn.execute(
+                "DELETE FROM school_calendar_announcements WHERE calendar_id = ?",
+                (calendar_id,))
 
     def log_editor_action(self, user_id: str = None, user_email: str = None,
                           digest_history_id: int = None, item_kind: str = None,
