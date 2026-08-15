@@ -259,3 +259,56 @@ def test_list_held_digests_selects_subject():
         idx = src.index('def list_held_digests')
         chunk = src[idx:idx + 900]
         assert 'subject' in chunk
+
+
+# ---- escalation ladder (system first, founder last) -------------------------
+
+def test_machine_owns_it_before_the_founder_hears():
+    """Founder 2026-08-15: a parked digest pings the SYSTEM; she is the
+    last resort. A fresh hold with a machine path left sends no email."""
+    row = _hold_row(5, 'manual_review_hold', age_minutes=2)
+    row['user_id'] = 'u-5'
+    row['check_verdict'] = 'fixable'
+    dbm = mock.MagicMock()
+    sent = []
+    with mock.patch('notifications.send_alert_email',
+                    side_effect=lambda s, b: sent.append(s)):
+        counts = shr.escalate(dbm, [row])
+    assert sent == []
+    assert counts['machine'] == 1 and counts['founder'] == 0
+    # The system was told, even though nobody was emailed.
+    assert dbm.log_quality_event.called
+    assert dbm.log_quality_event.call_args.kwargs['kind'] == 'held'
+
+
+def test_founder_rings_only_when_machine_is_out_of_moves():
+    """severe = no machine path. Past half the window -> one email."""
+    early = _hold_row(6, 'manual_review_hold', age_minutes=5)
+    early.update({'user_id': 'u-6', 'check_verdict': 'severe'})
+    late = _hold_row(7, 'manual_review_hold', age_minutes=30)
+    late.update({'user_id': 'u-7', 'check_verdict': 'severe'})
+    assert shr.should_escalate_to_founder(early) is False   # 5m of 45m
+    assert shr.should_escalate_to_founder(late) is True     # past 22.5m
+    dbm = mock.MagicMock()
+    sent = []
+    with mock.patch('notifications.send_alert_email',
+                    side_effect=lambda s, b: sent.append(s)):
+        counts = shr.escalate(dbm, [early, late])
+    assert counts['founder'] == 1
+    assert len(sent) == 1
+    dbm.mark_hold_reminder_sent.assert_called_once_with(7)
+
+
+def test_already_announced_never_rings_twice():
+    row = _hold_row(8, 'manual_review_hold', age_minutes=40)
+    row.update({'user_id': 'u-8', 'check_verdict': 'severe',
+                'reminder_sent_at': '2026-08-15 11:00:00'})
+    assert shr.should_escalate_to_founder(row) is False
+
+
+def test_timeout_subject_does_not_claim_nobody_looked():
+    """We stamp 'announced', not 'read'. Someone may have looked and
+    chosen not to release, so the subject must say RELEASE."""
+    subj = shr.timeout_unreviewed_subject(2)
+    assert 'without a human release' in subj
+    assert 'look' not in subj

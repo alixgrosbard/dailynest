@@ -646,11 +646,24 @@ def _release_expired_review_holds():
         from datetime import datetime as _dt, timedelta as _td
         import send_hold_review as _shr
         db = Database()
+        rows = db.list_held_digests(status='held', limit=200) or []
+        # Escalation ladder first (founder 2026-08-15): the SYSTEM owns a
+        # parked digest. Every pass records the missed action as a quality
+        # event so the nightly QA report sees it without anyone reading an
+        # inbox; the founder is emailed only when no machine step is left
+        # and the row has burned half its window. SEND_HOLD_ESCALATION_LADDER
+        # off => the original always-email doorbell.
+        _ladder = (os.environ.get('SEND_HOLD_ESCALATION_LADDER')
+                   or '').strip().lower() in ('1', 'true', 'yes', 'on')
         try:
-            _shr.notify_roster(db)
+            if _ladder:
+                _counts = _shr.escalate(db, rows)
+                if _counts.get('machine') or _counts.get('founder'):
+                    print(f"[send-hold] escalation {_counts}")
+            else:
+                _shr.notify_roster(db)
         except Exception as _dbell_err:  # noqa: BLE001
             print(f"[send-hold] doorbell call failed (non-fatal): {_dbell_err}")
-        rows = db.list_held_digests(status='held', limit=200) or []
         t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0

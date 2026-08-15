@@ -125,3 +125,67 @@ def test_callout_empty_when_flag_off(monkeypatch):
         'conflicts': [{'summary': 'should not render'}],
     })
     assert html == ''
+
+
+# ---- check rubric: a flag is not a synonym for a hide -----------------------
+
+def test_wrong_kid_relabels_and_never_deletes_the_row():
+    """The cardinal sin: hiding real kid content. A wrong_kid finding
+    must blank the pill and KEEP the event."""
+    import oneshot_digest as od
+    parsed = {'events': [{'title': 'Swim meet', 'child': 'Eddie',
+                          'date': '2026-09-02'}],
+              'action_items': []}
+    flags = [{'title': 'Swim meet', 'reason': 'Charlie is the swimmer',
+              'cls': 'wrong_kid', 'action': 'relabel',
+              'severity': 'fixable', 'kind': 'event', 'idx': 0}]
+    applied = od.apply_check_actions(parsed, flags)
+    assert applied == {'relabel': 1}
+    assert len(parsed['events']) == 1          # row survives
+    assert parsed['events'][0]['child'] == ''  # pill blanked, not guessed
+    # and the hide filter must not remove it
+    assert od._title_is_flagged('Swim meet', flags) is False
+
+
+def test_marketing_still_hides_and_legacy_flags_unchanged():
+    import oneshot_digest as od
+    hide = [{'title': 'Back to school sale', 'reason': 'retailer',
+             'cls': 'marketing', 'action': 'hide', 'severity': 'fixable'}]
+    assert od._title_is_flagged('Back to school sale', hide) is True
+    legacy = [{'title': 'Gala dinner', 'reason': 'adult'}]  # no action key
+    assert od._title_is_flagged('Gala dinner', legacy) is True
+
+
+def test_date_suspect_keeps_the_row_and_drops_the_date():
+    import oneshot_digest as od
+    parsed = {'events': [],
+              'action_items': [{'task': 'Submit forms',
+                                'deadline': '2026-12-31'}]}
+    flags = [{'title': 'Submit forms', 'cls': 'date_suspect',
+              'action': 'undate', 'severity': 'fixable',
+              'kind': 'action', 'idx': 0}]
+    od.apply_check_actions(parsed, flags)
+    assert len(parsed['action_items']) == 1
+    assert parsed['action_items'][0]['deadline'] is None
+
+
+def test_verdict_ladder():
+    import oneshot_digest as od
+    assert od.check_verdict([]) == 'clean'
+    assert od.check_verdict([{'severity': 'fixable'}]) == 'fixable'
+    assert od.check_verdict([{'severity': 'fixable'},
+                             {'severity': 'severe'}]) == 'severe'
+    # legacy flags carry no severity and must not read as clean
+    assert od.check_verdict([{'title': 'x'}]) == 'fixable'
+
+
+def test_unknown_class_changes_nothing():
+    """An unrecognised class must not silently become a hide."""
+    import oneshot_digest as od
+    flags = [{'title': 'Picture day', 'cls': 'sparkle', 'action': 'report',
+              'severity': 'report'}]
+    assert od._title_is_flagged('Picture day', flags) is False
+    parsed = {'events': [{'title': 'Picture day', 'child': 'Jack'}],
+              'action_items': []}
+    assert od.apply_check_actions(parsed, flags) == {}
+    assert parsed['events'][0]['child'] == 'Jack'
