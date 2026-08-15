@@ -456,8 +456,53 @@ def _child_line(child: dict) -> str:
     return '- ' + ' — '.join(parts)
 
 
+def _extra_prompt_rules(email):
+    """Founder-only prompt addenda. Empty when both flags are off so the
+    rest of the prompt stays byte-identical."""
+    bits = []
+    try:
+        import conflict_heads_up as _ch
+        if _ch.enabled_for(email):
+            bits.append(
+                "13. If two items on the same date have overlapping times — "
+                "different kids at different places, or one kid "
+                "double-booked — report it in a top-level `conflicts` "
+                "array: {date, time_window, summary, children: [...]}. "
+                "`summary` is one plain sentence naming both commitments "
+                "and both times. Only report a genuine time overlap you "
+                "are confident about: same real-world event from two "
+                "emails is NOT a conflict, back-to-back is NOT a "
+                "conflict, and two items where either time is unknown is "
+                "NOT a conflict. An empty or absent array is the normal "
+                "case."
+            )
+    except Exception as e:
+        print(f'[oneshot] conflict prompt skipped (non-fatal): {e}')
+    try:
+        import school_calendar as _sc
+        if _sc.enabled_for(email):
+            bits.append(
+                "14. SCHOOL CALENDAR rows in MEMORY are authoritative for "
+                "closures and school-day structure. Every no-school day, "
+                "half day, PD day and conference within the next 30 days "
+                "appears in events, every morning — these are "
+                "childcare-planning dates, never noise to trim. One "
+                "entering the 30-day window for the first time (absent "
+                "from yesterday's sent briefing) is called out as new "
+                "(\"Now 30 days out: ...\"). The day before one, it also "
+                "appears under Tomorrow. Never re-date or contradict "
+                "these entries — the published calendar wins over an "
+                "email's paraphrase."
+            )
+    except Exception as e:
+        print(f'[oneshot] calendar prompt skipped (non-fatal): {e}')
+    if not bits:
+        return ''
+    return '\n' + '\n'.join(bits) + '\n'
+
+
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
-                         remember_block='') -> str:
+                         remember_block='', extra_rules=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -486,6 +531,22 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
 
     child_values = ', '.join(f"'{n}'" for n in kid_names) or "(none registered)"
 
+    email = user_profile.get('email')
+    if extra_rules is None:
+        extra_rules = _extra_prompt_rules(email)
+    extra_rules = extra_rules or ''
+    schema_extra = ''
+    try:
+        import conflict_heads_up as _ch_schema
+        if _ch_schema.enabled_for(email):
+            schema_extra = ''',
+  "conflicts": [
+    {{"date": "YYYY-MM-DD", "time_window": str, "summary": str,
+      "children": [str]}}
+  ]'''
+    except Exception:
+        pass
+
     return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 Today is {today_iso}. You work for {parent_first}. Kids on file:
 {kids_block}
@@ -509,7 +570,7 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str,
       "description": "one short context bullet or empty"}}
-  ]
+  ]{schema_extra}
 }}
 
 Rules:
@@ -583,7 +644,7 @@ Rules:
     was stored.
 12. Put a place in location. Never put org A on a title that already
     names a different school.
-
+{extra_rules}
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
 {emails_block}"""
@@ -1128,6 +1189,16 @@ def build_remember_block(db, user_id, user_email, today_iso,
         lines.append("YESTERDAY'S SENT BRIEFING (what we already told her — continuity, not a source of truth):")
         lines.append(yesterday)
         lines.append('')
+
+    try:
+        import school_calendar as _sc
+        if _sc.enabled_for(user_email):
+            cal_lines = _sc.remember_lines(db, user_id, today_iso)
+            if cal_lines:
+                lines.extend(cal_lines)
+                lines.append('')
+    except Exception as e:
+        print(f'[oneshot] school-calendar remember skipped (non-fatal): {e}')
 
     if not lines:
         return ''
@@ -1689,6 +1760,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         user_email = user.get('email') or ''
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
 
+        try:
+            import school_calendar as _sc
+            if _sc.enabled_for(user_email):
+                _sc.refresh_for_user(db, user_id)
+        except Exception as e:
+            print(f'[oneshot] school-calendar refresh skipped (non-fatal): {e}')
+
         if emails is None:
             emails = _fetch_window_emails(user_id, days)
             emails = _augment_gathered_emails(emails, children=children)
@@ -1730,6 +1808,26 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if not isinstance(data, dict):
                 return {'error': 'model returned JSON that is not an object'}
             parsed = _normalize_parsed(data, children)
+            try:
+                import conflict_heads_up as _ch
+                if _ch.enabled_for(user_email):
+                    parsed['conflicts'] = _ch.normalize_conflicts(
+                        data.get('conflicts'))
+                    missed = []
+                    reported = ' '.join(
+                        c.get('summary') or ''
+                        for c in (parsed.get('conflicts') or [])
+                    ).lower()
+                    for a, b in _ch.find_time_overlaps(parsed.get('events')):
+                        ta = (a.get('title') or '')[:24].lower()
+                        tb = (b.get('title') or '')[:24].lower()
+                        if ta and ta in reported and tb and tb in reported:
+                            continue
+                        missed.append((a, b))
+                    if missed:
+                        _ch.log_model_miss(user_id, user_email, missed)
+            except Exception as e:
+                print(f'[oneshot] conflict telemetry skipped (non-fatal): {e}')
             try:
                 usage = getattr(resp, 'usage', None)
                 parsed['_usage'] = {

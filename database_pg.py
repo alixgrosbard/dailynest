@@ -6240,6 +6240,224 @@ class PostgresDatabase:
         except Exception as e:
             print(f"[quality-events] log skipped (non-fatal): {e}")
 
+    # ============ SCHOOL CALENDARS (Digest 2.0 spine) ============
+
+    def upsert_school_calendar(self, school_key: str, school_name: str = '',
+                               feed_url: str = '', source: str = 'manual',
+                               status: str = 'active') -> int:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id FROM school_calendars WHERE school_key = %s",
+                (school_key,))
+            row = cursor.fetchone()
+            if row:
+                cal_id = int(row['id'])
+                cursor.execute(
+                    """UPDATE school_calendars
+                          SET school_name = COALESCE(NULLIF(%s, ''), school_name),
+                              feed_url = CASE WHEN %s != '' THEN %s ELSE feed_url END,
+                              source = COALESCE(NULLIF(%s, ''), source),
+                              status = COALESCE(NULLIF(%s, ''), status)
+                        WHERE id = %s""",
+                    (school_name or '', feed_url or '', feed_url or '',
+                     source or '', status or '', cal_id))
+                return cal_id
+            cursor.execute(
+                """INSERT INTO school_calendars
+                       (school_key, school_name, feed_url, source, status)
+                   VALUES (%s, %s, %s, %s, %s)
+                   RETURNING id""",
+                (school_key, school_name or school_key, feed_url or '',
+                 source or 'manual', status or 'active'))
+            return int(cursor.fetchone()['id'])
+
+    def get_school_calendar_by_key(self, school_key: str):
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM school_calendars WHERE school_key = %s",
+                (school_key,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_school_calendar(self, calendar_id: int):
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM school_calendars WHERE id = %s",
+                (calendar_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def list_school_calendars(self):
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM school_calendars ORDER BY school_name")
+            return [dict(r) for r in cursor.fetchall()]
+
+    def touch_school_calendar(self, calendar_id: int, status: str = None,
+                              last_error: str = None, fetched: bool = False):
+        sets = []
+        args = []
+        if status is not None:
+            sets.append('status = %s')
+            args.append(status)
+        if last_error is not None:
+            sets.append('last_error = %s')
+            args.append(last_error)
+        if fetched:
+            sets.append("last_fetched_at = NOW()")
+        if not sets:
+            return
+        args.append(calendar_id)
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE school_calendars SET " + ', '.join(sets) + " WHERE id = %s",
+                args)
+
+    def replace_school_calendar_events(self, calendar_id: int, events,
+                                       merge: bool = True) -> int:
+        events = list(events or [])
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if not merge:
+                cursor.execute(
+                    "DELETE FROM school_calendar_events WHERE calendar_id = %s",
+                    (calendar_id,))
+            n = 0
+            for ev in events:
+                date = (ev.get('date') or '')[:10]
+                title = (ev.get('title') or '').strip()
+                if not date or not title:
+                    continue
+                cursor.execute(
+                    """INSERT INTO school_calendar_events
+                           (calendar_id, date, end_date, title, kind, raw_uid)
+                       VALUES (%s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (calendar_id, date, title) DO UPDATE SET
+                           end_date = EXCLUDED.end_date,
+                           kind = EXCLUDED.kind,
+                           raw_uid = EXCLUDED.raw_uid""",
+                    (calendar_id, date, ev.get('end_date') or None, title,
+                     ev.get('kind') or 'event', (ev.get('raw_uid') or '')[:200]))
+                n += 1
+            return n
+
+    def get_school_calendar_events(self, calendar_id: int, start: str = None,
+                                   end: str = None, kinds=None):
+        q = "SELECT * FROM school_calendar_events WHERE calendar_id = %s"
+        args = [calendar_id]
+        if start:
+            q += " AND (date >= %s OR (end_date IS NOT NULL AND end_date >= %s))"
+            args.extend([start, start])
+        if end:
+            q += " AND date <= %s"
+            args.append(end)
+        if kinds:
+            q += " AND kind IN (%s)" % ','.join(['%s'] * len(list(kinds)))
+            args.extend(list(kinds))
+        q += " ORDER BY date, title"
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(q, args)
+            return [dict(r) for r in cursor.fetchall()]
+
+    def list_school_calendars_for_user(self, user_id: str):
+        keys = self._school_keys_for_user(user_id)
+        if not keys:
+            return []
+        q = ("SELECT * FROM school_calendars WHERE school_key IN (%s)"
+             % ','.join(['%s'] * len(keys)))
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(q, keys)
+            return [dict(r) for r in cursor.fetchall()]
+
+    def _school_keys_for_user(self, user_id: str):
+        children = self.get_user_children(user_id) or []
+        keys = []
+        seen = set()
+        try:
+            import school_calendar as _sc
+        except Exception:
+            _sc = None
+        for c in children:
+            raw = (c.get('school') or '').strip()
+            if not raw:
+                continue
+            key = _sc.school_key(raw) if _sc else raw.lower()
+            if key and key not in seen:
+                seen.add(key)
+                keys.append(key)
+        return keys
+
+    def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
+                                            end: str = None, kinds=None):
+        cals = self.list_school_calendars_for_user(user_id)
+        out = []
+        for cal in cals:
+            rows = self.get_school_calendar_events(
+                cal['id'], start=start, end=end, kinds=kinds)
+            for r in rows:
+                r = dict(r)
+                r['school_key'] = cal.get('school_key')
+                r['school_name'] = cal.get('school_name')
+                out.append(r)
+        out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
+        return out
+
+    def school_calendar_coverage(self):
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute("""
+                SELECT TRIM(c.school) AS school,
+                       COUNT(DISTINCT c.user_id) AS family_count
+                  FROM children c
+                  JOIN users u ON u.id = c.user_id
+                 WHERE TRIM(COALESCE(c.school, '')) != ''
+                   AND u.is_active = 1
+                 GROUP BY TRIM(c.school)
+                 ORDER BY family_count DESC, school
+            """)
+            rows = cursor.fetchall()
+        try:
+            import school_calendar as _sc
+        except Exception:
+            _sc = None
+        out = []
+        for r in rows:
+            school = r['school']
+            key = _sc.school_key(school) if _sc else (school or '').lower()
+            cal = self.get_school_calendar_by_key(key) if key else None
+            event_count = 0
+            if cal:
+                start = datetime.now().strftime('%Y-%m-%d')
+                end = (datetime.now() + timedelta(days=60)).strftime('%Y-%m-%d')
+                kinds = None
+                if _sc is not None:
+                    kinds = sorted(getattr(_sc, 'STRUCTURE_KINDS', []) or [])
+                    if not kinds:
+                        kinds = None
+                event_count = len(self.get_school_calendar_events(
+                    cal['id'], start=start, end=end, kinds=kinds))
+            out.append({
+                'school': school,
+                'school_key': key,
+                'family_count': int(r['family_count'] or 0),
+                'calendar_id': cal['id'] if cal else None,
+                'status': (cal or {}).get('status'),
+                'source': (cal or {}).get('source'),
+                'last_fetched_at': (cal or {}).get('last_fetched_at'),
+                'last_error': (cal or {}).get('last_error'),
+                'event_count_60d': event_count,
+                'covered': bool(cal and (cal.get('status') == 'active')
+                                and event_count > 0),
+            })
+        return out
+
     def log_editor_action(self, user_id: str = None, user_email: str = None,
                           digest_history_id: int = None, item_kind: str = None,
                           item_id: str = None, action: str = '',

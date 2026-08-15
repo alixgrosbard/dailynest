@@ -5350,6 +5350,17 @@ class DigestSender:
             _text_intro,
             "",
         ])
+        try:
+            import conflict_heads_up as _ch_txt
+            if (self._is_oneshot_render()
+                    and _ch_txt.enabled_for(self._cached_user_email or '')):
+                for _c in (parsed_data.get('conflicts') or []):
+                    _sum = ((_c or {}).get('summary') or '').strip()
+                    if _sum:
+                        lines.append("HEADS UP: " + _sum)
+                        lines.append("")
+        except Exception as _ch_e:
+            print(f"[conflict-headsup] text-part skipped (non-fatal): {_ch_e}")
 
         # Item ordering mirrors the HTML body: schedule changes lead (the
         # alert block), then events, then action items, then bring items.
@@ -20155,6 +20166,44 @@ class DigestSender:
             f'{rows_html}</div>'
         )
 
+    def _v2_conflict_callout(self, parsed_data: dict) -> str:
+        """One pullquote above Today when Digest 2.0 reported a time overlap.
+        Flag off or empty list → ''. Never has buttons (the rows below do)."""
+        if not self._is_oneshot_render():
+            return ''
+        try:
+            import conflict_heads_up as _ch
+        except Exception:
+            return ''
+        email = (self._cached_user_email or '')
+        if not _ch.enabled_for(email):
+            return ''
+        conflicts = (parsed_data or {}).get('conflicts') or []
+        lines = []
+        for c in conflicts:
+            if not isinstance(c, dict):
+                continue
+            summary = (c.get('summary') or '').strip()
+            if summary:
+                lines.append(summary)
+        if not lines:
+            return ''
+        body = ''.join(
+            f'<p style="font-family:\'Fraunces\',Georgia,serif;font-style:italic;'
+            f'font-weight:400;font-size:16px;line-height:1.5;color:#1A1A1F;'
+            f'margin:0 0 {8 if i < len(lines) - 1 else 0}px 0;">'
+            f'{_esc(line)}</p>'
+            for i, line in enumerate(lines)
+        )
+        return (
+            '<div style="margin:0 0 22px 0;padding:12px 0 12px 16px;'
+            'border-left:3px solid #E8726A;">'
+            '<div style="font-family:Nunito,sans-serif;font-size:11px;'
+            'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            'text-transform:uppercase;margin:0 0 8px 0;">Heads up</div>'
+            f'{body}</div>'
+        )
+
     def _v2_render_schedule_changes_block(self, schedule_changes: list) -> str:
         """Red-flag schedule-change block. Rendered at the top of the body
         when there's at least one change. 3px coral left rule + bold copy.
@@ -22958,6 +23007,13 @@ class DigestSender:
                     sections.append(needs_you_html)
         except Exception as e:
             print(f"[Needs you] block render failed for user_id={self.user_id}: {e}")
+
+        try:
+            conflict_html = self._v2_conflict_callout(parsed_data)
+            if conflict_html:
+                sections.append(conflict_html)
+        except Exception as e:
+            print(f"[conflict-headsup] render skipped (non-fatal): {e}")
 
         # v3 two-state framing — gate on allowlist + non-legacy state.
         # Splits the legacy "Today / Coming up this week / Looking ahead"

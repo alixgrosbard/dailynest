@@ -22307,6 +22307,252 @@ def admin_oneshot_deep_scan():
     return jsonify(payload)
 
 
+def _admin_key_or_404():
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    return None
+
+
+@app.route('/admin/school-calendar/coverage')
+def admin_school_calendar_coverage():
+    """Coverage ledger: every distinct children.school on active users.
+
+    Usage: /admin/school-calendar/coverage?key=...
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar as _sc
+    db = Database()
+    rows = _sc.coverage_rows(db)
+    uncovered = [r for r in rows if not r.get('covered')]
+    return jsonify({
+        'flag_on': _sc.school_calendar_spine_enabled(),
+        'schools': rows,
+        'n': len(rows),
+        'covered': len(rows) - len(uncovered),
+        'uncovered': uncovered,
+    })
+
+
+@app.route('/admin/school-calendar/set')
+def admin_school_calendar_set():
+    """Fetch one ICS URL, print the first 10 dates, optionally store.
+
+    Usage: /admin/school-calendar/set?key=...&school=ecfs.org&url=...
+           add &execute=1 to persist.
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar as _sc
+    school = (request.args.get('school') or '').strip()
+    url = (request.args.get('url') or '').strip()
+    execute = request.args.get('execute', '') == '1'
+    if not school or not url:
+        return {'error': 'missing school or url'}, 400
+    result = _sc.fetch_ics(url)
+    preview = (result.events or [])[:10]
+    structure = [e for e in (result.events or [])
+                 if e.get('kind') in _sc.STRUCTURE_KINDS]
+    payload = {
+        'school': school,
+        'school_key': _sc.school_key(school),
+        'url': url,
+        'ok': result.ok,
+        'status': result.status,
+        'error': result.error,
+        'n_events': len(result.events or []),
+        'n_structure': len(structure),
+        'preview': preview,
+        'execute': execute,
+    }
+    if not execute:
+        payload['note'] = 'dry run — add &execute=1 to store'
+        return jsonify(payload)
+    if not result.ok:
+        payload['stored'] = False
+        return jsonify(payload), 400
+    if not structure:
+        # WordPress events feeds parse as ICS but have no closures.
+        # Do not mark the school covered.
+        cal = _sc.apply_dates(
+            Database(), school, school, [],
+            source='web', feed_url=url)
+        db = Database()
+        if cal:
+            db.touch_school_calendar(
+                cal['id'], status='needs_user',
+                last_error='ics_has_no_closures')
+        payload['stored'] = False
+        payload['note'] = (
+            'ICS parsed but has no closure/structure kinds. '
+            'Not marked active. Use set-dates for published dates.')
+        return jsonify(payload)
+    cal = _sc.apply_dates(
+        Database(), school, school, result.events,
+        source='web', feed_url=url)
+    payload['stored'] = True
+    payload['calendar'] = cal
+    return jsonify(payload)
+
+
+@app.route('/admin/school-calendar/set-dates', methods=['GET', 'POST'])
+def admin_school_calendar_set_dates():
+    """Store published closure dates (source=web). Preset or JSON body.
+
+    Usage:
+      /admin/school-calendar/set-dates?key=...&school=ecfs.org
+          &preset=ecfs-2026-27
+      POST JSON array of {date, title, kind} (optional end_date)
+      add &execute=1 to persist.
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar as _sc
+    school = (request.args.get('school') or '').strip()
+    preset_name = (request.args.get('preset') or '').strip()
+    execute = request.args.get('execute', '') == '1'
+    dates = []
+    school_name = school
+    if preset_name:
+        preset = _sc.PRESETS.get(preset_name)
+        if not preset:
+            return {'error': 'unknown preset', 'known': sorted(_sc.PRESETS)}, 400
+        school = school or preset['school_key']
+        school_name = preset['school_name']
+        dates = list(preset['dates'])
+    body = None
+    if request.method == 'POST':
+        body = request.get_json(silent=True)
+        if isinstance(body, dict):
+            dates = list(body.get('dates') or [])
+            school = school or (body.get('school') or '')
+            school_name = body.get('school_name') or school_name
+        elif isinstance(body, list):
+            dates = body
+    if not school:
+        return {'error': 'missing school'}, 400
+    if not dates:
+        return {'error': 'missing dates (preset= or JSON body)'}, 400
+    preview = [
+        {'date': d.get('date'), 'end_date': d.get('end_date'),
+         'title': d.get('title'), 'kind': d.get('kind') or _sc.classify(d.get('title'))}
+        for d in dates if isinstance(d, dict)
+    ]
+    payload = {
+        'school': school,
+        'school_key': _sc.school_key(school),
+        'school_name': school_name,
+        'preset': preset_name or None,
+        'n': len(preview),
+        'preview': preview,
+        'execute': execute,
+        'goldens': {
+            'first_day_2026_09_10': any(
+                (d.get('date') or '')[:10] == '2026-09-10' for d in preview),
+            'yom_kippur_2026_09_21': any(
+                (d.get('date') or '')[:10] == '2026-09-21' for d in preview),
+        },
+    }
+    if not execute:
+        payload['note'] = 'dry run — add &execute=1 to store'
+        return jsonify(payload)
+    cal = _sc.apply_dates(
+        Database(), school, school_name, dates, source='web')
+    payload['stored'] = True
+    payload['calendar'] = cal
+    return jsonify(payload)
+
+
+@app.route('/admin/school-calendar/discover')
+def admin_school_calendar_discover():
+    """Site-probe common public ICS patterns. Email-body scan is optional.
+
+    Usage: /admin/school-calendar/discover?key=...&school=ecfs.org
+           optional &domain=ecfs.org &user=EMAIL &days=90 &execute=1
+    Site probe first. An ICS with no closure kinds is reported but not
+    stored as active (ECFS ?ical=1 is the events calendar, not closures).
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_calendar as _sc
+    school = (request.args.get('school') or '').strip()
+    domain = (request.args.get('domain') or '').strip()
+    execute = request.args.get('execute', '') == '1'
+    if not school and not domain:
+        return {'error': 'missing school or domain'}, 400
+    domain = domain or school
+    if domain.startswith('http'):
+        from urllib.parse import urlparse as _urlparse
+        domain = (_urlparse(domain).hostname or domain)
+    probed_url, probed = _sc.probe_domain(domain)
+    structure = []
+    if probed and probed.ok:
+        structure = [e for e in (probed.events or [])
+                     if e.get('kind') in _sc.STRUCTURE_KINDS]
+    email_urls = []
+    user_arg = (request.args.get('user') or '').strip()
+    if user_arg:
+        try:
+            days = int(request.args.get('days', '90'))
+        except (TypeError, ValueError):
+            days = 90
+        days = max(1, min(days, 365))
+        db = Database()
+        user = db.get_user_by_email(user_arg) if '@' in user_arg else db.get_user(user_arg)
+        if user:
+            cutoff = '-%s days' % days
+            with db._connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT subject, sender FROM processed_emails
+                        WHERE user_id = ?
+                          AND processed_at >= datetime('now', ?)
+                        ORDER BY processed_at DESC LIMIT 400""",
+                    (user['id'], cutoff))
+                for subj, sender in cur.fetchall():
+                    blob = '%s %s' % (subj or '', sender or '')
+                    for u in _sc.find_calendar_urls(blob):
+                        if u not in email_urls:
+                            email_urls.append(u)
+    payload = {
+        'school': school or domain,
+        'school_key': _sc.school_key(school or domain),
+        'domain': domain,
+        'site_probe_url': probed_url,
+        'site_probe_ok': bool(probed and probed.ok),
+        'site_probe_n': len(probed.events) if probed and probed.ok else 0,
+        'site_probe_n_structure': len(structure),
+        'site_probe_preview': (probed.events[:8] if probed and probed.ok else []),
+        'email_urls': email_urls[:20],
+        'execute': execute,
+        'note': (
+            'ECFS public ?ical=1 is the WordPress events feed, not academic '
+            'closures. Closures live on /ecfs-short-calendar/ — use '
+            'set-dates&preset=ecfs-2026-27.'
+        ),
+    }
+    if not execute:
+        payload['dry'] = True
+        return jsonify(payload)
+    if probed and probed.ok and structure:
+        cal = _sc.apply_dates(
+            Database(), school or domain, school or domain,
+            probed.events, source='web', feed_url=probed_url)
+        payload['stored'] = True
+        payload['calendar'] = cal
+        return jsonify(payload)
+    payload['stored'] = False
+    payload['reason'] = (
+        'no_structure_kinds' if (probed and probed.ok) else 'no_ics')
+    return jsonify(payload)
+
+
 @app.route('/admin/send-reconnect')
 def admin_send_reconnect():
     """Send a 'reconnect your Gmail' email to a user.
@@ -40498,6 +40744,23 @@ _KNOWN_FLAGS = (
     #     never-widen kill switch (live-path branch still sends until
     #     ONESHOT_DIGEST_ENABLED is unset).
     ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
+    # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
+    # only. Default OFF, founder-only frozenset (alixgrosbard); env
+    # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.
+    # OFF = byte-identical. See docs/SPEC_CONFLICTS_AND_CALENDAR_2026-08-15.md.
+    #   CONFLICT_HEADSUP_ENABLED — model reports time overlaps; renderer
+    #     shows one pullquote above Today. Code never injects a missed
+    #     overlap (telemetry only). SUNSET: ON 2 clean weeks with no false
+    #     positive the founder objects to, then fold the prompt rule in
+    #     and delete the flag.
+    #   SCHOOL_CALENDAR_SPINE — published closures in Remember (60d) /
+    #     Coming Up (30d notice). School-scoped shared rows. Admin:
+    #     /admin/school-calendar/coverage, /set, /set-dates, /discover.
+    #     SUNSET: widen to friendlies after 2 clean founder weeks, fleet
+    #     when the coverage ledger is green; flag retires when calendar
+    #     setup is a real onboarding surface.
+    ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
+    ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

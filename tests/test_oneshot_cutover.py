@@ -113,6 +113,8 @@ def test_flags_registered_in_known_flags():
     assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" in src
     assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
+    assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
+    assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src
     # Shadow is independent of live so friendlies can shadow while the
     # founder is still on the old engine.
     live_idx = src.index("('ONESHOT_DIGEST_ENABLED', 'bool', None)")

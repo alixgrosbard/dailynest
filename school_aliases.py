@@ -34,6 +34,8 @@ from typing import Optional
 _SCHOOL_ALIASES = {
     # ===== Ethical Culture Fieldston School =====
     'ecfs': 'Ethical Culture Fieldston School',
+    'ecfs.org': 'Ethical Culture Fieldston School',
+    'www.ecfs.org': 'Ethical Culture Fieldston School',
     'ethical culture': 'Ethical Culture Fieldston School',
     'ethical culture school': 'Ethical Culture Fieldston School',
     'ethical culture fieldston': 'Ethical Culture Fieldston School',

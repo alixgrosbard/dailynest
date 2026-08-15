@@ -1,0 +1,312 @@
+# Spec: Conflict heads-up + School calendar spine
+
+**Date:** 2026-08-15. Founder go: "Let's try 1 and 5... Let's try it for me."
+**Scope: founder account only.** Both features are Digest 2.0-native — they
+ride `oneshot_digest.py` (prompt + Remember block), never the old pipeline.
+No new scanner tier (moratorium), no promoter, no render-time content
+mutation. Per house policy: default OFF, read at call time, OFF is
+byte-identical, sunset condition stated at birth.
+
+---
+
+## Feature A — Conflict heads-up
+
+**What the parent sees:** one line above the Today section when two
+commitments collide: *"Heads up: Wednesday Sept 8 — Jack's baseball
+(3:30) overlaps Lucie's gymnastics (3:30–4:30)."* Nothing renders on a
+conflict-free day.
+
+**Why this is nearly free:** the manual Hour 0 run on the founder's
+inbox (2026-08-14) already caught the Sept 8 Wednesday-3:30
+double-booking across both kids — the model does this when it sees the
+whole picture. We are exposing a judgment it already makes, not building
+a detector.
+
+### How to code it
+
+1. **Prompt** (`oneshot_digest.py`, the numbered rules block ~line 340):
+   append one rule:
+   > If two items on the same date have overlapping times — different
+   > kids at different places, or one kid double-booked — report it in
+   > a top-level `conflicts` array: `{date, time_window, summary,
+   > children: [...]}`. `summary` is one plain sentence naming both
+   > commitments and both times. Only report a genuine time overlap you
+   > are confident about: same real-world event from two emails is NOT
+   > a conflict, back-to-back is NOT a conflict, and two items where
+   > either time is unknown is NOT a conflict. An empty or absent array
+   > is the normal case.
+
+2. **Schema:** `conflicts` is a new OPTIONAL top-level key in the parsed
+   JSON, sibling to `events` / `action_items`. Missing/empty = render
+   nothing. It is display-only — never persisted to `pending_events` /
+   `action_items`, so shadows (persist=False) exercise it fully.
+
+3. **Render** (`digest_sender.py`): new `_v2_conflict_callout(parsed)`
+   emitted directly above the Today section, oneshot path only, flag on
+   only. Style = the existing pullquote pattern (3px coral left rule +
+   Fraunces italic, tokens from base.html — no new hex). One callout,
+   multiple conflicts = multiple lines inside it. Plain-text variant
+   gets a `HEADS UP:` line. No buttons on the callout (it references
+   rows that render below with their own buttons).
+
+4. **Deterministic guard — telemetry, NOT a writer.**
+   `find_time_overlaps(events)`: pure function, same-date + parsed-time
+   overlap + not `_titles_match`. Used in two places only: (a) tests;
+   (b) after a run, if code finds an overlap the model didn't report,
+   log `[conflict-shadow] model_missed=...` and emit one quality event.
+   It never injects a line into the digest — "code does not edit content
+   it disagrees with" includes additions. If the model keeps missing
+   overlaps, we edit the prompt, per the plan.
+
+5. **Flag:** `CONFLICT_HEADSUP_ENABLED`, default OFF, read at call time,
+   gated to a founder-only frozenset with the existing
+   `_narrow_allowlist` idiom (env may only narrow). OFF = byte-identical
+   (pin with a test). **Sunset:** once ON 2 clean weeks with no false
+   positive the founder objects to, fold the rule into the unconditional
+   prompt and keep the renderer path; the flag deletes.
+
+6. **Golden:** the Sept 8 Wednesday-3:30 case (two kids, overlapping
+   activities) must produce exactly one conflict; a fixture with
+   back-to-back items and a two-source twin must produce zero.
+
+---
+
+## Feature B — School calendar spine
+
+**What the parent sees:** every no-school day, half day, PD day and
+conference within the next **30 days** sits in the digest so childcare
+can be planned (founder, 2026-08-15: "30 days notice for days off so
+they can plan, not one week") — from the school's *published* calendar,
+before any email mentions it.
+
+**Goal is fleet coverage, not a founder toy** (founder, 2026-08-15:
+"we should make sure we have the calendars for every customer's
+schools"). Founder-only is the test phase, not the scope. Calendars are
+therefore **school-scoped and shared** — one ECFS feed serves every ECFS
+family — and the build includes a coverage ledger over every school in
+`children.school`.
+
+**The founder's live anchor:** ECFS email 2026-08-11 (kyle@ecfs.org,
+"Summer Updates from ECFS", gmail id `19ff1241ab07208d`): the school
+retired a server, ALL families must **resubscribe** to the calendar
+feeds at `https://www.ecfs.org/family-portal/calendar/`. So the source
+is **ICS subscription feeds, not a PDF** — machine-readable and
+self-updating. Same email confirms first day of school: **Thursday
+9/10**.
+
+**Verified 2026-08-15 (web search; only the dev sandbox's egress is
+blocked, prod can fetch freely): the ECFS calendar is PUBLIC.** The
+short-calendar page (`/family-portal/calendar/short-calendar/`) is
+indexed by search engines and lists the year's dates — first day
+Thu 9/10, fall sports Aug 24, **Yom Kippur school closed Mon 9/21**
+(first live golden beyond opening day). The events pages
+(`/events/category/...`) are WordPress "The Events Calendar," which
+exposes standard public ICS export feeds (`?ical=1` pattern). No login,
+no founder action required to obtain the feed. The `needs_user` path
+below stays for schools where this is not true.
+
+### How to code it
+
+1. **Tables** (inline migration in `database.py:_init_db()`, house
+   pattern — `CREATE TABLE IF NOT EXISTS`, mirror in `database_pg`):
+
+   **School-scoped, not user-scoped** — one feed serves every family at
+   that school:
+
+   ```
+   school_calendars(id, school_key, school_name, feed_url, source,
+                    status, last_fetched_at, last_error, created_at)
+     -- school_key: normalized name or sender domain ('ecfs.org');
+     --   UNIQUE. One row per school, shared across all its families.
+     -- source: 'email_link' | 'web' | 'manual' | 'user_upload'
+     -- status: 'active' | 'needs_user' | 'error'
+   school_calendar_events(id, calendar_id, date, end_date, title,
+                          kind, raw_uid,
+                          UNIQUE(calendar_id, date, title))
+     -- kind: 'no_school' | 'half_day' | 'break' | 'pd_day'
+     --       | 'conference' | 'first_last_day' | 'event'
+   ```
+
+   User → calendar resolution at read time: normalize each of the
+   user's `children.school` values (and the school sender-domain map
+   where one exists) to a `school_key`; no join table in v1. A school
+   name that resolves to no calendar row is exactly what the coverage
+   ledger (below) surfaces.
+
+2. **Module `school_calendar.py`:**
+   - `fetch_ics(url)` — requests GET, 15s timeout, verify content looks
+     like ICS (`BEGIN:VCALENDAR`). An HTML response = login wall →
+     status `needs_user`, never parsed. Also accept `webcal://` (swap
+     scheme to https).
+   - `parse_ics(text)` — minimal VEVENT walker (DTSTART, DTEND, SUMMARY,
+     UID; both `VALUE=DATE` and datetime forms; skip RRULE in v1 —
+     school closure calendars are overwhelmingly single dated events).
+     ~60 lines, **no new dependency**.
+   - `classify(summary)` — keyword table → kind: no school / closed /
+     holiday / recess / break → `no_school`; professional development /
+     staff development / faculty → `pd_day`; half day / early dismissal /
+     noon dismissal → `half_day`; parent-teacher / conferences →
+     `conference`; first day / last day → `first_last_day`; else
+     `event`. Table-driven so additions are data.
+   - `refresh_for_user(db, user_id)` — for each `active` calendar with
+     `last_fetched_at` older than 6 days: fetch, parse, upsert (the
+     UNIQUE key makes it idempotent), stamp. **Every failure is
+     non-fatal**: log, keep stored rows, set `last_error`. Called at the
+     top of the user's digest run so the feed self-refreshes; a dead
+     feed degrades to stale data, never a failed digest.
+
+3. **Discovery, in order (founder-confirmed 2026-08-15: try the
+   calendar directly, Google it if that fails, ask the user last):**
+   - **(a) Email link scan** (the founder's case): admin endpoint
+     `GET /admin/school-calendar/discover?key=...&school=KEY&days=90`
+     — refetch recent messages from that school's sender domain across
+     its families' accounts, regex bodies for `webcal://`, `.ics`, or
+     an http(s) link within ±120 chars of "calendar"/"subscribe".
+     Dry-run prints candidates; `&execute=1` stores the best candidate
+     as `needs_user` until first successful fetch flips it `active`.
+   - **(a2) Site probe:** given a school's domain, try the common
+     public patterns before any human gets involved: the linked
+     calendar page itself, WordPress The-Events-Calendar `?ical=1`
+     export, Finalsite `calendar_ical`, a public Google Calendar
+     `.../public/basic.ics`. First response that parses as ICS wins.
+     ECFS resolves here — verified public.
+   - **(b) Web-search concierge backfill — THE FLEET PATH, v1 not v2**
+     (promoted per the founder's coverage directive). The distinct
+     schools across all active users number in the dozens, not
+     thousands: this is a one-time agent-assisted sweep, not product
+     automation. Runbook: pull the coverage ledger (d), and for each
+     uncovered school an agent session googles "«school» calendar,"
+     finds the public feed or the published dates page, and calls the
+     manual-set endpoint. A school with published dates but no feed
+     gets its closure dates entered directly via
+     `POST /admin/school-calendar/set-dates` (JSON list, same
+     `school_calendar_events` rows, `source='web'`) — a feed is the
+     preferred source, not a requirement. Budget: minutes per school,
+     once per school year.
+   - **(c) Manual set** (the guaranteed path):
+     `GET /admin/school-calendar/set?key=...&school=KEY&url=...&execute=1`
+     — validates by fetching once, prints the first 10 parsed dates
+     for eyeball confirmation.
+   - **(d) Coverage ledger:**
+     `GET /admin/school-calendar/coverage?key=...` — every distinct
+     normalized `children.school` across active users, with family
+     count, resolved calendar row (or none), status, last fetch, and
+     event count for the next 60 days. This is the "make sure we have
+     every customer's school" instrument: the goal state is zero
+     uncovered rows, and the ledger names each gap so the (b) sweep
+     can close it. A weekly line in the founder QA email once the flag
+     widens past the founder.
+   - **(e) User upload — last resort, not step one:** if a school
+     stays uncovered after (a)–(c), the digest may carry ONE gentle
+     footer line pointing at the existing schedule-upload feature
+     ("Want no-school days ahead of time? Upload your school
+     calendar" → dashboard). Deterministic render-side line gated on
+     flag + state (an addition in the footer, not a content edit);
+     suppressed once a calendar is `active`. Founder-only while the
+     flag is founder-only.
+
+4. **Injection — Remember block** (`oneshot_digest.py`, the MEMORY
+   builder ~line 770), flag on only:
+
+   ```
+   SCHOOL CALENDAR (published by the school — authoritative for
+   closures and school-day structure):
+   - 2026-09-10: First day of school (ECFS) [first_last_day]
+   - 2026-09-23: No school — Rosh Hashanah [no_school]
+   ...
+   ```
+
+   Next **60** days, `no_school`/`half_day`/`pd_day`/`conference`/
+   `first_last_day` kinds only (plain `event` rows stay out in v1 —
+   the inbox already covers those, and this keeps the block small).
+
+   **Notice policy — 30 days, standing (founder, 2026-08-15).** The
+   companion prompt sentences: every no-school day, half day, PD day
+   and conference within the next 30 days appears in Coming Up, every
+   morning — these are childcare-planning dates, never noise to trim.
+   One entering the 30-day window for the first time (absent from
+   yesterday's sent briefing, which the model has) is called out as
+   new ("Now 30 days out: no school Mon Sept 21 — Yom Kippur"). The
+   day before one, it also appears under Tomorrow. Never re-date or
+   contradict these entries — the published calendar wins over an
+   email's paraphrase. (Remember carries 60 days so the model sees
+   past the notice line; the 30-day rule governs what renders.)
+
+5. **Flag:** `SCHOOL_CALENDAR_SPINE`, default OFF, read at call time,
+   founder-only allowlist, `_narrow_allowlist` idiom. OFF =
+   byte-identical (pin with a test). **Sunset:** widen allowlist to
+   friendlies once the founder has 2 clean weeks (correct dates, no
+   noise), then fleet once the coverage ledger is green for the
+   friendlies' schools; the flag retires when calendar setup becomes a
+   real onboarding/settings surface — at which point a customer-facing
+   UI is its own project. The (b) concierge sweep over all customers'
+   schools can run during the founder-only phase — coverage is data
+   collection and touches no one's digest until their flag is on.
+
+6. **Tests:** ICS fixture (dated events incl. `VALUE=DATE`, a holiday,
+   a PD day, a half day) → parse + classify table; HTML response →
+   `needs_user`, nothing stored; refresh idempotency (run twice, no
+   dupes); Remember block golden with the flag on; byte-identical with
+   it off; live goldens once the ECFS feed is set: first day Thu 9/10
+   AND Yom Kippur closed Mon 9/21 (both verified against the school's
+   published short calendar, 2026-08-15).
+
+### Interaction between A and B
+
+Free synergy, no extra code: calendar rows ride the Remember block, so
+the conflict rule sees them — "half day Wednesday" + "dentist 1pm" is
+now visible in one context. v1 does not special-case it; if the model
+reports those, that's the feature working.
+
+### Rollout — target: visible in the founder's digest TOMORROW morning
+
+Founder go, 2026-08-15: "we'll test on me, tomorrow's digest."
+
+Tonight, in order:
+1. Build both features on this branch; merge; ONE batched deploy that
+   also carries `5e85098` (horizon + adult-content) — per deploy
+   policy, one restart for the whole pile, overnight is the right
+   window.
+2. Set the ECFS calendar: run discovery (a)/(a2) against `ecfs.org` —
+   the feed is public, no founder action needed. Confirm the set
+   endpoint echoes Sept 10 + Sept 21 in its parsed-dates preview.
+3. Flip `CONFLICT_HEADSUP_ENABLED` + `SCHOOL_CALENDAR_SPINE` for the
+   founder in the same Render save as the deploy.
+4. Fire one founder preview/shadow run immediately after deploy
+   (`/admin/oneshot-shadows/run?user=alixgrosbard@gmail.com&execute=1`)
+   as the smoke test — don't wait for morning to find a bug.
+
+What tomorrow's digest should show: the school-calendar section of
+Coming Up carrying every ECFS closure inside 30 days (Yom Kippur
+Mon 9/21 qualifies — 37 days out it would not, at ≤30 it must);
+first day of school Thu 9/10; and a conflict callout only if a real
+overlap exists in her window. Conflict detection needs no external
+data and works from the first run; the calendar section proves the
+whole spine end-to-end.
+
+Nobody else's digest changes by a byte. Production Log row per feature
+on ship, Roadmap rows per protocol.
+
+---
+
+## Stress-test notes (this branch, 2026-08-15)
+
+Do not treat `https://www.ecfs.org/?ical=1` as the academic calendar. It
+is public and it is ICS, but it is the WordPress **events** feed (coffee
+with principals, etc.). Closures live on the public HTML page
+`https://www.ecfs.org/ecfs-short-calendar/`. Rollout seeds those dates
+via `/admin/school-calendar/set-dates?preset=ecfs-2026-27` (`source='web'`).
+An ICS with zero `no_school` / `half_day` / `pd_day` / `conference` /
+`first_last_day` rows is **not** stored as `active` — that would paint
+the coverage ledger green on the wrong feed.
+
+Clock math from Saturday 2026-08-15: first day Thu 9/10 is 26 days
+(inside the 30-day Coming Up notice). Yom Kippur Mon 9/21 is 37 days
+(Remember-only until it enters the 30-day window). The spec's "Yom
+Kippur qualifies tonight" line was written against a different as-of
+date; this morning's digest should show 9/10 in Coming Up, not 9/21.
+
+`5e85098` (60-day horizon + adult programming) is already on `main` as
+`c78c49e`. One deploy of this branch on current `main` is the batched
+restart. Do not check out that SHA — it would drop synagogue, 7am
+layout, See email, May 1, and the founder check-in.
