@@ -9,9 +9,11 @@ sends unless CRM_CATCHUP_EMAIL_ENABLED is also on — the hourly job
 still logs who would get it (the dry-run).
 
 Alix digest-1 / digest-5 check-in lives in this module too
-(FOUNDER_CHECKIN_ENABLED). 2.0 live-path accounts get it without that
-flag. Exempt from CRM_EMAILS_PAUSED. When it applies, Email 2 waits a
-day so the notes never share a morning with the buttons email.
+(FOUNDER_CHECKIN_ENABLED). New onboarding customers only — never the
+2.0 LIVE_ALLOWLIST friends (they've been members for months; "thanks
+for trying it out" is the wrong letter). Exempt from CRM_EMAILS_PAUSED.
+When it applies, Email 2 waits a day so the notes never share a morning
+with the buttons email.
 
 Default OFF behind CRM_MONEY_PROTECTION_ENABLED. Nurture stays paused
 (CRM_EMAILS_PAUSED). When this flag is on:
@@ -115,12 +117,11 @@ def catchup_email_enabled() -> bool:
 
 
 def founder_checkin_enabled() -> bool:
-    """Widen Alix's digest-1 / digest-5 notes to new onboarding customers.
-    Default OFF. 2.0 live-path accounts get the notes without this flag
-    (ONESHOT_DIGEST_ENABLED + LIVE_ALLOWLIST). Rollback = unset. Exempt
-    from CRM_EMAILS_PAUSED. Sunset: retire once 2.0 is fleet and this is
-    the only first-week human path, or keep as a never-send kill switch
-    by also stopping the live-path branch."""
+    """Alix's digest-1 / digest-5 notes for NEW onboarding customers.
+    Default OFF. Does not send to 2.0 LIVE_ALLOWLIST friends (they have
+    no onboarding_completed_at). Rollback = unset. Exempt from
+    CRM_EMAILS_PAUSED. Sunset: retire once this is the only first-week
+    human path, or keep as a never-send kill switch."""
     try:
         return (os.environ.get('FOUNDER_CHECKIN_ENABLED') or '').strip().lower() in (
             '1', 'true', 'yes', 'on')
@@ -1144,21 +1145,16 @@ def _send_onboard_step(db, user, step, trigger, builder, sender, now) -> str:
 
 
 def founder_checkin_applies(user: dict) -> bool:
-    """2.0 live-path accounts, or new onboarding customers when the
-    widen flag is on. Never the old pause cohort (no onboarding_completed_at,
-    not on LIVE_ALLOWLIST)."""
+    """New onboarding customers when FOUNDER_CHECKIN_ENABLED is on.
+    Never longtime members (no onboarding_completed_at), including the
+    2.0 LIVE_ALLOWLIST friends. Founder 2026-08-15: "thanks for trying
+    it out" is a new-user note, not a 2.0-morning note."""
     if not user or not user.get('email'):
         return False
     if _disconnected(user) or user.get('digests_stopped_at'):
         return False
     if user.get('email_unsubscribed_at'):
         return False
-    try:
-        import oneshot_digest
-        if oneshot_digest.user_on_live_path(user.get('email')):
-            return True
-    except Exception:
-        pass
     return bool(founder_checkin_enabled() and user.get('onboarding_completed_at'))
 
 
@@ -1478,7 +1474,7 @@ def process_incomplete_signup(db, now: datetime = None, sender=None) -> dict:
 
 
 def process_onboarding_lifecycle(db=None, now: datetime = None, sender=None) -> dict:
-    """Hourly bundle: Alix check-in (always, cheap no-op if nobody is due)
+    """Hourly bundle: Alix check-in (new users only; cheap no-op otherwise)
     plus session-4 CRM when CRM_ONBOARDING_LIFECYCLE_ENABLED."""
     from database import Database
     db = db or Database()

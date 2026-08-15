@@ -896,7 +896,8 @@ def _start_scheduler():
 
         # Onboarding CRM (Emails 1–6, 10–12) plus Alix digest-1/5 check-in.
         # CRM stays dark until CRM_ONBOARDING_LIFECYCLE_ENABLED. The check-in
-        # still runs for 2.0 live-path accounts (no extra env flip).
+        # is new-user only (FOUNDER_CHECKIN_ENABLED + onboarding_completed_at);
+        # 2.0 LIVE_ALLOWLIST friends do not get it.
         scheduler.scheduler.add_job(
             func=_threaded(process_onboarding_lifecycle, 'onboarding_lifecycle'),
             trigger=IntervalTrigger(hours=1),
@@ -40732,17 +40733,16 @@ _KNOWN_FLAGS = (
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
-    #     2.0 LIVE_ALLOWLIST accounts get the notes without this flag so
-    #     Saturday's first 2.0 morning is covered with no env flip.
-    #     +2h after digest 1 and digest 5. Reply-To hi@dailynest.io.
-    #     When this applies, CRM Email 2 (buttons) waits +26h after first
-    #     digest instead of +2h so they never share a morning. Email 5
-    #     checkup waits 48h if digest-5 just sent. No catch-up to old
-    #     customers. Exempt from CRM_EMAILS_PAUSED. Preview:
-    #     /admin/preview-founder-checkin. SUNSET: retire once 2.0 is fleet
-    #     and this is the only first-week human path, or keep as a
-    #     never-widen kill switch (live-path branch still sends until
-    #     ONESHOT_DIGEST_ENABLED is unset).
+    #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
+    #     they've been members for months; "thanks for trying it out" is
+    #     the wrong letter). +2h after digest 1 and digest 5. Reply-To
+    #     hi@dailynest.io. When this applies, CRM Email 2 (buttons) waits
+    #     +26h after first digest instead of +2h so they never share a
+    #     morning. Email 5 checkup waits 48h if digest-5 just sent. No
+    #     catch-up to old customers. Exempt from CRM_EMAILS_PAUSED.
+    #     Preview: /admin/preview-founder-checkin. SUNSET: retire once
+    #     this is the only first-week human path, or keep as a never-send
+    #     kill switch.
     ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env

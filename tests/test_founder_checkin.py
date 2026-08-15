@@ -58,9 +58,34 @@ def test_old_customers_are_not_a_catchup(db, monkeypatch):
     assert out == {}
 
 
-def test_live_path_digest_1_waits_two_hours(db, monkeypatch):
+def test_live_allowlist_friends_do_not_get_checkin(db, monkeypatch):
+    """2.0 friends have been members for months. The 'trying it out'
+    note is for new users only (founder 2026-08-15). A leftover digest
+    tick from before this fix must not send the letter either."""
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    user = _user(db, email='alixgrosbard@gmail.com')
+    monkeypatch.delenv('FOUNDER_CHECKIN_ENABLED', raising=False)
+    now = datetime(2026, 8, 15, 11, 0, 0)
+    rec = Recorder()
+    for email in ('alixgrosbard@gmail.com', 'jpkafenbaum@gmail.com',
+                  'beckykatzdavis@gmail.com'):
+        user = _user(db, email=email)
+        assert lifecycle.founder_checkin_applies(user) is False
+        assert lifecycle.note_founder_checkin_digest(db, user, now=now) == 'skipped'
+        lifecycle.record_send(
+            db, user, lifecycle.FOUNDER_CHECKIN_CAMPAIGN, 'digest_day',
+            episode_id='2026-08-15', trigger='digest_sent',
+            send_status='sent', eligibility='tick',
+            created_at=now.isoformat())
+    lifecycle.process_founder_checkin(
+        db, now=now + timedelta(hours=3), sender=rec)
+    assert rec.calls == []
+
+
+def test_new_user_digest_1_waits_two_hours(db, monkeypatch):
+    monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    user = _user(db, email='new.mom@example.com', onboarding_complete=1,
+                 onboarding_completed_at='2026-08-15T10:00:00')
     now = datetime(2026, 8, 15, 11, 0, 0)
     assert lifecycle.note_founder_checkin_digest(db, user, now=now) == 'ticked'
     assert lifecycle.note_founder_checkin_digest(db, user, now=now) == 'duplicate'
@@ -82,8 +107,9 @@ def test_live_path_digest_1_waits_two_hours(db, monkeypatch):
 
 
 def test_digest_5_after_five_days(db, monkeypatch):
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    user = _user(db, email='beckykatzdavis@gmail.com')
+    monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
+    user = _user(db, email='new.mom@example.com', onboarding_complete=1,
+                 onboarding_completed_at='2026-08-15T10:00:00')
     rec = Recorder()
     base = datetime(2026, 8, 15, 11, 0, 0)
     for i in range(5):
@@ -104,9 +130,11 @@ def test_digest_5_after_five_days(db, monkeypatch):
 
 def test_widen_flag_needs_onboarding_stamp(db, monkeypatch):
     monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
-    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     old = _user(db, onboarding_complete=1)
     assert lifecycle.founder_checkin_applies(old) is False
+    friend = _user(db, email='alixgrosbard@gmail.com', onboarding_complete=1)
+    assert lifecycle.founder_checkin_applies(friend) is False
     new = _user(db, email='new@example.com', onboarding_complete=1,
                 onboarding_completed_at='2026-08-15T10:00:00')
     new = db.get_user(new['id'])
@@ -137,8 +165,9 @@ def test_email2_waits_a_day_when_checkin_applies(db, monkeypatch):
 
 
 def test_unsubscribed_is_skipped(db, monkeypatch):
-    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    user = _user(db, email='alixgrosbard@gmail.com')
+    monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
+    user = _user(db, email='new.mom@example.com', onboarding_complete=1,
+                 onboarding_completed_at='2026-08-15T10:00:00')
     with db._connection() as conn:
         conn.execute(
             "UPDATE users SET email_unsubscribed_at = ? WHERE id = ?",
