@@ -29,11 +29,12 @@ on:
   push:
   pull_request:
 
-# One in-flight run per ref. Push + pull_request on the same SHA used to
-# start two jobs that both died at the 15-minute wall. After the timeout
-# bump they would both eat ~30+ minutes; cancel the loser.
+# One in-flight run per branch. Push + pull_request on the same SHA used
+# to start two jobs that both died at the 15-minute wall. Key by branch
+# name (head_ref on PRs, ref_name on push) so the pair shares a group
+# and the later event cancels the loser.
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: tests-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
