@@ -193,6 +193,26 @@ def test_find_calendar_urls():
     assert any('family-portal/calendar' in u for u in urls)
 
 
+def test_click_here_near_calendar_is_found():
+    """Ramapo-style: opaque href, 'Click here', calendar in the window."""
+    body = (
+        'The 2026-27 school calendar is ready. '
+        '<a href="https://www.dalton.org/news/summer-update">Click here</a> '
+        'to view it.'
+    )
+    urls = sc.find_calendar_page_urls(body)
+    assert any('summer-update' in u for u in urls)
+
+
+def test_click_here_without_calendar_is_ignored():
+    body = (
+        'Sale ends Friday. '
+        '<a href="https://shop.example.com/promo">Click here</a>.'
+    )
+    urls = sc.find_calendar_page_urls(body)
+    assert urls == []
+
+
 def test_env_may_only_narrow(monkeypatch):
     monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
     assert sc.enabled_for('alixgrosbard@gmail.com') is True
@@ -371,6 +391,112 @@ END:VCALENDAR
     cal = result['calendar']
     assert cal['status'] == 'active'
     assert cal['school_key'] != sc.school_key('ECFS')
+
+
+CLOSURE_ICS = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20260907
+SUMMARY:Labor Day - school closed
+UID:dalton-labor
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+def test_discover_email_ics_stores_email_link(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-em', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [
+        ('census:kyle',
+         'Please resubscribe webcal://www.dalton.org/closures.ics thanks'),
+    ])
+
+    def fake_ics(url):
+        if 'closures.ics' in url:
+            return CLOSURE_ICS, 'text/calendar', ''
+        return '<html>login</html>', 'text/html', ''
+
+    result = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=True, http_get=fake_ics, scan_pdfs=False)
+    assert result['outcome'] == 'found_feed'
+    assert result['stored'] is True
+    cal = result['calendar']
+    assert cal['source'] == 'email_link'
+    assert cal['status'] == 'active'
+    assert 'closures.ics' in (cal.get('feed_url') or '')
+
+
+def test_discover_follows_click_here_html_to_ics(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-ram', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [
+        ('census:1',
+         'The school calendar is up. '
+         '<a href="https://www.dalton.org/news/summer-update">Click here</a>.'),
+    ])
+
+    def fake_ics(url):
+        if url.endswith('closures.ics'):
+            return CLOSURE_ICS, 'text/calendar', ''
+        return '<html></html>', 'text/html', ''
+
+    def fake_doc(url, http_get=None):
+        if 'summer-update' in url:
+            return (
+                'Subscribe at https://www.dalton.org/closures.ics',
+                'ok',
+            )
+        return '', 'skip'
+
+    monkeypatch.setattr(sc, 'fetch_document_text', fake_doc)
+
+    result = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=True, http_get=fake_ics, scan_pdfs=False)
+    assert result['outcome'] == 'found_feed'
+    assert result['stored'] is True
+    assert result['calendar']['source'] == 'email_link'
+    assert result['winner']['via'] == 'https://www.dalton.org/news/summer-update'
+
+
+def test_discover_html_dates_never_auto_applies(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-html', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [
+        ('census:1',
+         'See the calendar at https://www.dalton.org/academic-calendar'),
+    ])
+
+    def fake_ics(_url):
+        return '<html>not ics</html>', 'text/html', ''
+
+    def fake_doc(url, http_get=None):
+        if 'academic-calendar' in url:
+            return (
+                'Academic calendar. Labor Day school closed September 7.',
+                'ok',
+            )
+        return '', 'skip'
+
+    monkeypatch.setattr(sc, 'fetch_document_text', fake_doc)
+
+    result = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=True, http_get=fake_ics, scan_pdfs=False,
+        claude_call=_fake_claude())
+    assert result['outcome'] == 'found_html'
+    assert result['stored'] is False
+    cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
+    assert cal is not None
+    assert cal['status'] == 'needs_user'
 
 
 # ---------------------------------------------------------------------------

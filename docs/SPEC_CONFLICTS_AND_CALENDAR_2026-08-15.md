@@ -415,3 +415,29 @@ more valuable feature. Three states:
 **Sunset (C + D):** D retires when calendar coverage is universal
 enough that saying it is no longer news — revisit at fleet. C does not
 retire; it is the ingest surface.
+
+---
+
+## Addendum — email ICS + HTML follow, 2026-08-15
+
+Founder: if the digest already showed a phase-in schedule, the camp PDF
+reader exists. Gap C's attachment hunt is not the coverage path.
+
+Year calendars in this inbox were **links** (kyle@ecfs.org → family-portal
+calendar page), not attached PDFs. Camp already follows HTML "click here"
+shells (Ramapo). Discover now does the same for school calendars, without
+a second extractor:
+
+1. **Email ICS / webcal** — `find_calendar_urls` on census bodies. A
+   feed with structure kinds stores as `source='email_link'` on execute.
+2. **One-hop HTML follow** — opaque `Click here` next to "calendar"
+   (`find_calendar_page_urls`). Fetch the page, hunt nested ICS, then
+   calendar PDFs, then published-dates HTML (Dalton/Brearley
+   `/academic-calendar`). ICS with closures auto-stores; HTML/PDF still
+   `needs_user`.
+3. **Concierge seeds** — `SCHOOL_CALENDAR_PAGES` / updated Horace Mann
+   ICS from an agent Google sweep of the known NYC schools. Not product
+   automation. Remaining `coverage?sweep=1` `needs_human` rows are the
+   next Google list.
+
+Do not build the parent ask. Do not treat attached PDFs as fleet coverage.

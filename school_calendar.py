@@ -4,7 +4,9 @@ School-scoped shared ICS / published dates / PDF ingest. Founder-only
 while SCHOOL_CALENDAR_SPINE is off-by-default. Injects closure kinds
 into the 2.0 Remember block so childcare-planning dates show 30 days
 out. Gap C (2026-08-15 addendum): PDF ingest reuses link_fetcher —
-no second extractor. Gap D: a once-per-user-per-school assurance
+no second extractor. Email ICS/webcal + one-hop HTML follow
+(Ramapo-style "click here") are the coverage path; attached
+PDFs are not. Gap D: a once-per-user-per-school assurance
 line, then silent unless the stored calendar actually changed.
 
 Sunset: D retires when coverage is universal enough that saying it
@@ -91,9 +93,39 @@ PRESETS = {
 
 # Known public ICS URLs (not date presets). Probe these first so the
 # automatic path can succeed against a real school, not just ECFS.
+# Concierge Google 2026-08-15: page_148.ics is the live public feed;
+# calendar_378.ics stays as a fallback.
 SCHOOL_ICS_URLS = {
     'horacemann.org': (
+        'https://www.horacemann.org/calendar/page_148.ics',
         'https://www.horacemann.org/calendar/calendar_378.ics',
+    ),
+}
+
+# Published HTML / PDF calendar pages from the agent Google sweep
+# (spec (b) — not product automation). Discover follows these the
+# same way it follows an email "click here": ICS nested on the page
+# wins; otherwise extract dates and park as needs_user.
+SCHOOL_CALENDAR_PAGES = {
+    'ecfs.org': (
+        'https://www.ecfs.org/ecfs-short-calendar/',
+        'https://www.ecfs.org/family-portal/calendar/',
+    ),
+    'dalton.org': (
+        'https://www.dalton.org/academic-calendar',
+        'https://www.dalton.org/calendar',
+    ),
+    'brearley.org': (
+        'https://www.brearley.org/academic-calendar/',
+    ),
+    'trinityschoolnyc.org': (
+        'https://www.trinityschoolnyc.org/calendar-news-and-media/calendar',
+    ),
+    'horacemann.org': (
+        'https://www.horacemann.org/pagecalpop.cfm?calview=grid&p=148&period=month',
+    ),
+    'riverdale.edu': (
+        'https://www.riverdale.edu/wp-content/uploads/2026/02/2026-27-parent-calendar-REV-050726.pdf',
     ),
 }
 
@@ -117,6 +149,22 @@ SCHOOL_DOMAINS = {
 
 _CALENDAR_DOC_HINT = re.compile(
     r'calendar|school[\s_\-]*year|important[\s_\-]+dates|year[\s_\-]+at[\s_\-]+a[\s_\-]+glance',
+    re.I,
+)
+_CLICK_HERE_RE = re.compile(
+    r'click\s+here|tap\s+here|view\s+(it|this|here)|read\s+more|'
+    r'see\s+(the\s+)?calendar|subscribe\s+here',
+    re.I,
+)
+_PUBLISHED_CAL_PATH_RE = re.compile(
+    r'academic[-_]?calendar|short[-_]?calendar|important[-_]?dates|'
+    r'year[-_]?at[-_]?a[-_]?glance|parent[-_]?calendar',
+    re.I,
+)
+_CLOSURE_HINT = re.compile(
+    r'school closed|no school|schools closed|'
+    r'professional development|first day of (school|classes)|'
+    r'last day of (school|classes)|thanksgiving recess|winter recess',
     re.I,
 )
 _PDF_URL_RE = re.compile(
@@ -237,6 +285,43 @@ def find_calendar_urls(text):
             _add(u)
     for m in re.finditer(r'(calendar|subscribe)', text, re.I):
         window = text[max(0, m.start() - 120): m.end() + 120]
+        for um in _URL_RE.finditer(window):
+            _add(um.group(1))
+    return found
+
+
+def find_calendar_page_urls(text):
+    """ICS/webcal plus HTML calendar pages, including opaque 'click here'.
+
+    Ramapo-style: the href is a newsletter shell, the inner text is
+    'Click here', and 'calendar' sits in the surrounding window.
+    """
+    text = text or ''
+    found = []
+    seen = set()
+
+    def _add(raw):
+        u = _rewrite_webcal((raw or '').strip().rstrip('.,);]\'"'))
+        if not u or u.lower() in seen:
+            return
+        low = u.lower()
+        if low.startswith(('mailto:', 'tel:', 'javascript:')):
+            return
+        seen.add(low)
+        found.append(u)
+
+    for u in find_calendar_urls(text):
+        _add(u)
+    for href, inner in _PDF_HREF_RE.findall(text):
+        inner_txt = re.sub(r'<[^>]+>', ' ', inner or '')
+        if _CALENDAR_DOC_HINT.search(href) or _CALENDAR_DOC_HINT.search(inner_txt):
+            _add(href)
+    for m in _CLICK_HERE_RE.finditer(text):
+        window = text[max(0, m.start() - 160): m.end() + 160]
+        if not _CALENDAR_DOC_HINT.search(window):
+            continue
+        for href, _inner in _PDF_HREF_RE.findall(window):
+            _add(href)
         for um in _URL_RE.finditer(window):
             _add(um.group(1))
     return found
@@ -850,6 +935,158 @@ def fetch_document_text(url, http_get=None):
     return text, 'ok'
 
 
+def page_looks_like_published_calendar(text, url=''):
+    """True when this page lists closures, not a marketing calendar hub."""
+    blob = text or ''
+    if not _CLOSURE_HINT.search(blob):
+        return False
+    path = (urlparse(url or '').path or '')
+    if _PUBLISHED_CAL_PATH_RE.search(path) or _PUBLISHED_CAL_PATH_RE.search(url or ''):
+        return True
+    return bool(_CALENDAR_DOC_HINT.search(blob))
+
+
+def _n_structure(dates):
+    return len([d for d in (dates or []) if d.get('kind') in STRUCTURE_KINDS])
+
+
+def _absolutize(raw, source_url='', domain=''):
+    u = _rewrite_webcal((raw or '').strip())
+    if not u:
+        return ''
+    if u.lower().startswith(('http://', 'https://')):
+        return u
+    if u.startswith('/') and domain:
+        d = domain.lower()
+        if d.startswith('www.'):
+            d = d[4:]
+        return 'https://%s%s' % (d, u)
+    if (source_url or '').startswith('http'):
+        return urljoin(source_url, u)
+    return u
+
+
+def _empty_follow(url, outcome=''):
+    return {
+        'url': url,
+        'kind': 'miss',
+        'dates': [],
+        'n_structure': 0,
+        'outcome': outcome,
+        'followed': [],
+    }
+
+
+def follow_calendar_url(url, http_get=None, pdf_http_get=None, claude_call=None,
+                        school_name='', as_of=None, depth=0, max_depth=1,
+                        domain='', _seen=None, _budget=None):
+    """ICS first, then one hop through an HTML calendar page.
+
+    Nested ICS with structure kinds wins. A published-dates HTML page
+    or calendar PDF is previewed (kind html_dates / pdf), never treated
+    as an auto-apply feed. Caps fetches so a sweep cannot crawl a site.
+    """
+    url = _rewrite_webcal((url or '').strip())
+    empty = _empty_follow(url)
+    if not url or not _url_is_fetchable(url):
+        empty['outcome'] = 'url_refused'
+        return empty
+    seen = _seen if _seen is not None else set()
+    budget = _budget if _budget is not None else {'left': 8}
+    key = url.lower().rstrip('/')
+    if key in seen:
+        empty['outcome'] = 'dup'
+        return empty
+    if budget.get('left', 0) <= 0:
+        empty['outcome'] = 'budget'
+        return empty
+    seen.add(key)
+    budget['left'] = budget.get('left', 0) - 1
+
+    ics = fetch_ics(url, http_get=http_get)
+    if ics.ok:
+        n = _n_structure(ics.events)
+        return {
+            'url': url,
+            'kind': 'feed' if n else 'ics_no_closures',
+            'dates': ics.events or [],
+            'n_structure': n,
+            'outcome': 'ics',
+            'followed': [],
+        }
+
+    text, outcome = fetch_document_text(url, http_get=pdf_http_get)
+    if outcome != 'ok' or not (text or '').strip():
+        empty['outcome'] = outcome or 'fetch_error'
+        return empty
+
+    path_l = (urlparse(url).path or '').lower()
+    is_pdf = path_l.endswith('.pdf') or '.pdf?' in url.lower()
+    if is_pdf:
+        dates = extract_dates_from_text(
+            text, school_name=school_name, as_of=as_of,
+            claude_call=claude_call)
+        n = _n_structure(dates)
+        return {
+            'url': url,
+            'kind': 'pdf' if n else 'pdf_unparsed',
+            'dates': dates,
+            'n_structure': n,
+            'outcome': 'pdf',
+            'followed': [],
+        }
+
+    nested_hits = []
+    if depth < max_depth:
+        nested_urls = find_calendar_page_urls(text) + find_calendar_pdfs(text)
+        seen_nested = set()
+        for raw in nested_urls:
+            abs_u = _absolutize(raw, url, domain=domain)
+            if not abs_u or abs_u.lower().rstrip('/') == key:
+                continue
+            if abs_u.lower() in seen_nested:
+                continue
+            seen_nested.add(abs_u.lower())
+            child = follow_calendar_url(
+                abs_u, http_get=http_get, pdf_http_get=pdf_http_get,
+                claude_call=claude_call, school_name=school_name,
+                as_of=as_of, depth=depth + 1, max_depth=max_depth,
+                domain=domain, _seen=seen, _budget=budget)
+            nested_hits.append(child)
+            if child.get('kind') == 'feed' and child.get('n_structure'):
+                won = dict(child)
+                won['via'] = url
+                won['followed'] = nested_hits
+                return won
+
+    if page_looks_like_published_calendar(text, url):
+        dates = extract_dates_from_text(
+            text, school_name=school_name, as_of=as_of,
+            claude_call=claude_call)
+        n = _n_structure(dates)
+        if n:
+            return {
+                'url': url,
+                'kind': 'html_dates',
+                'dates': dates,
+                'n_structure': n,
+                'outcome': 'html',
+                'followed': nested_hits,
+            }
+
+    dated = [h for h in nested_hits
+             if h.get('n_structure') and h.get('kind') in ('pdf', 'html_dates')]
+    if dated:
+        best = dict(max(dated, key=lambda h: h.get('n_structure') or 0))
+        best['via'] = url
+        best['followed'] = nested_hits
+        return best
+
+    empty['outcome'] = 'html_no_dates'
+    empty['followed'] = nested_hits
+    return empty
+
+
 def academic_year_start(as_of=None):
     """August 1 of the school year in progress. Aug–Jul window."""
     if as_of is None:
@@ -1098,6 +1335,7 @@ def calendar_page_urls(domain):
         '/calendar',
         '/calendars',
         '/school-calendar',
+        '/academic-calendar',
         '/academics/calendar',
         '/family-portal/calendar',
         '/ecfs-short-calendar',
@@ -1122,14 +1360,36 @@ def _page_text_via_link_fetcher(url, http_get=None):
     return text, outcome
 
 
+def _follow_kwargs(http_get, pdf_http_get, claude_call, school, as_of, domain):
+    return dict(
+        http_get=http_get, pdf_http_get=pdf_http_get,
+        claude_call=claude_call, school_name=school, as_of=as_of,
+        domain=domain, max_depth=1,
+    )
+
+
+def _hit_summary(hit):
+    return {
+        'url': hit.get('url'),
+        'kind': hit.get('kind'),
+        'n_structure': hit.get('n_structure') or 0,
+        'n': len(hit.get('dates') or []),
+        'outcome': hit.get('outcome'),
+        'origin': hit.get('origin'),
+        'from': hit.get('from'),
+        'via': hit.get('via'),
+        'preview': (hit.get('dates') or [])[:10],
+    }
+
+
 def discover_school(db, school, domain=None, user_id=None, days=90,
                     execute=False, http_get=None, claude_call=None,
                     scan_pdfs=True, as_of=None, pdf_http_get=None):
-    """Site-probe ICS, then calendar PDFs. Never auto-applies a PDF.
+    """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
 
-    execute=True stores an ICS that has structure kinds as active.
-    A PDF hit becomes a needs_user candidate with extracted dates
-    previewed. Returns a JSON-ready dict.
+    execute=True stores an ICS that has structure kinds as active
+    (source=email_link when the winning URL came from mail). A PDF or
+    published-dates HTML page becomes needs_user, never auto-applied.
     """
     school = (school or '').strip()
     domain = (domain or guess_domain(school) or '').strip()
@@ -1138,66 +1398,89 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     if domain.lower().startswith('www.'):
         domain = domain[4:]
     key = school_key(school or domain)
+    follow_kw = _follow_kwargs(
+        http_get, pdf_http_get, claude_call, school, as_of, domain)
+    follow_seen = set()
+    follow_budget = {'left': 10}
+    hits = []
+    seen_urls = set()
+
+    def _take(url, origin, source_label=''):
+        abs_url = _absolutize(url, domain=domain)
+        if not abs_url:
+            return None
+        low = abs_url.lower().rstrip('/')
+        if low in seen_urls:
+            return None
+        seen_urls.add(low)
+        hit = follow_calendar_url(
+            abs_url, _seen=follow_seen, _budget=follow_budget, **follow_kw)
+        hit['origin'] = origin
+        hit['from'] = source_label
+        hits.append(hit)
+        return hit
+
+    # (a) Email link scan — ICS/webcal and Ramapo-style click-here HTML.
+    email_urls = []
+    if user_id:
+        for source_label, text in _email_blobs_for_user(db, user_id, days=days):
+            for u in find_calendar_page_urls(text) + find_calendar_pdfs(text):
+                email_urls.append((source_label, u))
+        for source_label, u in email_urls[:8]:
+            hit = _take(u, 'email', source_label)
+            if hit and hit.get('kind') == 'feed' and hit.get('n_structure'):
+                break
+
+    # (a2) Site-probe ICS. Skip when email already found closures.
     probed_url, probed = (None, None)
-    if domain:
+    email_feed = next(
+        (h for h in hits if h.get('kind') == 'feed' and h.get('n_structure')),
+        None)
+    if domain and not email_feed:
         probed_url, probed = probe_domain(domain, http_get=http_get)
     structure = []
     if probed and probed.ok:
         structure = [e for e in (probed.events or [])
                      if e.get('kind') in STRUCTURE_KINDS]
-    pdf_hits = []
-    # Skip the PDF crawl when an ICS with closures already won — otherwise
-    # sweep hangs on every school's marketing site (6 pages × timeout).
-    if scan_pdfs and not structure:
-        blobs = []
-        pages = calendar_page_urls(domain) if domain else []
-        for page_url in pages[:3]:
-            text, outcome = _page_text_via_link_fetcher(
-                page_url, http_get=pdf_http_get)
-            if outcome == 'ok' and text:
-                blobs.append((page_url, text))
-        if user_id:
-            blobs.extend(_email_blobs_for_user(db, user_id, days=days))
-        seen_pdf = set()
-        for source_url, text in blobs:
-            for pdf_url in find_calendar_pdfs(text):
-                abs_url = pdf_url
-                if abs_url.startswith('/') and domain:
-                    abs_url = 'https://%s%s' % (domain, abs_url)
-                elif abs_url.startswith('/') is False and '://' not in abs_url:
-                    if source_url.startswith('http'):
-                        abs_url = urljoin(source_url, abs_url)
-                if abs_url.lower() in seen_pdf:
-                    continue
-                seen_pdf.add(abs_url.lower())
-                pdf_text, pdf_outcome = ('', 'skipped')
-                dates = []
-                if abs_url.lower().startswith('http') and _url_is_fetchable(abs_url):
-                    pdf_text, pdf_outcome = fetch_document_text(
-                        abs_url, http_get=pdf_http_get)
-                    if pdf_outcome == 'ok':
-                        dates = extract_dates_from_text(
-                            pdf_text, school_name=school,
-                            as_of=as_of, claude_call=claude_call)
-                n_struct = len([d for d in dates if d.get('kind') in STRUCTURE_KINDS])
-                pdf_hits.append({
-                    'url': abs_url,
-                    'from': source_url,
-                    'outcome': pdf_outcome,
-                    'n': len(dates),
-                    'n_structure': n_struct,
-                    'preview': dates[:10],
-                })
-                if len(pdf_hits) >= 4:
-                    break
-            if len(pdf_hits) >= 4:
+
+    # Known concierge pages + /calendar HTML. Skip when a feed already won.
+    if scan_pdfs and not email_feed and not structure and domain:
+        pages = list(SCHOOL_CALENDAR_PAGES.get(domain, ()))
+        pages.extend(calendar_page_urls(domain)[:5])
+        for page_url in pages:
+            hit = _take(page_url, 'site', page_url)
+            if hit and hit.get('kind') == 'feed' and hit.get('n_structure'):
                 break
 
+    feed_hit = next(
+        (h for h in hits if h.get('kind') == 'feed' and h.get('n_structure')),
+        None)
+    html_hit = max(
+        (h for h in hits if h.get('kind') == 'html_dates' and h.get('n_structure')),
+        key=lambda h: h.get('n_structure') or 0, default=None)
+    pdf_hits = [h for h in hits if h.get('kind') in ('pdf', 'pdf_unparsed')]
+    pdf_struct = [h for h in pdf_hits if h.get('n_structure')]
+
     outcome = 'nothing'
-    if probed and probed.ok and structure:
+    winner = None
+    if email_feed:
         outcome = 'found_feed'
-    elif pdf_hits and any(h.get('n_structure') for h in pdf_hits):
+        winner = email_feed
+    elif probed and probed.ok and structure:
+        outcome = 'found_feed'
+        winner = {
+            'url': probed_url, 'kind': 'feed', 'dates': probed.events,
+            'n_structure': len(structure), 'origin': 'web',
+        }
+    elif feed_hit:
+        outcome = 'found_feed'
+        winner = feed_hit
+    elif html_hit:
+        outcome = 'found_html'
+        winner = html_hit
+    elif pdf_struct:
         outcome = 'found_pdf'
+        winner = max(pdf_struct, key=lambda h: h.get('n_structure') or 0)
     elif probed and probed.ok:
         outcome = 'ics_no_closures'
     elif pdf_hits:
@@ -1206,26 +1489,29 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     stored = False
     cal = None
     reason = ''
-    if execute and outcome == 'found_feed':
+    if execute and outcome == 'found_feed' and winner:
+        source = 'email_link' if winner.get('origin') == 'email' else 'web'
         cal = apply_dates(
             db, school or domain, school or domain,
-            probed.events, source='web', feed_url=probed_url)
+            winner.get('dates') or [], source=source,
+            feed_url=winner.get('url') or '')
         stored = True
-    elif execute and outcome == 'found_pdf':
-        # Preview only — never auto-apply a PDF. Park as needs_user.
-        best = max(pdf_hits, key=lambda h: h.get('n_structure') or 0)
+    elif execute and outcome in ('found_pdf', 'found_html') and winner:
+        src = 'pdf' if outcome == 'found_pdf' else (
+            'email_link' if winner.get('origin') == 'email' else 'web')
         cal_id = db.upsert_school_calendar(
             school_key=key,
             school_name=school or domain or key,
-            feed_url=best.get('url') or '',
-            source='pdf',
+            feed_url=winner.get('url') or '',
+            source=src if src in VALID_SOURCES else 'web',
             status='needs_user',
         )
         db.touch_school_calendar(
             cal_id, status='needs_user',
-            last_error='pdf_preview_n_structure=%s' % best.get('n_structure'))
+            last_error='%s_preview_n_structure=%s' % (
+                outcome, winner.get('n_structure')))
         cal = db.get_school_calendar_by_key(key)
-        reason = 'pdf_needs_user'
+        reason = 'needs_user'
     elif execute:
         reason = (
             'no_structure_kinds' if (probed and probed.ok) else 'no_ics')
@@ -1240,7 +1526,10 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         'site_probe_n': len(probed.events) if probed and probed.ok else 0,
         'site_probe_n_structure': len(structure),
         'site_probe_preview': (probed.events[:8] if probed and probed.ok else []),
-        'pdfs': pdf_hits,
+        'email_links': [_hit_summary(h) for h in hits if h.get('origin') == 'email'],
+        'followed': [_hit_summary(h) for h in hits],
+        'pdfs': [_hit_summary(h) for h in pdf_hits],
+        'winner': _hit_summary(winner) if winner else None,
         'execute': execute,
         'stored': stored,
         'reason': reason,
@@ -1325,15 +1614,18 @@ def sweep_uncovered(db, execute=False, limit=40, http_get=None,
         results.append(result)
         print('[school-calendar] sweep %s → %s' % (
             result.get('school_key'), result.get('outcome')))
+    apply_outcomes = ('found_pdf', 'found_html')
+    human_outcomes = ('nothing', 'ics_no_closures', 'error', 'found_pdf_unparsed')
     return {
         'n_uncovered': len(uncovered),
         'n_swept': len(results),
         'execute': execute,
         'by_outcome': _count_outcomes(results),
         'schools': results,
+        'needs_apply': [r for r in results
+                        if r.get('outcome') in apply_outcomes],
         'needs_human': [r for r in results
-                        if r.get('outcome') in ('nothing', 'ics_no_closures',
-                                                'error', 'found_pdf_unparsed')],
+                        if r.get('outcome') in human_outcomes],
     }
 
 

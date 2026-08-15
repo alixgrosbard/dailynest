@@ -22482,12 +22482,13 @@ def admin_school_calendar_set_dates():
 
 @app.route('/admin/school-calendar/discover')
 def admin_school_calendar_discover():
-    """Site-probe ICS + calendar PDFs. Email-body scan is optional.
+    """Site-probe ICS + email calendar links + one-hop HTML follow.
 
     Usage: /admin/school-calendar/discover?key=...&school=ecfs.org
            optional &domain=ecfs.org &user=EMAIL &days=90 &execute=1
-    Site probe first. An ICS with no closure kinds is reported but not
-    stored as active. Calendar PDFs are previewed, never auto-applied.
+    Email ICS/webcal first (source=email_link). An ICS with no closure
+    kinds is reported but not stored as active. Calendar PDFs and
+    published-dates HTML pages are previewed, never auto-applied.
     """
     denied = _admin_key_or_404()
     if denied:
@@ -22516,9 +22517,10 @@ def admin_school_calendar_discover():
         result['dry'] = True
         result['note'] = (
             'Dry run — add &execute=1 to store an ICS with structure '
-            'kinds. PDFs stay needs_user until ingest-pdf&execute=1. '
-            'ECFS public ?ical=1 is the WordPress events feed, not '
-            'academic closures — use set-dates&preset=ecfs-2026-27.'
+            'kinds (email links store as email_link). PDFs and published '
+            'HTML calendars stay needs_user until ingest-pdf or set-dates '
+            '&execute=1. ECFS public ?ical=1 is the WordPress events '
+            'feed, not academic closures — use set-dates&preset=ecfs-2026-27.'
         )
     return jsonify(result)
 
@@ -40772,8 +40774,10 @@ _KNOWN_FLAGS = (
     #   SCHOOL_CALENDAR_SPINE — published closures in Remember (60d) /
     #     Coming Up (30d notice). School-scoped shared rows. Admin:
     #     /admin/school-calendar/coverage, /set, /set-dates, /discover,
-    #     /ingest-pdf. coverage?sweep=1 works the ledger. PDF ingest
-    #     reuses link_fetcher. Assurance line (Gap D) is once per user
+    #     /ingest-pdf. Discover: email ICS/webcal + one-hop HTML
+    #     follow, then site-probe, then PDFs (never auto-applied).
+    #     coverage?sweep=1 works the ledger. PDF ingest reuses
+    #     link_fetcher. Assurance line (Gap D) is once per user
     #     per school, then silent unless the calendar changed.
     #     SUNSET: D retires when coverage is universal (revisit at
     #     fleet). C (PDF ingest) does not retire. Flag widens to
