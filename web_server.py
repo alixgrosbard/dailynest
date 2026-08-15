@@ -422,7 +422,7 @@ def run_watchdog_sweep() -> dict:
                 try:
                     from main import run_digest_for_user, run_initial_scan_for_user
                     if trig == 'initial_scan':
-                        run_initial_scan_for_user(uid, hours_back=720, job_id=jid)
+                        run_initial_scan_for_user(uid, job_id=jid)
                     else:
                         run_digest_for_user(uid, job_id=jid)
                 except Exception as e:
@@ -2213,17 +2213,17 @@ def _first_send_button_awaits_backfill_enabled() -> bool:
 
 # How long after a first-digest claim the manual-send button will wait for
 # that backfill. Sized from the real timings, not picked round:
-# expire_stale_digest_jobs gives initial_scan 30 minutes before calling it
+# expire_stale_digest_jobs gives initial_scan 90 minutes before calling it
 # stuck, spawns exactly one retry (retry_count caps at 1), and that retry can
-# burn another 30 — about an hour of job-row churn over a scan thread that may
-# still be alive. The backfill that prompted all of this ran 75 minutes. Two
-# hours covers that with margin.
+# burn another 90 — about three hours of job-row churn over a scan thread that
+# may still be alive. A May 1 / 120-day-floor sweep can run that long. Four
+# hours covers it with margin.
 #
 # It is BOUNDED on purpose. Past this window "we're still reading your email"
 # is no longer true, and a permanently dead backfill must not withhold a
 # customer's manual send forever — the same rule the household readiness gate
 # follows.
-FIRST_SEND_HOLD_WINDOW_SECONDS = 2 * 60 * 60
+FIRST_SEND_HOLD_WINDOW_SECONDS = 4 * 60 * 60
 
 
 def _seconds_since_utc(stamp):
@@ -3218,17 +3218,18 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
             except Exception as _e:
                 print(f"[NewSignup] alert failed for user={uid}: {_e!r}")
 
-            # Phase 1: 30-day backfill. Non-fatal, but alert the founder so a
-            # Dani-shape failure (signup OK but 0 digests) surfaces fast.
+            # Phase 1: May 1 / 120-day-floor backfill. Non-fatal, but alert
+            # the founder so a Dani-shape failure (signup OK but 0 digests)
+            # surfaces fast.
             try:
                 from main import run_initial_scan_for_user
-                run_initial_scan_for_user(uid, hours_back=720)
+                run_initial_scan_for_user(uid)
             except Exception as e:
                 import traceback as _tb
                 tb = _tb.format_exc()
                 print(f"[FirstDigest] 30-day backfill failed for user={uid}: {e}\n{tb}")
                 _send_admin_alert(
-                    subject=f"30-day backfill failed for {_email}",
+                    subject=f"May 1 backfill failed for {_email}",
                     details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
                 )
 
@@ -9658,9 +9659,9 @@ def trigger_digest():
                 # DID ANY BACKFILL EVER SUCCEED — not "what is the newest
                 # row's status". The newest-row read was wrong for the exact
                 # case this gate exists for: expire_stale_digest_jobs flips a
-                # still-running initial_scan to 'failed' at 30 minutes and
+                # still-running initial_scan to 'failed' at 90 minutes and
                 # spawns ONE retry (also trigger_source='initial_scan'),
-                # which is itself flipped around minute 60 while the original
+                # which is itself flipped around minute 180 while the original
                 # thread may still be working. Past that hour the newest row
                 # reads 'failed' and the button would send the partial data
                 # it was built to withhold. The 75-minute backfill that
@@ -22190,6 +22191,76 @@ def admin_oneshot_shadows_run():
     payload['note'] = (
         'threads started; copies email you and save under '
         '/admin/oneshot-shadows when each finishes'
+    )
+    return jsonify(payload)
+
+
+@app.route('/admin/oneshot-deep-scan')
+def admin_oneshot_deep_scan():
+    """One-time May 1 / 120-day-floor 2.0 sweep. Background. Dry default.
+
+    Usage:
+      /admin/oneshot-deep-scan?key=...&user=EMAIL|all
+      /admin/oneshot-deep-scan?key=...&user=all&execute=1
+      /admin/oneshot-deep-scan?key=...&user=EMAIL&execute=1&force=1
+
+    persist=True only for accounts currently on the live 2.0 path.
+    Everyone else is a read-only sweep (no customer-state writes).
+    Does not send a digest. Does not wait on the morning send.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import oneshot_digest
+    raw = (request.args.get('user') or '').strip().lower()
+    if not raw:
+        return {'error': "missing 'user' (email or all)"}, 400
+    if raw == 'all':
+        wanted = sorted(oneshot_digest.LIVE_ALLOWLIST)
+    else:
+        wanted = [raw]
+
+    execute = request.args.get('execute', '') == '1'
+    force = request.args.get('force', '') == '1'
+    db = Database()
+    planned = []
+    for em in wanted:
+        user = db.get_user_by_email(em)
+        live = bool(user) and oneshot_digest.user_on_live_path(em)
+        planned.append({
+            'email': em,
+            'user_id': user['id'] if user else None,
+            'ok': bool(user),
+            'live': live,
+            'persist': live,
+            'lookback_days': oneshot_digest.lookback_days_to_may1(),
+        })
+    payload = {
+        'execute': execute,
+        'force': force,
+        'planned': planned,
+        'flag_on': oneshot_digest.oneshot_digest_enabled(),
+    }
+    if not execute:
+        payload['note'] = (
+            'dry run — add &execute=1 to spawn the May 1 sweep in the '
+            'background. persist only for live 2.0 accounts.')
+        return jsonify(payload)
+
+    spawned = []
+    for row in planned:
+        if not row['ok']:
+            continue
+        oneshot_digest.spawn_cutover_deep_scan(
+            row['user_id'], row['email'],
+            persist=row['persist'], force=force)
+        spawned.append(row['email'])
+    payload['spawned'] = spawned
+    payload['note'] = (
+        'threads started; registrations persist for live accounts; '
+        'the morning send is not held'
     )
     return jsonify(payload)
 
@@ -36687,10 +36758,11 @@ def digest_gate_release_signed(hold_id):
 @app.route('/admin/initial-scan/<email>')
 def admin_initial_scan(email):
     """One-time deep scan that backfills pending_events from the user's
-    last N days of email (default 30). Doesn't send a digest.
+    last N days of email (default: May 1 / 120-day floor). Doesn't send a
+    digest.
 
     Usage:
-      /admin/initial-scan/<email>?key=...                # 30 days, async
+      /admin/initial-scan/<email>?key=...                # May 1 window, async
       /admin/initial-scan/<email>?key=...&days=14        # custom window
       /admin/initial-scan/<email>?key=...&unsafe_sync=1  # block + see counts
 
@@ -36718,16 +36790,16 @@ def admin_initial_scan(email):
         return {'error': f'User {email} not found'}, 404
 
     try:
-        days = int(request.args.get('days', '30'))
+        import oneshot_digest as _look
+        default_days = _look.lookback_days_to_may1()
+    except Exception:
+        default_days = 120
+    try:
+        days = int(request.args.get('days', str(default_days)))
     except ValueError:
-        days = 30
-    # Clamp to 1-180 days. 180 chosen so deep entity-feedback backfills
-    # (Layer 2 from commit 44f2316) can pull 6 months of historical
-    # extracted_entities for users who reported missed routing on
-    # older emails. Costs more API credits at the deep end (~$3-8 in
-    # Anthropic + Gmail bandwidth for 180 days vs ~$1 for 30) but
-    # only fired by admin so the cost is bounded.
-    hours_back = max(24, min(days * 24, 180 * 24))
+        days = default_days
+    # Clamp to 1-366 days so a March signup can still reach last May 1.
+    hours_back = max(24, min(days * 24, 366 * 24))
 
     user_id = user['id']
 
@@ -40354,6 +40426,12 @@ _KNOWN_FLAGS = (
     # for allowlisted accounts. Both default OFF; read at call time.
     #   ONESHOT_DIGEST_ENABLED — LIVE engine for LIVE_ALLOWLIST (founder).
     #     Instant rollback = unset. SUNSET: retire when 2.0 is the only path.
+    #     First live morning also: (a) one-time May 1 / 120-day-floor sweep
+    #     in a background thread (claim oneshot-may1:<user>:v1) so fall
+    #     registrations persist without holding the 7am send; (b) one-time
+    #     first-digest reviewer on that briefing (claim
+    #     oneshot-first-check:<user>:v1). Admin:
+    #     /admin/oneshot-deep-scan?user=EMAIL|all&execute=1
     #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends (or
     #     when DIGESTS_PAUSED skips that send), generate a 2.0 copy and email
     #     it ONLY to NOTIFY_EMAIL / alixgrosbard. Their pipeline digest is

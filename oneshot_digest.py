@@ -78,6 +78,37 @@ ONESHOT_BULLET_CHARS = 90
 # decline, not a pasted row it cannot.
 REMEMBER_EVENT_HORIZON_DAYS = 60
 
+# One-time May 1 lookback (founder 2026-08-14). Daily 2.0 still uses
+# days=2. This wider window is signup + the first 2.0 cutover sweep only.
+# Floor is 120 days so a June signup still catches winter camp bookings.
+SIGNUP_LOOKBACK_MIN_DAYS = 120
+DEEP_SCAN_RECENT_DAYS = 30
+DEEP_SCAN_RECENT_CAP = 200
+DEEP_SCAN_OLDER_CAP = 280
+DEEP_SCAN_CHUNK = 40
+DEEP_SCAN_CLAIM_PREFIX = 'oneshot-may1'
+DEEP_SCAN_CLAIM_VERSION = 'v1'
+FIRST_CHECK_CLAIM_PREFIX = 'oneshot-first-check'
+FIRST_CHECK_CLAIM_VERSION = 'v1'
+
+# Older-than-30-days Gmail slice: enrollment / confirmation / known
+# activity platforms. A June newsletter is dead by December; a June
+# enrollment confirmation with a future date is the whole point.
+ENROLLMENT_GMAIL_QUERY = (
+    '(register OR registration OR enroll OR enrollment OR confirmation '
+    'OR confirmed OR orientation OR waitlist OR iclasspro OR leagueapps '
+    'OR campminder OR teamsnap OR "permission slip" OR "first day" '
+    'OR "supply list" OR "phase-in" OR "phase in" OR "parent portal")'
+)
+_ENROLLMENT_MAIL_RE = re.compile(
+    r'\b(?:regist(?:er|ration|ered)|enroll(?:ed|ment|ing)?|'
+    r'confirm(?:ed|ation)|waitlist|orientation|'
+    r'iclasspro|leagueapps|campminder|teamsnap|'
+    r'permission\s+slip|first\s+day|supply\s+list|'
+    r'phase[\s-]?in|parent\s+portal)\b',
+    re.IGNORECASE,
+)
+
 # --------------------------------------------------------------------------
 # Cutover gates (default OFF; read at call time)
 # --------------------------------------------------------------------------
@@ -236,6 +267,38 @@ def _narrow_allowlist(allowed, env_name):
 
 def _norm_email(email):
     return (email or '').strip().lower()
+
+
+def lookback_days_to_may1(as_of=None):
+    """Most recent May 1, with a 120-day floor.
+
+    December signup → back to May 1 (~7 months). June signup → 120 days
+    (winter camp bookings). March signup → last May 1. Founder rule
+    2026-08-14: a fixed 30-day window misses fall registrations that
+    landed in May.
+    """
+    if as_of is None:
+        today = datetime.now().date()
+    elif hasattr(as_of, 'year') and hasattr(as_of, 'month'):
+        today = as_of.date() if hasattr(as_of, 'hour') else as_of
+    else:
+        today = _parse_iso_day(as_of) or datetime.now().date()
+    may1 = today.replace(month=5, day=1)
+    if today < may1:
+        may1 = may1.replace(year=today.year - 1)
+    return max((today - may1).days, SIGNUP_LOOKBACK_MIN_DAYS)
+
+
+def lookback_hours_to_may1(as_of=None):
+    return lookback_days_to_may1(as_of) * 24
+
+
+def deep_scan_claim_key(user_id):
+    return f'{DEEP_SCAN_CLAIM_PREFIX}:{user_id}:{DEEP_SCAN_CLAIM_VERSION}'
+
+
+def first_check_claim_key(user_id):
+    return f'{FIRST_CHECK_CLAIM_PREFIX}:{user_id}:{FIRST_CHECK_CLAIM_VERSION}'
 
 
 def user_on_live_path(email):
@@ -728,7 +791,8 @@ def _config_model():
         return 'claude-sonnet-4-6'
 
 
-def _fetch_window_emails(user_id, days, cap=MAX_EMAILS):
+def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
+                         before_days=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -736,6 +800,10 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS):
     Keeps the most recent `cap` messages (Gmail lists newest-first). Skips
     DailyNest's own digests to avoid a feedback loop. Raises on auth/API
     failure; run_oneshot converts that into an {'error': ...} result.
+
+    `extra_query` is AND-ed onto the scanner query (enrollment keywords
+    for the May 1 older slice). `before_days` adds `before:` so the
+    older slice does not overlap the recent 30 days.
     """
     from auth import get_user_credentials
     from gmail_client import GmailClient
@@ -754,6 +822,11 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS):
         query = SmartScanner._build_scan_query(after_ts)
     except Exception:
         query = f'after:{after_ts} -category:social'
+    if before_days is not None:
+        before_ts = int((datetime.now() - timedelta(days=int(before_days))).timestamp())
+        query += f' before:{before_ts}'
+    if extra_query:
+        query += ' ' + extra_query.strip()
 
     ids = []
     page_token = None
@@ -1600,10 +1673,13 @@ def _stub_render_urls(parsed):
 
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
-                       caller_prefix='oneshot_digest', check=True, as_of=None):
+                       caller_prefix='oneshot_digest', check=True, as_of=None,
+                       first_double_check=False):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
-    must not send. Never raises. `as_of` is for offline tests."""
+    must not send. Never raises. `as_of` is for offline tests.
+    `first_double_check` runs the first-digest reviewer ONCE per account
+    (claim-guarded) on top of the cheap check call."""
     try:
         user = db.get_user(user_id)
         if not user:
@@ -1691,6 +1767,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
+        if first_double_check and client is not None:
+            extra = run_first_send_double_check(
+                db, parsed, children, today_iso, client, model,
+                user_id=user_id, user_email=user_email)
+            if extra:
+                hide_flags = list(hide_flags or []) + extra
+            parsed['_first_double_check'] = extra
         parsed['_check_flags'] = hide_flags
 
         if persist:
@@ -1929,3 +2012,365 @@ def maybe_spawn_shadow(user_id, user_email):
     except Exception as e:
         print(f'[oneshot-shadow] spawn skipped (non-fatal): {e}')
     return False
+
+
+# --------------------------------------------------------------------------
+# May 1 one-time deep scan + first-send double-check
+# --------------------------------------------------------------------------
+
+_LOOKBACK_REMEMBER = (
+    'LOOKBACK (May 1 / 120-day floor). Prefer enrollments, first days, '
+    'class schedules, forms, and permission slips. Skip dead newsletters. '
+    'One registration = one row.\n\n'
+)
+
+DEEP_SCAN_CLAIM_ALREADY = 'already_claimed'
+
+
+def _is_enrollment_mail(email):
+    blob = '%s %s' % (
+        email.get('subject') or '',
+        (email.get('body') or '')[:800],
+    )
+    return bool(_ENROLLMENT_MAIL_RE.search(blob))
+
+
+def _email_day(email, as_of=None):
+    """Best-effort calendar day from an email Date header. None if unparsed."""
+    raw = (email.get('date') or '').strip()
+    if not raw:
+        return None
+    day = _parse_iso_day(raw[:10])
+    if day is not None:
+        return day
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+        if dt is None:
+            return None
+        return dt.date()
+    except Exception:
+        return None
+
+
+def select_lookback_emails(emails, as_of=None,
+                           recent_days=DEEP_SCAN_RECENT_DAYS):
+    """Keep the last `recent_days` in full; older mail only if it looks
+    like an enrollment / confirmation. Used when emails are injected
+    (tests) and as a second filter after Gmail fetch."""
+    today = _parse_iso_day(as_of) or datetime.now().date()
+    cutoff = today - timedelta(days=int(recent_days))
+    recent, older = [], []
+    for em in emails or []:
+        day = _email_day(em, as_of)
+        if day is None or day >= cutoff:
+            recent.append(em)
+        elif _is_enrollment_mail(em):
+            older.append(em)
+    return recent + older
+
+
+def _union_parsed(chunks):
+    """Greedy union by kind + fuzzy title + date. First chunk wins."""
+    events, actions = [], []
+    summaries = []
+    seen_e, seen_a = [], []
+
+    def _dup(item, kind, seen):
+        title = _item_title(item, kind)
+        date = ((item.get('date') or item.get('deadline') or '')[:10])
+        for prev in seen:
+            if (prev[1] == date
+                    and _titles_match(title, prev[0], threshold=0.6)):
+                return True
+        seen.append((title, date))
+        return False
+
+    for parsed in chunks or []:
+        if not parsed or parsed.get('error'):
+            continue
+        if parsed.get('summary'):
+            summaries.append(parsed['summary'])
+        for e in parsed.get('events') or []:
+            if _dup(e, 'event', seen_e):
+                continue
+            events.append(e)
+        for a in parsed.get('action_items') or []:
+            if _dup(a, 'action', seen_a):
+                continue
+            actions.append(a)
+    summary = ' '.join(summaries).strip()
+    if len(summary) > 600:
+        summary = summary[:597] + '...'
+    return {
+        'summary': summary,
+        'events': events,
+        'action_items': actions,
+        'schedule_changes': [],
+        'items_to_bring': [],
+        'coming_up': [],
+    }
+
+
+def _empty_parsed(model=''):
+    return {
+        'summary': '', 'events': [], 'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+        '_email_count': 0, '_model': model,
+    }
+
+
+def _claim_once(db, key, email):
+    """True when THIS call won the exactly-once claim. Fail-closed skip
+    (return False) if the claim table errors — better to miss a sweep
+    than to re-run a 120-day job every morning."""
+    try:
+        if db is None or not hasattr(db, 'claim_code_test_send'):
+            return True
+        return bool(db.claim_code_test_send(key, _norm_email(email) or key))
+    except Exception as e:
+        print(f'[oneshot] claim failed (skip): {key}: {e}')
+        return False
+
+
+def _hide_flags_from_first_digest_review(parsed, children, today_iso, client,
+                                         model, user_id=None, user_email='',
+                                         caller='oneshot_digest.double_check'):
+    """Map review_first_digest hide verdicts onto oneshot hide flags.
+    Fail-open to []. Never holds a send."""
+    flags = []
+    try:
+        from digest_spotcheck import review_first_digest
+        lines = []
+        for e in (parsed.get('events') or []):
+            lines.append('EVENT %s %s %s' % (
+                e.get('child') or '', e.get('date') or '', e.get('title') or ''))
+        for a in (parsed.get('action_items') or []):
+            lines.append('ACTION %s %s %s' % (
+                a.get('child') or '', a.get('deadline') or '',
+                a.get('task') or ''))
+        digest_text = '\n'.join(lines) or '(empty briefing)'
+        findings, verdicts, usage = review_first_digest(
+            client, digest_text, children, parsed_data=parsed,
+            user=user_email, model=model or _config_model(),
+            today=today_iso)
+        parsed['_double_check_usage'] = usage
+        parsed['_double_check_findings'] = [
+            getattr(f, 'message', '') for f in (findings or [])]
+        for v in verdicts or []:
+            if (v.get('action') or '') != 'hide':
+                continue
+            title = (v.get('title') or '').strip()
+            if not title:
+                title = (v.get('message') or '').strip()
+            if title:
+                flags.append({
+                    'title': title,
+                    'reason': (v.get('message') or 'first_digest_review').strip(),
+                })
+        print(f'[oneshot] {caller} uid={user_id} flags={len(flags)} '
+              f'findings={len(findings or [])}')
+        return flags
+    except Exception as e:
+        print(f'[oneshot] {caller} failed (fail-open): {e}')
+        return []
+
+
+def run_lookback_double_check(parsed, children, today_iso, client, model,
+                              user_id=None, user_email=''):
+    """Extra reviewer on the one-time May 1 sweep. No claim — the sweep
+    itself is exactly-once."""
+    return _hide_flags_from_first_digest_review(
+        parsed, children, today_iso, client, model,
+        user_id=user_id, user_email=user_email,
+        caller='oneshot_digest.deep_double_check')
+
+
+def run_first_send_double_check(db, parsed, children, today_iso, client,
+                                model, user_id=None, user_email=''):
+    """Once per account: the first-digest reviewer on top of run_check.
+    Fail-open to []. Hide verdicts become hide flags. Never holds a send."""
+    flags = []
+    if not _claim_once(db, first_check_claim_key(user_id or ''), user_email):
+        return flags
+    flags = _hide_flags_from_first_digest_review(
+        parsed, children, today_iso, client, model,
+        user_id=user_id, user_email=user_email,
+        caller='oneshot_digest.first_double_check')
+    if flags or parsed.get('_double_check_findings'):
+        try:
+            from notifications import send_alert_email
+            msgs = parsed.get('_double_check_findings') or []
+            send_alert_email(
+                'DailyNest: 2.0 first-send double-check for %s' % (
+                    user_email or user_id),
+                'hide_flags=%s\nfindings:\n%s' % (
+                    len(flags), '\n'.join(msgs) or '(none)'))
+        except Exception as alert_err:
+            print(f'[oneshot] first-check alert skipped: {alert_err}')
+    return flags
+
+
+def gather_may1_emails(user_id, as_of=None, emails=None):
+    """Two-tier gather: last 30 days full fidelity, older mail only if it
+    matches the enrollment query. Inject `emails` to skip Gmail (tests)."""
+    if emails is not None:
+        return select_lookback_emails(emails, as_of=as_of)
+    days = lookback_days_to_may1(as_of)
+    recent = _fetch_window_emails(
+        user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP)
+    older = _fetch_window_emails(
+        user_id, days, cap=DEEP_SCAN_OLDER_CAP,
+        extra_query=ENROLLMENT_GMAIL_QUERY,
+        before_days=DEEP_SCAN_RECENT_DAYS)
+    seen = {(e.get('gmail_id') or '') for e in recent}
+    out = list(recent)
+    for em in older:
+        gid = em.get('gmail_id') or ''
+        if gid and gid in seen:
+            continue
+        if gid:
+            seen.add(gid)
+        out.append(em)
+    print(f'[oneshot] may1 gather uid={user_id} days={days} '
+          f'recent={len(recent)} older={len(older)} kept={len(out)}')
+    return out
+
+
+def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
+                 caller='oneshot_digest.deep'):
+    prompt = build_oneshot_prompt(
+        user, children, emails, today_iso, remember_block=_LOOKBACK_REMEMBER)
+    resp = client.messages.create(**_oneshot_create_kwargs(model, prompt))
+    _log_oneshot_call(resp, caller, model, user_id)
+    data = _extract_json(_response_text(resp))
+    if not isinstance(data, dict):
+        raise ValueError('model returned JSON that is not an object')
+    parsed = _normalize_parsed(data, children)
+    parsed = attach_source_from_emails(parsed, emails)
+    return parsed
+
+
+def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
+                          persist=True, base_url='https://dailynest.io',
+                          as_of=None, force=False, check=True):
+    """One-time May 1 / 120-day floor sweep. Chunk-and-merge, then the
+    check call, then persist into existing tables. Never raises.
+    Does not send mail. Does not block the morning 2-day briefing.
+
+    `force=True` skips the exactly-once claim (admin retry).
+    """
+    try:
+        user = db.get_user(user_id)
+        if not user:
+            return {'error': f'user {user_id} not found'}
+        user_email = user.get('email') or ''
+        if not force and not _claim_once(
+                db, deep_scan_claim_key(user_id), user_email):
+            print(f'[oneshot] may1 sweep already claimed uid={user_id}')
+            return {'skipped': DEEP_SCAN_CLAIM_ALREADY, 'user_id': user_id}
+
+        children = [c for c in (db.get_user_children(user_id) or [])
+                    if c.get('name')]
+        today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+        gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
+        gathered = _augment_gathered_emails(gathered, children=children)
+        model = model or _config_model()
+
+        if not gathered:
+            parsed = _empty_parsed(model)
+            parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
+            parsed['_email_count'] = 0
+            return parsed
+
+        if client is None:
+            import anthropic
+            client = anthropic.Anthropic(
+                timeout=300.0 if _model_rejects_temperature(model) else 180.0)
+
+        chunks = []
+        n = max(1, int(DEEP_SCAN_CHUNK))
+        for i in range(0, len(gathered), n):
+            slice_emails = gathered[i:i + n]
+            try:
+                chunks.append(_brief_chunk(
+                    user, children, slice_emails, today_iso, client, model,
+                    user_id, caller='oneshot_digest.deep'))
+            except Exception as chunk_err:
+                print(f'[oneshot] may1 chunk {i} failed (keep others): '
+                      f'{chunk_err}')
+
+        parsed = _union_parsed(chunks) if chunks else _empty_parsed(model)
+        parsed['_model'] = model
+        parsed['_email_count'] = len(gathered)
+        parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
+        parsed['_chunk_count'] = len(chunks)
+        parsed.setdefault('schedule_changes', [])
+        parsed.setdefault('items_to_bring', [])
+        parsed.setdefault('coming_up', [])
+
+        hide_flags = []
+        if check and chunks:
+            hide_flags = run_check(
+                parsed, children, today_iso, client, model, user_id=user_id,
+                caller='oneshot_digest.deep_check')
+            extra = run_lookback_double_check(
+                parsed, children, today_iso, client, model,
+                user_id=user_id, user_email=user_email)
+            if extra:
+                hide_flags = list(hide_flags or []) + extra
+            parsed['_lookback_double_check'] = extra
+        parsed['_check_flags'] = hide_flags
+
+        parsed = attach_source_from_emails(parsed, gathered)
+        if persist:
+            parsed = persist_parsed(
+                db, user_id, parsed, base_url, hide_flags=hide_flags)
+        print(f'[oneshot] may1 sweep uid={user_id} emails={len(gathered)} '
+              f'chunks={len(chunks)} events={len(parsed.get("events") or [])} '
+              f'actions={len(parsed.get("action_items") or [])} '
+              f'persist={persist}')
+        return parsed
+    except Exception as e:
+        print(f'[oneshot] may1 sweep failed uid={user_id}: '
+              f'{type(e).__name__}: {e}')
+        try:
+            from notifications import send_alert_email
+            send_alert_email(
+                f'DailyNest: May 1 deep scan failed for {user_id}',
+                f'{type(e).__name__}: {e}')
+        except Exception:
+            pass
+        return {'error': f'{type(e).__name__}: {e}'}
+
+
+def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
+    """Fire-and-forget May 1 sweep. Must not delay the morning send."""
+    import threading
+
+    def _run():
+        try:
+            from database import Database
+            db = Database()
+            run_oneshot_deep_scan(
+                db, user_id, persist=persist, force=force)
+        except Exception as e:
+            print(f'[oneshot] may1 thread failed for {user_email}: {e}')
+
+    t = threading.Thread(
+        target=_run, name=f'oneshot-may1-{user_email}', daemon=True)
+    t.start()
+    print(f'[oneshot] may1 sweep spawned for {user_email} persist={persist}')
+    return t
+
+
+def maybe_spawn_cutover_deep_scan(user_id, user_email):
+    """Live-path helper. Background, persist=True. Never raises."""
+    try:
+        if user_on_live_path(user_email):
+            spawn_cutover_deep_scan(user_id, user_email, persist=True)
+            return True
+    except Exception as e:
+        print(f'[oneshot] may1 spawn skipped (non-fatal): {e}')
+    return False
+

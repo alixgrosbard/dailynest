@@ -2856,7 +2856,7 @@ class PostgresDatabase:
            watchdog's step-1 success-check window.
         """
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
-        slow_age_minutes = 30
+        slow_age_minutes = 90
         success_check_window_min = 15
 
         retries_to_spawn = []

@@ -1241,8 +1241,9 @@ def test_expire_stale_digest_jobs_give_up_and_alert(db):
 
 
 def test_expire_stale_digest_jobs_respects_slow_trigger_threshold(db):
-    """A slow trigger (initial_scan) gets 30 minutes, not the default 10 —
-    a job 20 minutes old shouldn't be touched yet."""
+    """A slow trigger (initial_scan) gets 90 minutes, not the default 10 —
+    a May 1 / 120-day-floor backfill can outrun the old 30-minute bound.
+    A job 20 minutes old shouldn't be touched yet."""
     user_id = _make_user(db)
     job_id = db.create_digest_job(user_id, trigger_source="initial_scan")
     _set_digest_job_created_at(
@@ -1252,7 +1253,21 @@ def test_expire_stale_digest_jobs_respects_slow_trigger_threshold(db):
 
     assert retries == []
     job = db.get_digest_job(job_id)
-    assert job['status'] == 'running'  # not yet stale under the 30-min slow threshold
+    assert job['status'] == 'running'  # not yet stale under the 90-min slow threshold
+
+
+def test_expire_stale_digest_jobs_may1_scan_not_stale_at_45_min(db):
+    """May 1 / 120-day-floor backfill can run past the old 30-minute bound."""
+    user_id = _make_user(db)
+    job_id = db.create_digest_job(user_id, trigger_source="initial_scan")
+    _set_digest_job_created_at(
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=45))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert retries == []
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'running'
 
 
 def test_expire_stale_digest_jobs_connect_attach_gets_slow_threshold(db):

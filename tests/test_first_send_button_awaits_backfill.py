@@ -418,8 +418,8 @@ class TestFailedRetryChurnWindow:
         assert len(sends) == 1
 
     def test_the_window_matches_the_documented_timings(self):
-        """Sized from the sweep's own numbers (30 min + one retry) plus the
-        75-minute real case, not picked round."""
+        """Sized from the sweep's own numbers (90 min + one retry) plus the
+        May 1 lookback, not picked round."""
         from web_server import FIRST_SEND_HOLD_WINDOW_SECONDS as w
         assert w >= 90 * 60, 'must outlast the failed-retry churn'
         assert w <= 6 * 60 * 60, 'must not become an unbounded hold'

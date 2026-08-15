@@ -13518,11 +13518,13 @@ class Database:
            alert admin. No further retries.
 
         Per-trigger threshold preserved: initial_scan / billing_success /
-        onboarding / connect_attach / onboarding_no_card get 30 min before
-        considered stuck (those legitimately run longer than daily digests
-        on school-heavy inboxes -- all four of connect_attach, onboarding,
+        onboarding / connect_attach / onboarding_no_card get 90 min before
+        considered stuck (May 1 / 120-day-floor backfill is longer than
+        the old 30-day scan; 30 minutes was killing still-running jobs.
+        Those legitimately run longer than daily digests on school-heavy
+        inboxes -- all four of connect_attach, onboarding,
         onboarding_no_card, and billing_success are _fire_first_digest_async
-        call sites running the identical 30-day backfill + first-send
+        call sites running the identical backfill + first-send
         pipeline as initial_scan; connect_attach and onboarding_no_card were
         missing from this list until 2026-08-03, which caused a real
         duplicate first-digest send via connect_attach: the original job
@@ -13536,7 +13538,7 @@ class Database:
         """
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
                         'connect_attach', 'onboarding_no_card')
-        slow_age_minutes = 30
+        slow_age_minutes = 90
         success_check_window_min = 15  # how recently a successful digest_history must exist to count as auto-resolve
 
         retries_to_spawn = []

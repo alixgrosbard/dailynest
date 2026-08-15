@@ -650,9 +650,17 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     gmail_client = _build_gmail_client_from_creds(creds)
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
 
+    # May 1 sweep is background so the 7am send is not held for a 120-day
+    # Gmail walk. First live morning still uses days=2 + Remember; the
+    # sweep persists registrations for the next briefing.
+    try:
+        oneshot_digest.maybe_spawn_cutover_deep_scan(user_id, user_email)
+    except Exception as _deep_err:
+        print(f"[oneshot] may1 spawn skipped: {_deep_err}")
+
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
-        caller_prefix='oneshot_digest')
+        caller_prefix='oneshot_digest', first_double_check=True)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
@@ -5214,10 +5222,14 @@ def reparse_emails_for_user(user_id: str, gmail_ids, pace_seconds: float = 2.0) 
     return counts
 
 
-def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str = None) -> dict:
+def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str = None) -> dict:
     """
     One-time deep scan that backfills pending_events from the user's last
-    N days of email (default 30). Used:
+    N days of email. Default is the most recent May 1 with a 120-day floor
+    (founder 2026-08-14) — a fixed 30-day window misses fall registrations
+    that landed in May.
+
+    Used:
       1. At signup completion, so a new customer's first digest already
          has a populated Coming Up section instead of being empty for the
          first 24 hours of their account.
@@ -5232,6 +5244,9 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = 720, job_id: str =
 
     Returns a dict with counts so callers can report back.
     """
+    if hours_back is None:
+        import oneshot_digest as _look
+        hours_back = _look.lookback_hours_to_may1()
     from auth import get_user_credentials
 
     config = load_config()

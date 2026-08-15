@@ -1,14 +1,12 @@
 # The digest that actually works
 
 **Date:** 2026-08-14 (compressed timeline; founder agreed the deltas)
-**Status:** live SHA `726a29d`. Shadows on. Live engine still off.
-Day-1 review (2026-08-14, not yet deployed): Lauren's Sept 30 Berkeley
-FAQ rows are **old store rows** (`created_at=2026-06-08`), not a fresh
-2.0 mint. P1 is conservation scoping (7-day events / 35-day Remember),
-not a new filter. Only Jordan + Lauren shadows arrived this morning
-because of digest hour (Becky noon ET, Alix not on the old shadow
-allowlist). `render_sanity` hides on friendlies: **0**. Do not
-`trigger_deploy` until Alix says.
+**Status:** 2.0 live engine ON for Alix + four friendlies (Jordan, Becky,
+Samantha, Lauren). Rollback = unset `ONESHOT_DIGEST_ENABLED`.
+**2026-08-15 addendum (this session):** the May 1 / 120-day-floor
+signup scan now exists. First 2.0 morning per account also runs the
+first-digest double-check once. Meg is still not on the live or
+shadow list — her Hour 0 is still the unpaid wrong-kid bar.
 **FORMAT BAR (founder, 2026-08-14 evening):** her 7am scheduled digest
 is the right format, about 80% excellent. Frozen HTML:
 `tests/fixtures/oneshot_2026_08_14/alix_7am.html` (Resend `fe79e8ed`).
@@ -209,8 +207,31 @@ and one that starts blind.
 
 Existing customers get the same sweep **once at cutover** (their
 stored items already cover most of it; the sweep back-fills what the
-old scanner dropped). Not part of the Day 1–3 wiring — it ships with
-the friendlies/fleet phase.
+old scanner dropped). **Shipped 2026-08-15 for the live 2.0
+allowlist.** Daily 2.0 is still a 2-day mail window; this sweep is
+one-time, background, claim-guarded (`oneshot-may1:<user>:v1`), and
+does not hold the morning send. Two tiers: last 30 days in full;
+older mail only if it looks like a registration/confirmation. Chunks
+of 40, greedy union, then `run_check` plus the first-digest reviewer
+on the pile. Persist into existing tables so Remember sees fall
+enrollments tomorrow. Admin:
+`/admin/oneshot-deep-scan?user=EMAIL|all&execute=1` (dry default;
+`&force=1` retries a claimed user). Signup `run_initial_scan_for_user`
+now defaults to the same May 1 / 120-day floor (was 30 days). Slow
+job timeout 30 → 90 min so the watchdog does not kill a still-running
+sweep.
+
+The first live 2.0 send also runs the first-digest double-check once
+(`oneshot-first-check:<user>:v1`) on top of the cheap check call.
+Hide verdicts recoverably hide the row. The send is not held. A
+flagged first morning emails the founder. Rollback still cannot
+unsend an email that already landed.
+
+**Still not done, named so we do not pretend:** Meg has never been
+shadowed. Capture parity is still a net (Remember + conserve), not a
+score (`SCAN_DISPOSITIONS` / `RENDER_MANIFEST` are 1.0-scanner
+instruments and do not watch this path). Friendlies have not been
+told. A sent briefing cannot be recalled.
 
 ### Five deltas that are the plan, not footnotes
 
@@ -489,9 +510,40 @@ the current pipeline is the worse risk. True for junk. Only true for
 wrong-kid if Meg's Hour 0 is actually good.
 
 Long windows still need chunk-and-merge. The signup deep scan (back to
-May 1, 120-day floor) is not Day 1–3 — it ships with friendlies/fleet.
+May 1, 120-day floor) **ships with the friendlies cutover** (2026-08-15).
+Daily send stays 2 days of new mail. The sweep is background, once.
+
+A live send is irreversible. Unset the flag and they get 1.0 tomorrow.
+It does not pull this morning's email out of their inbox. Watch the
+first morning. Per-person off: `ONESHOT_DIGEST_ACCOUNTS` can narrow
+the five.
 
 API down → no digest today. Correct trade.
 
 The last four plans were also confident. This one deletes on a
 schedule, reverses per-account, and is killed by one Hour 0 read.
+
+---
+
+## 9. What happens now (2026-08-15)
+
+This is the plan, in order. Not a date for fleet.
+
+1. **Tonight / next deploy.** Code for May 1 sweep + first-send
+   double-check lands. Push does not go live (`autoDeploy: false`).
+   Manual Deploy when you say.
+2. **Right after that deploy, before 7am.** Hit
+   `/admin/oneshot-deep-scan?user=all&execute=1` so the five live
+   accounts get their May registrations into the store *before*
+   Sunday's briefing. The morning job will also spawn the sweep if
+   this step is missed; it just might finish after 7am.
+3. **Sunday morning.** Those five get a real 2.0 briefing (2-day mail
+   + Remember + one double-check). You read yours. You watch theirs.
+   Wrong kid or a dropped permission slip → unset
+   `ONESHOT_DIGEST_ENABLED` (or narrow `ONESHOT_DIGEST_ACCOUNTS`).
+4. **Not Sunday.** Meg still needs Hour 0 / a shadow to you before
+   she is a cutover candidate. Do not add her to live from this
+   change. Signup deep scan for *new* customers uses May 1 starting
+   with this deploy.
+5. **Fleet** is still not a date. Three hard accounts, clean
+   mornings, Meg's wrong-kid bar, then you call it.
