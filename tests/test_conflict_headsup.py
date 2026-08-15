@@ -189,3 +189,49 @@ def test_unknown_class_changes_nothing():
               'action_items': []}
     assert od.apply_check_actions(parsed, flags) == {}
     assert parsed['events'][0]['child'] == 'Jack'
+
+
+def test_duplicate_fold_hides_the_twin_and_keeps_a_survivor():
+    """Fold must be REAL: the twin routes to the Hidden footer and the
+    survivor still renders. Twins share a title, so a title-matched hide
+    would remove both — the event would vanish entirely."""
+    import oneshot_digest as od
+    parsed = {'events': [
+        {'title': 'Picture day', 'child': 'Jack', 'date': '2026-09-11'},
+        {'title': 'Picture day', 'child': 'Jack', 'date': '2026-09-11'},
+    ], 'action_items': []}
+    flags = [{'title': 'Picture day', 'cls': 'duplicate', 'action': 'fold',
+              'severity': 'fixable', 'kind': 'event', 'idx': 1,
+              'keep': 'Picture day'}]
+    applied = od.apply_check_actions(parsed, flags)
+    assert applied == {'fold': 1}
+    assert od._row_is_hidden(parsed['events'][1], 'event', flags) is True
+    assert od._row_is_hidden(parsed['events'][0], 'event', flags) is False
+
+
+def test_fold_never_removes_the_last_copy():
+    import oneshot_digest as od
+    parsed = {'events': [{'title': 'Picture day', 'date': '2026-09-11'}],
+              'action_items': []}
+    flags = [{'title': 'Picture day', 'cls': 'duplicate', 'action': 'fold',
+              'severity': 'fixable', 'kind': 'event', 'idx': 0}]
+    assert od.apply_check_actions(parsed, flags) == {}
+    assert od._row_is_hidden(parsed['events'][0], 'event', flags) is False
+
+
+def test_hide_resolves_to_one_row_not_every_same_title_row():
+    import oneshot_digest as od
+    parsed = {'events': [
+        {'title': 'Book fair', 'child': 'Jack'},
+        {'title': 'Book fair', 'child': 'Lucie'},
+    ], 'action_items': []}
+    flags = [{'title': 'Book fair', 'cls': 'marketing', 'action': 'hide',
+              'severity': 'fixable', 'kind': 'event', 'idx': 0}]
+    od.apply_check_actions(parsed, flags)
+    assert od._row_is_hidden(parsed['events'][0], 'event', flags) is True
+    assert od._row_is_hidden(parsed['events'][1], 'event', flags) is False
+
+
+def test_all_unknown_classes_is_not_clean():
+    import oneshot_digest as od
+    assert od.check_verdict([{'severity': 'report'}]) == 'fixable'

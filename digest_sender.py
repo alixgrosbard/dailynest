@@ -3435,13 +3435,6 @@ def row_src_token(source_id, date) -> str:
             + ':' + str(date or '')[:10])
 
 
-class _SendHoldRelease(Exception):
-    """Control-flow only: the send-hold check-gate judged this digest safe
-    to send now, so skip the park and fall through to the normal send.
-    Caught by name before the generic handler so a deliberate release is
-    never logged as a swallowed error."""
-
-
 class DigestSender:
     def __init__(self, gmail_client, base_url: str, database: Database, user_id: str = None):
         self.gmail = gmail_client  # Still used for calendar events, not for sending
@@ -4220,35 +4213,6 @@ class DigestSender:
                                if _sh_first else 'manual_review_hold')
                               + '|' + _sh_meta)
                 _sh_user = self.db.get_user(self.user_id) or {}
-                # CHECK-GATED RELEASE (founder 2026-08-15). The hold exists
-                # so someone LOOKS before we send. When nobody looks, the
-                # timeout sends the identical snapshot 45 minutes later, so
-                # the hold buys latency and no quality. Let the machine look
-                # first: a clean verdict sends now and never parks. Only a
-                # 'severe' verdict still needs a human. Default OFF; OFF
-                # parks exactly as before. Fail-CLOSED on purpose — any
-                # error here falls through to the park, never to a send.
-                _sh_gate = (os.environ.get('SEND_HOLD_CHECK_GATE')
-                            or '').strip().lower() in ('1', 'true', 'yes', 'on')
-                _sh_park = True
-                if _sh_gate:
-                    try:
-                        import oneshot_digest as _sh_od
-                        _sh_verdict = _sh_od.check_verdict(
-                            (parsed_data or {}).get('_check_flags') or [])
-                        _sh_park = (_sh_verdict == 'severe')
-                        print(f"[send-hold] check-gate verdict="
-                              f"{_sh_verdict} user={self.user_id} — "
-                              + ("parking" if _sh_park else
-                                 "sending now (no 45m wait)"))
-                    except Exception as _sh_gate_err:  # noqa: BLE001
-                        _sh_park = True
-                        print(f"[send-hold] check-gate unavailable, parking "
-                              f"(fail-closed): {_sh_gate_err}")
-                if not _sh_park:
-                    # Machine looked and found nothing that needs a human.
-                    # Fall through to the normal send below.
-                    raise _SendHoldRelease()
                 _sh_subject = self._thread_unique_subject(
                     base_subject, force=True)
                 _hold_id = self.db.create_held_digest(
@@ -4272,10 +4236,6 @@ class DigestSender:
                     print(f"[send-hold] first-park ping skipped "
                           f"(non-fatal): {_sh_ping_err}")
                 return True
-        except _SendHoldRelease:
-            # Check-gate said clean/fixable: deliberate fall-through to the
-            # normal send. Not an error, so it does not use the path below.
-            pass
         except Exception as _sh_err:
             print(f"[send-hold] skipped (non-fatal): {_sh_err}")
 

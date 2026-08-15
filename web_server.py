@@ -646,24 +646,11 @@ def _release_expired_review_holds():
         from datetime import datetime as _dt, timedelta as _td
         import send_hold_review as _shr
         db = Database()
-        rows = db.list_held_digests(status='held', limit=200) or []
-        # Escalation ladder first (founder 2026-08-15): the SYSTEM owns a
-        # parked digest. Every pass records the missed action as a quality
-        # event so the nightly QA report sees it without anyone reading an
-        # inbox; the founder is emailed only when no machine step is left
-        # and the row has burned half its window. SEND_HOLD_ESCALATION_LADDER
-        # off => the original always-email doorbell.
-        _ladder = (os.environ.get('SEND_HOLD_ESCALATION_LADDER')
-                   or '').strip().lower() in ('1', 'true', 'yes', 'on')
         try:
-            if _ladder:
-                _counts = _shr.escalate(db, rows)
-                if _counts.get('machine') or _counts.get('founder'):
-                    print(f"[send-hold] escalation {_counts}")
-            else:
-                _shr.notify_roster(db)
+            _shr.notify_roster(db)
         except Exception as _dbell_err:  # noqa: BLE001
             print(f"[send-hold] doorbell call failed (non-fatal): {_dbell_err}")
+        rows = db.list_held_digests(status='held', limit=200) or []
         t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0
@@ -40769,6 +40756,18 @@ _KNOWN_FLAGS = (
     #     never-widen kill switch (live-path branch still sends until
     #     ONESHOT_DIGEST_ENABLED is unset).
     ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
+    #   CHECK_RUBRIC_ENABLED — the 2.0 check call returns named classes
+    #     with per-class ACTIONS instead of one flat "flag" list where
+    #     every finding meant hide. wrong_kid RELABELS (blank pill, row
+    #     survives) instead of deleting a real kid's event; duplicate
+    #     folds the twin to the Hidden footer keeping a survivor;
+    #     marketing/adult/civic/stale hide recoverably; date_suspect
+    #     keeps the row and drops the date; an unknown class is
+    #     report-only. Roster carries grade+school so "wrong kid" is
+    #     answerable. Default OFF = the original prompt and shape.
+    #     SUNSET: retire once ON 2 clean weeks with no rise in
+    #     Hidden-footer recoveries, then delete the pre-rubric branch.
+    ('CHECK_RUBRIC_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.

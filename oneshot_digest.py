@@ -1429,7 +1429,9 @@ def check_verdict(flags):
             sev = 'fixable'
         if sev == 'severe':
             return 'severe'
-        if sev == 'fixable':
+        # 'report' is an unrecognised class: it changes nothing, but a
+        # briefing full of findings we could not classify is NOT clean.
+        if sev in ('fixable', 'report'):
             worst = 'fixable'
     return worst
 
@@ -1457,9 +1459,25 @@ def apply_check_actions(parsed, flags):
                     return row
         return None
 
+    def _survivor_exists(flag, twin):
+        """A fold may only hide a twin while at least one copy remains.
+        Never let a duplicate finding remove the last copy of an event."""
+        want = (flag.get('keep') or '').strip()
+        title = _item_title(twin, 'event' if twin in events else 'action')
+        for seq, k in ((events, 'event'), (actions, 'action')):
+            for row in seq:
+                if row is twin or _row_marked_hidden(row):
+                    continue
+                other = _item_title(row, k)
+                if want and _titles_match(other, want):
+                    return True
+                if not want and _titles_match(other, title):
+                    return True
+        return False
+
     for flag in flags:
         action = (flag or {}).get('action')
-        if action not in ('relabel', 'undate'):
+        if action not in ('relabel', 'undate', 'hide', 'fold'):
             continue
         row = _row(flag)
         if row is None:
@@ -1474,6 +1492,21 @@ def apply_check_actions(parsed, flags):
                 if row.get(key):
                     row[key] = None
             row['_check_undated'] = flag.get('reason') or 'date not supported'
+        elif action == 'fold':
+            # The flagged row is the TWIN; `keep` names the survivor. The
+            # twin routes to the Hidden footer through the normal hide
+            # path, so a fold is recoverable, never a silent drop.
+            if not _survivor_exists(flag, row):
+                print('[check-rubric] fold skipped — would remove the last '
+                      f'copy of {_item_title(row, "event") or "row"!r}')
+                continue
+            row['_check_hidden'] = flag.get('reason') or 'duplicate'
+            flag['_resolved'] = True
+        elif action == 'hide':
+            # Resolved onto this exact row so a same-title sibling is not
+            # hidden with it.
+            row['_check_hidden'] = flag.get('reason') or 'check flagged'
+            flag['_resolved'] = True
         applied[action] = applied.get(action, 0) + 1
     return applied
 
@@ -1823,6 +1856,11 @@ def _hides_only(flags):
     their class says so — a wrong_kid finding relabels, so letting it
     through here would delete a real kid's event, which is the exact
     cardinal sin the rubric exists to stop.
+
+    `fold` is deliberately NOT here: a duplicate is resolved per-ROW in
+    apply_check_actions (which can tell the twin from the survivor), not
+    by title — two twins share a title, so a title-matched hide would
+    remove BOTH and the event would vanish entirely.
     """
     out = []
     for f in (flags or []):
@@ -1832,15 +1870,37 @@ def _hides_only(flags):
     return out
 
 
+def _row_marked_hidden(row):
+    """True when apply_check_actions resolved a hide/fold onto THIS row.
+
+    Row-level and index-based, so it is exact where title matching is
+    not: repeated or paraphrased titles, and duplicate twins that share
+    a title by definition.
+    """
+    return bool(isinstance(row, dict) and row.get('_check_hidden'))
+
+
 def _title_is_flagged(title, flags):
     title = (title or '').strip()
     if not title or not flags:
         return False
     for f in _hides_only(flags):
+        # A flag already resolved onto a specific row is honored there,
+        # not here — otherwise a same-title sibling gets hidden too.
+        if f.get('_resolved'):
+            continue
         ft = (f.get('title') or '').strip()
         if ft and (_titles_match(title, ft) or title.lower() == ft.lower()):
             return True
     return False
+
+
+def _row_is_hidden(row, kind, flags):
+    """Single hide predicate for render + persist: row-level first, then
+    the legacy title match for flags that never resolved to a row."""
+    if _row_marked_hidden(row):
+        return True
+    return _title_is_flagged(_item_title(row, kind), flags)
 
 
 def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
@@ -1873,7 +1933,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                 continue
             if hasattr(db, 'is_action_dismissed') and db.is_action_dismissed(action_id):
                 continue
-            if _title_is_flagged(task, hide_flags):
+            if _row_is_hidden(item, 'action', hide_flags):
                 try:
                     db.mark_action_hidden(user_id, action_id, 'oneshot_check')
                     hidden_ids.append(('action', action_id, task))
@@ -1908,7 +1968,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
             )
             if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
                 continue
-            if _title_is_flagged(title, hide_flags):
+            if _row_is_hidden(item, 'event', hide_flags):
                 try:
                     db.mark_event_hidden(user_id, event_id, 'oneshot_check')
                     hidden_ids.append(('event', event_id, title))
@@ -2098,10 +2158,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if hide_flags:
                 parsed['events'] = [
                     e for e in (parsed.get('events') or [])
-                    if not _title_is_flagged(_item_title(e, 'event'), hide_flags)]
+                    if not _row_is_hidden(e, 'event', hide_flags)]
                 parsed['action_items'] = [
                     a for a in (parsed.get('action_items') or [])
-                    if not _title_is_flagged(_item_title(a, 'action'), hide_flags)]
+                    if not _row_is_hidden(a, 'action', hide_flags)]
             parsed = _stub_render_urls(parsed)
 
         return parsed
