@@ -16,6 +16,12 @@
 #
 # No secrets are needed: tests/conftest.py stubs google/anthropic/cryptography
 # and the suite runs fully mocked.
+#
+# Timeout history (2026-08-15): last green run was 2026-07-31 (~12 min). By
+# 2026-08-15 every job died at timeout-minutes: 15 with pytest around 49% —
+# not a hung test, steady progress. Extrapolated full suite ~30 min. 45 leaves
+# headroom so the gate can actually finish. Sunset: drop back toward 20–25
+# once the suite is sharded or the slowest files are split.
 
 name: tests
 
@@ -23,10 +29,17 @@ on:
   push:
   pull_request:
 
+# One in-flight run per ref. Push + pull_request on the same SHA used to
+# start two jobs that both died at the 15-minute wall. After the timeout
+# bump they would both eat ~30+ minutes; cancel the loser.
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   pytest:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,4 +62,6 @@ jobs:
       - name: Run test suite
         # Fails the job on any non-xfail failure. -q keeps the log readable;
         # --tb=short gives enough traceback to triage a new red without noise.
-        run: python3 -m pytest tests/ -q --tb=short
+        # --durations=25 prints the slowest tests so the next timeout has a
+        # named culprit instead of another 15-minute guess.
+        run: python3 -m pytest tests/ -q --tb=short --durations=25
