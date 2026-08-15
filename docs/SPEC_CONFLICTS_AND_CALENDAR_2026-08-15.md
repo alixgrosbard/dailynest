@@ -196,14 +196,17 @@ below stays for schools where this is not true.
      uncovered rows, and the ledger names each gap so the (b) sweep
      can close it. A weekly line in the founder QA email once the flag
      widens past the founder.
-   - **(e) User upload — last resort, not step one:** if a school
-     stays uncovered after (a)–(c), the digest may carry ONE gentle
-     footer line pointing at the existing schedule-upload feature
-     ("Want no-school days ahead of time? Upload your school
-     calendar" → dashboard). Deterministic render-side line gated on
-     flag + state (an addition in the footer, not a content edit);
-     suppressed once a calendar is `active`. Founder-only while the
-     flag is founder-only.
+   - **(e) User upload — last resort, not step one. HOLD
+     (founder, 2026-08-15).** Do not build a customer ask yet. Asking
+     is right only after inbox + public + sweep have actually missed,
+     and only then. `/upload` writes to `pending_events` (her pile),
+     not `school_calendars` (the shared spine) — pointing her there
+     would fill one digest and still leave every other family at that
+     school uncovered. When this unblocks: ask once per *school* (not
+     per user), never at the top of the digest, never "we couldn't
+     find it," preview what she sends, do not auto-apply. Unblock
+     when `coverage?sweep=1` has a real needs-human list and
+     user-sent PDFs land on `school_calendars`.
 
 4. **Injection — Remember block** (`oneshot_digest.py`, the MEMORY
    builder ~line 770), flag on only:
@@ -396,8 +399,10 @@ more valuable feature. Three states:
    claim does not need repeating.
 
 - **No calendar → renders NOTHING**, in every state. Never "we
-  couldn't find it" in the digest. The nudge to upload stays where it
-  already is (E), in the footer.
+  couldn't find it" in the digest. The (e) ask is **held**
+  (founder, 2026-08-15) — do not add a footer nudge until the
+  sweep has been run and uploads write to the shared school
+  calendar, not `/upload`'s personal event pile.
 - The permanent, always-checkable "do we have your school's calendar"
   answer belongs on the **dashboard**, not in the daily email — that
   is where a static fact should live.
