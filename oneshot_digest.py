@@ -601,10 +601,8 @@ Rules:
    synagogue-wide event, and a task the parent does (volunteer shift,
    background check), is Family. Adult services, High Holidays, and
    congregation tickets stay Family or skip — never the child whose
-   nursery happens to share that building. A kid who is not in school
-   yet does not get 3K, nursery, or Pre-K items when a sibling is.
-   Never guess a kid from weak evidence; prefer 'Unknown' over a wrong
-   name.
+   nursery happens to share that building. Never guess a kid from weak
+   evidence; prefer 'Unknown' over a wrong name.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -1907,13 +1905,14 @@ def _row_is_hidden(row, kind, flags):
     return _title_is_flagged(_item_title(row, kind), flags)
 
 
-def _apply_oneshot_attribution_fixes(parsed, children, emails=None):
+def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
+                                     user_email=''):
     """Post-brief kid-pill fixes Digest 2.0 skipped by not running the
-    parser tower. Grade-level veto (flagged) moves a 3K/Pre-K item off a
-    baby onto the unique nursery/Pre-K sibling and rewrites the invented
-    name in the title. Early-childhood routing is the same guarded pass
-    the v2 renderer already runs — applied here so persist=False shadows
-    match live mail. Fail-open. Mutates parsed in place."""
+    parser tower. Grade-level veto (flagged) reattributes a program-level
+    item to the matching kid. Jordan's 3K items are a one-account hedge
+    onto Julian (we do not know if he is 3K or Pre-K). Early-childhood
+    routing is the same guarded pass the v2 renderer already runs.
+    Fail-open. Mutates parsed in place."""
     parsed = parsed or {}
     kids = [c for c in (children or []) if isinstance(c, dict) and c.get('name')]
     if not kids:
@@ -1933,7 +1932,8 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None):
                         'body': (em.get('body') or em.get('snippet') or ''),
                     }
             moved, contra = apply_grade_level_attribution_veto(
-                parsed, kids, source_lookup=lookup or None)
+                parsed, kids, source_lookup=lookup or None,
+                user_email=user_email)
             if moved:
                 print(f'[oneshot] grade-level veto: {moved} item(s) '
                       f'reattributed to the matching kid')
@@ -2217,7 +2217,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # After persist so conserved rows keep their stored IDs (a title
         # rewrite before add_action_item would miss Stage-1 dedup and mint
         # a second to-do). The briefing HTML reads this mutated parsed.
-        parsed = _apply_oneshot_attribution_fixes(parsed, children, emails)
+        parsed = _apply_oneshot_attribution_fixes(
+            parsed, children, emails, user_email=user_email)
 
         return parsed
     except Exception as e:

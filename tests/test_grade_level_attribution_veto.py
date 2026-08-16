@@ -203,9 +203,9 @@ def _jp_live_roster():
     ]
 
 
-def test_live_jp_3k_on_baby_moves_to_prek_julian():
-    # 3K ranks as -2; live Julian is -1. Exact-rank finds nobody; the
-    # unique nursery/Pre-K sibling still gets the item. Title rewrite too.
+def test_live_jp_3k_on_baby_moves_to_julian_hedge():
+    # We do not know if Julian is 3K or Pre-K. On Jordan's account only,
+    # 3K items go to him. Title rewrite too.
     data = {"action_items": [{
         "task": "Complete and bring registration packet for Spencer's 3K "
                 "enrollment",
@@ -213,12 +213,30 @@ def test_live_jp_3k_on_baby_moves_to_prek_julian():
         "gmail_id": "g2",
     }]}
     moved, contra = ar.apply_grade_level_attribution_veto(
-        data, _jp_live_roster(), source_lookup={"g2": _SRC_ACCEPTANCE})
+        data, _jp_live_roster(), source_lookup={"g2": _SRC_ACCEPTANCE},
+        user_email="jpkafenbaum@gmail.com")
     assert moved == 1
     assert data["action_items"][0]["child_name"] == "Julian"
     assert "Spencer" not in data["action_items"][0]["task"]
     assert "Julian" in data["action_items"][0]["task"]
     assert contra == []
+
+
+def test_same_roster_without_jp_email_does_not_move_3k():
+    # The hedge is Jordan-only. Same grades, same 3K packet, other family
+    # → exact-rank finds nobody → leave it. Not a fleet band fallback.
+    data = {"action_items": [{
+        "task": "Complete and bring registration packet for Spencer's 3K "
+                "enrollment",
+        "child_name": "Spencer",
+        "gmail_id": "g2",
+    }]}
+    moved, contra = ar.apply_grade_level_attribution_veto(
+        data, _jp_live_roster(), source_lookup={"g2": _SRC_ACCEPTANCE},
+        user_email="someone.else@gmail.com")
+    assert moved == 0
+    assert data["action_items"][0]["child_name"] == "Spencer"
+    assert contra and contra[0]["reason"] == "no_kid_matches_level"
 
 
 def test_live_jp_prek_on_spencer_moves_to_julian():
@@ -235,8 +253,8 @@ def test_live_jp_prek_on_spencer_moves_to_julian():
     assert contra == []
 
 
-def test_two_prek_kids_3k_stays_ambiguous():
-    # No exact -2 kid, two Pre-K siblings. Fallback must not pick.
+def test_two_prek_kids_3k_untouched_without_hedge():
+    # No exact -2 kid. Fleet rule does not pick a Pre-K sibling.
     roster = [
         {"name": "Julian", "grade": -1},
         {"name": "Louie", "grade": -1},
@@ -251,7 +269,7 @@ def test_two_prek_kids_3k_stays_ambiguous():
         data, roster, source_lookup={"g1": _SRC_3K_SEAT})
     assert moved == 0
     assert data["events"][0]["child_name"] == "Spencer"
-    assert contra and contra[0]["reason"] == "multiple_kids_match_level"
+    assert contra and contra[0]["reason"] == "no_kid_matches_level"
 
 
 def test_tagged_kid_grade_matches_level_untouched():

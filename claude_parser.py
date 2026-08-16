@@ -6337,7 +6337,8 @@ class ClaudeParser:
                             }
                     gl_moved, gl_contra = apply_grade_level_attribution_veto(
                         all_results, self.known_children or [],
-                        source_lookup=_gl_lookup)
+                        source_lookup=_gl_lookup,
+                        user_email=getattr(self, 'user_email', None))
                     if gl_moved:
                         print(f"[parser] grade-level veto: {gl_moved} program-level item(s) reattributed to the matching kid")
                     for _c in (gl_contra or []):

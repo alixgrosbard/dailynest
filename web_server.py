@@ -15955,7 +15955,7 @@ def admin_grade_attr_sweep():
             before_text[it['_ref']] = (it.get('title') or it.get('task') or '')
 
     moved_count, contradictions = apply_grade_level_attribution_veto(
-        parsed, children, source_lookup=None)
+        parsed, children, source_lookup=None, user_email=email)
 
     # The name-absence evidence: for each move, confirm the FROM kid's first
     # name is genuinely absent from the source text the veto checked (the stored

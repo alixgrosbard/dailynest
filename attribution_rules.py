@@ -778,7 +778,7 @@ _EARLY_GRADE_TEXT_RE = re.compile(
     r'\b(?:nursery|pre-?school|pre-?k\w*|transitional\s+kindergarten|\btk\b|'
     r'daycare|toddler)\b', re.IGNORECASE)
 _EARLY_KEYWORD_RE = re.compile(
-    r'\b(?:nursery|pre-?school|pre-?k\w*|toddler|3k|3-k)\b', re.IGNORECASE)
+    r'\b(?:nursery|pre-?school|pre-?k\w*|toddler)\b', re.IGNORECASE)
 # Preschool classrooms are color-named. Kept to actual colors (the Central
 # Synagogue rooms are Red/Gold/Silver); nature words like sun/moon/star collide
 # too often with studios/awards, so they're excluded.
@@ -2702,8 +2702,26 @@ def _grade_level_source_text(it, source_lookup):
     return (str(subj), '')
 
 
+# Jordan-only 3K hedge (2026-08-16). Live Julian is stored Pre-K (-1) and
+# 3K ranks as -2, so exact-rank matching cannot pick him. We do not know
+# if he is 3K or Pre-K; assign 3K items to him on this one account. Not
+# a fleet rule. Do not grow this frozenset.
+_JP_3K_HEDGE_EMAILS = frozenset({'jpkafenbaum@gmail.com'})
+
+
+def _julian_3k_hedge_match(user_email, roster, level_rank):
+    if level_rank != -2:
+        return None
+    if (user_email or '').strip().lower() not in _JP_3K_HEDGE_EMAILS:
+        return None
+    for low, disp, _r in roster or ():
+        if low == 'julian':
+            return disp
+    return None
+
+
 def apply_grade_level_attribution_veto(parsed_data, known_children,
-                                       source_lookup=None):
+                                       source_lookup=None, user_email=None):
     """GRADE-LEVEL ATTRIBUTION VETO (default-OFF; caller owns the
     GRADE_LEVEL_ATTRIBUTION_VETO flag).
 
@@ -2712,6 +2730,10 @@ def apply_grade_level_attribution_veto(parsed_data, known_children,
     contradicts the level AND the tagged kid's name is absent from the source
     email (invented personalization). See the module comment above for the full
     rule + anchor case.
+
+    `user_email`: optional. Jordan's account only may assign 3K items to
+    Julian when exact-rank matching finds nobody (his stored grade is Pre-K).
+    That is a one-household hedge, not a band fallback.
 
     `source_lookup`: dict/callable gmail_id -> {'subject','body'} (same shape as
     apply_camp_wide_kids). When absent, the item's stored source_subject is used
@@ -2795,14 +2817,11 @@ def apply_grade_level_attribution_veto(parsed_data, known_children,
                 # INTEGER ranks can match a level; NOT_ENROLLED / None never do.
                 matches = [disp for low, disp, r in roster
                            if isinstance(r, int) and r == level_rank]
-                # Live JP: Julian is Pre-K (-1), 3K ranks as -2. Exact match
-                # finds nobody. A unique nursery-through-Pre-K sibling is the
-                # 3K/Pre-K kid; a baby (-3) is not. Two early kids stay
-                # ambiguous. Only fill when exact-rank found nobody — 2+ at
-                # the exact rank is already a real tie.
-                if (not matches) and level_rank in (-2, -1):
-                    matches = [disp for low, disp, r in roster
-                               if isinstance(r, int) and r in (-2, -1)]
+                if not matches:
+                    hedge = _julian_3k_hedge_match(
+                        user_email, roster, level_rank)
+                    if hedge:
+                        matches = [hedge]
                 if len(matches) != 1:
                     # 0 -> no kid of this level (don't invent); 2+ -> ambiguous.
                     contradictions.append({
