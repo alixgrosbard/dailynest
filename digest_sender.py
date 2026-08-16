@@ -3508,6 +3508,11 @@ class DigestSender:
         # Shares render rules with shadows (60-day horizon, no 1.0 editor)
         # via _is_oneshot_render. Default off.
         self._oneshot_path = False
+        # 2.0 format bar is Alix's latest digest: fixed "Your daily
+        # briefing." hero, no AI narrative. Prod often has
+        # STATIC_DIGEST_BODY_ENABLED on; a shadow of someone off that
+        # flag would otherwise ship "Clear until Monday" / guessed copy.
+        self._force_static_digest_body = False
         # Tier-4 emergency COMPACT render flag (2026-06-12). False for every
         # normal render — set ONLY by _v2_compact_rerender_if_needed for the
         # one extra assembly pass when tiers 1-3 of the byte budget couldn't
@@ -3555,6 +3560,12 @@ class DigestSender:
         """True when this user has never had a digest land. Fail-CLOSED: any
         error answers False, so a DB hiccup shows a normal digest rather than
         telling a two-year customer this is her first one."""
+        # 2.0 shadows of existing customers (Andrea, Betty, …) must not
+        # render "Your first one" just because the preview used a fresh
+        # local user row with empty digest_history.
+        if getattr(self, '_oneshot_read_only', False):
+            self._first_ever_digest_cache = False
+            return False
         cached = getattr(self, '_first_ever_digest_cache', None)
         if cached is not None:
             return cached
@@ -6286,7 +6297,7 @@ class DigestSender:
             llm_call = None
         review = radar_critic.review_subject_headline(
             base_subject, headline, top_items, llm_call=llm_call)
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             review['headline_ok'] = True
             review['suggested_headline'] = None
 
@@ -7629,6 +7640,13 @@ class DigestSender:
         Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
+
+    def _use_static_digest_body(self) -> bool:
+        """Alix's latest digest hero is the fixed 'Your daily briefing.'
+        2.0 shadows/live force that even when STATIC_DIGEST_BODY_ENABLED
+        is off in this process."""
+        return bool(getattr(self, '_force_static_digest_body', False)
+                    or _static_digest_body_enabled())
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
@@ -19371,7 +19389,7 @@ class DigestSender:
         # branch below runs, so all of it is provably unreachable while this
         # flag is on. The caller appends the period ("coral_with_period ="
         # ... + '.'"), so this returns the phrase WITHOUT a trailing period.
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return (STATIC_DIGEST_HEADLINE_TEXT, "")
         from datetime import timedelta as _td_compose
 
@@ -19567,7 +19585,7 @@ class DigestSender:
         body renders fine with an empty narrative (same as the empty-state
         and recap-branch paths already do today).
         """
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return ''
         # State-driven empty branches override parser summary entirely.
         # Empty digests should read with calm static copy, not LLM
@@ -19923,7 +19941,7 @@ class DigestSender:
         # this week" class-newsletter recap), so it needs its own early
         # return or it would silently keep its AI-paraphrased magazine
         # headline while the daily hero and subject were already static.
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return (STATIC_DIGEST_HEADLINE_TEXT, '')
         coral_part = (magazine_headline or '').strip()
 
@@ -23703,7 +23721,7 @@ class DigestSender:
             # headline" rule and greeting_html (already set to the static
             # text above) would get overwritten here.
             if (getattr(self, '_is_sunday_send', False)
-                    and not _static_digest_body_enabled()):
+                    and not self._use_static_digest_body()):
                 _first = self._v2_first_name() or 'there'
                 greeting_html = (
                     f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;'

@@ -634,6 +634,12 @@ def test_admin_shadow_routes_exist():
     assert 'sender._oneshot_path = True' in main_src
     assert 'sender._force_todo_surface = True' in main_src
     assert "sender._render_variant = 'new'" in main_src
+    assert 'sender._force_layout_refresh = True' in main_src
+    assert 'sender._force_static_digest_body = True' in main_src
+    oneshot_src = open(os.path.join(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
+    assert 'sender._force_layout_refresh = True' in oneshot_src
+    assert 'sender._force_static_digest_body = True' in oneshot_src
 
 
 def test_attach_source_from_store_stamps_gmail_id():

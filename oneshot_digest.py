@@ -2330,17 +2330,17 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
     sender = DigestSender(None, base_url, db, user_id=user_id)
     sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
-    # Same layout her 7am digest uses (Today / Tomorrow / Later, then
-    # the short to-do list; Calendar / See email / Hide). Default
-    # '_render_variant is 'prod', which puts On your list BETWEEN
-    # event sections and the wrong buttons under events.
-    try:
-        from digest_sender import resolve_render_variant
-        sender._render_variant = resolve_render_variant(
-            sender._cached_user_email)
-    except Exception:
-        sender._render_variant = 'new'
+    # Format bar is Alix's 7am digest (Today / Tomorrow / Later, then
+    # To do · N open; + Calendar / Hide · See email; white page).
+    # That layout is DIGEST_LAYOUT_REFRESH, allowlisted to the founder
+    # + a few friendlies. A 2.0 shadow of anyone else would otherwise
+    # render the older "On your list" / "Coming Up" / Edit·Dismiss
+    # page — which is not the product. Force the 7am layout for every
+    # 2.0 render, including Andrea / Betty shadows.
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
     sender._force_todo_surface = True
+    sender._force_static_digest_body = True
     # Shadows must not hide/edit the source account. persist=False already
     # skips oneshot writes; this stops the v2 renderer's render_sanity /
     # editor paths from marking stored rows hidden if today-safety

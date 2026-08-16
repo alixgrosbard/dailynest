@@ -22,7 +22,9 @@ def _sender(tmp):
     s._use_v2_layout = True
     s._oneshot_read_only = True
     s._render_variant = 'new'
+    s._force_layout_refresh = True
     s._force_todo_surface = True
+    s._force_static_digest_body = True
     try:
         from zoneinfo import ZoneInfo
         s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0,
@@ -119,9 +121,7 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         camp = html.lower().find('camp birchwood')
         funday = html.lower().find('family funday')
         gym = html.lower().find('shining starz')
-        onlist = html.lower().find('on your list')
-        if onlist < 0:
-            onlist = html.lower().find('>to do')
+        onlist = html.lower().find('>to do')
         shana = html.lower().find('reply to shana')
         paper = html.lower().find('submit smns')
         watch = html.lower().find('watch for ramapo')
@@ -168,11 +168,12 @@ def test_render_oneshot_html_uses_the_live_7am_variant():
         assert '+ Calendar' in html
         assert 'To do:</span>' not in html
         funday = html.lower().find('family funday')
-        onlist = html.lower().find('on your list')
-        if onlist < 0:
-            onlist = html.lower().find('>to do')
+        onlist = html.lower().find('>to do')
         assert funday != -1 and onlist != -1
         assert funday < onlist
+        assert 'On your list' not in html
+        assert "Who's got it" not in html
+        assert 'background:#FFFFFF' in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -281,5 +282,31 @@ def test_live_oneshot_path_counts_as_oneshot_render():
         assert s._is_oneshot_render() is True
         s._oneshot_path = False
         assert s._is_oneshot_render() is False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_render_oneshot_html_forces_7am_layout_off_allowlist():
+    """Andrea/Betty are not on DIGEST_LAYOUT_REFRESH_ALLOWLIST. A 2.0
+    shadow of them still has to look like Alix's latest digest: white
+    page, Today/Tomorrow/Later, To do, Open/Did it, no Who's got it."""
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'offlist.db'))
+        uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
+        html, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, _parsed())
+        assert 'background:#FFFFFF' in html
+        assert 'On your list' not in html
+        assert "Who's got it" not in html
+        assert 'Coming Up</div>' not in html
+        assert '>to do' in html.lower()
+        assert 'Did it' in html
+        assert '+ Calendar' in html
+        assert '>Hide<' in html
+        assert any(label in html for label in ('Today', 'Tomorrow', 'Later'))
+        assert 'Your daily briefing' in html
+        assert 'Your first one' not in html
+        assert 'Clear until' not in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
