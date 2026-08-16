@@ -114,3 +114,26 @@ def test_subject_masthead_still_promotes_family():
               'source_subject': 'Nursery School Weekly Update'}]
     route_early_childhood(items, JPK_KIDS, item_kind='event')
     assert items[0]['child'] == 'Julian'
+
+
+def test_3k_keyword_routes_off_baby_onto_unique_nursery_kid():
+    items = [{'title': "Complete Spencer's 3K registration packet",
+              'child': 'Spencer', 'child_name': 'Spencer',
+              'source_subject': 'East 57th 3K Acceptance'}]
+    route_early_childhood(items, JPK_KIDS, item_kind='event')
+    assert items[0]['child'] == 'Julian'
+    assert items[0]['child_name'] == 'Julian'
+
+
+def test_3k_keyword_with_live_julian_prek_grade():
+    live = [
+        {'name': 'Julian', 'grade': -1, 'current_grade': 'pre-k',
+         'school': 'Central Synagogue Nursery School'},
+        {'name': 'Mason', 'grade': 1, 'current_grade': '1st',
+         'school': 'East Side Elementary School (PS 267)'},
+        {'name': 'Spencer', 'grade': -3, 'current_grade': None, 'school': None},
+    ]
+    items = [{'title': "Complete Spencer's 3K registration packet",
+              'child': 'Spencer', 'source_subject': 'East 57th 3K Acceptance'}]
+    route_early_childhood(items, live, item_kind='event')
+    assert items[0]['child'] == 'Julian'

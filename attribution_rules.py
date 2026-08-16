@@ -778,7 +778,7 @@ _EARLY_GRADE_TEXT_RE = re.compile(
     r'\b(?:nursery|pre-?school|pre-?k\w*|transitional\s+kindergarten|\btk\b|'
     r'daycare|toddler)\b', re.IGNORECASE)
 _EARLY_KEYWORD_RE = re.compile(
-    r'\b(?:nursery|pre-?school|pre-?k\w*|toddler)\b', re.IGNORECASE)
+    r'\b(?:nursery|pre-?school|pre-?k\w*|toddler|3k|3-k)\b', re.IGNORECASE)
 # Preschool classrooms are color-named. Kept to actual colors (the Central
 # Synagogue rooms are Red/Gold/Silver); nature words like sun/moon/star collide
 # too often with studios/awards, so they're excluded.
@@ -2795,6 +2795,14 @@ def apply_grade_level_attribution_veto(parsed_data, known_children,
                 # INTEGER ranks can match a level; NOT_ENROLLED / None never do.
                 matches = [disp for low, disp, r in roster
                            if isinstance(r, int) and r == level_rank]
+                # Live JP: Julian is Pre-K (-1), 3K ranks as -2. Exact match
+                # finds nobody. A unique nursery-through-Pre-K sibling is the
+                # 3K/Pre-K kid; a baby (-3) is not. Two early kids stay
+                # ambiguous. Only fill when exact-rank found nobody — 2+ at
+                # the exact rank is already a real tie.
+                if (not matches) and level_rank in (-2, -1):
+                    matches = [disp for low, disp, r in roster
+                               if isinstance(r, int) and r in (-2, -1)]
                 if len(matches) != 1:
                     # 0 -> no kid of this level (don't invent); 2+ -> ambiguous.
                     contradictions.append({

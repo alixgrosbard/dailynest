@@ -193,6 +193,67 @@ def test_no_kid_matches_level_untouched():
     assert contra and contra[0]["reason"] == "no_kid_matches_level"
 
 
+def _jp_live_roster():
+    """Julian's stored grade in prod is Pre-K (-1), not daycare (-2).
+    Spencer is a baby. Mason is 1st. Do not "fix" Julian's grade."""
+    return [
+        {"name": "Julian", "grade": -1},
+        {"name": "Mason", "grade": 1},
+        {"name": "Spencer", "grade": -3},
+    ]
+
+
+def test_live_jp_3k_on_baby_moves_to_prek_julian():
+    # 3K ranks as -2; live Julian is -1. Exact-rank finds nobody; the
+    # unique nursery/Pre-K sibling still gets the item. Title rewrite too.
+    data = {"action_items": [{
+        "task": "Complete and bring registration packet for Spencer's 3K "
+                "enrollment",
+        "child_name": "Spencer",
+        "gmail_id": "g2",
+    }]}
+    moved, contra = ar.apply_grade_level_attribution_veto(
+        data, _jp_live_roster(), source_lookup={"g2": _SRC_ACCEPTANCE})
+    assert moved == 1
+    assert data["action_items"][0]["child_name"] == "Julian"
+    assert "Spencer" not in data["action_items"][0]["task"]
+    assert "Julian" in data["action_items"][0]["task"]
+    assert contra == []
+
+
+def test_live_jp_prek_on_spencer_moves_to_julian():
+    data = {"action_items": [{
+        "task": "Book Wednesday registration slot for Spencer at Pre-K "
+                "Center Midtown East",
+        "child_name": "Spencer",
+        "gmail_id": "g2",
+    }]}
+    moved, contra = ar.apply_grade_level_attribution_veto(
+        data, _jp_live_roster(), source_lookup={"g2": _SRC_ACCEPTANCE})
+    assert moved == 1
+    assert data["action_items"][0]["child_name"] == "Julian"
+    assert contra == []
+
+
+def test_two_prek_kids_3k_stays_ambiguous():
+    # No exact -2 kid, two Pre-K siblings. Fallback must not pick.
+    roster = [
+        {"name": "Julian", "grade": -1},
+        {"name": "Louie", "grade": -1},
+        {"name": "Spencer", "grade": -3},
+    ]
+    data = {"events": [{
+        "title": "3K registration packet due",
+        "child_name": "Spencer",
+        "gmail_id": "g1",
+    }]}
+    moved, contra = ar.apply_grade_level_attribution_veto(
+        data, roster, source_lookup={"g1": _SRC_3K_SEAT})
+    assert moved == 0
+    assert data["events"][0]["child_name"] == "Spencer"
+    assert contra and contra[0]["reason"] == "multiple_kids_match_level"
+
+
 def test_tagged_kid_grade_matches_level_untouched():
     # A 3K item already tagged to the 3K kid -> no contradiction, no move.
     data = {"events": [{
