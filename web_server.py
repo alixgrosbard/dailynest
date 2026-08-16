@@ -40978,8 +40978,11 @@ _KNOWN_FLAGS = (
     #     readable {"findings":[...]} verdict; hide/flag_only leftovers
     #     still stamp it) skips the SEND_HOLD_FOR_REVIEW manual park
     #     and sends immediately. Hide/flag leftovers do not ding the
-    #     founder. A real hold leftover (wrong family) or a failed
-    #     calm-lede strip still parks. Everything else still parks —
+    #     founder. The doorbell (first-park / roster / timeout) is also
+    #     silent — one parked briefing at a time was one founder email
+    #     per account. A real hold leftover (wrong family) or a failed
+    #     calm-lede strip still parks (45 min then send) but does not
+    #     email. Everything else still parks —
     #     brownout, crash, unreadable or wrong-shape reply, gate
     #     disabled. 2.0 live families skip the daily park (they already
     #     ran oneshot's check) and only park on a 2.0 severe verdict.

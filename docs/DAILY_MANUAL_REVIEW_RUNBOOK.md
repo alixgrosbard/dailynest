@@ -34,16 +34,12 @@ every digest gets the pre-render AI review + autofix
 renders; with `AI_REVIEW_REPLACES_HOLD` also on, a digest whose review
 RAN (successful model call, readable verdict — hide/flag leftovers still
 count) skips the park and sends immediately. Hide/flag leftovers do not
-email the founder. The doorbell keeps ringing for everything else, and
-those digests still park and follow this runbook:
-  - digests the AI could not review (brownout, crash, unreadable or
-    wrong-shape reply);
-  - digests the AI said HOLD (wrong family / systemic) or whose calm-lede
-    strip failed;
-  - Digest 2.0 live-allowlist sends (founder + the four friendlies):
-    they skip the daily park (2.0 already ran its own check). They
-    park only when that check says `severe` (the whole briefing is
-    wrong).
+email the founder. The doorbell (first-park, roster, timeout-unreviewed)
+is also silent — staggered parks were one "Briefing held for review"
+email per account. Remaining parks (brownout, real hold, failed lede
+strip) still wait 45 minutes then send; they do not ding the founder.
+Digest 2.0 live-allowlist sends skip the daily park (2.0 already ran its
+own check) and only park on a 2.0 `severe` verdict.
 Requires `DIGEST_SAFETY_GATE_ENABLED` on (default on) — with the gate
 off the skip disarms itself and everything parks. Model:
 `PRESEND_REVIEW_MODEL` env (default `claude-sonnet-4-6`; set
@@ -82,8 +78,10 @@ off the skip disarms itself and everything parks. Model:
 
 ### Wave 2 — held-digest review DURING the wave
 
-1. The doorbell email is the trigger. Do not wait to be asked. Skim
-   subject + preview (subject honesty, junk, duplicates, adult content).
+1. The doorbell email used to be the trigger. With `AI_REVIEW_REPLACES_HOLD`
+   on, that email does not send — look-and-fix is the reviewer. Remaining
+   parks wait 45 minutes then send with no founder ding. Do not wait to
+   be asked to work a queue that is no longer emailed.
 2. Clean digest → tap RELEASE on that row. Problem digest → hide the
    offending rows first (step 4 above), then release: the release
    sends the EXACT snapshot, so for render-level problems prefer letting
