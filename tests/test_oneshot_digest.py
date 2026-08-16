@@ -91,6 +91,7 @@ def test_prompt_includes_kids_date_and_rules():
     assert 'Never invent dates' in prompt
     assert "'Family'" in prompt and "'Unknown'" in prompt
     assert 'STRICT JSON' in prompt
+    assert 'Never say the day is quiet' in prompt
     assert 'Picture day is Friday August 21' in prompt
     # Alix 2026-08-15: two school emails, one picnic. RSVP is a to-do,
     # not a second calendar row.
@@ -485,3 +486,46 @@ def test_shadow_run_passes_sonnet_5_to_spawn(client, temp_db, monkeypatch):
     args, kwargs = spawn.call_args
     assert kwargs.get('model') == 'claude-sonnet-5' or (
         len(args) >= 3 and args[2] == 'claude-sonnet-5')
+
+
+def _jp_live_kids():
+    return [
+        {'name': 'Julian', 'grade': -1,
+         'school': 'Central Synagogue Nursery School'},
+        {'name': 'Mason', 'grade': 1, 'school': 'PS 267'},
+        {'name': 'Spencer', 'grade': -3},
+    ]
+
+
+def test_oneshot_attribution_fixes_moves_3k_off_baby(monkeypatch):
+    monkeypatch.setenv('GRADE_LEVEL_ATTRIBUTION_VETO', '1')
+    parsed = {'events': [], 'action_items': [{
+        'task': "Complete and bring registration packet for Spencer's 3K "
+                "enrollment",
+        'child': 'Spencer',
+        'gmail_id': 'g1',
+        'source_subject': 'East 57th 3K Acceptance',
+    }]}
+    emails = [{'gmail_id': 'g1', 'subject': 'East 57th 3K Acceptance',
+               'body': 'Please complete the registration packet.'}]
+    out = oneshot_digest._apply_oneshot_attribution_fixes(
+        parsed, _jp_live_kids(), emails,
+        user_email='jpkafenbaum@gmail.com')
+    assert out['action_items'][0]['child'] == 'Julian'
+    assert 'Spencer' not in out['action_items'][0]['task']
+    assert 'Julian' in out['action_items'][0]['task']
+
+
+def test_oneshot_attribution_fixes_veto_off_leaves_spencer(monkeypatch):
+    """No fleet 3K keyword route. Veto off → pill stays on Spencer."""
+    monkeypatch.delenv('GRADE_LEVEL_ATTRIBUTION_VETO', raising=False)
+    parsed = {'events': [], 'action_items': [{
+        'task': "Complete and bring registration packet for Spencer's 3K "
+                "enrollment",
+        'child': 'Spencer',
+        'source_subject': 'East 57th 3K Acceptance',
+    }]}
+    out = oneshot_digest._apply_oneshot_attribution_fixes(
+        parsed, _jp_live_kids(), [],
+        user_email='jpkafenbaum@gmail.com')
+    assert out['action_items'][0]['child'] == 'Spencer'

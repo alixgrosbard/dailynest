@@ -8,6 +8,9 @@ no second extractor. Email ICS/webcal + one-hop HTML follow
 (Ramapo-style "click here") are the coverage path; attached
 PDFs are not. Gap D: a once-per-user-per-school assurance
 line, then silent unless the stored calendar actually changed.
+The intro sentence is behind SCHOOL_CALENDAR_ASSURANCE (default
+OFF) so spine dates can ship while the "days off" line stays out
+of mail.
 
 Sunset: D retires when coverage is universal enough that saying it
 is no longer news (revisit at fleet). C does not retire; it is the
@@ -209,6 +212,17 @@ def _truthy(val):
 
 def school_calendar_spine_enabled():
     return _truthy(os.environ.get('SCHOOL_CALENDAR_SPINE'))
+
+
+def school_calendar_assurance_enabled():
+    """Gap D intro line ("We've got … calendar. N days off…"). Default
+    OFF. Spine can be on (Remember / Coming Up dates still flow) while
+    this stays off so the sentence never lands in mail and never stamps
+    school_calendar_announcements. SUNSET: flip ON when the founder
+    wants the intro in emails, then delete the flag once that is the
+    default (coverage universal enough that saying it is no longer news).
+    """
+    return _truthy(os.environ.get('SCHOOL_CALENDAR_ASSURANCE'))
 
 
 def _narrow_allowlist(allowed, env_name):
@@ -1745,6 +1759,10 @@ def assurance_lines(db, user_id, today_iso, stamp=False):
         except Exception as e:
             print('[school-calendar] announcement read skipped: %s' % e)
         if not announced:
+            if not school_calendar_assurance_enabled():
+                # Hold the intro (and the stamp). Change notices wait until
+                # the first real announcement; that is intentional.
+                continue
             n = _structure_count_30d(db, cal_id, today_iso)
             lines.append(announcement_copy(name, n))
             if stamp:

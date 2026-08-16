@@ -2846,6 +2846,24 @@ class Database:
                         except sqlite3.OperationalError as e:
                             print(f"[DB Migration] {table}.{col} warning: {e}")
 
+            # Kid-pill write provenance (2026-08-16, Alembic 0034). WHO last
+            # wrote child_name: 'user' = a parent set it herself (Coming Up
+            # edit, tap-to-correct, SMS kid reply, admin hand-fix);
+            # 'machine' = an automated sweep. NULL = written before the
+            # column existed and is ELIGIBLE for the door-kid restamp
+            # cleanup — the opposite of 0027's unhide column, which reads
+            # NULL as user on purpose.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT kid_write_source FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE {table} ADD COLUMN kid_write_source TEXT")
+                        print(f"[DB Migration] Added kid_write_source column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.kid_write_source warning: {e}")
+
             # Critic historical-cleanup sweep (2026-06-13): a lightweight
             # per-row marker so the sweep reviews each renderable item ONCE
             # and the backlog drains across days. NULL = never reviewed by the
@@ -19461,8 +19479,12 @@ class Database:
         try:
             with self._connection() as conn:
                 for table in ('pending_events', 'action_items'):
+                    # kid_write_source='user': she texted the kid's name
+                    # herself, so the door-kid restamp sweep must never
+                    # undo it (0027 lesson, Alembic 0034).
                     cur = conn.execute(
-                        f"UPDATE {table} SET child_name = ? "
+                        f"UPDATE {table} SET child_name = ?, "
+                        f"kid_write_source = 'user' "
                         f"WHERE user_id = ? AND source_email_id = ? "
                         f"{'' if overwrite else blank_filter}",
                         (kid, user_id, source_email_id))

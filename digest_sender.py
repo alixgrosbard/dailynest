@@ -1933,9 +1933,79 @@ def _false_quiet_actions_check_enabled() -> bool:
 
     When ON: the guard also checks `bool(actions)` so any live action item
     suppresses a quiet-claiming AI summary. Fail-open: flag off = byte-identical
-    to current behavior. Read at call time."""
+    to current behavior for TOMORROW-only actions. A TODAY-dated row now
+    suppresses a quiet lede unconditionally (2026-08-16, bettyojones $100
+    cancel under "enjoy the downtime") — see `_lede_claims_quiet` /
+    `_lists_have_today_items`. Read at call time."""
     v = (os.environ.get('FALSE_QUIET_ACTIONS_CHECK') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
+
+
+# Calm-day / empty-plate language that must never sit above a Today list.
+# Betty 2026-08-15: "Today looks like a quiet one... enjoy the downtime!"
+# over "Cancel KSD spot before August 15 (cancellation fee $100)". Same
+# class as founder 2026-08-16: "relax today" / "nothing on your plate"
+# intros over a populated Today section. 1.0 AI summary AND 2.0 oneshot
+# summary both land here.
+_QUIET_LEDE_RE = re.compile(
+    r'(?i)('
+    r'\bquiet\b|'
+    r'\brelax\b|'
+    r'\bdowntime\b|'
+    r'lighter day|'
+    r'nothing (?:new|came|much|else|pressing|on (?:your|the) (?:plate|list))|'
+    r'no (?:new|updates)|'
+    r'came through|'
+    r'slow day|'
+    r'enjoy the (?:downtime|day|morning|evening)|'
+    r"day'?s clear|"
+    r'all clear|'
+    r'on your plate'
+    r')'
+)
+
+
+def _lede_claims_quiet(text: str) -> bool:
+    """True when `text` claims the day is empty / she can relax."""
+    return bool(text) and bool(_QUIET_LEDE_RE.search(text))
+
+
+def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
+    """True if this row is dated today, or an in-progress range covering today."""
+    start = (item.get(date_key) or '')[:10]
+    if start == today_str:
+        return True
+    end = (item.get('end_date') or '')[:10]
+    return bool(start and end and start < today_str <= end)
+
+
+def _lists_have_today_items(actions=None, this_week=None, today_str='',
+                            schedule_changes=None, parsed_data=None) -> bool:
+    """True when a Today row will render (action due today, event today,
+    in-progress range, or schedule change today). Also accepts raw
+    parsed_data so the text/plain intro can use the same veto."""
+    if today_str:
+        for a in actions or []:
+            if _item_spans_today(a, today_str, 'deadline'):
+                return True
+        for e in this_week or []:
+            if _item_spans_today(e, today_str, 'date'):
+                return True
+        for s in schedule_changes or []:
+            if (s.get('date') or '')[:10] == today_str:
+                return True
+    pd = parsed_data or {}
+    if today_str and pd:
+        for a in pd.get('action_items') or []:
+            if _item_spans_today(a, today_str, 'deadline'):
+                return True
+        for e in (pd.get('events') or []) + (pd.get('coming_up') or []):
+            if _item_spans_today(e, today_str, 'date'):
+                return True
+        for s in pd.get('schedule_changes') or []:
+            if (s.get('date') or '')[:10] == today_str:
+                return True
+    return False
 
 
 def _horizon_action_poss_fix_enabled() -> bool:
@@ -4223,6 +4293,12 @@ class DigestSender:
                 # from that unrelated path.
                 trigger_source=getattr(
                     self, '_first_digest_gate_trigger_source', None),
+                # AI_REVIEW_REPLACES_HOLD: THIS run's unresolved review
+                # findings, carried on the sender (not the per-user stash,
+                # which two same-user runs racing could cross-consume).
+                # None when no pre-render review ran.
+                presend_ai_leftovers=getattr(
+                    self, '_presend_ai_leftovers', None),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "
@@ -4261,7 +4337,55 @@ class DigestSender:
         try:
             _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
                       or '').strip().lower() in ('1', 'true', 'yes', 'on')
-            if _sh_on and not dry_run and self.db and self.user_id:
+            # AI-REVIEWED SKIP (AI_REVIEW_REPLACES_HOLD, default OFF;
+            # founder directive 2026-08-16: "every digest goes through an
+            # AI review... it's not parked for ME to review"). When the
+            # pre-render AI review COMPLETED CLEAN for this send (positive
+            # evidence: _presend_ai_review_completed, stamped by
+            # digest_safety_gate.run_first_digest_review_with_autofix only
+            # after a successful model call with a readable verdict and
+            # ZERO unresolved findings), the manual-review park is skipped
+            # and the digest sends now. A send with NO marker (review
+            # flags off, brownout, crash, unreadable/wrong-shape reply, a
+            # review that flagged something it could not fix, direct
+            # DigestSender callers that bypass main.py) still parks:
+            # fail-CLOSED to the hold, never to an unreviewed send. The
+            # skip also requires the safety gate to be ENABLED — with the
+            # gate off nothing enforces findings, so skipping the park too
+            # would make the review decorative. This keys on evidence the
+            # review RAN for THIS send — the respec of PR 26's dropped
+            # SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
+            # emptiness looked like "clean" and would have disabled the
+            # hold fleet-wide.
+            _sh_ai_reviewed = False
+            if _sh_on and not dry_run:
+                try:
+                    import digest_safety_gate as _sh_dsg
+                    _sh_ai_reviewed = (
+                        _sh_dsg.ai_review_replaces_hold_enabled()
+                        and _sh_dsg.gate_enabled()
+                        and (
+                            bool(getattr(
+                                self, '_presend_ai_review_completed',
+                                False))
+                            or self._oneshot_live_skips_manual_park(
+                                parsed_data)))
+                except Exception as _sh_ai_err:  # noqa: BLE001
+                    # Fail closed to the hold — never to an unreviewed send.
+                    print(f"[send-hold] AI-reviewed check failed closed to "
+                          f"the hold (non-fatal): {_sh_ai_err}")
+                    _sh_ai_reviewed = False
+                if _sh_ai_reviewed:
+                    if getattr(self, '_oneshot_path', False):
+                        print(f"[send-hold] 2.0 live path for "
+                              f"user {self.user_id} — manual-review park "
+                              "skipped, sending now")
+                    else:
+                        print(f"[send-hold] AI pre-send review completed for "
+                              f"user {self.user_id} — manual-review park "
+                              "skipped, sending now")
+            if (_sh_on and not _sh_ai_reviewed and not dry_run
+                    and self.db and self.user_id):
                 import json as _sh_json
                 _sh_first = bool(getattr(
                     self, '_first_digest_gate_trigger_source', None)) or \
@@ -5361,6 +5485,14 @@ class DigestSender:
                 _text_intro = QUIET_SUMMARY_LINE
         except Exception as _qs_e:
             print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
+        try:
+            if (_lede_claims_quiet(_text_intro)
+                    and _lists_have_today_items(
+                        today_str=self._v2_now_local().strftime('%Y-%m-%d'),
+                        parsed_data=parsed_data)):
+                _text_intro = ''
+        except Exception as _ql_e:
+            print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
         # TRUTH-LIST MODE (TRUTH_LIST_TEXT_ENABLED, rec 2 of the U-Haul
         # incident): when ON and the truth snapshot is a LIST (may be empty),
         # the item lines below render from the survivors of the FINAL HTML
@@ -7699,6 +7831,22 @@ class DigestSender:
         except (TypeError, ValueError):
             days = 0
         return days if days > 0 else DIGEST_RENDER_HORIZON_DAYS
+
+    def _oneshot_live_skips_manual_park(self, parsed_data) -> bool:
+        """True for a LIVE 2.0 family send that should not sit in the
+        1.0 waiting room. Those five accounts already ran oneshot's own
+        check; they have no 1.0 pre-render marker, and parking them
+        every day is the defect. Shadows are not families. A 2.0
+        `severe` verdict (systemic — the whole briefing is wrong) still
+        parks. Does NOT read `_check_flags` on 1.0 — that empty-looks-
+        clean hole is why PR 26's SEND_HOLD_CHECK_GATE was dropped."""
+        if not getattr(self, '_oneshot_path', False):
+            return False
+        if getattr(self, '_oneshot_read_only', False):
+            return False
+        if (parsed_data or {}).get('_check_verdict') == 'severe':
+            return False
+        return True
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
@@ -19703,23 +19851,27 @@ class DigestSender:
         marquee_count = len(marquee_today)
 
         # ===== State-specific empty + tomorrow templates =====
+        # Never lead with "Today's clear" / "All clear" when a Today row
+        # exists (2026-08-16: empty-state copy over a populated Today list).
         # COUNTDOWN HERO coherence guard (HERO_HORIZON_ENABLED, cohort-gated,
         # fail-open): for the today+tomorrow-empty states, never ship the fixed
         # 'All clear' copy while a future rendered item exists — count down to it.
         # Returns None (byte-identical) for non-cohort / kill-switch / any error.
-        _hz = self._v2_hero_horizon(
+        _today_busy = today_count > 0 or bool(sc_today)
+        _hz = None if _today_busy else self._v2_hero_horizon(
             state, this_week, actions, coming_up, first_name, today)
         if _hz is not None:
             return (_hz[0], "")
-        if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
-            coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
-            return (coral, "")
-        if state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
-            coral = f"All clear, {first_name}" if first_name else "All clear"
-            return (coral, "")
-        if state == DIGEST_STATE_TOMORROW_EMPTY:
-            coral = f"Tomorrow's clear, {first_name}" if first_name else "Tomorrow's clear"
-            return (coral, "")
+        if not _today_busy:
+            if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
+                coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
+                return (coral, "")
+            if state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
+                coral = f"All clear, {first_name}" if first_name else "All clear"
+                return (coral, "")
+            if state == DIGEST_STATE_TOMORROW_EMPTY:
+                coral = f"Tomorrow's clear, {first_name}" if first_name else "Tomorrow's clear"
+                return (coral, "")
 
         if state in (DIGEST_STATE_TOMORROW_POPULATED,
                      DIGEST_STATE_TOMORROW_POPULATED_WITH_LATER_TONIGHT):
@@ -19859,20 +20011,25 @@ class DigestSender:
         # Empty digests should read with calm static copy, not LLM
         # variations.
         _eve = self._v2_evening_actual()
+        _now_nar = self._v2_now_local()
+        _today_str_nar = _now_nar.strftime('%Y-%m-%d')
+        _today_busy = _lists_have_today_items(
+            actions, this_week, _today_str_nar, schedule_changes)
         # COUNTDOWN NARRATIVE (HERO_HORIZON_ENABLED, cohort-gated, fail-open):
         # pair with the countdown hero, computed from the SAME survivor items, so
         # 'Nothing on the radar' never sits above a populated This Week list.
-        _hz_nar = self._v2_hero_horizon(
+        # Skip when Today has rows — that copy is a lie over a Today list.
+        _hz_nar = None if _today_busy else self._v2_hero_horizon(
             state, this_week, actions, coming_up,
-            _cap_first_name(self._v2_first_name()), self._v2_now_local())
+            _cap_first_name(self._v2_first_name()), _now_nar)
         if _hz_nar is not None:
             text = _hz_nar[1]
-        elif state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
+        elif (not _today_busy) and state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
             text = ("Here's what's coming up." if _eve
                     else "Quiet morning. Here's what's coming up.")
-        elif state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
+        elif (not _today_busy) and state == DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW:
             text = "Nothing on the radar."
-        elif state == DIGEST_STATE_TOMORROW_EMPTY:
+        elif (not _today_busy) and state == DIGEST_STATE_TOMORROW_EMPTY:
             # The coral hero already reads "Tomorrow's clear, {name}", so the
             # narrative must NOT repeat it. A real Jul-4 digest rendered
             # "Tomorrow's clear, laura." then "Tomorrow's clear." back to back.
@@ -19909,20 +20066,22 @@ class DigestSender:
             # quiet when the week clearly isn't — fall through to the
             # radar-framing fallback ("Here's what's still on the radar this
             # week") instead.
-            import re as _re_nar
-            # FALSE_QUIET_ACTIONS_CHECK (default OFF): also suppress a
-            # quiet-claiming AI summary when the digest has action items but
-            # no events (this_week/coming_up both empty). Without this, a
-            # 'nothing new today' opener ships above today/tomorrow actions.
-            _fq_has_content = bool(this_week or coming_up) or (
+            # A TODAY-dated row (Betty 2026-08-15 $100 cancel; founder
+            # 2026-08-16 "relax today" over a Today list) suppresses
+            # unconditionally — not behind FALSE_QUIET_ACTIONS_CHECK.
+            # That flag still covers tomorrow-only actions.
+            _fq_has_content = bool(_today_busy or this_week or coming_up) or (
                 _false_quiet_actions_check_enabled() and bool(actions)
             )
             _false_quiet = (
-                bool(_re_nar.search(
-                    r'(?i)(quiet|nothing (new|came|much|else)|no (new|updates)'
-                    r'|came through|slow day)', first_sentence))
-                and _fq_has_content
+                _lede_claims_quiet(first_sentence) and _fq_has_content
             )
+            # Cut the intro entirely when it claims quiet/relax/nothing-on-
+            # her-plate AND Today has rows. Do not replace it with another
+            # "Quiet morning" sentence — the hero already names the day.
+            if _today_busy and _lede_claims_quiet(
+                    first_sentence or cleaned or raw_summary):
+                return ''
             # Evening stale-today guard (2026-06-10): the 9:15 PM digest hero
             # said "Today is a big one -- make sure you're at 79th St." about
             # bus pickups that ended hours earlier. On an evening send where
@@ -24215,6 +24374,14 @@ class DigestSender:
             except Exception as _qs_e:
                 print(f"[quiet-summary] preheader guard skipped "
                       f"(non-fatal): {_qs_e}")
+            try:
+                if (_lede_claims_quiet(_ph_summary)
+                        and (today_actions or today_events)):
+                    _ph_summary = (
+                        (today_events[0].get('title') or '')
+                        if today_events else '')
+            except Exception as _ql_e:
+                print(f"[quiet-lede] preheader veto skipped (non-fatal): {_ql_e}")
             if _summary_truncation_guard_enabled():
                 try:
                     _ph_clean = _drop_trailing_incomplete_sentence(_ph_summary)
@@ -24222,7 +24389,7 @@ class DigestSender:
                         _ph_summary = _ph_clean
                 except Exception:
                     pass
-            preheader = preheader_clean(_ph_summary, 120)
+            preheader = preheader_clean(_ph_summary, 120) or self._v2_greeting()
         else:
             preheader = self._v2_greeting()
 

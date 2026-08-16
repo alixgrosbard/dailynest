@@ -586,7 +586,8 @@ def test_announcement_copy_matches_spec():
     assert 'no days off' in zero.lower()
 
 
-def test_assurance_announces_once_then_silent(tmp_path):
+def test_assurance_announces_once_then_silent(tmp_path, monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_ASSURANCE', '1')
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-as1', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
@@ -601,7 +602,8 @@ def test_assurance_announces_once_then_silent(tmp_path):
     assert second == []
 
 
-def test_second_school_announces_separately(tmp_path):
+def test_second_school_announces_separately(tmp_path, monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_ASSURANCE', '1')
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-as2', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
@@ -619,7 +621,8 @@ def test_second_school_announces_separately(tmp_path):
     assert sc.assurance_lines(db, uid, '2026-08-16', stamp=True) == []
 
 
-def test_change_notice_once_then_silent(tmp_path):
+def test_change_notice_once_then_silent(tmp_path, monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_ASSURANCE', '1')
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-as3', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
@@ -668,6 +671,7 @@ def test_assurance_html_flag_off_empty(monkeypatch):
 
 def test_live_stamps_shadow_does_not(tmp_path, monkeypatch):
     monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_ASSURANCE', '1')
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-as5', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
@@ -697,7 +701,8 @@ def test_live_stamps_shadow_does_not(tmp_path, monkeypatch):
     assert sc.assurance_lines(db, uid, '2026-08-16', stamp=False) == []
 
 
-def test_reactivation_after_error_is_fresh_once(tmp_path):
+def test_reactivation_after_error_is_fresh_once(tmp_path, monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_ASSURANCE', '1')
     db = _db(str(tmp_path))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-as6', 'Alix')
     db.add_child(uid, 'Jack', school='ECFS')
@@ -712,3 +717,27 @@ def test_reactivation_after_error_is_fresh_once(tmp_path):
     lines = sc.assurance_lines(db, uid, '2026-08-16', stamp=True)
     assert len(lines) == 1
     assert "We've got" in lines[0]
+
+
+def test_assurance_flag_off_holds_line_and_does_not_stamp(tmp_path, monkeypatch):
+    """Spine can be on; the days-off sentence stays out of mail until
+    SCHOOL_CALENDAR_ASSURANCE is flipped. Must not stamp, or the intro
+    is spent forever when the flag later turns on."""
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.delenv('SCHOOL_CALENDAR_ASSURANCE', raising=False)
+    db = _db(str(tmp_path))
+    uid = db.create_user('alixgrosbard@gmail.com', 'g-hold', 'Alix')
+    db.add_child(uid, 'Jack', school='ECFS')
+    cal = sc.apply_dates(
+        db, 'ecfs.org', 'Ethical Culture Fieldston School',
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+    assert sc.assurance_lines(db, uid, '2026-08-15', stamp=True) == []
+    assert db.school_calendar_announced(uid, cal['id']) is False
+    from digest_sender import DigestSender
+    s = DigestSender(gmail_client=MagicMock(), base_url='https://dailynest.io',
+                     database=db, user_id=uid)
+    s._oneshot_path = True
+    s._cached_user_email = 'alixgrosbard@gmail.com'
+    s._v2_local_now_cache = datetime(2026, 8, 15, 7, 0, 0)
+    assert s._v2_school_calendar_assurance({}) == ''
+    assert db.school_calendar_announced(uid, cal['id']) is False
