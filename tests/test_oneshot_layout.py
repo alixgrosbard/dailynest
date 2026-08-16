@@ -290,9 +290,9 @@ def test_live_oneshot_path_counts_as_oneshot_render():
 
 
 def test_render_oneshot_html_forces_7am_layout_off_allowlist():
-    """Andrea/Betty/Meg are shadow-only, not live 2.0. A 2.0 shadow of
-    them still has to look like Alix's latest digest: white page,
-    Today/Tomorrow/Later, To do, Open/Did it, no Who's got it."""
+    """Andrea/Betty/Meg are live 2.0. Their briefing still has to look
+    like Alix's latest digest: white page, Today/Tomorrow/Later, To do,
+    Open/Did it, no Who's got it."""
     d = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(d, 'offlist.db'))

@@ -76,26 +76,25 @@ def test_live_allowlist_friendlies(monkeypatch):
     for em in oneshot_digest.LIVE_ALLOWLIST:
         assert oneshot_digest.user_on_live_path(em) is True
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
-    # Shadow may be a superset of live (Andrea / Betty / Meg are
-    # shadow-only).
+    # Shadow stays a superset so a live-off rollback still shadows them.
     assert oneshot_digest.LIVE_ALLOWLIST.issubset(oneshot_digest.SHADOW_ALLOWLIST)
 
 
-def test_andrea_betty_meg_shadow_only_not_live(monkeypatch):
-    """Founder added these to the 2.0 shadow test, not the live engine."""
-    shadow_only = (
+def test_live_allowlist_includes_andrea_betty_meg(monkeypatch):
+    """Andrea, Betty, Meg joined live 2.0 with Frances on 2026-08-16."""
+    live = (
         'andrea.mana2@gmail.com',
         'bettyojones@gmail.com',
         'meg.murphy07@gmail.com',
     )
-    for em in shadow_only:
+    for em in live:
+        assert em in oneshot_digest.LIVE_ALLOWLIST
         assert em in oneshot_digest.SHADOW_ALLOWLIST
-        assert em not in oneshot_digest.LIVE_ALLOWLIST
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    for em in shadow_only:
-        assert oneshot_digest.user_on_live_path(em) is False
-        assert oneshot_digest.user_on_shadow_path(em) is True
+    for em in live:
+        assert oneshot_digest.user_on_live_path(em) is True
+        assert oneshot_digest.user_on_shadow_path(em) is False
 
 
 def test_live_allowlist_includes_frances(monkeypatch):

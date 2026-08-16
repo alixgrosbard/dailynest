@@ -171,8 +171,7 @@ def adaptive_coming_up_enabled_for(email):
 
 
 # Live engine allowlist — founder + friendlies on 2.0 mornings.
-# Frances joined 2026-08-16 after a founder-only shadow pass.
-# Andrea / Betty / Meg stay shadow-only (never live). Env
+# Frances, Andrea, Betty, Meg joined 2026-08-16. Env
 # ONESHOT_DIGEST_ACCOUNTS may only NARROW this.
 LIVE_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
@@ -181,14 +180,15 @@ LIVE_ALLOWLIST = frozenset({
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
     'francesmfontaine@gmail.com',
+    'andrea.mana2@gmail.com',
+    'bettyojones@gmail.com',
+    'meg.murphy07@gmail.com',
 })
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
-# Andrea Mana, Betty Jones, Meg Vlasto added 2026-08-16 as
-# shadow-only (not live). Copies go to the founder, never to them.
-# Frances stays on this list so a live-off rollback still shadows her.
+# Live friendlies stay on this list so a live-off rollback still shadows them.
 SHADOW_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',  # shadow test only; live engine stays off
     'jpkafenbaum@gmail.com',
