@@ -4,11 +4,12 @@ The hold exists so a human can look, then send. On 2026-08-15 the Saturday
 7am wave parked 26 digests and emailed nobody — the waiting room had no
 doorbell. This module is that doorbell.
 
-When AI_REVIEW_REPLACES_HOLD is on, the AI is the reviewer of record.
-Doorbell emails (first-park, roster, timeout-unreviewed) do not send —
-staggered parks were one "Briefing held for review" email per account
-(Anne, Josh, Jen Himmel, 2026-08-16). The park/timeout send path is
-unchanged.
+When AI_REVIEW_REPLACES_HOLD is on, the AI is the reviewer of record
+and the waiting room is cut: digest_sender never creates a
+manual_review_hold, and doorbell emails (first-park, roster,
+timeout-unreviewed) do not send. Staggered parks were one "Briefing
+held for review" email per account (Anne, Josh, Jen Himmel, 2026-08-16).
+This module stays for flag-OFF rollback.
 
 Fail-open: an alert error must never block a park or a timeout send.
 Sunset: delete with the manual-review runbook when 2.0 is fleet-wide.
