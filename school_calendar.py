@@ -8,6 +8,12 @@ no second extractor. Email ICS/webcal + one-hop HTML follow
 (Ramapo-style "click here") are the coverage path; attached
 PDFs are not. Gap D: a once-per-user-per-school assurance
 line, then silent unless the stored calendar actually changed.
+The intro sentence is behind SCHOOL_CALENDAR_ASSURANCE (default
+OFF) so dates can still flow in Remember / Coming Up while the
+line stays out of mail and does not stamp. Live intro also waits
+until a stored first-day date is today or past (NOW-only; preview
+ignores it). `/admin/oneshot-preview&assurance=1` renders the
+line and never stamps.
 
 Sunset: D retires when coverage is universal enough that saying it
 is no longer news (revisit at fleet). C does not retire; it is the
@@ -209,6 +215,17 @@ def _truthy(val):
 
 def school_calendar_spine_enabled():
     return _truthy(os.environ.get('SCHOOL_CALENDAR_SPINE'))
+
+
+def school_calendar_assurance_enabled():
+    """Gap D intro line ("We've got … calendar. N days off…"). Default
+    OFF. Spine can be on (Remember / Coming Up dates still flow) while
+    this stays off so the sentence never lands in mail and never stamps
+    school_calendar_announcements. SUNSET: flip ON when the founder
+    wants the intro in emails, then delete the flag once that is the
+    default (coverage universal enough that saying it is no longer news).
+    """
+    return _truthy(os.environ.get('SCHOOL_CALENDAR_ASSURANCE'))
 
 
 def _narrow_allowlist(allowed, env_name):
@@ -1740,6 +1757,38 @@ def change_copy(school_name, change_row):
     return '%s added a closure: %s.' % (school, _weekday_mon_day(date))
 
 
+_FIRST_DAY_TITLE = re.compile(r'\bfirst day\b', re.I)
+
+
+def _is_first_day_title(title):
+    return bool(_FIRST_DAY_TITLE.search(title or ''))
+
+
+def school_has_started(db, calendar_id, today_iso):
+    """NOW-only live gate. Preview must not use this.
+
+    True only when a stored first_last_day whose title is a first day
+    has date <= today. No first-day row → False (fail closed). Do not
+    guess. This is not the forever product rule — it keeps the intro
+    out of mail for schools that have not started yet.
+    """
+    today = (today_iso or '')[:10]
+    if not today:
+        return False
+    try:
+        rows = db.get_school_calendar_events(
+            calendar_id, end=today, kinds=['first_last_day']) or []
+    except Exception:
+        return False
+    for r in rows:
+        if not _is_first_day_title(r.get('title') or ''):
+            continue
+        d = (r.get('date') or '')[:10]
+        if d and d <= today:
+            return True
+    return False
+
+
 def _structure_count_30d(db, calendar_id, today_iso):
     """(days_off, other_notable) inside the notice horizon.
 
@@ -1758,14 +1807,21 @@ def _structure_count_30d(db, calendar_id, today_iso):
     return days_off, len(rows) - days_off
 
 
-def assurance_lines(db, user_id, today_iso, stamp=False):
+def assurance_lines(db, user_id, today_iso, stamp=False, preview=False):
     """Deterministic copy for the top of the digest. Never model-written.
 
     Returns a list of plain sentences. Empty when there is no active
     calendar, or when every school is past its one-time announcement
     and no unreported change exists. stamp=True writes announced_at /
-    reported_at — live 2.0 send only, never shadows.
+    reported_at — live 2.0 send only, never shadows, never previews.
+
+    preview=True (admin oneshot-preview &assurance=1): render the intro
+    even when SCHOOL_CALENDAR_ASSURANCE is off and even when school has
+    not started. Always stamp=False on that path — stamping spends the
+    one-time line forever.
     """
+    if preview:
+        stamp = False
     try:
         cals = db.list_school_calendars_for_user(user_id) or []
     except Exception as e:
@@ -1783,6 +1839,13 @@ def assurance_lines(db, user_id, today_iso, stamp=False):
         except Exception as e:
             print('[school-calendar] announcement read skipped: %s' % e)
         if not announced:
+            if not preview:
+                if not school_calendar_assurance_enabled():
+                    # Hold the intro (and the stamp). Change notices wait
+                    # until the first real announcement; that is intentional.
+                    continue
+                if not school_has_started(db, cal_id, today_iso):
+                    continue
             n_off, n_other = _structure_count_30d(db, cal_id, today_iso)
             lines.append(announcement_copy(name, n_off, n_other))
             if stamp:

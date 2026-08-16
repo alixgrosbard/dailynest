@@ -20331,10 +20331,12 @@ class DigestSender:
         if not _sc.enabled_for(email) or not self.db or not self.user_id:
             self._cached_school_cal_assurance = []
             return []
+        preview = bool(getattr(self, '_force_assurance_preview', False))
         stamp = bool(
             stamp_if_live
             and getattr(self, '_oneshot_path', False)
-            and not getattr(self, '_oneshot_read_only', False))
+            and not getattr(self, '_oneshot_read_only', False)
+            and not preview)
         try:
             today_iso = self._v2_now_local().strftime('%Y-%m-%d')
         except Exception:
@@ -20342,7 +20344,8 @@ class DigestSender:
             today_iso = _dt_a.now().strftime('%Y-%m-%d')
         try:
             lines = _sc.assurance_lines(
-                self.db, self.user_id, today_iso, stamp=stamp) or []
+                self.db, self.user_id, today_iso, stamp=stamp,
+                preview=preview) or []
         except Exception as e:
             print('[school-calendar] assurance skipped (non-fatal): %s' % e)
             lines = []
