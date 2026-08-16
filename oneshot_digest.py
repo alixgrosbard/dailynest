@@ -757,6 +757,60 @@ def _normalize_date(value):
     return None
 
 
+def _parse_clock_to_hhmm(raw):
+    """'6:00 PM' / '6 pm' / '18:00' -> '18:00'. Empty if we cannot read it."""
+    s = re.sub(r'\s+', ' ', str(raw or '').strip())
+    if not s:
+        return ''
+    s = s.replace('.', '')
+    s = re.sub(r'\s+(am|pm)$', r' \1', s, flags=re.I)
+    for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+        try:
+            sample = s.upper() if '%p' in fmt else s
+            return datetime.strptime(sample, fmt).strftime('%H:%M')
+        except ValueError:
+            continue
+    return ''
+
+
+def _day_and_clock(date_value, time_value=''):
+    """The v2 renderer only prints · 6 pm when date is 'YYYY-MM-DD HH:MM'.
+    2.0 emits date and time as two fields. Stitch them. Never invent a clock."""
+    raw = str(date_value or '').strip()
+    day = None
+    if re.match(r'^\d{4}-\d{2}-\d{2}', raw):
+        day = _normalize_date(raw[:10])
+    if not day:
+        day = _normalize_date(raw)
+    if not day:
+        return None
+    if len(raw) > 10 and ':' in raw:
+        part = raw.replace('T', ' ')[11:16]
+        if re.match(r'^\d{2}:\d{2}$', part):
+            return f'{day} {part}'
+    hhmm = _parse_clock_to_hhmm(time_value)
+    if hhmm:
+        return f'{day} {hhmm}'
+    return day
+
+
+def _stamp_parsed_clocks(parsed):
+    """In-place-safe copy: put 2.0 `time` onto `date` so the product row
+    can show · 6 pm. Idempotent if date already carries a clock."""
+    out = dict(parsed or {})
+    stamped = []
+    for e in (out.get('events') or []):
+        if not isinstance(e, dict):
+            continue
+        row = dict(e)
+        combined = _day_and_clock(row.get('date'), row.get('time'))
+        if combined:
+            row['date'] = combined
+        stamped.append(row)
+    out['events'] = stamped
+    return out
+
+
 def _normalize_child(value, children):
     """Clamp the model's child value to a registered name, 'Family', or
     'Unknown'. Nickname matches resolve to the registered name."""
@@ -794,7 +848,7 @@ def _normalize_parsed(data, children):
             continue
         events.append({
             'title': _shorten_oneshot_line(title),
-            'date': _normalize_date(e.get('date')),
+            'date': _day_and_clock(e.get('date'), e.get('time')),
             'time': (str(e.get('time') or '')).strip(),
             'child': _normalize_child(e.get('child'), children),
             'location': (str(e.get('location') or '')).strip(),
@@ -1713,8 +1767,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         title = (row.get('title') or '').strip()
         if not title:
             continue
-        date = _normalize_date((row.get('start_time') or '')[:10]
-                               or row.get('date'))
+        date = _day_and_clock(row.get('start_time') or row.get('date'),
+                              row.get('time'))
         kid = (row.get('child_name') or row.get('child') or '')
         enrolled = _is_enrolled_kid_program(title, kid, registered)
         phase_in = _is_phase_in_schedule(title)
@@ -1726,7 +1780,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             continue
         if phase_in:
             if any(_titles_match(title, _item_title(e, 'event'))
-                   and _normalize_date(e.get('date')) == date
+                   and (e.get('date') or '')[:10] == (date or '')[:10]
                    for e in events):
                 continue
         elif any(_titles_match(title, t) for t in existing_event_titles):
@@ -1736,7 +1790,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         events.append({
             'title': _shorten_oneshot_line(title),
             'date': date,
-            'time': '',
+            'time': _parse_clock_to_hhmm(row.get('time')) or (
+                (str(row.get('start_time') or '')[11:16])
+                if ':' in str(row.get('start_time') or '') else ''),
             'child': kid or 'Unknown',
             'location': (row.get('location') or '').strip(),
             'description': _shorten_oneshot_line(
@@ -2323,10 +2379,11 @@ def list_shadow_artifacts(limit=40):
     return out
 
 
-def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
+def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
+                        now=None):
     """Same v2 renderer the customer gets. No send, no digest_history."""
     from digest_sender import DigestSender
-    parsed = _stub_render_urls(dict(parsed))
+    parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))
     sender = DigestSender(None, base_url, db, user_id=user_id)
     sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
@@ -2346,6 +2403,8 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
     # editor paths from marking stored rows hidden if today-safety
     # re-injects a DB-backed id.
     sender._oneshot_read_only = True
+    if now is not None:
+        sender._v2_local_now_cache = now
     html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
     try:
         text = sender._generate_text(parsed, parsed.get('_email_count', 0))

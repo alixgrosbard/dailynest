@@ -14163,6 +14163,24 @@ class DigestSender:
         except Exception:
             return ''
 
+    @staticmethod
+    def _v2_format_clock_label(raw) -> str:
+        """'6:00 PM' / '18:00' / '2026-08-20 18:00' -> '6 pm'. Never invent."""
+        s = re.sub(r'\s+', ' ', str(raw or '').strip())
+        if not s:
+            return ''
+        if len(s) >= 16 and s[4:5] == '-' and ':' in s:
+            s = s.replace('T', ' ')[11:16]
+        s = s.replace('.', '')
+        for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+            try:
+                sample = s.upper() if '%p' in fmt else s
+                dt = datetime.strptime(sample, fmt)
+                return dt.strftime('%-I:%M %p').lower().replace(':00', '')
+            except ValueError:
+                continue
+        return ''
+
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         # child OR child_name (parity with the action row + pill resolver): a
         # known kid stored only in child_name must not read as 'Family'.
@@ -14233,6 +14251,13 @@ class DigestSender:
                 time_label = dt.strftime('%-I:%M %p').lower().replace(':00', '')
             except Exception:
                 pass
+        # 2.0 stores the clock in `time` ("6:00 PM") and the day in
+        # `date` ("YYYY-MM-DD"). The product row is Title · 6 pm, which
+        # this renderer only built from `YYYY-MM-DD HH:MM` on date.
+        # Never invent — empty time stays empty.
+        if not time_label and not all_day:
+            time_label = self._v2_format_clock_label(
+                event_dict.get('time') or event_dict.get('start_time') or '')
 
         date_label = self._v2_format_date(date_iso)
         # IN-PROGRESS multi-day range (founder digest 2026-06-12, twice):
@@ -16513,6 +16538,20 @@ class DigestSender:
                 e for e in this_week_events
                 if (e.get('date') or '')[:10] == tomorrow_str
             ]
+            # Sunday without week-ahead (or any eow that excludes
+            # tomorrow) parked Monday in looking-ahead. Tomorrow is
+            # tomorrow — lift it so the state machine and Tomorrow
+            # eyebrow agree.
+            _cu_tomorrow = [
+                e for e in coming_up_events
+                if (e.get('date') or '')[:10] == tomorrow_str
+            ]
+            if _cu_tomorrow:
+                tomorrow_events_v3 = tomorrow_events_v3 + _cu_tomorrow
+                _cu_tom_ids = {id(e) for e in _cu_tomorrow}
+                coming_up_events = [e for e in coming_up_events
+                                    if id(e) not in _cu_tom_ids]
+                this_week_events = this_week_events + _cu_tomorrow
             tomorrow_actions_v3 = [
                 a for a in actions
                 if (a.get('deadline') or '')[:10] == tomorrow_str
@@ -22315,6 +22354,15 @@ class DigestSender:
         # in PT it was still Sunday May 3).
         today = self._v2_now_local()
         date_label = today.strftime('%A %B %-d').upper().replace(' ', ' &middot; ', 1)
+        # Sunday week-ahead: Monday is Tomorrow, not Later. generate_and_send
+        # already sets _is_sunday_send. Direct callers (2.0 shadows, admin
+        # preview) used to leave it unset, so end-of-week became today and
+        # Monday rows rendered under Later. Honor an explicit pin; otherwise
+        # use the render clock (including _v2_local_now_cache).
+        if getattr(self, '_v2_force_sunday', False):
+            self._is_sunday_send = True
+        elif getattr(self, '_is_sunday_send', None) is None:
+            self._is_sunday_send = today.weekday() == 6
         # Sunday subtle layer: append "WEEK AHEAD" to the eyebrow when
         # this send is the Sunday digest. Daily v2 layout otherwise
         # unchanged so Dismiss / Who's got it? / pills all still render.
@@ -23259,6 +23307,22 @@ class DigestSender:
                               if (a.get('deadline') or '')[:10] == tomorrow_v3]
             v3_tomorrow_e = [e for e in rest_this_week
                               if (e.get('date') or '')[:10] == tomorrow_v3]
+            # Belt: a tomorrow-dated row that still sat in looking-ahead
+            # (Sunday eow = today) belongs under Tomorrow, not Later.
+            _cu_tom_e = [e for e in coming_up_capped
+                         if (e.get('date') or '')[:10] == tomorrow_v3]
+            if _cu_tom_e:
+                v3_tomorrow_e = v3_tomorrow_e + _cu_tom_e
+                _cu_tom_e_ids = {id(e) for e in _cu_tom_e}
+                coming_up_capped = [e for e in coming_up_capped
+                                    if id(e) not in _cu_tom_e_ids]
+            _late_tom_a = [a for a in late_actions
+                           if (a.get('deadline') or '')[:10] == tomorrow_v3]
+            if _late_tom_a:
+                v3_tomorrow_a = v3_tomorrow_a + _late_tom_a
+                _late_tom_ids = {id(a) for a in _late_tom_a}
+                late_actions = [a for a in late_actions
+                                if id(a) not in _late_tom_ids]
             v3_after_a = [a for a in rest_actions
                            if self._v2_action_bucket(a.get('deadline'), today_str, tomorrow_v3, eow_str) == 'this_week']
             # Far-future to-dos were already pulled into `late_actions` above;
