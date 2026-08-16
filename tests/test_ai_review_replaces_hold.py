@@ -8,18 +8,26 @@ field is empty, empty read as "clean", and the manual-review hold would
 have been silently disabled fleet-wide. This keys on POSITIVE EVIDENCE the
 pre-render AI review ran for THIS send.
 
-Pins:
+Pins (hardened after the Claude review of PR 39):
   - flag OFF (default) = byte-identical: the park fires even when the
     reviewed marker is set, and the gate never consumes the stash on a
     non-first send;
-  - flag ON + reviewed marker = the park is SKIPPED and the digest sends;
+  - flag ON + clean-reviewed marker = the park is SKIPPED and the digest
+    sends;
   - flag ON + NO marker (review didn't run / brownout / crash) = the park
     still fires — fail-CLOSED to the hold, never to an unreviewed send;
-  - the marker is stamped only after a successful model call with a
-    READABLE verdict (call_failed and parse_failed both leave it unset);
+  - the marker requires a successful model call, a READABLE verdict of
+    the RIGHT SHAPE ({"findings": [...]}), and ZERO unresolved leftover
+    findings. The review blocker class: a bare-list JSON reply carrying a
+    real finding must read as unreadable, never as "ran clean";
+  - a review that flagged something it could not fix does NOT earn the
+    skip — the digest parks AND the gate alert names the findings;
+  - the skip requires the safety gate to be enabled (a disabled gate
+    would make findings unenforced, so everything parks);
   - on a non-first send the gate consumes the pre-render pass's leftover
     findings (consume-only, no model call) re-tagged 'presend_ai_review'
-    so they alert instead of expiring silently in the stash;
+    so they alert instead of expiring silently in the stash — preferring
+    THIS run's copy carried on the sender over the shared per-user stash;
   - PRESEND_REVIEW_MODEL overrides the reviewer model for the pre-send
     review only (default stays digest_spotcheck.REVIEW_MODEL).
 """
@@ -262,11 +270,32 @@ def test_marker_set_on_clean_review(tmp, monkeypatch):
         assert uid in gate._FIRST_DIGEST_AI_STASH
 
 
-def test_marker_set_when_findings_exist(tmp, monkeypatch):
-    """Findings do not block the marker — the review RAN; the gate handles
-    what it found."""
+def test_marker_not_set_when_unresolved_findings_exist(tmp, monkeypatch):
+    """Review finding 2 (MAJOR): a review that flagged something it could
+    not fix does NOT earn the skip — under the win-back gate default a
+    major only alerts, so the park is the one surface where a human sees
+    the flagged digest before the customer."""
     s, db, uid = _run_prerender(tmp, monkeypatch, _FakeClient(_ONE_FINDING))
-    assert getattr(s, '_presend_ai_review_completed', False) is True
+    assert getattr(s, '_presend_ai_review_completed', False) is False
+    # The leftovers still ride the sender for the gate to consume.
+    carried = getattr(s, '_presend_ai_leftovers', None)
+    assert carried and len(carried) == 1
+
+
+@pytest.mark.parametrize('reply', [
+    '[]',                                              # bare empty list
+    ('[{"message": "Wrong kid on the soccer row", '
+     '"action": "flag_only"}]'),                       # bare list, REAL finding
+    '"I could not review this digest"',                # bare string
+    '{"notes": "wrong kid on row 2"}',                 # dict, no findings key
+    '{"findings": "wrong kid on row 2"}',              # findings not a list
+])
+def test_marker_not_set_on_wrong_shape_reply(tmp, monkeypatch, reply):
+    """Review finding 1 (BLOCKER): valid JSON of the wrong shape used to
+    fall through as ZERO findings — a send authorization that could
+    discard a real wrong-kid finding. Wrong shape = unreadable = park."""
+    s, db, uid = _run_prerender(tmp, monkeypatch, _FakeClient(reply))
+    assert getattr(s, '_presend_ai_review_completed', False) is False
 
 
 def test_marker_not_set_on_call_failure(tmp, monkeypatch):
@@ -400,6 +429,45 @@ def test_first_digest_branch_unchanged(tmp, monkeypatch, sent_emails):
     assert 'presend_ai_review' not in ids
 
 
+def test_gate_disabled_parks_even_with_marker(monkeypatch):
+    """Review finding 7: with the safety gate off nothing enforces
+    findings, so the skip disarms itself and the park stays."""
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
+    s = _sender_with_mock_db()
+    s._presend_ai_review_completed = True
+    result = s.generate_and_send(['hold@example.com'], PARSED_MOCK, 3)
+    assert result is True
+    assert s.db.create_held_digest.called
+
+
+def test_sender_carried_leftovers_beat_the_stash(tmp, monkeypatch,
+                                                 sent_emails):
+    """Review finding 4: the gate prefers THIS run's leftovers off the
+    sender over the shared per-user stash (which a racing same-user run
+    could have overwritten), and pops the stale stash copy."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    # A racing run's stale copy sits in the stash...
+    gate.stash_first_digest_ai_findings(
+        uid, [_leftover_finding('STALE finding from another run.')])
+    # ...but THIS run carries its own findings.
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+        subject='Today', parsed_data=_parsed(s),
+        recipients=['parent@example.com'],
+        presend_ai_leftovers=[_leftover_finding('THIS run finding.')])
+    assert result['action'] == 'send'
+    msgs = [f.message for f in result['findings']
+            if f.check_id == 'presend_ai_review']
+    assert msgs == ['THIS run finding.']
+    # The stale stash copy was popped so it cannot alert a second time.
+    with gate._FIRST_DIGEST_AI_STASH_LOCK:
+        assert uid not in gate._FIRST_DIGEST_AI_STASH
+
+
 # ------------------------------------------------ end-to-end (reviewed)
 
 def test_end_to_end_reviewed_clean_sends_without_park(tmp, monkeypatch,
@@ -448,3 +516,32 @@ def test_end_to_end_brownout_parks(tmp, monkeypatch, sent_emails):
     held = db.list_held_digests(status='held', limit=10)
     assert len(held) == 1
     assert str(held[0].get('reasons') or '').startswith('manual_review_hold')
+
+
+def test_end_to_end_flagged_unfixable_parks_and_alerts(tmp, monkeypatch,
+                                                       sent_emails):
+    """The review found something it could not fix -> the founder gets a
+    gate alert NAMING the finding AND the digest parks for a human look.
+    Nothing flagged ships without eyes on it."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: _FakeClient(_ONE_FINDING))
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='parent@example.com')
+    result = s.generate_and_send(['parent@example.com'], parsed, 3)
+    assert result is True
+    assert sends == []             # parked, not shipped
+    held = db.list_held_digests(status='held', limit=10)
+    assert len(held) == 1
+    assert str(held[0].get('reasons') or '').startswith('manual_review_hold')
+    # Two alerts is the design: the gate alert NAMES the AI's finding so
+    # the founder knows WHY to look, and the park doorbell announces the
+    # waiting digest.
+    assert any('dated soccer item' in a['body'] for a in alerts)

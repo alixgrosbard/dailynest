@@ -307,29 +307,45 @@ def ai_review_replaces_hold_enabled() -> bool:
     SEND_HOLD_CHECK_GATE (founder directive 2026-08-16: "I want every
     digest to go through an AI review. The system looks carefully at each
     one. It's not parked for ME to review."). When ON, a digest whose
-    PRE-RENDER AI review actually COMPLETED for this send (positive
+    PRE-RENDER AI review COMPLETED CLEAN for this send (positive
     evidence: the sender carries _presend_ai_review_completed, stamped by
     run_first_digest_review_with_autofix only after a successful model
-    call with a readable verdict AND a successful stash) skips the
+    call with a readable {"findings": [...]} verdict, ZERO unresolved
+    leftover findings, AND a successful stash) skips the
     SEND_HOLD_FOR_REVIEW manual park and sends immediately — the AI is
     the reviewer of record. Two effects, one flag:
-      1. digest_sender's send-hold block skips the park for AI-reviewed
-         sends (unreviewable sends — brownout, crash, unreadable reply —
-         still park for the human: fail-CLOSED to the hold, never to an
-         unreviewed send);
+      1. digest_sender's send-hold block skips the park for clean
+         AI-reviewed sends (requires gate_enabled() too — with the gate
+         off nothing enforces findings, so the park stays). Everything
+         else still parks for the human: brownout, crash, unreadable or
+         wrong-shape reply, AND a review that flagged something it could
+         not fix — under the win-back gate default a major only alerts,
+         so the park is the one surface where a human sees a flagged
+         digest BEFORE the customer. Fail-CLOSED to the hold, never to
+         an unreviewed send.
       2. evaluate_and_act consumes the pre-render pass's leftover findings
          on NON-first sends too (check_presend_ai_review_leftovers,
-         consume-only, no model call), so an unfixable finding on a
-         regular digest alerts/holds via the gate instead of expiring
-         silently in the stash.
+         consume-only, no model call; this run's copy rides the sender as
+         _presend_ai_leftovers, threaded through as a kwarg), so an
+         unfixable finding on a regular digest alerts/holds via the gate
+         instead of expiring silently in the stash.
+    Coverage note (stated honestly): the review reads the pre-fix dry-run
+    preview render; the shipped bytes are the post-fix re-render, checked
+    by the deterministic gate. The delta between the two is normally
+    exactly the fixes the review itself proposed.
     The dropped SEND_HOLD_CHECK_GATE read _check_flags, which only the 2.0
     engine populates — empty read as "clean" and would have disabled the
     hold fleet-wide. This keys on positive evidence the review RAN for
     THIS send, so absence of evidence keeps the park. Requires the review
     stack to actually run: FIRST_DIGEST_AI_REVIEW_ENABLED +
     FIRST_DIGEST_AI_AUTOFIX_ENABLED + AI_REVIEW_ALL_DIGESTS_ENABLED (a
-    send with no review gets no marker and parks). Default OFF = byte-
-    identical; read at call time; rollback = unset this one env var.
+    send with no review gets no marker and parks; a FIRST digest gets the
+    review on the sentinel alone, so /admin/flags chains this to
+    FIRST_DIGEST_AI_AUTOFIX_ENABLED — the true prerequisite of the marker
+    path). Digest 2.0 live-allowlist sends have no pre-render review and
+    therefore park on every send while this and SEND_HOLD are both on.
+    Default OFF = byte-identical; read at call time; rollback = unset
+    this one env var.
     SUNSET: retire with SEND_HOLD_FOR_REVIEW and the manual-review runbook
     when the 2.0 cutover makes the one-shot check the only review path.
     AI_REVIEW_REPLACES_HOLD=1/true/yes/on."""
@@ -501,13 +517,18 @@ _FIRST_DIGEST_AI_STASH_TTL_SECONDS = 3600.0
 
 def stash_first_digest_ai_findings(user_id, findings):
     """Record the pre-render pass's leftover findings (possibly []) for
-    this user's imminent gate evaluation. Never raises."""
+    this user's imminent gate evaluation. Never raises. Returns True when
+    the stash landed — AI_REVIEW_REPLACES_HOLD's reviewed marker requires
+    it, so a failed stash can never combine with a skipped park to make
+    leftover findings vanish."""
     try:
         with _FIRST_DIGEST_AI_STASH_LOCK:
             _FIRST_DIGEST_AI_STASH[user_id] = (time.time(),
                                                list(findings or []))
+        return True
     except Exception as e:
         print(f'[first-digest-ai] stash failed (non-fatal): {e}')
+        return False
 
 
 def consume_first_digest_ai_findings(user_id):
@@ -616,7 +637,8 @@ def check_first_digest_ai_review(db, user_id, digest_text, children,
         return []
 
 
-def check_presend_ai_review_leftovers(user_id, user_email=''):
+def check_presend_ai_review_leftovers(user_id, user_email='',
+                                      leftovers=None):
     """MAJOR: leftover (unfixable) findings from the pre-render AI review
     of a NON-first digest (AI_REVIEW_REPLACES_HOLD, 2026-08-16). CONSUME-
     ONLY — never makes a model call: with AI_REVIEW_ALL_DIGESTS_ENABLED
@@ -628,13 +650,25 @@ def check_presend_ai_review_leftovers(user_id, user_email=''):
     and (with the flag on) parks for manual review because no reviewed
     marker was stamped.
 
+    leftovers: THIS run's findings carried on the sender object
+    (_presend_ai_leftovers, threaded through evaluate_and_act) — preferred
+    over the module stash, which is keyed by user_id only and so could
+    cross wires between two same-user runs racing (Claude review of PR 39,
+    finding 4). When the kwarg is provided the stash entry is still popped
+    (best-effort) so a stale copy cannot alert a second time later; when
+    it is None (direct evaluate_and_act callers) the stash is the source.
+
     Findings are re-tagged check_id='presend_ai_review' — NOT the
     'first_digest_' namespace, so a hold/alert on a regular daily send
     does not ride the new-signup wording. Severity clamped to 'major'
     (an AI opinion alone must never be 'catastrophic'). Fail-open: any
     error resolves to [] and a logged line, never a blocked send."""
     try:
-        pre = consume_first_digest_ai_findings(user_id)
+        if leftovers is not None:
+            consume_first_digest_ai_findings(user_id)   # drop the stale copy
+            pre = list(leftovers)
+        else:
+            pre = consume_first_digest_ai_findings(user_id)
         if pre is None:
             return []
         out = []
@@ -1029,26 +1063,48 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                   f'{user_email or user_id}: '
                   + ', '.join(f"{r['action']}:{(r['title'] or '')[:40]}"
                               for r in applied))
-        stash_first_digest_ai_findings(user_id, leftover)
-        # AI-REVIEWED MARKER (AI_REVIEW_REPLACES_HOLD, 2026-08-16): positive
-        # evidence THIS send's review actually completed — the model call
-        # succeeded (not call_failed) AND its verdict was readable (not
-        # parse_failed). Stamped LAST, after fixes applied and leftovers
-        # stashed, so a crash anywhere above leaves no marker and the
-        # digest parks for manual review (fail-closed to the hold). This is
-        # the field the send-hold block reads to skip the park; keying on
-        # evidence-the-review-RAN is the respec of PR 26's dropped
-        # SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose emptiness
-        # looked like "clean".
-        if not usage.get('call_failed') and not usage.get('parse_failed'):
+        _stash_ok = stash_first_digest_ai_findings(user_id, leftover)
+        _review_readable = (not usage.get('call_failed')
+                            and not usage.get('parse_failed'))
+        # SENDER-CARRIED LEFTOVERS (Claude review of PR 39, finding 4): the
+        # module stash is keyed by user_id only, so two same-user runs
+        # (scheduled + catch-up racing) could consume each other's
+        # findings. The sender object is per-run, so the gate reads THIS
+        # run's leftovers from it (evaluate_and_act kwarg); the stash stays
+        # as the first-digest branch's hand-off and the fallback.
+        if _review_readable:
             try:
-                sender._presend_ai_review_completed = True
-                print(f'[first-digest-ai] review completed for '
-                      f'{user_email or user_id} (model={_review_model}, '
-                      f'{len(findings)} finding(s), {len(applied)} fixed, '
-                      f'{len(leftover)} left for the gate)')
+                sender._presend_ai_leftovers = list(leftover or [])
             except Exception:
                 pass
+        # AI-REVIEWED MARKER (AI_REVIEW_REPLACES_HOLD, 2026-08-16): positive
+        # evidence THIS send's review completed AND RESOLVED EVERYTHING —
+        # the model call succeeded (not call_failed), its verdict was
+        # readable (not parse_failed), every finding's fix was applied
+        # (leftover empty), and the stash landed. A review that flagged
+        # something it could NOT fix does not earn the skip (Claude review
+        # of PR 39, finding 2): under the win-back gate default a major
+        # only alerts, so the park is the one surface where a human sees
+        # the flagged digest BEFORE the customer — exactly the digest a
+        # human should look at. Stamped LAST, so a crash anywhere above
+        # leaves no marker and the digest parks (fail-closed to the hold).
+        # Keying on evidence-the-review-RAN is the respec of PR 26's
+        # dropped SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
+        # emptiness looked like "clean".
+        if _review_readable and not leftover and _stash_ok:
+            try:
+                sender._presend_ai_review_completed = True
+                print(f'[first-digest-ai] review completed clean for '
+                      f'{user_email or user_id} (model={_review_model}, '
+                      f'{len(findings)} finding(s), {len(applied)} fixed, '
+                      '0 unresolved)')
+            except Exception:
+                pass
+        elif _review_readable and leftover:
+            print(f'[first-digest-ai] review completed with '
+                  f'{len(leftover)} unresolved finding(s) for '
+                  f'{user_email or user_id} — no reviewed marker; the '
+                  'digest keeps the manual-review park')
     except Exception as e:
         print(f'[first-digest-ai] pre-render review failed open: {e}')
 
@@ -1831,7 +1887,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      subject=None, parsed_data=None, recipients=None,
                      base_url='https://dailynest.io',
                      rendered_op_row_count=None, rendered_count_available=False,
-                     render_horizon_date=None, trigger_source=None):
+                     render_horizon_date=None, trigger_source=None,
+                     presend_ai_leftovers=None):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
@@ -1923,9 +1980,12 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                 # the gate instead of expiring silently in the stash.
                 # Consume-only — NO model call is ever made from here for
                 # a regular send; the one-call-per-send budget is the
-                # pre-render pass's.
+                # pre-render pass's. presend_ai_leftovers is THIS run's
+                # copy off the sender object (preferred over the shared
+                # per-user stash).
                 findings.extend(check_presend_ai_review_leftovers(
-                    user_id, user_email=user_email))
+                    user_id, user_email=user_email,
+                    leftovers=presend_ai_leftovers))
         except Exception as e:
             print(f'[safety-gate] first-digest check wiring failed open: {e}')
         result['findings'] = findings

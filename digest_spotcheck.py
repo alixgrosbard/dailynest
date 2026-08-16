@@ -308,7 +308,6 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
     try:
         text = resp.content[0].text
         data = _extract_json(text)
-        raw = data.get("findings", []) if isinstance(data, dict) else []
     except Exception as e:
         print(f"[first-digest-review] could not parse for {user or '?'}: {e}")
         # PARSE-FAILURE MARKER (2026-08-16, AI_REVIEW_REPLACES_HOLD): the
@@ -320,6 +319,20 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         # key is safe everywhere else.
         usage["parse_failed"] = True
         return [], [], usage
+    # WRONG-SHAPE = UNREADABLE (Claude review of PR 39, blocker): valid
+    # JSON that is not {"findings": [...]} used to fall through as ZERO
+    # findings — harmless while the manual park still protected the
+    # customer, but a send authorization under AI_REVIEW_REPLACES_HOLD.
+    # The killer class: the model returns a bare LIST containing a real
+    # wrong-kid finding; the old `isinstance(data, dict) else []` arm
+    # discarded the finding and read as "ran clean". A reply whose shape
+    # we did not expect is a verdict we did not read.
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        print(f"[first-digest-review] unexpected reply shape for "
+              f"{user or '?'}: {type(data).__name__} — treating as unreadable")
+        usage["parse_failed"] = True
+        return [], [], usage
+    raw = data.get("findings", [])
 
     findings, verdicts = [], []
     for item in raw:

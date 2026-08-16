@@ -4180,6 +4180,12 @@ class DigestSender:
                 # from that unrelated path.
                 trigger_source=getattr(
                     self, '_first_digest_gate_trigger_source', None),
+                # AI_REVIEW_REPLACES_HOLD: THIS run's unresolved review
+                # findings, carried on the sender (not the per-user stash,
+                # which two same-user runs racing could cross-consume).
+                # None when no pre-render review ran.
+                presend_ai_leftovers=getattr(
+                    self, '_presend_ai_leftovers', None),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "
@@ -4221,17 +4227,20 @@ class DigestSender:
             # AI-REVIEWED SKIP (AI_REVIEW_REPLACES_HOLD, default OFF;
             # founder directive 2026-08-16: "every digest goes through an
             # AI review... it's not parked for ME to review"). When the
-            # pre-render AI review COMPLETED for this send (positive
+            # pre-render AI review COMPLETED CLEAN for this send (positive
             # evidence: _presend_ai_review_completed, stamped by
             # digest_safety_gate.run_first_digest_review_with_autofix only
-            # after a successful model call with a readable verdict), the
-            # manual-review park is skipped and the digest sends now — the
-            # gate above already held/alerted on anything the review could
-            # not fix. A send with NO marker (review flags off, brownout,
-            # crash, unreadable reply, direct DigestSender callers that
-            # bypass main.py) still parks: fail-CLOSED to the hold, never
-            # to an unreviewed send. This keys on evidence the review RAN
-            # for THIS send — the respec of PR 26's dropped
+            # after a successful model call with a readable verdict and
+            # ZERO unresolved findings), the manual-review park is skipped
+            # and the digest sends now. A send with NO marker (review
+            # flags off, brownout, crash, unreadable/wrong-shape reply, a
+            # review that flagged something it could not fix, direct
+            # DigestSender callers that bypass main.py) still parks:
+            # fail-CLOSED to the hold, never to an unreviewed send. The
+            # skip also requires the safety gate to be ENABLED — with the
+            # gate off nothing enforces findings, so skipping the park too
+            # would make the review decorative. This keys on evidence the
+            # review RAN for THIS send — the respec of PR 26's dropped
             # SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
             # emptiness looked like "clean" and would have disabled the
             # hold fleet-wide.
@@ -4241,6 +4250,7 @@ class DigestSender:
                     import digest_safety_gate as _sh_dsg
                     _sh_ai_reviewed = (
                         _sh_dsg.ai_review_replaces_hold_enabled()
+                        and _sh_dsg.gate_enabled()
                         and bool(getattr(
                             self, '_presend_ai_review_completed', False)))
                 except Exception as _sh_ai_err:  # noqa: BLE001
