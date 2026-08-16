@@ -1005,12 +1005,13 @@ def test_autofix_off_means_zero_mutations(tmp, monkeypatch, sent_emails):
     assert len(client.calls) == 1
 
 
-def test_flag_only_findings_still_flow_to_the_gate_with_autofix_on(
+def test_flag_only_leftovers_do_not_alert_with_autofix_on(
         tmp, monkeypatch, sent_emails):
-    """With autofix ON, a flag_only finding is not appliable — it must
-    survive the pre-pass, ride the stash, and alert like any major."""
+    """With autofix ON, a flag_only leftover is not a founder ping.
+    Look-and-fix already ran; send without the leftover alert."""
     sends, alerts = sent_emails
     _ai_env(monkeypatch, strict=False, autofix=True)
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _cash_household(tmp)
     parsed = _parsed(s)
     verdict = ('{"findings": [{"message": "The digest says the day is clear '
@@ -1025,8 +1026,7 @@ def test_flag_only_findings_still_flow_to_the_gate_with_autofix_on(
 
     assert result is True
     assert len(sends) == 1
-    assert len(alerts) == 1
-    assert 'day is clear' in alerts[0]['body']
+    assert not any('day is clear' in a['body'] for a in alerts)
     assert len(client.calls) == 1, 'stash consumed — no second call'
 
 

@@ -40972,19 +40972,18 @@ _KNOWN_FLAGS = (
     #     hold only if the strip fails or a serious problem remains.
     #     The respec of PR 26's dropped
     #     SEND_HOLD_CHECK_GATE.
-    #     A digest whose pre-render AI review COMPLETED CLEAN for this
+    #     A digest whose pre-render AI review COMPLETED for this
     #     send (positive evidence: the sender's
     #     _presend_ai_review_completed marker — successful model call,
-    #     readable {"findings":[...]} verdict, ZERO unresolved findings)
-    #     skips the SEND_HOLD_FOR_REVIEW manual park and sends
-    #     immediately; the gate also consumes the review's leftover
-    #     findings on non-first sends (check_id 'presend_ai_review') so
-    #     unfixable findings alert instead of expiring in the stash.
-    #     Everything else still parks — brownout, crash, unreadable or
-    #     wrong-shape reply, a review that flagged a serious problem it
-    #     could not fix, gate disabled. 2.0 live families skip the daily
-    #     park (they already ran oneshot's check) and only park on a
-    #     2.0 severe verdict. Fail-closed to the hold.
+    #     readable {"findings":[...]} verdict; hide/flag_only leftovers
+    #     still stamp it) skips the SEND_HOLD_FOR_REVIEW manual park
+    #     and sends immediately. Hide/flag leftovers do not ding the
+    #     founder. A real hold leftover (wrong family) or a failed
+    #     calm-lede strip still parks. Everything else still parks —
+    #     brownout, crash, unreadable or wrong-shape reply, gate
+    #     disabled. 2.0 live families skip the daily park (they already
+    #     ran oneshot's check) and only park on a 2.0 severe verdict.
+    #     Fail-closed to the hold.
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
     #     prerequisite of the marker path (no autofix pass, no marker,
     #     ever). Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:

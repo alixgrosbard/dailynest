@@ -4340,23 +4340,23 @@ class DigestSender:
             # AI-REVIEWED SKIP (AI_REVIEW_REPLACES_HOLD, default OFF;
             # founder directive 2026-08-16: "every digest goes through an
             # AI review... it's not parked for ME to review"). When the
-            # pre-render AI review COMPLETED CLEAN for this send (positive
+            # pre-render AI review COMPLETED for this send (positive
             # evidence: _presend_ai_review_completed, stamped by
-            # digest_safety_gate.run_first_digest_review_with_autofix only
-            # after a successful model call with a readable verdict and
-            # ZERO unresolved findings), the manual-review park is skipped
-            # and the digest sends now. A send with NO marker (review
-            # flags off, brownout, crash, unreadable/wrong-shape reply, a
-            # review that flagged something it could not fix, direct
-            # DigestSender callers that bypass main.py) still parks:
-            # fail-CLOSED to the hold, never to an unreviewed send. The
-            # skip also requires the safety gate to be ENABLED — with the
-            # gate off nothing enforces findings, so skipping the park too
-            # would make the review decorative. This keys on evidence the
-            # review RAN for THIS send — the respec of PR 26's dropped
-            # SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
-            # emptiness looked like "clean" and would have disabled the
-            # hold fleet-wide.
+            # digest_safety_gate.run_first_digest_review_with_autofix after
+            # a successful model call with a readable verdict — hide and
+            # flag_only leftovers still stamp it), the manual-review park
+            # is skipped and the digest sends now. A send with NO marker
+            # (review flags off, brownout, crash, unreadable/wrong-shape
+            # reply, a leftover that still needs a human (real hold or
+            # failed lede strip), direct DigestSender callers that bypass
+            # main.py) still parks: fail-CLOSED to the hold, never to an
+            # unreviewed send. The skip also requires the safety gate to
+            # be ENABLED — with the gate off nothing enforces findings, so
+            # skipping the park too would make the review decorative. This
+            # keys on evidence the review RAN for THIS send — the respec
+            # of PR 26's dropped SEND_HOLD_CHECK_GATE, which read a
+            # 2.0-only field whose emptiness looked like "clean" and would
+            # have disabled the hold fleet-wide.
             _sh_ai_reviewed = False
             if _sh_on and not dry_run:
                 try:

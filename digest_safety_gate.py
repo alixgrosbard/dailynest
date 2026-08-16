@@ -311,29 +311,31 @@ def ai_review_replaces_hold_enabled() -> bool:
     can HOLD the whole briefing when the opening says relax over a
     due-today money line (model verb + a deterministic floor so we
     do not miss Betty). A digest whose PRE-RENDER AI review then
-    COMPLETED CLEAN for this send (positive
+    COMPLETED for this send (positive
     evidence: the sender carries _presend_ai_review_completed, stamped by
-    run_first_digest_review_with_autofix only after a successful model
-    call with a readable {"findings": [...]} verdict, ZERO unresolved
-    leftover findings, AND a successful stash) skips the
+    run_first_digest_review_with_autofix after a successful model
+    call with a readable {"findings": [...]} verdict, a successful stash,
+    AND no leftover that still needs a human) skips the
     SEND_HOLD_FOR_REVIEW manual park and sends immediately — the AI is
-    the reviewer of record. A hold leftover (model or lede floor)
-    leaves no marker, so the park stays. Two effects, one flag:
-      1. digest_sender's send-hold block skips the park for clean
-         AI-reviewed sends (requires gate_enabled() too — with the gate
-         off nothing enforces findings, so the park stays). Everything
-         else still parks for the human: brownout, crash, unreadable or
-         wrong-shape reply, AND a review that flagged something it could
-         not fix — under the win-back gate default a major only alerts,
-         so the park is the one surface where a human sees a flagged
-         digest BEFORE the customer. Fail-CLOSED to the hold, never to
-         an unreviewed send.
+    the reviewer of record. Hide/flag_only leftovers (couldn't match a
+    row, last-copy skip) still stamp the marker and send: look-and-fix
+    already ran, and parking them just emails the founder. A hold leftover
+    (wrong family / systemic, or a failed calm-lede strip) leaves no
+    marker, so the park stays. Two effects, one flag:
+      1. digest_sender's send-hold block skips the park for AI-reviewed
+         sends (requires gate_enabled() too — with the gate off nothing
+         enforces findings, so the park stays). Everything else still
+         parks for the human: brownout, crash, unreadable or wrong-shape
+         reply, AND a leftover that still needs a human (real hold, or
+         lede strip failed). Fail-CLOSED to the hold, never to an
+         unreviewed send.
       2. evaluate_and_act consumes the pre-render pass's leftover findings
          on NON-first sends too (check_presend_ai_review_leftovers,
          consume-only, no model call; this run's copy rides the sender as
-         _presend_ai_leftovers, threaded through as a kwarg), so an
-         unfixable finding on a regular digest alerts/holds via the gate
-         instead of expiring silently in the stash.
+         _presend_ai_leftovers, threaded through as a kwarg). Only
+         park-worthy leftovers become majors / founder alerts. Hide and
+         flag_only leftovers are consumed quietly so they cannot expire
+         in the stash and cannot ding the founder.
     Coverage note (stated honestly): the review reads the pre-fix dry-run
     preview render; the shipped bytes are the post-fix re-render, checked
     by the deterministic gate. The delta between the two is normally
@@ -583,10 +585,25 @@ def check_first_digest_ai_review(db, user_id, digest_text, children,
     try:
         pre = consume_first_digest_ai_findings(user_id)
         if pre is not None:
-            findings = pre
-            print(f'[safety-gate] first-digest AI review: consuming '
-                  f'{len(findings)} pre-computed finding(s) for '
-                  f'{user_email or user_id} (no second model call)')
+            # Leftovers from look-and-fix. With AI_REVIEW_REPLACES_HOLD
+            # on, only a leftover that still needs a human (real hold,
+            # failed lede strip) becomes a major. Hide/flag_only misses
+            # send without a founder ping. Flag OFF = all leftovers
+            # still flow as majors (byte-identical).
+            if ai_review_replaces_hold_enabled():
+                findings = [f for f in (pre or [])
+                            if _leftover_parks_for_review(f)]
+                skipped = len(pre or []) - len(findings)
+                print(f'[safety-gate] first-digest AI review: consuming '
+                      f'{len(findings)} park-worthy leftover(s) for '
+                      f'{user_email or user_id} '
+                      f'(dropped {skipped} hide/flag leftover(s); '
+                      'no second model call)')
+            else:
+                findings = pre
+                print(f'[safety-gate] first-digest AI review: consuming '
+                      f'{len(findings)} pre-computed finding(s) for '
+                      f'{user_email or user_id} (no second model call)')
         else:
             text = (digest_text or '').strip()
             if not text:
@@ -667,9 +684,12 @@ def check_presend_ai_review_leftovers(user_id, user_email='',
 
     Findings are re-tagged check_id='presend_ai_review' — NOT the
     'first_digest_' namespace, so a hold/alert on a regular daily send
-    does not ride the new-signup wording. Severity clamped to 'major'
-    (an AI opinion alone must never be 'catastrophic'). Fail-open: any
-    error resolves to [] and a logged line, never a blocked send."""
+    does not ride the new-signup wording. Only leftovers that still
+    need a human (real hold, failed lede strip) become majors; hide
+    and flag_only leftovers are consumed quietly. Severity clamped to
+    'major' (an AI opinion alone must never be 'catastrophic').
+    Fail-open: any error resolves to [] and a logged line, never a
+    blocked send."""
     try:
         if leftovers is not None:
             consume_first_digest_ai_findings(user_id)   # drop the stale copy
@@ -678,17 +698,23 @@ def check_presend_ai_review_leftovers(user_id, user_email='',
             pre = consume_first_digest_ai_findings(user_id)
         if pre is None:
             return []
+        park = [f for f in (pre or []) if _leftover_parks_for_review(f)]
+        skipped = len(pre or []) - len(park)
+        if skipped:
+            print(f'[safety-gate] pre-send AI review: sending despite '
+                  f'{skipped} hide/flag leftover(s) for '
+                  f'{user_email or user_id} (look-and-fix already ran)')
         out = []
-        for f in (pre or []):
+        for f in park:
             out.append(Finding(
                 check_id='presend_ai_review', layer='pre_send',
                 severity='major', message=f.message,
                 user=f.user, bucket=f.bucket, can_pre_send=True))
         if out:
             print(f'[safety-gate] pre-send AI review flagged {len(out)} '
-                  f'unfixed finding(s) for {user_email or user_id} '
+                  f'hold leftover(s) for {user_email or user_id} '
                   '(consumed from the pre-render stash, no model call)')
-        else:
+        elif not skipped:
             print(f'[safety-gate] pre-send AI review: clean stash consumed '
                   f'for {user_email or user_id}')
         return out
@@ -849,6 +875,41 @@ def _finding_is_lede_hold(f):
     sentence we can strip, not a serious hold."""
     msg = getattr(f, 'message', None) or ''
     return bool(_CALM_LEDE_RE.search(msg) or _LEDE_HOLD_HINT_RE.search(msg))
+
+
+def _mark_leftover(f, *, park, action=None):
+    """Stamp a leftover finding so the gate can tell hide-miss from hold."""
+    try:
+        f._park_for_review = bool(park)
+    except Exception:
+        pass
+    if action is not None:
+        try:
+            f.action = action
+        except Exception:
+            pass
+    return f
+
+
+def _leftover_parks_for_review(f):
+    """True when a leftover still needs a human: a real hold (wrong
+    family / systemic) or a failed calm-lede strip. Hide/flag_only
+    leftovers send — look-and-fix already ran; parking them just
+    emails the founder."""
+    if f is None:
+        return False
+    try:
+        if bool(getattr(f, '_park_for_review', False)):
+            return True
+        action = (getattr(f, 'action', None) or '').strip().lower()
+        if action == 'hold' and not _finding_is_lede_hold(f):
+            return True
+        msg = getattr(f, 'message', None) or ''
+        if 'could not be removed' in msg.lower():
+            return True
+        return False
+    except Exception:
+        return False
 
 
 def strip_calm_lede(parsed_data):
@@ -1050,9 +1111,10 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                        target to 'Family' (the model still concluded the
                        current label is wrong) and logs the downgrade.
     Everything else — flag_only, an unmatched title, a missing persisted
-    id, a failed DB write — lands in leftover_findings and flows to the
-    gate as a MAJOR instead. Per-verdict try/except: one bad verdict never
-    blocks the rest, and this function never raises."""
+    id, a failed DB write — lands in leftover_findings. Hide/flag_only
+    leftovers send without a founder ping. A real hold leftover still
+    parks. Per-verdict try/except: one bad verdict never blocks the rest,
+    and this function never raises."""
     applied, leftover = [], []
     look = ai_review_replaces_hold_enabled()
     hidden_titles = set()
@@ -1062,11 +1124,13 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
             kind = (v or {}).get('kind')
             to = (v or {}).get('to') or ''
             if action == 'hold':
-                leftover.append(f)
+                leftover.append(_mark_leftover(
+                    f, park=not _finding_is_lede_hold(f), action='hold'))
                 continue
             if action not in _FD_FIX_ACTIONS or kind not in ('event',
                                                             'action'):
-                leftover.append(f)
+                leftover.append(_mark_leftover(
+                    f, park=False, action=action))
                 continue
             lst, idx, pid = None, None, None
             if look and action == 'hide' and (v or {}).get('line'):
@@ -1081,7 +1145,8 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
             if lst is None or not pid:
                 print(f'[first-digest-ai] no matching persisted item for '
                       f'{v.get("title")!r} ({kind}) — flag only')
-                leftover.append(f)
+                leftover.append(_mark_leftover(
+                    f, park=False, action=action))
                 continue
             if action == 'reattribute' and to not in _FD_REATTRIBUTE_TO:
                 # Specific-kid target: allowed ONLY with verified evidence
@@ -1110,7 +1175,8 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                       else db.mark_action_hidden(user_id, pid,
                                                  FIRST_DIGEST_HIDE_REASON))
                 if not ok:
-                    leftover.append(f)
+                    leftover.append(_mark_leftover(
+                        f, park=False, action=action))
                     continue
                 lst.pop(idx)
                 if row_title:
@@ -1138,7 +1204,8 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
         except Exception as e:
             print(f'[first-digest-ai] fix failed open '
                   f'({(v or {}).get("action")}): {e}')
-            leftover.append(f)
+            leftover.append(_mark_leftover(
+                f, park=False, action=(v or {}).get('action')))
     return applied, leftover
 
 
@@ -1237,7 +1304,7 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                     pass
             else:
                 from digest_qa_checks import Finding as _LedeFinding
-                leftover.append(_LedeFinding(
+                leftover.append(_mark_leftover(_LedeFinding(
                     check_id='first_digest_ai_review',
                     layer='pre_send',
                     severity='major',
@@ -1247,7 +1314,7 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                     user=user_email,
                     bucket='novel',
                     can_pre_send=True,
-                ))
+                ), park=True, action='hold'))
                 print(f'[first-digest-ai] lede floor HOLD for '
                       f'{user_email or user_id} — strip failed')
         for rec in applied:
@@ -1277,32 +1344,38 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                 sender._presend_ai_leftovers = list(leftover or [])
             except Exception:
                 pass
-        # AI-REVIEWED MARKER (AI_REVIEW_REPLACES_HOLD, 2026-08-16): positive
-        # evidence THIS send's review completed AND RESOLVED EVERYTHING —
-        # the model call succeeded (not call_failed), its verdict was
-        # readable (not parse_failed), every finding's fix was applied
-        # (leftover empty), and the stash landed. A review that flagged
-        # something it could NOT fix does not earn the skip (Claude review
-        # of PR 39, finding 2): under the win-back gate default a major
-        # only alerts, so the park is the one surface where a human sees
-        # the flagged digest BEFORE the customer — exactly the digest a
-        # human should look at. Stamped LAST, so a crash anywhere above
-        # leaves no marker and the digest parks (fail-closed to the hold).
-        # Keying on evidence-the-review-RAN is the respec of PR 26's
-        # dropped SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
-        # emptiness looked like "clean".
-        if _review_readable and not leftover and _stash_ok:
+        # AI-REVIEWED MARKER (AI_REVIEW_REPLACES_HOLD, 2026-08-16):
+        # positive evidence THIS send's review RAN. The model call
+        # succeeded (not call_failed), its verdict was readable (not
+        # parse_failed), and the stash landed. Hide/flag_only leftovers
+        # still stamp the marker and send — look-and-fix already ran,
+        # and parking them just emails the founder (Anne / Josh, 2026-08-16).
+        # A leftover that still needs a human (real hold, failed lede
+        # strip) leaves no marker, so the park stays. Stamped LAST, so a
+        # crash anywhere above leaves no marker and the digest parks
+        # (fail-closed to the hold). Keying on evidence-the-review-RAN
+        # is the respec of PR 26's dropped SEND_HOLD_CHECK_GATE, which
+        # read a 2.0-only field whose emptiness looked like "clean".
+        _park_leftovers = [f for f in leftover
+                           if _leftover_parks_for_review(f)]
+        if _review_readable and _stash_ok and not _park_leftovers:
             try:
                 sender._presend_ai_review_completed = True
-                print(f'[first-digest-ai] review completed clean for '
-                      f'{user_email or user_id} (model={_review_model}, '
-                      f'{len(findings)} finding(s), {len(applied)} fixed, '
-                      '0 unresolved)')
+                if leftover:
+                    print(f'[first-digest-ai] review completed for '
+                          f'{user_email or user_id} with '
+                          f'{len(leftover)} hide/flag leftover(s) — '
+                          'sending (look-and-fix already ran)')
+                else:
+                    print(f'[first-digest-ai] review completed clean for '
+                          f'{user_email or user_id} (model={_review_model}, '
+                          f'{len(findings)} finding(s), {len(applied)} '
+                          'fixed, 0 unresolved)')
             except Exception:
                 pass
         elif _review_readable and leftover:
             print(f'[first-digest-ai] review completed with '
-                  f'{len(leftover)} unresolved finding(s) for '
+                  f'{len(_park_leftovers)} hold leftover(s) for '
                   f'{user_email or user_id} — no reviewed marker; the '
                   'digest keeps the manual-review park')
     except Exception as e:
@@ -2199,14 +2272,14 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                         user_email=user_email, parsed_data=parsed_data))
             elif ai_review_replaces_hold_enabled():
                 # NON-first sends (AI_REVIEW_REPLACES_HOLD, 2026-08-16):
-                # consume the pre-render pass's leftover findings so an
-                # unfixable finding on a regular digest alerts/holds via
-                # the gate instead of expiring silently in the stash.
-                # Consume-only — NO model call is ever made from here for
-                # a regular send; the one-call-per-send budget is the
-                # pre-render pass's. presend_ai_leftovers is THIS run's
-                # copy off the sender object (preferred over the shared
-                # per-user stash).
+                # consume the pre-render pass's leftover findings. Only
+                # leftovers that still need a human (real hold, failed
+                # lede strip) become majors / founder alerts. Hide and
+                # flag_only leftovers are consumed quietly. Consume-only
+                # — NO model call is ever made from here for a regular
+                # send; the one-call-per-send budget is the pre-render
+                # pass's. presend_ai_leftovers is THIS run's copy off the
+                # sender object (preferred over the shared per-user stash).
                 findings.extend(check_presend_ai_review_leftovers(
                     user_id, user_email=user_email,
                     leftovers=presend_ai_leftovers))

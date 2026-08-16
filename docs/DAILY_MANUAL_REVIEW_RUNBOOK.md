@@ -32,14 +32,14 @@ With `AI_REVIEW_ALL_DIGESTS_ENABLED` + both first-digest AI flags on,
 every digest gets the pre-render AI review + autofix
 (`digest_safety_gate.run_first_digest_review_with_autofix`) before it
 renders; with `AI_REVIEW_REPLACES_HOLD` also on, a digest whose review
-COMPLETED CLEAN (successful model call, readable verdict, zero
-unresolved findings — everything found was auto-fixed) skips the park
-and sends immediately. The doorbell keeps ringing for everything else,
-and those digests still park and follow this runbook:
+RAN (successful model call, readable verdict — hide/flag leftovers still
+count) skips the park and sends immediately. Hide/flag leftovers do not
+email the founder. The doorbell keeps ringing for everything else, and
+those digests still park and follow this runbook:
   - digests the AI could not review (brownout, crash, unreadable or
     wrong-shape reply);
-  - digests the AI FLAGGED but could not fix (the findings also arrive
-    as a gate alert naming them — read it, hide/fix, then release);
+  - digests the AI said HOLD (wrong family / systemic) or whose calm-lede
+    strip failed;
   - Digest 2.0 live-allowlist sends (founder + the four friendlies):
     they skip the daily park (2.0 already ran its own check). They
     park only when that check says `severe` (the whole briefing is
