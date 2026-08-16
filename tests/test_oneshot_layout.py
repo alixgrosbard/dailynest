@@ -501,6 +501,138 @@ def test_typical_2_0_keeps_day_31():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _frances_dupes():
+    """The two twin pairs from Frances's 2026-08-16 2.0 shadow."""
+    events = [{
+        'title': 'Auction winnings pickup – Florence, MA',
+        'date': '2026-08-16',
+        'child': 'Family',
+        'description': 'Last pickup window today; Mon 8/17 10 AM-12 PM '
+                       'is the alternate, or arrange shipping.',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'title': 'Collateral session with Dr. Juneja – parent only',
+        'date': '2026-08-18',
+        'child': 'Carlin',
+        'description': 'Parent-only collateral session.',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'title': 'Carlin: first weekly treatment session with Dr. Juneja',
+        'date': '2026-08-18',
+        'child': 'Carlin',
+        'description': 'Carlin\'s own weekly session, not the parent visit.',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'title': "Carlin's Atlantic Open tennis tournament",
+        'date': '2026-08-22',
+        'child': 'Carlin',
+        'gmail_id': 'msg-open',
+    }]
+    actions = [{
+        'task': 'Pick up auction winnings in Florence, MA tomorrow '
+                '(2-5 PM) or Monday (10 AM-12 PM)',
+        'deadline': '2026-08-17',
+        'child': 'Family',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'task': 'Attend collateral session with Dr. Juneja at Mount Sinai '
+                'on August 18 – parent only',
+        'deadline': '2026-08-18',
+        'child': 'Carlin',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'task': 'Register Carlin for the Atlantic Open tennis tournament',
+        'deadline': '2026-08-17',
+        'child': 'Carlin',
+        'gmail_id': 'msg-open',
+    }]
+    return events, actions
+
+
+def test_oneshot_keeps_two_real_juneja_appointments():
+    """Parent collateral and the kid's weekly treatment are two visits
+    on the same day. 2.0 must not fold them as event/event twins."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        events, _actions = _frances_dupes()
+        out = s._v2_dedup_events(events)
+        titles = [e['title'] for e in out]
+        assert any('Collateral session' in t for t in titles)
+        assert any('weekly treatment' in t for t in titles)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_folds_frances_restatement_todos():
+    """Same pickup on two days, and the two Dr. Juneja parent-visit
+    rows, collapse. Kid treatment and the register to-do stay."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        events, actions = _frances_dupes()
+        kept = s._v2_oneshot_fold_restatement_actions(
+            actions, events, '2026-08-16')
+        tasks = [a['task'] for a in kept]
+        assert not any('Pick up auction winnings' in t for t in tasks)
+        assert not any('Attend collateral session' in t for t in tasks)
+        assert any('Register Carlin' in t for t in tasks)
+        assert len(kept) == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_live_1_0_keeps_frances_twins():
+    """1.0 same-email pass needs equal cores + the same date. These
+    twins must still render there so 1.0 stays byte-identical."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._oneshot_read_only = False
+        s._oneshot_path = False
+        events, actions = _frances_dupes()
+        kept = s._v2_dedup_action_event_same_email(
+            actions, events, '2026-08-16')
+        assert len(kept) == 3
+        assert s._v2_oneshot_fold_restatement_actions(
+            actions, events, '2026-08-16') == actions
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_frances_html_shows_one_pickup_and_both_juneja_visits():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        try:
+            from zoneinfo import ZoneInfo
+            s._v2_local_now_cache = datetime(
+                2026, 8, 16, 7, 0, tzinfo=ZoneInfo('America/New_York'))
+        except Exception:
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0)
+        events, actions = _frances_dupes()
+        parsed = {
+            'summary': 'Pickup today, then Carlin at Sinai.',
+            'events': events,
+            'action_items': actions,
+            'schedule_changes': [],
+            'items_to_bring': [],
+            'coming_up': [],
+        }
+        html = s._generate_html_v2(parsed, 4)
+        assert 'Auction winnings pickup' in html
+        assert 'Pick up auction winnings' not in html
+        assert 'Collateral session with Dr. Juneja' in html
+        assert 'Attend collateral session' not in html
+        assert 'first weekly treatment session' in html
+        assert 'Register Carlin' in html
+        assert html.lower().count('auction winnings') == 1
+        assert html.lower().count('attend collateral') == 0
+        assert html.lower().count('collateral session with dr. juneja') == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_whale_2_0_cuts_around_30_days():
     """Packed briefing: drop October Disney, keep a day-20 row. Typical
     60-day window still applies when the letter is not a whale."""

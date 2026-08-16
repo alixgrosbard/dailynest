@@ -16285,6 +16285,12 @@ class DigestSender:
         # 'old' A/B control render stays byte-identical.
         if getattr(self, '_render_variant', 'prod') != 'old':
             actions = self._v2_dedup_action_event_same_email(actions, events_for_render, today_str)
+            # 2.0: the same-email pass misses Frances's twins — one email
+            # split into an event and a restatement to-do, often with a
+            # drifted date and a shared/missing gmail_id. Drop the to-do.
+            if self._is_oneshot_render():
+                actions = self._v2_oneshot_fold_restatement_actions(
+                    actions, events_for_render, today_str)
 
         # STEP 2.5 — stale-today filter (Option B, May 9 2026). Catches
         # mis-extracted today events that survived STEP 2's dedup
@@ -18699,6 +18705,153 @@ class DigestSender:
                   f"(non-fatal): {_sp_e}")
             return set()
 
+    def _v2_oneshot_fold_restatement_actions(self, actions, events, today_str):
+        """2.0 only. Drop a to-do that restates an event already on the letter.
+
+        Frances 2026-08-16: "Auction winnings pickup" (Today event) plus
+        "Pick up auction winnings … tomorrow or Monday" (Tomorrow to-do);
+        "Collateral session with Dr. Juneja" (event) plus "Attend collateral
+        session …" (same-day to-do). Same pickup / same visit, two rows.
+
+        The 1.0 same-email pass cannot catch these: it needs the same
+        gmail_id, the same date, and an equal noun-core. 2.0 shadows often
+        share a stitch id, and a restatement adds "attend" / "Mount Sinai"
+        or slips one day.
+
+        Keep the EVENT. Drop the ACTION. Never fold two events (Pre-K
+        phase-in and consecutive closures stay). A to-do with its own chore
+        verb (rsvp / register / pay / sign / bring / pack / book / enroll)
+        stays unless the event title already has that verb. Two real
+        appointments that only share a doctor name stay — overlap must be
+        at least 3 distinctive tokens and 60% of the shorter side
+        (collateral vs weekly treatment shares `session` + `juneja` = 2).
+
+        Render-only, no DB write, fail-open. 1.0 never calls this.
+        Sunset: delete once the 2.0 check's duplicate-fold is the only
+        path and this pass is a no-op for two clean weeks."""
+        if not self._is_oneshot_render():
+            return actions
+        try:
+            import re as _re
+            STOP = {
+                'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of',
+                'in', 'is', 'on', 'at', 'be', 'this', 'that', 'your',
+                'you', 'please', 'by', 'due', 'before', 'school', 'class',
+                'today', 'tomorrow', 'family', 'from', 'into', 'also',
+            }
+            # Admin wrappers: restating "go to the thing", not a new chore.
+            LEAD_ADMIN = {
+                'complete', 'submit', 'finish', 'return', 'fill', 'file',
+                'attend', 'go', 'going',
+            }
+            # Real extra work. "Register for the Open" next to the
+            # tournament event must survive.
+            CHORE = {
+                'rsvp', 'register', 'pay', 'sign', 'bring', 'pack', 'book',
+                'enroll', 'buy', 'wear', 'label', 'dress', 'send', 'order',
+                'donate', 'volunteer', 'confirm', 'print', 'upload',
+            }
+            _DATE_TOK = _re.compile(
+                r'^(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|'
+                r'jun|jul|aug|sep|oct|nov|dec)',
+                _re.I)
+            kid_stop = self._kid_stop_tokens()
+
+            def _stem(w):
+                if len(w) > 3 and w.endswith('s') and not w.endswith('ss'):
+                    return w[:-1]
+                return w
+
+            def _toks(text, strip_admin=False):
+                raw = []
+                for t in self._v2_normalize_text(text or '').split():
+                    if (not t or t in STOP or t in kid_stop or t.isdigit()
+                            or _DATE_TOK.match(t) or len(t) < 4):
+                        continue
+                    raw.append(_stem(t))
+                if strip_admin and raw and raw[0] in LEAD_ADMIN:
+                    raw = raw[1:]
+                return set(raw)
+
+            def _tokens_match(a, b):
+                if a == b:
+                    return True
+                # pickup / pick, winnings already stemmed to winning
+                if len(a) >= 4 and len(b) >= 4 and (
+                        a.startswith(b) or b.startswith(a)):
+                    return True
+                return False
+
+            def _overlap(left, right):
+                unused = list(right)
+                n = 0
+                for x in left:
+                    for i, y in enumerate(unused):
+                        if _tokens_match(x, y):
+                            n += 1
+                            unused.pop(i)
+                            break
+                return n
+
+            def _kid_ok(a_kid, e_kid):
+                a = (a_kid or '').strip().lower()
+                e = (e_kid or '').strip().lower()
+                if a == e:
+                    return True
+                family = ('', 'family', 'unknown', 'both')
+                return a in family or e in family
+
+            ev_rows = []
+            for e in events or []:
+                d = (e.get('date') or '')[:10]
+                if not d or d < today_str:
+                    continue
+                et = _toks(e.get('title') or '')
+                if len(et) < 3:
+                    continue
+                ev_rows.append((et, d, self._v2_effective_kid(e),
+                                e.get('title') or ''))
+
+            kept = []
+            for a in actions or []:
+                task = a.get('task') or a.get('title') or ''
+                if task.startswith('Bring:'):
+                    kept.append(a)
+                    continue
+                a_toks = _toks(task, strip_admin=True)
+                if len(a_toks) < 3:
+                    kept.append(a)
+                    continue
+                a_date = (a.get('deadline') or a.get('date') or '')[:10]
+                a_kid = self._v2_effective_kid(a)
+                a_chore = a_toks & CHORE
+                is_dup = False
+                for et, e_date, e_kid, e_title in ev_rows:
+                    if not _kid_ok(a_kid, e_kid):
+                        continue
+                    if a_date and e_date and not _dates_within_days(
+                            a_date, e_date, 1):
+                        continue
+                    extra_chore = a_chore - et
+                    if extra_chore:
+                        continue
+                    ov = _overlap(a_toks, et)
+                    shorter = min(len(a_toks), len(et))
+                    if ov < 3 or ov < max(3, int(shorter * 0.6)):
+                        continue
+                    is_dup = True
+                    print(
+                        f"[v2 oneshot restatement] dropping action "
+                        f"{task[:80]!r} (restates {e_title[:80]!r} "
+                        f"on {e_date})")
+                    break
+                if not is_dup:
+                    kept.append(a)
+            return kept
+        except Exception as _e:
+            print(f"[v2 oneshot restatement] failed, no drop: {_e}")
+            return actions
+
     def _v2_dedup_action_event_same_email(self, actions, events, today_str):
         """GAP B: the parser sometimes splits ONE email into BOTH an event AND a
         redundant action that just RESTATES it (e.g. event 'Selby bus contract'
@@ -19181,7 +19334,17 @@ class DigestSender:
                 if shorter < 2:
                     continue
                 overlap = len(words & kw)
-                if overlap < max(2, int(shorter * 0.5)):
+                # 2.0: two real same-day appointments can share a doctor
+                # name (Frances: parent collateral vs Carlin's weekly
+                # treatment — overlap session/dr/juneja = 50%). 1.0's
+                # 50%/floor-2 bar folds them. Adjacent dates already
+                # abstain on this path (Pre-K phase-in). True restatements
+                # still collapse ("Collateral session" vs "Attend
+                # collateral session … Mount Sinai" is 100% of the shorter).
+                if self._is_oneshot_render():
+                    if overlap < max(3, int(shorter * 0.7)):
+                        continue
+                elif overlap < max(2, int(shorter * 0.5)):
                     continue
                 try:
                     d1 = datetime.strptime(date_iso, '%Y-%m-%d').date()
