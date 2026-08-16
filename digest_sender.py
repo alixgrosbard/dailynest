@@ -3609,6 +3609,11 @@ class DigestSender:
         # Shares render rules with shadows (60-day horizon, no 1.0 editor)
         # via _is_oneshot_render. Default off.
         self._oneshot_path = False
+        # 2.0 format bar is Alix's latest digest: fixed "Your daily
+        # briefing." hero. Prod often has STATIC_DIGEST_BODY_ENABLED on;
+        # a shadow of someone off that flag would otherwise ship guessed
+        # copy ("Clear until Monday").
+        self._force_static_digest_body = False
         # Tier-4 emergency COMPACT render flag (2026-06-12). False for every
         # normal render — set ONLY by _v2_compact_rerender_if_needed for the
         # one extra assembly pass when tiers 1-3 of the byte budget couldn't
@@ -3656,6 +3661,11 @@ class DigestSender:
         """True when this user has never had a digest land. Fail-CLOSED: any
         error answers False, so a DB hiccup shows a normal digest rather than
         telling a two-year customer this is her first one."""
+        # 2.0 shadows of existing customers must not render "Your first
+        # one" just because a preview used a fresh local user row.
+        if getattr(self, '_oneshot_read_only', False):
+            self._first_ever_digest_cache = False
+            return False
         cached = getattr(self, '_first_ever_digest_cache', None)
         if cached is not None:
             return cached
@@ -6434,7 +6444,7 @@ class DigestSender:
             llm_call = None
         review = radar_critic.review_subject_headline(
             base_subject, headline, top_items, llm_call=llm_call)
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             review['headline_ok'] = True
             review['suggested_headline'] = None
 
@@ -7777,6 +7787,13 @@ class DigestSender:
         Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
+
+    def _use_static_digest_body(self) -> bool:
+        """Alix's latest digest hero is the fixed 'Your daily briefing.'
+        2.0 shadows/live force that even when STATIC_DIGEST_BODY_ENABLED
+        is off in this process."""
+        return bool(getattr(self, '_force_static_digest_body', False)
+                    or _static_digest_body_enabled())
 
     def _coming_up_adaptive_on(self) -> bool:
         """ADAPTIVE_COMING_UP_ENABLED + founder-first allowlist + 2.0
@@ -14336,6 +14353,24 @@ class DigestSender:
         except Exception:
             return ''
 
+    @staticmethod
+    def _v2_format_clock_label(raw) -> str:
+        """'6:00 PM' / '18:00' / '2026-08-20 18:00' -> '6 pm'. Never invent."""
+        s = re.sub(r'\s+', ' ', str(raw or '').strip())
+        if not s:
+            return ''
+        if len(s) >= 16 and s[4:5] == '-' and ':' in s:
+            s = s.replace('T', ' ')[11:16]
+        s = s.replace('.', '')
+        for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+            try:
+                sample = s.upper() if '%p' in fmt else s
+                dt = datetime.strptime(sample, fmt)
+                return dt.strftime('%-I:%M %p').lower().replace(':00', '')
+            except ValueError:
+                continue
+        return ''
+
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         # child OR child_name (parity with the action row + pill resolver): a
         # known kid stored only in child_name must not read as 'Family'.
@@ -14406,6 +14441,13 @@ class DigestSender:
                 time_label = dt.strftime('%-I:%M %p').lower().replace(':00', '')
             except Exception:
                 pass
+        # 2.0 stores the clock in `time` ("6:00 PM") and the day in
+        # `date` ("YYYY-MM-DD"). The product row is Title · 6 pm, which
+        # this renderer only built from `YYYY-MM-DD HH:MM` on date.
+        # Never invent — empty time stays empty.
+        if not time_label and not all_day:
+            time_label = self._v2_format_clock_label(
+                event_dict.get('time') or event_dict.get('start_time') or '')
 
         date_label = self._v2_format_date(date_iso)
         # IN-PROGRESS multi-day range (founder digest 2026-06-12, twice):
@@ -16699,6 +16741,20 @@ class DigestSender:
                 e for e in this_week_events
                 if (e.get('date') or '')[:10] == tomorrow_str
             ]
+            # Sunday without week-ahead (or any eow that excludes
+            # tomorrow) parked Monday in looking-ahead. Tomorrow is
+            # tomorrow — lift it so the state machine and Tomorrow
+            # eyebrow agree.
+            _cu_tomorrow = [
+                e for e in coming_up_events
+                if (e.get('date') or '')[:10] == tomorrow_str
+            ]
+            if _cu_tomorrow:
+                tomorrow_events_v3 = tomorrow_events_v3 + _cu_tomorrow
+                _cu_tom_ids = {id(e) for e in _cu_tomorrow}
+                coming_up_events = [e for e in coming_up_events
+                                    if id(e) not in _cu_tom_ids]
+                this_week_events = this_week_events + _cu_tomorrow
             tomorrow_actions_v3 = [
                 a for a in actions
                 if (a.get('deadline') or '')[:10] == tomorrow_str
@@ -19778,7 +19834,7 @@ class DigestSender:
         # branch below runs, so all of it is provably unreachable while this
         # flag is on. The caller appends the period ("coral_with_period ="
         # ... + '.'"), so this returns the phrase WITHOUT a trailing period.
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return (STATIC_DIGEST_HEADLINE_TEXT, "")
         from datetime import timedelta as _td_compose
 
@@ -19978,7 +20034,7 @@ class DigestSender:
         body renders fine with an empty narrative (same as the empty-state
         and recap-branch paths already do today).
         """
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return ''
         # State-driven empty branches override parser summary entirely.
         # Empty digests should read with calm static copy, not LLM
@@ -20341,7 +20397,7 @@ class DigestSender:
         # this week" class-newsletter recap), so it needs its own early
         # return or it would silently keep its AI-paraphrased magazine
         # headline while the daily hero and subject were already static.
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return (STATIC_DIGEST_HEADLINE_TEXT, '')
         coral_part = (magazine_headline or '').strip()
 
@@ -22715,6 +22771,15 @@ class DigestSender:
         # in PT it was still Sunday May 3).
         today = self._v2_now_local()
         date_label = today.strftime('%A %B %-d').upper().replace(' ', ' &middot; ', 1)
+        # Sunday week-ahead: Monday is Tomorrow, not Later. generate_and_send
+        # already sets _is_sunday_send. Direct callers (2.0 shadows, admin
+        # preview) used to leave it unset, so end-of-week became today and
+        # Monday rows rendered under Later. Honor an explicit pin; otherwise
+        # use the render clock (including _v2_local_now_cache).
+        if getattr(self, '_v2_force_sunday', False):
+            self._is_sunday_send = True
+        elif getattr(self, '_is_sunday_send', None) is None:
+            self._is_sunday_send = today.weekday() == 6
         # Sunday subtle layer: append "WEEK AHEAD" to the eyebrow when
         # this send is the Sunday digest. Daily v2 layout otherwise
         # unchanged so Dismiss / Who's got it? / pills all still render.
@@ -23666,6 +23731,22 @@ class DigestSender:
                               if (a.get('deadline') or '')[:10] == tomorrow_v3]
             v3_tomorrow_e = [e for e in rest_this_week
                               if (e.get('date') or '')[:10] == tomorrow_v3]
+            # Belt: a tomorrow-dated row that still sat in looking-ahead
+            # (Sunday eow = today) belongs under Tomorrow, not Later.
+            _cu_tom_e = [e for e in coming_up_capped
+                         if (e.get('date') or '')[:10] == tomorrow_v3]
+            if _cu_tom_e:
+                v3_tomorrow_e = v3_tomorrow_e + _cu_tom_e
+                _cu_tom_e_ids = {id(e) for e in _cu_tom_e}
+                coming_up_capped = [e for e in coming_up_capped
+                                    if id(e) not in _cu_tom_e_ids]
+            _late_tom_a = [a for a in late_actions
+                           if (a.get('deadline') or '')[:10] == tomorrow_v3]
+            if _late_tom_a:
+                v3_tomorrow_a = v3_tomorrow_a + _late_tom_a
+                _late_tom_ids = {id(a) for a in _late_tom_a}
+                late_actions = [a for a in late_actions
+                                if id(a) not in _late_tom_ids]
             v3_after_a = [a for a in rest_actions
                            if self._v2_action_bucket(a.get('deadline'), today_str, tomorrow_v3, eow_str) == 'this_week']
             # Far-future to-dos were already pulled into `late_actions` above;
@@ -24128,7 +24209,7 @@ class DigestSender:
             # headline" rule and greeting_html (already set to the static
             # text above) would get overwritten here.
             if (getattr(self, '_is_sunday_send', False)
-                    and not _static_digest_body_enabled()):
+                    and not self._use_static_digest_body()):
                 _first = self._v2_first_name() or 'there'
                 greeting_html = (
                     f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;'

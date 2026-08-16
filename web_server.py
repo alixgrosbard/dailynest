@@ -22047,14 +22047,10 @@ def admin_oneshot_preview():
         for it in parsed.get('items_to_bring', []):
             it.setdefault('_done_url', '#')
 
-        from digest_sender import DigestSender
-        sender = DigestSender(None, request.url_root.rstrip('/'), db,
-                              user_id=user_id)
-        sender._use_v2_layout = True
-        sender._v2_skip_survey_card = True
         try:
-            digest_html = sender._generate_html_v2(
-                parsed, parsed.get('_email_count', 0))
+            digest_html, _text, _subj = oneshot_digest.render_oneshot_html(
+                db, user_id, parsed,
+                base_url=request.url_root.rstrip('/'))
         except Exception as e:
             import traceback
             return (f"<pre>Render error: {e}\n\n"

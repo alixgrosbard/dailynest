@@ -23,6 +23,8 @@ def _sender(tmp):
     s._oneshot_read_only = True
     s._render_variant = 'new'
     s._force_todo_surface = True
+    s._force_layout_refresh = True
+    s._force_static_digest_body = True
     try:
         from zoneinfo import ZoneInfo
         s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0,
@@ -281,5 +283,162 @@ def test_live_oneshot_path_counts_as_oneshot_render():
         assert s._is_oneshot_render() is True
         s._oneshot_path = False
         assert s._is_oneshot_render() is False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_render_oneshot_html_forces_7am_layout_off_allowlist():
+    """Meg/Frances/Andrea/Betty are not on DIGEST_LAYOUT_REFRESH_ALLOWLIST.
+    A 2.0 shadow of them still has to look like Alix's live digest: white
+    page, Today/Tomorrow/Later, To do, Open/Did it, no Who's got it."""
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'offlist.db'))
+        uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
+        html, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, _parsed())
+        assert 'background:#FFFFFF' in html
+        assert 'On your list' not in html
+        assert "Who's got it" not in html
+        assert 'Coming Up</div>' not in html
+        assert '>to do' in html.lower()
+        assert 'Did it' in html
+        assert '+ Calendar' in html
+        assert '>Hide<' in html
+        assert any(label in html for label in ('Today', 'Tomorrow', 'Later'))
+        assert 'Your daily briefing' in html
+        assert 'Your first one' not in html
+        assert 'Clear until' not in html
+        assert '12 pm' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_parse_clock_and_stamp_onto_date():
+    assert oneshot_digest._parse_clock_to_hhmm('6:00 PM') == '18:00'
+    assert oneshot_digest._parse_clock_to_hhmm('9:00 AM') == '09:00'
+    assert oneshot_digest._parse_clock_to_hhmm('12 pm') == '12:00'
+    assert oneshot_digest._parse_clock_to_hhmm('') == ''
+    assert oneshot_digest._day_and_clock('2026-08-20', '6:00 PM') == '2026-08-20 18:00'
+    assert oneshot_digest._day_and_clock('2026-08-20 18:00', '') == '2026-08-20 18:00'
+    assert oneshot_digest._day_and_clock('2026-08-20', '') == '2026-08-20'
+
+
+def test_oneshot_time_field_renders_product_dot_time():
+    """2.0 stores 6:00 PM in `time`. The product title is Title · 6 pm."""
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'clock.db'))
+        uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
+        parsed = {
+            'summary': '',
+            'events': [{
+                'title': '5th Grade Parent Orientation',
+                'date': '2026-08-20',
+                'time': '6:00 PM',
+                'child': 'Zoe',
+                'description': 'Kelly MacLachlan.',
+            }],
+            'action_items': [],
+        }
+        html, _text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        assert '5th Grade Parent Orientation' in html
+        assert '6 pm' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_monday_event_is_tomorrow_when_today_is_sunday():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        try:
+            from zoneinfo import ZoneInfo
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0,
+                                             tzinfo=ZoneInfo('America/New_York'))
+        except Exception:
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0)
+        parsed = oneshot_digest._stamp_parsed_clocks({
+            'summary': '',
+            'events': [{
+                'title': 'Gifted class begins',
+                'date': '2026-08-17',
+                'time': '',
+                'child': 'Zoe',
+            }, {
+                'title': 'Coffee with principals',
+                'date': '2026-08-28',
+                'time': '9:00 AM',
+                'child': 'Family',
+            }],
+            'action_items': [],
+        })
+        html = s._generate_html_v2(parsed, 1)
+        tom = html.find('>Tomorrow<')
+        later = html.find('>Later<')
+        gifted = html.lower().find('gifted class')
+        coffee = html.lower().find('coffee with principals')
+        assert tom != -1 and later != -1
+        assert tom < gifted < later < coffee
+        assert '9 am' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_monday_event_is_tomorrow_even_without_sunday_flag():
+    """The lift, not the week-ahead flag, is what keeps Monday out of Later."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        try:
+            from zoneinfo import ZoneInfo
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0,
+                                             tzinfo=ZoneInfo('America/New_York'))
+        except Exception:
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0)
+        s._is_sunday_send = False
+        parsed = oneshot_digest._stamp_parsed_clocks({
+            'summary': '',
+            'events': [{
+                'title': 'Gifted class begins',
+                'date': '2026-08-17',
+                'time': '',
+                'child': 'Zoe',
+            }, {
+                'title': 'Coffee with principals',
+                'date': '2026-08-28',
+                'time': '9:00 AM',
+                'child': 'Family',
+            }],
+            'action_items': [],
+        })
+        html = s._generate_html_v2(parsed, 1)
+        tom = html.find('>Tomorrow<')
+        later = html.find('>Later<')
+        gifted = html.lower().find('gifted class')
+        coffee = html.lower().find('coffee with principals')
+        assert tom != -1 and later != -1
+        assert tom < gifted < later < coffee
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_short_title_keeps_inline_dot_time():
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'short.db'))
+        uid = db.create_user('francesmfontaine@gmail.com', 'g-frances', 'Frances')
+        parsed = {
+            'summary': '',
+            'events': [{
+                'title': 'Swim',
+                'date': '2026-08-20',
+                'time': '6:00 PM',
+                'child': 'Zoe',
+            }],
+            'action_items': [],
+        }
+        html, _text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        assert '&middot; 6 pm' in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
