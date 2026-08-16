@@ -170,22 +170,27 @@ def adaptive_coming_up_enabled_for(email):
         ADAPTIVE_COMING_UP_ALLOWLIST, 'ADAPTIVE_COMING_UP_ACCOUNTS')
 
 
-# Live engine allowlist — founder + the four friendlies she named
-# for first real 2.0 mornings (2026-08-15). Env ONESHOT_DIGEST_ACCOUNTS
-# may only NARROW this, never widen it.
+# Live engine allowlist — founder + friendlies on 2.0 mornings.
+# Meg / Frances / Andrea / Betty joined 2026-08-16 after a founder-only
+# shadow pass. Env ONESHOT_DIGEST_ACCOUNTS may only NARROW this.
 LIVE_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
+    'meg.murphy07@gmail.com',
+    'francesmfontaine@gmail.com',
+    'andrea.mana2@gmail.com',
+    'bettyojones@gmail.com',
 })
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
-# Meg / Frances / Andrea / Betty are shadow-only (2026-08-16): 2.0 brain
-# on their inboxes, copies to Alix, never live for them.
+# Meg / Frances / Andrea / Betty joined live 2.0 2026-08-16 after a
+# founder-only shadow pass. They stay on this list so a live-off
+# rollback still shadows them to Alix.
 SHADOW_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',  # shadow test only; live engine stays off
     'jpkafenbaum@gmail.com',
@@ -2514,11 +2519,12 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
                         now=None):
     """Same v2 renderer the live 2.0 send uses. No send, no digest_history.
 
-    Format bar is Alix's 7am digest (Today / Tomorrow / Later, then To do;
-    + Calendar / Hide / See email; Your daily briefing). That layout is
-    DIGEST_LAYOUT_REFRESH, allowlisted to the founder + a few friendlies.
-    A 2.0 shadow of Meg / Frances / Andrea / Betty would otherwise render
-    the older On-your-list / Coming Up page. Force the live layout.
+    Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
+    To do; + Calendar left, Hide / See email right; Your daily briefing).
+    2.0 always uses that layout (`_is_oneshot_render` → `_is_refresh`),
+    including Meg / Frances / Andrea / Betty. Force flags stay as a
+    belt-and-suspenders so a forgotten gate cannot fall back to
+    On-your-list / Coming Up.
     """
     from digest_sender import DigestSender
     parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))

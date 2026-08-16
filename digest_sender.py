@@ -330,6 +330,13 @@ from title_utils import (truncate_at_word, truncate_preserving_fact,
 # not mistake for an un-instrumented wall (hold 92, beckykatzdavis 2026-07-09).
 DIGEST_RENDER_HORIZON_DAYS = 30
 
+# 2.0 whale cutoff (2026-08-16, Betty). Typical 2.0 stays 60 so Mason's
+# Multi-Sport at day 31 still shows. When the 60-day letter is over
+# HARD_FIT_CEILING, re-render at this many days — Disney-in-October on a
+# packed briefing is too far. Adaptive Coming Up (flag OFF) is a separate
+# quiet-walk / tier-1 path and does not change this default.
+ONESHOT_WHALE_HORIZON_DAYS = 30
+
 # ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2026-08-16, default OFF,
 # founder-first, Digest 2.0 renders ONLY — gated on _is_oneshot_render, so
 # 1.0 customers never touch this). Revised plan:
@@ -2124,6 +2131,11 @@ DIGEST_LAYOUT_REFRESH_ALLOWLIST = frozenset({
     'lcfreeman@gmail.com',         # Lauren Freeman
     'beckykatzdavis@gmail.com',    # Becky Davis
     'jpkafenbaum@gmail.com',       # Jordan Kafenbaum
+    'samanthasrappaport@gmail.com',
+    'meg.murphy07@gmail.com',
+    'francesmfontaine@gmail.com',
+    'andrea.mana2@gmail.com',
+    'bettyojones@gmail.com',
 })
 
 
@@ -7793,6 +7805,7 @@ class DigestSender:
         2.0 shadows/live force that even when STATIC_DIGEST_BODY_ENABLED
         is off in this process."""
         return bool(getattr(self, '_force_static_digest_body', False)
+                    or self._is_oneshot_render()
                     or _static_digest_body_enabled())
 
     def _coming_up_adaptive_on(self) -> bool:
@@ -7840,19 +7853,37 @@ class DigestSender:
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
-        only ever applies on top of the new variant. Default OFF: every
-        refresh branch must leave the shipped bytes untouched when unset.
-        Scoped to DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled
-        (2026-08-05), using the user email already resolved once in __init__
-        (self._cached_user_email — no extra DB round-trip per call, and this
-        method is called ~17 times per render). The admin-preview
-        `_force_layout_refresh` override BYPASSES the allowlist entirely on
-        purpose — it's the "preview this to any account regardless of
-        rollout state" mechanism (/admin/send-digest?force_layout_refresh=1)
-        and must keep working on non-allowlisted test accounts."""
+        only ever applies on top of the new variant. Default OFF for 1.0:
+        every refresh branch must leave the shipped bytes untouched when
+        unset. 2.0 (`_is_oneshot_render`) always uses this layout — that
+        is the format, not an opt-in. 1.0 stays scoped to
+        DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled. The
+        admin-preview `_force_layout_refresh` override BYPASSES the
+        allowlist on purpose (/admin/send-digest?force_layout_refresh=1)."""
         return self._is_new_variant() and (
             getattr(self, '_force_layout_refresh', False) or
+            self._is_oneshot_render() or
             layout_refresh_enabled(getattr(self, '_cached_user_email', '') or ''))
+
+    def _v2_split_affordance_row(self, left_html, right_html) -> str:
+        """+ Calendar (or Open / Did it) on the LEFT; Hide · See email on
+        the RIGHT. Gmail iOS shrinks a CSS-only width:100% table to
+        content, so the mute links sat next to + Calendar (Betty shadow,
+        2026-08-16). HTML width/align plus a 100% left cell push Hide /
+        See email to the right edge on iPhone Gmail."""
+        left = left_html or '&nbsp;'
+        right = right_html or ''
+        return (
+            '<table role="presentation" cellpadding="0" cellspacing="0" '
+            'border="0" width="100%" '
+            'style="width:100%;border-collapse:collapse;"><tr>'
+            f'<td align="left" width="100%" '
+            f'style="vertical-align:middle;text-align:left;">{left}</td>'
+            f'<td align="right" nowrap="nowrap" '
+            f'style="vertical-align:middle;text-align:right;'
+            f'white-space:nowrap;">{right}</td>'
+            '</tr></table>'
+        )
 
     def _v2_did_it_pill(self, action_id: str) -> str:
         """The 'Did it' confirm button for On-your-list to-do rows in the new
@@ -13753,12 +13784,8 @@ class DigestSender:
                     _left_cluster += (
                         '<span style="display:inline-block;width:8px;">&nbsp;</span>'
                         + _did_it)
-                affordances_html = (
-                    '<table role="presentation" cellpadding="0" cellspacing="0" '
-                    'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                    f'<td style="vertical-align:middle;text-align:left;">{_left_cluster}</td>'
-                    f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_hide_link}</td>'
-                    '</tr></table>')
+                affordances_html = self._v2_split_affordance_row(
+                    _left_cluster, _hide_link)
             else:
                 # + Calendar for DATED to-dos in the NEW layout (founder bug
                 # 2026-07-18, reported twice: the first fix landed only in
@@ -13797,12 +13824,8 @@ class DigestSender:
                     self._v2_new_quiet_link(_tracked_src2, 'See email'))
                 _new_sep = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
                 _links_html = _new_sep.join(quiet_links)
-                affordances_html = (
-                    '<table role="presentation" cellpadding="0" cellspacing="0" '
-                    'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                    f'<td style="vertical-align:middle;text-align:left;">{_cal_link_act}</td>'
-                    f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
-                    '</tr></table>')
+                affordances_html = self._v2_split_affordance_row(
+                    _cal_link_act, _links_html)
             affordance_wrap_margin = 8 if (_act_compressed or self._is_refresh()) else 12
 
         # ============ Row layout ============
@@ -14996,12 +15019,8 @@ class DigestSender:
                 self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
-            affordances_html = (
-                '<table role="presentation" cellpadding="0" cellspacing="0" '
-                'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                f'<td style="vertical-align:middle;text-align:left;">{_cal_link}</td>'
-                f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_mute_html_ev}</td>'
-                '</tr></table>')
+            affordances_html = self._v2_split_affordance_row(
+                _cal_link, _mute_html_ev)
             affordance_wrap_margin_ev = 8 if self._is_refresh() else 12
 
         # ============ Row layout ============
@@ -18488,6 +18507,40 @@ class DigestSender:
         '_v2_final_trim_dates',
     )
 
+    def _v2_oneshot_whale_cut_to_30(self, html_out, parsed_data, email_count):
+        """2.0 whale: if the 60-day letter is over HARD_FIT_CEILING,
+        re-render at ONESHOT_WHALE_HORIZON_DAYS (30). Founder 2026-08-16
+        on Betty: Disney World in October on a packed briefing is too
+        far. Typical (under the ceiling) stays 60 so Mason at day 31
+        still shows. Recursion-guarded. Fail-open to the 60-day render.
+        Skipped when adaptive Coming Up is ON (that path has its own
+        whale trim)."""
+        try:
+            size = len((html_out or '').encode('utf-8'))
+            if size <= self.HARD_FIT_CEILING:
+                return html_out
+            saved = {a: getattr(self, a, None)
+                     for a in self._ADAPTIVE_LEDGER_ATTRS}
+            saved_horizon = getattr(self, '_v2_adaptive_horizon_days', None)
+            self._v2_whale_30_pass = True
+            self._v2_adaptive_horizon_days = ONESHOT_WHALE_HORIZON_DAYS
+            try:
+                tight = self._generate_html_v2(parsed_data, email_count)
+            finally:
+                self._v2_whale_30_pass = False
+            if tight:
+                tight_size = len(tight.encode('utf-8'))
+                print(f"[oneshot] whale {size} bytes — re-rendered at "
+                      f"{ONESHOT_WHALE_HORIZON_DAYS}d ({tight_size} bytes)")
+                return tight
+            self._v2_adaptive_horizon_days = saved_horizon
+            for a, v in saved.items():
+                setattr(self, a, v)
+            return html_out
+        except Exception as e:
+            print(f"[oneshot] whale-30 skipped (non-fatal): {e}")
+            return html_out
+
     def _v2_adaptive_coming_up_rerender(self, html_out, parsed_data,
                                         email_count, la_rows=None):
         """ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2.0 only,
@@ -21134,11 +21187,9 @@ class DigestSender:
                 if _sc_cal_html or _sc_mute_html:
                     affordance_html = (
                         '<div style="margin-top:8px;">'
-                        '<table role="presentation" cellpadding="0" cellspacing="0" '
-                        'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                        f'<td style="vertical-align:middle;text-align:left;">{_sc_cal_html}</td>'
-                        f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_sc_mute_html}</td>'
-                        '</tr></table></div>')
+                        + self._v2_split_affordance_row(
+                            _sc_cal_html, _sc_mute_html)
+                        + '</div>')
                 else:
                     affordance_html = ''
 
@@ -23152,10 +23203,12 @@ class DigestSender:
         try:
             from todo_promotion import todo_surface_enabled as _todo_surface_enabled
             _todo_surface_on = (_todo_surface_enabled(self._cached_user_email or '')
-                                or getattr(self, '_force_todo_surface', False))
+                                or getattr(self, '_force_todo_surface', False)
+                                or self._is_oneshot_render())
         except Exception:
             # fail toward today's behavior (preview force still honored)
-            _todo_surface_on = getattr(self, '_force_todo_surface', False)
+            _todo_surface_on = (getattr(self, '_force_todo_surface', False)
+                                or self._is_oneshot_render())
         if _todo_surface_on:
             # ONE shared membership test (todo_promotion.on_your_list_member):
             # undated + parent_actionable==1 + not admin-residue vetoed. Same
@@ -24707,6 +24760,12 @@ class DigestSender:
                 # Looking-Ahead sink after the call returns (locals die
                 # with the frame) — stash it. Attr only, output-neutral.
                 self._v2_last_la_row_sink = list(_la_row_sink)
+                if (not self._coming_up_adaptive_on()
+                        and not getattr(self, '_v2_whale_30_pass', False)):
+                    # Packed 2.0 briefing: stop around 30 days (Betty
+                    # Disney-in-October). Quiet/typical stays 60.
+                    html_out = self._v2_oneshot_whale_cut_to_30(
+                        html_out, parsed_data, email_count)
                 if (self._coming_up_adaptive_on()
                         and not getattr(self, '_v2_adaptive_pass', False)):
                     # ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED,

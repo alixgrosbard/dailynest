@@ -14,6 +14,14 @@ from digest_sender import DigestSender
 import oneshot_digest
 
 
+def _pinned_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime(2026, 8, 14, 7, 0, tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        return datetime(2026, 8, 14, 7, 0)
+
+
 def _sender(tmp):
     db = Database(db_path=os.path.join(tmp, 'oneshot_layout.db'))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-oneshot', 'Alix')
@@ -25,12 +33,7 @@ def _sender(tmp):
     s._force_todo_surface = True
     s._force_layout_refresh = True
     s._force_static_digest_body = True
-    try:
-        from zoneinfo import ZoneInfo
-        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0,
-                                         tzinfo=ZoneInfo('America/New_York'))
-    except Exception:
-        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0)
+    s._v2_local_now_cache = _pinned_now()
     return s, db, uid
 
 
@@ -165,7 +168,7 @@ def test_render_oneshot_html_uses_the_live_7am_variant():
     try:
         _s, db, uid = _sender(d)
         html, _text, _subj = oneshot_digest.render_oneshot_html(
-            db, uid, _parsed())
+            db, uid, _parsed(), now=_pinned_now())
         assert 'Family Funday at Dan and Nehas' in html
         assert '+ Calendar' in html
         assert 'To do:</span>' not in html
@@ -287,16 +290,15 @@ def test_live_oneshot_path_counts_as_oneshot_render():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_render_oneshot_html_forces_7am_layout_off_allowlist():
-    """Meg/Frances/Andrea/Betty are not on DIGEST_LAYOUT_REFRESH_ALLOWLIST.
-    A 2.0 shadow of them still has to look like Alix's live digest: white
-    page, Today/Tomorrow/Later, To do, Open/Did it, no Who's got it."""
+def test_render_oneshot_html_uses_live_2_0_layout():
+    """2.0 always looks like Alix's live digest: white page,
+    Today/Tomorrow/Later, To do, Open/Did it, no Who's got it."""
     d = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(d, 'offlist.db'))
         uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
         html, _text, _subj = oneshot_digest.render_oneshot_html(
-            db, uid, _parsed())
+            db, uid, _parsed(), now=_pinned_now())
         assert 'background:#FFFFFF' in html
         assert 'On your list' not in html
         assert "Who's got it" not in html
@@ -440,5 +442,89 @@ def test_short_title_keeps_inline_dot_time():
         }
         html, _text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
         assert '&middot; 6 pm' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_hide_and_see_email_sit_on_the_right():
+    """Gmail iOS was parking Hide · See email next to + Calendar. The
+    left cell must be width=100% so the mute links sit on the right."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        html = s._generate_html_v2(_parsed(), 2)
+        assert 'align="left" width="100%"' in html
+        assert 'align="right" nowrap="nowrap"' in html
+        cal = html.find('+ Calendar')
+        hide = html.find('>Hide<', cal)
+        assert cal != -1 and hide != -1
+        left_td = html.rfind('align="left" width="100%"', 0, cal)
+        right_td = html.rfind('align="right" nowrap="nowrap"', 0, hide)
+        assert left_td != -1 and right_td != -1
+        assert left_td < cal < right_td < hide
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_without_force_flags_still_uses_live_format():
+    """2.0 is the format. Forgetting the force flags must not fall
+    back to On your list / Coming Up."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._force_layout_refresh = False
+        s._force_todo_surface = False
+        s._force_static_digest_body = False
+        s._oneshot_read_only = True
+        s._oneshot_path = True
+        assert s._is_refresh() is True
+        html = s._generate_html_v2(_parsed(), 2)
+        assert 'Your daily briefing' in html
+        assert 'On your list' not in html
+        assert 'Coming Up</div>' not in html
+        assert '+ Calendar' in html
+        assert '>Hide<' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_typical_2_0_keeps_day_31():
+    """Under the byte ceiling, 2.0 stays at 60 days — Mason at day 31
+    must not vanish on a normal-size briefing."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        html = s._generate_html_v2(_parsed(), 2)
+        assert 'Lucie after-school soccer begins' in html
+        assert s._render_horizon_days == 60
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_whale_2_0_cuts_around_30_days():
+    """Packed briefing: drop October Disney, keep a day-20 row. Typical
+    60-day window still applies when the letter is not a whale."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s.HARD_FIT_CEILING = 4000
+        parsed = _parsed()
+        parsed['events'] = list(parsed['events']) + [{
+            'title': 'Disney World, Kona Cafe Lunch',
+            'date': '2026-10-13',
+            'time': '1:15 PM',
+            'child': 'Family',
+            'description': 'Confirmation 123.',
+        }, {
+            'title': 'Breck MS Girls Soccer Placement Practice',
+            'date': '2026-09-03',
+            'time': '',
+            'child': 'Mary',
+            'description': 'First placement.',
+        }]
+        html = s._generate_html_v2(parsed, 8)
+        assert 'Placement Practice' in html
+        assert 'Kona Cafe' not in html
+        assert s._render_horizon_days == 30
     finally:
         shutil.rmtree(d, ignore_errors=True)

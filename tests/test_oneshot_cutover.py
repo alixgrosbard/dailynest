@@ -79,22 +79,23 @@ def test_live_allowlist_friendlies(monkeypatch):
     assert oneshot_digest.LIVE_ALLOWLIST.issubset(oneshot_digest.SHADOW_ALLOWLIST)
 
 
-def test_meg_frances_andrea_betty_shadow_only_not_live(monkeypatch):
-    """Founder asked to 2.0-shadow these four before adding them to live."""
-    shadow_only = (
+def test_live_allowlist_includes_meg_frances_andrea_betty(monkeypatch):
+    """Founder 2026-08-16: bring this group over to 2.0 after the
+    founder-only shadow pass."""
+    live_new = (
         'meg.murphy07@gmail.com',
         'francesmfontaine@gmail.com',
         'andrea.mana2@gmail.com',
         'bettyojones@gmail.com',
     )
-    for em in shadow_only:
+    for em in live_new:
+        assert em in oneshot_digest.LIVE_ALLOWLIST
         assert em in oneshot_digest.SHADOW_ALLOWLIST
-        assert em not in oneshot_digest.LIVE_ALLOWLIST
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    for em in shadow_only:
-        assert oneshot_digest.user_on_live_path(em) is False
-        assert oneshot_digest.user_on_shadow_path(em) is True
+    for em in live_new:
+        assert oneshot_digest.user_on_live_path(em) is True
+        assert oneshot_digest.user_on_shadow_path(em) is False
 
 
 def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
