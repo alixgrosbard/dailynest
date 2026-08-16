@@ -171,26 +171,24 @@ def adaptive_coming_up_enabled_for(email):
 
 
 # Live engine allowlist — founder + friendlies on 2.0 mornings.
-# Meg / Frances / Andrea / Betty joined 2026-08-16 after a founder-only
-# shadow pass. Env ONESHOT_DIGEST_ACCOUNTS may only NARROW this.
+# Frances, Andrea, Betty, Meg joined 2026-08-16. Env
+# ONESHOT_DIGEST_ACCOUNTS may only NARROW this.
 LIVE_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
-    'meg.murphy07@gmail.com',
     'francesmfontaine@gmail.com',
     'andrea.mana2@gmail.com',
     'bettyojones@gmail.com',
+    'meg.murphy07@gmail.com',
 })
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
-# Meg / Frances / Andrea / Betty joined live 2.0 2026-08-16 after a
-# founder-only shadow pass. They stay on this list so a live-off
-# rollback still shadows them to Alix.
+# Live friendlies stay on this list so a live-off rollback still shadows them.
 SHADOW_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',  # shadow test only; live engine stays off
     'jpkafenbaum@gmail.com',
@@ -2522,7 +2520,7 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
     Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
     To do; + Calendar left, Hide / See email right; Your daily briefing).
     2.0 always uses that layout (`_is_oneshot_render` → `_is_refresh`),
-    including Meg / Frances / Andrea / Betty. Force flags stay as a
+    including Andrea / Betty / Meg shadows. Force flags stay as a
     belt-and-suspenders so a forgotten gate cannot fall back to
     On-your-list / Coming Up.
     """
@@ -2531,9 +2529,14 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
     sender = DigestSender(None, base_url, db, user_id=user_id)
     sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
-    # Same layout her 7am digest uses (Today / Tomorrow / Later, then
-    # the short to-do list; Calendar / See email / Hide). Default
-    # '_render_variant is 'prod', which puts On your list BETWEEN
+    # Format bar is Alix's 7am digest (Today / Tomorrow / Later, then
+    # To do · N open; + Calendar / Hide · See email; white page).
+    # That layout is DIGEST_LAYOUT_REFRESH, allowlisted to the founder
+    # + a few friendlies. A 2.0 shadow of anyone else would otherwise
+    # render the older "On your list" / "Coming Up" / Edit·Dismiss
+    # page — which is not the product. Force the 7am layout for every
+    # 2.0 render, including Andrea / Betty / Meg shadows. Default
+    # `_render_variant` is 'prod', which puts On your list BETWEEN
     # event sections and the wrong buttons under events.
     sender._render_variant = 'new'
     sender._force_layout_refresh = True

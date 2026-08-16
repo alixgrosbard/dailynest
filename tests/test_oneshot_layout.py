@@ -30,8 +30,8 @@ def _sender(tmp):
     s._use_v2_layout = True
     s._oneshot_read_only = True
     s._render_variant = 'new'
-    s._force_todo_surface = True
     s._force_layout_refresh = True
+    s._force_todo_surface = True
     s._force_static_digest_body = True
     s._v2_local_now_cache = _pinned_now()
     return s, db, uid
@@ -124,9 +124,7 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         camp = html.lower().find('camp birchwood')
         funday = html.lower().find('family funday')
         gym = html.lower().find('shining starz')
-        onlist = html.lower().find('on your list')
-        if onlist < 0:
-            onlist = html.lower().find('>to do')
+        onlist = html.lower().find('>to do')
         shana = html.lower().find('reply to shana')
         paper = html.lower().find('submit smns')
         watch = html.lower().find('watch for ramapo')
@@ -173,11 +171,12 @@ def test_render_oneshot_html_uses_the_live_7am_variant():
         assert '+ Calendar' in html
         assert 'To do:</span>' not in html
         funday = html.lower().find('family funday')
-        onlist = html.lower().find('on your list')
-        if onlist < 0:
-            onlist = html.lower().find('>to do')
+        onlist = html.lower().find('>to do')
         assert funday != -1 and onlist != -1
         assert funday < onlist
+        assert 'On your list' not in html
+        assert "Who's got it" not in html
+        assert 'background:#FFFFFF' in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -290,9 +289,10 @@ def test_live_oneshot_path_counts_as_oneshot_render():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_render_oneshot_html_uses_live_2_0_layout():
-    """2.0 always looks like Alix's live digest: white page,
-    Today/Tomorrow/Later, To do, Open/Did it, no Who's got it."""
+def test_render_oneshot_html_forces_7am_layout_off_allowlist():
+    """Andrea/Betty/Meg are live 2.0. Their briefing still has to look
+    like Alix's latest digest: white page, Today/Tomorrow/Later, To do,
+    Open/Did it, no Who's got it."""
     d = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(d, 'offlist.db'))
@@ -429,7 +429,7 @@ def test_short_title_keeps_inline_dot_time():
     d = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(d, 'short.db'))
-        uid = db.create_user('francesmfontaine@gmail.com', 'g-frances', 'Frances')
+        uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
         parsed = {
             'summary': '',
             'events': [{

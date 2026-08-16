@@ -3622,9 +3622,9 @@ class DigestSender:
         # via _is_oneshot_render. Default off.
         self._oneshot_path = False
         # 2.0 format bar is Alix's latest digest: fixed "Your daily
-        # briefing." hero. Prod often has STATIC_DIGEST_BODY_ENABLED on;
-        # a shadow of someone off that flag would otherwise ship guessed
-        # copy ("Clear until Monday").
+        # briefing." hero, no AI narrative. Prod often has
+        # STATIC_DIGEST_BODY_ENABLED on; a shadow of someone off that
+        # flag would otherwise ship "Clear until Monday" / guessed copy.
         self._force_static_digest_body = False
         # Tier-4 emergency COMPACT render flag (2026-06-12). False for every
         # normal render — set ONLY by _v2_compact_rerender_if_needed for the
@@ -3673,8 +3673,9 @@ class DigestSender:
         """True when this user has never had a digest land. Fail-CLOSED: any
         error answers False, so a DB hiccup shows a normal digest rather than
         telling a two-year customer this is her first one."""
-        # 2.0 shadows of existing customers must not render "Your first
-        # one" just because a preview used a fresh local user row.
+        # 2.0 shadows of existing customers (Andrea, Betty, Meg, …)
+        # must not render "Your first one" just because the preview
+        # used a fresh local user row with empty digest_history.
         if getattr(self, '_oneshot_read_only', False):
             self._first_ever_digest_cache = False
             return False
