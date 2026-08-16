@@ -41036,6 +41036,16 @@ _KNOWN_FLAGS = (
     #     kill switch.
     ('ONESHOT_DIGEST_ENABLED', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
+    #   ONESHOT_TODO_RANK_ENABLED — 2.0 To do list: drop lines that only
+    #     restate a calendar row already in events ("check Veracross for
+    #     soccer placement" under "Soccer Placement Practice"), then keep
+    #     the most important 5 undated (money > medical > forms > travel
+    #     > rest). Pay / submit / RSVP / download never count as a
+    #     word-overlap echo. A near-duplicate title still drops. Default
+    #     OFF = today's model-then-conserved cap, byte-identical.
+    #     SUNSET: retire once ON two clean weeks of shadows with no
+    #     "where's the payment" reports, then this is the only 2.0 cap.
+    ('ONESHOT_TODO_RANK_ENABLED', 'bool', None),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:

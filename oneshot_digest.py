@@ -144,6 +144,15 @@ def oneshot_shadow_enabled():
     return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
 
 
+def oneshot_todo_rank_enabled():
+    """Pick the short To do list by importance and drop lines that only
+    restate a calendar row already in events. Default OFF = today's
+    model-then-conserved cap, byte-identical. 2.0 only (this module).
+    Sunset: retire once ON two clean weeks of shadows with no "where's
+    the payment" reports, then this is the only 2.0 cap."""
+    return _truthy(os.environ.get('ONESHOT_TODO_RANK_ENABLED'))
+
+
 def adaptive_coming_up_enabled():
     """Adaptive Coming Up: typical briefing stays at 60 days, a quiet one
     (bytes only) walks to 90, a whale runs tier 1 of the existing
@@ -546,6 +555,17 @@ def _extra_prompt_rules(email):
             )
     except Exception as e:
         print(f'[oneshot] calendar prompt skipped (non-fatal): {e}')
+    if oneshot_todo_rank_enabled():
+        bits.append(
+            "15. The To do list is homework she still has to DO — pay, "
+            "submit a form, RSVP, download, pack — not a second copy of "
+            "a calendar row already in events. Skip 'check Veracross for "
+            "placement' / 'monitor the soccer schedule' when that event "
+            "is already listed. Keep a payment or health form even if "
+            "the related event is on the calendar. Rank: money and "
+            "medical first, then forms, then the rest. Usually 4–5 "
+            "undated."
+        )
     if not bits:
         return ''
     return '\n' + '\n'.join(bits) + '\n'
@@ -769,20 +789,126 @@ def _is_weak_todo(task):
     return _conserve_is_catalog_noise(task)
 
 
+# Homework she still has to DO. These never count as a restatement of
+# an event even when the titles share words (pay Fusion ≠ soccer
+# practice starts; submit a health form ≠ first day of school).
+_TODO_KEEP_RE = re.compile(
+    r'\b(?:pay|payment|balance|tuition|deposit|invoice|amount due|'
+    r'submit|return the|rsvp|download|pack|register|enroll|'
+    r'sign(?:\s+up)?|complete|provide|fill(?:\s+out)?|'
+    r'cancel|drop[\s-]?off|select seats|passport|real id|'
+    r'permission slip)\b',
+    re.IGNORECASE,
+)
+# "Check the portal for the thing already on the calendar."
+_TODO_ECHO_WATCH_RE = re.compile(
+    r'\b(?:check|monitor|watch\s+for|look(?:ing)?\s+for|see|view|review)\b'
+    r'.{0,48}\b(?:schedule|placement|roster|veracross|portal|app)\b',
+    re.IGNORECASE,
+)
+_TODO_ECHO_STOP = frozenset({
+    'check', 'monitor', 'watch', 'look', 'looking', 'for', 'see', 'view',
+    'review', 'schedule', 'roster', 'veracross', 'portal', 'app',
+    'practice', 'practices', 'game', 'games', 'team', 'updates', 'update',
+    'with', 'from', 'that', 'this', 'your', 'their', 'and', 'the',
+})
+
+
+def _todo_echoes_event(task, events):
+    """True when this to-do is only restating a calendar row.
+
+    Keep a real parent action (pay / submit / RSVP / download / pack)
+    even if it shares words with an event — pay Fusion is not soccer
+    practice. Still drop a near-duplicate title ('Complete Selby bus
+    contract' next to the event 'Selby bus contract'). Drop 'check
+    Veracross for soccer placement' when soccer placement is already
+    an event. Fail-open: any error keeps the to-do."""
+    try:
+        task = (task or '').strip()
+        if not task or not events:
+            return False
+        keep = bool(_TODO_KEEP_RE.search(task))
+        watch = bool(_TODO_ECHO_WATCH_RE.search(task))
+        task_tokens = _tokens(task)
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            title = (ev.get('title') or '').strip()
+            if not title:
+                continue
+            if watch and not keep:
+                ev_tokens = _tokens(title)
+                content = {t for t in (task_tokens & ev_tokens)
+                           if len(t) >= 5 and t not in _TODO_ECHO_STOP}
+                if content:
+                    return True
+            if _titles_match(task, title, threshold=0.7):
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _todo_rank_key(action, idx=0):
+    """Lower sorts first. Money > medical > forms > travel > RSVP > setup > rest.
+    Conserved rows lose to a same-tier model row so a stored 'check the
+    portal' cannot crowd out a fresh payment."""
+    text = (action.get('task') or '').lower()
+    if re.search(r'\bpay\b|\$\s?\d|balance|payment (due|owed)|invoice|'
+                 r'amount due|tuition|deposit', text):
+        tier = 0
+    elif re.search(r'medical|health (form|packet|enrollment)|immuniz|'
+                   r'medication|vaccine|physical form|iqhealth', text):
+        tier = 1
+    elif re.search(r'\bsubmit\b|\bform\b|\bregister\b|\benroll\b|'
+                   r'deadline|sign[ -]?up|permission', text):
+        tier = 2
+    elif re.search(r'\b(?:flights?|select seats|passport|real id|'
+                   r'checked bags?|baggage)\b', text):
+        tier = 3
+    elif re.search(r'\brsvp\b|birthday party|invitation', text):
+        tier = 4
+    elif re.search(r'\bdownload\b|\bapp\b|set ?up|portal', text):
+        tier = 5
+    else:
+        tier = 6
+    urg = (action.get('urgency') or '').strip().lower()
+    urg_rank = {'high': 0, 'medium': 1, 'low': 2}.get(urg, 2)
+    conserved = 1 if action.get('_conserved') else 0
+    return (tier, urg_rank, conserved, idx)
+
+
 def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
     """Keep the undated To do list short (7am: 5 open). Dated homework
     stays on the calendar, so it is not counted against this cap.
-    Model rows first, then conserved homework."""
+    Flag OFF: model rows first, then conserved homework.
+    Flag ON: drop event-echoes, then keep the most important 5."""
     parsed = parsed or {}
     actions = [a for a in (parsed.get('action_items') or [])
                if isinstance(a, dict) and (a.get('task') or '').strip()]
+    events = [e for e in (parsed.get('events') or [])
+              if isinstance(e, dict)]
+    rank_on = oneshot_todo_rank_enabled()
+    if rank_on:
+        kept = []
+        for a in actions:
+            if _todo_echoes_event(a.get('task'), events):
+                print(f'[oneshot-todo-rank] drop echo {a.get("task")[:80]!r}')
+                continue
+            kept.append(a)
+        actions = kept
     dated = [a for a in actions if a.get('deadline')]
     undated = [a for a in actions if not a.get('deadline')
                and not _is_weak_todo(a.get('task'))]
     if len(undated) > int(cap):
-        model = [a for a in undated if not a.get('_conserved')]
-        conserved = [a for a in undated if a.get('_conserved')]
-        undated = (model + conserved)[:int(cap)]
+        if rank_on:
+            ranked = sorted(enumerate(undated),
+                            key=lambda ia: _todo_rank_key(ia[1], ia[0]))
+            undated = [a for _, a in ranked[:int(cap)]]
+        else:
+            model = [a for a in undated if not a.get('_conserved')]
+            conserved = [a for a in undated if a.get('_conserved')]
+            undated = (model + conserved)[:int(cap)]
     parsed['action_items'] = dated + undated
     return parsed
 
