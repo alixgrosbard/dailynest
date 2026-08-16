@@ -2994,6 +2994,24 @@ class Database:
                         except sqlite3.OperationalError as e:
                             print(f"[DB Migration] {table}.{col} warning: {e}")
 
+            # Kid-pill write provenance (2026-08-16, Alembic 0034). WHO last
+            # wrote child_name: 'user' = a parent set it herself (Coming Up
+            # edit, tap-to-correct, SMS kid reply, admin hand-fix);
+            # 'machine' = an automated sweep. NULL = written before the
+            # column existed and is ELIGIBLE for the door-kid restamp
+            # cleanup — the opposite of 0027's unhide column, which reads
+            # NULL as user on purpose.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT kid_write_source FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE {table} ADD COLUMN kid_write_source TEXT")
+                        print(f"[DB Migration] Added kid_write_source column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.kid_write_source warning: {e}")
+
             # Critic historical-cleanup sweep (2026-06-13): a lightweight
             # per-row marker so the sweep reviews each renderable item ONCE
             # and the backlog drains across days. NULL = never reviewed by the
@@ -8435,9 +8453,13 @@ class Database:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None,
+                              horizon_days: int = None) -> list:
         """
-        Get all upcoming pending events for a user (next 60 days).
+        Get all upcoming pending events for a user (next 60 days by default;
+        `horizon_days` widens/narrows the window — the adaptive Coming Up
+        window passes 90 so the quiet-day walk-out has candidates past 60.
+        None keeps the legacy 60-day window byte-identically).
         Deduplicates events with similar titles on the same date, and filters
         out events for children the user has not added (unless they've added
         no children at all, in which case everything is kept).
@@ -8478,19 +8500,30 @@ class Database:
                 "     AND COALESCE(date_stripped, 0) = 1"
                 "     AND COALESCE(confirmed, 0) = 0"
                 "     AND created_at >= datetime('now', '-30 days'))")
+        # Window width: legacy '+61 days' (60-day horizon, exclusive upper
+        # bound) unless a caller passes horizon_days. Validated int from
+        # CODE, never user input — interpolating it keeps as_of the only
+        # bound value (see the comment below).
+        _days = 61
+        try:
+            if horizon_days:
+                _days = max(1, int(horizon_days)) + 1
+        except (TypeError, ValueError):
+            _days = 61
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             # Plain string concatenation, not an f-string -- _as_of is bound
             # ONLY via the `?` placeholders below. _undated_arm is a static,
             # flag-selected literal with no interpolated value of its own
-            # (test_as_of_is_not_interpolated_into_the_sql_text guards this).
+            # (test_as_of_is_not_interpolated_into_the_sql_text guards this),
+            # and _days is a code-validated integer, never request data.
             query = ("""SELECT * FROM pending_events
                    WHERE user_id = ?
                    AND ((start_time >= date(COALESCE(?, 'now'))
                          OR end_time >= date(COALESCE(?, 'now')))""" + _undated_arm + """)
                    AND (start_time IS NULL
-                        OR start_time < date(COALESCE(?, 'now'), '+61 days'))
+                        OR start_time < date(COALESCE(?, 'now'), '+""" + str(_days) + """ days'))
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""")
@@ -19627,8 +19660,12 @@ class Database:
         try:
             with self._connection() as conn:
                 for table in ('pending_events', 'action_items'):
+                    # kid_write_source='user': she texted the kid's name
+                    # herself, so the door-kid restamp sweep must never
+                    # undo it (0027 lesson, Alembic 0034).
                     cur = conn.execute(
-                        f"UPDATE {table} SET child_name = ? "
+                        f"UPDATE {table} SET child_name = ?, "
+                        f"kid_write_source = 'user' "
                         f"WHERE user_id = ? AND source_email_id = ? "
                         f"{'' if overwrite else blank_filter}",
                         (kid, user_id, source_email_id))

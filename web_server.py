@@ -5840,16 +5840,20 @@ def coming_up_correct_attribution(item_kind, item_id):
         if from_kid == new_child:
             return {'changed': False, 'reason': 'already this kid'}, 200
 
-        # Apply the UPDATE
+        # Apply the UPDATE. kid_write_source='user': this is the parent's
+        # own tap, and the door-kid restamp sweep must never undo it
+        # (0027 lesson, Alembic 0034).
         if item_kind == 'event':
             cur.execute(
-                "UPDATE pending_events SET child_name = ? "
+                "UPDATE pending_events SET child_name = ?, "
+                "kid_write_source = 'user' "
                 "WHERE event_id = ? AND user_id = ?",
                 (new_child, item_id, user_id),
             )
         else:
             cur.execute(
-                "UPDATE action_items SET child_name = ? "
+                "UPDATE action_items SET child_name = ?, "
+                "kid_write_source = 'user' "
                 "WHERE item_id = ? AND user_id = ?",
                 (new_child, item_id, user_id),
             )
@@ -5904,10 +5908,21 @@ def coming_up_edit(item_kind, item_id):
             return redirect(url_for('dashboard'))
         with db._connection() as conn:
             cur = conn.cursor()
+            # A DELIBERATE kid change stamps kid_write_source='user' so the
+            # door-kid restamp sweep never undoes it (0027 lesson, Alembic
+            # 0034). A title-only save leaves the stamp alone — re-saving
+            # the form must not freeze a machine guess as hers.
             cur.execute(
-                """UPDATE pending_events
+                "SELECT child_name FROM pending_events "
+                "WHERE event_id = ? AND user_id = ?", (item_id, user_id))
+            _prior = cur.fetchone()
+            _kid_changed = _prior is not None and (
+                (_prior[0] or '') != (child_name or ''))
+            _stamp_sql = ", kid_write_source = 'user'" if _kid_changed else ""
+            cur.execute(
+                f"""UPDATE pending_events
                    SET title = ?, start_time = ?, end_time = ?,
-                       child_name = ?, all_day = ?
+                       child_name = ?, all_day = ?{_stamp_sql}
                    WHERE event_id = ? AND user_id = ?""",
                 (title, start_time, end_time, child_name, all_day, item_id, user_id)
             )
@@ -5922,9 +5937,17 @@ def coming_up_edit(item_kind, item_id):
             return redirect(url_for('dashboard'))
         with db._connection() as conn:
             cur = conn.cursor()
+            # Same deliberate-change stamp as the event branch above.
             cur.execute(
-                """UPDATE action_items
-                   SET task = ?, deadline = ?, child_name = ?
+                "SELECT child_name FROM action_items "
+                "WHERE item_id = ? AND user_id = ?", (item_id, user_id))
+            _prior = cur.fetchone()
+            _kid_changed = _prior is not None and (
+                (_prior[0] or '') != (child_name or ''))
+            _stamp_sql = ", kid_write_source = 'user'" if _kid_changed else ""
+            cur.execute(
+                f"""UPDATE action_items
+                   SET task = ?, deadline = ?, child_name = ?{_stamp_sql}
                    WHERE item_id = ? AND user_id = ?""",
                 (task, deadline, child_name, item_id, user_id)
             )
@@ -31606,6 +31629,231 @@ def admin_clue_cleanup():
     }), 200
 
 
+def _door_kid_restamp_one_user(db, uid: str, email: str, execute: bool) -> dict:
+    """Run the clue door over ONE user's stored rows. Returns the diff.
+
+    Same door as parse time (clue_attribution.apply_to_item + teacher-memory
+    quotes for the row's full sender address). Skips kid_write_source='user'
+    rows — a parent's own fix is never touched. Skips rows where the door
+    would not change the stored name. Execute writes child_name +
+    door_kid_source + kid_write_source='machine' in one UPDATE scoped to
+    that row id."""
+    import sqlite3 as _sq
+    import clue_attribution as _clue
+    from attribution_rules import _registered_first_names
+    from attribution_signals import extract_sender_address
+
+    children = db.get_user_children(uid) or []
+    first_names = _registered_first_names(children)
+    changes, errors = [], []
+    examined = skipped_user = 0
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            # action_items has no source_sender column; both tables fall
+            # back to processed_emails.sender (the same table the quotes
+            # lookup joins) via the row's source_email_id.
+            cur.execute(
+                """SELECT e.event_id AS sid, e.title AS label,
+                          COALESCE(e.child_name,'') AS cur,
+                          COALESCE(e.description,'') AS descr,
+                          COALESCE(e.source_subject,'') AS subj,
+                          COALESCE(NULLIF(e.source_sender, ''),
+                                   (SELECT p.sender FROM processed_emails p
+                                     WHERE p.user_id = e.user_id
+                                       AND p.email_id = e.source_email_id
+                                     LIMIT 1),
+                                   '') AS sender,
+                          e.door_kid_source, e.kid_write_source,
+                          'event' AS kind
+                     FROM pending_events e
+                    WHERE e.user_id = ? AND e.dismissed_at IS NULL""",
+                (uid,))
+            ev_rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(
+                """SELECT a.item_id AS sid, a.task AS label,
+                          COALESCE(a.child_name,'') AS cur,
+                          '' AS descr,
+                          COALESCE(a.source_subject,'') AS subj,
+                          COALESCE((SELECT p.sender FROM processed_emails p
+                                     WHERE p.user_id = a.user_id
+                                       AND p.email_id = a.source_email_id
+                                     LIMIT 1),
+                                   '') AS sender,
+                          a.door_kid_source, a.kid_write_source,
+                          'action' AS kind
+                     FROM action_items a
+                    WHERE a.user_id = ? AND a.dismissed_at IS NULL""",
+                (uid,))
+            act_rows = [dict(r) for r in cur.fetchall()]
+    except Exception as e:  # noqa: BLE001
+        return {'user': email, 'error': f'query failed: {e}'}
+
+    quotes_cache: dict = {}
+    for row in ev_rows + act_rows:
+        examined += 1
+        if (row.get('kid_write_source') or '').strip().lower() == 'user':
+            skipped_user += 1
+            continue
+        kind = row['kind']
+        label = row.get('label') or ''
+        addr = extract_sender_address(row.get('sender') or '')
+        quotes = None
+        if addr:
+            if addr not in quotes_cache:
+                try:
+                    quotes_cache[addr] = db.list_sender_kid_quotes(uid, addr)
+                except Exception:  # noqa: BLE001 — fail-open, quotes optional
+                    quotes_cache[addr] = None
+            quotes = quotes_cache[addr]
+        it = {
+            'title': label if kind == 'event' else '',
+            'task': label if kind == 'action' else '',
+            'description': row.get('descr') or '',
+            'source_subject': row.get('subj') or '',
+            'child_name': row.get('cur') or '',
+            'child': row.get('cur') or '',
+            # Stored provenance rides in so the door's already-blank
+            # check works on rows a prior sweep blanked.
+            'door_kid_source': row.get('door_kid_source'),
+        }
+        try:
+            src = _clue.apply_to_item(it, children, first_names=first_names,
+                                      sender_quotes=quotes)
+        except Exception as e:  # noqa: BLE001 — fail-open, never crash a page
+            errors.append({'kind': kind, 'id': row['sid'], 'error': str(e)})
+            continue
+        if not src:
+            continue
+        new_kid = (it.get('child_name') or it.get('child') or '')
+        if new_kid == (row.get('cur') or ''):
+            # Provenance-only change (e.g. re-stamping an already-blank
+            # row). Not a name change; leave the row alone.
+            continue
+        entry = {
+            'kind': kind, 'id': row['sid'], 'title': label[:160],
+            'before': row.get('cur'), 'after': new_kid,
+            'door_source': it.get('door_kid_source') or src,
+        }
+        changes.append(entry)
+        if execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    table, idcol = (('pending_events', 'event_id')
+                                    if kind == 'event'
+                                    else ('action_items', 'item_id'))
+                    c.execute(
+                        f"""UPDATE {table}
+                               SET child_name = ?, door_kid_source = ?,
+                                   kid_write_source = 'machine'
+                             WHERE user_id = ? AND {idcol} = ?""",
+                        (new_kid, it.get('door_kid_source') or src,
+                         uid, row['sid']))
+                    conn.commit()
+            except Exception as e:  # noqa: BLE001
+                entry['error'] = str(e)
+    return {
+        'user': email,
+        'examined': examined,
+        'skipped_because_user': skipped_user,
+        'changed': len(changes),
+        'rows': changes,
+        'errors': errors,
+    }
+
+
+@app.route('/admin/door-kid-restamp')
+def admin_door_kid_restamp():
+    """Fleet cleanup: re-run the clue door over STORED rows.
+
+    The kid door (clue_attribution) is live for NEW mail; names already
+    stuck on old rows do not restamp themselves. This walks non-dismissed
+    pending_events + action_items, applies the SAME unique-clue-or-blank
+    rule as parse time (headline names, grade band, teacher-memory quotes
+    for the row's full sender address), and shows the diff first.
+
+    A parent's own fix (kid_write_source='user') is never touched. Every
+    write this makes stamps kid_write_source='machine' so our sweep is
+    forever distinguishable from her tap (0027 lesson). A parser-asserted
+    genuine Family stays (the door already does this). The response JSON
+    IS the revert record — no auto-undo.
+
+    Not /admin/clue-cleanup: that route is Meg/Becky drawers only and
+    writes with no machine stamp. Do not grow it.
+
+    Dry-run by default. Fail-closed on a missing/wrong ADMIN_KEY.
+
+      /admin/door-kid-restamp?key=...&user=a@b.com             -> dry, one household
+      /admin/door-kid-restamp?key=...&user=a@b.com&execute=1   -> write one household
+      /admin/door-kid-restamp?key=...&user=all                 -> dry, first page
+      /admin/door-kid-restamp?key=...&user=all&limit=25&resume_after=<email>
+          -> next page. Never a single unbounded fleet UPDATE.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    raw = (request.args.get('user') or request.args.get('email') or '').strip().lower()
+    if not raw:
+        return {'error': 'pass &user=<email> or &user=all'}, 400
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        limit = max(1, min(int(request.args.get('limit') or 25), 200))
+    except (TypeError, ValueError):
+        limit = 25
+    resume_after = (request.args.get('resume_after') or '').strip().lower()
+
+    import sqlite3 as _sq
+    db = Database()
+    targets = []
+    next_resume_after = None
+    if raw == 'all':
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT id, email FROM users
+                        WHERE COALESCE(is_active, 1) = 1
+                          AND lower(email) > ?
+                        ORDER BY lower(email)
+                        LIMIT ?""",
+                    (resume_after, limit))
+                targets = [(r['id'], (r['email'] or '').lower())
+                           for r in cur.fetchall()]
+        except Exception as e:  # noqa: BLE001
+            return {'error': f'user list failed: {e}'}, 500
+        if len(targets) == limit:
+            next_resume_after = targets[-1][1]
+    else:
+        user = db.get_user_by_email(raw)
+        if not user:
+            return {'error': f'no user for {raw}'}, 404
+        targets = [(user.get('id') or user.get('user_id'), raw)]
+
+    reports = [_door_kid_restamp_one_user(db, uid, email, execute)
+               for uid, email in targets]
+    out = {
+        'dry_run': not execute,
+        'execute': execute,
+        'users_processed': len(targets),
+        'reports': reports,
+        'note': ('dry run — this diff is the proposal; add &execute=1 to '
+                 'write (each write stamps kid_write_source=machine)'
+                 if not execute else
+                 'applied; this JSON is the revert record — keep it'),
+    }
+    if raw == 'all':
+        out['next_resume_after'] = next_resume_after
+        if next_resume_after:
+            out['note'] += (f"; more users remain — repeat with "
+                            f"&resume_after={next_resume_after}")
+    return jsonify(out), 200
+
+
 @app.route('/admin/unhide-item')
 def admin_unhide_item():
     """Generic single-row unhide — clears hidden_at on ONE event or action so a
@@ -31773,7 +32021,11 @@ def admin_edit_item():
             if 'description' in changes:
                 sets.append('description = ?'); vals.append(changes['description'])
             if 'child_name' in changes:
+                # A deliberate single-row hand-fix counts as 'user' (0027
+                # lesson, Alembic 0034): the door-kid restamp sweep must
+                # not undo a human's explicit correction.
                 sets.append('child_name = ?'); vals.append(changes['child_name'])
+                sets.append("kid_write_source = 'user'")
             vals.extend([uid, item_id])
             cur.execute(f"UPDATE pending_events SET {', '.join(sets)} "
                         "WHERE user_id=? AND event_id=?", vals)
@@ -31782,7 +32034,9 @@ def admin_edit_item():
             if 'title' in changes:
                 sets.append('task = ?'); vals.append(changes['title'])
             if 'child_name' in changes:
+                # Same deliberate hand-fix stamp as the event branch.
                 sets.append('child_name = ?'); vals.append(changes['child_name'])
+                sets.append("kid_write_source = 'user'")
             vals.extend([uid, item_id])
             cur.execute(f"UPDATE action_items SET {', '.join(sets)} "
                         "WHERE user_id=? AND item_id=?", vals)
@@ -40710,6 +40964,40 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
+    #   AI_REVIEW_REPLACES_HOLD — founder directive 2026-08-16 ("every
+    #     digest goes through an AI review... it's not parked for ME to
+    #     review"); LOOK AND FIX: numbered inventory so hide #7 takes
+    #     out a twin or a fake to-do (last-copy guard keeps one). A
+    #     calm opening over due-today money is STRIPPED and sent;
+    #     hold only if the strip fails or a serious problem remains.
+    #     The respec of PR 26's dropped
+    #     SEND_HOLD_CHECK_GATE.
+    #     A digest whose pre-render AI review COMPLETED CLEAN for this
+    #     send (positive evidence: the sender's
+    #     _presend_ai_review_completed marker — successful model call,
+    #     readable {"findings":[...]} verdict, ZERO unresolved findings)
+    #     skips the SEND_HOLD_FOR_REVIEW manual park and sends
+    #     immediately; the gate also consumes the review's leftover
+    #     findings on non-first sends (check_id 'presend_ai_review') so
+    #     unfixable findings alert instead of expiring in the stash.
+    #     Everything else still parks — brownout, crash, unreadable or
+    #     wrong-shape reply, a review that flagged a serious problem it
+    #     could not fix, gate disabled. 2.0 live families skip the daily
+    #     park (they already ran oneshot's check) and only park on a
+    #     2.0 severe verdict. Fail-closed to the hold.
+    #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
+    #     prerequisite of the marker path (no autofix pass, no marker,
+    #     ever). Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
+    #     a FIRST digest gets the pre-render review on the sentinel alone,
+    #     so that chain would report effective:false for a flag actively
+    #     skipping the park on new customers' first digests (the
+    #     INAPP_SMS_HANDOFF lesson — never chain a flag so the page reads
+    #     false for a live effect).
+    #     Companion env PRESEND_REVIEW_MODEL picks the reviewer model
+    #     (default claude-sonnet-4-6; claude-opus-4-7 for Chief-of-Staff-
+    #     grade review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
+    #     manual-review runbook at the 2.0 cutover.
+    ('AI_REVIEW_REPLACES_HOLD', 'bool', 'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
     #   ADULT_CONTENT_VETO_ENABLED — founder directive 2026-08-14: adult
     #     events, prescriptions and other non-kid content are ALL out of the
     #     digest, even when mislabeled with a kid pill. B4.8 pipeline pass
@@ -40821,6 +41109,25 @@ _KNOWN_FLAGS = (
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
+    #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
+    #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
+    #     Founder-first (oneshot_digest.ADAPTIVE_COMING_UP_ALLOWLIST; env
+    #     ADAPTIVE_COMING_UP_ACCOUNTS may only narrow). Typical briefing
+    #     stays at 60 days — NEVER 30 (Mason day-31 anchor). Quiet (raw
+    #     HTML < 40,000 bytes) walks the render to 90; a walk that would
+    #     exceed HARD_FIT_CEILING peels its own 61-90d rows first, so the
+    #     0-60 set always survives. A whale (over HARD_FIT_CEILING) runs
+    #     tier 1 ONLY of the existing never-clip ladder (farthest >14d
+    #     Looking-Ahead rows, camp reserve, honest signpost, school-
+    #     calendar days exempt); tiers 2-5 stay skipped; still over =
+    #     ship oversized, same as 2.0 today. Remember widens to 90d only
+    #     when the 0-60 store is thin. The safety gate is told the cutoff
+    #     actually used (unflagged gate-stamp fix rides with this ship)
+    #     and a deliberately trimmed pile never unfolded_source-holds.
+    #     Default OFF = byte-identical. SUNSET: retire once ON two clean
+    #     founder weeks with no "where did soccer go" reports, then widen
+    #     off the founder frozenset, then make this the only 2.0 path.
+    ('ADAPTIVE_COMING_UP_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

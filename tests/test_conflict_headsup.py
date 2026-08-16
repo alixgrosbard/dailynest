@@ -219,6 +219,28 @@ def test_fold_never_removes_the_last_copy():
     assert od._row_is_hidden(parsed['events'][0], 'event', flags) is False
 
 
+def test_hide_both_twins_keeps_one_copy():
+    """Two hide findings on the same title must not delete the event."""
+    import oneshot_digest as od
+    parsed = {'events': [
+        {'title': 'OWSC July Newsletter', 'child': 'Family'},
+        {'title': 'OWSC July Newsletter', 'child': 'Family'},
+    ], 'action_items': []}
+    flags = [
+        {'title': 'OWSC July Newsletter', 'cls': 'marketing',
+         'action': 'hide', 'severity': 'fixable', 'kind': 'event', 'idx': 0},
+        {'title': 'OWSC July Newsletter', 'cls': 'marketing',
+         'action': 'hide', 'severity': 'fixable', 'kind': 'event', 'idx': 1},
+    ]
+    od.apply_check_actions(parsed, flags)
+    hidden = sum(1 for e in parsed['events']
+                 if od._row_marked_hidden(e))
+    assert hidden == 1
+    assert od._row_marked_hidden(parsed['events'][0]) is True
+    assert od._row_marked_hidden(parsed['events'][1]) is False
+    assert od._row_is_hidden(parsed['events'][1], 'event', flags) is False
+
+
 def test_hide_resolves_to_one_row_not_every_same_title_row():
     import oneshot_digest as od
     parsed = {'events': [
