@@ -151,6 +151,22 @@ SHADOW_ALLOWLIST = frozenset({
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
+    # Added 2026-08-16 to make the 2.0 comparison RUNNABLE on the three
+    # worst 1.0 digests in the Aug 15 review (founder ask: "test those
+    # worst accounts and put them through 2.0"). Betty's Aug 15 digest
+    # carried 48 to-dos with Breck health enrollment repeated 11x; Andrea's
+    # carried 37 with one Family Link notice fanned into 13 rows; Grace's
+    # lede led with a shoe sale. See
+    # docs/SPEC_FRAGMENT_EXPLOSION_2026-08-16.md.
+    #
+    # Safe by the shadow path's own design: the 2.0 copy is emailed ONLY to
+    # the founder, subject-prefixed "[2.0 shadow - localpart]", and persists
+    # NOTHING to the customer's tables. Their real 1.0 digest is untouched,
+    # and nothing renders at all unless ONESHOT_SHADOW_ENABLED is on. These
+    # three are NOT added to LIVE_ALLOWLIST.
+    'bettyojones@gmail.com',
+    'andrea.mana2@gmail.com',
+    'grace.b.ormond@gmail.com',
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not

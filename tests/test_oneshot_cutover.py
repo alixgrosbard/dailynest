@@ -76,7 +76,24 @@ def test_live_allowlist_friendlies(monkeypatch):
     for em in oneshot_digest.LIVE_ALLOWLIST:
         assert oneshot_digest.user_on_live_path(em) is True
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
-    assert oneshot_digest.LIVE_ALLOWLIST == oneshot_digest.SHADOW_ALLOWLIST
+    # Shadow may be WIDER than live (2026-08-16: three accounts were added
+    # to shadow only, to make the 1.0-vs-2.0 comparison runnable on the
+    # worst Aug 15 digests). The two lists were equal until then, but that
+    # was coincidence, not an invariant. What IS load-bearing: every live
+    # account can also be shadowed, and widening shadow must never widen
+    # live.
+    assert oneshot_digest.LIVE_ALLOWLIST <= oneshot_digest.SHADOW_ALLOWLIST
+
+
+def test_comparison_accounts_are_shadow_only():
+    """The Aug 15 worst-digest accounts get a founder-only 2.0 shadow copy
+    and must NEVER be switched to the live 2.0 engine by this addition."""
+    for em in ('bettyojones@gmail.com', 'andrea.mana2@gmail.com',
+               'grace.b.ormond@gmail.com'):
+        assert em in oneshot_digest.SHADOW_ALLOWLIST
+        assert em not in oneshot_digest.LIVE_ALLOWLIST
+    # The live cohort stays exactly the five friendlies named 2026-08-15.
+    assert len(oneshot_digest.LIVE_ALLOWLIST) == 5
 
 
 def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
