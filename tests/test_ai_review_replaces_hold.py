@@ -280,6 +280,53 @@ def test_oneshot_live_helper_only_severe_blocks():
         {'_check_verdict': 'clean'}) is False
 
 
+def test_oneshot_lede_strip_does_not_park(monkeypatch):
+    """2.0: take out the calm sentence. Never park."""
+    import oneshot_digest as od
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [], 'coming_up': [], 'items_to_bring': [],
+        'action_items': [{
+            'task': 'Cancel KSD spot (fee $100)',
+            'deadline': '2026-08-16',
+        }],
+    }
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is True
+    assert 'quiet' not in (parsed.get('summary') or '').lower()
+    assert 'downtime' not in (parsed.get('summary') or '').lower()
+
+
+def test_oneshot_lede_strip_off_does_not_touch(monkeypatch):
+    import oneshot_digest as od
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [],
+        'action_items': [{'task': 'Fee $100', 'deadline': '2026-08-16'}],
+    }
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is False
+    assert 'quiet one' in parsed['summary']
+
+
+def test_oneshot_lede_strip_failed_does_not_hold(monkeypatch):
+    """If the sentence will not come out, 2.0 still does not park."""
+    import oneshot_digest as od
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setattr(gate, 'strip_calm_lede', lambda _pd: False)
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [],
+        'action_items': [{'task': 'Fee $100', 'deadline': '2026-08-16'}],
+    }
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is False
+    assert parsed.get('_check_verdict') is None
+    s = DigestSender(None, "https://dailynest.io", mock.MagicMock(),
+                     user_id="u-2")
+    s._oneshot_path = True
+    parsed['_check_verdict'] = 'clean'
+    assert s._oneshot_live_skips_manual_park(parsed) is True
+
+
 def test_flag_on_oneshot_shadow_still_parks(monkeypatch):
     """A 2.0 shadow is not a family send. No daily-skip."""
     monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')

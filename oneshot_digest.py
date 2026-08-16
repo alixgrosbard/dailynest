@@ -1506,11 +1506,65 @@ def apply_check_actions(parsed, flags):
             flag['_resolved'] = True
         elif action == 'hide':
             # Resolved onto this exact row so a same-title sibling is not
-            # hidden with it.
+            # hidden with it. A second hide of the same title in this
+            # run is refused — never let two hide findings delete the
+            # last copy (the newsletter-twin class).
+            kind = 'event' if row in events else 'action'
+            title = _item_title(row, kind)
+            already = False
+            for seq, k in ((events, 'event'), (actions, 'action')):
+                for other in seq:
+                    if other is row or not _row_marked_hidden(other):
+                        continue
+                    if title and _titles_match(_item_title(other, k), title):
+                        already = True
+                        break
+                if already:
+                    break
+            if already:
+                print('[check-rubric] hide skipped — would remove the last '
+                      f'copy of {title or "row"!r}')
+                # Mark resolved so a title-matched hide filter cannot
+                # still eat the survivor.
+                flag['_resolved'] = True
+                continue
             row['_check_hidden'] = flag.get('reason') or 'check flagged'
             flag['_resolved'] = True
         applied[action] = applied.get(action, 0) + 1
     return applied
+
+
+def maybe_strip_oneshot_lede(parsed, today_iso=None):
+    """2.0 janitor: if the opening says relax over money due today,
+    take that sentence out. Never parks. Flag-gated so OFF is
+    byte-identical. Hidden rows do not count as remaining urgent."""
+    try:
+        from digest_safety_gate import (
+            ai_review_replaces_hold_enabled, lede_contradicts_urgent,
+            strip_calm_lede)
+        if not ai_review_replaces_hold_enabled():
+            return False
+        visible = dict(parsed or {})
+        visible['events'] = [e for e in (visible.get('events') or [])
+                             if isinstance(e, dict) and not _row_marked_hidden(e)]
+        visible['coming_up'] = [e for e in (visible.get('coming_up') or [])
+                                if isinstance(e, dict) and not _row_marked_hidden(e)]
+        visible['action_items'] = [
+            a for a in (visible.get('action_items') or [])
+            if isinstance(a, dict) and not _row_marked_hidden(a)]
+        visible['items_to_bring'] = [
+            a for a in (visible.get('items_to_bring') or [])
+            if isinstance(a, dict) and not _row_marked_hidden(a)]
+        summary = (parsed or {}).get('summary') or ''
+        if not lede_contradicts_urgent(summary, visible, today=today_iso):
+            return False
+        ok = strip_calm_lede(parsed)
+        print('[oneshot] lede strip %s — sending' % (
+            'ok' if ok else 'failed, sending anyway'))
+        return ok
+    except Exception as e:
+        print(f'[oneshot] lede strip skipped: {e}')
+        return False
 
 
 def _item_title(item, kind):
@@ -2149,6 +2203,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
+        # Same janitor as 1.0 look-and-fix, no second AI: strip a calm
+        # opening over due-today money. Never parks a 2.0 send.
+        try:
+            maybe_strip_oneshot_lede(parsed, today_iso)
+        except Exception as _lede_e:
+            print(f'[oneshot] lede strip skipped (non-fatal): {_lede_e}')
 
         if persist:
             parsed = persist_parsed(
