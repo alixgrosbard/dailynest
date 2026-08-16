@@ -559,7 +559,7 @@ in the lists, not a shorter version of a longer inventory.
 
 Return STRICT JSON, nothing else, exactly this shape:
 {{
-  "summary": "2-3 warm, concrete sentences about what matters right now",
+  "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy downtime when a today-dated row exists",
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
@@ -607,7 +607,8 @@ Rules:
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
    screening or support groups, and civic/electoral content unless a
-   specific kid is directly involved.
+   specific kid is directly involved. Newsletter recap prose — no date,
+   no homework, no ask (RSVP, sign, pay, bring) — never becomes a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -630,7 +631,8 @@ Rules:
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it. Prefer the most recent, most complete version.
    Same-day picnic from two school emails (Welcome Picnic + Link Family
-   picnic) is one event. RSVP is a to-do, not a second calendar row.
+   picnic) is one event, and one newsletter naming the same picnic twice
+   is still ONE picnic. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
@@ -1264,6 +1266,8 @@ CHECK_ACTIONS = {
     'wrong_kid': 'relabel',        # clue_attribution door-blank
     'duplicate': 'fold',           # survivor renders, twin to Hidden footer
     'marketing': 'hide',           # Hidden footer, recoverable
+    'newsletter_prose': 'hide',    # recap prose minted as a row — hide,
+                                   # never undate-and-keep a fake task
     'adult': 'hide',
     'civic': 'hide',
     'stale': 'hide',
@@ -1284,11 +1288,16 @@ _CHECK_RUBRIC = (
     "  duplicate    — two rows are the same real-world event or task.\n"
     "                 Name the one that should survive in `keep`.\n"
     "  marketing    — a retailer/promotion, not the family's own activity.\n"
+    "  newsletter_prose — a row minted from newsletter recap prose: not a\n"
+    "                 dated event, not homework, not an ask (RSVP, reply,\n"
+    "                 sign, pay, bring). Use this class, not date_suspect —\n"
+    "                 prose is not a real task with a bad date.\n"
     "  adult        — adult-only programming: worship services, galas,\n"
     "                 fundraisers, staffing/nanny, parent-only groups.\n"
     "  civic        — electoral/municipal content with no kid hook.\n"
     "  stale        — already happened and nothing is left to do.\n"
-    "  date_suspect — the date looks invented or contradicts the source.\n"
+    "  date_suspect — a REAL event or task whose date looks invented or\n"
+    "                 contradicts the source.\n"
     "  dismissed_returning — parent already dismissed this.\n"
     "  systemic     — the briefing as a whole looks wrong (mass wrong-kid,\n"
     "                 mostly junk, empty when mail existed). Use sparingly.\n"
