@@ -878,14 +878,15 @@ def _finding_is_lede_hold(f):
 
 
 def _mark_leftover(f, *, park, action=None):
-    """Stamp a leftover finding so the gate can tell hide-miss from hold."""
+    """Stamp a leftover finding so the gate can tell hide-miss from hold.
+    Finding is a frozen dataclass — use object.__setattr__."""
     try:
-        f._park_for_review = bool(park)
+        object.__setattr__(f, '_park_for_review', bool(park))
     except Exception:
         pass
     if action is not None:
         try:
-            f.action = action
+            object.__setattr__(f, 'action', action)
         except Exception:
             pass
     return f

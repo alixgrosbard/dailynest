@@ -184,6 +184,18 @@ def _park_leftover_finding(msg='This briefing is for the wrong family.'):
     return gate._mark_leftover(f, park=True, action='hold')
 
 
+def test_mark_leftover_stamps_frozen_finding():
+    """Finding is frozen — a normal setattr is swallowed. The stamp
+    must still stick so hold leftovers park."""
+    f = _leftover_finding('This briefing is for the wrong family.')
+    gate._mark_leftover(f, park=True, action='hold')
+    assert getattr(f, '_park_for_review', False) is True
+    assert gate._leftover_parks_for_review(f) is True
+    g = _leftover_finding('Could not hide the picnic row.')
+    gate._mark_leftover(g, park=False, action='hide')
+    assert gate._leftover_parks_for_review(g) is False
+
+
 # ------------------------------------------------------------ flag readers
 
 def test_flag_default_off():
