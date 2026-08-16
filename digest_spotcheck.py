@@ -311,6 +311,14 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         raw = data.get("findings", []) if isinstance(data, dict) else []
     except Exception as e:
         print(f"[first-digest-review] could not parse for {user or '?'}: {e}")
+        # PARSE-FAILURE MARKER (2026-08-16, AI_REVIEW_REPLACES_HOLD): the
+        # model DID look at the digest but we could not read its verdict —
+        # callers that treat "reviewed" as permission to skip the manual-
+        # review park must not count this as a completed review. Same
+        # brownout lesson as call_failed: an unreadable reply is not a
+        # clean pass. Both call sites read usage with .get(), so the extra
+        # key is safe everywhere else.
+        usage["parse_failed"] = True
         return [], [], usage
 
     findings, verdicts = [], []

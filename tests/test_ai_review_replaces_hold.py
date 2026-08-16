@@ -1,0 +1,450 @@
+"""AI_REVIEW_REPLACES_HOLD (founder directive 2026-08-16): "I want every
+digest to go through an AI review. The system looks carefully at each one.
+It's not parked for ME to review."
+
+The respec of PR 26's dropped SEND_HOLD_CHECK_GATE. That gate read
+_check_flags, which only the 2.0 engine populates — on a 1.0 digest the
+field is empty, empty read as "clean", and the manual-review hold would
+have been silently disabled fleet-wide. This keys on POSITIVE EVIDENCE the
+pre-render AI review ran for THIS send.
+
+Pins:
+  - flag OFF (default) = byte-identical: the park fires even when the
+    reviewed marker is set, and the gate never consumes the stash on a
+    non-first send;
+  - flag ON + reviewed marker = the park is SKIPPED and the digest sends;
+  - flag ON + NO marker (review didn't run / brownout / crash) = the park
+    still fires — fail-CLOSED to the hold, never to an unreviewed send;
+  - the marker is stamped only after a successful model call with a
+    READABLE verdict (call_failed and parse_failed both leave it unset);
+  - on a non-first send the gate consumes the pre-render pass's leftover
+    findings (consume-only, no model call) re-tagged 'presend_ai_review'
+    so they alert instead of expiring silently in the stash;
+  - PRESEND_REVIEW_MODEL overrides the reviewer model for the pre-send
+    review only (default stays digest_spotcheck.REVIEW_MODEL).
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import uuid
+from datetime import timedelta
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import digest_safety_gate as gate
+from digest_qa_checks import Finding
+from digest_sender import DigestSender
+from digest_spotcheck import REVIEW_MODEL
+
+
+# ---------------------------------------------------------------- fakes
+
+class _FakeMsg:
+    def __init__(self, text, in_tok=1000, out_tok=200):
+        self.content = [type("B", (), {"text": text})()]
+        self.usage = type("U", (), {"input_tokens": in_tok,
+                                    "output_tokens": out_tok})()
+
+
+class _FakeClient:
+    """Stands in for anthropic.Anthropic(). Records every create() call."""
+    def __init__(self, text="", raise_exc=None):
+        self._text = text
+        self._raise = raise_exc
+        self.calls = []
+        self.messages = self
+
+    @property
+    def last_kwargs(self):
+        return self.calls[-1] if self.calls else None
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if self._raise:
+            raise self._raise
+        return _FakeMsg(self._text)
+
+
+_ONE_FINDING = ('{"findings": [{"message": '
+                '"The digest says the day is clear but Emma has a dated '
+                'soccer item in the inventory.", '
+                '"action": "flag_only", "kind": "event", '
+                '"title": "Soccer Practice", "kid": "Emma"}]}')
+
+
+# ---------------------------------------------------------------- fixtures
+
+@pytest.fixture
+def tmp():
+    d = tempfile.mkdtemp()
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _clean_env_and_stash(monkeypatch):
+    for var in ('SEND_HOLD_FOR_REVIEW_ENABLED', 'AI_REVIEW_REPLACES_HOLD',
+                'AI_REVIEW_ALL_DIGESTS_ENABLED',
+                'FIRST_DIGEST_AI_REVIEW_ENABLED',
+                'FIRST_DIGEST_AI_AUTOFIX_ENABLED',
+                'PRESEND_REVIEW_MODEL', 'DIGEST_GATE_STRICT'):
+        monkeypatch.delenv(var, raising=False)
+    with gate._FIRST_DIGEST_AI_STASH_LOCK:
+        gate._FIRST_DIGEST_AI_STASH.clear()
+    yield
+    with gate._FIRST_DIGEST_AI_STASH_LOCK:
+        gate._FIRST_DIGEST_AI_STASH.clear()
+
+
+@pytest.fixture
+def sent_emails(monkeypatch):
+    """Capture customer sends AND founder alerts (same idiom as
+    test_first_digest_ai_review.py)."""
+    sends, alerts = [], []
+
+    def fake_send(*a, **k):
+        sends.append({'args': a, 'kwargs': k})
+        return True
+
+    def fake_alert(subject, body, recipient=None):
+        alerts.append({'subject': subject, 'body': body})
+
+    import email_service
+    import notifications
+    monkeypatch.setattr(email_service, 'send_email', fake_send)
+    monkeypatch.setattr(notifications, 'send_alert_email', fake_alert)
+    return sends, alerts
+
+
+def _sender_with_real_db(tmp, email='parent@example.com', google_id='g-1'):
+    from database import Database
+    db = Database(db_path=os.path.join(tmp, 't.db'))
+    uid = db.create_user(email, google_id, 'Test Parent')
+    s = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                     database=db, user_id=uid)
+    return s, db, uid
+
+
+def _parsed(s):
+    near = (s._v2_now_local() + timedelta(days=2)).strftime('%Y-%m-%d')
+    return {
+        'summary': 'A quiet week ahead.',
+        'events': [
+            {'title': 'Soccer Practice', 'date': near, 'child': 'Emma'},
+        ],
+        'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+        'coming_up': [],
+    }
+
+
+def _sender_with_mock_db(first=False):
+    """The test_send_hold_review.py park harness."""
+    s = DigestSender(None, "https://dailynest.io", mock.MagicMock(),
+                     user_id="u-hold")
+    s.db.get_user.return_value = {'email': 'hold@example.com'}
+    s.db.create_held_digest.return_value = 77
+    s.db.get_user_digest_history.return_value = [] if first else [{'id': 1}]
+    s.db.list_held_digests.return_value = []
+    return s
+
+
+PARSED_MOCK = {'summary': 'x', 'events': [
+    {'title': 'Swim meet', 'date': '2026-08-20', 'child': 'Lucie'}],
+    'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
+    'reminders': [], 'coming_up': []}
+
+
+def _leftover_finding(msg='Wrong kid on the picnic row.'):
+    return Finding(check_id='first_digest_ai_review', layer='pre_send',
+                   severity='major', message=msg, user='u@example.com',
+                   bucket='novel', can_pre_send=True)
+
+
+# ------------------------------------------------------------ flag readers
+
+def test_flag_default_off():
+    assert gate.ai_review_replaces_hold_enabled() is False
+
+
+@pytest.mark.parametrize('v', ['1', 'true', 'yes', 'on'])
+def test_flag_truthy(monkeypatch, v):
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', v)
+    assert gate.ai_review_replaces_hold_enabled() is True
+
+
+@pytest.mark.parametrize('v', ['0', 'false', 'no', 'off', ''])
+def test_flag_falsy(monkeypatch, v):
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', v)
+    assert gate.ai_review_replaces_hold_enabled() is False
+
+
+def test_presend_review_model_default():
+    assert gate.presend_review_model() == REVIEW_MODEL
+
+
+def test_presend_review_model_override(monkeypatch):
+    monkeypatch.setenv('PRESEND_REVIEW_MODEL', 'claude-opus-4-7')
+    assert gate.presend_review_model() == 'claude-opus-4-7'
+
+
+# ------------------------------------------- park interplay (send-hold)
+
+def test_flag_off_marker_set_still_parks(monkeypatch):
+    """OFF = byte-identical: even a reviewed digest parks."""
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    s = _sender_with_mock_db()
+    s._presend_ai_review_completed = True
+    result = s.generate_and_send(['hold@example.com'], PARSED_MOCK, 3)
+    assert result is True
+    assert s.db.create_held_digest.called
+
+
+def test_flag_on_no_marker_still_parks(monkeypatch):
+    """Fail-CLOSED: no evidence the review ran -> the human hold stays."""
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s = _sender_with_mock_db()
+    result = s.generate_and_send(['hold@example.com'], PARSED_MOCK, 3)
+    assert result is True
+    assert s.db.create_held_digest.called
+
+
+def test_flag_on_reviewed_skips_park_and_sends(tmp, monkeypatch, sent_emails):
+    """ON + reviewed marker: no park, the digest sends immediately."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    s._presend_ai_review_completed = True
+    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+
+
+def test_flag_on_reviewed_but_hold_flag_off_sends_normally(
+        tmp, monkeypatch, sent_emails):
+    """SEND_HOLD off entirely: the skip logic is inert, normal send."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    s._presend_ai_review_completed = True
+    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
+    assert result is True
+    assert len(sends) == 1
+
+
+# ------------------------------------------------- marker stamping rules
+
+def _run_prerender(tmp, monkeypatch, client):
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: client)
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='parent@example.com')
+    return s, db, uid
+
+
+def test_marker_set_on_clean_review(tmp, monkeypatch):
+    s, db, uid = _run_prerender(tmp, monkeypatch,
+                                _FakeClient('{"findings": []}'))
+    assert getattr(s, '_presend_ai_review_completed', False) is True
+    # The stash was written (empty leftovers = ran clean).
+    with gate._FIRST_DIGEST_AI_STASH_LOCK:
+        assert uid in gate._FIRST_DIGEST_AI_STASH
+
+
+def test_marker_set_when_findings_exist(tmp, monkeypatch):
+    """Findings do not block the marker — the review RAN; the gate handles
+    what it found."""
+    s, db, uid = _run_prerender(tmp, monkeypatch, _FakeClient(_ONE_FINDING))
+    assert getattr(s, '_presend_ai_review_completed', False) is True
+
+
+def test_marker_not_set_on_call_failure(tmp, monkeypatch):
+    """Brownout: no model verdict = not reviewed = the digest will park."""
+    s, db, uid = _run_prerender(
+        tmp, monkeypatch, _FakeClient(raise_exc=RuntimeError('spend cap')))
+    assert getattr(s, '_presend_ai_review_completed', False) is False
+
+
+def test_marker_not_set_on_unreadable_verdict(tmp, monkeypatch):
+    """The model replied but we could not read what it found — that is not
+    a completed review (parse_failed marker from digest_spotcheck)."""
+    s, db, uid = _run_prerender(
+        tmp, monkeypatch, _FakeClient('utter garbage, not JSON'))
+    assert getattr(s, '_presend_ai_review_completed', False) is False
+
+
+def test_marker_not_set_when_no_client(tmp, monkeypatch):
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: None)
+    s, db, uid = _sender_with_real_db(tmp)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, _parsed(s), 3, user_email='parent@example.com')
+    assert getattr(s, '_presend_ai_review_completed', False) is False
+
+
+def test_model_override_reaches_the_call(tmp, monkeypatch):
+    monkeypatch.setenv('PRESEND_REVIEW_MODEL', 'claude-opus-4-7')
+    client = _FakeClient('{"findings": []}')
+    _run_prerender(tmp, monkeypatch, client)
+    assert client.last_kwargs['model'] == 'claude-opus-4-7'
+    # Opus-class models must not receive the temperature kwarg.
+    assert 'temperature' not in client.last_kwargs
+
+
+def test_model_default_reaches_the_call(tmp, monkeypatch):
+    client = _FakeClient('{"findings": []}')
+    _run_prerender(tmp, monkeypatch, client)
+    assert client.last_kwargs['model'] == REVIEW_MODEL
+
+
+# ------------------------------- gate consumption on NON-first sends
+
+def test_leftovers_flow_to_gate_on_regular_send(tmp, monkeypatch,
+                                                sent_emails):
+    """Flag ON: stashed leftovers surface as majors (send + alert in the
+    win-back default) re-tagged 'presend_ai_review'."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    gate.stash_first_digest_ai_findings(
+        uid, [_leftover_finding('Wrong kid on the picnic row.')])
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+        subject='Today', parsed_data=_parsed(s),
+        recipients=['parent@example.com'])
+    assert result['action'] == 'send'
+    ids = [f.check_id for f in result['findings']]
+    assert 'presend_ai_review' in ids
+    assert 'first_digest_ai_review' not in ids
+    assert len(alerts) == 1
+    assert 'Wrong kid on the picnic row.' in alerts[0]['body']
+    # Consumed: the stash entry is gone.
+    with gate._FIRST_DIGEST_AI_STASH_LOCK:
+        assert uid not in gate._FIRST_DIGEST_AI_STASH
+
+
+def test_leftovers_hold_under_strict(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    gate.stash_first_digest_ai_findings(uid, [_leftover_finding()])
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+        subject='Today', parsed_data=_parsed(s),
+        recipients=['parent@example.com'])
+    assert result['action'] == 'hold'
+
+
+def test_clean_stash_consumed_no_alert(tmp, monkeypatch, sent_emails):
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    gate.stash_first_digest_ai_findings(uid, [])
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+        subject='Today', parsed_data=_parsed(s),
+        recipients=['parent@example.com'])
+    assert result['action'] == 'send'
+    assert alerts == []
+    with gate._FIRST_DIGEST_AI_STASH_LOCK:
+        assert uid not in gate._FIRST_DIGEST_AI_STASH
+
+
+def test_flag_off_stash_not_consumed_on_regular_send(tmp, monkeypatch,
+                                                     sent_emails):
+    """OFF = byte-identical: the pre-2026-08-16 behavior (stash ignored on
+    non-first sends) is preserved."""
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_real_db(tmp)
+    gate.stash_first_digest_ai_findings(uid, [_leftover_finding()])
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+        subject='Today', parsed_data=_parsed(s),
+        recipients=['parent@example.com'])
+    assert result['action'] == 'send'
+    assert 'presend_ai_review' not in [f.check_id for f in result['findings']]
+    assert alerts == []
+    with gate._FIRST_DIGEST_AI_STASH_LOCK:
+        assert uid in gate._FIRST_DIGEST_AI_STASH
+
+
+def test_first_digest_branch_unchanged(tmp, monkeypatch, sent_emails):
+    """A FIRST digest still consumes via the first-digest branch (its own
+    check_id and wording), never the presend one."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    gate.stash_first_digest_ai_findings(uid, [_leftover_finding()])
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<div>digest</div>', text_body='digest',
+        subject='Today', parsed_data=_parsed(s),
+        recipients=['parent@example.com'],
+        trigger_source=gate.FIRST_DIGEST_SENTINEL)
+    ids = [f.check_id for f in result['findings']]
+    assert 'first_digest_ai_review' in ids
+    assert 'presend_ai_review' not in ids
+
+
+# ------------------------------------------------ end-to-end (reviewed)
+
+def test_end_to_end_reviewed_clean_sends_without_park(tmp, monkeypatch,
+                                                      sent_emails):
+    """The full loop main.py drives: pre-render review runs clean ->
+    marker stamped -> gate consumes the empty stash -> park skipped ->
+    customer send goes out. Zero human involvement."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: _FakeClient('{"findings": []}'))
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    assert gate.should_run_pre_render_review(None) is True
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='parent@example.com')
+    result = s.generate_and_send(['parent@example.com'], parsed, 3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+
+
+def test_end_to_end_brownout_parks(tmp, monkeypatch, sent_emails):
+    """The review could not run -> the digest parks for the human,
+    exactly the pre-flag behavior. Nothing ships unreviewed."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    monkeypatch.setattr(
+        gate, '_build_first_digest_review_client',
+        lambda: _FakeClient(raise_exc=RuntimeError('spend cap')))
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='parent@example.com')
+    result = s.generate_and_send(['parent@example.com'], parsed, 3)
+    assert result is True          # the run completes (parked, not failed)
+    assert sends == []             # nothing shipped to the customer
+    held = db.list_held_digests(status='held', limit=10)
+    assert len(held) == 1
+    assert str(held[0].get('reasons') or '').startswith('manual_review_hold')

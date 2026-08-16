@@ -4218,7 +4218,42 @@ class DigestSender:
         try:
             _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
                       or '').strip().lower() in ('1', 'true', 'yes', 'on')
-            if _sh_on and not dry_run and self.db and self.user_id:
+            # AI-REVIEWED SKIP (AI_REVIEW_REPLACES_HOLD, default OFF;
+            # founder directive 2026-08-16: "every digest goes through an
+            # AI review... it's not parked for ME to review"). When the
+            # pre-render AI review COMPLETED for this send (positive
+            # evidence: _presend_ai_review_completed, stamped by
+            # digest_safety_gate.run_first_digest_review_with_autofix only
+            # after a successful model call with a readable verdict), the
+            # manual-review park is skipped and the digest sends now — the
+            # gate above already held/alerted on anything the review could
+            # not fix. A send with NO marker (review flags off, brownout,
+            # crash, unreadable reply, direct DigestSender callers that
+            # bypass main.py) still parks: fail-CLOSED to the hold, never
+            # to an unreviewed send. This keys on evidence the review RAN
+            # for THIS send — the respec of PR 26's dropped
+            # SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
+            # emptiness looked like "clean" and would have disabled the
+            # hold fleet-wide.
+            _sh_ai_reviewed = False
+            if _sh_on and not dry_run:
+                try:
+                    import digest_safety_gate as _sh_dsg
+                    _sh_ai_reviewed = (
+                        _sh_dsg.ai_review_replaces_hold_enabled()
+                        and bool(getattr(
+                            self, '_presend_ai_review_completed', False)))
+                except Exception as _sh_ai_err:  # noqa: BLE001
+                    # Fail closed to the hold — never to an unreviewed send.
+                    print(f"[send-hold] AI-reviewed check failed closed to "
+                          f"the hold (non-fatal): {_sh_ai_err}")
+                    _sh_ai_reviewed = False
+                if _sh_ai_reviewed:
+                    print(f"[send-hold] AI pre-send review completed for "
+                          f"user {self.user_id} — manual-review park "
+                          "skipped, sending now")
+            if (_sh_on and not _sh_ai_reviewed and not dry_run
+                    and self.db and self.user_id):
                 import json as _sh_json
                 _sh_first = bool(getattr(
                     self, '_first_digest_gate_trigger_source', None)) or \

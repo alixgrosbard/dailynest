@@ -26,6 +26,20 @@ still goes out and a second email says it was unreviewed. Queue:
 time(ish) — the hold is a review window, never a dam. Silence is the
 defect the doorbell exists to close.
 
+**AI reviewer of record (founder directive 2026-08-16, flag
+`AI_REVIEW_REPLACES_HOLD`):** the hold is not a queue for the founder.
+With `AI_REVIEW_ALL_DIGESTS_ENABLED` + both first-digest AI flags on,
+every digest gets the pre-render AI review + autofix
+(`digest_safety_gate.run_first_digest_review_with_autofix`) before it
+renders; with `AI_REVIEW_REPLACES_HOLD` also on, a digest whose review
+COMPLETED (successful model call, readable verdict) skips the park and
+sends immediately — the gate already held/alerted on anything the review
+could not fix. The doorbell then rings ONLY for digests the AI could not
+review (brownout, crash, unreadable reply): those still park and follow
+this runbook. Model: `PRESEND_REVIEW_MODEL` env (default
+`claude-sonnet-4-6`; set `claude-opus-4-7` for Chief-of-Staff-grade
+review — the founder's ask).
+
 ## Cycle (per send wave; the big waves are ~09:00–14:00 UTC and 23:00 UTC)
 
 ### Wave 1 — item review BEFORE the wave (fleet-wide, agents + supervisor)

@@ -40710,6 +40710,25 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
+    #   AI_REVIEW_REPLACES_HOLD — founder directive 2026-08-16 ("every
+    #     digest goes through an AI review... it's not parked for ME to
+    #     review"); the respec of PR 26's dropped SEND_HOLD_CHECK_GATE.
+    #     A digest whose pre-render AI review COMPLETED for this send
+    #     (positive evidence: the sender's _presend_ai_review_completed
+    #     marker — successful model call, readable verdict) skips the
+    #     SEND_HOLD_FOR_REVIEW manual park and sends immediately; the gate
+    #     also consumes the review's leftover findings on non-first sends
+    #     (check_id 'presend_ai_review') so unfixable findings alert
+    #     instead of expiring in the stash. Unreviewable sends (brownout,
+    #     crash, unreadable reply) still park — fail-closed to the hold.
+    #     CHAINED to AI_REVIEW_ALL_DIGESTS_ENABLED (itself chained to the
+    #     two first-digest AI flags): without the review pass no marker is
+    #     ever stamped, so this is honestly inert while that chain is dark.
+    #     Companion env PRESEND_REVIEW_MODEL picks the reviewer model
+    #     (default claude-sonnet-4-6; claude-opus-4-7 for Chief-of-Staff-
+    #     grade review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
+    #     manual-review runbook at the 2.0 cutover.
+    ('AI_REVIEW_REPLACES_HOLD', 'bool', 'AI_REVIEW_ALL_DIGESTS_ENABLED'),
     #   ADULT_CONTENT_VETO_ENABLED — founder directive 2026-08-14: adult
     #     events, prescriptions and other non-kid content are ALL out of the
     #     digest, even when mislabeled with a kid pill. B4.8 pipeline pass
