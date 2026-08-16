@@ -6,6 +6,21 @@
 
 A Gmail-powered "school inbox digest" for working parents (kids 5-12). Connects to a parent's Gmail, scans for school/activity emails, uses Claude to extract events + action items + flag what matters, and sends a clean daily summary email. Subscription: $240/year ($20/month billed annually, or $24/month), **30-day free trial** (was 14; changed 2026-07-30, single source of truth is `billing.TRIAL_DAYS`). One plan covers both parents' inboxes — the separate household tier was retired 2026-07-29. Audience: suburban moms in NYC/LA/DC. Live at **dailynest.io**.
 
+## How Alix asks for things
+
+**"ELI5" means "explain like I'm 5."** When Alix writes ELI5 (or "explain
+like I'm 5"), drop every technical term and explain it the way you would
+to a smart person who does not write code: short sentences, a concrete
+everyday comparison, and then why it matters to her or to a customer. No
+file paths, no function names, no jargon smuggled in behind a comma. She
+uses it a lot and it is a real request, not a softener — if the answer
+still contains words like "fixture", "regression" or "the render path",
+it has not been done.
+
+This sits alongside the standing preference in her global
+`~/.claude/CLAUDE.md`: plain non-technical language by default, no
+placeholder data ever. ELI5 is the stronger form of that.
+
 ## Brand
 
 **Always follow `static/brand/BRAND.md`.** It's the source of truth for colors, typography, logos, and voice.
