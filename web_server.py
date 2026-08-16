@@ -34949,6 +34949,67 @@ def admin_set_grandfathered(email):
     }
 
 
+@app.route('/admin/set-display-name/<email>')
+def admin_set_display_name(email):
+    """Fix a customer's stored name on their behalf. users.display_name is
+    copied verbatim from Google's OAuth profile at signup, falling back to
+    the raw email localpart when Google returns no name (auth.py) — and
+    there is no customer-facing Settings field and was no admin surface to
+    correct it afterward. The stored value feeds EVERY greeting: the digest
+    hero ("Good evening, Ypearse"), the AI narrative prompt ("Address them
+    as 'ypearse'"), the drips and lifecycle emails. Anchor (2026-08-16):
+    ypearse@gmail.com signed up with no Google profile name, so the digest
+    greeted the raw localpart.
+
+    Dry-run by default; &execute=1 applies. `name` is the full display name
+    (first name is enough — every greeting surface takes the first token).
+
+    Usage:
+      /admin/set-display-name/ypearse@x.com?key=$ADMIN_KEY&name=Yvonne             -> dry run
+      /admin/set-display-name/ypearse@x.com?key=$ADMIN_KEY&name=Yvonne&execute=1   -> apply
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+
+    name = (request.args.get('name') or '').strip()
+    if not name:
+        return {'error': 'missing required param: name'}, 400
+    if len(name) > 80:
+        return {'error': 'name too long (80 chars max)'}, 400
+
+    execute = request.args.get('execute') in ('1', 'true', 'yes', 'on')
+    before = user.get('display_name') or ''
+    # What the digest greeting will actually render (first token).
+    greeting_first = name.split()[0]
+
+    if not execute:
+        return {
+            'dry_run': True,
+            'user_email': email,
+            'before_display_name': before,
+            'would_set_to': name,
+            'greeting_would_read': f'Good morning, {greeting_first}',
+            'note': 'add &execute=1 to apply',
+        }
+
+    db.update_user(user['id'], display_name=name)
+    after = db.get_user_by_email(email)
+    return {
+        'status': 'ok',
+        'user_email': email,
+        'before_display_name': before,
+        'after_display_name': after.get('display_name'),
+        'greeting_now_reads': f'Good morning, {greeting_first}',
+    }
+
+
 def _grade_ask_kid_rows(user_id: str, children: list, base_url: str,
                         ts: int = None) -> list:
     """Signed 'ask'-mode link rows for each kid MISSING a grade — the
