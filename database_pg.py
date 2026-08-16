@@ -48,6 +48,11 @@ from database import (
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
     _dedup_scope_asymmetry_blocks,
+    # DEDUP_REVIVE_BLANK_VISIBLE (2026-08-16): same one-predicate rule for
+    # the visible-twin unconfirm — imported by name, never re-implemented.
+    # The orchestrator is placeholder-parameterized (pass '%s' here).
+    _dedup_revive_blank_unconfirms,
+    _maybe_unconfirm_blank_survivor,
     _extract_payment_amount,
     _action_tasks_are_similar,
     _derive_camp_from_programs,
@@ -1622,6 +1627,12 @@ class PostgresDatabase:
                             f"dropped drifted copy dated {date_part} "
                             f"(email={source_email_id})"
                         )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's rescan-drift fold.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source, placeholder='%s')
                         return row['event_id']
 
         # Dedupe: fuzzy-similar event already exists for this user/date.
@@ -1666,6 +1677,12 @@ class PostgresDatabase:
                                 f"UPDATE pending_events SET {set_clause} WHERE event_id = %s",
                                 list(updates.values()) + [row['event_id']]
                             )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's same-date fold.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source, placeholder='%s')
                         return row['event_id']
 
         try:
@@ -2314,6 +2331,12 @@ class PostgresDatabase:
                             f"item_id={row['item_id']} - returning "
                             f"existing to prevent reminder-spam dups"
                         )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's exact-twin stage.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'action_items', 'item_id',
+                            row['item_id'], _new_set, door_kid_source,
+                            placeholder='%s')
                         return row['item_id']
 
             # Stage 2c — amount-signature dedup.
@@ -2356,6 +2379,12 @@ class PostgresDatabase:
                                 f"existing item_id={row['item_id']} "
                                 f"(task={row['task']!r}) - returning existing"
                             )
+                            # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                            # database.py's exact-twin stage.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source,
+                                placeholder='%s')
                             return row['item_id']
 
             # Stage 2 — fuzzy word-overlap dedup.
@@ -2402,6 +2431,12 @@ class PostgresDatabase:
                                 f"{existing_task!r}, deadline={date_part}) "
                                 f"- returning existing to preserve dismiss"
                             )
+                            # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                            # database.py's exact-twin stage.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source,
+                                placeholder='%s')
                             return row['item_id']
 
             # THE UNDATED-MINT INVARIANT, durable half — the Postgres twin of

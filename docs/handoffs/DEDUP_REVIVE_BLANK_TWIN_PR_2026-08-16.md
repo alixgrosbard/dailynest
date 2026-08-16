@@ -1,6 +1,11 @@
 # Draft PR: unlabeled item must not keep a guessed name alive
 
-**Status:** draft spec. Not built. Flag stays OFF until Alix flips.
+**Status:** BUILT + tested 2026-08-16 (this PR). Flag stays OFF until Alix
+flips. One implementation note: instead of widening every fold's SELECT, the
+shared orchestrator (`database._maybe_unconfirm_blank_survivor`) re-SELECTs
+the survivor row itself (`SELECT *`), so a not-yet-migrated
+`kid_write_source` column can't break a fold — the missing key reads as
+"not a user write", exactly as specified below.
 **Charter:** `docs/HOLISTIC_DIGEST_QUALITY_PLAN_2026-08-13.md` §5 / §11.5
 **Flag name:** `DEDUP_REVIVE_BLANK_VISIBLE`
 **Why this is the riskiest change:** it is the only one that **takes a
