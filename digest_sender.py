@@ -5304,7 +5304,17 @@ class DigestSender:
         # 2026" off the server-UTC clock at a 22:04 ET Thursday send while
         # the HTML narrative anchored Thursday. One user-tz anchor.
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
-        _text_intro = parsed_data.get('summary', 'No updates today.')
+        # Salutation strip (2026-08-16, ypearse): the AI summary can open
+        # "Hey ypearse, ..." with whatever string sits in users.display_name
+        # (here: the raw email localpart Google gave us no name to replace).
+        # The HTML narrative has stripped that prefix since the co-parent
+        # override shipped (_strip_salutation at the narrative site); the
+        # text/plain intro shipped it verbatim. Same helper, same class of
+        # change. A summary that was ONLY a salutation falls back to the
+        # existing default line.
+        _text_intro = (_strip_salutation(
+            parsed_data.get('summary', 'No updates today.'))
+            or 'No updates today.')
         if _summary_truncation_guard_enabled() and _text_intro:
             try:
                 _txt_clean = _drop_trailing_incomplete_sentence(_text_intro)
@@ -23929,7 +23939,20 @@ class DigestSender:
                         _ph_summary = _ph_clean
                 except Exception:
                     pass
-            preheader = preheader_clean(_ph_summary, 120)
+            # Salutation strip (2026-08-16, ypearse): this branch is the
+            # inbox-preview snippet — it sits NEXT TO the subject in the mail
+            # client's list view. The AI summary opens with "Hey <stored
+            # name>, ..." and for an account whose display_name is junk (the
+            # raw email localpart when Google's profile carried no name) the
+            # customer's inbox literally previewed "Hey ypearse, the big news
+            # today is..." (real sends, 2026-08-11/12). The HTML narrative has
+            # stripped this prefix since the co-parent override shipped;
+            # extend the SAME helper to the preheader. Pick/complete-only
+            # (same no-flag precedent as FIX 2a above — it can only improve).
+            # A summary that was ONLY a salutation falls through to the
+            # greeting fallback below.
+            preheader = (preheader_clean(_strip_salutation(_ph_summary), 120)
+                         or self._v2_greeting())
         else:
             preheader = self._v2_greeting()
 
