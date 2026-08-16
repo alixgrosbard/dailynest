@@ -1341,7 +1341,8 @@ def source_day(item, kind) -> str:
     return str(val or '')[:10]
 
 
-def check_unfolded_source(html, parsed_data=None, render_horizon_date=None):
+def check_unfolded_source(html, parsed_data=None, render_horizon_date=None,
+                          final_trim_dates=None):
     """MAJOR: >=6 rows from the SAME source email on the SAME day that didn't
     fold — the scheduling-thread / camp-guide over-extraction signature.
     A group whose fold marker appears in the rendered HTML DID fold/group
@@ -1351,7 +1352,7 @@ def check_unfolded_source(html, parsed_data=None, render_horizon_date=None):
     and the General School pile grouping stamp it too) and is exempt.
     Keying is shared with the fold via source_identity/source_day.
 
-    The rendered==0 fallback has FOUR exemptions before a zero-rendered pile
+    The rendered==0 fallback has FIVE exemptions before a zero-rendered pile
     counts as an un-instrumented explosion (each is a legitimate reason the
     rows left no rendered trace for THIS (src, date), so the raw data count
     would be a false wall):
@@ -1369,7 +1370,15 @@ def check_unfolded_source(html, parsed_data=None, render_horizon_date=None):
           and exemptions (a)/(b)/(c) found no trace). A genuine explosion
           beyond horizon becomes holdable when its date enters the horizon AND
           it actually renders a wall — the visible-wall path (rendered >=
-          threshold) still guards that day."""
+          threshold) still guards that day;
+      (e) the group's DATE is in final_trim_dates — the adaptive 2.0 render
+          (ADAPTIVE_COMING_UP_ENABLED) DELIBERATELY trimmed rows on that day
+          (tier-1 whale trim behind the dn-final-trim signpost, or the
+          quiet-walk 61-90d peel). The rows live on in the durable store and
+          re-enter as their dates approach; an intentional, signposted trim
+          must not park the whole send (plan hide-invariant #2). Only the
+          adaptive 2.0 path ever populates this set, so 1.0 holds are
+          unchanged."""
     pd = parsed_data or {}
     groups = {}
     for key, kind in (('events', 'event'), ('action_items', 'action')):
@@ -1424,6 +1433,12 @@ def check_unfolded_source(html, parsed_data=None, render_horizon_date=None):
         # cutoff is exempt. A date == cutoff (boundary day) still renders, so it
         # is NOT exempt here and stays subject to the fallback below.
         if render_horizon_date and date and date > render_horizon_date:
+            continue
+        # Exemption (e) — DELIBERATE SIGNPOSTED TRIM (adaptive 2.0). The
+        # render removed this day's rows on purpose (recoverable, and the
+        # tier-1 path signposted them); zero rendered is the trim working,
+        # not a wall.
+        if final_trim_dates and date in final_trim_dates:
             continue
         # No rendered trace at all (or no html). A pile the pipeline HID leaves a
         # hide record on its rows (hidden_at) — that explains the empty render and
@@ -1555,14 +1570,17 @@ _ALL_CHECKS = (
 )
 
 
-def run_checks(html, parsed_data, render_horizon_date=None):
+def run_checks(html, parsed_data, render_horizon_date=None,
+               final_trim_dates=None):
     """Run every deterministic check against the final rendered HTML + the
     structured row data. Each check fails open individually; the whole run
     is timeboxed to ~200ms (remaining checks skipped past the deadline).
 
-    render_horizon_date (today + DIGEST_RENDER_HORIZON_DAYS, from the caller)
-    is forwarded only to check_unfolded_source, which needs it for exemption
-    (d) — a beyond-horizon pile renders zero rows by design."""
+    render_horizon_date (today + the cutoff the render ACTUALLY used, from
+    the caller) is forwarded only to check_unfolded_source, which needs it
+    for exemption (d) — a beyond-horizon pile renders zero rows by design.
+    final_trim_dates (adaptive 2.0 only) likewise feeds only that check's
+    exemption (e) — a deliberately trimmed pile is not a wall."""
     findings = []
     t0 = time.monotonic()
     for check in _ALL_CHECKS:
@@ -1574,7 +1592,8 @@ def run_checks(html, parsed_data, render_horizon_date=None):
             if check is check_unfolded_source:
                 findings.extend(check(
                     html, parsed_data,
-                    render_horizon_date=render_horizon_date) or [])
+                    render_horizon_date=render_horizon_date,
+                    final_trim_dates=final_trim_dates) or [])
             else:
                 findings.extend(check(html, parsed_data) or [])
         except Exception as e:
@@ -1714,7 +1733,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      subject=None, parsed_data=None, recipients=None,
                      base_url='https://dailynest.io',
                      rendered_op_row_count=None, rendered_count_available=False,
-                     render_horizon_date=None, trigger_source=None):
+                     render_horizon_date=None, trigger_source=None,
+                     final_trim_dates=None):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
@@ -1755,9 +1775,14 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # 2-arg run_checks (tests monkeypatch it with `lambda html, pd`) by
         # falling back to the positional form — the horizon only feeds
         # check_unfolded_source's exemption (d), never a hold decision.
+        # final_trim_dates (2026-08-16, adaptive 2.0): dates the render
+        # DELIBERATELY trimmed (tier-1 whale trim / quiet-walk peel) —
+        # feeds only check_unfolded_source's exemption (e). None from 1.0
+        # and every flag-off render.
         try:
             findings = run_checks(html, parsed_data,
-                                  render_horizon_date=render_horizon_date)
+                                  render_horizon_date=render_horizon_date,
+                                  final_trim_dates=final_trim_dates)
         except TypeError:
             findings = run_checks(html, parsed_data)
         # Subject-aware ALERT check (the subject + body-true count live here,

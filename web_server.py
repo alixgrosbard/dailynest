@@ -40814,19 +40814,25 @@ _KNOWN_FLAGS = (
     #     is a real onboarding surface.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
-    #   COMING_UP_ADAPTIVE_WINDOW — Digest 2.0 Coming Up window: fill
-    #     nearest-first through 30 days; walk out to 60 then 90 ONLY while
-    #     the email is quiet (under ~40KB and under 8 Coming Up rows); when
-    #     the 30-day render itself clips, the existing farthest-first trim
-    #     ladder runs (≤14d rows last resort, today/tomorrow never). Widens
-    #     Remember candidates to 90d so the far tiers have real rows, and
-    #     the pre-send safety gate is told the cutoff actually used (also
-    #     closes the 30-vs-60 gate mismatch on 2.0 flag-off sends). Default
-    #     OFF = byte-identical (2.0 stays on the fixed 60-day window; 1.0
-    #     untouched either way). SUNSET: retire once ON two clean weeks
-    #     with no "where did soccer go" reports, then make this the only
-    #     2.0 path.
-    ('COMING_UP_ADAPTIVE_WINDOW', 'bool', None),
+    #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
+    #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
+    #     Founder-first (oneshot_digest.ADAPTIVE_COMING_UP_ALLOWLIST; env
+    #     ADAPTIVE_COMING_UP_ACCOUNTS may only narrow). Typical briefing
+    #     stays at 60 days — NEVER 30 (Mason day-31 anchor). Quiet (raw
+    #     HTML < 40,000 bytes) walks the render to 90; a walk that would
+    #     exceed HARD_FIT_CEILING peels its own 61-90d rows first, so the
+    #     0-60 set always survives. A whale (over HARD_FIT_CEILING) runs
+    #     tier 1 ONLY of the existing never-clip ladder (farthest >14d
+    #     Looking-Ahead rows, camp reserve, honest signpost, school-
+    #     calendar days exempt); tiers 2-5 stay skipped; still over =
+    #     ship oversized, same as 2.0 today. Remember widens to 90d only
+    #     when the 0-60 store is thin. The safety gate is told the cutoff
+    #     actually used (unflagged gate-stamp fix rides with this ship)
+    #     and a deliberately trimmed pile never unfolded_source-holds.
+    #     Default OFF = byte-identical. SUNSET: retire once ON two clean
+    #     founder weeks with no "where did soccer go" reports, then widen
+    #     off the founder frozenset, then make this the only 2.0 path.
+    ('ADAPTIVE_COMING_UP_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

@@ -78,16 +78,18 @@ ONESHOT_BULLET_CHARS = 90
 # decline, not a pasted row it cannot.
 REMEMBER_EVENT_HORIZON_DAYS = 60
 
-# ADAPTIVE COMING-UP WINDOW (COMING_UP_ADAPTIVE_WINDOW, 2026-08-16, default
-# OFF). One calendar window is the wrong knob: busy inboxes (Alix) clip at
-# a fixed 60 while quiet inboxes look empty at 30. When the flag is ON the
-# 2.0 RENDER (digest_sender) fills Coming Up nearest-first through 30 days
-# and walks out to 60 then 90 only while the email stays quiet; here the
-# Remember candidate horizon widens to 90 so those far tiers have real
-# stored candidates to show. Candidates only — the model still re-judges,
-# and a candidate past the render's chosen cutoff simply does not render
-# that day. OFF = byte-identical (Remember stays on 60).
+# ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2026-08-16, default OFF,
+# founder-first). Revised plan: docs/plans/2026-08-16-adaptive-coming-up-plan.md
+# (PR #41). The typical 2.0 briefing STAYS at 60 days — never 30 (Mason's
+# Multi-Sport at day 31 is the anchor defect). A QUIET briefing (raw HTML
+# under 40,000 bytes) walks the render to 90; here, Remember candidates
+# widen to 90 ONLY when the 0-60 stored calendar is already THIN (fewer
+# than ADAPTIVE_THIN_STORE_EVENTS events) — an unconditional widen would
+# pay brief tokens for 30 days a busy render then throws away, and the
+# model could surface a day-75 item in the summary. Candidates only — the
+# model still re-judges. Conserve is NOT widened. OFF = byte-identical.
 ADAPTIVE_REMEMBER_HORIZON_DAYS = 90
+ADAPTIVE_THIN_STORE_EVENTS = 10
 
 # One-time May 1 lookback (founder 2026-08-14). Daily 2.0 still uses
 # days=2. This wider window is signup + the first 2.0 cutover sweep only.
@@ -142,39 +144,30 @@ def oneshot_shadow_enabled():
     return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
 
 
-def coming_up_adaptive_enabled():
-    """Adaptive Coming Up window: short list if long, look further if quiet.
-    2.0 only — digest_sender additionally gates on _is_oneshot_render(), so
-    1.0 customers never see this. Default OFF; OFF is byte-identical (fixed
-    60-day window everywhere). Read at call time. Sunset: retire once ON two
-    clean weeks with no "where did soccer go" reports, then make this the
-    only 2.0 path."""
-    return _truthy(os.environ.get('COMING_UP_ADAPTIVE_WINDOW'))
+def adaptive_coming_up_enabled():
+    """Adaptive Coming Up: typical briefing stays at 60 days, a quiet one
+    (bytes only) walks to 90, a whale runs tier 1 of the existing
+    never-clip ladder. 2.0 only — digest_sender additionally gates on
+    _is_oneshot_render(), so 1.0 customers never see this. Default OFF;
+    OFF is byte-identical. Read at call time. Sunset: retire once ON two
+    clean founder weeks with no "where did soccer go" reports, then widen
+    off the founder frozenset, then make this the only 2.0 path."""
+    return _truthy(os.environ.get('ADAPTIVE_COMING_UP_ENABLED'))
 
 
-def remember_event_horizon_days():
-    """The Remember candidate horizon actually in force: 60, or 90 when the
-    adaptive Coming Up window is on (the 90-day walk-out tier needs stored
-    candidates past 60 to have anything to show)."""
-    return (ADAPTIVE_REMEMBER_HORIZON_DAYS if coming_up_adaptive_enabled()
-            else REMEMBER_EVENT_HORIZON_DAYS)
+# Founder-first. Env ADAPTIVE_COMING_UP_ACCOUNTS may only NARROW this
+# (same pattern as CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS).
+ADAPTIVE_COMING_UP_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
 
 
-def _fetch_week_ahead_events(db, user_id, as_of):
-    """get_week_ahead_events with the window that matches the Remember
-    horizon in force. The DB default window is ~60 days; when the adaptive
-    flag is ON we ask for 90 so far candidates exist for the quiet-day
-    walk-out. kwarg is passed ONLY on the ON path (OFF keeps the exact
-    legacy call + SQL), and a TypeError (a fake or legacy db without the
-    parameter) fails open to the default window."""
-    if coming_up_adaptive_enabled():
-        try:
-            return list(db.get_week_ahead_events(
-                user_id, as_of=as_of,
-                horizon_days=ADAPTIVE_REMEMBER_HORIZON_DAYS) or [])
-        except TypeError:
-            pass
-    return list(db.get_week_ahead_events(user_id, as_of=as_of) or [])
+def adaptive_coming_up_enabled_for(email):
+    """Flag AND founder-first allowlist."""
+    if not adaptive_coming_up_enabled():
+        return False
+    return _norm_email(email) in _narrow_allowlist(
+        ADAPTIVE_COMING_UP_ALLOWLIST, 'ADAPTIVE_COMING_UP_ACCOUNTS')
 
 
 # Live engine allowlist — founder + the four friendlies she named
@@ -1210,8 +1203,28 @@ def build_remember_block(db, user_id, user_email, today_iso,
         lines.append('')
 
     open_events = []
+    remember_horizon = REMEMBER_EVENT_HORIZON_DAYS
     try:
-        open_events = _fetch_week_ahead_events(db, user_id, as_of)
+        open_events = list(db.get_week_ahead_events(user_id, as_of=as_of) or [])
+        # ADAPTIVE quiet-90 store fill: ONLY when the 0-60 store is already
+        # THIN does the fetch widen to 90 (plan PR (c)). A busy calendar
+        # keeps the default window byte-identically — no extra tokens, and
+        # the model never sees day 61-90 it would not render anyway. A db
+        # without the horizon_days parameter (fakes, older twins) fails
+        # open to the default window.
+        if adaptive_coming_up_enabled_for(user_email):
+            within_60 = sum(
+                1 for ev in open_events
+                if _date_within_horizon((ev.get('start_time') or '')[:10],
+                                        as_of, REMEMBER_EVENT_HORIZON_DAYS))
+            if within_60 < ADAPTIVE_THIN_STORE_EVENTS:
+                try:
+                    open_events = list(db.get_week_ahead_events(
+                        user_id, as_of=as_of,
+                        horizon_days=ADAPTIVE_REMEMBER_HORIZON_DAYS) or [])
+                    remember_horizon = ADAPTIVE_REMEMBER_HORIZON_DAYS
+                except TypeError:
+                    pass
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
     if open_events:
@@ -1222,7 +1235,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
             if not title:
                 continue
             date = (ev.get('start_time') or '')[:10]
-            if not _date_within_horizon(date, as_of, remember_event_horizon_days()):
+            if not _date_within_horizon(date, as_of, remember_horizon):
                 continue
             kid = (ev.get('child_name') or '').strip()
             extra = ' '.join(x for x in (date, kid) if x)
@@ -1761,7 +1774,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         kid = (row.get('child_name') or row.get('child') or '')
         enrolled = _is_enrolled_kid_program(title, kid, registered)
         phase_in = _is_phase_in_schedule(title)
-        horizon = (remember_event_horizon_days() if (enrolled or phase_in)
+        horizon = (REMEMBER_EVENT_HORIZON_DAYS if (enrolled or phase_in)
                    else event_horizon_days)
         if int(horizon or 0) <= 0:
             continue
@@ -2091,7 +2104,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception:
             pass
         try:
-            open_events = _fetch_week_ahead_events(db, user_id, today_iso)
+            open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
         except Exception:
             pass
 
