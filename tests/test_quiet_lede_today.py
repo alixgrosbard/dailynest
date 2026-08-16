@@ -80,6 +80,25 @@ def test_lists_have_today_items_actions_and_events():
         today_str='2026-08-15')
 
 
+def test_lists_have_today_items_survives_malformed_rows():
+    """A non-dict row must not crash the veto — the render path around it
+    fails open on rows it cannot read (regression: the first cut raised
+    AttributeError on schedule_changes=[42], which broke
+    test_narrative_grounding's pinned exception path and would have taken
+    down the whole digest send)."""
+    assert not _lists_have_today_items(
+        actions=[42], this_week=[None], schedule_changes=[42],
+        today_str='2026-08-15')
+    assert not _lists_have_today_items(
+        today_str='2026-08-15',
+        parsed_data={'action_items': ['x'], 'events': [7],
+                     'coming_up': [None], 'schedule_changes': [42]})
+    # A readable today row still vetoes even with junk beside it.
+    assert _lists_have_today_items(
+        actions=[42, BETTY_CANCEL], schedule_changes=[None],
+        today_str='2026-08-15')
+
+
 def test_betty_quiet_lede_cut_over_today_action():
     text = _narr(_sender(), BETTY_LEDE, actions=[BETTY_CANCEL])
     low = text.lower()

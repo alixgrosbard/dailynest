@@ -1939,8 +1939,16 @@ def _lede_claims_quiet(text: str) -> bool:
     return bool(text) and bool(_QUIET_LEDE_RE.search(text))
 
 
-def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
-    """True if this row is dated today, or an in-progress range covering today."""
+def _item_spans_today(item, today_str: str, date_key: str) -> bool:
+    """True if this row is dated today, or an in-progress range covering today.
+
+    A malformed (non-dict) row counts as not-today rather than raising: this
+    veto sits inside the render path, and the narrative-grounding guard around
+    it deliberately fails open on rows it cannot read (pinned in
+    tests/test_narrative_grounding.py::test_exception_path_keeps_summary).
+    A crash here would take down the whole digest send."""
+    if not isinstance(item, dict):
+        return False
     start = (item.get(date_key) or '')[:10]
     if start == today_str:
         return True
@@ -1961,7 +1969,7 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
             if _item_spans_today(e, today_str, 'date'):
                 return True
         for s in schedule_changes or []:
-            if (s.get('date') or '')[:10] == today_str:
+            if isinstance(s, dict) and (s.get('date') or '')[:10] == today_str:
                 return True
     pd = parsed_data or {}
     if today_str and pd:
@@ -1972,7 +1980,7 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
             if _item_spans_today(e, today_str, 'date'):
                 return True
         for s in pd.get('schedule_changes') or []:
-            if (s.get('date') or '')[:10] == today_str:
+            if isinstance(s, dict) and (s.get('date') or '')[:10] == today_str:
                 return True
     return False
 
