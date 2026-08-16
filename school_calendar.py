@@ -6,7 +6,9 @@ into the 2.0 Remember block so childcare-planning dates show 30 days
 out. Gap C (2026-08-15 addendum): PDF ingest reuses link_fetcher —
 no second extractor. Email ICS/webcal + one-hop HTML follow
 (Ramapo-style "click here") are the coverage path; attached
-PDFs are not. Gap D: a once-per-user-per-school assurance
+PDFs are not. When a school has no stored calendar, discover
+runs a tight live Gmail search after the census miss (not a
+full inbox walk). Gap D: a once-per-user-per-school assurance
 line, then silent unless the stored calendar actually changed.
 The intro sentence is behind SCHOOL_CALENDAR_ASSURANCE (default
 OFF) so spine dates can ship while the "days off" line stays out
@@ -149,6 +151,19 @@ SCHOOL_DOMAINS = {
     'saint-ann-s-school': 'saintannsny.org',
     'the-brownstone-school': 'thebrownstoneschool.org',
 }
+
+# Live Gmail hunt when census + processed_emails miss a calendar.
+# Tight search, not a full inbox walk. Caps are per school / per sweep.
+GMAIL_SCRAPE_DAYS = 365
+GMAIL_SCRAPE_MAX_MESSAGES = 20
+GMAIL_SCRAPE_MAX_USERS = 3
+GMAIL_SCRAPE_SWEEP_BUDGET = 80
+GMAIL_SCRAPE_QUERY_CAP = 2
+
+_INLINE_ICS_RE = re.compile(
+    r'BEGIN:VCALENDAR.*?END:VCALENDAR',
+    re.I | re.S,
+)
 
 _CALENDAR_DOC_HINT = re.compile(
     r'calendar|school[\s_\-]*year|important[\s_\-]+dates|year[\s_\-]+at[\s_\-]+a[\s_\-]+glance',
@@ -637,7 +652,8 @@ def refresh_for_user(db, user_id, http_get=None):
             skipped += 1
             continue
         url = (cal.get('feed_url') or '').strip()
-        if not looks_like_ics_url(url):
+        # Inline Gmail ICS is a one-shot paste, not an HTTP feed.
+        if url.lower().startswith('gmail:') or not looks_like_ics_url(url):
             skipped += 1
             continue
         last = cal.get('last_fetched_at') or ''
@@ -1396,14 +1412,203 @@ def _hit_summary(hit):
     }
 
 
+def gmail_calendar_queries(domain=None, days=None):
+    """Tight Gmail search strings for a school-calendar hunt."""
+    try:
+        n = int(days if days is not None else GMAIL_SCRAPE_DAYS)
+    except (TypeError, ValueError):
+        n = GMAIL_SCRAPE_DAYS
+    n = max(1, min(n, 365))
+    queries = [
+        'newer_than:%sd (filename:ics OR ics OR webcal OR '
+        '"academic calendar" OR "school calendar" OR "short calendar" OR '
+        '"year calendar" OR "subscribe to" OR "add to calendar")' % n,
+    ]
+    host = (domain or '').strip().lower()
+    if host.startswith('www.'):
+        host = host[4:]
+    if host:
+        queries.append(
+            'newer_than:%sd from:%s (calendar OR ics OR subscribe OR webcal)'
+            % (n, host))
+    return queries[:GMAIL_SCRAPE_QUERY_CAP]
+
+
+def inline_ics_blocks(text):
+    """VCALENDAR blobs already in a message body (incl. .ics attachments)."""
+    raw = text or ''
+    if 'BEGIN:VCALENDAR' not in raw.upper():
+        return []
+    return [m.group(0) for m in _INLINE_ICS_RE.finditer(raw)]
+
+
+def _school_has_structure_calendar(db, key):
+    """True when this school already has an active calendar with dates."""
+    if not key or db is None:
+        return False
+    try:
+        cal = db.get_school_calendar_by_key(key)
+    except Exception:
+        return False
+    if not cal or (cal.get('status') or '') != 'active':
+        return False
+    try:
+        rows = db.get_school_calendar_events(
+            cal['id'], kinds=list(STRUCTURE_KINDS)) or []
+    except Exception:
+        return False
+    return bool(rows)
+
+
+def _gmail_user_ids(user_id, extra_user_ids, cap=GMAIL_SCRAPE_MAX_USERS):
+    out = []
+    seen = set()
+    for uid in [user_id] + list(extra_user_ids or []):
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        out.append(uid)
+        if len(out) >= max(1, int(cap or GMAIL_SCRAPE_MAX_USERS)):
+            break
+    return out
+
+
+def _default_gmail_fetch(user_id, queries, max_messages=None):
+    """Live Gmail list+get for calendar clues. Fail-open to []. Never writes.
+
+    Body + raw HTML + .ics attachments only — skips PDF/OCR so a 20-message
+    hunt cannot stall on newsletter images.
+    """
+    blobs = []
+    cap = max(1, min(int(max_messages or GMAIL_SCRAPE_MAX_MESSAGES), 40))
+    try:
+        from auth import get_user_credentials
+        from gmail_client import GmailClient
+        from googleapiclient.discovery import build
+        import google_auth_httplib2 as _gah
+        import httplib2 as _httplib2
+        creds = get_user_credentials(user_id)
+        if not creds:
+            print('[school-calendar] gmail scrape skip user=%s no creds' % user_id)
+            return []
+        gmail = GmailClient.__new__(GmailClient)
+        gmail.credentials_dir = None
+        gmail.creds = creds
+        http = _gah.AuthorizedHttp(creds, http=_httplib2.Http(timeout=30))
+        gmail.service = build('gmail', 'v1', http=http)
+        seen = set()
+        for q in queries or []:
+            if len(blobs) >= cap:
+                break
+            try:
+                listing = gmail.service.users().messages().list(
+                    userId='me', q=q, maxResults=cap - len(blobs),
+                ).execute()
+            except Exception as e:
+                print('[school-calendar] gmail list failed user=%s: %s' % (
+                    user_id, e))
+                continue
+            for m in listing.get('messages') or []:
+                mid = m.get('id')
+                if not mid or mid in seen:
+                    continue
+                seen.add(mid)
+                try:
+                    message = gmail.service.users().messages().get(
+                        userId='me', id=mid, format='full').execute()
+                    payload = message.get('payload') or {}
+                    headers = payload.get('headers') or []
+                    subj = sender = ''
+                    for header in headers:
+                        name = (header.get('name') or '').lower()
+                        if name == 'subject':
+                            subj = header.get('value') or ''
+                        elif name == 'from':
+                            sender = header.get('value') or ''
+                    body = ''
+                    raw_html = ''
+                    ics_text = ''
+                    try:
+                        body = gmail._extract_body(payload) or ''
+                    except Exception:
+                        body = ''
+                    try:
+                        raw_html = gmail._extract_raw_html(payload) or ''
+                    except Exception:
+                        raw_html = ''
+                    try:
+                        ics_text = gmail._extract_ics_attachments(
+                            payload, mid) or ''
+                    except Exception:
+                        ics_text = ''
+                    parts = [subj, sender, body, raw_html]
+                    if ics_text:
+                        parts.append(ics_text)
+                    blobs.append({
+                        'gmail_id': mid,
+                        'label': 'gmail:%s' % mid,
+                        'text': ' '.join(p for p in parts if p),
+                    })
+                except Exception as e:
+                    print('[school-calendar] gmail get failed id=%s: %s' % (
+                        mid, e))
+                    continue
+                if len(blobs) >= cap:
+                    break
+    except Exception as e:
+        print('[school-calendar] gmail scrape failed user=%s: %s' % (
+            user_id, e))
+        return []
+    return blobs
+
+
+def scrape_gmail_for_calendar(user_id, domain=None, days=None,
+                              gmail_fetch=None, max_messages=None,
+                              budget=None):
+    """Read-only Gmail hunt for one user. Returns blob dicts.
+
+    Decrements budget['left'] by messages returned. Does not parse as a
+    digest, persist events/actions, or send mail.
+    """
+    if not user_id:
+        return []
+    if budget is not None and int(budget.get('left') or 0) <= 0:
+        return []
+    cap = max(1, min(int(max_messages or GMAIL_SCRAPE_MAX_MESSAGES), 40))
+    if budget is not None:
+        cap = max(0, min(cap, int(budget.get('left') or 0)))
+    if cap <= 0:
+        return []
+    fetch = gmail_fetch or _default_gmail_fetch
+    try:
+        blobs = fetch(
+            user_id, gmail_calendar_queries(domain, days=days),
+            max_messages=cap) or []
+    except Exception as e:
+        print('[school-calendar] gmail_fetch raised user=%s: %s' % (
+            user_id, e))
+        return []
+    if not isinstance(blobs, list):
+        blobs = []
+    blobs = blobs[:cap]
+    if budget is not None:
+        budget['left'] = max(0, int(budget.get('left') or 0) - len(blobs))
+    return blobs
+
+
 def discover_school(db, school, domain=None, user_id=None, days=90,
                     execute=False, http_get=None, claude_call=None,
-                    scan_pdfs=True, as_of=None, pdf_http_get=None):
-    """Email ICS/webcal + HTML follow, then site-probe, then PDFs.
+                    scan_pdfs=True, as_of=None, pdf_http_get=None,
+                    scrape_gmail=True, extra_user_ids=None,
+                    gmail_fetch=None, gmail_budget=None):
+    """Census email links, then live Gmail if uncovered, then site-probe.
 
-    execute=True stores an ICS that has structure kinds as active
-    (source=email_link when the winning URL came from mail). A PDF or
-    published-dates HTML page becomes needs_user, never auto-applied.
+    Live Gmail only runs when this school has no active calendar with
+    structure dates AND census did not already find an ICS. execute=True
+    stores an ICS that has structure kinds as active (source=email_link
+    when the winning URL came from mail, including inline Gmail ICS).
+    A PDF or published-dates HTML page becomes needs_user, never
+    auto-applied. scrape_gmail=False keeps the old census-only path.
     """
     school = (school or '').strip()
     domain = (domain or guess_domain(school) or '').strip()
@@ -1434,22 +1639,98 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         hits.append(hit)
         return hit
 
-    # (a) Email link scan — ICS/webcal and Ramapo-style click-here HTML.
-    email_urls = []
-    if user_id:
-        for source_label, text in _email_blobs_for_user(db, user_id, days=days):
-            for u in find_calendar_page_urls(text) + find_calendar_pdfs(text):
-                email_urls.append((source_label, u))
-        for source_label, u in email_urls[:8]:
+    def _has_email_feed():
+        return next(
+            (h for h in hits
+             if h.get('origin') == 'email'
+             and h.get('kind') == 'feed'
+             and h.get('n_structure')),
+            None)
+
+    def _ingest_blob(source_label, text, inline_id=''):
+        """Follow calendar URLs; also parse inline VCALENDAR blocks."""
+        if _has_email_feed():
+            return True
+        for u in find_calendar_page_urls(text) + find_calendar_pdfs(text):
+            if email_url_cap['n'] >= 8:
+                break
+            email_url_cap['n'] += 1
             hit = _take(u, 'email', source_label)
             if hit and hit.get('kind') == 'feed' and hit.get('n_structure'):
+                return True
+        if _has_email_feed():
+            return True
+        for block in inline_ics_blocks(text):
+            dates = parse_ics(block)
+            n = _n_structure(dates)
+            if not n:
+                continue
+            uid = inline_id or source_label
+            hits.append({
+                'url': 'gmail:inline:%s' % uid,
+                'kind': 'feed',
+                'dates': dates,
+                'n_structure': n,
+                'outcome': 'inline_ics',
+                'origin': 'email',
+                'from': source_label,
+                'followed': [],
+            })
+            return True
+        return False
+
+    # (a) Census + processed_emails — ICS/webcal and click-here HTML.
+    email_url_cap = {'n': 0}
+    if user_id:
+        for source_label, text in _email_blobs_for_user(db, user_id, days=days):
+            if _ingest_blob(source_label, text):
                 break
+
+    # (a1) Live Gmail when this school still has no calendar feed.
+    gmail_meta = {
+        'gmail_scraped': False,
+        'gmail_n_messages': 0,
+        'gmail_users': [],
+        'gmail_skipped': '',
+    }
+    if scrape_gmail and not _has_email_feed():
+        if _school_has_structure_calendar(db, key):
+            gmail_meta['gmail_skipped'] = 'already_covered'
+        else:
+            ids = _gmail_user_ids(user_id, extra_user_ids)
+            if not ids:
+                gmail_meta['gmail_skipped'] = 'no_users'
+            elif gmail_budget is not None and int(gmail_budget.get('left') or 0) <= 0:
+                gmail_meta['gmail_skipped'] = 'budget'
+            else:
+                scrape_days = GMAIL_SCRAPE_DAYS
+                for uid in ids:
+                    if _has_email_feed():
+                        break
+                    if gmail_budget is not None and int(
+                            gmail_budget.get('left') or 0) <= 0:
+                        gmail_meta['gmail_skipped'] = 'budget'
+                        break
+                    blobs = scrape_gmail_for_calendar(
+                        uid, domain=domain, days=scrape_days,
+                        gmail_fetch=gmail_fetch,
+                        budget=gmail_budget)
+                    gmail_meta['gmail_scraped'] = True
+                    gmail_meta['gmail_users'].append(uid)
+                    gmail_meta['gmail_n_messages'] += len(blobs)
+                    for blob in blobs:
+                        if not isinstance(blob, dict):
+                            continue
+                        label = blob.get('label') or 'gmail:%s' % (
+                            blob.get('gmail_id') or '')
+                        if _ingest_blob(
+                                label, blob.get('text') or '',
+                                blob.get('gmail_id') or ''):
+                            break
 
     # (a2) Site-probe ICS. Skip when email already found closures.
     probed_url, probed = (None, None)
-    email_feed = next(
-        (h for h in hits if h.get('kind') == 'feed' and h.get('n_structure')),
-        None)
+    email_feed = _has_email_feed()
     if domain and not email_feed:
         probed_url, probed = probe_domain(domain, http_get=http_get)
     structure = []
@@ -1548,6 +1829,10 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
         'stored': stored,
         'reason': reason,
         'calendar': cal,
+        'gmail_scraped': gmail_meta['gmail_scraped'],
+        'gmail_n_messages': gmail_meta['gmail_n_messages'],
+        'gmail_users': gmail_meta['gmail_users'],
+        'gmail_skipped': gmail_meta['gmail_skipped'],
     }
 
 
@@ -1593,30 +1878,40 @@ def _email_blobs_for_user(db, user_id, days=90):
 
 
 def sweep_uncovered(db, execute=False, limit=40, http_get=None,
-                    claude_call=None, as_of=None, pdf_http_get=None):
+                    claude_call=None, as_of=None, pdf_http_get=None,
+                    scrape_gmail=True, gmail_fetch=None, gmail_budget=None):
     """Run discovery for every uncovered school. Dry default.
 
     Per-school outcome: found_feed / found_pdf / nothing (needs a human).
     execute=1 stores ICS-with-structure as active; PDF stays needs_user.
+    Live Gmail is on by default for uncovered schools; pass
+    scrape_gmail=False (or &gmail=0) to keep the census-only path.
     """
     rows = coverage_rows(db)
     uncovered = [r for r in rows if not r.get('covered')]
     results = []
     cap = max(1, min(int(limit or 40), 80))
+    budget = gmail_budget
+    if scrape_gmail and budget is None:
+        budget = {'left': GMAIL_SCRAPE_SWEEP_BUDGET}
     for row in uncovered[:cap]:
         domain = guess_domain(row.get('school'), row.get('school_key'))
         user_id = None
+        extra_user_ids = []
         try:
             ids = db.list_user_ids_for_school(row.get('school_key') or '') or []
             user_id = ids[0] if ids else None
+            extra_user_ids = ids[1:]
         except Exception:
             user_id = None
         try:
             result = discover_school(
                 db, row.get('school') or '', domain=domain,
-                user_id=user_id, execute=execute, http_get=http_get,
+                user_id=user_id, extra_user_ids=extra_user_ids,
+                execute=execute, http_get=http_get,
                 claude_call=claude_call, as_of=as_of,
-                pdf_http_get=pdf_http_get)
+                pdf_http_get=pdf_http_get, scrape_gmail=scrape_gmail,
+                gmail_fetch=gmail_fetch, gmail_budget=budget)
         except Exception as e:
             result = {
                 'school': row.get('school'),

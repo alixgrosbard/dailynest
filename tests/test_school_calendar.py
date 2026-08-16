@@ -330,7 +330,7 @@ def test_discover_pdf_never_auto_applies(tmp_path, monkeypatch):
     result = sc.discover_school(
         db, 'The Dalton School', domain='dalton.org',
         execute=True, http_get=fake_ics, claude_call=_fake_claude(),
-        as_of='2026-08-15')
+        as_of='2026-08-15', scrape_gmail=False)
     assert result['outcome'] == 'found_pdf'
     assert result['stored'] is False
     cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
@@ -385,7 +385,7 @@ END:VCALENDAR
 
     result = sc.discover_school(
         db, 'Horace Mann School', domain='horacemann.org',
-        execute=True, http_get=fake_ics, scan_pdfs=False)
+        execute=True, http_get=fake_ics, scan_pdfs=False, scrape_gmail=False)
     assert result['outcome'] == 'found_feed'
     assert result['stored'] is True
     cal = result['calendar']
@@ -421,7 +421,7 @@ def test_discover_email_ics_stores_email_link(tmp_path, monkeypatch):
 
     result = sc.discover_school(
         db, 'The Dalton School', domain='dalton.org', user_id=uid,
-        execute=True, http_get=fake_ics, scan_pdfs=False)
+        execute=True, http_get=fake_ics, scan_pdfs=False, scrape_gmail=False)
     assert result['outcome'] == 'found_feed'
     assert result['stored'] is True
     cal = result['calendar']
@@ -458,7 +458,7 @@ def test_discover_follows_click_here_html_to_ics(tmp_path, monkeypatch):
 
     result = sc.discover_school(
         db, 'The Dalton School', domain='dalton.org', user_id=uid,
-        execute=True, http_get=fake_ics, scan_pdfs=False)
+        execute=True, http_get=fake_ics, scan_pdfs=False, scrape_gmail=False)
     assert result['outcome'] == 'found_feed'
     assert result['stored'] is True
     assert result['calendar']['source'] == 'email_link'
@@ -491,12 +491,189 @@ def test_discover_html_dates_never_auto_applies(tmp_path, monkeypatch):
     result = sc.discover_school(
         db, 'The Dalton School', domain='dalton.org', user_id=uid,
         execute=True, http_get=fake_ics, scan_pdfs=False,
-        claude_call=_fake_claude())
+        claude_call=_fake_claude(), scrape_gmail=False)
     assert result['outcome'] == 'found_html'
     assert result['stored'] is False
     cal = db.get_school_calendar_by_key(sc.school_key('The Dalton School'))
     assert cal is not None
     assert cal['status'] == 'needs_user'
+
+
+# ---------------------------------------------------------------------------
+# Live Gmail hunt when a school has no stored calendar
+# ---------------------------------------------------------------------------
+
+def test_gmail_calendar_queries_include_domain():
+    qs = sc.gmail_calendar_queries('dalton.org', days=365)
+    assert len(qs) == 2
+    assert 'filename:ics' in qs[0]
+    assert 'from:dalton.org' in qs[1]
+    assert 'newer_than:365d' in qs[0]
+
+
+def test_inline_ics_blocks_extracts_vcalendar():
+    blocks = sc.inline_ics_blocks('hello\n' + CLOSURE_ICS + '\nbye')
+    assert len(blocks) == 1
+    assert 'BEGIN:VCALENDAR' in blocks[0]
+    assert sc._n_structure(sc.parse_ics(blocks[0])) >= 1
+
+
+def test_gmail_scrape_finds_ics_after_census_miss(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-scrape', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [])
+    calls = []
+
+    def fake_fetch(user_id, queries, max_messages=20):
+        calls.append((user_id, list(queries), max_messages))
+        return [{
+            'gmail_id': 'm1',
+            'label': 'gmail:m1',
+            'text': 'Please subscribe webcal://www.dalton.org/closures.ics',
+        }]
+
+    def fake_ics(url):
+        if 'closures.ics' in url:
+            return CLOSURE_ICS, 'text/calendar', ''
+        return '<html>login</html>', 'text/html', ''
+
+    dry = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=False, http_get=fake_ics, scan_pdfs=False,
+        scrape_gmail=True, gmail_fetch=fake_fetch)
+    assert dry['gmail_scraped'] is True
+    assert dry['stored'] is False
+    assert dry['outcome'] == 'found_feed'
+    assert db.get_school_calendar_by_key(
+        sc.school_key('The Dalton School')) is None
+
+    result = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=True, http_get=fake_ics, scan_pdfs=False,
+        scrape_gmail=True, gmail_fetch=fake_fetch)
+    assert calls and calls[0][0] == uid
+    assert result['stored'] is True
+    cal = result['calendar']
+    assert cal['source'] == 'email_link'
+    assert cal['status'] == 'active'
+    assert 'closures.ics' in (cal.get('feed_url') or '')
+
+
+def test_gmail_inline_ics_stores_without_http(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-inline', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [])
+
+    def fake_fetch(user_id, queries, max_messages=20):
+        return [{
+            'gmail_id': 'm9',
+            'label': 'gmail:m9',
+            'text': 'School year attached.\n' + CLOSURE_ICS,
+        }]
+
+    result = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=True, http_get=lambda _u: ('<html></html>', 'text/html', ''),
+        scan_pdfs=False, scrape_gmail=True, gmail_fetch=fake_fetch)
+    assert result['stored'] is True
+    assert result['calendar']['source'] == 'email_link'
+    assert (result['calendar'].get('feed_url') or '').startswith('gmail:inline:')
+    assert result['winner']['outcome'] == 'inline_ics'
+
+
+def test_covered_school_does_not_scrape_gmail(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-cov', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+    sc.apply_dates(
+        db, 'The Dalton School', 'The Dalton School',
+        [{'date': '2026-09-07', 'title': 'Labor Day - school closed',
+          'kind': 'no_school'}],
+        source='web', feed_url='https://www.dalton.org/closures.ics')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [])
+    calls = []
+
+    def fake_fetch(*_a, **_k):
+        calls.append(1)
+        return []
+
+    result = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=False, http_get=lambda _u: ('<html></html>', 'text/html', ''),
+        scan_pdfs=False, scrape_gmail=True, gmail_fetch=fake_fetch)
+    assert calls == []
+    assert result['gmail_scraped'] is False
+    assert result['gmail_skipped'] == 'already_covered'
+
+
+def test_gmail_scrape_off_is_census_only(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-off', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [])
+    calls = []
+
+    def fake_fetch(*_a, **_k):
+        calls.append(1)
+        return [{
+            'gmail_id': 'm1',
+            'label': 'gmail:m1',
+            'text': 'webcal://www.dalton.org/closures.ics',
+        }]
+
+    result = sc.discover_school(
+        db, 'The Dalton School', domain='dalton.org', user_id=uid,
+        execute=True, http_get=lambda _u: ('<html></html>', 'text/html', ''),
+        scan_pdfs=False, scrape_gmail=False, gmail_fetch=fake_fetch)
+    assert calls == []
+    assert result['gmail_scraped'] is False
+    email_links = result.get('email_links') or []
+    assert not any('gmail:m1' in str(h.get('from') or '') for h in email_links)
+    assert result['stored'] is False
+
+
+def test_gmail_sweep_budget_skips_fetch(tmp_path, monkeypatch):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-bud', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+    monkeypatch.setattr(sc, '_email_blobs_for_user', lambda *_a, **_k: [])
+    calls = []
+
+    def fake_fetch(*_a, **_k):
+        calls.append(1)
+        return []
+
+    out = sc.sweep_uncovered(
+        db, execute=False, limit=5, scrape_gmail=True,
+        gmail_fetch=fake_fetch, gmail_budget={'left': 0},
+        http_get=lambda _u: ('<html></html>', 'text/html', ''),
+        pdf_http_get=lambda _u: ('', 'skip'))
+    assert out['n_swept'] >= 1
+    assert calls == []
+    skipped = [r.get('gmail_skipped') for r in out.get('schools') or []]
+    assert 'budget' in skipped
+
+
+def test_refresh_skips_gmail_inline_feed(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-ref', 'Pat')
+    db.add_child(uid, 'Sam', school='The Dalton School')
+    cal = sc.apply_dates(
+        db, 'The Dalton School', 'The Dalton School',
+        sc.parse_ics(CLOSURE_ICS), source='email_link',
+        feed_url='gmail:inline:m9')
+    fetched = []
+
+    def fake_ics(url):
+        fetched.append(url)
+        return CLOSURE_ICS, 'text/calendar', ''
+
+    out = sc.refresh_for_user(db, uid, http_get=fake_ics)
+    assert fetched == []
+    assert out['skipped'] >= 1
+    assert db.get_school_calendar(cal['id'])['feed_url'] == 'gmail:inline:m9'
 
 
 # ---------------------------------------------------------------------------

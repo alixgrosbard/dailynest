@@ -22332,6 +22332,7 @@ def admin_school_calendar_coverage():
     Usage: /admin/school-calendar/coverage?key=...
            &sweep=1  run discovery+site-probe for every uncovered school
            &execute=1 with sweep stores ICS-with-structure (PDF stays needs_user)
+           &gmail=0  skip the live Gmail hunt (census + site only)
     """
     denied = _admin_key_or_404()
     if denied:
@@ -22354,7 +22355,8 @@ def admin_school_calendar_coverage():
         except (TypeError, ValueError):
             limit = 40
         payload['sweep'] = _sc.sweep_uncovered(
-            db, execute=execute, limit=limit)
+            db, execute=execute, limit=limit,
+            scrape_gmail=request.args.get('gmail', '1').strip() != '0')
     return jsonify(payload)
 
 
@@ -22491,13 +22493,16 @@ def admin_school_calendar_set_dates():
 
 @app.route('/admin/school-calendar/discover')
 def admin_school_calendar_discover():
-    """Site-probe ICS + email calendar links + one-hop HTML follow.
+    """Census email links, live Gmail if uncovered, then site-probe.
 
     Usage: /admin/school-calendar/discover?key=...&school=ecfs.org
            optional &domain=ecfs.org &user=EMAIL &days=90 &execute=1
-    Email ICS/webcal first (source=email_link). An ICS with no closure
-    kinds is reported but not stored as active. Calendar PDFs and
-    published-dates HTML pages are previewed, never auto-applied.
+           &gmail=0 to skip the live Gmail hunt
+    Email ICS/webcal first (source=email_link), including a tight live
+    Gmail search when this school has no stored calendar. An ICS with
+    no closure kinds is reported but not stored as active. Calendar
+    PDFs and published-dates HTML pages are previewed, never auto-applied.
+    Dry run still reads Gmail; add &execute=1 to store.
     """
     denied = _admin_key_or_404()
     if denied:
@@ -22508,25 +22513,39 @@ def admin_school_calendar_discover():
     execute = request.args.get('execute', '') == '1'
     if not school and not domain:
         return {'error': 'missing school or domain'}, 400
+    db = Database()
     user_id = None
+    extra_user_ids = []
     user_arg = (request.args.get('user') or '').strip()
     if user_arg:
-        db = Database()
         user = db.get_user_by_email(user_arg) if '@' in user_arg else db.get_user(user_arg)
         if user:
             user_id = user['id']
     try:
+        school_ids = db.list_user_ids_for_school(
+            _sc.school_key(school or domain)) or []
+    except Exception:
+        school_ids = []
+    if not user_id:
+        user_id = school_ids[0] if school_ids else None
+        extra_user_ids = school_ids[1:]
+    else:
+        extra_user_ids = [i for i in school_ids if i != user_id]
+    try:
         days = int(request.args.get('days', '90'))
     except (TypeError, ValueError):
         days = 90
+    scrape_gmail = request.args.get('gmail', '1').strip() != '0'
     result = _sc.discover_school(
-        Database(), school or domain, domain=domain or None,
-        user_id=user_id, days=days, execute=execute)
+        db, school or domain, domain=domain or None,
+        user_id=user_id, extra_user_ids=extra_user_ids,
+        days=days, execute=execute, scrape_gmail=scrape_gmail)
     if not execute:
         result['dry'] = True
         result['note'] = (
             'Dry run — add &execute=1 to store an ICS with structure '
-            'kinds (email links store as email_link). PDFs and published '
+            'kinds (email links store as email_link). Live Gmail still '
+            'reads on a dry run; add &gmail=0 to skip. PDFs and published '
             'HTML calendars stay needs_user until ingest-pdf or set-dates '
             '&execute=1. ECFS public ?ical=1 is the WordPress events '
             'feed, not academic closures — use set-dates&preset=ecfs-2026-27.'
