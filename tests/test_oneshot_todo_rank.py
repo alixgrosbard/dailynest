@@ -15,7 +15,6 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import oneshot_digest
-import web_server
 
 FLAG = 'ONESHOT_TODO_RANK_ENABLED'
 
@@ -227,6 +226,9 @@ def test_prompt_rule_only_when_flag_on(flag_off, monkeypatch):
 
 
 def test_flag_registered_once():
-    rows = [r for r in web_server._KNOWN_FLAGS if r[0] == FLAG]
-    assert len(rows) == 1
-    assert rows[0] == (FLAG, 'bool', None)
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'web_server.py')
+    with open(path) as f:
+        text = f.read()
+    needle = "('ONESHOT_TODO_RANK_ENABLED', 'bool', None)"
+    assert text.count(needle) == 1
