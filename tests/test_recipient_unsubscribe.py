@@ -15,6 +15,7 @@ Everything new is behind RECIPIENT_UNSUBSCRIBE_ENABLED (default OFF).
 """
 
 import pytest
+from datetime import date, timedelta
 
 
 # ---------------------------------------------------------------- helpers ---
@@ -41,17 +42,33 @@ def _capture_sends(monkeypatch):
     return sent
 
 
+
+def _soon(days_ahead):
+    """A date `days_ahead` in the future, as ISO.
+
+    These fixtures used to hardcode 2026-08-15 / 2026-08-10. On
+    2026-08-15 the calendar caught up with them: the to-do went
+    past-dated and the event met the evening veto, so the briefing
+    rendered EMPTY. An empty first briefing is handed to the
+    quiet-start welcome email, which has no unsubscribe footer — so
+    all ten footer tests here failed against an email they were never
+    written about. Relative dates keep the digest non-empty on every
+    future run, whatever the clock says.
+    """
+    return (date.today() + timedelta(days=days_ahead)).isoformat()
+
+
 def _parsed():
     return {
         'summary': 'Two events and one action item this week.',
         'events': [{
-            'title': 'Spring Concert', 'date': '2026-08-15', 'child': 'Jack',
+            'title': 'Spring Concert', 'date': _soon(2), 'child': 'Jack',
             'location': 'School Auditorium', 'all_day': False,
             'source_subject': 'Spring Concert Reminder',
         }],
         'action_items': [{
             'task': 'Sign permission slip', 'child': 'Jack',
-            'deadline': '2026-08-10', 'urgency': 'high',
+            'deadline': _soon(4), 'urgency': 'high',
             'source_subject': 'Field Trip Permission',
         }],
         'schedule_changes': [],
