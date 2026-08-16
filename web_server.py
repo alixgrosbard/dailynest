@@ -40712,7 +40712,11 @@ _KNOWN_FLAGS = (
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
     #   AI_REVIEW_REPLACES_HOLD — founder directive 2026-08-16 ("every
     #     digest goes through an AI review... it's not parked for ME to
-    #     review"); the respec of PR 26's dropped SEND_HOLD_CHECK_GATE.
+    #     review"); LOOK AND FIX: numbered inventory so hide #7 takes
+    #     out a twin or a fake to-do; hold the whole briefing if the
+    #     opening says relax over a due-today money line (model +
+    #     deterministic floor). The respec of PR 26's dropped
+    #     SEND_HOLD_CHECK_GATE.
     #     A digest whose pre-render AI review COMPLETED CLEAN for this
     #     send (positive evidence: the sender's
     #     _presend_ai_review_completed marker — successful model call,

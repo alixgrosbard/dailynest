@@ -545,3 +545,196 @@ def test_end_to_end_flagged_unfixable_parks_and_alerts(tmp, monkeypatch,
     # the founder knows WHY to look, and the park doorbell announces the
     # waiting digest.
     assert any('dated soccer item' in a['body'] for a in alerts)
+
+
+# ---------------------------------------------- look and fix (hide #N / hold)
+
+
+def _persist_event(db, uid, parsed, title, child, date):
+    eid = db.add_pending_event(
+        event_id=str(uuid.uuid4()), title=title, start_time=date,
+        all_day=True, child_name=child, user_id=uid)
+    ev = {'title': title, 'child': child, 'date': date, 'event_id': eid}
+    parsed['events'].append(ev)
+    return eid, ev
+
+
+def _persist_action(db, uid, parsed, task, child, deadline):
+    aid = db.add_action_item(
+        item_id=str(uuid.uuid4()), task=task, user_id=uid,
+        deadline=deadline, urgency='low', child_name=child,
+        source_email_id='', item_type='action')
+    item = {'task': task, 'child': child, 'deadline': deadline,
+            '_action_id': aid}
+    parsed['action_items'].append(item)
+    return aid, item
+
+
+def test_off_prompt_has_no_line_numbers_or_hold(monkeypatch):
+    from digest_spotcheck import (
+        FIRST_DIGEST_RUBRIC, _LOOK_AND_FIX_ADDENDUM, review_first_digest,
+    )
+    client = _FakeClient('{"findings": []}')
+    parsed = {'events': [{'title': 'Picnic', 'date': '2026-08-20',
+                          'child': 'Emma'}],
+              'action_items': [], 'coming_up': [], 'items_to_bring': []}
+    review_first_digest(client, 'digest text', [], parsed_data=parsed)
+    prompt = client.calls[0]['messages'][0]['content']
+    assert FIRST_DIGEST_RUBRIC in prompt
+    assert _LOOK_AND_FIX_ADDENDUM not in prompt
+    assert '#1 EVENT' not in prompt
+    assert parsed['events'][0].get('_fd_line') is None
+
+
+def test_on_prompt_numbers_lines_and_teaches_hold(monkeypatch):
+    from digest_spotcheck import _LOOK_AND_FIX_ADDENDUM, review_first_digest
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    client = _FakeClient('{"findings": []}')
+    parsed = {'events': [{'title': 'Picnic', 'date': '2026-08-20',
+                          'child': 'Emma'}],
+              'action_items': [], 'coming_up': [], 'items_to_bring': []}
+    review_first_digest(client, 'digest text', [], parsed_data=parsed)
+    prompt = client.calls[0]['messages'][0]['content']
+    assert _LOOK_AND_FIX_ADDENDUM in prompt
+    assert '#1 EVENT' in prompt
+    assert parsed['events'][0]['_fd_line'] == 1
+
+
+def test_hide_by_line_takes_one_twin(tmp, monkeypatch):
+    """Two same-title rows. Hide #2. The other copy stays."""
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    parsed['events'] = []
+    eid_keep, ev_keep = _persist_event(
+        db, uid, parsed, 'OWSC July Newsletter', 'Family', '2026-08-15')
+    eid_twin, ev_twin = _persist_event(
+        db, uid, parsed, 'OWSC July Newsletter', 'Family', '2026-08-16')
+    ev_keep['_fd_line'] = 1
+    ev_twin['_fd_line'] = 2
+    f = _leftover_finding('The July newsletter is listed twice.')
+    v = {'message': f.message, 'action': 'hide', 'kind': 'event',
+         'title': 'OWSC July Newsletter', 'line': 2, 'date': '', 'kid': ''}
+    applied, leftover = gate.apply_first_digest_fixes(
+        db, uid, [f], [v], parsed, children=[])
+    assert leftover == []
+    assert applied[0]['action'] == 'hide'
+    assert ev_keep in parsed['events']
+    assert ev_twin not in parsed['events']
+    with db._connection() as conn:
+        keep = conn.execute(
+            'SELECT hidden_at FROM pending_events WHERE event_id = ?',
+            (eid_keep,)).fetchone()
+        twin = conn.execute(
+            'SELECT hidden_at, hidden_reason FROM pending_events '
+            'WHERE event_id = ?', (eid_twin,)).fetchone()
+    assert keep[0] is None
+    assert twin[0] is not None
+    assert twin[1] == 'first_digest_ai_review'
+
+
+def test_off_hide_by_line_does_not_guess_a_twin(tmp, monkeypatch):
+    """Flag OFF: a line number is ignored, same-title twins stay
+    ambiguous, nothing is hidden."""
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    parsed['events'] = []
+    eid_a, ev_a = _persist_event(
+        db, uid, parsed, 'OWSC July Newsletter', 'Family', '2026-08-15')
+    eid_b, ev_b = _persist_event(
+        db, uid, parsed, 'OWSC July Newsletter', 'Family', '2026-08-16')
+    ev_a['_fd_line'] = 1
+    ev_b['_fd_line'] = 2
+    f = _leftover_finding('twice')
+    v = {'message': f.message, 'action': 'hide', 'kind': 'event',
+         'title': 'OWSC July Newsletter', 'line': 2, 'date': '', 'kid': ''}
+    applied, leftover = gate.apply_first_digest_fixes(
+        db, uid, [f], [v], parsed, children=[])
+    assert applied == []
+    assert leftover == [f]
+    assert ev_a in parsed['events'] and ev_b in parsed['events']
+    with db._connection() as conn:
+        n = conn.execute(
+            'SELECT count(*) FROM pending_events '
+            'WHERE hidden_at IS NOT NULL').fetchone()[0]
+    assert n == 0
+    assert eid_a and eid_b
+
+
+def test_hold_verdict_parks(tmp, monkeypatch, sent_emails):
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    hold = ('{"findings": [{"message": "Opening says enjoy the downtime '
+            'over a $100 cancel due today.", "action": "hold"}]}')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: _FakeClient(hold))
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='parent@example.com')
+    assert getattr(s, '_presend_ai_review_completed', False) is False
+    result = s.generate_and_send(['parent@example.com'], parsed, 3)
+    assert result is True
+    assert sends == []
+    held = db.list_held_digests(status='held', limit=10)
+    assert len(held) == 1
+
+
+def test_lede_floor_holds_betty_shape(tmp, monkeypatch, sent_emails):
+    """Opening says enjoy the downtime; a $100 cancel is due today.
+    Even a clean model reply must HOLD."""
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: _FakeClient('{"findings": []}'))
+    s, db, uid = _sender_with_real_db(tmp)
+    today = s._v2_now_local().strftime('%Y-%m-%d')
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [], 'coming_up': [], 'items_to_bring': [],
+        'schedule_changes': [], 'action_items': [],
+    }
+    _persist_action(
+        db, uid, parsed,
+        'Cancel KSD spot before August 15 (cancellation fee $100; '
+        'no refunds starting August 16)',
+        'Family', today)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='betty@example.com')
+    assert getattr(s, '_presend_ai_review_completed', False) is False
+    result = s.generate_and_send(['betty@example.com'], parsed, 3)
+    assert result is True
+    assert sends == []
+    held = db.list_held_digests(status='held', limit=10)
+    assert len(held) == 1
+
+
+def test_lede_floor_off_does_not_hold(tmp, monkeypatch):
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [], 'action_items': [{
+            'task': 'Cancel KSD spot (fee $100)', 'deadline': '2026-08-16',
+        }],
+    }
+    assert gate.lede_contradicts_urgent(
+        'enjoy the downtime', parsed, today='2026-08-16') is False
+
+
+def test_off_hold_action_is_flag_only(monkeypatch):
+    from digest_spotcheck import review_first_digest
+    client = _FakeClient(
+        '{"findings": [{"message": "Opening fights the list.", '
+        '"action": "hold"}]}')
+    _f, verdicts, _u = review_first_digest(
+        client, 'digest', [], parsed_data={'events': [], 'action_items': []})
+    assert verdicts[0]['action'] == 'flag_only'

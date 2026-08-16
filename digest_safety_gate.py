@@ -306,14 +306,19 @@ def ai_review_replaces_hold_enabled() -> bool:
     """AI_REVIEW_REPLACES_HOLD — the respec of PR 26's dropped
     SEND_HOLD_CHECK_GATE (founder directive 2026-08-16: "I want every
     digest to go through an AI review. The system looks carefully at each
-    one. It's not parked for ME to review."). When ON, a digest whose
-    PRE-RENDER AI review COMPLETED CLEAN for this send (positive
+    one. It's not parked for ME to review."). When ON, the helper LOOKS AND FIXES: inventory lines are numbered
+    so it can hide #7 (a duplicate newsletter, a fake to-do), and it
+    can HOLD the whole briefing when the opening says relax over a
+    due-today money line (model verb + a deterministic floor so we
+    do not miss Betty). A digest whose PRE-RENDER AI review then
+    COMPLETED CLEAN for this send (positive
     evidence: the sender carries _presend_ai_review_completed, stamped by
     run_first_digest_review_with_autofix only after a successful model
     call with a readable {"findings": [...]} verdict, ZERO unresolved
     leftover findings, AND a successful stash) skips the
     SEND_HOLD_FOR_REVIEW manual park and sends immediately — the AI is
-    the reviewer of record. Two effects, one flag:
+    the reviewer of record. A hold leftover (model or lede floor)
+    leaves no marker, so the park stays. Two effects, one flag:
       1. digest_sender's send-hold block skips the park for clean
          AI-reviewed sends (requires gate_enabled() too — with the gate
          off nothing enforces findings, so the park stays). Everything
@@ -783,6 +788,89 @@ def _fd_find_item(parsed_data, kind, title, date=None, kid=None):
     return None, None, None
 
 
+def _fd_find_by_line(parsed_data, line):
+    """Locate the in-memory item stamped `_fd_line=N` during the
+    numbered inventory. Returns (list, index, persisted_id, kind) or
+    (None, None, None, None). One line, one row — this is how hide
+    can take out one of two same-title twins. Does not guess."""
+    try:
+        want = int(line)
+    except (TypeError, ValueError):
+        return None, None, None, None
+    if want < 1:
+        return None, None, None, None
+    pd = parsed_data or {}
+    pools = (
+        ('events', 'event_id', 'event'),
+        ('coming_up', 'event_id', 'event'),
+        ('action_items', '_action_id', 'action'),
+        ('items_to_bring', '_action_id', 'action'),
+    )
+    try:
+        for key, idfield, kind in pools:
+            lst = pd.get(key) or []
+            for i, it in enumerate(lst):
+                if isinstance(it, dict) and it.get('_fd_line') == want:
+                    return lst, i, (it.get(idfield) or ''), kind
+    except Exception:
+        return None, None, None, None
+    return None, None, None, None
+
+
+_CALM_LEDE_RE = re.compile(
+    r"quiet one|lighter day|nothing pressing|enjoy the downtime|"
+    r"day'?s clear|nothing else pressing|\brelax\b|"
+    r"enjoy (the )?(rest|weekend|downtime)",
+    re.I)
+_MONEY_ITEM_RE = re.compile(
+    r'\$\s*\d|cancellation fee|\bno refunds\b|balance due|'
+    r'\bfee \$\d|\bdeadline\b',
+    re.I)
+
+
+def lede_contradicts_urgent(digest_text, parsed_data, today=None):
+    """True when the opening says the day is quiet AND a remaining
+    row is money or due today/tomorrow. The Betty floor: do not send
+    "enjoy the downtime" over a $100 cancel due today. Flag-gated
+    (AI_REVIEW_REPLACES_HOLD); never raises."""
+    if not ai_review_replaces_hold_enabled():
+        return False
+    try:
+        opening = ((digest_text or '')[:1000]
+                   + ' '
+                   + str((parsed_data or {}).get('summary') or ''))
+        if not _CALM_LEDE_RE.search(opening):
+            return False
+        today_s = (today or '')[:10]
+        soon = {today_s} if len(today_s) == 10 else set()
+        if len(today_s) == 10:
+            try:
+                from datetime import datetime as _dt, timedelta as _td
+                d0 = _dt.strptime(today_s, '%Y-%m-%d').date()
+                soon.add((d0 + _td(days=1)).isoformat())
+            except Exception:
+                pass
+        pd = parsed_data or {}
+        for key in ('events', 'coming_up', 'action_items', 'items_to_bring'):
+            for it in (pd.get(key) or []):
+                if not isinstance(it, dict):
+                    continue
+                blob = ' '.join(str(it.get(k) or '') for k in (
+                    'title', 'task', 'item', 'description'))
+                money = bool(_MONEY_ITEM_RE.search(blob))
+                due = False
+                for k in ('date', 'deadline', 'start_time', 'date_needed'):
+                    day = str(it.get(k) or '')[:10]
+                    if day in soon:
+                        due = True
+                        break
+                if money or due:
+                    return True
+        return False
+    except Exception:
+        return False
+
+
 _FD_GENERIC_SCHOOL_WORDS = {
     'school', 'schools', 'academy', 'elementary', 'middle', 'primary',
     'intermediate', 'junior', 'senior', 'high', 'prep', 'preparatory',
@@ -910,18 +998,29 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
     gate as a MAJOR instead. Per-verdict try/except: one bad verdict never
     blocks the rest, and this function never raises."""
     applied, leftover = [], []
+    look = ai_review_replaces_hold_enabled()
     for f, v in zip(findings or [], verdicts or []):
         try:
             action = (v or {}).get('action')
             kind = (v or {}).get('kind')
             to = (v or {}).get('to') or ''
+            if action == 'hold':
+                leftover.append(f)
+                continue
             if action not in _FD_FIX_ACTIONS or kind not in ('event',
                                                             'action'):
                 leftover.append(f)
                 continue
-            lst, idx, pid = _fd_find_item(
-                parsed_data, kind, v.get('title'),
-                date=v.get('date'), kid=v.get('kid'))
+            lst, idx, pid = None, None, None
+            if look and action == 'hide' and (v or {}).get('line'):
+                lst, idx, pid, line_kind = _fd_find_by_line(
+                    parsed_data, v.get('line'))
+                if line_kind:
+                    kind = line_kind
+            if lst is None:
+                lst, idx, pid = _fd_find_item(
+                    parsed_data, kind, v.get('title'),
+                    date=v.get('date'), kid=v.get('kid'))
             if lst is None or not pid:
                 print(f'[first-digest-ai] no matching persisted item for '
                       f'{v.get("title")!r} ({kind}) — flag only')
@@ -1050,6 +1149,24 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         applied, leftover = apply_first_digest_fixes(
             db, user_id, findings, verdicts, parsed_data,
             children=children, user_email=user_email)
+        leftover = list(leftover or [])
+        # LEDE FLOOR (look-and-fix): after hides land, if the opening
+        # still says "enjoy the downtime" over a remaining money /
+        # due-today row, HOLD. The model can miss this; a parent cannot.
+        if lede_contradicts_urgent(text, parsed_data, today=today_iso):
+            from digest_qa_checks import Finding as _LedeFinding
+            leftover.append(_LedeFinding(
+                check_id='first_digest_ai_review',
+                layer='pre_send',
+                severity='major',
+                message=('The opening says the day is quiet, but a '
+                         'due-soon money item is still in the list.'),
+                user=user_email,
+                bucket='novel',
+                can_pre_send=True,
+            ))
+            print(f'[first-digest-ai] lede floor HOLD for '
+                  f'{user_email or user_id} — opening vs due-soon money')
         for rec in applied:
             try:
                 db.log_quality_event(
