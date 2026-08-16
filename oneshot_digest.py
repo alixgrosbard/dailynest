@@ -559,7 +559,7 @@ in the lists, not a shorter version of a longer inventory.
 
 Return STRICT JSON, nothing else, exactly this shape:
 {{
-  "summary": "2-3 warm, concrete sentences about what matters right now",
+  "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy downtime when a today-dated row exists",
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,

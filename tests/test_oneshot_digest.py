@@ -91,6 +91,7 @@ def test_prompt_includes_kids_date_and_rules():
     assert 'Never invent dates' in prompt
     assert "'Family'" in prompt and "'Unknown'" in prompt
     assert 'STRICT JSON' in prompt
+    assert 'Never say the day is quiet' in prompt
     assert 'Picture day is Friday August 21' in prompt
     # Alix 2026-08-15: two school emails, one picnic. RSVP is a to-do,
     # not a second calendar row.
