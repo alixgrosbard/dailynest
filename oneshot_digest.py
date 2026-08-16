@@ -78,6 +78,17 @@ ONESHOT_BULLET_CHARS = 90
 # decline, not a pasted row it cannot.
 REMEMBER_EVENT_HORIZON_DAYS = 60
 
+# ADAPTIVE COMING-UP WINDOW (COMING_UP_ADAPTIVE_WINDOW, 2026-08-16, default
+# OFF). One calendar window is the wrong knob: busy inboxes (Alix) clip at
+# a fixed 60 while quiet inboxes look empty at 30. When the flag is ON the
+# 2.0 RENDER (digest_sender) fills Coming Up nearest-first through 30 days
+# and walks out to 60 then 90 only while the email stays quiet; here the
+# Remember candidate horizon widens to 90 so those far tiers have real
+# stored candidates to show. Candidates only — the model still re-judges,
+# and a candidate past the render's chosen cutoff simply does not render
+# that day. OFF = byte-identical (Remember stays on 60).
+ADAPTIVE_REMEMBER_HORIZON_DAYS = 90
+
 # One-time May 1 lookback (founder 2026-08-14). Daily 2.0 still uses
 # days=2. This wider window is signup + the first 2.0 cutover sweep only.
 # Floor is 120 days so a June signup still catches winter camp bookings.
@@ -129,6 +140,41 @@ def oneshot_shadow_enabled():
     Sunset: delete after friendlies cut over (or keep as a never-shadow kill
     switch)."""
     return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
+
+
+def coming_up_adaptive_enabled():
+    """Adaptive Coming Up window: short list if long, look further if quiet.
+    2.0 only — digest_sender additionally gates on _is_oneshot_render(), so
+    1.0 customers never see this. Default OFF; OFF is byte-identical (fixed
+    60-day window everywhere). Read at call time. Sunset: retire once ON two
+    clean weeks with no "where did soccer go" reports, then make this the
+    only 2.0 path."""
+    return _truthy(os.environ.get('COMING_UP_ADAPTIVE_WINDOW'))
+
+
+def remember_event_horizon_days():
+    """The Remember candidate horizon actually in force: 60, or 90 when the
+    adaptive Coming Up window is on (the 90-day walk-out tier needs stored
+    candidates past 60 to have anything to show)."""
+    return (ADAPTIVE_REMEMBER_HORIZON_DAYS if coming_up_adaptive_enabled()
+            else REMEMBER_EVENT_HORIZON_DAYS)
+
+
+def _fetch_week_ahead_events(db, user_id, as_of):
+    """get_week_ahead_events with the window that matches the Remember
+    horizon in force. The DB default window is ~60 days; when the adaptive
+    flag is ON we ask for 90 so far candidates exist for the quiet-day
+    walk-out. kwarg is passed ONLY on the ON path (OFF keeps the exact
+    legacy call + SQL), and a TypeError (a fake or legacy db without the
+    parameter) fails open to the default window."""
+    if coming_up_adaptive_enabled():
+        try:
+            return list(db.get_week_ahead_events(
+                user_id, as_of=as_of,
+                horizon_days=ADAPTIVE_REMEMBER_HORIZON_DAYS) or [])
+        except TypeError:
+            pass
+    return list(db.get_week_ahead_events(user_id, as_of=as_of) or [])
 
 
 # Live engine allowlist — founder + the four friendlies she named
@@ -1165,7 +1211,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
 
     open_events = []
     try:
-        open_events = list(db.get_week_ahead_events(user_id, as_of=as_of) or [])
+        open_events = _fetch_week_ahead_events(db, user_id, as_of)
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
     if open_events:
@@ -1176,7 +1222,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
             if not title:
                 continue
             date = (ev.get('start_time') or '')[:10]
-            if not _date_within_horizon(date, as_of, REMEMBER_EVENT_HORIZON_DAYS):
+            if not _date_within_horizon(date, as_of, remember_event_horizon_days()):
                 continue
             kid = (ev.get('child_name') or '').strip()
             extra = ' '.join(x for x in (date, kid) if x)
@@ -1715,7 +1761,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         kid = (row.get('child_name') or row.get('child') or '')
         enrolled = _is_enrolled_kid_program(title, kid, registered)
         phase_in = _is_phase_in_schedule(title)
-        horizon = (REMEMBER_EVENT_HORIZON_DAYS if (enrolled or phase_in)
+        horizon = (remember_event_horizon_days() if (enrolled or phase_in)
                    else event_horizon_days)
         if int(horizon or 0) <= 0:
             continue
@@ -2045,7 +2091,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception:
             pass
         try:
-            open_events = list(db.get_week_ahead_events(user_id, as_of=today_iso) or [])
+            open_events = _fetch_week_ahead_events(db, user_id, today_iso)
         except Exception:
             pass
 

@@ -8271,9 +8271,13 @@ class Database:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None,
+                              horizon_days: int = None) -> list:
         """
-        Get all upcoming pending events for a user (next 60 days).
+        Get all upcoming pending events for a user (next 60 days by default;
+        `horizon_days` widens/narrows the window — the adaptive Coming Up
+        window passes 90 so the quiet-day walk-out has candidates past 60.
+        None keeps the legacy 60-day window byte-identically).
         Deduplicates events with similar titles on the same date, and filters
         out events for children the user has not added (unless they've added
         no children at all, in which case everything is kept).
@@ -8314,19 +8318,30 @@ class Database:
                 "     AND COALESCE(date_stripped, 0) = 1"
                 "     AND COALESCE(confirmed, 0) = 0"
                 "     AND created_at >= datetime('now', '-30 days'))")
+        # Window width: legacy '+61 days' (60-day horizon, exclusive upper
+        # bound) unless a caller passes horizon_days. Validated int from
+        # CODE, never user input — interpolating it keeps as_of the only
+        # bound value (see the comment below).
+        _days = 61
+        try:
+            if horizon_days:
+                _days = max(1, int(horizon_days)) + 1
+        except (TypeError, ValueError):
+            _days = 61
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             # Plain string concatenation, not an f-string -- _as_of is bound
             # ONLY via the `?` placeholders below. _undated_arm is a static,
             # flag-selected literal with no interpolated value of its own
-            # (test_as_of_is_not_interpolated_into_the_sql_text guards this).
+            # (test_as_of_is_not_interpolated_into_the_sql_text guards this),
+            # and _days is a code-validated integer, never request data.
             query = ("""SELECT * FROM pending_events
                    WHERE user_id = ?
                    AND ((start_time >= date(COALESCE(?, 'now'))
                          OR end_time >= date(COALESCE(?, 'now')))""" + _undated_arm + """)
                    AND (start_time IS NULL
-                        OR start_time < date(COALESCE(?, 'now'), '+61 days'))
+                        OR start_time < date(COALESCE(?, 'now'), '+""" + str(_days) + """ days'))
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""")

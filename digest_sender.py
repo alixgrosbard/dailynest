@@ -330,6 +330,33 @@ from title_utils import (truncate_at_word, truncate_preserving_fact,
 # not mistake for an un-instrumented wall (hold 92, beckykatzdavis 2026-07-09).
 DIGEST_RENDER_HORIZON_DAYS = 30
 
+# ADAPTIVE COMING-UP WINDOW (COMING_UP_ADAPTIVE_WINDOW, 2026-08-16, default
+# OFF, Digest 2.0 renders ONLY — gated on _is_oneshot_render, so 1.0
+# customers never touch this). One calendar window is the wrong knob: busy
+# inboxes clip at a fixed 60 days while quiet inboxes look empty at 30.
+# When ON, the 2.0 render fills Coming Up nearest-first through 30 days,
+# then walks out to 60 and 90 ONLY while the email stays quiet (fewer than
+# ADAPTIVE_QUIET_MAX_ROWS Coming Up rows AND under ADAPTIVE_QUIET_MAX_BYTES,
+# well below Gmail's ~102KB clip). A widened render that would exceed the
+# final byte budget is DISCARDED and the narrower one ships. When the
+# 30-day render itself is over budget, the EXISTING trim ladder runs
+# (farthest-first, ≤14d rows only as a last resort, today/tomorrow and
+# undated never) — rows are signposted, never invented, never silently
+# dropped. The pre-send safety gate is told the cutoff actually used
+# (_v2_gate_horizon_days), which also closes the standing 30-vs-60 gate
+# mismatch for 2.0 flag-off sends. OFF = byte-identical (2.0 stays on the
+# hardcoded 60-day window). Sunset: retire once ON two clean weeks with no
+# "where did soccer go" reports, then make this the only 2.0 path.
+ADAPTIVE_COMING_UP_TIERS = (30, 60, 90)
+ADAPTIVE_QUIET_MAX_BYTES = 40 * 1024
+ADAPTIVE_QUIET_MAX_ROWS = 8
+
+
+def _coming_up_adaptive_enabled():
+    """COMING_UP_ADAPTIVE_WINDOW, read at call time. Default OFF."""
+    return (os.environ.get('COMING_UP_ADAPTIVE_WINDOW', '').strip().lower()
+            in ('1', 'true', 'yes', 'on'))
+
 # Kid pills — subtle editorial palette. Each registered kid gets a
 # stable color from the cycle (assigned by registration order in
 # children table). Family / unknown attribution gets the warm-neutral
@@ -4134,17 +4161,21 @@ class DigestSender:
         # Kill switch: DIGEST_SAFETY_GATE_ENABLED=0 (read at call time).
         try:
             import digest_safety_gate as _dsg
-            # The render horizon date (today + DIGEST_RENDER_HORIZON_DAYS in the
-            # recipient's local TZ) — derived the SAME way _v2_bucket_items
-            # computes _horizon_30 so the gate and the renderer agree on which
-            # dates were never candidates to render. A pile dated beyond this
-            # renders zero rows by design; the gate skips it instead of falling
-            # back to the raw data count (hold 92). Fail-soft to None.
+            # The render horizon date (today + the cutoff THIS render used,
+            # in the recipient's local TZ) — _v2_gate_horizon_days reads the
+            # value _v2_bucket_items stamped, so the gate and the renderer
+            # agree on which dates were never candidates to render: 30 for
+            # 1.0, 60 for 2.0 (previously the gate was wrongly told 30
+            # while 2.0 rendered 60), or the adaptive tier actually taken
+            # when COMING_UP_ADAPTIVE_WINDOW is on. A pile dated beyond
+            # this renders zero rows by design; the gate skips it instead
+            # of falling back to the raw data count (hold 92). Fail-soft
+            # to None.
             try:
                 from datetime import timedelta as _gh_td
                 _gate_horizon_date = (
                     self._v2_now_local()
-                    + _gh_td(days=DIGEST_RENDER_HORIZON_DAYS)
+                    + _gh_td(days=self._v2_gate_horizon_days())
                 ).strftime('%Y-%m-%d')
             except Exception:
                 _gate_horizon_date = None
@@ -7629,6 +7660,25 @@ class DigestSender:
         Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
+
+    def _coming_up_adaptive_on(self) -> bool:
+        """Adaptive Coming Up window — 2.0 renders only, flag default OFF.
+        See the ADAPTIVE_COMING_UP_TIERS comment at module top."""
+        return self._is_oneshot_render() and _coming_up_adaptive_enabled()
+
+    def _v2_gate_horizon_days(self) -> int:
+        """The Coming-Up cutoff (in days) this send ACTUALLY rendered with —
+        what the pre-send safety gate must be told. _v2_bucket_items stamps
+        _v2_effective_horizon_days on every render: 30 for 1.0, 60 for 2.0
+        (closing the standing gate-vs-render 30/60 mismatch), or the
+        adaptive tier actually taken when COMING_UP_ADAPTIVE_WINDOW is on.
+        Falls back to the 1.0 constant when no render stamped it (legacy /
+        fallback html paths that never bucket)."""
+        try:
+            days = int(getattr(self, '_v2_effective_horizon_days', 0) or 0)
+        except (TypeError, ValueError):
+            days = 0
+        return days if days > 0 else DIGEST_RENDER_HORIZON_DAYS
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
@@ -16171,11 +16221,27 @@ class DigestSender:
             # Remember and render on the same window so a candidate the
             # model kept cannot vanish from HTML.
             if self._is_oneshot_render():
-                _horizon_days = 60
+                if self._coming_up_adaptive_on():
+                    # ADAPTIVE (COMING_UP_ADAPTIVE_WINDOW): start at the
+                    # nearest tier (30); _v2_adaptive_coming_up_rerender
+                    # widens to 60 then 90 only while the email stays
+                    # quiet, re-rendering with this attr set.
+                    _horizon_days = int(
+                        getattr(self, '_v2_adaptive_horizon_days', 0)
+                        or ADAPTIVE_COMING_UP_TIERS[0])
+                else:
+                    _horizon_days = 60
+            # The cutoff this render ACTUALLY used — generate_and_send
+            # forwards it to the safety gate via _v2_gate_horizon_days so
+            # the gate's beyond-horizon exemption matches reality.
+            self._v2_effective_horizon_days = _horizon_days
             _horizon_30 = (_dt30.strptime(today_str, '%Y-%m-%d')
                            + _td30(days=_horizon_days)
                            ).strftime('%Y-%m-%d')
         except Exception:
+            # Unbounded fallback — tell the gate helper nothing so it
+            # falls back to the constant (the pre-change behavior).
+            self._v2_effective_horizon_days = None
             _horizon_30 = '9999-12-31'
         for ev in events_for_render:
             ev_date = (ev.get('date') or '')[:10]
@@ -18181,6 +18247,99 @@ class DigestSender:
                 pass
             print(f"[v2 hard-fit] re-render failed (non-fatal, keeping "
                   f"original): {_hf_e}")
+            return html_out
+
+    # Attributes the adaptive walk-out must restore when it DISCARDS a
+    # widened render: the nested _generate_html_v2 overwrote all of these,
+    # but the html we keep is the narrower render's, so the ledgers must
+    # pair with THAT render (same defect class the tier-4/5 comment at the
+    # ladder call site describes for the keep-the-original branch).
+    _ADAPTIVE_LEDGER_ATTRS = (
+        '_v2_rendered_op_rows', '_v2_rendered_op_items',
+        '_manifest_rows', '_manifest_render_id', '_manifest_tray_items',
+        '_v2_last_buckets', '_v2_coming_up_rendered_count',
+        '_v2_effective_horizon_days', '_v2_deferred_camp_event_count',
+    )
+
+    def _v2_adaptive_coming_up_rerender(self, html_out, parsed_data,
+                                        email_count, la_rows=None,
+                                        tw_rows=None, gs_rows=None):
+        """ADAPTIVE COMING-UP WINDOW (COMING_UP_ADAPTIVE_WINDOW, 2.0 only,
+        default OFF): short list if long, look further if quiet.
+
+        The incoming html_out was bucketed at the nearest tier (30 days).
+        Walk out to 60, then 90, ONLY while the email stays quiet — fewer
+        than ADAPTIVE_QUIET_MAX_ROWS Coming Up rows AND under
+        ADAPTIVE_QUIET_MAX_BYTES — re-rendering once per tier with
+        _v2_adaptive_horizon_days set (recursion-guarded by
+        _v2_adaptive_pass). A widened render that would exceed the final
+        byte budget is DISCARDED (ledgers restored) so widening can never
+        cause a Gmail clip. If the email is long at 30 days we never add
+        days 31-90; instead, when the 30-day render itself is over budget,
+        the EXISTING never-clip ladder runs (farthest-first trim with the
+        "+N more" signpost — ≤14d rows only as a last resort, today /
+        tomorrow / undated never — then compact, then hard-fit). An empty
+        Coming Up after the far max is a genuine quiet day: nothing is
+        invented. Fail-open: any error ships the base 30-day render."""
+        try:
+            size = len((html_out or '').encode('utf-8'))
+            rows = int(getattr(self, '_v2_coming_up_rendered_count', 0) or 0)
+            used_days = int(getattr(self, '_v2_adaptive_horizon_days', 0)
+                            or ADAPTIVE_COMING_UP_TIERS[0])
+            for wider in ADAPTIVE_COMING_UP_TIERS:
+                if wider <= used_days:
+                    continue
+                if (size >= ADAPTIVE_QUIET_MAX_BYTES
+                        or rows >= ADAPTIVE_QUIET_MAX_ROWS):
+                    break  # not quiet — stop walking out
+                saved = {a: getattr(self, a, None)
+                         for a in self._ADAPTIVE_LEDGER_ATTRS}
+                self._v2_adaptive_pass = True
+                self._v2_adaptive_horizon_days = wider
+                try:
+                    wider_html = self._generate_html_v2(
+                        parsed_data, email_count)
+                finally:
+                    self._v2_adaptive_pass = False
+                wsize = len((wider_html or '').encode('utf-8'))
+                if not wider_html or wsize > self.FINAL_BYTE_BUDGET:
+                    # Widening must never be the reason an email clips —
+                    # keep the narrower render and its ledgers.
+                    self._v2_adaptive_horizon_days = used_days
+                    for a, v in saved.items():
+                        setattr(self, a, v)
+                    print(f"[v2 adaptive coming-up] {wider}d render is "
+                          f"{wsize} bytes (budget {self.FINAL_BYTE_BUDGET})"
+                          f" — keeping the {used_days}d render")
+                    break
+                html_out = wider_html
+                size = wsize
+                rows = int(getattr(self,
+                                   '_v2_coming_up_rendered_count', 0) or 0)
+                used_days = wider
+                print(f"[v2 adaptive coming-up] quiet email — widened "
+                      f"Coming Up to {wider}d ({size} bytes, "
+                      f"{rows} Coming Up rows)")
+            if used_days == ADAPTIVE_COMING_UP_TIERS[0]:
+                # Long (or clipping) at 30 days: never add days 31-90. If
+                # over budget, the existing ladder trims farthest-first
+                # inside the 30-day window behind an honest signpost.
+                # All three tiers are no-ops when already under budget.
+                html_out = self._v2_enforce_final_byte_budget(
+                    html_out, la_rows, tw_rows=tw_rows, gs_rows=gs_rows)
+                self._v2_adaptive_pass = True
+                try:
+                    html_out = self._v2_compact_rerender_if_needed(
+                        html_out, parsed_data, email_count)
+                    html_out = self._v2_hard_fit_rerender_if_needed(
+                        html_out, parsed_data, email_count)
+                finally:
+                    self._v2_adaptive_pass = False
+            return html_out
+        except Exception as _aw_e:
+            self._v2_adaptive_pass = False
+            print(f"[v2 adaptive coming-up] failed (non-fatal, keeping "
+                  f"base render): {_aw_e}")
             return html_out
 
     def _v2_dedup_action_event_same_email(self, actions, events, today_str):
@@ -22629,6 +22788,12 @@ class DigestSender:
         try:
             from datetime import timedelta as _td_lah
             _la_days = (60 if self._is_oneshot_render() else 30)
+            if self._coming_up_adaptive_on():
+                # ADAPTIVE: far-future to-dos render in Coming Up too, so
+                # they follow the same tier this render is bucketing with
+                # (30 first; 60/90 on the quiet walk-out re-renders).
+                _la_days = int(getattr(self, '_v2_adaptive_horizon_days', 0)
+                               or ADAPTIVE_COMING_UP_TIERS[0])
             _la_horizon = (today + _td_lah(days=_la_days)).strftime('%Y-%m-%d')
             _beyond = [a for a in late_actions
                        if (a.get('deadline') or '')[:10] > _la_horizon]
@@ -22779,6 +22944,12 @@ class DigestSender:
                  'end_date': (e.get('end_date') or e.get('end_time') or '')},
                 today_str)
         ]
+        # ADAPTIVE COMING-UP WINDOW: the walk-out decision reads how many
+        # Coming Up rows this render actually shows (capped events + the
+        # far-future to-dos rendered in the same section). Attr only — no
+        # rendered-byte effect when the flag is off.
+        self._v2_coming_up_rendered_count = (
+            len(coming_up_capped) + len(late_actions))
 
         # Retired 2026-06-05 (founder: "No one will click on that"). The "+N more
         # on your family timeline" overflow link is gone; items are either shown or
@@ -24189,7 +24360,17 @@ class DigestSender:
             # Jordan's Multi-Sport after-school sat in plaintext but
             # vanished from HTML (2026-08-14).
             if self._is_oneshot_render():
-                pass
+                if (self._coming_up_adaptive_on()
+                        and not getattr(self, '_v2_adaptive_pass', False)):
+                    # ADAPTIVE COMING-UP WINDOW (COMING_UP_ADAPTIVE_WINDOW,
+                    # default OFF): widen 30→60→90 while quiet; when long at
+                    # 30 the existing ladder runs (never drops ≤14d rows
+                    # except as a last resort, never today/tomorrow). Flag
+                    # OFF keeps this unconditional skip, byte-identical.
+                    html_out = self._v2_adaptive_coming_up_rerender(
+                        html_out, parsed_data, email_count,
+                        la_rows=_la_row_sink, tw_rows=_tw_row_sink,
+                        gs_rows=_gs_row_sink)
             elif getattr(self, '_render_variant', 'prod') != 'old':
                 html_out = self._v2_enforce_final_byte_budget(
                     html_out, _la_row_sink,
