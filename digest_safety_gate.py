@@ -347,8 +347,10 @@ def ai_review_replaces_hold_enabled() -> bool:
     send with no review gets no marker and parks; a FIRST digest gets the
     review on the sentinel alone, so /admin/flags chains this to
     FIRST_DIGEST_AI_AUTOFIX_ENABLED — the true prerequisite of the marker
-    path). Digest 2.0 live-allowlist sends have no pre-render review and
-    therefore park on every send while this and SEND_HOLD are both on.
+    path). Digest 2.0 live-allowlist sends have no 1.0 pre-render
+    review; they skip the daily park (they already ran oneshot's check)
+    and only park on a 2.0 `severe` verdict. 1.0 empty `_check_flags`
+    is never treated as clean — that was the PR 26 hole.
     Default OFF = byte-identical; read at call time; rollback = unset
     this one env var.
     SUNSET: retire with SEND_HOLD_FOR_REVIEW and the manual-review runbook

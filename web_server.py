@@ -40727,8 +40727,10 @@ _KNOWN_FLAGS = (
     #     findings on non-first sends (check_id 'presend_ai_review') so
     #     unfixable findings alert instead of expiring in the stash.
     #     Everything else still parks — brownout, crash, unreadable or
-    #     wrong-shape reply, a review that flagged something it could not
-    #     fix, gate disabled. Fail-closed to the hold.
+    #     wrong-shape reply, a review that flagged a serious problem it
+    #     could not fix, gate disabled. 2.0 live families skip the daily
+    #     park (they already ran oneshot's check) and only park on a
+    #     2.0 severe verdict. Fail-closed to the hold.
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
     #     prerequisite of the marker path (no autofix pass, no marker,
     #     ever). Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:

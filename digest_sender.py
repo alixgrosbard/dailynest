@@ -4251,17 +4251,26 @@ class DigestSender:
                     _sh_ai_reviewed = (
                         _sh_dsg.ai_review_replaces_hold_enabled()
                         and _sh_dsg.gate_enabled()
-                        and bool(getattr(
-                            self, '_presend_ai_review_completed', False)))
+                        and (
+                            bool(getattr(
+                                self, '_presend_ai_review_completed',
+                                False))
+                            or self._oneshot_live_skips_manual_park(
+                                parsed_data)))
                 except Exception as _sh_ai_err:  # noqa: BLE001
                     # Fail closed to the hold — never to an unreviewed send.
                     print(f"[send-hold] AI-reviewed check failed closed to "
                           f"the hold (non-fatal): {_sh_ai_err}")
                     _sh_ai_reviewed = False
                 if _sh_ai_reviewed:
-                    print(f"[send-hold] AI pre-send review completed for "
-                          f"user {self.user_id} — manual-review park "
-                          "skipped, sending now")
+                    if getattr(self, '_oneshot_path', False):
+                        print(f"[send-hold] 2.0 live path for "
+                              f"user {self.user_id} — manual-review park "
+                              "skipped, sending now")
+                    else:
+                        print(f"[send-hold] AI pre-send review completed for "
+                              f"user {self.user_id} — manual-review park "
+                              "skipped, sending now")
             if (_sh_on and not _sh_ai_reviewed and not dry_run
                     and self.db and self.user_id):
                 import json as _sh_json
@@ -7674,6 +7683,22 @@ class DigestSender:
         Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
+
+    def _oneshot_live_skips_manual_park(self, parsed_data) -> bool:
+        """True for a LIVE 2.0 family send that should not sit in the
+        1.0 waiting room. Those five accounts already ran oneshot's own
+        check; they have no 1.0 pre-render marker, and parking them
+        every day is the defect. Shadows are not families. A 2.0
+        `severe` verdict (systemic — the whole briefing is wrong) still
+        parks. Does NOT read `_check_flags` on 1.0 — that empty-looks-
+        clean hole is why PR 26's SEND_HOLD_CHECK_GATE was dropped."""
+        if not getattr(self, '_oneshot_path', False):
+            return False
+        if getattr(self, '_oneshot_read_only', False):
+            return False
+        if (parsed_data or {}).get('_check_verdict') == 'severe':
+            return False
+        return True
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which

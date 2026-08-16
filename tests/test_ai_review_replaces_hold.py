@@ -222,6 +222,78 @@ def test_flag_on_no_marker_still_parks(monkeypatch):
     assert s.db.create_held_digest.called
 
 
+def test_flag_on_oneshot_live_sends_without_1_0_marker(
+        tmp, monkeypatch, sent_emails):
+    """2.0 families already had their own check. They must not park
+    every day just because the 1.0 review never ran."""
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    s._oneshot_path = True
+    parsed = _parsed(s)
+    parsed['_check_verdict'] = 'clean'
+    result = s.generate_and_send(['parent@example.com'], parsed, 3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+
+
+def test_flag_on_oneshot_severe_still_parks(monkeypatch):
+    """2.0 systemic / whole-briefing-wrong still parks."""
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s = _sender_with_mock_db()
+    s._oneshot_path = True
+    parsed = dict(PARSED_MOCK)
+    parsed['_check_verdict'] = 'severe'
+    result = s.generate_and_send(['hold@example.com'], parsed, 3)
+    assert result is True
+    assert s.db.create_held_digest.called
+
+
+def test_flag_off_oneshot_live_still_parks(monkeypatch):
+    """OFF = byte-identical: 2.0 live still parks with SEND_HOLD on."""
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    s = _sender_with_mock_db()
+    s._oneshot_path = True
+    parsed = dict(PARSED_MOCK)
+    parsed['_check_verdict'] = 'clean'
+    result = s.generate_and_send(['hold@example.com'], parsed, 3)
+    assert result is True
+    assert s.db.create_held_digest.called
+
+
+def test_oneshot_live_helper_only_severe_blocks():
+    s = DigestSender(None, "https://dailynest.io", mock.MagicMock(),
+                     user_id="u-2")
+    s._oneshot_path = True
+    assert s._oneshot_live_skips_manual_park({}) is True
+    assert s._oneshot_live_skips_manual_park(
+        {'_check_verdict': 'clean'}) is True
+    assert s._oneshot_live_skips_manual_park(
+        {'_check_verdict': 'fixable'}) is True
+    assert s._oneshot_live_skips_manual_park(
+        {'_check_verdict': 'severe'}) is False
+    s._oneshot_read_only = True
+    assert s._oneshot_live_skips_manual_park(
+        {'_check_verdict': 'clean'}) is False
+
+
+def test_flag_on_oneshot_shadow_still_parks(monkeypatch):
+    """A 2.0 shadow is not a family send. No daily-skip."""
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s = _sender_with_mock_db()
+    s._oneshot_path = True
+    s._oneshot_read_only = True
+    parsed = dict(PARSED_MOCK)
+    parsed['_check_verdict'] = 'clean'
+    result = s.generate_and_send(['hold@example.com'], parsed, 3)
+    assert result is True
+    assert s.db.create_held_digest.called
+
+
 def test_flag_on_reviewed_skips_park_and_sends(tmp, monkeypatch, sent_emails):
     """ON + reviewed marker: no park, the digest sends immediately."""
     sends, alerts = sent_emails

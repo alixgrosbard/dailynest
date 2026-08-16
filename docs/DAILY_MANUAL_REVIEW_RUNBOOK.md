@@ -41,8 +41,9 @@ and those digests still park and follow this runbook:
   - digests the AI FLAGGED but could not fix (the findings also arrive
     as a gate alert naming them — read it, hide/fix, then release);
   - Digest 2.0 live-allowlist sends (founder + the four friendlies):
-    the 2.0 engine has no pre-render review, so those park on EVERY
-    send. Expected, not a defect.
+    they skip the daily park (2.0 already ran its own check). They
+    park only when that check says `severe` (the whole briefing is
+    wrong).
 Requires `DIGEST_SAFETY_GATE_ENABLED` on (default on) — with the gate
 off the skip disarms itself and everything parks. Model:
 `PRESEND_REVIEW_MODEL` env (default `claude-sonnet-4-6`; set
