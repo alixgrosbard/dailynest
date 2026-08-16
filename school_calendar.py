@@ -1674,18 +1674,50 @@ _SMALL_COUNT = {
 }
 
 
-def _days_off_phrase(n):
+# A "day off" is a day the child does not go to school. The first day of
+# school is the opposite of one, and a half day is still a school day with
+# an early pickup. Counting every STRUCTURE_KIND as a day off told a parent
+# with a first day and a half day in range that she had "Two days off" —
+# a false statement in the one line whose whole job is to be trusted.
+DAY_OFF_KINDS = frozenset({'no_school', 'pd_day'})
+OTHER_NOTICE_KINDS = frozenset(STRUCTURE_KINDS) - DAY_OFF_KINDS
+
+
+def _count_word(n, capitalize=False):
+    # _SMALL_COUNT starts at 2 (it was only ever used for plurals), so 1
+    # would render as a digit mid-sentence.
+    word = 'One' if int(n) == 1 else _SMALL_COUNT.get(int(n), str(n))
+    return word if capitalize else word[0].lower() + word[1:]
+
+
+def _days_off_phrase(n, n_other=0):
+    """Say only what is true. `n` is real days off; `n_other` is the
+    half days / conferences / first-and-last days that are worth knowing
+    but are NOT days off."""
+    horizon = NOTICE_HORIZON_DAYS
+    if n <= 0 and n_other <= 0:
+        return 'no days off in the next %s days.' % horizon
     if n <= 0:
-        return 'no days off in the next %s days.' % NOTICE_HORIZON_DAYS
+        if n_other == 1:
+            return 'no days off in the next %s days, but one date to know is below.' % horizon
+        return 'no days off in the next %s days, but %s dates to know are below.' % (
+            horizon, _count_word(n_other))
     if n == 1:
-        return 'One day off in the next %s days is below.' % NOTICE_HORIZON_DAYS
-    word = _SMALL_COUNT.get(int(n), str(n))
-    return '%s days off in the next %s days are below.' % (
-        word, NOTICE_HORIZON_DAYS)
+        head = 'One day off in the next %s days' % horizon
+        if n_other <= 0:
+            return head + ' is below.'
+        return '%s, plus %s more date%s to know, %s below.' % (
+            head, _count_word(n_other), '' if n_other == 1 else 's',
+            'is' if n_other == 1 else 'are')
+    head = '%s days off in the next %s days' % (_count_word(n, True), horizon)
+    if n_other <= 0:
+        return head + ' are below.'
+    return '%s, plus %s more date%s to know, are below.' % (
+        head, _count_word(n_other), '' if n_other == 1 else 's')
 
 
-def announcement_copy(school_name, n_days_off):
-    phrase = _days_off_phrase(n_days_off)
+def announcement_copy(school_name, n_days_off, n_other=0):
+    phrase = _days_off_phrase(n_days_off, n_other)
     phrase = phrase[0].upper() + phrase[1:]
     return "We've got %s calendar. %s" % (
         _school_possessive(school_name), phrase)
@@ -1709,6 +1741,11 @@ def change_copy(school_name, change_row):
 
 
 def _structure_count_30d(db, calendar_id, today_iso):
+    """(days_off, other_notable) inside the notice horizon.
+
+    Split, not summed: the copy says "days off", and a first day of
+    school or a half day is not one. See DAY_OFF_KINDS.
+    """
     start = today_iso[:10]
     end = _add_days(start, NOTICE_HORIZON_DAYS)
     try:
@@ -1716,8 +1753,9 @@ def _structure_count_30d(db, calendar_id, today_iso):
             calendar_id, start=start, end=end,
             kinds=sorted(STRUCTURE_KINDS)) or []
     except Exception:
-        return 0
-    return len(rows)
+        return 0, 0
+    days_off = sum(1 for r in rows if (r.get('kind') or '') in DAY_OFF_KINDS)
+    return days_off, len(rows) - days_off
 
 
 def assurance_lines(db, user_id, today_iso, stamp=False):
@@ -1745,8 +1783,8 @@ def assurance_lines(db, user_id, today_iso, stamp=False):
         except Exception as e:
             print('[school-calendar] announcement read skipped: %s' % e)
         if not announced:
-            n = _structure_count_30d(db, cal_id, today_iso)
-            lines.append(announcement_copy(name, n))
+            n_off, n_other = _structure_count_30d(db, cal_id, today_iso)
+            lines.append(announcement_copy(name, n_off, n_other))
             if stamp:
                 try:
                     db.stamp_school_calendar_announcement(user_id, cal_id)

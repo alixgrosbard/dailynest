@@ -4848,6 +4848,10 @@ class Database:
         # persist title/child/source_email_id per row; scan_dispositions
         # persists sender/subject) ---
         'render_manifests',
+        # School-calendar assurance stamps (0033). The CALENDAR itself is
+        # school-scoped and shared, so it must survive — only this
+        # per-user "already announced" row belongs to the deleted user.
+        'school_calendar_announcements',
         'scan_dispositions',
         # --- added 2026-08-07 B1 phase 2a. census_bodies stores the parser-
         # ready BODY of captured mail, which is the most sensitive thing this
