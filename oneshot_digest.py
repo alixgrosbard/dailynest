@@ -606,8 +606,9 @@ Rules:
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
-   screening or support groups, and civic/electoral content unless a
-   specific kid is directly involved.
+   screening or support groups, and civic/municipal content — elections
+   AND town operations (water, trash, road closures) — unless a specific
+   kid or these kids' own school is directly named.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -645,7 +646,8 @@ Rules:
     still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
     was stored.
 12. Put a place in location. Never put org A on a title that already
-    names a different school.
+    names a different school. An org goes on a title only when it RUNS
+    the thing; a relayed town/utility notice gets no org prefix.
 {extra_rules}
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
@@ -1286,7 +1288,12 @@ _CHECK_RUBRIC = (
     "  marketing    — a retailer/promotion, not the family's own activity.\n"
     "  adult        — adult-only programming: worship services, galas,\n"
     "                 fundraisers, staffing/nanny, parent-only groups.\n"
-    "  civic        — electoral/municipal content with no kid hook.\n"
+    "  civic        — municipal content with no kid hook: elections AND\n"
+    "                 town operations (water/utility notices, trash\n"
+    "                 pickup, road closures), even when the title wears a\n"
+    "                 school/camp/synagogue name it does not belong to.\n"
+    "                 An outage AT these kids' own school, naming that\n"
+    "                 school, IS a kid hook — keep it.\n"
     "  stale        — already happened and nothing is left to do.\n"
     "  date_suspect — the date looks invented or contradicts the source.\n"
     "  dismissed_returning — parent already dismissed this.\n"
