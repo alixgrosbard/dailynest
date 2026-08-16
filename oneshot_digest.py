@@ -1905,6 +1905,54 @@ def _row_is_hidden(row, kind, flags):
     return _title_is_flagged(_item_title(row, kind), flags)
 
 
+def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
+                                     user_email=''):
+    """Post-brief kid-pill fixes Digest 2.0 skipped by not running the
+    parser tower. Grade-level veto (flagged) reattributes a program-level
+    item to the matching kid. Jordan's 3K items are a one-account hedge
+    onto Julian (we do not know if he is 3K or Pre-K). Early-childhood
+    routing is the same guarded pass the v2 renderer already runs.
+    Fail-open. Mutates parsed in place."""
+    parsed = parsed or {}
+    kids = [c for c in (children or []) if isinstance(c, dict) and c.get('name')]
+    if not kids:
+        return parsed
+    try:
+        from claude_parser import _grade_level_attribution_veto_enabled
+        if _grade_level_attribution_veto_enabled():
+            from attribution_rules import apply_grade_level_attribution_veto
+            lookup = {}
+            for em in emails or []:
+                if not isinstance(em, dict):
+                    continue
+                gid = str(em.get('gmail_id') or em.get('id') or '')
+                if gid:
+                    lookup[gid] = {
+                        'subject': em.get('subject') or '',
+                        'body': (em.get('body') or em.get('snippet') or ''),
+                    }
+            moved, contra = apply_grade_level_attribution_veto(
+                parsed, kids, source_lookup=lookup or None,
+                user_email=user_email)
+            if moved:
+                print(f'[oneshot] grade-level veto: {moved} item(s) '
+                      f'reattributed to the matching kid')
+            for c in contra or []:
+                print(f'[oneshot] grade-level veto CONTRADICTION (kept): '
+                      f'reason={c.get("reason")} tagged={c.get("tagged_kid")!r} '
+                      f'title={c.get("title")!r}')
+    except Exception as e:
+        print(f'[oneshot] grade-level veto skipped (non-fatal): {e}')
+    try:
+        from attribution_rules import route_early_childhood
+        route_early_childhood(parsed.get('events') or [], kids, item_kind='event')
+        route_early_childhood(parsed.get('action_items') or [], kids,
+                              item_kind='action')
+    except Exception as e:
+        print(f'[oneshot] early-childhood routing skipped (non-fatal): {e}')
+    return parsed
+
+
 def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     """Thin persist into existing pending_events / action_items so Dismiss,
     Hidden footer, calendar, and SMS keep working. No promoter, no B4.x."""
@@ -2165,6 +2213,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     a for a in (parsed.get('action_items') or [])
                     if not _row_is_hidden(a, 'action', hide_flags)]
             parsed = _stub_render_urls(parsed)
+
+        # After persist so conserved rows keep their stored IDs (a title
+        # rewrite before add_action_item would miss Stage-1 dedup and mint
+        # a second to-do). The briefing HTML reads this mutated parsed.
+        parsed = _apply_oneshot_attribution_fixes(
+            parsed, children, emails, user_email=user_email)
 
         return parsed
     except Exception as e:

@@ -15955,7 +15955,7 @@ def admin_grade_attr_sweep():
             before_text[it['_ref']] = (it.get('title') or it.get('task') or '')
 
     moved_count, contradictions = apply_grade_level_attribution_veto(
-        parsed, children, source_lookup=None)
+        parsed, children, source_lookup=None, user_email=email)
 
     # The name-absence evidence: for each move, confirm the FROM kid's first
     # name is genuinely absent from the source text the veto checked (the stored
@@ -40812,8 +40812,15 @@ _KNOWN_FLAGS = (
     #     friendlies after 2 clean founder weeks, fleet when the
     #     coverage ledger is green; flag retires when calendar setup
     #     is a real onboarding surface.
+    #   SCHOOL_CALENDAR_ASSURANCE — the Gap D intro sentence itself
+    #     ("We've got X's calendar. N days off…"). Default OFF, not
+    #     chained to SPINE: dates can flow while this stays out of
+    #     mail and does not stamp school_calendar_announcements.
+    #     SUNSET: flip ON when the founder wants the intro; delete
+    #     the flag once that is the default.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
+    ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

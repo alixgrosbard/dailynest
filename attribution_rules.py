@@ -2702,8 +2702,26 @@ def _grade_level_source_text(it, source_lookup):
     return (str(subj), '')
 
 
+# Jordan-only 3K hedge (2026-08-16). Live Julian is stored Pre-K (-1) and
+# 3K ranks as -2, so exact-rank matching cannot pick him. We do not know
+# if he is 3K or Pre-K; assign 3K items to him on this one account. Not
+# a fleet rule. Do not grow this frozenset.
+_JP_3K_HEDGE_EMAILS = frozenset({'jpkafenbaum@gmail.com'})
+
+
+def _julian_3k_hedge_match(user_email, roster, level_rank):
+    if level_rank != -2:
+        return None
+    if (user_email or '').strip().lower() not in _JP_3K_HEDGE_EMAILS:
+        return None
+    for low, disp, _r in roster or ():
+        if low == 'julian':
+            return disp
+    return None
+
+
 def apply_grade_level_attribution_veto(parsed_data, known_children,
-                                       source_lookup=None):
+                                       source_lookup=None, user_email=None):
     """GRADE-LEVEL ATTRIBUTION VETO (default-OFF; caller owns the
     GRADE_LEVEL_ATTRIBUTION_VETO flag).
 
@@ -2712,6 +2730,10 @@ def apply_grade_level_attribution_veto(parsed_data, known_children,
     contradicts the level AND the tagged kid's name is absent from the source
     email (invented personalization). See the module comment above for the full
     rule + anchor case.
+
+    `user_email`: optional. Jordan's account only may assign 3K items to
+    Julian when exact-rank matching finds nobody (his stored grade is Pre-K).
+    That is a one-household hedge, not a band fallback.
 
     `source_lookup`: dict/callable gmail_id -> {'subject','body'} (same shape as
     apply_camp_wide_kids). When absent, the item's stored source_subject is used
@@ -2795,6 +2817,11 @@ def apply_grade_level_attribution_veto(parsed_data, known_children,
                 # INTEGER ranks can match a level; NOT_ENROLLED / None never do.
                 matches = [disp for low, disp, r in roster
                            if isinstance(r, int) and r == level_rank]
+                if not matches:
+                    hedge = _julian_3k_hedge_match(
+                        user_email, roster, level_rank)
+                    if hedge:
+                        matches = [hedge]
                 if len(matches) != 1:
                     # 0 -> no kid of this level (don't invent); 2+ -> ambiguous.
                     contradictions.append({

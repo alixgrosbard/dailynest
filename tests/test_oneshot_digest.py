@@ -485,3 +485,46 @@ def test_shadow_run_passes_sonnet_5_to_spawn(client, temp_db, monkeypatch):
     args, kwargs = spawn.call_args
     assert kwargs.get('model') == 'claude-sonnet-5' or (
         len(args) >= 3 and args[2] == 'claude-sonnet-5')
+
+
+def _jp_live_kids():
+    return [
+        {'name': 'Julian', 'grade': -1,
+         'school': 'Central Synagogue Nursery School'},
+        {'name': 'Mason', 'grade': 1, 'school': 'PS 267'},
+        {'name': 'Spencer', 'grade': -3},
+    ]
+
+
+def test_oneshot_attribution_fixes_moves_3k_off_baby(monkeypatch):
+    monkeypatch.setenv('GRADE_LEVEL_ATTRIBUTION_VETO', '1')
+    parsed = {'events': [], 'action_items': [{
+        'task': "Complete and bring registration packet for Spencer's 3K "
+                "enrollment",
+        'child': 'Spencer',
+        'gmail_id': 'g1',
+        'source_subject': 'East 57th 3K Acceptance',
+    }]}
+    emails = [{'gmail_id': 'g1', 'subject': 'East 57th 3K Acceptance',
+               'body': 'Please complete the registration packet.'}]
+    out = oneshot_digest._apply_oneshot_attribution_fixes(
+        parsed, _jp_live_kids(), emails,
+        user_email='jpkafenbaum@gmail.com')
+    assert out['action_items'][0]['child'] == 'Julian'
+    assert 'Spencer' not in out['action_items'][0]['task']
+    assert 'Julian' in out['action_items'][0]['task']
+
+
+def test_oneshot_attribution_fixes_veto_off_leaves_spencer(monkeypatch):
+    """No fleet 3K keyword route. Veto off → pill stays on Spencer."""
+    monkeypatch.delenv('GRADE_LEVEL_ATTRIBUTION_VETO', raising=False)
+    parsed = {'events': [], 'action_items': [{
+        'task': "Complete and bring registration packet for Spencer's 3K "
+                "enrollment",
+        'child': 'Spencer',
+        'source_subject': 'East 57th 3K Acceptance',
+    }]}
+    out = oneshot_digest._apply_oneshot_attribution_fixes(
+        parsed, _jp_live_kids(), [],
+        user_email='jpkafenbaum@gmail.com')
+    assert out['action_items'][0]['child'] == 'Spencer'
