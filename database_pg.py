@@ -1963,8 +1963,11 @@ class PostgresDatabase:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
-        """Get all upcoming pending events for a user (next 60 days).
+    def get_week_ahead_events(self, user_id: str, as_of: str = None,
+                              horizon_days: int = None) -> list:
+        """Get all upcoming pending events for a user (next 60 days by
+        default; `horizon_days` mirrors database.py — the adaptive Coming Up
+        window passes 90, None keeps the legacy 60-day window).
         Deduplicates events with similar titles on the same date, and
         filters out events for children the user has not added.
 
@@ -1999,6 +2002,14 @@ class PostgresDatabase:
                 "     AND COALESCE(date_stripped, 0) = 1"
                 "     AND COALESCE(confirmed, 0) = 0"
                 "     AND created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 days')")
+        # Window width: legacy + 61 (60-day horizon) unless a caller passes
+        # horizon_days. Code-validated int, same rule as the SQLite twin.
+        _days = 61
+        try:
+            if horizon_days:
+                _days = max(1, int(horizon_days)) + 1
+        except (TypeError, ValueError):
+            _days = 61
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
@@ -2007,7 +2018,7 @@ class PostgresDatabase:
                    AND ((start_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text
                          OR end_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text){_undated_arm})
                    AND (start_time IS NULL
-                        OR start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + 61)::text)
+                        OR start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + {_days})::text)
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""",
