@@ -80,6 +80,60 @@ flowchart TD
 - Sunset: retire once ON two clean founder weeks with no “where did soccer
   go,” then widen off the founder frozenset, then make this the only 2.0 path.
 
+## Can this hide an important event?
+
+**Short answer: not on a normal morning. Yes, on a whale morning, for things
+more than 14 days out.** We cannot promise “nothing important ever
+disappears.” We can promise a short list that must never disappear, and we
+can stop the two ways a quiet fill or a clip trim would accidentally eat
+soccer.
+
+**A normal 2.0 morning (flag ON, email under ~71KB):** same email as today.
+Horizon stays 60. Nothing extra is hidden. Mason at day 31 stays.
+
+**What this will not hide** (tests must pin these):
+
+- Today, tomorrow, this week (tier 1 only looks at Looking Ahead /
+  `_la_row_sink`, not `_tw_row_sink`).
+- Anything due in 14 days or less.
+- School-calendar spine rows (first day, no-school, the 30-day childcare
+  notice).
+- Any row the 60-day render already showed, just because we then walked to 90.
+
+**What it can still hide — honest trade:**
+
+On a **whale** (raw HTML over `HARD_FIT_CEILING`), tier 1 drops the farthest
+Looking Ahead rows beyond 14 days, with a “+N more” sign. Those rows stay in
+the store and the timeline. That can be soccer at day 31, a checkup at day
+16, a form due in 18 days. Camp *start* dates trim last, not never.
+Money/medical are not extra-protected (`CAP_PRIORITY_ENABLED` is off).
+Adding more “never drop” rules puts the whale back over Gmail’s clip, which
+silently cuts the bottom of the email. Signposted trim is the lesser hide.
+Today 2.0 does not trim, so Gmail does that silent cut instead.
+
+**Two accidental-hide bugs we must not ship:**
+
+1. **Quiet walk must not steal from the 60-day set.** If adding day 61–90
+   pushes over the ceiling, drop the new 61–90 rows first. Never trim a
+   day-31 row that was already on the 60-day briefing to make room for day
+   75. Invariant: the 90-walk’s 0–60 titles are a superset of the 60-day
+   render’s titles.
+
+2. **Intentional trim must not HOLD the whole send.** The safety gate treats
+   “6+ rows from one email, same day, zero rendered” as a wall. Exemption
+   (d) is only beyond the horizon. Tier 1 trimming a 6-row pile dated day 45
+   can park the entire briefing. Fix: a `dn-final-trim` signpost is not a
+   wall. Test: 6 far same-source rows trimmed → the check returns empty
+   (do not rely on founder never-hold).
+
+**PR (a) does not hide a row.** It can *hold* a send that currently goes out:
+a 2.0 pile dated day 45 that failed to render for a non-horizon reason is
+wrongly excused today. After (a) that is a real hold. Watch the first 2.0
+mornings after (a) for extra parks.
+
+**Remember 91 on a thin calendar** does not hide in the renderer. It can
+crowd the model. That is why 91 is only when the 0–60 store is already thin.
+
 ## Three PRs
 
 ### (a) Gate mismatch — unflagged, first, no HTML change
@@ -110,16 +164,19 @@ Reuse shipped `<!--dn-final-trim-signpost-->` markup. Keep
 looking-ahead only; this-week rows live in `_tw_row_sink` and tier 1 never
 sees them.
 
-This is **not** a new trimmer in `adaptive_coming_up.py`.
+This is **not** a new trimmer in `adaptive_coming_up.py`. A `dn-final-trim`
+result must not count as `unfolded_source` (see hide-invariants).
 
 ### (c) Quiet walk 60 → 90 — bytes only
 
 After the 60-day render, if HTML < 40KB and parsed events/actions exist in
-days 61–90, include them (one extra render or a keep-set + one re-render).
-Guard the re-render: save/restore `_manifest_rows`, `_manifest_render_id`,
-`_manifest_tray_items`, `_v2_rendered_op_rows`, `_v2_rendered_op_items` the
-same way tiers 4/5 do. Do not rely on `RERENDER_COUNT_RESTORE_ENABLED` being
-on.
+days 61–90, include them nearest-first and **stop before the next row would
+force a tier-1 trim of the 0–60 set**. If the 90-day re-render is over
+ceiling, peel 61–90 first (farthest in that band), then send. The 0–60 rows
+from the first pass stay. Guard the re-render: save/restore `_manifest_rows`,
+`_manifest_render_id`, `_manifest_tray_items`, `_v2_rendered_op_rows`,
+`_v2_rendered_op_items` the same way tiers 4/5 do. Do not rely on
+`RERENDER_COUNT_RESTORE_ENABLED` being on.
 
 **Remember stays 60 unless the saved calendar is already thin.**
 Unconditional `get_week_ahead_events(..., 91)` is not render-only: it feeds
@@ -171,7 +228,9 @@ after. Not three flags.
   `parsed_data` → 75 **present**. Empty after 90 → no invented rows.
 - Clip: over `HARD_FIT_CEILING` with far Later rows → farthest >14d dropped,
   `dn-final-trim` signpost, ≤14d / today / this week / school-calendar rows
-  survive.
+  survive. A 16-day medical row survives. A 6-row same-source pile that was
+  trimmed does **not** `unfolded_source`-hold.
+- 90-walk superset: every title in the 60-day HTML is still in the 90-day HTML.
 - Thin vs busy Remember: empty 61–90 band → prompt identical; busy 0–60 store
   → fetch stays 61.
 - Flag registered in `_KNOWN_FLAGS`; `enabled_for` founder-only; env may only
