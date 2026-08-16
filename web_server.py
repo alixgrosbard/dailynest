@@ -40964,38 +40964,25 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
-    #   AI_REVIEW_REPLACES_HOLD — founder directive 2026-08-16 ("every
-    #     digest goes through an AI review... it's not parked for ME to
-    #     review"); LOOK AND FIX: numbered inventory so hide #7 takes
-    #     out a twin or a fake to-do (last-copy guard keeps one). A
-    #     calm opening over due-today money is STRIPPED and sent;
-    #     hold only if the strip fails or a serious problem remains.
-    #     The respec of PR 26's dropped
-    #     SEND_HOLD_CHECK_GATE.
-    #     A digest whose pre-render AI review COMPLETED CLEAN for this
-    #     send (positive evidence: the sender's
-    #     _presend_ai_review_completed marker — successful model call,
-    #     readable {"findings":[...]} verdict, ZERO unresolved findings)
-    #     skips the SEND_HOLD_FOR_REVIEW manual park and sends
-    #     immediately; the gate also consumes the review's leftover
-    #     findings on non-first sends (check_id 'presend_ai_review') so
-    #     unfixable findings alert instead of expiring in the stash.
-    #     Everything else still parks — brownout, crash, unreadable or
-    #     wrong-shape reply, a review that flagged a serious problem it
-    #     could not fix, gate disabled. 2.0 live families skip the daily
-    #     park (they already ran oneshot's check) and only park on a
-    #     2.0 severe verdict. Fail-closed to the hold.
+    #   AI_REVIEW_REPLACES_HOLD — founder 2026-08-16 ("I don't review.
+    #     Cut holds from the process."). LOOK AND FIX: numbered
+    #     inventory so hide #7 takes out a twin or a fake to-do
+    #     (last-copy guard keeps one). A calm opening over due-today
+    #     money is STRIPPED and sent. The SEND_HOLD_FOR_REVIEW waiting
+    #     room is skipped — a hold waits 45 minutes and ships the same
+    #     letter. Leftover findings (including a leftover HOLD or a
+    #     failed lede strip) are consumed quietly; no founder ding, no
+    #     park. The doorbell is silent. Flag OFF = the old waiting
+    #     room (byte-identical). Catastrophic safety-gate holds are
+    #     unchanged (broken email, not a founder waiting room).
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
-    #     prerequisite of the marker path (no autofix pass, no marker,
-    #     ever). Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
-    #     a FIRST digest gets the pre-render review on the sentinel alone,
-    #     so that chain would report effective:false for a flag actively
-    #     skipping the park on new customers' first digests (the
-    #     INAPP_SMS_HANDOFF lesson — never chain a flag so the page reads
-    #     false for a live effect).
-    #     Companion env PRESEND_REVIEW_MODEL picks the reviewer model
-    #     (default claude-sonnet-4-6; claude-opus-4-7 for Chief-of-Staff-
-    #     grade review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
+    #     prerequisite of look-and-fix (no autofix pass, no review).
+    #     Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
+    #     a FIRST digest gets the pre-render review on the sentinel
+    #     alone (the INAPP_SMS_HANDOFF lesson). Companion env
+    #     PRESEND_REVIEW_MODEL picks the reviewer model (default
+    #     claude-sonnet-4-6; claude-opus-4-7 for Chief-of-Staff-grade
+    #     review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
     #     manual-review runbook at the 2.0 cutover.
     ('AI_REVIEW_REPLACES_HOLD', 'bool', 'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
     #   ADULT_CONTENT_VETO_ENABLED — founder directive 2026-08-14: adult

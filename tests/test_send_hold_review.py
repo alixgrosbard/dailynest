@@ -12,7 +12,9 @@ Pins:
     first-digest window, and never touches safety-gate holds;
   - first park of a wave emails the founder (doorbell);
   - a fresh unannounced hold gets a roster email; expired holds do not;
-  - timeout send also emails "sent without a human release."
+  - timeout send also emails "sent without a human release";
+  - AI_REVIEW_REPLACES_HOLD ON = those three founder emails stay silent
+    (the AI is the reviewer; staggered parks were one ding per account).
 """
 import os
 import sys
@@ -23,6 +25,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from digest_sender import DigestSender
 import send_hold_review as shr
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _clean_doorbell_flag(monkeypatch):
+    monkeypatch.delenv('AI_REVIEW_REPLACES_HOLD', raising=False)
 
 
 def _sender_with_db(first=False):
@@ -259,3 +267,26 @@ def test_list_held_digests_selects_subject():
         idx = src.index('def list_held_digests')
         chunk = src[idx:idx + 900]
         assert 'subject' in chunk
+
+
+def test_doorbell_silent_when_ai_replaces_hold(monkeypatch):
+    """AI is the reviewer — no 'Briefing held for review' email."""
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    dbm = mock.MagicMock()
+    dbm.list_held_digests.return_value = [
+        {'id': 77, 'reasons': 'manual_review_hold', 'reminder_sent_at': None},
+    ]
+    sent = []
+    with mock.patch('notifications.send_alert_email',
+                    side_effect=lambda s, b: sent.append((s, b))):
+        assert shr.notify_first_park(dbm, 'jen@example.com', 'Camp') is False
+        assert shr.notify_roster(dbm) == 0
+        shr.notify_timeout_unreviewed([
+            {'id': 77, 'user_email': 'jen@example.com', 'subject': 'Camp'},
+        ])
+    assert sent == []
+    dbm.mark_hold_reminder_sent.assert_not_called()
+
+
+def test_doorbell_still_rings_when_ai_replaces_hold_off():
+    assert shr.doorbell_enabled() is True

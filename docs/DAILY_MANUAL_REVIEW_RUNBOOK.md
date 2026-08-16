@@ -26,26 +26,13 @@ still goes out and a second email says it was unreviewed. Queue:
 time(ish) — the hold is a review window, never a dam. Silence is the
 defect the doorbell exists to close.
 
-**AI reviewer of record (founder directive 2026-08-16, flag
-`AI_REVIEW_REPLACES_HOLD`):** the hold is not a queue for the founder.
-With `AI_REVIEW_ALL_DIGESTS_ENABLED` + both first-digest AI flags on,
-every digest gets the pre-render AI review + autofix
-(`digest_safety_gate.run_first_digest_review_with_autofix`) before it
-renders; with `AI_REVIEW_REPLACES_HOLD` also on, a digest whose review
-COMPLETED CLEAN (successful model call, readable verdict, zero
-unresolved findings — everything found was auto-fixed) skips the park
-and sends immediately. The doorbell keeps ringing for everything else,
-and those digests still park and follow this runbook:
-  - digests the AI could not review (brownout, crash, unreadable or
-    wrong-shape reply);
-  - digests the AI FLAGGED but could not fix (the findings also arrive
-    as a gate alert naming them — read it, hide/fix, then release);
-  - Digest 2.0 live-allowlist sends (founder + the four friendlies):
-    they skip the daily park (2.0 already ran its own check). They
-    park only when that check says `severe` (the whole briefing is
-    wrong).
-Requires `DIGEST_SAFETY_GATE_ENABLED` on (default on) — with the gate
-off the skip disarms itself and everything parks. Model:
+**AI reviewer of record (founder 2026-08-16, restated the same day:
+"I don't review. Cut holds from the process.", flag
+`AI_REVIEW_REPLACES_HOLD`):** with this flag on, look-and-fix still
+runs, and the SEND_HOLD waiting room does not. Briefings send now. No
+doorbell. Leftover findings are consumed quietly. A hold used to wait
+45 minutes and ship the same letter. Flag OFF = the old waiting room.
+Catastrophic safety-gate holds (broken email) are unchanged. Model:
 `PRESEND_REVIEW_MODEL` env (default `claude-sonnet-4-6`; set
 `claude-opus-4-7` for Chief-of-Staff-grade review — the founder's ask).
 
@@ -82,8 +69,9 @@ off the skip disarms itself and everything parks. Model:
 
 ### Wave 2 — held-digest review DURING the wave
 
-1. The doorbell email is the trigger. Do not wait to be asked. Skim
-   subject + preview (subject honesty, junk, duplicates, adult content).
+1. With `AI_REVIEW_REPLACES_HOLD` on there is no waiting-room queue.
+   Look-and-fix is the reviewer; briefings send now. Skip this wave.
+   The doorbell does not send. Do not wait on `/admin/send-hold`.
 2. Clean digest → tap RELEASE on that row. Problem digest → hide the
    offending rows first (step 4 above), then release: the release
    sends the EXACT snapshot, so for render-level problems prefer letting
