@@ -19,7 +19,7 @@ from digest_sender import DigestSender
 def _clear_flags(monkeypatch):
     monkeypatch.delenv('FALSE_QUIET_ACTIONS_CHECK', raising=False)
     monkeypatch.delenv('NARRATIVE_GROUNDING_ENABLED', raising=False)
-    monkeypatch.delenv('HERO_HORIZON_ENABLED', raising=False)
+    monkeypatch.setenv('HERO_HORIZON_ENABLED', '0')
 
 
 def _sender(today=(2026, 7, 12, 8, 0)):
@@ -42,19 +42,17 @@ def _narr(s, summary, this_week=None, actions=None, coming_up=None):
 
 # ---- flag-OFF (byte-identical to baseline) ----------------------------------
 
-def test_flag_off_quiet_summary_ships_when_only_actions(monkeypatch):
-    """Flag OFF: the existing guard does NOT fire for actions-only digests, so
-    the quiet AI summary ships. This documents the known defect behavior."""
+def test_flag_off_quiet_summary_cut_when_today_action(monkeypatch):
+    """A TODAY-dated action suppresses a quiet lede even with the flag OFF.
+    Betty 2026-08-15: 'enjoy the downtime' over a same-day $100 cancel."""
     monkeypatch.delenv('FALSE_QUIET_ACTIONS_CHECK', raising=False)
     s = _sender()
     today_action = {'task': 'Submit permission slip', 'deadline': '2026-07-12'}
     text = _narr(s, 'Nothing new coming through on the kid front today.',
                  actions=[today_action])
-    # Flag off: quiet summary ships despite the action (existing bug behavior).
-    assert 'nothing' in text.lower() or 'coming through' in text.lower() or \
-        'quiet' in text.lower(), (
-        "Expected the quiet AI summary to ship when flag is off "
-        "(documenting the pre-fix behavior)")
+    assert 'coming through' not in text.lower()
+    assert 'nothing new' not in text.lower()
+    assert 'quiet' not in text.lower()
 
 
 def test_flag_off_quiet_summary_is_suppressed_when_events_present(monkeypatch):
