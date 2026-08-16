@@ -145,7 +145,8 @@ LIVE_ALLOWLIST = frozenset({
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
-# Andrea Mana + Betty Jones added 2026-08-16 as shadow-only (not live).
+# Andrea Mana, Betty Jones, Meg Vlasto added 2026-08-16 as
+# shadow-only (not live). Copies go to the founder, never to them.
 SHADOW_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',  # shadow test only; live engine stays off
     'jpkafenbaum@gmail.com',
@@ -154,6 +155,7 @@ SHADOW_ALLOWLIST = frozenset({
     'lcfreeman@gmail.com',
     'andrea.mana2@gmail.com',
     'bettyojones@gmail.com',
+    'meg.murphy07@gmail.com',
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not

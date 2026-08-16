@@ -76,21 +76,26 @@ def test_live_allowlist_friendlies(monkeypatch):
     for em in oneshot_digest.LIVE_ALLOWLIST:
         assert oneshot_digest.user_on_live_path(em) is True
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
-    # Shadow may be a superset of live (Andrea + Betty are shadow-only).
+    # Shadow may be a superset of live (Andrea / Betty / Meg are
+    # shadow-only).
     assert oneshot_digest.LIVE_ALLOWLIST.issubset(oneshot_digest.SHADOW_ALLOWLIST)
 
 
-def test_andrea_betty_shadow_only_not_live(monkeypatch):
-    """Founder added these two to the 2.0 shadow test, not the live engine."""
-    for em in ('andrea.mana2@gmail.com', 'bettyojones@gmail.com'):
+def test_andrea_betty_meg_shadow_only_not_live(monkeypatch):
+    """Founder added these to the 2.0 shadow test, not the live engine."""
+    shadow_only = (
+        'andrea.mana2@gmail.com',
+        'bettyojones@gmail.com',
+        'meg.murphy07@gmail.com',
+    )
+    for em in shadow_only:
         assert em in oneshot_digest.SHADOW_ALLOWLIST
         assert em not in oneshot_digest.LIVE_ALLOWLIST
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
-    assert oneshot_digest.user_on_live_path('andrea.mana2@gmail.com') is False
-    assert oneshot_digest.user_on_shadow_path('andrea.mana2@gmail.com') is True
-    assert oneshot_digest.user_on_live_path('bettyojones@gmail.com') is False
-    assert oneshot_digest.user_on_shadow_path('bettyojones@gmail.com') is True
+    for em in shadow_only:
+        assert oneshot_digest.user_on_live_path(em) is False
+        assert oneshot_digest.user_on_shadow_path(em) is True
 
 
 def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
@@ -618,6 +623,7 @@ def test_in_shadow_allowlist_ignores_flag(monkeypatch):
     assert oneshot_digest.in_shadow_allowlist('alixgrosbard@gmail.com')
     assert oneshot_digest.in_shadow_allowlist('andrea.mana2@gmail.com')
     assert oneshot_digest.in_shadow_allowlist('bettyojones@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('meg.murphy07@gmail.com')
     assert not oneshot_digest.in_shadow_allowlist('stranger@example.com')
 
 
