@@ -1,0 +1,238 @@
+"""Newsletter paragraphs must not become to-dos, and one real-world thing
+is one row (anchor: OWSC July Newsletter showing twice, Aug 15 review).
+
+Three layers, all offline:
+  1. Prompt rules 4 and 6 in build_oneshot_prompt say it explicitly.
+  2. The check rubric (CHECK_RUBRIC_ENABLED) has a `newsletter_prose`
+     class whose action is HIDE — recoverable via the Hidden footer,
+     never an undate-and-keep of a fake task.
+  3. Hides and folds resolve by ROW INDEX, so duplicate twins that share
+     a title never both vanish, and a fold that would remove the last
+     copy is refused.
+"""
+
+import json
+import os
+import sys
+from unittest.mock import MagicMock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest
+
+
+CHILDREN = [
+    {'name': 'Jack', 'nicknames': [], 'school': 'PS 87', 'grade': '1st'},
+    {'name': 'Lucie', 'nicknames': [], 'school': 'PS 87', 'grade': 'Pre-K'},
+]
+
+
+def _mock_client(reply_text):
+    client = MagicMock()
+    block = MagicMock()
+    block.text = reply_text
+    resp = MagicMock()
+    resp.content = [block]
+    resp.usage.input_tokens = 500
+    resp.usage.output_tokens = 100
+    client.messages.create.return_value = resp
+    return client
+
+
+# --------------------------------------------------------------------------
+# 1. Prompt rules
+# --------------------------------------------------------------------------
+
+def test_prompt_rule4_newsletter_prose_is_not_a_todo():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, CHILDREN, [], '2026-08-16')
+    flat = ' '.join(prompt.split())
+    assert 'Newsletter recap prose' in flat
+    assert 'never becomes a to-do' in flat
+    # The ask vocabulary stays: a real RSVP/pay/sign line IS a to-do.
+    assert 'RSVP, sign, pay, bring' in flat
+
+
+def test_prompt_rule6_one_row_even_within_one_email():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, CHILDREN, [], '2026-08-16')
+    flat = ' '.join(prompt.split())
+    assert 'one newsletter naming the same picnic twice is still ONE picnic' \
+        in flat
+
+
+def test_prompt_rule_block_stays_under_cap():
+    """The additions fold into rules 4 and 6 — the brief stays a brief.
+    Pinned at the stricter cutover cap (rules segment < 100 lines)."""
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, CHILDREN, [], '2026-08-16',
+        remember_block='MEMORY:\n(none)\n\n')
+    rules = prompt.split('MEMORY:')[0]
+    assert len(rules.split('\n')) < 100
+    assert '13.' not in prompt.split('EMAILS')[0]
+
+
+# --------------------------------------------------------------------------
+# 2. Rubric class → action mapping
+# --------------------------------------------------------------------------
+
+def test_newsletter_prose_action_is_hide_not_undate():
+    assert oneshot_digest.CHECK_ACTIONS['newsletter_prose'] == 'hide'
+    # And a hide is 'fixable' — never a send-hold on its own.
+    assert oneshot_digest.CHECK_SEVERITY['hide'] == 'fixable'
+
+
+def test_rubric_prompt_teaches_the_class(monkeypatch):
+    monkeypatch.setenv('CHECK_RUBRIC_ENABLED', '1')
+    client = _mock_client(json.dumps({'flag': []}))
+    parsed = {'summary': '', 'events': [], 'action_items': []}
+    oneshot_digest.run_check(parsed, CHILDREN, '2026-08-16', client,
+                             'claude-sonnet-4-6', user_id='u1')
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'newsletter_prose' in prompt
+    assert 'not date_suspect' in prompt
+    # date_suspect is fenced to real items so prose cannot be undated-kept.
+    assert 'REAL event or task' in prompt
+
+
+def test_legacy_prompt_unchanged_when_rubric_off(monkeypatch):
+    monkeypatch.delenv('CHECK_RUBRIC_ENABLED', raising=False)
+    client = _mock_client(json.dumps({'flag': []}))
+    parsed = {'summary': '', 'events': [], 'action_items': []}
+    oneshot_digest.run_check(parsed, CHILDREN, '2026-08-16', client,
+                             'claude-sonnet-4-6', user_id='u1')
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'newsletter_prose' not in prompt
+
+
+# --------------------------------------------------------------------------
+# 3. End-to-end: flag parse → apply → persist
+# --------------------------------------------------------------------------
+
+def _run_check_with(monkeypatch, parsed, flag_items):
+    monkeypatch.setenv('CHECK_RUBRIC_ENABLED', '1')
+    client = _mock_client(json.dumps({'flag': flag_items}))
+    return oneshot_digest.run_check(parsed, CHILDREN, '2026-08-16', client,
+                                    'claude-sonnet-4-6', user_id='u1')
+
+
+def test_newsletter_prose_hides_exact_row_and_keeps_date(monkeypatch):
+    """The junk row is HIDDEN (recoverable), with its date intact — we do
+    not strip the date and keep a fake task."""
+    parsed = {
+        'summary': '',
+        'events': [],
+        'action_items': [
+            {'task': 'Pay the OWSC session 2 balance', 'deadline': '2026-08-20',
+             'child': 'Jack', 'urgency': 'high'},
+            {'task': 'Enjoy the color war recap and photos',
+             'deadline': '2026-08-20', 'child': 'Jack', 'urgency': 'low'},
+        ],
+    }
+    flags = _run_check_with(monkeypatch, parsed, [
+        {'kind': 'action', 'idx': 1,
+         'title': 'Enjoy the color war recap and photos',
+         'cls': 'newsletter_prose', 'reason': 'newsletter recap paragraph'},
+    ])
+    assert flags and flags[0]['action'] == 'hide'
+    applied = oneshot_digest.apply_check_actions(parsed, flags)
+    assert applied == {'hide': 1}
+    real, junk = parsed['action_items']
+    assert not real.get('_check_hidden')
+    assert junk.get('_check_hidden')
+    # Hidden, not undated: the row keeps its date on the way to the footer.
+    assert junk['deadline'] == '2026-08-20'
+    assert oneshot_digest._row_is_hidden(junk, 'action', flags)
+    assert not oneshot_digest._row_is_hidden(real, 'action', flags)
+
+
+def test_owsc_twin_folds_to_one_row(monkeypatch):
+    """The anchor: one newsletter names the same picnic twice → two event
+    rows. The duplicate fold hides exactly one; a survivor always renders."""
+    parsed = {
+        'summary': '',
+        'events': [
+            {'title': 'OWSC Family Picnic', 'date': '2026-08-22',
+             'child': 'Jack'},
+            {'title': 'OWSC Family Picnic', 'date': '2026-08-22',
+             'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    flags = _run_check_with(monkeypatch, parsed, [
+        {'kind': 'event', 'idx': 1, 'title': 'OWSC Family Picnic',
+         'cls': 'duplicate', 'reason': 'same picnic named twice',
+         'keep': 'OWSC Family Picnic'},
+    ])
+    applied = oneshot_digest.apply_check_actions(parsed, flags)
+    assert applied == {'fold': 1}
+    hidden = [e for e in parsed['events'] if e.get('_check_hidden')]
+    visible = [e for e in parsed['events']
+               if not oneshot_digest._row_is_hidden(e, 'event', flags)]
+    assert len(hidden) == 1
+    assert len(visible) == 1  # twins never both vanish
+
+
+def test_fold_refuses_to_remove_last_copy(monkeypatch):
+    """Both twins flagged as duplicates of each other: the second fold is
+    refused so the event cannot disappear entirely."""
+    parsed = {
+        'summary': '',
+        'events': [
+            {'title': 'OWSC Family Picnic', 'date': '2026-08-22',
+             'child': 'Jack'},
+            {'title': 'OWSC Family Picnic', 'date': '2026-08-22',
+             'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    flags = _run_check_with(monkeypatch, parsed, [
+        {'kind': 'event', 'idx': 0, 'title': 'OWSC Family Picnic',
+         'cls': 'duplicate', 'reason': 'dup', 'keep': 'OWSC Family Picnic'},
+        {'kind': 'event', 'idx': 1, 'title': 'OWSC Family Picnic',
+         'cls': 'duplicate', 'reason': 'dup', 'keep': 'OWSC Family Picnic'},
+    ])
+    applied = oneshot_digest.apply_check_actions(parsed, flags)
+    assert applied == {'fold': 1}
+    visible = [e for e in parsed['events']
+               if not oneshot_digest._row_is_hidden(e, 'event', flags)]
+    assert len(visible) == 1
+
+
+def test_persist_routes_newsletter_prose_to_hidden_footer(monkeypatch):
+    """The hidden row is STORED and marked hidden (Hidden footer, one tap
+    back) — never silently deleted."""
+    parsed = {
+        'summary': '',
+        'events': [],
+        'action_items': [
+            {'task': 'Enjoy the color war recap and photos',
+             'deadline': '2026-08-20', 'child': 'Jack', 'urgency': 'low',
+             'source_subject': 'OWSC July Newsletter', 'gmail_id': 'g1',
+             'description': '', 'parent_actionable': 1,
+             '_check_hidden': 'newsletter recap paragraph'},
+        ],
+    }
+    db = MagicMock()
+    db.add_action_item.return_value = 'a-123'
+    db.is_action_done.return_value = False
+    db.is_action_dismissed.return_value = False
+    out = oneshot_digest.persist_parsed(
+        db, 'u1', parsed, 'https://dailynest.io', hide_flags=[])
+    db.add_action_item.assert_called_once()          # stored, not dropped
+    db.mark_action_hidden.assert_called_once_with('u1', 'a-123',
+                                                  'oneshot_check')
+    assert out['action_items'] == []                 # not rendered
+    assert ('action', 'a-123', 'Enjoy the color war recap and photos') in (
+        out.get('_hidden_by_check') or [])
+
+
+def test_verdict_stays_fixable_for_newsletter_prose(monkeypatch):
+    parsed = {'summary': '', 'events': [],
+              'action_items': [{'task': 'Enjoy the recap', 'deadline': None,
+                                'child': 'Jack', 'urgency': 'low'}]}
+    flags = _run_check_with(monkeypatch, parsed, [
+        {'kind': 'action', 'idx': 0, 'title': 'Enjoy the recap',
+         'cls': 'newsletter_prose', 'reason': 'prose'},
+    ])
+    assert oneshot_digest.check_verdict(flags) == 'fixable'

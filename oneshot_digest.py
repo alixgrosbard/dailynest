@@ -78,6 +78,19 @@ ONESHOT_BULLET_CHARS = 90
 # decline, not a pasted row it cannot.
 REMEMBER_EVENT_HORIZON_DAYS = 60
 
+# ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2026-08-16, default OFF,
+# founder-first). Revised plan: docs/plans/2026-08-16-adaptive-coming-up-plan.md
+# (PR #41). The typical 2.0 briefing STAYS at 60 days — never 30 (Mason's
+# Multi-Sport at day 31 is the anchor defect). A QUIET briefing (raw HTML
+# under 40,000 bytes) walks the render to 90; here, Remember candidates
+# widen to 90 ONLY when the 0-60 stored calendar is already THIN (fewer
+# than ADAPTIVE_THIN_STORE_EVENTS events) — an unconditional widen would
+# pay brief tokens for 30 days a busy render then throws away, and the
+# model could surface a day-75 item in the summary. Candidates only — the
+# model still re-judges. Conserve is NOT widened. OFF = byte-identical.
+ADAPTIVE_REMEMBER_HORIZON_DAYS = 90
+ADAPTIVE_THIN_STORE_EVENTS = 10
+
 # One-time May 1 lookback (founder 2026-08-14). Daily 2.0 still uses
 # days=2. This wider window is signup + the first 2.0 cutover sweep only.
 # Floor is 120 days so a June signup still catches winter camp bookings.
@@ -131,15 +144,43 @@ def oneshot_shadow_enabled():
     return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
 
 
-# Live engine allowlist — founder + the four friendlies she named
-# for first real 2.0 mornings (2026-08-15). Env ONESHOT_DIGEST_ACCOUNTS
-# may only NARROW this, never widen it.
+def adaptive_coming_up_enabled():
+    """Adaptive Coming Up: typical briefing stays at 60 days, a quiet one
+    (bytes only) walks to 90, a whale runs tier 1 of the existing
+    never-clip ladder. 2.0 only — digest_sender additionally gates on
+    _is_oneshot_render(), so 1.0 customers never see this. Default OFF;
+    OFF is byte-identical. Read at call time. Sunset: retire once ON two
+    clean founder weeks with no "where did soccer go" reports, then widen
+    off the founder frozenset, then make this the only 2.0 path."""
+    return _truthy(os.environ.get('ADAPTIVE_COMING_UP_ENABLED'))
+
+
+# Founder-first. Env ADAPTIVE_COMING_UP_ACCOUNTS may only NARROW this
+# (same pattern as CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS).
+ADAPTIVE_COMING_UP_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
+
+def adaptive_coming_up_enabled_for(email):
+    """Flag AND founder-first allowlist."""
+    if not adaptive_coming_up_enabled():
+        return False
+    return _norm_email(email) in _narrow_allowlist(
+        ADAPTIVE_COMING_UP_ALLOWLIST, 'ADAPTIVE_COMING_UP_ACCOUNTS')
+
+
+# Live engine allowlist — founder + friendlies on 2.0 mornings.
+# Frances joined 2026-08-16 after a founder-only shadow pass.
+# Andrea / Betty / Meg stay shadow-only (never live). Env
+# ONESHOT_DIGEST_ACCOUNTS may only NARROW this.
 LIVE_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
+    'francesmfontaine@gmail.com',
 })
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
@@ -147,15 +188,17 @@ LIVE_ALLOWLIST = frozenset({
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
 # Andrea Mana, Betty Jones, Meg Vlasto added 2026-08-16 as
 # shadow-only (not live). Copies go to the founder, never to them.
+# Frances stays on this list so a live-off rollback still shadows her.
 SHADOW_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',  # shadow test only; live engine stays off
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
+    'meg.murphy07@gmail.com',
+    'francesmfontaine@gmail.com',
     'andrea.mana2@gmail.com',
     'bettyojones@gmail.com',
-    'meg.murphy07@gmail.com',
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not
@@ -564,7 +607,7 @@ in the lists, not a shorter version of a longer inventory.
 
 Return STRICT JSON, nothing else, exactly this shape:
 {{
-  "summary": "2-3 warm, concrete sentences about what matters right now",
+  "summary": "2-3 warm, concrete sentences about what is in the lists. If any event or action is dated today, name it. Never say the day is quiet, light, or clear, that nothing is on her plate, or that she should relax or enjoy downtime when a today-dated row exists",
   "events": [
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
@@ -612,7 +655,8 @@ Rules:
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
    screening or support groups, and civic/electoral content unless a
-   specific kid is directly involved.
+   specific kid is directly involved. Newsletter recap prose — no date,
+   no homework, no ask (RSVP, sign, pay, bring) — never becomes a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -635,7 +679,8 @@ Rules:
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it. Prefer the most recent, most complete version.
    Same-day picnic from two school emails (Welcome Picnic + Link Family
-   picnic) is one event. RSVP is a to-do, not a second calendar row.
+   picnic) is one event, and one newsletter naming the same picnic twice
+   is still ONE picnic. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
@@ -1223,8 +1268,28 @@ def build_remember_block(db, user_id, user_email, today_iso,
         lines.append('')
 
     open_events = []
+    remember_horizon = REMEMBER_EVENT_HORIZON_DAYS
     try:
         open_events = list(db.get_week_ahead_events(user_id, as_of=as_of) or [])
+        # ADAPTIVE quiet-90 store fill: ONLY when the 0-60 store is already
+        # THIN does the fetch widen to 90 (plan PR (c)). A busy calendar
+        # keeps the default window byte-identically — no extra tokens, and
+        # the model never sees day 61-90 it would not render anyway. A db
+        # without the horizon_days parameter (fakes, older twins) fails
+        # open to the default window.
+        if adaptive_coming_up_enabled_for(user_email):
+            within_60 = sum(
+                1 for ev in open_events
+                if _date_within_horizon((ev.get('start_time') or '')[:10],
+                                        as_of, REMEMBER_EVENT_HORIZON_DAYS))
+            if within_60 < ADAPTIVE_THIN_STORE_EVENTS:
+                try:
+                    open_events = list(db.get_week_ahead_events(
+                        user_id, as_of=as_of,
+                        horizon_days=ADAPTIVE_REMEMBER_HORIZON_DAYS) or [])
+                    remember_horizon = ADAPTIVE_REMEMBER_HORIZON_DAYS
+                except TypeError:
+                    pass
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
     if open_events:
@@ -1235,7 +1300,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
             if not title:
                 continue
             date = (ev.get('start_time') or '')[:10]
-            if not _date_within_horizon(date, as_of, REMEMBER_EVENT_HORIZON_DAYS):
+            if not _date_within_horizon(date, as_of, remember_horizon):
                 continue
             kid = (ev.get('child_name') or '').strip()
             extra = ' '.join(x for x in (date, kid) if x)
@@ -1323,6 +1388,8 @@ CHECK_ACTIONS = {
     'wrong_kid': 'relabel',        # clue_attribution door-blank
     'duplicate': 'fold',           # survivor renders, twin to Hidden footer
     'marketing': 'hide',           # Hidden footer, recoverable
+    'newsletter_prose': 'hide',    # recap prose minted as a row — hide,
+                                   # never undate-and-keep a fake task
     'adult': 'hide',
     'civic': 'hide',
     'stale': 'hide',
@@ -1343,11 +1410,16 @@ _CHECK_RUBRIC = (
     "  duplicate    — two rows are the same real-world event or task.\n"
     "                 Name the one that should survive in `keep`.\n"
     "  marketing    — a retailer/promotion, not the family's own activity.\n"
+    "  newsletter_prose — a row minted from newsletter recap prose: not a\n"
+    "                 dated event, not homework, not an ask (RSVP, reply,\n"
+    "                 sign, pay, bring). Use this class, not date_suspect —\n"
+    "                 prose is not a real task with a bad date.\n"
     "  adult        — adult-only programming: worship services, galas,\n"
     "                 fundraisers, staffing/nanny, parent-only groups.\n"
     "  civic        — electoral/municipal content with no kid hook.\n"
     "  stale        — already happened and nothing is left to do.\n"
-    "  date_suspect — the date looks invented or contradicts the source.\n"
+    "  date_suspect — a REAL event or task whose date looks invented or\n"
+    "                 contradicts the source.\n"
     "  dismissed_returning — parent already dismissed this.\n"
     "  systemic     — the briefing as a whole looks wrong (mass wrong-kid,\n"
     "                 mostly junk, empty when mail existed). Use sparingly.\n"
@@ -1565,11 +1637,65 @@ def apply_check_actions(parsed, flags):
             flag['_resolved'] = True
         elif action == 'hide':
             # Resolved onto this exact row so a same-title sibling is not
-            # hidden with it.
+            # hidden with it. A second hide of the same title in this
+            # run is refused — never let two hide findings delete the
+            # last copy (the newsletter-twin class).
+            kind = 'event' if row in events else 'action'
+            title = _item_title(row, kind)
+            already = False
+            for seq, k in ((events, 'event'), (actions, 'action')):
+                for other in seq:
+                    if other is row or not _row_marked_hidden(other):
+                        continue
+                    if title and _titles_match(_item_title(other, k), title):
+                        already = True
+                        break
+                if already:
+                    break
+            if already:
+                print('[check-rubric] hide skipped — would remove the last '
+                      f'copy of {title or "row"!r}')
+                # Mark resolved so a title-matched hide filter cannot
+                # still eat the survivor.
+                flag['_resolved'] = True
+                continue
             row['_check_hidden'] = flag.get('reason') or 'check flagged'
             flag['_resolved'] = True
         applied[action] = applied.get(action, 0) + 1
     return applied
+
+
+def maybe_strip_oneshot_lede(parsed, today_iso=None):
+    """2.0 janitor: if the opening says relax over money due today,
+    take that sentence out. Never parks. Flag-gated so OFF is
+    byte-identical. Hidden rows do not count as remaining urgent."""
+    try:
+        from digest_safety_gate import (
+            ai_review_replaces_hold_enabled, lede_contradicts_urgent,
+            strip_calm_lede)
+        if not ai_review_replaces_hold_enabled():
+            return False
+        visible = dict(parsed or {})
+        visible['events'] = [e for e in (visible.get('events') or [])
+                             if isinstance(e, dict) and not _row_marked_hidden(e)]
+        visible['coming_up'] = [e for e in (visible.get('coming_up') or [])
+                                if isinstance(e, dict) and not _row_marked_hidden(e)]
+        visible['action_items'] = [
+            a for a in (visible.get('action_items') or [])
+            if isinstance(a, dict) and not _row_marked_hidden(a)]
+        visible['items_to_bring'] = [
+            a for a in (visible.get('items_to_bring') or [])
+            if isinstance(a, dict) and not _row_marked_hidden(a)]
+        summary = (parsed or {}).get('summary') or ''
+        if not lede_contradicts_urgent(summary, visible, today=today_iso):
+            return False
+        ok = strip_calm_lede(parsed)
+        print('[oneshot] lede strip %s — sending' % (
+            'ok' if ok else 'failed, sending anyway'))
+        return ok
+    except Exception as e:
+        print(f'[oneshot] lede strip skipped: {e}')
+        return False
 
 
 def _item_title(item, kind):
@@ -2258,6 +2384,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
+        # Same janitor as 1.0 look-and-fix, no second AI: strip a calm
+        # opening over due-today money. Never parks a 2.0 send.
+        try:
+            maybe_strip_oneshot_lede(parsed, today_iso)
+        except Exception as _lede_e:
+            print(f'[oneshot] lede strip skipped (non-fatal): {_lede_e}')
 
         if persist:
             parsed = persist_parsed(
@@ -2383,7 +2515,15 @@ def list_shadow_artifacts(limit=40):
 
 def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
                         now=None):
-    """Same v2 renderer the customer gets. No send, no digest_history."""
+    """Same v2 renderer the live 2.0 send uses. No send, no digest_history.
+
+    Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
+    To do; + Calendar left, Hide / See email right; Your daily briefing).
+    2.0 always uses that layout (`_is_oneshot_render` → `_is_refresh`),
+    including Andrea / Betty / Meg shadows. Force flags stay as a
+    belt-and-suspenders so a forgotten gate cannot fall back to
+    On-your-list / Coming Up.
+    """
     from digest_sender import DigestSender
     parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))
     sender = DigestSender(None, base_url, db, user_id=user_id)
@@ -2395,7 +2535,9 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
     # + a few friendlies. A 2.0 shadow of anyone else would otherwise
     # render the older "On your list" / "Coming Up" / Edit·Dismiss
     # page — which is not the product. Force the 7am layout for every
-    # 2.0 render, including Andrea / Betty shadows.
+    # 2.0 render, including Andrea / Betty / Meg shadows. Default
+    # `_render_variant` is 'prod', which puts On your list BETWEEN
+    # event sections and the wrong buttons under events.
     sender._render_variant = 'new'
     sender._force_layout_refresh = True
     sender._force_todo_surface = True

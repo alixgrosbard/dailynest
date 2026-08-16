@@ -98,6 +98,17 @@ def test_andrea_betty_meg_shadow_only_not_live(monkeypatch):
         assert oneshot_digest.user_on_shadow_path(em) is True
 
 
+def test_live_allowlist_includes_frances(monkeypatch):
+    """Frances joined live 2.0 2026-08-16 after a founder-only shadow pass."""
+    em = 'francesmfontaine@gmail.com'
+    assert em in oneshot_digest.LIVE_ALLOWLIST
+    assert em in oneshot_digest.SHADOW_ALLOWLIST
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    assert oneshot_digest.user_on_live_path(em) is True
+    assert oneshot_digest.user_on_shadow_path(em) is False
+
+
 def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
     monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
     for em in oneshot_digest.SHADOW_ALLOWLIST:
@@ -624,6 +635,7 @@ def test_in_shadow_allowlist_ignores_flag(monkeypatch):
     assert oneshot_digest.in_shadow_allowlist('andrea.mana2@gmail.com')
     assert oneshot_digest.in_shadow_allowlist('bettyojones@gmail.com')
     assert oneshot_digest.in_shadow_allowlist('meg.murphy07@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('francesmfontaine@gmail.com')
     assert not oneshot_digest.in_shadow_allowlist('stranger@example.com')
 
 

@@ -615,6 +615,154 @@ def _dedup_scope_asymmetry_blocks(new_set, row_set, row_dismissed_at) -> bool:
         return False
 
 
+def _dedup_revive_blank_visible_enabled() -> bool:
+    """Default-OFF flag (DEDUP_REVIVE_BLANK_VISIBLE). The VISIBLE half of the
+    blank-vs-named-twin problem — the sibling of DEDUP_SCOPE_ASYMMETRY_GUARD
+    (which owns the DISMISSED twin and must not be reused or changed).
+
+    Today: a door-blank arrival ("we now know this item should carry no kid
+    name") folds into a VISIBLE twin that carries a GUESSED kid name, and the
+    guess survives. The honest unlabeled version is eaten; the parent keeps
+    seeing the wrong name.
+
+    ON = still fold (one row, no duplicate trip), then UNCONFIRM the
+    survivor: child_name='', door_kid_source='blank', and
+    kid_write_source='machine' when that column exists. A parent's own edit
+    (kid_write_source='user') and a real clue (door_kid_source in
+    _DOOR_REAL_CLUE_SOURCES) are never cleared. Dismissed twins are not this
+    flag's job.
+
+    Read at call time so a Render env flip needs no redeploy. OFF =
+    byte-identical (today's fold, name stays). Sunset: after two clean weeks
+    ON with no rise in "a name I knew disappeared" reports, delete the flag
+    and make the unconfirm unconditional."""
+    import os as _os
+    return (_os.environ.get('DEDUP_REVIVE_BLANK_VISIBLE', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+# door_kid_source values that mean a REAL clue put the name there
+# (clue_attribution's vocabulary, plus the two the spec reserves for typed
+# program / class clues). Anything else — NULL, empty, 'blank', promoter
+# leftovers — is a guess and may be unconfirmed. A parent write is protected
+# separately via kid_write_source='user'.
+_DOOR_REAL_CLUE_SOURCES = frozenset({
+    'clue_title_names',
+    'clue_title_contradiction',
+    'clue_grade',
+    'clue_class',
+    'clue_typed_program',
+    'clue_sender_memory',
+})
+
+
+def _dedup_revive_blank_unconfirms(incoming_scope, incoming_door,
+                                   row_child_name, row_dismissed_at,
+                                   row_door_kid_source,
+                                   row_kid_write_source) -> bool:
+    """True when the fold's SURVIVOR must lose its guessed kid name under
+    DEDUP_REVIVE_BLANK_VISIBLE.
+
+    One predicate, shared by every fold in BOTH backends (database.py +
+    database_pg.py imports it by name), so the two can never drift. All six
+    conditions must hold:
+
+      1. flag ON
+      2. incoming door says blank (door_kid_source='blank') AND the incoming
+         kid scope is empty — the new email affirmatively did not support a
+         name
+      3. existing row is VISIBLE (dismissed_at IS NULL; a dismissed twin
+         belongs to DEDUP_SCOPE_ASYMMETRY_GUARD, not here)
+      4. existing row names a specific kid (_kid_scope_set non-empty)
+      5. existing row is not a parent write (kid_write_source != 'user';
+         a missing column reads as None = not a user write)
+      6. existing door_kid_source is not a real clue
+         (_DOOR_REAL_CLUE_SOURCES; NULL/empty/promoter leftovers are guesses)
+
+    Fully fail-open: any error returns False (today's behavior — the fold
+    proceeds and the name stays)."""
+    try:
+        if not _dedup_revive_blank_visible_enabled():
+            return False
+        if (str(incoming_door or '').strip().lower()) != 'blank':
+            return False
+        if incoming_scope:
+            return False
+        if row_dismissed_at is not None:
+            return False
+        if not _kid_scope_set(row_child_name):
+            return False
+        if (str(row_kid_write_source or '').strip().lower()) == 'user':
+            return False
+        if (str(row_door_kid_source or '').strip().lower()) \
+                in _DOOR_REAL_CLUE_SOURCES:
+            return False
+        return True
+    except Exception as e:      # noqa: BLE001
+        print(f"[dedup] blank-unconfirm predicate failed (non-fatal, "
+              f"name stays): exc_type={type(e).__name__} exc={e!r}")
+        return False
+
+
+def _maybe_unconfirm_blank_survivor(cursor, table: str, id_col: str,
+                                    row_id: str, incoming_scope,
+                                    incoming_door, placeholder: str = '?'
+                                    ) -> bool:
+    """Called at a dedup fold, right before the existing row's id is
+    returned, when the INCOMING row may be door-blank. When
+    DEDUP_REVIVE_BLANK_VISIBLE is ON and _dedup_revive_blank_unconfirms says
+    so, clear the survivor's guessed kid name: child_name='',
+    door_kid_source='blank', and kid_write_source='machine' when that column
+    exists (it ships with the restamp PR; until then it simply isn't
+    stamped).
+
+    Re-SELECTs the survivor itself (SELECT *) so the fold SELECTs don't have
+    to carry extra columns and a not-yet-migrated kid_write_source column
+    can't break anything — the row dict just won't have the key, which the
+    predicate reads as "not a user write" per the spec.
+
+    Shared verbatim by database_pg (imported by name; pass placeholder='%s').
+    Fully fail-open: any error keeps today's behavior (fold proceeds, name
+    stays). Returns True iff an unconfirm happened."""
+    if not _dedup_revive_blank_visible_enabled():
+        return False
+    try:
+        cursor.execute(
+            f"SELECT * FROM {table} WHERE {id_col} = {placeholder}",
+            (row_id,),
+        )
+        r = cursor.fetchone()
+        if not r:
+            return False
+        row = dict(r)
+        if not _dedup_revive_blank_unconfirms(
+                incoming_scope, incoming_door,
+                row.get('child_name'), row.get('dismissed_at'),
+                row.get('door_kid_source'), row.get('kid_write_source')):
+            return False
+        set_parts = [f"child_name = {placeholder}",
+                     f"door_kid_source = {placeholder}"]
+        params = ['', 'blank']
+        if 'kid_write_source' in row:
+            set_parts.append(f"kid_write_source = {placeholder}")
+            params.append('machine')
+        cursor.execute(
+            f"UPDATE {table} SET {', '.join(set_parts)} "
+            f"WHERE {id_col} = {placeholder}",
+            params + [row_id],
+        )
+        cursor.connection.commit()
+        print(f"[dedup] blank-unconfirm existing_id={row_id} "
+              f"before_kid={row.get('child_name')!r} table={table} "
+              f"(door-blank arrival did not support the guessed name)")
+        return True
+    except Exception as e:      # noqa: BLE001
+        print(f"[dedup] blank-unconfirm failed for {table}.{row_id} "
+              f"(non-fatal, name stays): "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return False
+
+
 def undated_event_persist_enabled() -> bool:
     """UNDATED_EVENT_PERSIST (default OFF). The one gate for the "shown once,
     then gone" class: when a guard cannot trust an event's date it strips the
@@ -2845,6 +2993,24 @@ class Database:
                             print(f"[DB Migration] Added {col} column to {table}")
                         except sqlite3.OperationalError as e:
                             print(f"[DB Migration] {table}.{col} warning: {e}")
+
+            # Kid-pill write provenance (2026-08-16, Alembic 0034). WHO last
+            # wrote child_name: 'user' = a parent set it herself (Coming Up
+            # edit, tap-to-correct, SMS kid reply, admin hand-fix);
+            # 'machine' = an automated sweep. NULL = written before the
+            # column existed and is ELIGIBLE for the door-kid restamp
+            # cleanup — the opposite of 0027's unhide column, which reads
+            # NULL as user on purpose.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT kid_write_source FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE {table} ADD COLUMN kid_write_source TEXT")
+                        print(f"[DB Migration] Added kid_write_source column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.kid_write_source warning: {e}")
 
             # Critic historical-cleanup sweep (2026-06-13): a lightweight
             # per-row marker so the sweep reviews each renderable item ONCE
@@ -7730,6 +7896,14 @@ class Database:
                         _maybe_resurrect_hidden_row(
                             cursor, 'pending_events', 'event_id',
                             row['event_id'])
+                        # DEDUP_REVIVE_BLANK_VISIBLE (default OFF) — the same
+                        # email re-parsed with the door now saying blank must
+                        # not keep a guessed name on the first-seen survivor
+                        # (flag-gated, fail-open).
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source)
                         return row['event_id']
 
         # Dedupe: check if this user already has a similar event on the same date.
@@ -7804,6 +7978,14 @@ class Database:
                         _maybe_resurrect_hidden_row(
                             cursor, 'pending_events', 'event_id',
                             row['event_id'])
+                        # DEDUP_REVIVE_BLANK_VISIBLE (default OFF) — a
+                        # door-blank arrival about the same event still folds,
+                        # but a GUESSED kid name on the visible survivor is
+                        # cleared (flag-gated, fail-open).
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source)
                         return row['event_id']
 
         # Fix #2 (2026-06-04): demote an obvious activity_type='camp' OVER-tag
@@ -8271,9 +8453,13 @@ class Database:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None,
+                              horizon_days: int = None) -> list:
         """
-        Get all upcoming pending events for a user (next 60 days).
+        Get all upcoming pending events for a user (next 60 days by default;
+        `horizon_days` widens/narrows the window — the adaptive Coming Up
+        window passes 90 so the quiet-day walk-out has candidates past 60.
+        None keeps the legacy 60-day window byte-identically).
         Deduplicates events with similar titles on the same date, and filters
         out events for children the user has not added (unless they've added
         no children at all, in which case everything is kept).
@@ -8314,19 +8500,30 @@ class Database:
                 "     AND COALESCE(date_stripped, 0) = 1"
                 "     AND COALESCE(confirmed, 0) = 0"
                 "     AND created_at >= datetime('now', '-30 days'))")
+        # Window width: legacy '+61 days' (60-day horizon, exclusive upper
+        # bound) unless a caller passes horizon_days. Validated int from
+        # CODE, never user input — interpolating it keeps as_of the only
+        # bound value (see the comment below).
+        _days = 61
+        try:
+            if horizon_days:
+                _days = max(1, int(horizon_days)) + 1
+        except (TypeError, ValueError):
+            _days = 61
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             # Plain string concatenation, not an f-string -- _as_of is bound
             # ONLY via the `?` placeholders below. _undated_arm is a static,
             # flag-selected literal with no interpolated value of its own
-            # (test_as_of_is_not_interpolated_into_the_sql_text guards this).
+            # (test_as_of_is_not_interpolated_into_the_sql_text guards this),
+            # and _days is a code-validated integer, never request data.
             query = ("""SELECT * FROM pending_events
                    WHERE user_id = ?
                    AND ((start_time >= date(COALESCE(?, 'now'))
                          OR end_time >= date(COALESCE(?, 'now')))""" + _undated_arm + """)
                    AND (start_time IS NULL
-                        OR start_time < date(COALESCE(?, 'now'), '+61 days'))
+                        OR start_time < date(COALESCE(?, 'now'), '+""" + str(_days) + """ days'))
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""")
@@ -8570,6 +8767,13 @@ class Database:
                         )
                         _maybe_resurrect_hidden_row(
                             cursor, 'action_items', 'item_id', row['item_id'])
+                        # DEDUP_REVIVE_BLANK_VISIBLE (default OFF) — a
+                        # door-blank arrival folding into a VISIBLE row that
+                        # carries a GUESSED kid name still folds, but the
+                        # survivor loses the guess (flag-gated, fail-open).
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'action_items', 'item_id',
+                            row['item_id'], _new_set, door_kid_source)
                         return row['item_id']
 
             # Stage 2c — AMOUNT-SIGNATURE dedup (2026-06-28 Frances spot-check:
@@ -8630,6 +8834,11 @@ class Database:
                             _maybe_resurrect_hidden_row(
                                 cursor, 'action_items', 'item_id',
                                 row['item_id'])
+                            # DEDUP_REVIVE_BLANK_VISIBLE — see the
+                            # exact-twin stage above.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source)
                             return row['item_id']
 
             # Stage 2
@@ -8694,6 +8903,11 @@ class Database:
                             _maybe_resurrect_hidden_row(
                                 cursor, 'action_items', 'item_id',
                                 row['item_id'])
+                            # DEDUP_REVIVE_BLANK_VISIBLE — see the
+                            # exact-twin stage above.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source)
                             return row['item_id']
 
             # THE UNDATED-MINT INVARIANT, durable half (2026-08-03,
@@ -19446,8 +19660,12 @@ class Database:
         try:
             with self._connection() as conn:
                 for table in ('pending_events', 'action_items'):
+                    # kid_write_source='user': she texted the kid's name
+                    # herself, so the door-kid restamp sweep must never
+                    # undo it (0027 lesson, Alembic 0034).
                     cur = conn.execute(
-                        f"UPDATE {table} SET child_name = ? "
+                        f"UPDATE {table} SET child_name = ?, "
+                        f"kid_write_source = 'user' "
                         f"WHERE user_id = ? AND source_email_id = ? "
                         f"{'' if overwrite else blank_filter}",
                         (kid, user_id, source_email_id))

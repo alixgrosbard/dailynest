@@ -48,6 +48,11 @@ from database import (
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
     _dedup_scope_asymmetry_blocks,
+    # DEDUP_REVIVE_BLANK_VISIBLE (2026-08-16): same one-predicate rule for
+    # the visible-twin unconfirm — imported by name, never re-implemented.
+    # The orchestrator is placeholder-parameterized (pass '%s' here).
+    _dedup_revive_blank_unconfirms,
+    _maybe_unconfirm_blank_survivor,
     _extract_payment_amount,
     _action_tasks_are_similar,
     _derive_camp_from_programs,
@@ -1622,6 +1627,12 @@ class PostgresDatabase:
                             f"dropped drifted copy dated {date_part} "
                             f"(email={source_email_id})"
                         )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's rescan-drift fold.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source, placeholder='%s')
                         return row['event_id']
 
         # Dedupe: fuzzy-similar event already exists for this user/date.
@@ -1666,6 +1677,12 @@ class PostgresDatabase:
                                 f"UPDATE pending_events SET {set_clause} WHERE event_id = %s",
                                 list(updates.values()) + [row['event_id']]
                             )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's same-date fold.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source, placeholder='%s')
                         return row['event_id']
 
         try:
@@ -1963,8 +1980,11 @@ class PostgresDatabase:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
-        """Get all upcoming pending events for a user (next 60 days).
+    def get_week_ahead_events(self, user_id: str, as_of: str = None,
+                              horizon_days: int = None) -> list:
+        """Get all upcoming pending events for a user (next 60 days by
+        default; `horizon_days` mirrors database.py — the adaptive Coming Up
+        window passes 90, None keeps the legacy 60-day window).
         Deduplicates events with similar titles on the same date, and
         filters out events for children the user has not added.
 
@@ -1999,6 +2019,14 @@ class PostgresDatabase:
                 "     AND COALESCE(date_stripped, 0) = 1"
                 "     AND COALESCE(confirmed, 0) = 0"
                 "     AND created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 days')")
+        # Window width: legacy + 61 (60-day horizon) unless a caller passes
+        # horizon_days. Code-validated int, same rule as the SQLite twin.
+        _days = 61
+        try:
+            if horizon_days:
+                _days = max(1, int(horizon_days)) + 1
+        except (TypeError, ValueError):
+            _days = 61
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
@@ -2007,7 +2035,7 @@ class PostgresDatabase:
                    AND ((start_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text
                          OR end_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text){_undated_arm})
                    AND (start_time IS NULL
-                        OR start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + 61)::text)
+                        OR start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + {_days})::text)
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""",
@@ -2314,6 +2342,12 @@ class PostgresDatabase:
                             f"item_id={row['item_id']} - returning "
                             f"existing to prevent reminder-spam dups"
                         )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's exact-twin stage.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'action_items', 'item_id',
+                            row['item_id'], _new_set, door_kid_source,
+                            placeholder='%s')
                         return row['item_id']
 
             # Stage 2c — amount-signature dedup.
@@ -2356,6 +2390,12 @@ class PostgresDatabase:
                                 f"existing item_id={row['item_id']} "
                                 f"(task={row['task']!r}) - returning existing"
                             )
+                            # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                            # database.py's exact-twin stage.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source,
+                                placeholder='%s')
                             return row['item_id']
 
             # Stage 2 — fuzzy word-overlap dedup.
@@ -2402,6 +2442,12 @@ class PostgresDatabase:
                                 f"{existing_task!r}, deadline={date_part}) "
                                 f"- returning existing to preserve dismiss"
                             )
+                            # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                            # database.py's exact-twin stage.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source,
+                                placeholder='%s')
                             return row['item_id']
 
             # THE UNDATED-MINT INVARIANT, durable half — the Postgres twin of
