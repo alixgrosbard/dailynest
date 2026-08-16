@@ -712,3 +712,34 @@ def test_reactivation_after_error_is_fresh_once(tmp_path):
     lines = sc.assurance_lines(db, uid, '2026-08-16', stamp=True)
     assert len(lines) == 1
     assert "We've got" in lines[0]
+
+
+# ---- the assurance line must not call a school day a day off ----------------
+
+def test_first_day_and_half_day_are_not_days_off():
+    """Shipped 2026-08-15 counting every STRUCTURE_KIND as a "day off", so a
+    range holding only the first day of school and a half day announced
+    "Two days off" — zero of which were days off. The one line whose whole
+    job is to be trusted may not overstate."""
+    import school_calendar as sc
+    line0 = sc.announcement_copy('Ethical Culture Fieldston School', 0, 2).lower()
+    assert 'no days off' in line0
+    assert 'two dates to know' in line0
+    # a real closure alongside them counts once, not three times
+    line = sc.announcement_copy('Ethical Culture Fieldston School', 1, 2)
+    assert 'One day off' in line and 'two more dates to know' in line
+
+
+def test_day_off_kinds_exclude_school_days():
+    import school_calendar as sc
+    assert 'no_school' in sc.DAY_OFF_KINDS
+    assert 'pd_day' in sc.DAY_OFF_KINDS
+    for kind in ('first_last_day', 'half_day', 'conference'):
+        assert kind not in sc.DAY_OFF_KINDS, f'{kind} is not a day off'
+        assert kind in sc.OTHER_NOTICE_KINDS
+
+
+def test_small_counts_read_as_words_not_digits():
+    import school_calendar as sc
+    assert '1 more date' not in sc.announcement_copy('X School', 2, 1)
+    assert 'one more date' in sc.announcement_copy('X School', 2, 1)
