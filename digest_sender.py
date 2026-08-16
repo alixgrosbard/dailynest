@@ -4250,6 +4250,12 @@ class DigestSender:
                 # from that unrelated path.
                 trigger_source=getattr(
                     self, '_first_digest_gate_trigger_source', None),
+                # AI_REVIEW_REPLACES_HOLD: THIS run's unresolved review
+                # findings, carried on the sender (not the per-user stash,
+                # which two same-user runs racing could cross-consume).
+                # None when no pre-render review ran.
+                presend_ai_leftovers=getattr(
+                    self, '_presend_ai_leftovers', None),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "
@@ -4288,7 +4294,55 @@ class DigestSender:
         try:
             _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
                       or '').strip().lower() in ('1', 'true', 'yes', 'on')
-            if _sh_on and not dry_run and self.db and self.user_id:
+            # AI-REVIEWED SKIP (AI_REVIEW_REPLACES_HOLD, default OFF;
+            # founder directive 2026-08-16: "every digest goes through an
+            # AI review... it's not parked for ME to review"). When the
+            # pre-render AI review COMPLETED CLEAN for this send (positive
+            # evidence: _presend_ai_review_completed, stamped by
+            # digest_safety_gate.run_first_digest_review_with_autofix only
+            # after a successful model call with a readable verdict and
+            # ZERO unresolved findings), the manual-review park is skipped
+            # and the digest sends now. A send with NO marker (review
+            # flags off, brownout, crash, unreadable/wrong-shape reply, a
+            # review that flagged something it could not fix, direct
+            # DigestSender callers that bypass main.py) still parks:
+            # fail-CLOSED to the hold, never to an unreviewed send. The
+            # skip also requires the safety gate to be ENABLED — with the
+            # gate off nothing enforces findings, so skipping the park too
+            # would make the review decorative. This keys on evidence the
+            # review RAN for THIS send — the respec of PR 26's dropped
+            # SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
+            # emptiness looked like "clean" and would have disabled the
+            # hold fleet-wide.
+            _sh_ai_reviewed = False
+            if _sh_on and not dry_run:
+                try:
+                    import digest_safety_gate as _sh_dsg
+                    _sh_ai_reviewed = (
+                        _sh_dsg.ai_review_replaces_hold_enabled()
+                        and _sh_dsg.gate_enabled()
+                        and (
+                            bool(getattr(
+                                self, '_presend_ai_review_completed',
+                                False))
+                            or self._oneshot_live_skips_manual_park(
+                                parsed_data)))
+                except Exception as _sh_ai_err:  # noqa: BLE001
+                    # Fail closed to the hold — never to an unreviewed send.
+                    print(f"[send-hold] AI-reviewed check failed closed to "
+                          f"the hold (non-fatal): {_sh_ai_err}")
+                    _sh_ai_reviewed = False
+                if _sh_ai_reviewed:
+                    if getattr(self, '_oneshot_path', False):
+                        print(f"[send-hold] 2.0 live path for "
+                              f"user {self.user_id} — manual-review park "
+                              "skipped, sending now")
+                    else:
+                        print(f"[send-hold] AI pre-send review completed for "
+                              f"user {self.user_id} — manual-review park "
+                              "skipped, sending now")
+            if (_sh_on and not _sh_ai_reviewed and not dry_run
+                    and self.db and self.user_id):
                 import json as _sh_json
                 _sh_first = bool(getattr(
                     self, '_first_digest_gate_trigger_source', None)) or \
@@ -7707,6 +7761,22 @@ class DigestSender:
         Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
+
+    def _oneshot_live_skips_manual_park(self, parsed_data) -> bool:
+        """True for a LIVE 2.0 family send that should not sit in the
+        1.0 waiting room. Those five accounts already ran oneshot's own
+        check; they have no 1.0 pre-render marker, and parking them
+        every day is the defect. Shadows are not families. A 2.0
+        `severe` verdict (systemic — the whole briefing is wrong) still
+        parks. Does NOT read `_check_flags` on 1.0 — that empty-looks-
+        clean hole is why PR 26's SEND_HOLD_CHECK_GATE was dropped."""
+        if not getattr(self, '_oneshot_path', False):
+            return False
+        if getattr(self, '_oneshot_read_only', False):
+            return False
+        if (parsed_data or {}).get('_check_verdict') == 'severe':
+            return False
+        return True
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which

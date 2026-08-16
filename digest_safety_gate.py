@@ -302,6 +302,85 @@ def ai_review_all_digests_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def ai_review_replaces_hold_enabled() -> bool:
+    """AI_REVIEW_REPLACES_HOLD — the respec of PR 26's dropped
+    SEND_HOLD_CHECK_GATE (founder directive 2026-08-16: "I want every
+    digest to go through an AI review. The system looks carefully at each
+    one. It's not parked for ME to review."). When ON, the helper LOOKS AND FIXES: inventory lines are numbered
+    so it can hide #7 (a duplicate newsletter, a fake to-do), and it
+    can HOLD the whole briefing when the opening says relax over a
+    due-today money line (model verb + a deterministic floor so we
+    do not miss Betty). A digest whose PRE-RENDER AI review then
+    COMPLETED CLEAN for this send (positive
+    evidence: the sender carries _presend_ai_review_completed, stamped by
+    run_first_digest_review_with_autofix only after a successful model
+    call with a readable {"findings": [...]} verdict, ZERO unresolved
+    leftover findings, AND a successful stash) skips the
+    SEND_HOLD_FOR_REVIEW manual park and sends immediately — the AI is
+    the reviewer of record. A hold leftover (model or lede floor)
+    leaves no marker, so the park stays. Two effects, one flag:
+      1. digest_sender's send-hold block skips the park for clean
+         AI-reviewed sends (requires gate_enabled() too — with the gate
+         off nothing enforces findings, so the park stays). Everything
+         else still parks for the human: brownout, crash, unreadable or
+         wrong-shape reply, AND a review that flagged something it could
+         not fix — under the win-back gate default a major only alerts,
+         so the park is the one surface where a human sees a flagged
+         digest BEFORE the customer. Fail-CLOSED to the hold, never to
+         an unreviewed send.
+      2. evaluate_and_act consumes the pre-render pass's leftover findings
+         on NON-first sends too (check_presend_ai_review_leftovers,
+         consume-only, no model call; this run's copy rides the sender as
+         _presend_ai_leftovers, threaded through as a kwarg), so an
+         unfixable finding on a regular digest alerts/holds via the gate
+         instead of expiring silently in the stash.
+    Coverage note (stated honestly): the review reads the pre-fix dry-run
+    preview render; the shipped bytes are the post-fix re-render, checked
+    by the deterministic gate. The delta between the two is normally
+    exactly the fixes the review itself proposed.
+    The dropped SEND_HOLD_CHECK_GATE read _check_flags, which only the 2.0
+    engine populates — empty read as "clean" and would have disabled the
+    hold fleet-wide. This keys on positive evidence the review RAN for
+    THIS send, so absence of evidence keeps the park. Requires the review
+    stack to actually run: FIRST_DIGEST_AI_REVIEW_ENABLED +
+    FIRST_DIGEST_AI_AUTOFIX_ENABLED + AI_REVIEW_ALL_DIGESTS_ENABLED (a
+    send with no review gets no marker and parks; a FIRST digest gets the
+    review on the sentinel alone, so /admin/flags chains this to
+    FIRST_DIGEST_AI_AUTOFIX_ENABLED — the true prerequisite of the marker
+    path). Digest 2.0 live-allowlist sends have no 1.0 pre-render
+    review; they skip the daily park (they already ran oneshot's check)
+    and only park on a 2.0 `severe` verdict. 1.0 empty `_check_flags`
+    is never treated as clean — that was the PR 26 hole.
+    Default OFF = byte-identical; read at call time; rollback = unset
+    this one env var.
+    SUNSET: retire with SEND_HOLD_FOR_REVIEW and the manual-review runbook
+    when the 2.0 cutover makes the one-shot check the only review path.
+    AI_REVIEW_REPLACES_HOLD=1/true/yes/on."""
+    v = (os.environ.get('AI_REVIEW_REPLACES_HOLD') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+def presend_review_model():
+    """Model for the pre-send digest AI review (both the pre-render
+    review+autofix pass and the gate's own first-digest call). Env
+    PRESEND_REVIEW_MODEL overrides; default is digest_spotcheck's
+    REVIEW_MODEL (claude-sonnet-4-6). Founder 2026-08-16: "reviewed with
+    the same intelligence as we use here" — set PRESEND_REVIEW_MODEL to
+    claude-opus-4-7 (the Chief of Staff model) in Render to upgrade the
+    reviewer without touching the nightly QA reviewer, which keeps using
+    REVIEW_MODEL directly. Opus-class models are safe here:
+    digest_spotcheck.review_first_digest already routes temperature
+    through _model_accepts_temperature. A typo'd model id fails the call
+    -> call_failed -> no reviewed marker -> the digest parks for manual
+    review (fail-closed, self-announcing via the doorbell). Read at call
+    time."""
+    v = (os.environ.get('PRESEND_REVIEW_MODEL') or '').strip()
+    if v:
+        return v
+    from digest_spotcheck import REVIEW_MODEL
+    return REVIEW_MODEL
+
+
 def should_run_pre_render_review(trigger_source) -> bool:
     """The main.py pre-render review+autofix predicate, in one place so the
     gating logic is testable: the send is a FIRST digest (trigger_source ==
@@ -445,13 +524,18 @@ _FIRST_DIGEST_AI_STASH_TTL_SECONDS = 3600.0
 
 def stash_first_digest_ai_findings(user_id, findings):
     """Record the pre-render pass's leftover findings (possibly []) for
-    this user's imminent gate evaluation. Never raises."""
+    this user's imminent gate evaluation. Never raises. Returns True when
+    the stash landed — AI_REVIEW_REPLACES_HOLD's reviewed marker requires
+    it, so a failed stash can never combine with a skipped park to make
+    leftover findings vanish."""
     try:
         with _FIRST_DIGEST_AI_STASH_LOCK:
             _FIRST_DIGEST_AI_STASH[user_id] = (time.time(),
                                                list(findings or []))
+        return True
     except Exception as e:
         print(f'[first-digest-ai] stash failed (non-fatal): {e}')
+        return False
 
 
 def consume_first_digest_ai_findings(user_id):
@@ -515,19 +599,20 @@ def check_first_digest_ai_review(db, user_id, digest_text, children,
                       'no API key / client')
                 return []
             from datetime import datetime as _fd_dt
-            from digest_spotcheck import REVIEW_MODEL, review_first_digest
+            from digest_spotcheck import review_first_digest
             try:
                 today_iso = _fd_dt.now().strftime('%Y-%m-%d')
             except Exception:
                 today_iso = None
+            _review_model = presend_review_model()
             findings, _verdicts, usage = review_first_digest(
                 client, text, children, parsed_data=parsed_data,
-                user=user_email, today=today_iso)
+                user=user_email, model=_review_model, today=today_iso)
             try:
                 if db is not None and (usage.get('input_tokens')
                                        or usage.get('output_tokens')):
                     db.record_claude_call(
-                        'first_digest_ai_review', REVIEW_MODEL,
+                        'first_digest_ai_review', _review_model,
                         usage.get('input_tokens', 0),
                         usage.get('output_tokens', 0), user_id=user_id)
             except Exception:
@@ -556,6 +641,59 @@ def check_first_digest_ai_review(db, user_id, digest_text, children,
         return out
     except Exception as e:
         print(f'[safety-gate] first-digest AI review failed open: {e}')
+        return []
+
+
+def check_presend_ai_review_leftovers(user_id, user_email='',
+                                      leftovers=None):
+    """MAJOR: leftover (unfixable) findings from the pre-render AI review
+    of a NON-first digest (AI_REVIEW_REPLACES_HOLD, 2026-08-16). CONSUME-
+    ONLY — never makes a model call: with AI_REVIEW_ALL_DIGESTS_ENABLED
+    the pre-render pass already made THE one call and stashed what it
+    could not auto-fix; before this, those findings expired silently in
+    the stash on every non-first send (the gate branch only consumed them
+    under FIRST_DIGEST_SENTINEL). A regular send with no stash simply has
+    no AI findings — the send proceeds on the deterministic checks alone,
+    and (with the flag on) parks for manual review because no reviewed
+    marker was stamped.
+
+    leftovers: THIS run's findings carried on the sender object
+    (_presend_ai_leftovers, threaded through evaluate_and_act) — preferred
+    over the module stash, which is keyed by user_id only and so could
+    cross wires between two same-user runs racing (Claude review of PR 39,
+    finding 4). When the kwarg is provided the stash entry is still popped
+    (best-effort) so a stale copy cannot alert a second time later; when
+    it is None (direct evaluate_and_act callers) the stash is the source.
+
+    Findings are re-tagged check_id='presend_ai_review' — NOT the
+    'first_digest_' namespace, so a hold/alert on a regular daily send
+    does not ride the new-signup wording. Severity clamped to 'major'
+    (an AI opinion alone must never be 'catastrophic'). Fail-open: any
+    error resolves to [] and a logged line, never a blocked send."""
+    try:
+        if leftovers is not None:
+            consume_first_digest_ai_findings(user_id)   # drop the stale copy
+            pre = list(leftovers)
+        else:
+            pre = consume_first_digest_ai_findings(user_id)
+        if pre is None:
+            return []
+        out = []
+        for f in (pre or []):
+            out.append(Finding(
+                check_id='presend_ai_review', layer='pre_send',
+                severity='major', message=f.message,
+                user=f.user, bucket=f.bucket, can_pre_send=True))
+        if out:
+            print(f'[safety-gate] pre-send AI review flagged {len(out)} '
+                  f'unfixed finding(s) for {user_email or user_id} '
+                  '(consumed from the pre-render stash, no model call)')
+        else:
+            print(f'[safety-gate] pre-send AI review: clean stash consumed '
+                  f'for {user_email or user_id}')
+        return out
+    except Exception as e:
+        print(f'[safety-gate] pre-send AI leftovers failed open: {e}')
         return []
 
 
@@ -650,6 +788,139 @@ def _fd_find_item(parsed_data, kind, title, date=None, kid=None):
             return lst, idx, pid
         return None, None, None   # still ambiguous -> fail safe, no guess
     return None, None, None
+
+
+def _fd_row_title(it, kind):
+    """Title/task/item text used to group twins for the last-copy guard."""
+    if not isinstance(it, dict):
+        return ''
+    if kind == 'action':
+        return (it.get('task') or it.get('item') or it.get('title') or '')
+    return (it.get('title') or it.get('task') or '')
+
+
+def _fd_find_by_line(parsed_data, line):
+    """Locate the in-memory item stamped `_fd_line=N` during the
+    numbered inventory. Returns (list, index, persisted_id, kind) or
+    (None, None, None, None). One line, one row — this is how hide
+    can take out one of two same-title twins. Does not guess."""
+    try:
+        want = int(line)
+    except (TypeError, ValueError):
+        return None, None, None, None
+    if want < 1:
+        return None, None, None, None
+    pd = parsed_data or {}
+    pools = (
+        ('events', 'event_id', 'event'),
+        ('coming_up', 'event_id', 'event'),
+        ('action_items', '_action_id', 'action'),
+        ('items_to_bring', '_action_id', 'action'),
+    )
+    try:
+        for key, idfield, kind in pools:
+            lst = pd.get(key) or []
+            for i, it in enumerate(lst):
+                if isinstance(it, dict) and it.get('_fd_line') == want:
+                    return lst, i, (it.get(idfield) or ''), kind
+    except Exception:
+        return None, None, None, None
+    return None, None, None, None
+
+
+_CALM_LEDE_RE = re.compile(
+    r"quiet one|lighter day|nothing pressing|enjoy the downtime|"
+    r"day'?s clear|nothing else pressing|\brelax\b|"
+    r"enjoy (the )?(rest|weekend|downtime)",
+    re.I)
+_MONEY_ITEM_RE = re.compile(
+    r'\$\s*\d|cancellation fee|\bno refunds\b|balance due|'
+    r'\bfee \$\d|\bdeadline\b',
+    re.I)
+
+
+_LEDE_HOLD_HINT_RE = re.compile(
+    r'\b(opening|lede|downtime|relax|quiet one|nothing pressing)\b',
+    re.I)
+
+
+def _finding_is_lede_hold(f):
+    """True when a leftover finding is the calm-opening case — a
+    sentence we can strip, not a serious hold."""
+    msg = getattr(f, 'message', None) or ''
+    return bool(_CALM_LEDE_RE.search(msg) or _LEDE_HOLD_HINT_RE.search(msg))
+
+
+def strip_calm_lede(parsed_data):
+    """Take calm sentences out of parsed_data['summary'] so the real
+    render does not say "enjoy the downtime" over a due-today money
+    row. Returns True when the remaining summary does not claim quiet
+    (empty is fine — the v2 fallback writes a factual line). Flag-
+    gated; never raises. The Betty fix: strip and send, do not park."""
+    if not ai_review_replaces_hold_enabled():
+        return False
+    try:
+        if not isinstance(parsed_data, dict):
+            return False
+        raw = parsed_data.get('summary')
+        if not isinstance(raw, str):
+            return False
+        raw = raw.strip()
+        if not raw or not _CALM_LEDE_RE.search(raw):
+            return True
+        from description_hygiene import split_sentences
+        kept = [p for p in split_sentences(raw)
+                if not _CALM_LEDE_RE.search(p)]
+        new = ' '.join(kept).strip()
+        parsed_data['summary'] = new
+        return not bool(_CALM_LEDE_RE.search(new))
+    except Exception as e:
+        print(f'[first-digest-ai] lede strip failed open: {e}')
+        return False
+
+
+def lede_contradicts_urgent(digest_text, parsed_data, today=None):
+    """True when the opening says the day is quiet AND a remaining
+    row is money or due today/tomorrow. The Betty floor: do not send
+    "enjoy the downtime" over a $100 cancel due today. Flag-gated
+    (AI_REVIEW_REPLACES_HOLD); never raises. Caller strips; hold only
+    if the strip fails."""
+    if not ai_review_replaces_hold_enabled():
+        return False
+    try:
+        opening = ((digest_text or '')[:1000]
+                   + ' '
+                   + str((parsed_data or {}).get('summary') or ''))
+        if not _CALM_LEDE_RE.search(opening):
+            return False
+        today_s = (today or '')[:10]
+        soon = {today_s} if len(today_s) == 10 else set()
+        if len(today_s) == 10:
+            try:
+                from datetime import datetime as _dt, timedelta as _td
+                d0 = _dt.strptime(today_s, '%Y-%m-%d').date()
+                soon.add((d0 + _td(days=1)).isoformat())
+            except Exception:
+                pass
+        pd = parsed_data or {}
+        for key in ('events', 'coming_up', 'action_items', 'items_to_bring'):
+            for it in (pd.get(key) or []):
+                if not isinstance(it, dict):
+                    continue
+                blob = ' '.join(str(it.get(k) or '') for k in (
+                    'title', 'task', 'item', 'description'))
+                money = bool(_MONEY_ITEM_RE.search(blob))
+                due = False
+                for k in ('date', 'deadline', 'start_time', 'date_needed'):
+                    day = str(it.get(k) or '')[:10]
+                    if day in soon:
+                        due = True
+                        break
+                if money or due:
+                    return True
+        return False
+    except Exception:
+        return False
 
 
 _FD_GENERIC_SCHOOL_WORDS = {
@@ -766,6 +1037,10 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
       hide          -> mark_event_hidden / mark_action_hidden with
                        reason FIRST_DIGEST_HIDE_REASON (Hidden-footer
                        surface, un-hidable) + drop from parsed_data.
+                       Last-copy guard: a second hide of the same
+                       normalized title in this run is refused and
+                       logged, never leftover — the event must not
+                       disappear.
       reattribute   -> child_name via the same UPDATE the customer
                        edit-item path uses, + parsed_data mirror. Targets:
                        'Family', '' (blank), or a SPECIFIC KID — the last
@@ -779,18 +1054,30 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
     gate as a MAJOR instead. Per-verdict try/except: one bad verdict never
     blocks the rest, and this function never raises."""
     applied, leftover = [], []
+    look = ai_review_replaces_hold_enabled()
+    hidden_titles = set()
     for f, v in zip(findings or [], verdicts or []):
         try:
             action = (v or {}).get('action')
             kind = (v or {}).get('kind')
             to = (v or {}).get('to') or ''
+            if action == 'hold':
+                leftover.append(f)
+                continue
             if action not in _FD_FIX_ACTIONS or kind not in ('event',
                                                             'action'):
                 leftover.append(f)
                 continue
-            lst, idx, pid = _fd_find_item(
-                parsed_data, kind, v.get('title'),
-                date=v.get('date'), kid=v.get('kid'))
+            lst, idx, pid = None, None, None
+            if look and action == 'hide' and (v or {}).get('line'):
+                lst, idx, pid, line_kind = _fd_find_by_line(
+                    parsed_data, v.get('line'))
+                if line_kind:
+                    kind = line_kind
+            if lst is None:
+                lst, idx, pid = _fd_find_item(
+                    parsed_data, kind, v.get('title'),
+                    date=v.get('date'), kid=v.get('kid'))
             if lst is None or not pid:
                 print(f'[first-digest-ai] no matching persisted item for '
                       f'{v.get("title")!r} ({kind}) — flag only')
@@ -812,6 +1099,11 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                           f'downgraded to Family')
                     to = 'Family'
             if action == 'hide':
+                row_title = _fd_norm_title(_fd_row_title(lst[idx], kind))
+                if row_title and row_title in hidden_titles:
+                    print(f'[first-digest-ai] hide skipped — would remove '
+                          f'the last copy of {row_title!r}')
+                    continue
                 ok = (db.mark_event_hidden(user_id, pid,
                                            FIRST_DIGEST_HIDE_REASON)
                       if kind == 'event'
@@ -821,6 +1113,8 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                     leftover.append(f)
                     continue
                 lst.pop(idx)
+                if row_title:
+                    hidden_titles.add(row_title)
             else:
                 table, idcol = (('pending_events', 'event_id')
                                 if kind == 'event'
@@ -890,18 +1184,19 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                   'pre-render review')
             return
         from datetime import datetime as _fd_dt
-        from digest_spotcheck import REVIEW_MODEL, review_first_digest
+        from digest_spotcheck import review_first_digest
         try:
             today_iso = _fd_dt.now().strftime('%Y-%m-%d')
         except Exception:
             today_iso = None
+        _review_model = presend_review_model()
         findings, verdicts, usage = review_first_digest(
             client, text, children, parsed_data=parsed_data,
-            user=user_email, today=today_iso)
+            user=user_email, model=_review_model, today=today_iso)
         try:
             if usage.get('input_tokens') or usage.get('output_tokens'):
                 db.record_claude_call(
-                    'first_digest_ai_review', REVIEW_MODEL,
+                    'first_digest_ai_review', _review_model,
                     usage.get('input_tokens', 0),
                     usage.get('output_tokens', 0), user_id=user_id)
         except Exception:
@@ -918,6 +1213,43 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         applied, leftover = apply_first_digest_fixes(
             db, user_id, findings, verdicts, parsed_data,
             children=children, user_email=user_email)
+        leftover = list(leftover or [])
+        # LEDE FLOOR (look-and-fix): after hides land, if the opening
+        # still says "enjoy the downtime" over a remaining money /
+        # due-today row, STRIP the calm sentence and send. A hold just
+        # waits 45 minutes and ships the same letter — nobody works the
+        # park. Hold only if the strip fails.
+        if lede_contradicts_urgent(text, parsed_data, today=today_iso):
+            if strip_calm_lede(parsed_data):
+                leftover = [f for f in leftover
+                            if not _finding_is_lede_hold(f)]
+                print(f'[first-digest-ai] lede floor STRIP for '
+                      f'{user_email or user_id} — calm opening removed, '
+                      'sending')
+                try:
+                    applied.append({
+                        'action': 'strip_lede', 'kind': 'summary',
+                        'title': '', 'to': '',
+                        'message': 'Removed a calm opening over a '
+                                   'due-soon money item.',
+                    })
+                except Exception:
+                    pass
+            else:
+                from digest_qa_checks import Finding as _LedeFinding
+                leftover.append(_LedeFinding(
+                    check_id='first_digest_ai_review',
+                    layer='pre_send',
+                    severity='major',
+                    message=('The opening says the day is quiet over a '
+                             'due-soon money item, and the sentence '
+                             'could not be removed.'),
+                    user=user_email,
+                    bucket='novel',
+                    can_pre_send=True,
+                ))
+                print(f'[first-digest-ai] lede floor HOLD for '
+                      f'{user_email or user_id} — strip failed')
         for rec in applied:
             try:
                 db.log_quality_event(
@@ -931,7 +1263,48 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                   f'{user_email or user_id}: '
                   + ', '.join(f"{r['action']}:{(r['title'] or '')[:40]}"
                               for r in applied))
-        stash_first_digest_ai_findings(user_id, leftover)
+        _stash_ok = stash_first_digest_ai_findings(user_id, leftover)
+        _review_readable = (not usage.get('call_failed')
+                            and not usage.get('parse_failed'))
+        # SENDER-CARRIED LEFTOVERS (Claude review of PR 39, finding 4): the
+        # module stash is keyed by user_id only, so two same-user runs
+        # (scheduled + catch-up racing) could consume each other's
+        # findings. The sender object is per-run, so the gate reads THIS
+        # run's leftovers from it (evaluate_and_act kwarg); the stash stays
+        # as the first-digest branch's hand-off and the fallback.
+        if _review_readable:
+            try:
+                sender._presend_ai_leftovers = list(leftover or [])
+            except Exception:
+                pass
+        # AI-REVIEWED MARKER (AI_REVIEW_REPLACES_HOLD, 2026-08-16): positive
+        # evidence THIS send's review completed AND RESOLVED EVERYTHING —
+        # the model call succeeded (not call_failed), its verdict was
+        # readable (not parse_failed), every finding's fix was applied
+        # (leftover empty), and the stash landed. A review that flagged
+        # something it could NOT fix does not earn the skip (Claude review
+        # of PR 39, finding 2): under the win-back gate default a major
+        # only alerts, so the park is the one surface where a human sees
+        # the flagged digest BEFORE the customer — exactly the digest a
+        # human should look at. Stamped LAST, so a crash anywhere above
+        # leaves no marker and the digest parks (fail-closed to the hold).
+        # Keying on evidence-the-review-RAN is the respec of PR 26's
+        # dropped SEND_HOLD_CHECK_GATE, which read a 2.0-only field whose
+        # emptiness looked like "clean".
+        if _review_readable and not leftover and _stash_ok:
+            try:
+                sender._presend_ai_review_completed = True
+                print(f'[first-digest-ai] review completed clean for '
+                      f'{user_email or user_id} (model={_review_model}, '
+                      f'{len(findings)} finding(s), {len(applied)} fixed, '
+                      '0 unresolved)')
+            except Exception:
+                pass
+        elif _review_readable and leftover:
+            print(f'[first-digest-ai] review completed with '
+                  f'{len(leftover)} unresolved finding(s) for '
+                  f'{user_email or user_id} — no reviewed marker; the '
+                  'digest keeps the manual-review park')
     except Exception as e:
         print(f'[first-digest-ai] pre-render review failed open: {e}')
 
@@ -1714,7 +2087,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      subject=None, parsed_data=None, recipients=None,
                      base_url='https://dailynest.io',
                      rendered_op_row_count=None, rendered_count_available=False,
-                     render_horizon_date=None, trigger_source=None):
+                     render_horizon_date=None, trigger_source=None,
+                     presend_ai_leftovers=None):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
@@ -1799,6 +2173,19 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                     findings.extend(check_first_digest_ai_review(
                         db, user_id, _fd_text, _fd_children,
                         user_email=user_email, parsed_data=parsed_data))
+            elif ai_review_replaces_hold_enabled():
+                # NON-first sends (AI_REVIEW_REPLACES_HOLD, 2026-08-16):
+                # consume the pre-render pass's leftover findings so an
+                # unfixable finding on a regular digest alerts/holds via
+                # the gate instead of expiring silently in the stash.
+                # Consume-only — NO model call is ever made from here for
+                # a regular send; the one-call-per-send budget is the
+                # pre-render pass's. presend_ai_leftovers is THIS run's
+                # copy off the sender object (preferred over the shared
+                # per-user stash).
+                findings.extend(check_presend_ai_review_leftovers(
+                    user_id, user_email=user_email,
+                    leftovers=presend_ai_leftovers))
         except Exception as e:
             print(f'[safety-gate] first-digest check wiring failed open: {e}')
         result['findings'] = findings

@@ -142,8 +142,45 @@ If the digest looks right for this family's first impression, return {"findings"
 # room to reason, NOT the nightly review's 1024 cap.
 FIRST_DIGEST_MAX_TOKENS = 4096
 
-_FD_ALLOWED_ACTIONS = ("flag_only", "hide", "reattribute")
+_FD_BASE_ACTIONS = ("flag_only", "hide", "reattribute")
+_FD_LOOK_AND_FIX_ACTIONS = ("hold",)
+_FD_ALLOWED_ACTIONS = _FD_BASE_ACTIONS  # OFF default; tests/docs read this
 _FD_ALLOWED_REATTRIBUTE_TO = ("Family", "")
+
+# Appended only when AI_REVIEW_REPLACES_HOLD is on, so OFF stays
+# byte-identical. Founder 2026-08-16: look AND fix — hide a numbered
+# line. Hold ONLY for a serious problem that hide cannot fix; nobody
+# is sitting there to release a parked email.
+_LOOK_AND_FIX_ADDENDUM = """
+
+LOOK AND FIX. Change the email. Do not just write a note.
+Each inventory line has a number like #7. To take a row out, set action "hide" and "line": 7. That is how you remove a duplicate newsletter or a paragraph that is not a real task. Hidden rows are recoverable, never deleted.
+- newsletter prose (guidance, not something to do or attend) → hide that line
+- the same real-world item twice → hide the extra line (cite its #). Never hide every copy of the same real event — leave one.
+The opening is not a row. If it says relax / quiet / enjoy the downtime over money due today, do NOT hold. Code will take that sentence out and send.
+action "hold": ONLY for a serious problem you cannot fix by hiding a line — something that would be wrong to send even after hides (the briefing is for the wrong family). Nobody is waiting to release a parked email. A hold just waits and sends the same letter.
+The JSON "action" field may be: hide|reattribute|hold|flag_only
+For hide, always include "line": the inventory number.
+"""
+
+
+def _look_and_fix_enabled():
+    """Same flag as the park-skip: look-and-fix is what makes the skip
+    honest. Lazy-import so this module does not load digest_safety_gate
+    at import time (the gate calls review_first_digest)."""
+    try:
+        from digest_safety_gate import ai_review_replaces_hold_enabled
+        return ai_review_replaces_hold_enabled()
+    except Exception:
+        import os
+        v = (os.environ.get('AI_REVIEW_REPLACES_HOLD') or '').strip().lower()
+        return v in ('1', 'true', 'yes', 'on')
+
+
+def _fd_allowed_actions():
+    if _look_and_fix_enabled():
+        return _FD_BASE_ACTIONS + _FD_LOOK_AND_FIX_ACTIONS
+    return _FD_BASE_ACTIONS
 
 
 def _kid_profile_lines(children):
@@ -187,14 +224,17 @@ def _kid_profile_lines(children):
     return "\n".join(lines) if lines else "(no kid profiles on file)"
 
 
-def _item_source_lines(parsed_data):
+def _item_source_lines(parsed_data, number_lines=False):
     """One line per digest item: kind, title, current kid label, date, and
     the SOURCE (sender + subject) it was extracted from — so the reviewer
     reasons from provenance (a district eblast vs the kid's own teacher),
     not just the rendered words. Titles here are what the applier matches
-    verdicts back against. Defensive throughout; never raises."""
+    verdicts back against. When number_lines is True (look-and-fix), each
+    line is prefixed #N and the item is stamped `_fd_line=N` so hide can
+    point at one twin. Defensive throughout; never raises."""
     lines = []
     pd = parsed_data or {}
+    n = [0]
 
     def _line(kind, title, it, date_key):
         src = (it.get("source_sender") or "?")
@@ -208,7 +248,15 @@ def _item_source_lines(parsed_data):
         # showed "date: ?" for every coming_up item, so its own
         # disambiguation instruction had nothing real to cite.
         date_val = it.get(date_key) or it.get("start_time") or "?"
-        return (f'- {kind} "{title}" | kid label: {it.get("child") or "(none)"}'
+        prefix = "- "
+        if number_lines:
+            n[0] += 1
+            try:
+                it["_fd_line"] = n[0]
+            except Exception:
+                pass
+            prefix = f"#{n[0]} "
+        return (f'{prefix}{kind} "{title}" | kid label: {it.get("child") or "(none)"}'
                 f' | date: {date_val}'
                 f' | from: {src} | subject: {subj}')
 
@@ -247,7 +295,8 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
     severity='major' (always — clamped so an AI opinion can never hard-hold
     beyond what majors already do), check_id='first_digest_ai_review'.
     verdicts: list[dict] {'message','action','to','evidence','kind',
-    'title','date','kid'} — action in ('flag_only','hide','reattribute').
+    'title','date','kid','line'} — action in ('flag_only','hide',
+    'reattribute') plus 'hold' when AI_REVIEW_REPLACES_HOLD is on.
     'date' disambiguates a same-titled item elsewhere in the digest (a
     recurring activity legitimately appearing twice under different
     dates) — see digest_safety_gate._fd_find_item, which fails safe (no
@@ -269,14 +318,18 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
     zero = {"input_tokens": 0, "output_tokens": 0}
     anchor = _date_anchor_prefix(today)
     try:
+        look = _look_and_fix_enabled()
         kid_block = _kid_profile_lines(children)
-        item_block = _item_source_lines(parsed_data)
+        item_block = _item_source_lines(parsed_data, number_lines=look)
+        rubric = FIRST_DIGEST_RUBRIC
+        if look:
+            rubric = FIRST_DIGEST_RUBRIC + _LOOK_AND_FIX_ADDENDUM
         create_kwargs = {
             "model": model,
             "max_tokens": FIRST_DIGEST_MAX_TOKENS,
             "messages": [{
                 "role": "user",
-                "content": (f"{anchor}{FIRST_DIGEST_RUBRIC}"
+                "content": (f"{anchor}{rubric}"
                             f"\n\n--- KIDS ON FILE ---\n{kid_block}"
                             f"\n\n--- ITEM INVENTORY (with sources) ---\n{item_block}"
                             f"\n\n--- DIGEST (rendered text) ---\n{digest_text}"),
@@ -308,10 +361,31 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
     try:
         text = resp.content[0].text
         data = _extract_json(text)
-        raw = data.get("findings", []) if isinstance(data, dict) else []
     except Exception as e:
         print(f"[first-digest-review] could not parse for {user or '?'}: {e}")
+        # PARSE-FAILURE MARKER (2026-08-16, AI_REVIEW_REPLACES_HOLD): the
+        # model DID look at the digest but we could not read its verdict —
+        # callers that treat "reviewed" as permission to skip the manual-
+        # review park must not count this as a completed review. Same
+        # brownout lesson as call_failed: an unreadable reply is not a
+        # clean pass. Both call sites read usage with .get(), so the extra
+        # key is safe everywhere else.
+        usage["parse_failed"] = True
         return [], [], usage
+    # WRONG-SHAPE = UNREADABLE (Claude review of PR 39, blocker): valid
+    # JSON that is not {"findings": [...]} used to fall through as ZERO
+    # findings — harmless while the manual park still protected the
+    # customer, but a send authorization under AI_REVIEW_REPLACES_HOLD.
+    # The killer class: the model returns a bare LIST containing a real
+    # wrong-kid finding; the old `isinstance(data, dict) else []` arm
+    # discarded the finding and read as "ran clean". A reply whose shape
+    # we did not expect is a verdict we did not read.
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        print(f"[first-digest-review] unexpected reply shape for "
+              f"{user or '?'}: {type(data).__name__} — treating as unreadable")
+        usage["parse_failed"] = True
+        return [], [], usage
+    raw = data.get("findings", [])
 
     findings, verdicts = [], []
     for item in raw:
@@ -321,7 +395,7 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         if not msg:
             continue
         action = (item.get("action") or "flag_only").strip().lower()
-        if action not in _FD_ALLOWED_ACTIONS:
+        if action not in _fd_allowed_actions():
             action = "flag_only"
         to = (item.get("to") or "").strip()
         evidence = (item.get("evidence") or "").strip()
@@ -357,6 +431,13 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
             bucket=bucket,
             can_pre_send=True,
         ))
+        line = None
+        raw_line = item.get("line")
+        if raw_line is not None and raw_line != "":
+            try:
+                line = int(raw_line)
+            except (TypeError, ValueError):
+                line = None
         verdicts.append({
             "message": msg, "action": action, "to": to,
             "evidence": evidence, "kind": kind,
@@ -367,6 +448,7 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
             # means the applier can't narrow beyond title/kid.
             "date": (item.get("date") or "").strip(),
             "kid": (item.get("kid") or "").strip(),
+            "line": line,
         })
     return findings, verdicts, usage
 
