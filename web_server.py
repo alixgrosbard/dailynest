@@ -40713,9 +40713,10 @@ _KNOWN_FLAGS = (
     #   AI_REVIEW_REPLACES_HOLD — founder directive 2026-08-16 ("every
     #     digest goes through an AI review... it's not parked for ME to
     #     review"); LOOK AND FIX: numbered inventory so hide #7 takes
-    #     out a twin or a fake to-do; hold the whole briefing if the
-    #     opening says relax over a due-today money line (model +
-    #     deterministic floor). The respec of PR 26's dropped
+    #     out a twin or a fake to-do (last-copy guard keeps one). A
+    #     calm opening over due-today money is STRIPPED and sent;
+    #     hold only if the strip fails or a serious problem remains.
+    #     The respec of PR 26's dropped
     #     SEND_HOLD_CHECK_GATE.
     #     A digest whose pre-render AI review COMPLETED CLEAN for this
     #     send (positive evidence: the sender's

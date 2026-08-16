@@ -788,6 +788,15 @@ def _fd_find_item(parsed_data, kind, title, date=None, kid=None):
     return None, None, None
 
 
+def _fd_row_title(it, kind):
+    """Title/task/item text used to group twins for the last-copy guard."""
+    if not isinstance(it, dict):
+        return ''
+    if kind == 'action':
+        return (it.get('task') or it.get('item') or it.get('title') or '')
+    return (it.get('title') or it.get('task') or '')
+
+
 def _fd_find_by_line(parsed_data, line):
     """Locate the in-memory item stamped `_fd_line=N` during the
     numbered inventory. Returns (list, index, persisted_id, kind) or
@@ -828,11 +837,52 @@ _MONEY_ITEM_RE = re.compile(
     re.I)
 
 
+_LEDE_HOLD_HINT_RE = re.compile(
+    r'\b(opening|lede|downtime|relax|quiet one|nothing pressing)\b',
+    re.I)
+
+
+def _finding_is_lede_hold(f):
+    """True when a leftover finding is the calm-opening case — a
+    sentence we can strip, not a serious hold."""
+    msg = getattr(f, 'message', None) or ''
+    return bool(_CALM_LEDE_RE.search(msg) or _LEDE_HOLD_HINT_RE.search(msg))
+
+
+def strip_calm_lede(parsed_data):
+    """Take calm sentences out of parsed_data['summary'] so the real
+    render does not say "enjoy the downtime" over a due-today money
+    row. Returns True when the remaining summary does not claim quiet
+    (empty is fine — the v2 fallback writes a factual line). Flag-
+    gated; never raises. The Betty fix: strip and send, do not park."""
+    if not ai_review_replaces_hold_enabled():
+        return False
+    try:
+        if not isinstance(parsed_data, dict):
+            return False
+        raw = parsed_data.get('summary')
+        if not isinstance(raw, str):
+            return False
+        raw = raw.strip()
+        if not raw or not _CALM_LEDE_RE.search(raw):
+            return True
+        from description_hygiene import split_sentences
+        kept = [p for p in split_sentences(raw)
+                if not _CALM_LEDE_RE.search(p)]
+        new = ' '.join(kept).strip()
+        parsed_data['summary'] = new
+        return not bool(_CALM_LEDE_RE.search(new))
+    except Exception as e:
+        print(f'[first-digest-ai] lede strip failed open: {e}')
+        return False
+
+
 def lede_contradicts_urgent(digest_text, parsed_data, today=None):
     """True when the opening says the day is quiet AND a remaining
     row is money or due today/tomorrow. The Betty floor: do not send
     "enjoy the downtime" over a $100 cancel due today. Flag-gated
-    (AI_REVIEW_REPLACES_HOLD); never raises."""
+    (AI_REVIEW_REPLACES_HOLD); never raises. Caller strips; hold only
+    if the strip fails."""
     if not ai_review_replaces_hold_enabled():
         return False
     try:
@@ -985,6 +1035,10 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
       hide          -> mark_event_hidden / mark_action_hidden with
                        reason FIRST_DIGEST_HIDE_REASON (Hidden-footer
                        surface, un-hidable) + drop from parsed_data.
+                       Last-copy guard: a second hide of the same
+                       normalized title in this run is refused and
+                       logged, never leftover — the event must not
+                       disappear.
       reattribute   -> child_name via the same UPDATE the customer
                        edit-item path uses, + parsed_data mirror. Targets:
                        'Family', '' (blank), or a SPECIFIC KID — the last
@@ -999,6 +1053,7 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
     blocks the rest, and this function never raises."""
     applied, leftover = [], []
     look = ai_review_replaces_hold_enabled()
+    hidden_titles = set()
     for f, v in zip(findings or [], verdicts or []):
         try:
             action = (v or {}).get('action')
@@ -1042,6 +1097,11 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                           f'downgraded to Family')
                     to = 'Family'
             if action == 'hide':
+                row_title = _fd_norm_title(_fd_row_title(lst[idx], kind))
+                if row_title and row_title in hidden_titles:
+                    print(f'[first-digest-ai] hide skipped — would remove '
+                          f'the last copy of {row_title!r}')
+                    continue
                 ok = (db.mark_event_hidden(user_id, pid,
                                            FIRST_DIGEST_HIDE_REASON)
                       if kind == 'event'
@@ -1051,6 +1111,8 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                     leftover.append(f)
                     continue
                 lst.pop(idx)
+                if row_title:
+                    hidden_titles.add(row_title)
             else:
                 table, idcol = (('pending_events', 'event_id')
                                 if kind == 'event'
@@ -1152,21 +1214,40 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         leftover = list(leftover or [])
         # LEDE FLOOR (look-and-fix): after hides land, if the opening
         # still says "enjoy the downtime" over a remaining money /
-        # due-today row, HOLD. The model can miss this; a parent cannot.
+        # due-today row, STRIP the calm sentence and send. A hold just
+        # waits 45 minutes and ships the same letter — nobody works the
+        # park. Hold only if the strip fails.
         if lede_contradicts_urgent(text, parsed_data, today=today_iso):
-            from digest_qa_checks import Finding as _LedeFinding
-            leftover.append(_LedeFinding(
-                check_id='first_digest_ai_review',
-                layer='pre_send',
-                severity='major',
-                message=('The opening says the day is quiet, but a '
-                         'due-soon money item is still in the list.'),
-                user=user_email,
-                bucket='novel',
-                can_pre_send=True,
-            ))
-            print(f'[first-digest-ai] lede floor HOLD for '
-                  f'{user_email or user_id} — opening vs due-soon money')
+            if strip_calm_lede(parsed_data):
+                leftover = [f for f in leftover
+                            if not _finding_is_lede_hold(f)]
+                print(f'[first-digest-ai] lede floor STRIP for '
+                      f'{user_email or user_id} — calm opening removed, '
+                      'sending')
+                try:
+                    applied.append({
+                        'action': 'strip_lede', 'kind': 'summary',
+                        'title': '', 'to': '',
+                        'message': 'Removed a calm opening over a '
+                                   'due-soon money item.',
+                    })
+                except Exception:
+                    pass
+            else:
+                from digest_qa_checks import Finding as _LedeFinding
+                leftover.append(_LedeFinding(
+                    check_id='first_digest_ai_review',
+                    layer='pre_send',
+                    severity='major',
+                    message=('The opening says the day is quiet over a '
+                             'due-soon money item, and the sentence '
+                             'could not be removed.'),
+                    user=user_email,
+                    bucket='novel',
+                    can_pre_send=True,
+                ))
+                print(f'[first-digest-ai] lede floor HOLD for '
+                      f'{user_email or user_id} — strip failed')
         for rec in applied:
             try:
                 db.log_quality_event(

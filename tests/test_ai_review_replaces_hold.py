@@ -598,6 +598,8 @@ def test_on_prompt_numbers_lines_and_teaches_hold(monkeypatch):
     assert _LOOK_AND_FIX_ADDENDUM in prompt
     assert '#1 EVENT' in prompt
     assert parsed['events'][0]['_fd_line'] == 1
+    assert 'do NOT hold' in prompt
+    assert 'wrong family' in prompt
 
 
 def test_hide_by_line_takes_one_twin(tmp, monkeypatch):
@@ -663,15 +665,52 @@ def test_off_hide_by_line_does_not_guess_a_twin(tmp, monkeypatch):
     assert eid_a and eid_b
 
 
-def test_hold_verdict_parks(tmp, monkeypatch, sent_emails):
+def test_hide_both_twins_keeps_one(tmp, monkeypatch):
+    """Hide #1 and hide #2 of the same title. The last copy stays."""
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    parsed = _parsed(s)
+    parsed['events'] = []
+    eid_a, ev_a = _persist_event(
+        db, uid, parsed, 'OWSC July Newsletter', 'Family', '2026-08-15')
+    eid_b, ev_b = _persist_event(
+        db, uid, parsed, 'OWSC July Newsletter', 'Family', '2026-08-16')
+    ev_a['_fd_line'] = 1
+    ev_b['_fd_line'] = 2
+    f1 = _leftover_finding('duplicate newsletter')
+    f2 = _leftover_finding('the other copy')
+    v1 = {'message': f1.message, 'action': 'hide', 'kind': 'event',
+          'title': 'OWSC July Newsletter', 'line': 1, 'date': '', 'kid': ''}
+    v2 = {'message': f2.message, 'action': 'hide', 'kind': 'event',
+          'title': 'OWSC July Newsletter', 'line': 2, 'date': '', 'kid': ''}
+    applied, leftover = gate.apply_first_digest_fixes(
+        db, uid, [f1, f2], [v1, v2], parsed, children=[])
+    assert leftover == []
+    assert len(applied) == 1
+    assert applied[0]['action'] == 'hide'
+    assert len(parsed['events']) == 1
+    with db._connection() as conn:
+        hidden = conn.execute(
+            'SELECT count(*) FROM pending_events '
+            'WHERE hidden_at IS NOT NULL').fetchone()[0]
+        visible = conn.execute(
+            'SELECT count(*) FROM pending_events '
+            'WHERE hidden_at IS NULL').fetchone()[0]
+    assert hidden == 1
+    assert visible == 1
+    assert eid_a and eid_b
+
+
+def test_serious_hold_verdict_parks(tmp, monkeypatch, sent_emails):
+    """Hold is only for a serious problem hide cannot fix."""
     sends, _alerts = sent_emails
     monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
     monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
-    hold = ('{"findings": [{"message": "Opening says enjoy the downtime '
-            'over a $100 cancel due today.", "action": "hold"}]}')
+    hold = ('{"findings": [{"message": "This briefing is for the wrong '
+            'family.", "action": "hold"}]}')
     monkeypatch.setattr(gate, '_build_first_digest_review_client',
                         lambda: _FakeClient(hold))
     s, db, uid = _sender_with_real_db(tmp)
@@ -686,9 +725,9 @@ def test_hold_verdict_parks(tmp, monkeypatch, sent_emails):
     assert len(held) == 1
 
 
-def test_lede_floor_holds_betty_shape(tmp, monkeypatch, sent_emails):
+def test_lede_floor_strips_and_sends(tmp, monkeypatch, sent_emails):
     """Opening says enjoy the downtime; a $100 cancel is due today.
-    Even a clean model reply must HOLD."""
+    Strip the calm sentence and send. Do not park."""
     sends, _alerts = sent_emails
     monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
@@ -711,12 +750,94 @@ def test_lede_floor_holds_betty_shape(tmp, monkeypatch, sent_emails):
         'Family', today)
     gate.run_first_digest_review_with_autofix(
         db, uid, s, parsed, 3, user_email='betty@example.com')
+    assert 'quiet' not in (parsed.get('summary') or '').lower()
+    assert 'downtime' not in (parsed.get('summary') or '').lower()
+    assert getattr(s, '_presend_ai_review_completed', False) is True
+    result = s.generate_and_send(['betty@example.com'], parsed, 3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+
+
+def test_lede_hold_verdict_is_stripped_not_parked(
+        tmp, monkeypatch, sent_emails):
+    """Model says hold for the relax-over-$100 case. We strip and send."""
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    hold = ('{"findings": [{"message": "Opening says enjoy the downtime '
+            'over a $100 cancel due today.", "action": "hold"}]}')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: _FakeClient(hold))
+    s, db, uid = _sender_with_real_db(tmp)
+    today = s._v2_now_local().strftime('%Y-%m-%d')
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [], 'coming_up': [], 'items_to_bring': [],
+        'schedule_changes': [], 'action_items': [],
+    }
+    _persist_action(
+        db, uid, parsed,
+        'Cancel KSD spot (cancellation fee $100; no refunds)',
+        'Family', today)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='betty@example.com')
+    assert getattr(s, '_presend_ai_review_completed', False) is True
+    result = s.generate_and_send(['betty@example.com'], parsed, 3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+
+
+def test_lede_strip_failed_holds(tmp, monkeypatch, sent_emails):
+    """If the calm sentence cannot be removed, then park."""
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('AI_REVIEW_ALL_DIGESTS_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_REVIEW_ENABLED', '1')
+    monkeypatch.setenv('FIRST_DIGEST_AI_AUTOFIX_ENABLED', '1')
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: _FakeClient('{"findings": []}'))
+    monkeypatch.setattr(gate, 'strip_calm_lede', lambda _pd: False)
+    s, db, uid = _sender_with_real_db(tmp)
+    today = s._v2_now_local().strftime('%Y-%m-%d')
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [], 'coming_up': [], 'items_to_bring': [],
+        'schedule_changes': [], 'action_items': [],
+    }
+    _persist_action(
+        db, uid, parsed,
+        'Cancel KSD spot (fee $100)',
+        'Family', today)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='betty@example.com')
     assert getattr(s, '_presend_ai_review_completed', False) is False
     result = s.generate_and_send(['betty@example.com'], parsed, 3)
     assert result is True
     assert sends == []
-    held = db.list_held_digests(status='held', limit=10)
-    assert len(held) == 1
+    assert len(db.list_held_digests(status='held', limit=10)) == 1
+
+
+def test_strip_calm_lede_keeps_the_useful_sentence(monkeypatch):
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    parsed = {
+        'summary': 'Today looks like a quiet one. Soccer is at 3.',
+    }
+    assert gate.strip_calm_lede(parsed) is True
+    assert parsed['summary'] == 'Soccer is at 3.'
+
+
+def test_strip_calm_lede_off_does_not_touch(monkeypatch):
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+    }
+    assert gate.strip_calm_lede(parsed) is False
+    assert 'quiet one' in parsed['summary']
 
 
 def test_lede_floor_off_does_not_hold(tmp, monkeypatch):

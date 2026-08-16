@@ -149,14 +149,16 @@ _FD_ALLOWED_REATTRIBUTE_TO = ("Family", "")
 
 # Appended only when AI_REVIEW_REPLACES_HOLD is on, so OFF stays
 # byte-identical. Founder 2026-08-16: look AND fix — hide a numbered
-# line, or hold the whole briefing.
+# line. Hold ONLY for a serious problem that hide cannot fix; nobody
+# is sitting there to release a parked email.
 _LOOK_AND_FIX_ADDENDUM = """
 
-LOOK AND FIX. You can change the email or hold it. Do not just write a note.
+LOOK AND FIX. Change the email. Do not just write a note.
 Each inventory line has a number like #7. To take a row out, set action "hide" and "line": 7. That is how you remove a duplicate newsletter or a paragraph that is not a real task. Hidden rows are recoverable, never deleted.
 - newsletter prose (guidance, not something to do or attend) → hide that line
-- the same real-world item twice → hide the extra line (cite its #)
-action "hold": do NOT send this briefing. Use when the OPENING says the day is quiet / enjoy the downtime / relax / nothing pressing, AND a row below is money due today or tomorrow (a fee, no refunds, $100). The opening is not a row — you cannot hide it. Hold the whole email.
+- the same real-world item twice → hide the extra line (cite its #). Never hide every copy of the same real event — leave one.
+The opening is not a row. If it says relax / quiet / enjoy the downtime over money due today, do NOT hold. Code will take that sentence out and send.
+action "hold": ONLY for a serious problem you cannot fix by hiding a line — something that would be wrong to send even after hides (the briefing is for the wrong family). Nobody is waiting to release a parked email. A hold just waits and sends the same letter.
 The JSON "action" field may be: hide|reattribute|hold|flag_only
 For hide, always include "line": the inventory number.
 """
