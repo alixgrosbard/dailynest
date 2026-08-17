@@ -14,7 +14,9 @@ Pins (founder 2026-08-16: cut the waiting room from the process):
     non-first send;
   - flag ON = the manual-review park is SKIPPED and the digest sends.
     Look-and-fix still runs. Nobody sits in the waiting room. A leftover
-    hold does not park and does not ding the founder;
+    hold does not park and does not ding the founder. Duplicate-row and
+    slightly-fat safety-gate findings (title_explosion / size_warn) send
+    too (Betty 2026-08-17). A clipped / truncated-hero letter still holds;
   - the marker still records that the review ran (hide/flag leftovers
     stamp it; a real hold leftover does not) — it is no longer what
     skips the park;
@@ -1017,3 +1019,66 @@ def test_off_hold_action_is_flag_only(monkeypatch):
     _f, verdicts, _u = review_first_digest(
         client, 'digest', [], parsed_data={'events': [], 'action_items': []})
     assert verdicts[0]['action'] == 'flag_only'
+
+
+def _explosion():
+    return Finding(
+        check_id='title_explosion', layer='pre_send',
+        severity='catastrophic',
+        message=('The row "submit overdue health enrollment to breck school" '
+                 'appears 3 times in one section on the same date — an '
+                 'unfolded duplicate explosion.'),
+        can_pre_send=True)
+
+
+def _size_warn():
+    return Finding(
+        check_id='size_warn', layer='pre_send', severity='major',
+        message='Final HTML is 71,568 bytes — past the renderer\'s own budget.',
+        can_pre_send=True)
+
+
+def _clipped():
+    return Finding(
+        check_id='gmail_clip', layer='pre_send', severity='catastrophic',
+        message='Final HTML is past the hard-fit ceiling.',
+        can_pre_send=True)
+
+
+def test_flag_off_title_explosion_still_holds(tmp, monkeypatch, sent_emails):
+    """OFF = byte-identical: the safety gate still parks an explosion."""
+    sends, alerts = sent_emails
+    s, db, uid = _sender_with_real_db(tmp)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_explosion()])
+    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
+    assert result is True
+    assert sends == []
+    assert len(db.list_held_digests(status='held', limit=10)) == 1
+    assert alerts and 'HELD a digest' in alerts[0]['subject']
+
+
+def test_flag_on_title_explosion_sends_quietly(tmp, monkeypatch, sent_emails):
+    """Betty 2026-08-17: three copies of one to-do is not a founder queue."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    monkeypatch.setattr(
+        gate, 'run_checks', lambda html, pd: [_explosion(), _size_warn()])
+    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+    assert alerts == []
+
+
+def test_flag_on_gmail_clip_still_holds(tmp, monkeypatch, sent_emails):
+    """A letter that will arrive cut off still stops."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
+    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
+    assert result is True
+    assert sends == []
+    assert len(db.list_held_digests(status='held', limit=10)) == 1
+    assert alerts and 'HELD a digest' in alerts[0]['subject']
