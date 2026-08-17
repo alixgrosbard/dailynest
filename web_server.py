@@ -41001,9 +41001,11 @@ _KNOWN_FLAGS = (
     #     room is skipped — a hold waits 45 minutes and ships the same
     #     letter. Leftover findings (including a leftover HOLD or a
     #     failed lede strip) are consumed quietly; no founder ding, no
-    #     park. The doorbell is silent. Flag OFF = the old waiting
-    #     room (byte-identical). Catastrophic safety-gate holds are
-    #     unchanged (broken email, not a founder waiting room).
+    #     park. The doorbell is silent. Duplicate-row and slightly-fat
+    #     safety-gate findings (title_explosion / title_repeat /
+    #     size_warn) SEND instead of holding (Betty 2026-08-17). A
+    #     truly broken letter (clipped, truncated hero, empty) still
+    #     holds. Flag OFF = the old waiting room (byte-identical).
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
     #     prerequisite of look-and-fix (no autofix pass, no review).
     #     Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:

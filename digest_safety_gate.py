@@ -145,6 +145,17 @@ def is_exempt(user_email) -> bool:
 # digest_sender.py — grep REMOVE_WHEN_PARSER_NESTS_CONTEXT for every band-aid.
 _WALL_HOLD_CHECKS = frozenset({'unfolded_source'})
 
+# AI is the reviewer (Betty 2026-08-17): title_explosion + size_warn
+# parked her send and emailed the founder. Look-and-fix is supposed to
+# fold extras; a parse miss left three copies and the gate held. These
+# are not a broken letter — they are a leftover the founder does not
+# work. When AI_REVIEW_REPLACES_HOLD is on, SEND (no founder ding).
+# A truly broken letter (clipped, truncated hero, empty, unfolded wall)
+# still holds. Flag OFF = byte-identical.
+_AI_REVIEWER_SEND_THROUGH = frozenset({
+    'title_explosion', 'title_repeat', 'size_warn',
+})
+
 
 def _wall_hold_enabled() -> bool:
     """Hold (don't send) a same-source over-extraction wall for every
@@ -309,9 +320,11 @@ def ai_review_replaces_hold_enabled() -> bool:
     opening over due-today money is stripped and sent; the
     SEND_HOLD_FOR_REVIEW waiting room is skipped (a hold waits 45
     minutes and ships the same letter). Leftover findings are consumed
-    quietly — no founder ding. Flag OFF = the old waiting room
-    (byte-identical). Rollback = unset. Sunset: retire with
-    SEND_HOLD_FOR_REVIEW when 2.0 is the only path.
+    quietly — no founder ding. Duplicate-row and slightly-fat
+    safety-gate findings (title_explosion / title_repeat / size_warn)
+    SEND instead of holding (Betty 2026-08-17). Flag OFF = the old
+    waiting room (byte-identical). Rollback = unset. Sunset: retire
+    with SEND_HOLD_FOR_REVIEW when 2.0 is the only path.
     AI_REVIEW_REPLACES_HOLD=1/true/yes/on."""
     v = (os.environ.get('AI_REVIEW_REPLACES_HOLD') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
@@ -2214,6 +2227,23 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # ALERT tier: send + throttled alert, NEVER held (not even in strict
         # mode). Kept out of hold_findings below by construction.
         alerts = [f for f in findings if f.severity == 'alert']
+
+        # AI is the reviewer: fold-class leftovers send, they do not park
+        # and they do not ding (Betty 2026-08-17, title_explosion).
+        if ai_review_replaces_hold_enabled():
+            dropped = [f for f in findings
+                       if f.check_id in _AI_REVIEWER_SEND_THROUGH]
+            if dropped:
+                print(f'[safety-gate] AI is the reviewer — sending despite '
+                      f'{[f.check_id for f in dropped]} for '
+                      f'{user_email or user_id} (nobody works a leftover hold)')
+                findings = [f for f in findings
+                            if f.check_id not in _AI_REVIEWER_SEND_THROUGH]
+                result['findings'] = findings
+                catastrophic = [f for f in findings
+                                if f.severity == 'catastrophic']
+                major = [f for f in findings if f.severity == 'major']
+                alerts = [f for f in findings if f.severity == 'alert']
 
         if not gate_enabled():
             print(f'[safety-gate] DISABLED — bypassed for {user_email or user_id} '
