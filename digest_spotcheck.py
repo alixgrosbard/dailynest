@@ -139,8 +139,13 @@ If the digest looks right for this family's first impression, return {"findings"
 
 # The founder's budget for this review ("you'll have hours ... it should be
 # as smart as you are"): a richer prompt (item inventory with sources) and
-# room to reason, NOT the nightly review's 1024 cap.
-FIRST_DIGEST_MAX_TOKENS = 4096
+# room to reason, NOT the nightly review's 1024 cap. Raised 4096 -> 8192
+# 2026-08-17: prod logs showed daily "could not parse" failures with the
+# JSON cut off mid-array (Expecting ',' delimiter at char 5-10k) — a busy
+# family's numbered inventory plus per-finding evidence overflows 4096 and
+# a truncated reply is an unread verdict. The stop_reason check below makes
+# any remaining overflow loud instead of a silent zero-findings pass.
+FIRST_DIGEST_MAX_TOKENS = 8192
 
 _FD_BASE_ACTIONS = ("flag_only", "hide", "reattribute")
 _FD_LOOK_AND_FIX_ACTIONS = ("hold",)
@@ -357,6 +362,20 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         "input_tokens": int(getattr(getattr(resp, "usage", None), "input_tokens", 0) or 0),
         "output_tokens": int(getattr(getattr(resp, "usage", None), "output_tokens", 0) or 0),
     }
+
+    # TRUNCATION = UNREADABLE (2026-08-17). A reply cut off at max_tokens is
+    # JSON sliced mid-array: usually it fails the parse below, but a cut that
+    # happens to land after a complete finding parses CLEAN with the tail
+    # findings silently gone — a verdict we only partially read, counted as
+    # the whole. stop_reason is checked FIRST so both shapes are one loud
+    # path. Same parse_failed marker; callers already treat it as
+    # "not reviewed" and (brownout-style) apply the deterministic floor.
+    if getattr(resp, "stop_reason", None) == "max_tokens":
+        print(f"[first-digest-review] reply truncated at max_tokens "
+              f"({FIRST_DIGEST_MAX_TOKENS}) for {user or '?'} — treating as "
+              "unreadable")
+        usage["parse_failed"] = True
+        return [], [], usage
 
     try:
         text = resp.content[0].text

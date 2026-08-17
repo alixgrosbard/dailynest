@@ -281,7 +281,10 @@ def first_digest_brownout_floor_enabled() -> bool:
     indistinguishable from "ran clean, 0 findings", so an outage was
     counted as PASS and embarrassing digests shipped to brand-new
     customers. When ON and the review's usage dict carries call_failed
-    (digest_spotcheck.review_first_digest sets it on the fail-open path),
+    OR parse_failed (digest_spotcheck.review_first_digest sets them on
+    the fail-open paths — call error, unreadable reply, max_tokens
+    truncation; the parse_failed arm added 2026-08-17 after prod hit
+    daily unparseable replies with no fallback),
     the deterministic provenance floor (provenance_floor.py, no AI) is
     applied in ENFORCE mode as the fallback quality layer: unproven items
     are hidden RECOVERABLY (reason 'unproven' -> Hidden footer), never
@@ -604,7 +607,11 @@ def check_first_digest_ai_review(db, user_id, digest_text, children,
             # happened, so the value here is the persisted hide — the item
             # lands in the Hidden footer and never recurs), never a held
             # send. Flag OFF = the old fail-open, byte-identical.
-            if (usage.get('call_failed')
+            # parse_failed added 2026-08-17: an unreadable or truncated
+            # reply is the same outage shape — the model's verdict never
+            # reached us — and prod was hitting it daily with NO fallback
+            # while only call_failed engaged the floor.
+            if ((usage.get('call_failed') or usage.get('parse_failed'))
                     and first_digest_brownout_floor_enabled()):
                 _apply_brownout_floor(db, user_id, user_email, parsed_data)
         out = []
@@ -1217,7 +1224,11 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         # deterministic provenance floor on parsed_data instead (recoverable
         # hides only, reason 'unproven'; the real render below then renders
         # post-floor). Never blocks the send; flag OFF = old behavior.
-        if usage.get('call_failed') and first_digest_brownout_floor_enabled():
+        # parse_failed added 2026-08-17: an unreadable or truncated reply is
+        # the same outage shape — the verdict never reached us — and prod hit
+        # it daily (JSON cut mid-array) with NO fallback floor.
+        if ((usage.get('call_failed') or usage.get('parse_failed'))
+                and first_digest_brownout_floor_enabled()):
             _apply_brownout_floor(db, user_id, user_email, parsed_data)
         applied, leftover = apply_first_digest_fixes(
             db, user_id, findings, verdicts, parsed_data,
