@@ -663,6 +663,8 @@ def sms_help() -> str:
 #                        page extends base.html, so it is already drained by
 #                        the time she can see the escape button. Carrying it
 #                        would risk double-firing a Meta conversion event.
+#   gads_events          same drain as fb_events; carrying it would
+#                        double-fire a Google Ads conversion.
 #   next                 set to a full request.url by auth.login_required and
 #                        never read for redirecting (only for copy). Carrying
 #                        a URL we'd later redirect to is an open-redirect
