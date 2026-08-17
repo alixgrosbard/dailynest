@@ -1359,6 +1359,17 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # One-shot tracker for the FOUNDER alert about a signup stalled at
+            # Gmail CONNECT (2026-08-17): onboarding complete, 24h+, no Stripe,
+            # no mailbox. The abandoned-billing processor holds the customer's
+            # card email for these users (it would be false), so this alert
+            # cannot ride abandoned_billing_email_sent_at — that column must
+            # stay NULL so the card email fires once they connect.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN connect_stall_alerted_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # TRIAL-ENDING NOTICE (2026-07-31). Separate one-shot trackers for
             # the pre-cutoff emails, same idiom as the two columns above:
             #   trial_ending_email_sent_at       — the 4-days-out WARNING
@@ -15427,6 +15438,15 @@ class Database:
             """, (cutoff,))
             return [dict(row) for row in cursor.fetchall()]
 
+    def mark_connect_stall_alerted(self, user_id: str):
+        """Record that the founder was alerted about this user's Gmail-connect
+        stall (one alert per user; see connect_stall_alerted_at migration)."""
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE users SET connect_stall_alerted_at = ? WHERE id = ?",
+                (datetime.now(), user_id))
+            conn.commit()
+
     def mark_abandoned_billing_email_sent(self, user_id: str):
         """Record that the abandoned-billing follow-up email was sent."""
         with self._connection() as conn:
@@ -16076,6 +16096,7 @@ class Database:
                 cursor = conn.cursor()
                 cursor.execute("""
                     SELECT id, email, display_name, household_id, is_active,
+                           google_id,
                            reconnect_episode_id, reauth_required_at,
                            reauth_email_sent_at
                     FROM users

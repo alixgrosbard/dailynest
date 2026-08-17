@@ -214,6 +214,55 @@ class TestInFlightClaimBlocks:
         assert self._claim(db, user, datetime.utcnow().isoformat()) is True
 
 
+class TestNeverConnectedCopy:
+    """2026-08-17: email-first signups who never attached Google (google_id
+    still 'pending:') are swept into this sequence by the dead-token
+    backfill, and the standard copy claims DailyNest 'can no longer access'
+    an inbox it never had. They get connect-framed copy instead; a real
+    dead token keeps the reconnect copy."""
+
+    def _pending_user(self, db, email):
+        uid = db.create_user(email, f'pending:{email}', 'Sam')
+        return db.get_user(uid)
+
+    def test_never_connected_gets_connect_copy(self, db, flag_on):
+        rec = Recorder()
+        user = _pause(db, self._pending_user(db, 'neverconn@example.com'))
+        t0 = datetime(2026, 8, 13, 12, 0, 0)
+        lifecycle.process_reconnect_sequence(db, now=t0, sender=rec)
+        assert rec.subjects == ['Connect your Gmail to start DailyNest']
+        assert 'no longer access' not in rec.calls[0]['html_body']
+        assert 'Connect Gmail' in rec.calls[0]['html_body']
+        # Full three-step cadence with honest subjects, then stop.
+        lifecycle.process_reconnect_sequence(
+            db, now=t0 + timedelta(days=4), sender=rec)
+        lifecycle.process_reconnect_sequence(
+            db, now=t0 + timedelta(days=12), sender=rec)
+        lifecycle.process_reconnect_sequence(
+            db, now=t0 + timedelta(days=21), sender=rec)
+        assert rec.subjects == [
+            'Connect your Gmail to start DailyNest',
+            'Your first digest is waiting on Gmail',
+            'Last reminder to connect DailyNest',
+        ]
+        for call in rec.calls:
+            assert 'no longer access' not in call['html_body']
+            assert 'still can' not in call['html_body']
+
+    def test_claimed_user_keeps_reconnect_copy(self, db, flag_on):
+        rec = Recorder()
+        _pause(db, _user(db, 'realtokendied@example.com'))
+        lifecycle.process_reconnect_sequence(
+            db, now=datetime(2026, 8, 13, 12, 0, 0), sender=rec)
+        assert rec.subjects == ['DailyNest needs your Gmail reconnected']
+
+    def test_builder_default_is_reconnect_copy(self):
+        """No caller regression: omitting the flag = the original email."""
+        built = lifecycle.build_reconnect_email(2, 'Sam', 'x@example.com')
+        assert built['subject'] == (
+            'Your Gmail is still disconnected from DailyNest')
+
+
 def test_new_disconnect_after_reconnect_starts_a_new_episode(db, flag_on):
     rec = Recorder()
     user = _pause(db, _user(db, 'again@example.com'))

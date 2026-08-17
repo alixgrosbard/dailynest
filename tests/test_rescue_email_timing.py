@@ -334,9 +334,15 @@ class TestNoMailboxSkip:
         self._wire(monkeypatch, sent, alerts)
         process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
         assert sent == []
-        assert alerts == []  # no founder ping claiming an email went out
+        # The founder still hears about the stall, labeled for what it IS
+        # (Gmail connect, not billing) — one alert, not silence.
+        assert alerts == [('nomailbox@x.com', 'stalled_at_connect')]
+        assert temp_db.get_user(uid)['connect_stall_alerted_at'] is not None
         # sent_at stays NULL: once she connects Gmail, the next tick sends.
         assert temp_db.get_user(uid)['abandoned_billing_email_sent_at'] is None
+        # A second tick does not repeat the alert.
+        process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
+        assert alerts == [('nomailbox@x.com', 'stalled_at_connect')]
 
     def test_connected_user_still_gets_the_card_email(self, temp_db, monkeypatch):
         monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
@@ -356,9 +362,13 @@ class TestNoMailboxSkip:
         self._wire(monkeypatch, sent, alerts)
         process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
         assert sent == []
+        assert [k for _, k in alerts] == ['stalled_at_connect']
         temp_db.upsert_user_tokens(uid, 'at-test', 'rt-test')
         process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
         assert sent == ['later@x.com']
+        # Both stall stages produced exactly one correctly-labeled alert.
+        assert [k for _, k in alerts] == ['stalled_at_connect',
+                                         'abandoned_billing']
 
     def test_token_read_error_fails_open_to_sending(self, temp_db, monkeypatch):
         """A broken token lookup must not silence the rescue funnel."""
