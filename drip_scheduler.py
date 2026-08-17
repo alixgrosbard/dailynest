@@ -359,6 +359,26 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
     gate_on = _rescue_email_time_gate_enabled()
 
     for user in eligible_users:
+        # NO MAILBOX -> WRONG LETTER (2026-08-17, linzkgeorge / kevin.p.king /
+        # kalyanivasan). The eligibility query is "onboarding complete, 24h
+        # old, no stripe_customer_id" — but on the email-first signup path the
+        # card step comes AFTER Gmail connect, so a customer who bailed at
+        # connect matches it too. Telling her she is "one card-entry away" is
+        # false (she is one Gmail-connect away, and the connect / reconnect
+        # series already owns that ask), and it lands alongside those emails
+        # as a conflicting CTA. Skip WITHOUT stamping sent_at: the moment she
+        # connects Gmail and is still card-less 24h+ later, this email fires
+        # and is finally true. Fail OPEN on a read error — a broken token
+        # lookup must not silence the rescue for everyone.
+        try:
+            if not db.get_user_tokens(user['id']):
+                print(f"[AbandonedBilling] Skipped {user['email']}: no Gmail "
+                      "connected — card is not her next step (connect-first "
+                      "flow owns this user; sends after she connects)")
+                continue
+        except Exception as e:
+            print(f"[AbandonedBilling] token check failed for {user['email']}, "
+                  f"proceeding with send: {e}")
         if gate_on and not _is_good_rescue_email_send_time(user.get('timezone'), now_utc=now_utc):
             # Not a good local hour for this user yet — leave sent_at NULL so
             # they stay eligible and get picked up on a later hourly tick,

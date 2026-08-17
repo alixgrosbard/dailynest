@@ -156,14 +156,20 @@ class TestProcessorTimeGate:
     MON_10AM_ET = datetime(2026, 8, 3, 14, 0, tzinfo=pytz.utc)
     MON_3AM_ET = datetime(2026, 8, 3, 7, 0, tzinfo=pytz.utc)  # the 1am/3am class of bug
 
-    def _abandoned_billing_user(self, temp_db, email):
+    def _abandoned_billing_user(self, temp_db, email, with_tokens=True):
         # Eligibility (get_abandoned_billing_eligible_users) reads the REAL
         # wall clock, so created_at is backdated from real datetime.now() —
         # only the time-of-day GATE uses the injected now_utc, via each
         # test's process_*(now_utc=...) call.
+        #
+        # with_tokens: the card email only makes sense for a customer who
+        # HAS a connected mailbox (2026-08-17 no-mailbox skip), so the
+        # default here mirrors the customer the email was written for.
         uid = temp_db.create_user(email, 'g-' + email, "Sam")
         temp_db.update_user(uid, onboarding_complete=1, timezone='America/New_York')
         _set_created_at(temp_db, uid, datetime.now() - timedelta(hours=25))
+        if with_tokens:
+            temp_db.upsert_user_tokens(uid, 'at-test', 'rt-test')
         return uid
 
     def _incomplete_onboarding_user(self, temp_db, email):
@@ -291,3 +297,77 @@ class TestProcessorTimeGate:
         assert _rescue_email_time_gate_enabled() is True
         monkeypatch.setenv('RESCUE_EMAIL_TIME_GATE_ENABLED', '0')
         assert _rescue_email_time_gate_enabled() is False
+
+
+class TestNoMailboxSkip:
+    """2026-08-17 (linzkgeorge / kevin.p.king / kalyanivasan): the
+    abandoned-billing eligibility matches email-first signups who bailed at
+    Gmail CONNECT, not at the card — the card step comes after connect on
+    that path, so "one card-entry away" is factually wrong for them and
+    lands alongside the connect/reconnect series as a conflicting CTA.
+    The processor now skips no-token users WITHOUT stamping sent_at, so the
+    card email fires on a later tick once they connect and it is true."""
+
+    MON_10AM_ET = datetime(2026, 8, 3, 14, 0, tzinfo=pytz.utc)
+
+    def _user(self, temp_db, email, with_tokens):
+        uid = temp_db.create_user(email, 'g-' + email, "Sam")
+        temp_db.update_user(uid, onboarding_complete=1, timezone='America/New_York')
+        _set_created_at(temp_db, uid, datetime.now() - timedelta(hours=25))
+        if with_tokens:
+            temp_db.upsert_user_tokens(uid, 'at-test', 'rt-test')
+        return uid
+
+    def _wire(self, monkeypatch, sent, alerts):
+        import drip_scheduler
+        import email_service
+        monkeypatch.setattr(
+            drip_scheduler, '_alert_founder_about_stuck_signup',
+            lambda user, kind: alerts.append((user.get('email'), kind)))
+        monkeypatch.setattr(email_service, 'send_abandoned_billing_email',
+                            lambda to_email, user_name: sent.append(to_email))
+
+    def test_no_mailbox_user_is_skipped_and_stays_eligible(self, temp_db, monkeypatch):
+        monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
+        uid = self._user(temp_db, 'nomailbox@x.com', with_tokens=False)
+        sent, alerts = [], []
+        self._wire(monkeypatch, sent, alerts)
+        process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
+        assert sent == []
+        assert alerts == []  # no founder ping claiming an email went out
+        # sent_at stays NULL: once she connects Gmail, the next tick sends.
+        assert temp_db.get_user(uid)['abandoned_billing_email_sent_at'] is None
+
+    def test_connected_user_still_gets_the_card_email(self, temp_db, monkeypatch):
+        monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
+        uid = self._user(temp_db, 'hasmailbox@x.com', with_tokens=True)
+        sent, alerts = [], []
+        self._wire(monkeypatch, sent, alerts)
+        process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
+        assert sent == ['hasmailbox@x.com']
+        assert len(alerts) == 1
+        assert temp_db.get_user(uid)['abandoned_billing_email_sent_at'] is not None
+
+    def test_skipped_user_sends_after_connecting(self, temp_db, monkeypatch):
+        """The deferral is the point: connect Gmail -> next tick sends."""
+        monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
+        uid = self._user(temp_db, 'later@x.com', with_tokens=False)
+        sent, alerts = [], []
+        self._wire(monkeypatch, sent, alerts)
+        process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
+        assert sent == []
+        temp_db.upsert_user_tokens(uid, 'at-test', 'rt-test')
+        process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
+        assert sent == ['later@x.com']
+
+    def test_token_read_error_fails_open_to_sending(self, temp_db, monkeypatch):
+        """A broken token lookup must not silence the rescue funnel."""
+        monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
+        self._user(temp_db, 'failopen@x.com', with_tokens=False)
+        sent, alerts = [], []
+        self._wire(monkeypatch, sent, alerts)
+        monkeypatch.setattr(
+            type(temp_db), 'get_user_tokens',
+            lambda self, user_id: (_ for _ in ()).throw(RuntimeError('boom')))
+        process_abandoned_billing_emails(db=temp_db, now_utc=self.MON_10AM_ET)
+        assert sent == ['failopen@x.com']
