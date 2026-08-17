@@ -166,6 +166,54 @@ def test_duplicate_hourly_job_does_not_duplicate_sends(db, flag_on):
     assert len(rec.calls) == 1
 
 
+class TestInFlightClaimBlocks:
+    """2026-08-15 double-send (linzkgeorge / kevin.p.king, 'Your Gmail is
+    still disconnected' twice ~250ms apart): reconnect 2/3 dispatch from
+    TWO hourly jobs whose ticks align, and a row still in 'claimed' (send
+    in flight) was 'retried in place' by the second thread — the claim was
+    never exclusive during the send window. A FRESH claim must block; a
+    STALE one (crashed send) must still retry."""
+
+    def _claim(self, db, user, created_at):
+        return lifecycle.record_send(
+            db, user, 'reconnect', 'reconnect_2', episode_id='ep-1',
+            trigger='gmail_disconnected', send_status='claimed',
+            eligibility='eligible', created_at=created_at)
+
+    def test_fresh_claim_blocks_a_concurrent_second_claim(self, db):
+        user = _user(db, 'inflight@example.com')
+        # Real wall clock: the staleness check reads real utcnow.
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is True
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is False
+
+    def test_stale_claim_is_retried_in_place(self, db):
+        """A send that crashed after claiming must not be silenced forever:
+        after 15 minutes the claim goes stale and the next tick retries."""
+        user = _user(db, 'crashed@example.com')
+        stale = (datetime.utcnow() - timedelta(minutes=20)).isoformat()
+        assert self._claim(db, user, stale) is True
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is True
+
+    def test_sent_row_still_blocks_forever(self, db):
+        user = _user(db, 'done@example.com')
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is True
+        db.update_lifecycle_send_status(
+            user['id'], 'reconnect', 'reconnect_2', 'ep-1',
+            send_status='sent', provider_message_id='re_1')
+        stale_later = (datetime.utcnow() + timedelta(hours=2)).isoformat()
+        assert self._claim(db, user, stale_later) is False
+
+    def test_failed_row_retries_immediately(self, db):
+        """A Resend blip ('failed') keeps the pre-fix behavior: retry on
+        the very next tick, no 15-minute wait."""
+        user = _user(db, 'blip@example.com')
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is True
+        db.update_lifecycle_send_status(
+            user['id'], 'reconnect', 'reconnect_2', 'ep-1',
+            send_status='failed')
+        assert self._claim(db, user, datetime.utcnow().isoformat()) is True
+
+
 def test_new_disconnect_after_reconnect_starts_a_new_episode(db, flag_on):
     rec = Recorder()
     user = _pause(db, _user(db, 'again@example.com'))

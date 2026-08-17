@@ -16168,10 +16168,18 @@ class Database:
         """Claim the unique (user_id, campaign, step, episode_id) slot.
 
         Returns False if a row already exists with send_status='sent'
-        (duplicate job — caller must not send again). A 'failed' or
+        (duplicate job — caller must not send again). A 'failed' or STALE
         'claimed' row is retried in place so a Resend blip cannot
-        permanently silence the notice. IntegrityError on a race is
-        treated as a duplicate."""
+        permanently silence the notice. A FRESH 'claimed' row (younger
+        than 15 minutes) also returns False: it means another sender is
+        mid-flight RIGHT NOW — two hourly jobs both dispatch reconnect
+        2/3 (reauth_rescue + money_protection, registered at the same
+        boot instant so their ticks align), and treating an in-flight
+        claim as retryable is what double-sent "Your Gmail is still
+        disconnected" ~250ms apart on 2026-08-15 (linzkgeorge,
+        kevin.p.king). A crashed send's claim goes stale in 15 minutes
+        and the next hourly tick retries it, so nothing is permanently
+        silenced. IntegrityError on a race is treated as a duplicate."""
         episode_id = episode_id or ''
         now = created_at or datetime.utcnow().isoformat()
         try:
@@ -16179,22 +16187,34 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT send_status FROM lifecycle_sends "
+                    "SELECT send_status, created_at FROM lifecycle_sends "
                     "WHERE user_id = ? AND campaign = ? AND step = ? "
                     "AND episode_id = ?",
                     (user_id, campaign, step, episode_id))
                 existing = cursor.fetchone()
                 if existing:
-                    if (existing['send_status'] or '') == 'sent':
+                    status = (existing['send_status'] or '')
+                    if status == 'sent':
                         return False
+                    if status == 'claimed':
+                        # Both writers of created_at use .isoformat()
+                        # (lifecycle._send_lifecycle and the fallback one
+                        # line above), so the lexical compare is safe; an
+                        # unparseable/legacy value compares "stale" and
+                        # falls through to the retry — the old behavior.
+                        claim_cutoff = (datetime.utcnow()
+                                        - timedelta(minutes=15)).isoformat()
+                        if (existing['created_at'] or '') > claim_cutoff:
+                            return False
                     cursor.execute(
                         "UPDATE lifecycle_sends SET send_status = ?, "
                         "trigger = ?, template_version = ?, eligibility = ?, "
-                        "suppression_reason = ?, provider_message_id = NULL "
+                        "suppression_reason = ?, provider_message_id = NULL, "
+                        "created_at = ? "
                         "WHERE user_id = ? AND campaign = ? AND step = ? "
                         "AND episode_id = ?",
                         (send_status, trigger, template_version, eligibility,
-                         suppression_reason, user_id, campaign, step,
+                         suppression_reason, now, user_id, campaign, step,
                          episode_id))
                     conn.commit()
                     return True
