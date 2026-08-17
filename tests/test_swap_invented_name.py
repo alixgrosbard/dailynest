@@ -91,3 +91,39 @@ def test_word_boundary_no_partial_match():
     # 'Spencer' must not match inside 'Spencers' or 'Spencerville'.
     assert swap("Spencerville school fair", "Spencer", "Julian") == \
         "Spencerville school fair"
+
+
+# ---- honorific / place names (St. John the Divine) ----
+
+def test_does_not_paste_kid_over_saint_church_name():
+    # tyrrellandmichael 2026-08-17: grade-level veto moved John -> Caroline
+    # and the whole-word swap turned the cathedral into "St. Caroline".
+    t = "St. John the Divine"
+    assert swap(t, "John", "Caroline") == t
+
+
+def test_does_not_swap_saint_without_period():
+    t = "Concert at Saint John the Divine"
+    assert swap(t, "John", "Caroline") == t
+
+
+def test_does_not_swap_st_johns_cathedral_possessive():
+    t = "Evensong at St. John's Cathedral"
+    assert swap(t, "John", "Caroline") == t
+
+
+def test_swaps_kid_possessive_but_keeps_church_name():
+    # Invented "John's" is the kid; "St. John" is the place.
+    assert swap("John's 3rd Grade concert at St. John the Divine",
+                "John", "Caroline") == \
+        "Caroline's 3rd Grade concert at St. John the Divine"
+
+
+def test_does_not_swap_ms_honorific():
+    t = "Ms. John conference Thursday"
+    assert swap(t, "John", "Caroline") == t
+
+
+def test_camp_title_rewrite_skips_saint_place_name():
+    assert ar._rewrite_camp_title(
+        "Picnic at St. John the Divine", "John", "John & Caroline") is None
