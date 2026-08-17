@@ -45,6 +45,34 @@
     <meta name="twitter:description" content="{% block twitter_description %}One daily email with every school update, kid event, and to-do from your inbox. Built for busy parents.{% endblock %}">
     <meta name="twitter:image" content="{% block twitter_image %}https://dailynest.io/static/og-image-v2.png{% endblock %}">
 
+    <!-- Google Ads tag (gtag.js). Base config on every page. Conversion
+         events are queued in session['gads_events'] by the success routes
+         and fired once here — never on a button click, never on a refresh. -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=AW-17802871319"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+      gtag('config', 'AW-17802871319');
+      {% set gads_events = session.pop('gads_events', []) %}
+      {% for ev in gads_events %}
+      {% if ev == 'purchase' %}
+      gtag('event', 'conversion', {
+        'send_to': 'AW-17802871319/YTIxCLPox58cEJeEialC',
+        'value': 1.0,
+        'currency': 'USD'
+      });
+      {% elif ev == 'lead' %}
+      gtag('event', 'conversion', {
+        'send_to': 'AW-17802871319/HukSCMWTgtEbEJeEialC',
+        'value': 1.0,
+        'currency': 'USD'
+      });
+      {% endif %}
+      {% endfor %}
+    </script>
+    <!-- End Google Ads tag -->
+
     <!-- Meta Pixel Code -->
     <script>
     !function(f,b,e,v,n,t,s)
