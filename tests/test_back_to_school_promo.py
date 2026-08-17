@@ -1,6 +1,6 @@
 """
 Back to school promo (2026-08-01, founder campaign): $119/yr billed
-annually (displayed as $10/mo, was $240) and $14/mo billed monthly
+annually (displayed as $9.99/mo, was $240) and $14/mo billed monthly
 (was $24), through 2026-09-15.
 
 The stakes here are real money, so the tests are built around ONE
@@ -253,7 +253,7 @@ def test_homepage_shows_the_promo_when_active(app, monkeypatch):
     body = app.test_client().get('/').get_data(as_text=True)
     assert 'Back to school pricing, until Sept 15' in body
     assert 'id="lp-price-was">$20<' in body
-    assert 'id="lp-price-amount">$10<' in body
+    assert 'id="lp-price-amount">$9.99<' in body
     assert '$119 billed annually.' in body
     assert 'Save $121 a year' in body
 
@@ -284,7 +284,7 @@ def test_js_promo_flag_and_toggle_amounts_present(app, monkeypatch):
     body = app.test_client().get('/').get_data(as_text=True)
     assert 'PROMO_ACTIVE = true' in body
     assert "amt: '$14', was: '$24'" in body
-    assert "amt: '$10', was: '$20'" in body
+    assert "amt: '$9.99', was: '$20'" in body
 
 
 def test_js_promo_flag_is_false_when_inactive(app, monkeypatch):
