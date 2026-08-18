@@ -2525,23 +2525,14 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
     On-your-list / Coming Up.
     """
     from digest_sender import DigestSender
+    from oneshot_format import stamp_live_format
     parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))
     sender = DigestSender(None, base_url, db, user_id=user_id)
-    sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
-    # Format bar is Alix's 7am digest (Today / Tomorrow / Later, then
-    # To do · N open; + Calendar / Hide · See email; white page).
-    # That layout is DIGEST_LAYOUT_REFRESH, allowlisted to the founder
-    # + a few friendlies. A 2.0 shadow of anyone else would otherwise
-    # render the older "On your list" / "Coming Up" / Edit·Dismiss
-    # page — which is not the product. Force the 7am layout for every
-    # 2.0 render, including Andrea / Betty / Meg shadows. Default
-    # `_render_variant` is 'prod', which puts On your list BETWEEN
-    # event sections and the wrong buttons under events.
-    sender._render_variant = 'new'
-    sender._force_layout_refresh = True
-    sender._force_todo_surface = True
-    sender._force_static_digest_body = True
+    # Format bar is Alix's 7am digest. stamp_live_format is the one
+    # writer; `_generate_html_v2` stamps again so a forgotten flag
+    # cannot fall back to On-your-list / Coming Up.
+    stamp_live_format(sender)
     # Shadows must not hide/edit the source account. persist=False already
     # skips oneshot writes; this stops the v2 renderer's render_sanity /
     # editor paths from marking stored rows hidden if today-safety

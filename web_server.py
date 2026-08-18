@@ -21957,10 +21957,20 @@ def admin_test_recap():
     for it in parsed.get('items_to_bring', []):
         it.setdefault('_done_url', '#')
 
-    # Render via the v2 layout (live for all users).
+    # Render via the v2 layout (live for all users). 2.0 accounts get
+    # the 7am letter even on this preview path — forgetting the format
+    # stamp here is how test sends used to drift.
     from digest_sender import DigestSender
     sender = DigestSender(None, request.url_root.rstrip('/'), db, user_id=user_id)
     sender._use_v2_layout = True
+    try:
+        import oneshot_digest as _oneshot
+        if _oneshot.user_on_live_path(target_email):
+            from oneshot_format import stamp_live_format
+            sender._oneshot_path = True
+            stamp_live_format(sender)
+    except Exception as _oneshot_fmt_e:
+        print(f"[test-recap] 2.0 format stamp skipped: {_oneshot_fmt_e}")
     try:
         digest_html = sender._generate_html_v2(parsed, len(emails))
     except Exception as e:
