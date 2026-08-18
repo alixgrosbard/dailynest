@@ -381,6 +381,32 @@ def test_flag_off_is_byte_identical(monkeypatch):
     assert data == before
 
 
+def test_veto_moves_pill_but_does_not_rewrite_church_name():
+    # tyrrellandmichael 2026-08-17: 3rd-grade row tagged to sibling John
+    # because the cathedral is in the title. Moving the pill to Caroline
+    # must not paste her name over "St. John the Divine".
+    roster = [
+        {"name": "John", "grade": 1},
+        {"name": "Caroline", "grade": 3},
+    ]
+    original = "3rd Grade concert at St. John the Divine"
+    data = {"events": [{
+        "title": original,
+        "child_name": "John",
+        "gmail_id": "g1",
+    }]}
+    src = {
+        "subject": "3rd Grade concert this Sunday",
+        "body": "Join us for the grade concert at the cathedral.",
+    }
+    moved, contra = ar.apply_grade_level_attribution_veto(
+        data, roster, source_lookup={"g1": src})
+    assert moved == 1
+    assert data["events"][0]["child_name"] == "Caroline"
+    assert data["events"][0]["title"] == original
+    assert contra == []
+
+
 # ---- shadow invented-name counter (log-only, no flag, no mutation) ----
 
 def test_shadow_counts_name_absent_from_source():

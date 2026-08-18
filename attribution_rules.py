@@ -2037,6 +2037,24 @@ def apply_shared_camp_fanout(parsed_data, known_children):
 # when we successfully substitute the kid name token — never to descriptions.
 # Case-preserving via _preserve_case; mapping is inline in _rewrite_camp_title.
 
+# Same honorifics as _HONORIFIC_TAIL_RE (person-frame detector, later in this
+# file). A name after St./Saint/Ms./Mr./Mt. is a place or staff name, not a
+# kid. IGNORECASE so "ST. JOHN" is protected the same as "St. John".
+# Anchor (tyrrellandmichael, 2026-08-17): "St. John the Divine" rendered
+# "St. Caroline the Divine" when the grade-level veto swapped the sibling
+# name through a church name.
+_TITLE_HONORIFIC_TAIL_RE = re.compile(
+    r"\b(?:Ms|Mrs|Mr|Miss|Dr|St|Saint|Mt|Coach|Nurse|Principal)\.?\s*$",
+    re.IGNORECASE)
+
+
+def _honorific_framed(text, start):
+    """True when the token at `start` is 'St. John' / 'Ms. John' / etc."""
+    if not text or start <= 0:
+        return False
+    return bool(_TITLE_HONORIFIC_TAIL_RE.search(text[:start]))
+
+
 def _preserve_case(src, repl):
     """Return `repl` cased to mirror `src`: ALL CAPS -> upper, Titlecase -> title,
     else lower. Used so 'Her'->'Their' and 'HER'->'THEIR' inside a title."""
@@ -2066,9 +2084,12 @@ def _rewrite_camp_title(title, kid_first, joined_display):
         return None
     # The bare name token must appear EXACTLY once. 0 -> nothing to rewrite;
     # 2+ -> ambiguous, don't risk a mangled title.
-    occurrences = list(re.finditer(r'\b' + re.escape(kf) + r'\b', low))
+    occurrences = list(re.finditer(r'\b' + re.escape(kf) + r'\b', title,
+                                   flags=re.IGNORECASE))
     if len(occurrences) != 1:
         return None
+    if _honorific_framed(title, occurrences[0].start()):
+        return None  # "St. John the Divine" is a place, not a kid token
 
     # Substitute the name token, preserving nothing special (joined_display is a
     # fixed display string like 'Jack & Lucie').
@@ -2113,16 +2134,22 @@ def swap_invented_name_in_title(title, from_first, to_first):
     a bare-name occurrence. Neutral is always safe: it removes the wrong name
     without asserting a new one in prose.
 
+    HONORIFIC / PLACE NAMES are never swapped: "St. John the Divine" is a
+    church, not kid John. The veto can still move the pill; the place name
+    stays. Same skip for Ms./Mr./Dr./Saint/Mt. (see _honorific_framed).
+
     Returns the rewritten string, or the ORIGINAL unchanged when the from-name
     isn't present at all (nothing to fix). Pure/deterministic. Never raises."""
     try:
         if not title or not from_first or not to_first:
             return title
         ff = from_first.lower()
-        low = title.lower()
         poss = r"\b" + re.escape(ff) + r"(?:'s|’s)\b"
         bare = r"\b" + re.escape(ff) + r"\b"
-        n_occ = len(re.findall(bare, low))  # possessive matches bare too
+        # Count only kid-shaped occurrences. "St. John" is a place, not a kid.
+        swappable = [m for m in re.finditer(bare, title, flags=re.IGNORECASE)
+                     if not _honorific_framed(title, m.start())]
+        n_occ = len(swappable)
         if n_occ == 0:
             return title  # invented name not in the title -> nothing to do
 
@@ -2136,20 +2163,33 @@ def swap_invented_name_in_title(title, from_first, to_first):
             title, re.IGNORECASE))
         if n_occ >= 3 or in_quote:
             # Possessive "Spencer's X" -> "the X"; collapse leftover double space.
-            out = re.sub(poss + r'\s+', 'the ', title, flags=re.IGNORECASE)
-            # Any remaining bare occurrences of the invented name: drop the token
-            # (with a neighboring space) so no wrong name survives.
-            out = re.sub(r'\s*' + bare, '', out, flags=re.IGNORECASE)
+            # Leave honorific-framed tokens (St. John) untouched.
+            def _poss_strip(m):
+                if _honorific_framed(m.string, m.start()):
+                    return m.group(0)
+                return 'the '
+            out = re.sub(poss + r'\s+', _poss_strip, title, flags=re.IGNORECASE)
+
+            def _bare_strip(m):
+                if _honorific_framed(m.string, m.start()):
+                    return m.group(0)
+                # Drop the invented token and a neighboring space.
+                return ''
+            out = re.sub(r'\s*' + bare, _bare_strip, out, flags=re.IGNORECASE)
             out = re.sub(r'\s{2,}', ' ', out).strip()
             return out or title
 
         # Clean swap. Possessive first so we don't strip the 's.
         def _poss_sub(m):
+            if _honorific_framed(m.string, m.start()):
+                return m.group(0)
             return _preserve_case(m.group(0)[:len(from_first)], to_first) + \
                 m.group(0)[len(from_first):]
         out = re.sub(poss, _poss_sub, title, flags=re.IGNORECASE)
 
         def _bare_sub(m):
+            if _honorific_framed(m.string, m.start()):
+                return m.group(0)
             return _preserve_case(m.group(0), to_first)
         out = re.sub(bare, _bare_sub, out, flags=re.IGNORECASE)
         return out
