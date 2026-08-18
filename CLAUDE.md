@@ -2,6 +2,8 @@
 
 > **Read this first.** Claude Code auto-loads this file at session start. It's the orientation map for the project. Skim, then open the file you need.
 >
+> **Talk to Alix ELI5, and keep it short.** Lead with the answer. Plain words. No jargon unless she used it first. Also enforced by `.cursor/rules/voice.mdc`.
+>
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 
 ## What DailyNest is
@@ -19,7 +21,7 @@ Quick rules to keep in working memory:
 - **Body uses Nunito.** Weights 400–800.
 - **Logo wordmark is two-tone:** "Daily" blue, "Nest" coral. Never reverse, never recolor. Use SVGs from `static/brand/` — never recreate.
 - **CTAs are blue pill buttons** with white text, Nunito 700, fully rounded.
-- **Voice:** calm, capable friend. Short, confident sentences. Use contractions. No corporate phrases, no AI buzzwords, no exclamation stacks, no emojis in body copy.
+- **Voice, to Alix:** explain like she's 5. Short. Lead with the answer. Contractions. No jargon unless she used it first. Same bar as product copy: calm, capable friend. No corporate phrases, no AI buzzwords, no exclamation stacks, no emojis in body copy.
 
 ### CSS variables
 
