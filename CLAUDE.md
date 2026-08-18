@@ -1,6 +1,8 @@
 # DailyNest — Project Context for Claude Code
 
 > **Read this first.** Claude Code auto-loads this file at session start. It's the orientation map for the project. Skim, then open the file you need.
+>
+> **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 
 ## What DailyNest is
 
@@ -352,14 +354,30 @@ first.
 
 ## Notion logging protocol — after every meaningful change
 
-**STANDING RULE (founder, 2026-07-28). Two Notion databases, every session, without being asked:**
+**STANDING RULE (founder, 2026-07-28; Cursor Tasks added 2026-08-18 after a session shipped a fix and did not write the boards until asked). Three Notion databases, every session, without being asked:**
 
-1. **Production Log — always update it after a change to the product.** Every shipped change gets a row. This is not batched to end-of-session; write the row when the change lands.
-2. **Roadmap — always update it too.** Check `Done` on anything from the Roadmap you complete, and ADD a row for any to-do we name but don't get to immediately, so nothing lives only in Alix's head or in a session transcript.
+1. **Cursor Tasks — always update it while you work.** This is Alix's live "what is in flight" board. Add or update a row when you start, when a PR exists, when it merges, and when it is actually live (`/health` SHA). Do not wait for her to ask.
+2. **Production Log — always update it after a change to the product.** Every shipped change gets a row. This is not batched to end-of-session; write the row when the change lands.
+3. **Roadmap — always update it too.** Check `Done` on anything from the Roadmap you complete, and ADD a row for any to-do we name but don't get to immediately, so nothing lives only in Alix's head or in a session transcript.
 
-Neither is optional and neither waits for a prompt. If a change touches the product, both databases are part of shipping it.
+None of these is optional and none waits for a prompt. If a change touches the product, Cursor Tasks + Production Log are part of shipping it. Roadmap is part of closing the loop.
 
-**When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`).
+Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`). Keep those two copies in sync.
+
+### Cursor Tasks
+
+Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`). Title property is `Name`. Search before creating — update the existing row.
+
+**When to write / flip:**
+- Start of work → Column `In progress`, Status `In progress`, PR in `Link` once it exists.
+- Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship please`, Please do `Ship it`.
+- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`, Please do `Nothing yet`.
+
+**Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Please do` (`Merge it` / `Ship it` / `Test it` / `Build it` / `Review it` / `Nothing yet`). Plain-English `Name`. A short body with the why is fine.
+
+**When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`). Same session: create or update the Cursor Tasks row so the board is not lying.
+
+### Production Log
 
 **What warrants a Production Log entry:**
 - Bug fixes (Type: `Fix shipped`)
@@ -390,6 +408,7 @@ Neither is optional and neither waits for a prompt. If a change touches the prod
 If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ... WHERE <bad state>` (or `WITH ... SELECT ...` CTE form) that returns `0` when healthy. The `/admin/regression-checks` page runs all of these automatically. Verify the query parses against the actual schema before publishing — don't reference columns from memory. Use `SELECT/WITH` only; UPDATE/DELETE/DROP are rejected.
 
 **Notion database IDs (paste-ready):**
+- **Cursor Tasks** — database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`, data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`
 - **Production Log** — database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`
 - **Blog posts** — data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`
 - **Email drips** — data source `4cb17bc4-08a7-4195-9422-66e2db625b30`
@@ -409,7 +428,7 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 
 **Still hers, not ours:** don't restructure the board, rewrite her `Task` titles, re-prioritize existing rows, or reorganize `Phase` groupings. Add rows, tick `Done`, set the ship date, append to `Notes`. Anything beyond that, ask.
 
-**Relationship to the Production Log:** they answer different questions and a shipped change usually needs BOTH. Production Log = what happened to the system and why (the engineering record, one row per change). Roadmap = what we intend to do and what's finished (the founder's planning surface). A fix that closes a roadmap item writes a Production Log row AND ticks the Roadmap row.
+**Relationship to the other boards:** they answer different questions. A shipped change usually needs Cursor Tasks + Production Log, and the Roadmap row if one exists. Cursor Tasks = what this session is doing and whether it is live. Production Log = what happened to the system and why (the engineering record, one row per change). Roadmap = what we intend to do and what's finished (the founder's planning surface). A fix that closes a roadmap item writes a Production Log row AND ticks the Roadmap row AND flips the Cursor Task to the right `Where it is`.
 
 **If you forget at end-of-session:** Alix's recovery move is `git log --since="N days"`, cross-reference with a Notion query for that date range, fill the gaps. Better not to make her do that.
 
@@ -458,10 +477,11 @@ If you actually want to retire one, delete both the constant and the gate functi
 >
 > **For what actually happened recently, in this order:**
 > 1. `docs/handoffs/` — the newest `SESSION_HANDOFF_*.md` is the real end-of-session record.
-> 2. The **Production Log** Notion DB (data source `1d889967-162c-40b5-9aec-e5140265dda3`) — one
->    row per shipped change, and the only complete record.
-> 3. The **🗺️ Roadmap** Notion DB — what is intended and what is finished.
-> 4. `git log --since="2 weeks ago"`.
+> 2. **Cursor Tasks** — what is in flight vs live (`collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`).
+> 3. The **Production Log** Notion DB (data source `1d889967-162c-40b5-9aec-e5140265dda3`) — one
+>    row per shipped change, and the only complete engineering record.
+> 4. The **🗺️ Roadmap** Notion DB — what is intended and what is finished.
+> 5. `git log --since="2 weeks ago"`.
 >
 > `docs/CONVERGENCE_PLAN.md` still governs priorities and its rule moratorium is still in force.
 

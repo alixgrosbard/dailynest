@@ -1,0 +1,29 @@
+---
+description: Every session updates Cursor Tasks and the Production Log in Notion, without being asked.
+alwaysApply: true
+---
+
+# Notion boards — every session, no prompt needed
+
+Alix reads these boards. If you skip them, she has to reconstruct the session from git. That is a shipping defect.
+
+Write the row **when the thing happens**. Do not batch to end-of-session. Do not wait for her to ask. Search first; update an existing row instead of duplicating.
+
+## 1. Cursor Tasks — what this session is doing
+
+Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property is `Name`. Plain English.
+
+- Start of work: add or update a row. Column `In progress`. Status `In progress`. Put the PR in `Link`.
+- Merged, not on the site yet: `Where it is` = `Merged — waiting to ship`. Column `Ship please`. Please do `Ship it`.
+- Live (`curl https://dailynest.io/health` SHA matches the commit): `Where it is` = `On the site`. Column `Done`. Status `Done`. Please do `Nothing yet`.
+- Lane is the workstream (`Digest 2.0`, `CRM`, `Cleanup`, `Site`, `How to use`).
+
+## 2. Production Log — what happened to the system
+
+Data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`. Full field list lives in `CLAUDE.md`.
+
+A row when a product change lands on `main` (fix, feature, schema, revert, prod data cleanup, diagnosis). Status `Verifying` until `/health` matches the SHA. Docs-only / WIP-branch commits skip this log.
+
+## 3. Roadmap
+
+Still required. Tick `Done` on finished items; add a row for to-dos we name and do not do now. Schema in `CLAUDE.md`.
