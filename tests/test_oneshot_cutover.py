@@ -76,7 +76,36 @@ def test_live_allowlist_friendlies(monkeypatch):
     for em in oneshot_digest.LIVE_ALLOWLIST:
         assert oneshot_digest.user_on_live_path(em) is True
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
-    assert oneshot_digest.LIVE_ALLOWLIST == oneshot_digest.SHADOW_ALLOWLIST
+    # Shadow stays a superset so a live-off rollback still shadows them.
+    assert oneshot_digest.LIVE_ALLOWLIST.issubset(oneshot_digest.SHADOW_ALLOWLIST)
+
+
+def test_live_allowlist_includes_andrea_betty_meg(monkeypatch):
+    """Andrea, Betty, Meg joined live 2.0 with Frances on 2026-08-16."""
+    live = (
+        'andrea.mana2@gmail.com',
+        'bettyojones@gmail.com',
+        'meg.murphy07@gmail.com',
+    )
+    for em in live:
+        assert em in oneshot_digest.LIVE_ALLOWLIST
+        assert em in oneshot_digest.SHADOW_ALLOWLIST
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    for em in live:
+        assert oneshot_digest.user_on_live_path(em) is True
+        assert oneshot_digest.user_on_shadow_path(em) is False
+
+
+def test_live_allowlist_includes_frances(monkeypatch):
+    """Frances joined live 2.0 2026-08-16 after a founder-only shadow pass."""
+    em = 'francesmfontaine@gmail.com'
+    assert em in oneshot_digest.LIVE_ALLOWLIST
+    assert em in oneshot_digest.SHADOW_ALLOWLIST
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    assert oneshot_digest.user_on_live_path(em) is True
+    assert oneshot_digest.user_on_shadow_path(em) is False
 
 
 def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
@@ -602,6 +631,10 @@ def test_in_shadow_allowlist_ignores_flag(monkeypatch):
     monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
     assert oneshot_digest.in_shadow_allowlist('beckykatzdavis@gmail.com')
     assert oneshot_digest.in_shadow_allowlist('alixgrosbard@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('andrea.mana2@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('bettyojones@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('meg.murphy07@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('francesmfontaine@gmail.com')
     assert not oneshot_digest.in_shadow_allowlist('stranger@example.com')
 
 
@@ -618,6 +651,12 @@ def test_admin_shadow_routes_exist():
     assert 'sender._oneshot_path = True' in main_src
     assert 'sender._force_todo_surface = True' in main_src
     assert "sender._render_variant = 'new'" in main_src
+    assert 'sender._force_layout_refresh = True' in main_src
+    assert 'sender._force_static_digest_body = True' in main_src
+    oneshot_src = open(os.path.join(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
+    assert 'sender._force_layout_refresh = True' in oneshot_src
+    assert 'sender._force_static_digest_body = True' in oneshot_src
 
 
 def test_attach_source_from_store_stamps_gmail_id():

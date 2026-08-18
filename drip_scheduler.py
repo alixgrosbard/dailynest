@@ -396,9 +396,10 @@ def process_reauth_rescue(db: Database = None):
     2. RECONNECT EMAIL — send the branded reconnect email once per episode to
        paused users who have not received it yet. Gated on REAUTH_RESCUE_ENABLED
        (the pause + alert in phase 1 are unconditional; only the email is gated).
-       When CRM_MONEY_PROTECTION_ENABLED is on, this phase sends the approved
-       3-email sequence instead (Emails 7–9) and does not require
-       REAUTH_RESCUE_ENABLED.
+       When CRM_MONEY_PROTECTION_ENABLED is on, this phase is skipped entirely:
+       the approved 3-email sequence (Emails 7–9) is owned by the hourly
+       process_money_protection job in web_server, and the legacy one-email
+       path must not send alongside it.
     """
     db = db or Database()
 
@@ -431,12 +432,15 @@ def process_reauth_rescue(db: Database = None):
 
     # Phase 2 — reconnect email.
     try:
-        from lifecycle import money_protection_enabled, process_reconnect_sequence
+        from lifecycle import money_protection_enabled
     except Exception:
         money_protection_enabled = lambda: False
-        process_reconnect_sequence = None
-    if money_protection_enabled() and process_reconnect_sequence is not None:
-        process_reconnect_sequence(db)
+    if money_protection_enabled():
+        # Emails 7–9 are sent by the hourly process_money_protection job in
+        # web_server. Calling process_reconnect_sequence here too made the
+        # sequence run twice an hour (the idempotency claim + Resend key held,
+        # but it was a standing race). Skip the legacy one-email path and let
+        # that job own the sending.
         return
 
     # Phase 2 — reconnect email (flag-gated, once per episode).

@@ -683,6 +683,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     sender._oneshot_path = True
     sender._force_todo_surface = True
     sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._force_static_digest_body = True
     success = sender.generate_and_send(
         recipient_emails, parsed, parsed.get('_email_count', 0))
     if not success:

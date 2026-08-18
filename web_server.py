@@ -95,6 +95,22 @@ def _csrf_token_valid(submitted: str) -> bool:
 app.jinja_env.globals['csrf_token'] = _get_csrf_token
 
 
+def _queue_gads_event(name: str) -> None:
+    """Queue a Google Ads conversion for the next HTML page render.
+
+    templates/base.html pops session['gads_events'] and fires the matching
+    gtag conversion once, so a refresh cannot double-count. Allowed names:
+    'purchase' (Stripe checkout confirmation) and 'lead' (lead-form
+    thank-you or new-account signup). Unknown names are ignored.
+    """
+    if name not in ('purchase', 'lead'):
+        return
+    queued = list(session.get('gads_events') or [])
+    if name not in queued:
+        queued.append(name)
+    session['gads_events'] = queued
+
+
 # Reject HTTP methods that proxies use to fingerprint the stack.
 @app.before_request
 def _reject_trace_methods():
@@ -1959,6 +1975,10 @@ def mothers_day_lead():
     # a briefing CTA on this same browser without re-typing email.
     session['demo_funnel_email'] = email
     session['demo_funnel_lead_id'] = lead_id
+    # Google Ads Lead: this render IS the thank-you page. Queue before
+    # render so base.html fires it once on this response, not on the
+    # capture-form GET and not on a later refresh.
+    _queue_gads_event('lead')
     return render_template('mothers_day.html', submitted=True, lead_email=email)
 
 
@@ -3480,6 +3500,10 @@ def auth_callback():
             # latency. The route stays alive for direct links and rollback;
             # it is simply no longer the front door.
             flash('Welcome! A few quick questions and your first digest is on its way.', 'success')
+            # Google Ads Lead: homepage ads have no email form. Connecting
+            # Gmail and landing here is the signup-success moment. Returning
+            # logins do not take this branch.
+            _queue_gads_event('lead')
             resp = redirect(url_for('onboard_children'))
         elif not result['onboarding_complete']:
             flash('Welcome back! Let\'s finish setting up your account.', 'success')
@@ -7889,6 +7913,11 @@ def signup_start():
           f"(cohort={session.get('signup_cohort') or 'none'}, "
           f"utm_source={session.get('utm_source') or 'organic'})")
     _begin_signup_session(user_id, email)
+    # Google Ads Lead: /start is the email-form front door (Instagram
+    # in-app browser). Fire on the next page, after the account exists,
+    # not on the submit click. Existing / claimed addresses above never
+    # reach here.
+    _queue_gads_event('lead')
     return redirect(url_for('onboard_children'))
 
 
@@ -9356,6 +9385,10 @@ def billing_success():
         if session_id else 'StartTrial'
     )
     session['fb_events'] = ['CompleteRegistration', start_trial_event]
+    # Google Ads purchase: Stripe just confirmed. This route redirects, so
+    # the conversion fires on the dashboard page that actually loads — not
+    # on the checkout button click.
+    _queue_gads_event('purchase')
     return redirect(url_for('dashboard', first_digest='1'))
 
 
@@ -22047,14 +22080,10 @@ def admin_oneshot_preview():
         for it in parsed.get('items_to_bring', []):
             it.setdefault('_done_url', '#')
 
-        from digest_sender import DigestSender
-        sender = DigestSender(None, request.url_root.rstrip('/'), db,
-                              user_id=user_id)
-        sender._use_v2_layout = True
-        sender._v2_skip_survey_card = True
         try:
-            digest_html = sender._generate_html_v2(
-                parsed, parsed.get('_email_count', 0))
+            digest_html, _text, _subj = oneshot_digest.render_oneshot_html(
+                db, user_id, parsed,
+                base_url=request.url_root.rstrip('/'))
         except Exception as e:
             import traceback
             return (f"<pre>Render error: {e}\n\n"
@@ -40972,9 +41001,11 @@ _KNOWN_FLAGS = (
     #     room is skipped — a hold waits 45 minutes and ships the same
     #     letter. Leftover findings (including a leftover HOLD or a
     #     failed lede strip) are consumed quietly; no founder ding, no
-    #     park. The doorbell is silent. Flag OFF = the old waiting
-    #     room (byte-identical). Catastrophic safety-gate holds are
-    #     unchanged (broken email, not a founder waiting room).
+    #     park. The doorbell is silent. Duplicate-row and slightly-fat
+    #     safety-gate findings (title_explosion / title_repeat /
+    #     size_warn) SEND instead of holding (Betty 2026-08-17). A
+    #     truly broken letter (clipped, truncated hero, empty) still
+    #     holds. Flag OFF = the old waiting room (byte-identical).
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
     #     prerequisite of look-and-fix (no autofix pass, no review).
     #     Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
