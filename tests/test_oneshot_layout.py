@@ -477,6 +477,7 @@ def test_oneshot_without_force_flags_still_uses_live_format():
         s._force_static_digest_body = False
         s._oneshot_read_only = True
         s._oneshot_path = True
+        s._render_variant = 'prod'
         assert s._is_refresh() is True
         html = s._generate_html_v2(_parsed(), 2)
         assert 'Your daily briefing' in html
@@ -484,6 +485,8 @@ def test_oneshot_without_force_flags_still_uses_live_format():
         assert 'Coming Up</div>' not in html
         assert '+ Calendar' in html
         assert '>Hide<' in html
+        import oneshot_format
+        assert oneshot_format.lint_oneshot_html(html) == []
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -495,7 +495,9 @@ def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeyp
         return {'id': 're_test'}
 
     with patch.object(oneshot_digest, 'render_oneshot_html',
-                      return_value=('<html>brief</html>', 'brief',
+                      return_value=('<body style="background:#FFFFFF">'
+                                    '<h1>Your daily briefing.</h1>brief</body>',
+                                    'brief',
                                     "Jack's picture day.")), \
          patch('email_service.send_email', _fake_send):
         result = oneshot_digest.send_shadow_digest(
@@ -574,7 +576,9 @@ def test_send_shadow_labels_sonnet_5(tmp_path, monkeypatch):
         return {'id': 're_test'}
 
     with patch.object(oneshot_digest, 'render_oneshot_html',
-                      return_value=('<html>brief</html>', 'brief',
+                      return_value=('<body style="background:#FFFFFF">'
+                                    '<h1>Your daily briefing.</h1>brief</body>',
+                                    'brief',
                                     "First day of school.")), \
          patch('email_service.send_email', _fake_send):
         result = oneshot_digest.send_shadow_digest(
@@ -649,14 +653,14 @@ def test_admin_shadow_routes_exist():
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
     assert 'maybe_spawn_shadow' in main_src
     assert 'sender._oneshot_path = True' in main_src
-    assert 'sender._force_todo_surface = True' in main_src
-    assert "sender._render_variant = 'new'" in main_src
-    assert 'sender._force_layout_refresh = True' in main_src
-    assert 'sender._force_static_digest_body = True' in main_src
+    assert 'stamp_oneshot_sender' in main_src
     oneshot_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
-    assert 'sender._force_layout_refresh = True' in oneshot_src
-    assert 'sender._force_static_digest_body = True' in oneshot_src
+    assert 'stamp_oneshot_sender' in oneshot_src
+    ds_src = open(os.path.join(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), 'digest_sender.py')).read()
+    assert 'stamp_oneshot_sender' in ds_src
+    assert 'lint_oneshot_html' in ds_src
 
 
 def test_attach_source_from_store_stamps_gmail_id():

@@ -2519,37 +2519,27 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
 
     Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
     To do; + Calendar left, Hide / See email right; Your daily briefing).
-    2.0 always uses that layout (`_is_oneshot_render` → `_is_refresh`),
-    including Andrea / Betty / Meg shadows. Force flags stay as a
-    belt-and-suspenders so a forgotten gate cannot fall back to
-    On-your-list / Coming Up.
+    `stamp_oneshot_sender` pins that layout; `_generate_html_v2` stamps
+    again so a forgotten caller cannot fall back to On-your-list /
+    Coming Up. `lint_oneshot_html` is the send-time net.
     """
     from digest_sender import DigestSender
+    from oneshot_format import stamp_oneshot_sender, lint_oneshot_html
     parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))
     sender = DigestSender(None, base_url, db, user_id=user_id)
-    sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
-    # Format bar is Alix's 7am digest (Today / Tomorrow / Later, then
-    # To do · N open; + Calendar / Hide · See email; white page).
-    # That layout is DIGEST_LAYOUT_REFRESH, allowlisted to the founder
-    # + a few friendlies. A 2.0 shadow of anyone else would otherwise
-    # render the older "On your list" / "Coming Up" / Edit·Dismiss
-    # page — which is not the product. Force the 7am layout for every
-    # 2.0 render, including Andrea / Betty / Meg shadows. Default
-    # `_render_variant` is 'prod', which puts On your list BETWEEN
-    # event sections and the wrong buttons under events.
-    sender._render_variant = 'new'
-    sender._force_layout_refresh = True
-    sender._force_todo_surface = True
-    sender._force_static_digest_body = True
     # Shadows must not hide/edit the source account. persist=False already
     # skips oneshot writes; this stops the v2 renderer's render_sanity /
     # editor paths from marking stored rows hidden if today-safety
     # re-injects a DB-backed id.
     sender._oneshot_read_only = True
+    stamp_oneshot_sender(sender)
     if now is not None:
         sender._v2_local_now_cache = now
     html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
+    violations = lint_oneshot_html(html)
+    if violations:
+        print(f'[oneshot-format] render drifted: {violations}')
     try:
         text = sender._generate_text(parsed, parsed.get('_email_count', 0))
     except Exception:
@@ -2586,6 +2576,8 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
 
         html, text, subject = render_oneshot_html(
             db, user_id, parsed, base_url=base_url)
+        from oneshot_format import lint_oneshot_html, format_violations_text
+        _fmt_violations = lint_oneshot_html(html)
         used = parsed.get('_model') or model
         html = (_shadow_banner_html(_norm_email(user_email), model=used)
                 + (html or ''))
@@ -2599,6 +2591,21 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
                 user_email, shadow_subject, html)
         except Exception as e:
             print(f'[oneshot-shadow] disk save skipped: {e}')
+        if _fmt_violations:
+            _fmt_text = format_violations_text(_fmt_violations)
+            print(f'[oneshot-format] shadow BLOCKED for {user_email}: '
+                  f'{_fmt_text}')
+            try:
+                from notifications import send_alert_email
+                send_alert_email(
+                    f'DailyNest: 2.0 shadow blocked — format drifted '
+                    f'({user_email})',
+                    f"The 2.0 shadow of {user_email} did not match the "
+                    f"7am letter, so it was not emailed.\n\n{_fmt_text}")
+            except Exception as alert_err:
+                print(f'[oneshot-format] shadow alert failed: {alert_err}')
+            parsed['error'] = f'oneshot format lock: {_fmt_text}'
+            return parsed
         to = shadow_recipient()
         from email_service import send_email
         send_email(to, shadow_subject, html, text_body=text or None)

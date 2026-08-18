@@ -4491,6 +4491,35 @@ class DigestSender:
         except Exception as _rc_err:
             print(f"[render-contract] skipped (non-fatal): {_rc_err}")
 
+        # 2.0 format lock (oneshot_format.py). The 7am letter is the
+        # format. If the bytes that would send drifted to the old page,
+        # do not mail them — that is how test sends "sometimes" looked
+        # wrong. Lint exceptions fail open (a broken lint must not kill
+        # the morning). A real violation fails closed.
+        if self._is_oneshot_render():
+            try:
+                from oneshot_format import (
+                    lint_oneshot_html, format_violations_text)
+                _fmt_violations = lint_oneshot_html(base_html)
+                if _fmt_violations:
+                    _fmt_text = format_violations_text(_fmt_violations)
+                    print(f"[oneshot-format] BLOCKED user="
+                          f"{getattr(self, '_cached_user_email', '') or self.user_id} "
+                          f"{_fmt_text}")
+                    try:
+                        from notifications import send_alert_email
+                        send_alert_email(
+                            'DailyNest: 2.0 digest blocked — format drifted',
+                            f"A 2.0 send for "
+                            f"{getattr(self, '_cached_user_email', '') or self.user_id} "
+                            f"did not match the 7am letter, so nothing shipped.\n\n"
+                            f"{_fmt_text}")
+                    except Exception as _fmt_alert_err:
+                        print(f"[oneshot-format] alert failed: {_fmt_alert_err}")
+                    return False
+            except Exception as _fmt_err:
+                print(f"[oneshot-format] lint skipped (non-fatal): {_fmt_err}")
+
         from email_service import send_email as sendgrid_send
 
         send_count = 0
@@ -4858,6 +4887,14 @@ class DigestSender:
                 return self._generate_html_v2(parsed_data, email_count)
             except Exception as e:
                 import traceback
+                # 2.0 falling back to v1 is the format-drift class: a test
+                # send that hit a v2 exception shipped the old kid-grouped
+                # letter. Fail closed. 1.0 still falls back.
+                if self._is_oneshot_render():
+                    print(f"[oneshot-format] v2 render failed; "
+                          f"NOT falling back to v1: {e}")
+                    traceback.print_exc()
+                    raise
                 print(f"[digest v2] HTML render error, falling back to v1: {e}")
                 traceback.print_exc()
         _now_v1 = self._v2_now_local()  # user-tz anchor (defect 1)
@@ -7791,7 +7828,13 @@ class DigestSender:
         user since the 2026-07-15 fleet flip (DIGEST_NEW_LAYOUT). Prod + old
         return False and now only ship under the rollback flag — so a
         new-variant branch is NOT a no-op for real sends; it IS the production
-        path. Treat every `if self._is_new_variant():` branch as customer-facing."""
+        path. Treat every `if self._is_new_variant():` branch as customer-facing.
+
+        2.0 is the 7am letter. It is always the new variant, even if a
+        caller forgot `_render_variant = 'new'` — that forget is how test
+        sends drifted to On your list / Coming Up."""
+        if self._is_oneshot_render():
+            return True
         return getattr(self, '_render_variant', 'prod') == 'new'
 
     def _is_oneshot_render(self) -> bool:
@@ -7857,13 +7900,15 @@ class DigestSender:
         only ever applies on top of the new variant. Default OFF for 1.0:
         every refresh branch must leave the shipped bytes untouched when
         unset. 2.0 (`_is_oneshot_render`) always uses this layout — that
-        is the format, not an opt-in. 1.0 stays scoped to
+        is the format, not an opt-in, and it does not wait on
+        `_render_variant = 'new'`. 1.0 stays scoped to
         DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled. The
         admin-preview `_force_layout_refresh` override BYPASSES the
         allowlist on purpose (/admin/send-digest?force_layout_refresh=1)."""
+        if self._is_oneshot_render():
+            return True
         return self._is_new_variant() and (
             getattr(self, '_force_layout_refresh', False) or
-            self._is_oneshot_render() or
             layout_refresh_enabled(getattr(self, '_cached_user_email', '') or ''))
 
     def _v2_split_affordance_row(self, left_html, right_html) -> str:
@@ -22961,6 +23006,22 @@ class DigestSender:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
+        # 2.0 format lock: every 2.0 HTML path comes through here. Stamp
+        # the 7am flags even if the caller forgot them, so a test send
+        # cannot drift to On your list / Coming Up / cream.
+        if self._is_oneshot_render():
+            try:
+                from oneshot_format import stamp_oneshot_sender
+                stamp_oneshot_sender(self)
+            except Exception as _fmt_stamp_err:
+                print(f"[oneshot-format] stamp skipped (non-fatal): "
+                      f"{_fmt_stamp_err}")
+                self._use_v2_layout = True
+                self._render_variant = 'new'
+                self._force_layout_refresh = True
+                self._force_todo_surface = True
+                self._force_static_digest_body = True
+
         # RENDER CONTRACT I4 (2026-07-19): sanitize EVERY input bin at the
         # front door — hidden/dismissed/marketing rows must surface on NO
         # downstream surface, current or future. Upstream DB fetches already
