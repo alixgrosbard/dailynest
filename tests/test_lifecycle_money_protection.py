@@ -217,6 +217,11 @@ def test_admin_unpause_keeps_episode_so_sequence_does_not_restart(db, flag_on):
 
 def test_money_protection_reconnect_does_not_need_reauth_rescue_flag(
         db, flag_on, monkeypatch):
+    """The drip sweep stamps the pause but no longer sends anything itself —
+    the hourly money-protection job owns Emails 7–9 (running the sequence in
+    both places made it fire twice an hour). REAUTH_RESCUE_ENABLED stays unset
+    throughout: the sequence must not need it, and the legacy one-email path
+    must stay silent while money protection is on."""
     rec = Recorder()
     monkeypatch.setattr('email_service.send_email', rec)
     dead = _user(db, 'jsedlis@example.com')
@@ -226,6 +231,8 @@ def test_money_protection_reconnect_does_not_need_reauth_rescue_flag(
     monkeypatch.setitem(__import__('sys').modules, 'web_server', fake_ws)
     drip_scheduler.process_reauth_rescue(db)
     assert db.is_reauth_required(dead['id']) is True
+    assert rec.calls == []
+    lifecycle.process_reconnect_sequence(db, sender=rec)
     assert len(rec.calls) == 1
     assert rec.subjects[0] == 'DailyNest needs your Gmail reconnected'
 
