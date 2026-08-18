@@ -7857,13 +7857,17 @@ class DigestSender:
         only ever applies on top of the new variant. Default OFF for 1.0:
         every refresh branch must leave the shipped bytes untouched when
         unset. 2.0 (`_is_oneshot_render`) always uses this layout — that
-        is the format, not an opt-in. 1.0 stays scoped to
-        DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled. The
-        admin-preview `_force_layout_refresh` override BYPASSES the
+        is the format, not an opt-in, and it must NOT wait on
+        `_render_variant == 'new'`. Default variant is `prod`; a 2.0
+        test/shadow that forgot the force flags used to AND that with
+        oneshot and fall back to On-your-list / cream. 1.0 stays scoped
+        to DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled.
+        The admin-preview `_force_layout_refresh` override BYPASSES the
         allowlist on purpose (/admin/send-digest?force_layout_refresh=1)."""
+        if self._is_oneshot_render():
+            return True
         return self._is_new_variant() and (
             getattr(self, '_force_layout_refresh', False) or
-            self._is_oneshot_render() or
             layout_refresh_enabled(getattr(self, '_cached_user_email', '') or ''))
 
     def _v2_split_affordance_row(self, left_html, right_html) -> str:
@@ -22961,6 +22965,14 @@ class DigestSender:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
+        # 2.0 format lock: the 7am letter, even if this caller forgot the
+        # force flags or left `_render_variant` at its default `prod`.
+        if self._is_oneshot_render():
+            try:
+                from oneshot_format import stamp_live_format
+                stamp_live_format(self)
+            except Exception as _fmt_e:
+                print(f"[oneshot-format] stamp skipped (non-fatal): {_fmt_e}")
         # RENDER CONTRACT I4 (2026-07-19): sanitize EVERY input bin at the
         # front door — hidden/dismissed/marketing rows must surface on NO
         # downstream surface, current or future. Upstream DB fetches already
@@ -25052,4 +25064,10 @@ class DigestSender:
                 html_out = _redact_sensitive_ids_in_text_nodes(html_out)
         except Exception as _sid_e:
             print(f"[v2 id-redaction] skipped (non-fatal): {_sid_e}")
+        if self._is_oneshot_render():
+            try:
+                from oneshot_format import log_format_drift
+                log_format_drift(html_out, where='v2')
+            except Exception as _fd_e:
+                print(f"[oneshot-format] check skipped (non-fatal): {_fd_e}")
         return html_out

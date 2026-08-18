@@ -468,10 +468,12 @@ def test_hide_and_see_email_sit_on_the_right():
 
 def test_oneshot_without_force_flags_still_uses_live_format():
     """2.0 is the format. Forgetting the force flags must not fall
-    back to On your list / Coming Up."""
+    back to On your list / Coming Up. Default variant is prod — that
+    used to AND with refresh and ship the old letter on test sends."""
     d = tempfile.mkdtemp()
     try:
         s, _db, _uid = _sender(d)
+        s._render_variant = 'prod'
         s._force_layout_refresh = False
         s._force_todo_surface = False
         s._force_static_digest_body = False
@@ -484,6 +486,8 @@ def test_oneshot_without_force_flags_still_uses_live_format():
         assert 'Coming Up</div>' not in html
         assert '+ Calendar' in html
         assert '>Hide<' in html
+        from oneshot_format import format_drift
+        assert format_drift(html) == []
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
