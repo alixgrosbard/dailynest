@@ -214,6 +214,117 @@ class TestInFlightClaimBlocks:
         assert self._claim(db, user, datetime.utcnow().isoformat()) is True
 
 
+class TestStaleReclaimIsAtomic:
+    """Cursor Bugbot review of PR 57 (2026-08-17): the fresh-claim fix above
+    only closes the race during the send window. The RECLAIM of a stale
+    'claimed' (or a 'failed') row was still an unconditional UPDATE — two
+    threads that both read the same stale/failed snapshot in
+    insert_lifecycle_send's SELECT would BOTH pass the check and BOTH
+    UPDATE, both getting True and both dispatching a send. Same bug, moved
+    from the fresh-claim window into the reclaim window.
+
+    This drives two REAL threads through a genuine SELECT/UPDATE
+    interleaving (not just an assertion of intended behavior): a wrapped
+    connection pauses each thread on a Barrier immediately after its SELECT
+    returns, so both threads' UPDATEs race for real against the same prior
+    row state, exactly as two aligned hourly jobs would."""
+
+    def _install_race_point(self, monkeypatch, db, n_threads):
+        """Wrap Database._connection so every call pauses on a Barrier right
+        after the lifecycle_sends SELECT, forcing n_threads readers to all
+        see the same pre-write row state before any of them UPDATEs."""
+        import sqlite3
+        import threading as _threading
+        from contextlib import contextmanager
+
+        barrier = _threading.Barrier(n_threads)
+
+        # sqlite3.Connection/.Cursor are C-level objects: instances refuse
+        # arbitrary attribute assignment ('cursor' object attribute is
+        # read-only), so the interception has to be a real subclass wired
+        # in via connect()'s factory=, not a per-instance monkeypatch.
+        class _RacyCursor(sqlite3.Cursor):
+            def execute(self, sql, params=()):
+                result = super().execute(sql, params)
+                if sql.strip().startswith(
+                        'SELECT send_status, created_at FROM lifecycle_sends'):
+                    try:
+                        barrier.wait(timeout=5)
+                    except _threading.BrokenBarrierError:
+                        pass
+                return result
+
+        class _RacyConnection(sqlite3.Connection):
+            def cursor(self, *args, **kwargs):
+                return super().cursor(_RacyCursor)
+
+        @contextmanager
+        def _racy_connection(self):
+            conn = sqlite3.connect(self.db_path, timeout=10,
+                                   factory=_RacyConnection)
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        monkeypatch.setattr(type(db), '_connection', _racy_connection)
+
+    def _claim(self, db, user, created_at, results, idx):
+        results[idx] = lifecycle.record_send(
+            db, user, 'reconnect', 'reconnect_2', episode_id='ep-1',
+            trigger='gmail_disconnected', send_status='claimed',
+            eligibility='eligible', created_at=created_at)
+
+    def test_two_concurrent_stale_reclaims_only_one_wins(self, db, monkeypatch):
+        user = _user(db, 'racestale@example.com')
+        stale = (datetime.utcnow() - timedelta(minutes=20)).isoformat()
+        # Seed the stale claimed row through the UNPATCHED path first.
+        assert lifecycle.record_send(
+            db, user, 'reconnect', 'reconnect_2', episode_id='ep-1',
+            trigger='gmail_disconnected', send_status='claimed',
+            eligibility='eligible', created_at=stale) is True
+
+        self._install_race_point(monkeypatch, db, n_threads=2)
+        results = [None, None]
+        import threading
+        t1 = threading.Thread(target=self._claim, args=(
+            db, user, datetime.utcnow().isoformat(), results, 0))
+        t2 = threading.Thread(target=self._claim, args=(
+            db, user, datetime.utcnow().isoformat(), results, 1))
+        t1.start(); t2.start()
+        t1.join(timeout=10); t2.join(timeout=10)
+
+        # Exactly one thread's UPDATE won the CAS — the old bug let both win.
+        assert sorted(results) == [False, True]
+
+    def test_two_concurrent_failed_retries_only_one_wins(self, db, monkeypatch):
+        user = _user(db, 'racefailed@example.com')
+        assert lifecycle.record_send(
+            db, user, 'reconnect', 'reconnect_2', episode_id='ep-1',
+            trigger='gmail_disconnected', send_status='claimed',
+            eligibility='eligible',
+            created_at=datetime.utcnow().isoformat()) is True
+        db.update_lifecycle_send_status(
+            user['id'], 'reconnect', 'reconnect_2', 'ep-1',
+            send_status='failed')
+
+        self._install_race_point(monkeypatch, db, n_threads=2)
+        results = [None, None]
+        import threading
+        t1 = threading.Thread(target=self._claim, args=(
+            db, user, datetime.utcnow().isoformat(), results, 0))
+        t2 = threading.Thread(target=self._claim, args=(
+            db, user, datetime.utcnow().isoformat(), results, 1))
+        t1.start(); t2.start()
+        t1.join(timeout=10); t2.join(timeout=10)
+
+        assert sorted(results) == [False, True]
+
+
 class TestNeverConnectedCopy:
     """2026-08-17: email-first signups who never attached Google (google_id
     still 'pending:') are swept into this sequence by the dead-token

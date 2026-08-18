@@ -16200,7 +16200,19 @@ class Database:
         disconnected" ~250ms apart on 2026-08-15 (linzkgeorge,
         kevin.p.king). A crashed send's claim goes stale in 15 minutes
         and the next hourly tick retries it, so nothing is permanently
-        silenced. IntegrityError on a race is treated as a duplicate."""
+        silenced.
+
+        The reclaim UPDATE is a COMPARE-AND-SWAP on the exact
+        (send_status, created_at) just read, not an unconditional write
+        (Cursor Bugbot review of PR 57, 2026-08-17): without it, two
+        threads racing the SELECT above on the same stale-claimed or
+        failed row both pass the check and both UPDATE, so BOTH callers
+        get True and BOTH dispatch a send — the identical double-send
+        shape this function exists to close, just moved from the fresh-
+        claim window into the reclaim window. rowcount == 0 means someone
+        else's CAS won first; that caller retries next tick like any
+        other momentarily-contended claim. IntegrityError on the INSERT
+        race (first-ever claim on this slot) is treated as a duplicate."""
         episode_id = episode_id or ''
         now = created_at or datetime.utcnow().isoformat()
         try:
@@ -16214,10 +16226,11 @@ class Database:
                     (user_id, campaign, step, episode_id))
                 existing = cursor.fetchone()
                 if existing:
-                    status = (existing['send_status'] or '')
-                    if status == 'sent':
+                    prior_status = (existing['send_status'] or '')
+                    prior_created_at = (existing['created_at'] or '')
+                    if prior_status == 'sent':
                         return False
-                    if status == 'claimed':
+                    if prior_status == 'claimed':
                         # Both writers of created_at use .isoformat()
                         # (lifecycle._send_lifecycle and the fallback one
                         # line above), so the lexical compare is safe; an
@@ -16225,20 +16238,32 @@ class Database:
                         # falls through to the retry — the old behavior.
                         claim_cutoff = (datetime.utcnow()
                                         - timedelta(minutes=15)).isoformat()
-                        if (existing['created_at'] or '') > claim_cutoff:
+                        if prior_created_at > claim_cutoff:
                             return False
+                    # CAS: only overwrite the row if it still matches what
+                    # was just read. A concurrent winner's UPDATE already
+                    # moved send_status/created_at, so this WHERE matches
+                    # nothing and rowcount is 0 — the losing caller must
+                    # not report success for a send it did not make.
+                    # COALESCE on both sides: a legacy row can carry a real
+                    # NULL in either column, and bare `col = ''` never
+                    # matches NULL in SQL — that would make a legacy-NULL
+                    # row permanently unreclaimable instead of merely
+                    # falling through to the (already-existing) stale-retry
+                    # path.
                     cursor.execute(
                         "UPDATE lifecycle_sends SET send_status = ?, "
                         "trigger = ?, template_version = ?, eligibility = ?, "
                         "suppression_reason = ?, provider_message_id = NULL, "
                         "created_at = ? "
                         "WHERE user_id = ? AND campaign = ? AND step = ? "
-                        "AND episode_id = ?",
+                        "AND episode_id = ? AND COALESCE(send_status, '') = ? "
+                        "AND COALESCE(created_at, '') = ?",
                         (send_status, trigger, template_version, eligibility,
                          suppression_reason, now, user_id, campaign, step,
-                         episode_id))
+                         episode_id, prior_status, prior_created_at))
                     conn.commit()
-                    return True
+                    return cursor.rowcount > 0
                 cursor.execute(
                     """INSERT INTO lifecycle_sends (
                            id, user_id, household_id, campaign, step, trigger,
