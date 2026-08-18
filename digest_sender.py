@@ -4066,6 +4066,17 @@ class DigestSender:
         # founder's morning digest validation. Fall-through inside
         # _generate_html still safely reverts to v1 if v2 raises.
         self._use_v2_layout = True
+        # 2.0 format bar: lock chrome BEFORE the first render so a test
+        # send that set `_oneshot_path` but forgot `_render_variant`
+        # still looks like Alix's 7am letter.
+        if self._is_oneshot_render():
+            try:
+                from oneshot_digest import lock_oneshot_format
+                lock_oneshot_format(
+                    self,
+                    live=bool(getattr(self, '_oneshot_path', False)))
+            except Exception as _lock_err:
+                print(f"[oneshot-format] lock skipped (non-fatal): {_lock_err}")
 
         # SUNDAY LOOKAHEAD is now a SUBTLE LAYER on top of the normal
         # daily digest, not a separate renderer. Same v2 daily layout,
@@ -4221,6 +4232,31 @@ class DigestSender:
                           + ', '.join(_fx['fix'] for _fx in _applied))
         except Exception as _af_err:
             print(f"[autofix] skipped (non-fatal): {_af_err}")
+
+        # 2.0 format bar (founder, 2026-08-17): test sends drifted from
+        # Alix's 7am letter when a flag was forgotten. After every HTML
+        # mutation, refuse to send a 2.0 letter that is not that format.
+        # Checker crash is fail-open (don't strand a family). A real
+        # miss is fail-closed.
+        if self._is_oneshot_render():
+            try:
+                from oneshot_digest import format_violations
+                _fmt_hits = format_violations(base_html)
+                if _fmt_hits:
+                    print(f"[oneshot-format] REFUSED send — drifted from "
+                          f"the 7am bar: {_fmt_hits}")
+                    try:
+                        from notifications import send_alert_email
+                        send_alert_email(
+                            'DailyNest: 2.0 digest format drifted',
+                            'The 2.0 briefing was not sent because it did '
+                            'not match the 7am format.\n\n'
+                            + '\n'.join(_fmt_hits))
+                    except Exception as _fmt_alert:
+                        print(f"[oneshot-format] alert skipped: {_fmt_alert}")
+                    return False
+            except Exception as _fmt_err:
+                print(f"[oneshot-format] check skipped (non-fatal): {_fmt_err}")
 
         # FOUR-SET ASSEMBLY CONTRACT (ASSEMBLY_CONTRACT, default OFF). Cross-check
         # the four sets recorded during assembly and, in enforce mode, safely
@@ -7791,8 +7827,11 @@ class DigestSender:
         user since the 2026-07-15 fleet flip (DIGEST_NEW_LAYOUT). Prod + old
         return False and now only ship under the rollback flag — so a
         new-variant branch is NOT a no-op for real sends; it IS the production
-        path. Treat every `if self._is_new_variant():` branch as customer-facing."""
-        return getattr(self, '_render_variant', 'prod') == 'new'
+        path. Treat every `if self._is_new_variant():` branch as customer-facing.
+        2.0 always counts as new: a forgotten `_render_variant='prod'`
+        must not slide a test send back to On your list / Coming Up."""
+        return (self._is_oneshot_render()
+                or getattr(self, '_render_variant', 'prod') == 'new')
 
     def _is_oneshot_render(self) -> bool:
         """2.0 shadow OR live 2.0. Same render rules (60-day horizon, skip
@@ -7857,13 +7896,15 @@ class DigestSender:
         only ever applies on top of the new variant. Default OFF for 1.0:
         every refresh branch must leave the shipped bytes untouched when
         unset. 2.0 (`_is_oneshot_render`) always uses this layout — that
-        is the format, not an opt-in. 1.0 stays scoped to
+        is the format, not an opt-in, even when `_render_variant` was
+        left at the default 'prod'. 1.0 stays scoped to
         DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled. The
         admin-preview `_force_layout_refresh` override BYPASSES the
         allowlist on purpose (/admin/send-digest?force_layout_refresh=1)."""
+        if self._is_oneshot_render():
+            return True
         return self._is_new_variant() and (
             getattr(self, '_force_layout_refresh', False) or
-            self._is_oneshot_render() or
             layout_refresh_enabled(getattr(self, '_cached_user_email', '') or ''))
 
     def _v2_split_affordance_row(self, left_html, right_html) -> str:
@@ -22961,6 +23002,19 @@ class DigestSender:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
+        # 2.0: lock the 7am chrome even when this is a direct render
+        # (shadow, admin preview, tests) that never went through
+        # generate_and_send. Idempotent.
+        if self._is_oneshot_render():
+            try:
+                from oneshot_digest import lock_oneshot_format
+                lock_oneshot_format(
+                    self,
+                    live=bool(getattr(self, '_oneshot_path', False)))
+            except Exception as _lock_err:
+                print(f"[oneshot-format] render lock skipped (non-fatal): "
+                      f"{_lock_err}")
+
         # RENDER CONTRACT I4 (2026-07-19): sanitize EVERY input bin at the
         # front door — hidden/dismissed/marketing rows must surface on NO
         # downstream surface, current or future. Upstream DB fetches already

@@ -2513,6 +2513,66 @@ def list_shadow_artifacts(limit=40):
     return out
 
 
+def lock_oneshot_format(sender, *, live=False):
+    """Pin a DigestSender to Alix's 7am format bar.
+
+    Test sends drifted when a caller set `_oneshot_path` but forgot
+    `_render_variant='new'` (default 'prod' puts On your list between
+    sections and the wrong buttons under events). One function, every
+    2.0 path. live=True keeps real Hide / Did-it URLs; False is the
+    shadow/preview read-only render.
+    """
+    sender._use_v2_layout = True
+    sender._v2_skip_survey_card = True
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._force_todo_surface = True
+    sender._force_static_digest_body = True
+    if live:
+        sender._oneshot_path = True
+    else:
+        sender._oneshot_read_only = True
+
+
+# Markers from Alix's frozen 7am HTML
+# (tests/fixtures/oneshot_2026_08_14/alix_7am.html). A 2.0 letter that
+# shows any of these has drifted off the format bar.
+_FORMAT_DRIFT_MARKERS = (
+    'On your list',
+    "Who's got it",
+    'Coming Up</div>',
+    'This Week</div>',
+    'To do:</span>',
+    'background:#FDF8F3',
+    'Clear until',
+)
+_FORMAT_REQUIRED_MARKERS = (
+    'Your daily briefing',
+    'background:#FFFFFF',
+)
+
+
+def format_violations(html):
+    """Why this HTML is not the 7am format, or [] if it is.
+
+    Structural only: chrome, section labels, page color. Does not
+    grade content. The frozen 7am fixture must return [].
+    """
+    html = html or ''
+    hits = []
+    for needle in _FORMAT_DRIFT_MARKERS:
+        if needle in html:
+            hits.append(f'drifted:{needle}')
+    for needle in _FORMAT_REQUIRED_MARKERS:
+        if needle not in html:
+            hits.append(f'missing:{needle}')
+    cal = html.find('+ Calendar')
+    onlist = html.lower().find('>to do')
+    if cal != -1 and onlist != -1 and not (cal < onlist):
+        hits.append('order:calendar-after-todo')
+    return hits
+
+
 def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
                         now=None):
     """Same v2 renderer the live 2.0 send uses. No send, no digest_history.
@@ -2520,36 +2580,23 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
     Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
     To do; + Calendar left, Hide / See email right; Your daily briefing).
     2.0 always uses that layout (`_is_oneshot_render` → `_is_refresh`),
-    including Andrea / Betty / Meg shadows. Force flags stay as a
-    belt-and-suspenders so a forgotten gate cannot fall back to
-    On-your-list / Coming Up.
+    including Andrea / Betty / Meg shadows. lock_oneshot_format is the
+    one setter so a forgotten flag cannot fall back to On-your-list /
+    Coming Up.
     """
     from digest_sender import DigestSender
     parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))
     sender = DigestSender(None, base_url, db, user_id=user_id)
-    sender._use_v2_layout = True
-    sender._v2_skip_survey_card = True
-    # Format bar is Alix's 7am digest (Today / Tomorrow / Later, then
-    # To do · N open; + Calendar / Hide · See email; white page).
-    # That layout is DIGEST_LAYOUT_REFRESH, allowlisted to the founder
-    # + a few friendlies. A 2.0 shadow of anyone else would otherwise
-    # render the older "On your list" / "Coming Up" / Edit·Dismiss
-    # page — which is not the product. Force the 7am layout for every
-    # 2.0 render, including Andrea / Betty / Meg shadows. Default
-    # `_render_variant` is 'prod', which puts On your list BETWEEN
-    # event sections and the wrong buttons under events.
-    sender._render_variant = 'new'
-    sender._force_layout_refresh = True
-    sender._force_todo_surface = True
-    sender._force_static_digest_body = True
-    # Shadows must not hide/edit the source account. persist=False already
-    # skips oneshot writes; this stops the v2 renderer's render_sanity /
-    # editor paths from marking stored rows hidden if today-safety
-    # re-injects a DB-backed id.
-    sender._oneshot_read_only = True
+    lock_oneshot_format(sender, live=False)
     if now is not None:
         sender._v2_local_now_cache = now
     html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
+    try:
+        hits = format_violations(html)
+        if hits:
+            print(f'[oneshot-format] preview drifted from 7am bar: {hits}')
+    except Exception as e:
+        print(f'[oneshot-format] preview check skipped: {e}')
     try:
         text = sender._generate_text(parsed, parsed.get('_email_count', 0))
     except Exception:

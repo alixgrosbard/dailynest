@@ -114,6 +114,7 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
     try:
         s, _db, _uid = _sender(d)
         html = s._generate_html_v2(_parsed(), 3)
+        assert oneshot_digest.format_violations(html) == []
         assert 'Camp Birchwood: last day' in html
         assert 'Family Funday at Dan and Nehas' in html
         assert 'Shining Starz gymnastics class' in html
@@ -467,7 +468,8 @@ def test_hide_and_see_email_sit_on_the_right():
 
 
 def test_oneshot_without_force_flags_still_uses_live_format():
-    """2.0 is the format. Forgetting the force flags must not fall
+    """2.0 is the format. Forgetting the force flags — including
+    leaving `_render_variant` at the default 'prod' — must not fall
     back to On your list / Coming Up."""
     d = tempfile.mkdtemp()
     try:
@@ -475,17 +477,75 @@ def test_oneshot_without_force_flags_still_uses_live_format():
         s._force_layout_refresh = False
         s._force_todo_surface = False
         s._force_static_digest_body = False
+        s._render_variant = 'prod'
         s._oneshot_read_only = True
         s._oneshot_path = True
         assert s._is_refresh() is True
+        assert s._is_new_variant() is True
         html = s._generate_html_v2(_parsed(), 2)
         assert 'Your daily briefing' in html
         assert 'On your list' not in html
         assert 'Coming Up</div>' not in html
         assert '+ Calendar' in html
         assert '>Hide<' in html
+        assert oneshot_digest.format_violations(html) == []
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_lock_oneshot_format_fills_in_forgotten_flags():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._render_variant = 'prod'
+        s._force_layout_refresh = False
+        s._force_todo_surface = False
+        s._force_static_digest_body = False
+        s._oneshot_path = False
+        s._oneshot_read_only = False
+        oneshot_digest.lock_oneshot_format(s, live=True)
+        assert s._render_variant == 'new'
+        assert s._force_layout_refresh is True
+        assert s._force_todo_surface is True
+        assert s._force_static_digest_body is True
+        assert s._oneshot_path is True
+        assert s._is_oneshot_render() is True
+        assert s._is_refresh() is True
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_alix_7am_html_is_the_format_bar():
+    """The frozen 7am letter is the spec. The checker must not fail it."""
+    path = os.path.join(os.path.dirname(__file__),
+                        'fixtures', 'oneshot_2026_08_14', 'alix_7am.html')
+    html = open(path, encoding='utf-8').read()
+    assert oneshot_digest.format_violations(html) == []
+
+
+def test_format_violations_catch_old_layout():
+    drifted = (
+        '<div>On your list</div>'
+        '<div>Coming Up</div>'
+        "Who's got it"
+        '<body style="background:#FDF8F3">'
+        'Clear until Monday'
+    )
+    hits = oneshot_digest.format_violations(drifted)
+    assert any('On your list' in h for h in hits)
+    assert any('Coming Up' in h for h in hits)
+    assert any("Who's got it" in h for h in hits)
+    assert any('FDF8F3' in h for h in hits)
+    assert any('Your daily briefing' in h for h in hits)
+
+
+def test_generate_and_send_refuses_a_drifted_2_0_letter():
+    """Live 2.0 send checks the 7am bar after every HTML mutation."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src = open(os.path.join(root, 'digest_sender.py')).read()
+    assert 'format_violations(base_html)' in src
+    assert 'REFUSED send' in src
+    assert 'lock_oneshot_format' in src
 
 
 def test_typical_2_0_keeps_day_31():

@@ -645,18 +645,14 @@ def test_admin_shadow_routes_exist():
     assert "@app.route('/admin/oneshot-shadows/view')" in src
     assert "@app.route('/admin/oneshot-shadows/run')" in src
     assert 'want_memory' in src
-    main_src = open(os.path.join(os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    main_src = open(os.path.join(root, 'main.py')).read()
+    oneshot_src = open(os.path.join(root, 'oneshot_digest.py')).read()
     assert 'maybe_spawn_shadow' in main_src
-    assert 'sender._oneshot_path = True' in main_src
-    assert 'sender._force_todo_surface = True' in main_src
-    assert "sender._render_variant = 'new'" in main_src
-    assert 'sender._force_layout_refresh = True' in main_src
-    assert 'sender._force_static_digest_body = True' in main_src
-    oneshot_src = open(os.path.join(os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
-    assert 'sender._force_layout_refresh = True' in oneshot_src
-    assert 'sender._force_static_digest_body = True' in oneshot_src
+    assert 'lock_oneshot_format(sender, live=True)' in main_src
+    assert 'lock_oneshot_format(sender, live=False)' in oneshot_src
+    assert 'def lock_oneshot_format' in oneshot_src
+    assert 'def format_violations' in oneshot_src
 
 
 def test_attach_source_from_store_stamps_gmail_id():
