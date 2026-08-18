@@ -1,5 +1,35 @@
 # Aug 15 digest review — problem and proposed fixes
 
+> ## SECOND CORRECTION (2026-08-17) — §3a IS WITHDRAWN
+>
+> The "confident lede" defect (old §1a / fix §3a), listed here as the highest-
+> severity finding, **does not exist in the email customers receive.**
+>
+> Verified in Betty's Aug 15 HTML: the string "quiet one" appears **zero**
+> times — not in the visible body, not in the hidden preheader. Her rendered
+> digest opens directly with `Cancel KSD spot before August 15 (cancellation
+> fee $100; no refunds at all starting August 16)`. The urgent row was already
+> leading.
+>
+> The calm-day sentence exists ONLY in the `text/plain` alternative, which
+> Gmail does not display.
+>
+> Related: on 2.0 (Frances, Aug 16) the prose brief renders **only** inside the
+> hidden preheader `<div style="display:none;...">` — the inbox preview
+> snippet. It is not a visible lede either. Any praise or criticism of "the
+> 2.0 lede" in this document describes text the customer does not see in the
+> body.
+>
+> **DO NOT BUILD the lede guard (§3a).** The remaining fixes (§3b org prefix,
+> §3c duplicate collapse, §3d repair verbs) were derived from rendered HTML
+> and stand.
+>
+> Method note, third instance of one error: grading from `text/plain` has now
+> produced (1) a fabricated "fragment explosion", and (2) a fabricated
+> lede defect. **Parse the `--- HTML Content ---` section. Strip the
+> `display:none` preheader. Then judge.**
+
+
 **Status:** spec for review, then build. No pipeline behavior changes in this PR.
 **Found:** 2026-08-16, reviewing the Aug 15 send wave in Resend.
 **Author:** Claude Code session `claude/digests-quality-review-oi1ll4`.
@@ -105,7 +135,7 @@ Aug 14 digests — including §1e, still rendering — and the report reads
 
 ## 3. Proposed fixes
 
-### 3a. Confident-lede guard  — fixes §1a  — P0
+### 3a. Confident-lede guard — ~~fixes §1a~~ **WITHDRAWN, see correction at top**
 
 Deterministic, no model dependency. After the brief is generated: if it
 contains calm-day language (`quiet one`, `lighter day`, `nothing pressing`,
@@ -298,7 +328,7 @@ plain text — the two representations visibly disagree.
 
 ## 6. Build order
 
-1. **3a lede guard** — highest severity, smallest change, no retro needed.
+1. ~~3a lede guard~~ — **WITHDRAWN** (defect not present in rendered HTML).
 2. **3b org-prefix fix** — new independent flag; helps 1.0 and 2.0 alike.
 3. **3c `DUPLICATE_COLLAPSE_ENABLED` on** — after the founder rules on the
    cross-kid union-pill question in 3c.
