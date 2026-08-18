@@ -35,8 +35,8 @@ def test_promo_off_shows_list_price_no_badge(app, temp_db, monkeypatch):
     uid = _make_user(temp_db)
     html = _get_plan(app, uid)
     assert 'Back to school pricing' not in html
-    assert '$20/month, paid once a year' in html
-    assert '$10/month' not in html
+    assert '$20/month when billed annually' in html
+    assert '$9.99/month' not in html
 
 
 def test_promo_on_shows_badge_and_discounted_price(app, temp_db, monkeypatch):
@@ -44,7 +44,7 @@ def test_promo_on_shows_badge_and_discounted_price(app, temp_db, monkeypatch):
     uid = _make_user(temp_db, email='b2s2@example.com', gid='g-b2s-2')
     html = _get_plan(app, uid)
     assert 'Back to school pricing' in html
-    assert '$10/month' in html
+    assert '$9.99/month when billed annually' in html
     assert '$119 billed annually' in html
     assert '$14/month' in html
     # The struck-through list price stays visible, not replaced.

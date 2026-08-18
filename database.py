@@ -1359,6 +1359,17 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # One-shot tracker for the FOUNDER alert about a signup stalled at
+            # Gmail CONNECT (2026-08-17): onboarding complete, 24h+, no Stripe,
+            # no mailbox. The abandoned-billing processor holds the customer's
+            # card email for these users (it would be false), so this alert
+            # cannot ride abandoned_billing_email_sent_at — that column must
+            # stay NULL so the card email fires once they connect.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN connect_stall_alerted_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # TRIAL-ENDING NOTICE (2026-07-31). Separate one-shot trackers for
             # the pre-cutoff emails, same idiom as the two columns above:
             #   trial_ending_email_sent_at       — the 4-days-out WARNING
@@ -15427,6 +15438,15 @@ class Database:
             """, (cutoff,))
             return [dict(row) for row in cursor.fetchall()]
 
+    def mark_connect_stall_alerted(self, user_id: str):
+        """Record that the founder was alerted about this user's Gmail-connect
+        stall (one alert per user; see connect_stall_alerted_at migration)."""
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE users SET connect_stall_alerted_at = ? WHERE id = ?",
+                (datetime.now(), user_id))
+            conn.commit()
+
     def mark_abandoned_billing_email_sent(self, user_id: str):
         """Record that the abandoned-billing follow-up email was sent."""
         with self._connection() as conn:
@@ -16076,6 +16096,7 @@ class Database:
                 cursor = conn.cursor()
                 cursor.execute("""
                     SELECT id, email, display_name, household_id, is_active,
+                           google_id,
                            reconnect_episode_id, reauth_required_at,
                            reauth_email_sent_at
                     FROM users
@@ -16168,10 +16189,30 @@ class Database:
         """Claim the unique (user_id, campaign, step, episode_id) slot.
 
         Returns False if a row already exists with send_status='sent'
-        (duplicate job — caller must not send again). A 'failed' or
+        (duplicate job — caller must not send again). A 'failed' or STALE
         'claimed' row is retried in place so a Resend blip cannot
-        permanently silence the notice. IntegrityError on a race is
-        treated as a duplicate."""
+        permanently silence the notice. A FRESH 'claimed' row (younger
+        than 15 minutes) also returns False: it means another sender is
+        mid-flight RIGHT NOW — two hourly jobs both dispatch reconnect
+        2/3 (reauth_rescue + money_protection, registered at the same
+        boot instant so their ticks align), and treating an in-flight
+        claim as retryable is what double-sent "Your Gmail is still
+        disconnected" ~250ms apart on 2026-08-15 (linzkgeorge,
+        kevin.p.king). A crashed send's claim goes stale in 15 minutes
+        and the next hourly tick retries it, so nothing is permanently
+        silenced.
+
+        The reclaim UPDATE is a COMPARE-AND-SWAP on the exact
+        (send_status, created_at) just read, not an unconditional write
+        (Cursor Bugbot review of PR 57, 2026-08-17): without it, two
+        threads racing the SELECT above on the same stale-claimed or
+        failed row both pass the check and both UPDATE, so BOTH callers
+        get True and BOTH dispatch a send — the identical double-send
+        shape this function exists to close, just moved from the fresh-
+        claim window into the reclaim window. rowcount == 0 means someone
+        else's CAS won first; that caller retries next tick like any
+        other momentarily-contended claim. IntegrityError on the INSERT
+        race (first-ever claim on this slot) is treated as a duplicate."""
         episode_id = episode_id or ''
         now = created_at or datetime.utcnow().isoformat()
         try:
@@ -16179,25 +16220,50 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT send_status FROM lifecycle_sends "
+                    "SELECT send_status, created_at FROM lifecycle_sends "
                     "WHERE user_id = ? AND campaign = ? AND step = ? "
                     "AND episode_id = ?",
                     (user_id, campaign, step, episode_id))
                 existing = cursor.fetchone()
                 if existing:
-                    if (existing['send_status'] or '') == 'sent':
+                    prior_status = (existing['send_status'] or '')
+                    prior_created_at = (existing['created_at'] or '')
+                    if prior_status == 'sent':
                         return False
+                    if prior_status == 'claimed':
+                        # Both writers of created_at use .isoformat()
+                        # (lifecycle._send_lifecycle and the fallback one
+                        # line above), so the lexical compare is safe; an
+                        # unparseable/legacy value compares "stale" and
+                        # falls through to the retry — the old behavior.
+                        claim_cutoff = (datetime.utcnow()
+                                        - timedelta(minutes=15)).isoformat()
+                        if prior_created_at > claim_cutoff:
+                            return False
+                    # CAS: only overwrite the row if it still matches what
+                    # was just read. A concurrent winner's UPDATE already
+                    # moved send_status/created_at, so this WHERE matches
+                    # nothing and rowcount is 0 — the losing caller must
+                    # not report success for a send it did not make.
+                    # COALESCE on both sides: a legacy row can carry a real
+                    # NULL in either column, and bare `col = ''` never
+                    # matches NULL in SQL — that would make a legacy-NULL
+                    # row permanently unreclaimable instead of merely
+                    # falling through to the (already-existing) stale-retry
+                    # path.
                     cursor.execute(
                         "UPDATE lifecycle_sends SET send_status = ?, "
                         "trigger = ?, template_version = ?, eligibility = ?, "
-                        "suppression_reason = ?, provider_message_id = NULL "
+                        "suppression_reason = ?, provider_message_id = NULL, "
+                        "created_at = ? "
                         "WHERE user_id = ? AND campaign = ? AND step = ? "
-                        "AND episode_id = ?",
+                        "AND episode_id = ? AND COALESCE(send_status, '') = ? "
+                        "AND COALESCE(created_at, '') = ?",
                         (send_status, trigger, template_version, eligibility,
-                         suppression_reason, user_id, campaign, step,
-                         episode_id))
+                         suppression_reason, now, user_id, campaign, step,
+                         episode_id, prior_status, prior_created_at))
                     conn.commit()
-                    return True
+                    return cursor.rowcount > 0
                 cursor.execute(
                     """INSERT INTO lifecycle_sends (
                            id, user_id, household_id, campaign, step, trigger,

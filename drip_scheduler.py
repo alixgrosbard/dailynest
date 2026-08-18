@@ -359,6 +359,42 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
     gate_on = _rescue_email_time_gate_enabled()
 
     for user in eligible_users:
+        # NO MAILBOX -> WRONG LETTER (2026-08-17, linzkgeorge / kevin.p.king /
+        # kalyanivasan). The eligibility query is "onboarding complete, 24h
+        # old, no stripe_customer_id" — but on the email-first signup path the
+        # card step comes AFTER Gmail connect, so a customer who bailed at
+        # connect matches it too. Telling her she is "one card-entry away" is
+        # false (she is one Gmail-connect away, and the connect / reconnect
+        # series already owns that ask), and it lands alongside those emails
+        # as a conflicting CTA. Skip WITHOUT stamping sent_at: the moment she
+        # connects Gmail and is still card-less 24h+ later, this email fires
+        # and is finally true. Fail OPEN on a read error — a broken token
+        # lookup must not silence the rescue for everyone.
+        try:
+            if not db.get_user_tokens(user['id']):
+                print(f"[AbandonedBilling] Skipped {user['email']}: no Gmail "
+                      "connected — card is not her next step (connect-first "
+                      "flow owns this user; sends after she connects)")
+                # The founder still hears about this stall, correctly
+                # labeled — before this, holding the card email also went
+                # silent on the alert, so a connect-stall produced neither
+                # a wrong alert nor a right one. Once per user via its own
+                # column (the card email's flag must stay NULL so it can
+                # fire after she connects). Alert failure never blocks the
+                # loop.
+                try:
+                    full = db.get_user(user['id']) or {}
+                    if not full.get('connect_stall_alerted_at'):
+                        _alert_founder_about_stuck_signup(
+                            user, kind='stalled_at_connect')
+                        db.mark_connect_stall_alerted(user['id'])
+                except Exception as e:
+                    print(f"[AbandonedBilling] connect-stall alert failed "
+                          f"for {user['email']}: {e}")
+                continue
+        except Exception as e:
+            print(f"[AbandonedBilling] token check failed for {user['email']}, "
+                  f"proceeding with send: {e}")
         if gate_on and not _is_good_rescue_email_send_time(user.get('timezone'), now_utc=now_utc):
             # Not a good local hour for this user yet — leave sent_at NULL so
             # they stay eligible and get picked up on a later hourly tick,
@@ -869,11 +905,14 @@ def process_trial_ending_emails(db: Database = None, now: datetime = None,
 def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
     """Send a one-time admin alert when a customer's signup has stalled.
 
-    kind = 'abandoned_billing' or 'incomplete_onboarding'
+    kind = 'abandoned_billing', 'incomplete_onboarding', or
+    'stalled_at_connect' (2026-08-17: onboarding done, no Gmail connected —
+    the stall the billing alert used to mislabel).
 
-    Mirrors the rescue email's once-per-user semantics — we ride the
-    same dedup flag (already-sent), so each stuck user produces exactly
-    one founder alert. No new database column needed.
+    Mirrors the rescue email's once-per-user semantics. The first two kinds
+    ride the rescue email's own already-sent flag; stalled_at_connect has no
+    customer send at its trigger point, so it dedups on its own column
+    (users.connect_stall_alerted_at, stamped by the caller).
     """
     try:
         from email_service import send_email
@@ -890,6 +929,15 @@ def _alert_founder_about_stuck_signup(user: dict, kind: str) -> None:
             "A signup completed onboarding but never finished Stripe Checkout. "
             "The rescue email just went out automatically. Want to follow up "
             "personally?"
+        )
+    elif kind == 'stalled_at_connect':
+        subject = f"DailyNest: {user.get('email')} stalled at Gmail connect"
+        body_intro = (
+            "A signup saved their kids and schedule but never connected "
+            "Gmail, so there is nothing to scan and no digest yet. The "
+            "connect reminders are going out automatically, and the "
+            "add-a-card email is held until they connect (it would be the "
+            "wrong ask right now). Want to follow up personally?"
         )
     else:
         subject = f"DailyNest: {user.get('email')} stalled at onboarding"

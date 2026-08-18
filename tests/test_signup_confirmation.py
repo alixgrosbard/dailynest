@@ -354,23 +354,26 @@ def test_drip_1_is_retired():
     assert 1 not in DRIP_SCHEDULE
 
 
-def test_a_straggler_drip_1_row_is_skipped_not_crashed(monkeypatch):
+def test_a_straggler_drip_1_row_is_skipped_not_crashed(temp_db, monkeypatch):
     """Existing user_drips rows still point at drip 1. The scheduler must
     treat a None template as a skip, exactly as it does for retired 5 and 6,
-    and must not send anything."""
+    and must not send anything.
+
+    temp_db, not a bare Database(): the bare form wrote a real row into the
+    checkout's data/dailynest.db, so the test passed once and then failed
+    every later run on the users.google_id UNIQUE constraint (found
+    2026-08-17)."""
     import drip_scheduler
     monkeypatch.setenv('CRM_EMAILS_PAUSED', '0')
     sent = []
     monkeypatch.setattr('email_service.send_email',
                         lambda **kw: sent.append(kw))
 
-    from database import Database
-    db = Database()
-    uid = db.create_user('straggler@example.com', 'g-straggler',
-                         display_name='Straggler')
-    db.update_user(uid, onboarding_complete=1, is_active=1)
+    uid = temp_db.create_user('straggler@example.com', 'g-straggler',
+                              display_name='Straggler')
+    temp_db.update_user(uid, onboarding_complete=1, is_active=1)
 
-    assert drip_scheduler.send_drip(uid, 1, db=db) is False
+    assert drip_scheduler.send_drip(uid, 1, db=temp_db) is False
     assert sent == []
 
 

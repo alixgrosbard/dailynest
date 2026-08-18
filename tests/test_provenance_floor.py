@@ -476,6 +476,21 @@ def _mock_failed_review(monkeypatch):
                         lambda: object())
 
 
+def _mock_unreadable_review(monkeypatch):
+    """The call SUCCEEDED but the verdict could not be read (garbage JSON,
+    wrong shape, or max_tokens truncation) — the parse_failed marker.
+    2026-08-17: prod hit this daily and only call_failed engaged the floor."""
+    import digest_spotcheck
+
+    def _unreadable(client, text, children, parsed_data=None, user='',
+                    model='m', today=None):
+        return [], [], {'input_tokens': 900, 'output_tokens': 4096,
+                        'parse_failed': True}
+    monkeypatch.setattr(digest_spotcheck, 'review_first_digest', _unreadable)
+    monkeypatch.setattr(gate, '_build_first_digest_review_client',
+                        lambda: object())
+
+
 class _FakeSender:
     def generate_and_send(self, recipients, parsed_data, email_count,
                           dry_run=False):
@@ -506,6 +521,47 @@ def test_prerender_brownout_flag_off_does_nothing(monkeypatch):
     before = copy.deepcopy(parsed)
     gate.run_first_digest_review_with_autofix(
         db, 'u-brownout-2', _FakeSender(), parsed, 5,
+        user_email='p@example.com')
+    assert parsed == before and db.hidden == []
+
+
+def test_prerender_parse_failure_enforces_floor(monkeypatch, capsys):
+    """An unreadable verdict is the same outage shape as a failed call:
+    the model's opinion never reached us, so the deterministic floor is
+    the fallback (2026-08-17, after daily prod parse failures shipped
+    with zero review effect and zero fallback)."""
+    _mock_unreadable_review(monkeypatch)
+    monkeypatch.setenv('FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED', '1')
+    db = _FakeDB()
+    parsed = _parsed_with_junk()
+    gate.run_first_digest_review_with_autofix(
+        db, 'u-parsefail-1', _FakeSender(), parsed, 5,
+        user_email='p@example.com')
+    assert ('event', 'ev-uhaul', 'unproven') in db.hidden
+    assert ('BROWNOUT: AI unavailable, deterministic floor enforced'
+            in capsys.readouterr().out)
+
+
+def test_gate_path_parse_failure_enforces_floor(monkeypatch, capsys):
+    _mock_unreadable_review(monkeypatch)
+    monkeypatch.setenv('FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED', '1')
+    db = _FakeDB()
+    parsed = _parsed_with_junk()
+    findings = gate.check_first_digest_ai_review(
+        db, 'u-parsefail-gate-1', 'digest text', _children(),
+        user_email='p@example.com', parsed_data=parsed)
+    assert findings == []                      # never blocks the send
+    assert ('event', 'ev-uhaul', 'unproven') in db.hidden
+
+
+def test_prerender_parse_failure_flag_off_does_nothing(monkeypatch):
+    _mock_unreadable_review(monkeypatch)
+    monkeypatch.delenv('FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED', raising=False)
+    db = _FakeDB()
+    parsed = _parsed_with_junk()
+    before = copy.deepcopy(parsed)
+    gate.run_first_digest_review_with_autofix(
+        db, 'u-parsefail-2', _FakeSender(), parsed, 5,
         user_email='p@example.com')
     assert parsed == before and db.hidden == []
 
