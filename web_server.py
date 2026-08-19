@@ -1251,7 +1251,7 @@ def _start_scheduler():
             func=_threaded(_oneshot_qa_tick, 'oneshot_qa_report'),
             trigger=CronTrigger(hour=12, minute=15, timezone=pytz.utc),
             id='oneshot_qa_report',
-            name='Digest 2.0 daily scoreboard (sent / held / needs you)',
+            name='Digest 2.0 daily scoreboard (sent / retrying / needs you)',
             replace_existing=True,
         )
         print("[Scheduler] Digest 2.0 scoreboard started "
@@ -26105,9 +26105,11 @@ def admin_qa_morning_report():
 def admin_oneshot_qa():
     """Digest 2.0 daily scoreboard (see oneshot_qa.py).
 
-    Who on the 2.0 roster sent, who was held for a REALLY broken letter,
-    who is still waiting on their send time. Auto-hid junk is a count.
-    Does not dump the nightly spot-check or NEEDS_FOUNDER.md.
+    Who on the 2.0 roster sent, what hid itself, who is still waiting
+    on their send time. 2.0 never waits for a tap — leftover holds
+    retry on the next run. Auto-hid junk is a count. The only "needs
+    you" is a send that never went out. Does not dump the nightly
+    spot-check or NEEDS_FOUNDER.md.
 
     Default (dry): JSON preview, never emails.
     Pass &send=1 to email NOTIFY_EMAIL. The scheduled 12:15 UTC send is
@@ -41085,7 +41087,10 @@ _KNOWN_FLAGS = (
     #     safety-gate findings (title_explosion / title_repeat /
     #     size_warn) SEND instead of holding (Betty 2026-08-17). A
     #     truly broken letter (clipped, truncated hero, empty) still
-    #     holds. Flag OFF = the old waiting room (byte-identical).
+    #     holds on 1.0. Digest 2.0 live-path accounts never hold —
+    #     fix and send (founder 2026-08-19). Flag OFF = the old
+    #     waiting room for 1.0. 2.0 skips the waiting room even with
+    #     this flag off.
     #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
     #     prerequisite of look-and-fix (no autofix pass, no review).
     #     Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
@@ -41153,11 +41158,10 @@ _KNOWN_FLAGS = (
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
-    #     count, not a to-do. Pings the founder only when a 2.0 letter
-    #     is actually broken or never went out (Betty-class
-    #     duplicate/fat holds SEND on 2.0 even with
-    #     AI_REVIEW_REPLACES_HOLD off). Does NOT dump NEEDS_FOUNDER.md.
-    #     Preview: /admin/oneshot-qa. Scheduled 12:15 UTC. Default OFF.
+    #     count, not a to-do. 2.0 never holds — fix and send. Pings the
+    #     founder only when a briefing never went out (job failed, Gmail
+    #     dead). Does NOT dump NEEDS_FOUNDER.md. Preview:
+    #     /admin/oneshot-qa. Scheduled 12:15 UTC. Default OFF.
     #     SUNSET: retire when 2.0 is the only path and this is the
     #     morning email, or keep as a never-send kill switch.
     ('ONESHOT_QA_REPORT_ENABLED', 'bool', None),

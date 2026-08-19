@@ -150,8 +150,9 @@ _WALL_HOLD_CHECKS = frozenset({'unfolded_source'})
 # fold extras; a parse miss left three copies and the gate held. These
 # are not a broken letter — they are a leftover the founder does not
 # work. When AI_REVIEW_REPLACES_HOLD is on, SEND (no founder ding).
-# A truly broken letter (clipped, truncated hero, empty, unfolded wall)
-# still holds. Flag OFF = byte-identical.
+# 1.0 still holds a truly broken letter (clipped, truncated hero,
+# empty, unfolded wall). Digest 2.0 never holds — fix and send
+# (founder 2026-08-19). Flag OFF = byte-identical for 1.0.
 _AI_REVIEWER_SEND_THROUGH = frozenset({
     'title_explosion', 'title_repeat', 'size_warn',
 })
@@ -327,9 +328,9 @@ def ai_review_replaces_hold_enabled() -> bool:
     safety-gate findings (title_explosion / title_repeat / size_warn)
     SEND instead of holding (Betty 2026-08-17). Flag OFF = the old
     waiting room (byte-identical) for 1.0. Digest 2.0 live-path
-    accounts get the Betty send-through and skip the waiting room
-    even with this flag off — holding Betty for a fat letter was
-    the defect. Rollback = unset. Sunset: retire with
+    accounts skip the waiting room AND never hold a send — even with
+    this flag off (founder 2026-08-19: fix and send). Rollback = unset.
+    Sunset: retire with
     SEND_HOLD_FOR_REVIEW when 2.0 is the only path.
     AI_REVIEW_REPLACES_HOLD=1/true/yes/on."""
     v = (os.environ.get('AI_REVIEW_REPLACES_HOLD') or '').strip().lower()
@@ -349,10 +350,16 @@ def _user_on_oneshot_live(user_email=None) -> bool:
 def betty_class_sends_for(user_email=None) -> bool:
     """Duplicate-row / slightly-fat findings SEND instead of holding.
     True when AI_REVIEW_REPLACES_HOLD is on (fleet look-and-fix) OR
-    this account is on the 2.0 live path (Betty 2026-08-17 / 2026-08-19).
-    A clipped / truncated-hero / empty letter still holds."""
+    this account is on the 2.0 live path (Betty 2026-08-17 / 2026-08-19)."""
     return (ai_review_replaces_hold_enabled()
             or _user_on_oneshot_live(user_email))
+
+
+def oneshot_never_holds(user_email=None) -> bool:
+    """Digest 2.0: fix what we can and SEND. Never park for a founder
+    tap (founder 2026-08-19: "I don't want it to wait, I want it
+    fixed and sent"). 1.0 still holds a truly broken letter."""
+    return _user_on_oneshot_live(user_email)
 
 
 def skip_manual_review_park(user_email=None) -> bool:
@@ -889,13 +896,14 @@ def _leftover_parks_for_review(f):
         return False
 
 
-def strip_calm_lede(parsed_data):
+def strip_calm_lede(parsed_data, force=False):
     """Take calm sentences out of parsed_data['summary'] so the real
     render does not say "enjoy the downtime" over a due-today money
     row. Returns True when the remaining summary does not claim quiet
     (empty is fine — the v2 fallback writes a factual line). Flag-
-    gated; never raises. The Betty fix: strip and send, do not park."""
-    if not ai_review_replaces_hold_enabled():
+    gated unless force=True (Digest 2.0 always strips). Never raises.
+    The Betty fix: strip and send, do not park."""
+    if not force and not ai_review_replaces_hold_enabled():
         return False
     try:
         if not isinstance(parsed_data, dict):
@@ -917,13 +925,14 @@ def strip_calm_lede(parsed_data):
         return False
 
 
-def lede_contradicts_urgent(digest_text, parsed_data, today=None):
+def lede_contradicts_urgent(digest_text, parsed_data, today=None,
+                            force=False):
     """True when the opening says the day is quiet AND a remaining
     row is money or due today/tomorrow. The Betty floor: do not send
     "enjoy the downtime" over a $100 cancel due today. Flag-gated
-    (AI_REVIEW_REPLACES_HOLD); never raises. Caller strips; a failed
-    strip still sends (the waiting room is cut)."""
-    if not ai_review_replaces_hold_enabled():
+    unless force=True (Digest 2.0 always checks). Never raises.
+    Caller strips; a failed strip still sends."""
+    if not force and not ai_review_replaces_hold_enabled():
         return False
     try:
         opening = ((digest_text or '')[:1000]
@@ -2182,9 +2191,11 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                            hold, exactly like a catastrophic.
                            Non-strict (DIGEST_GATE_STRICT=0): send + one
                            batched founder alert, <=1 alert/user/day.
-      - CATASTROPHIC    -> hold: persist held_digests row, alert the founder
-                           with one-click RELEASE + RE-RUN links. Never for
-                           founder/preview accounts (they get send + alert).
+      - CATASTROPHIC    -> hold on 1.0: persist held_digests row, alert the
+                           founder with one-click RELEASE + RE-RUN links.
+                           Digest 2.0 live-path accounts never hold — they
+                           send (founder 2026-08-19: fix and send). Founder
+                           /preview accounts also send + alert on 1.0.
       - gate disabled   -> send (checks still run, log-only).
     """
     result = {'action': 'send', 'findings': []}
@@ -2302,6 +2313,38 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # narrow catastrophic tier holds. Test-bed accounts are never held.
         hold_findings = list(catastrophic + major if strict_mode_enabled()
                              else catastrophic)
+        # Digest 2.0 never waits for a founder tap. Hide junk, strip a
+        # calm lede, fold dupes — then SEND. A leftover open hold is
+        # released because this render is going out.
+        if oneshot_never_holds(user_email):
+            if hold_findings or catastrophic or major or alerts:
+                print(f'[safety-gate] 2.0 fix-and-send — sending despite '
+                      f'{[f.check_id for f in (hold_findings or findings)]} '
+                      f'for {user_email or user_id}')
+                try:
+                    log_ev = getattr(db, 'log_quality_event', None)
+                    if callable(log_ev):
+                        for f in (hold_findings or findings or []):
+                            log_ev(
+                                user_id=user_id, user_email=user_email,
+                                kind='flagged', detail=f.check_id,
+                                severity=f.severity)
+                except Exception:
+                    pass
+            try:
+                getter = getattr(db, 'get_open_hold_for_user', None)
+                updater = getattr(db, 'update_held_digest_status', None)
+                if callable(getter) and callable(updater) and user_id:
+                    open_hold = getter(user_id)
+                    if open_hold:
+                        updater(open_hold['id'], 'released_auto')
+                        print(f"[safety-gate] hold_id={open_hold['id']} "
+                              f'released_auto (2.0 fix-and-send) '
+                              f'user={user_email or user_id}')
+            except Exception as e:
+                print(f'[safety-gate] 2.0 auto-release failed '
+                      f'(non-fatal): {e}')
+            return result
         # Wall-of-rows hold (2026-06-15): a same-source over-extraction pile
         # (unfolded_source) must never SEND — for ANY account, even in the
         # win-back window where a MAJOR normally sends. HOLD it (founder-

@@ -16,7 +16,8 @@ Pins (founder 2026-08-16: cut the waiting room from the process):
     Look-and-fix still runs. Nobody sits in the waiting room. A leftover
     hold does not park and does not ding the founder. Duplicate-row and
     slightly-fat safety-gate findings (title_explosion / size_warn) send
-    too (Betty 2026-08-17). A clipped / truncated-hero letter still holds;
+    too (Betty 2026-08-17). A clipped / truncated-hero letter still holds
+    on 1.0. Digest 2.0 live-path accounts never hold — fix and send;
   - the marker still records that the review ran (hide/flag leftovers
     stamp it; a real hold leftover does not) — it is no longer what
     skips the park;
@@ -206,6 +207,14 @@ def test_flag_falsy(monkeypatch, v):
     assert gate.ai_review_replaces_hold_enabled() is False
 
 
+def test_oneshot_never_holds_live_path_only(monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    assert gate.oneshot_never_holds('bettyojones@gmail.com') is True
+    assert gate.oneshot_never_holds('parent@example.com') is False
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    assert gate.oneshot_never_holds('bettyojones@gmail.com') is False
+
+
 def test_presend_review_model_default():
     assert gate.presend_review_model() == REVIEW_MODEL
 
@@ -306,9 +315,8 @@ def test_oneshot_live_helper_skips_even_on_severe():
 
 
 def test_oneshot_lede_strip_does_not_park(monkeypatch):
-    """2.0: take out the calm sentence. Never park."""
+    """2.0: take out the calm sentence. Never park. No AI_REVIEW flag."""
     import oneshot_digest as od
-    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     parsed = {
         'summary': 'Today looks like a quiet one. Enjoy the downtime!',
         'events': [], 'coming_up': [], 'items_to_bring': [],
@@ -322,22 +330,23 @@ def test_oneshot_lede_strip_does_not_park(monkeypatch):
     assert 'downtime' not in (parsed.get('summary') or '').lower()
 
 
-def test_oneshot_lede_strip_off_does_not_touch(monkeypatch):
+def test_oneshot_lede_strip_runs_without_ai_review_flag(monkeypatch):
+    """2.0 always strips a calm lede. The 1.0 flag is not the gate."""
     import oneshot_digest as od
     parsed = {
         'summary': 'Today looks like a quiet one. Enjoy the downtime!',
-        'events': [],
+        'events': [], 'coming_up': [], 'items_to_bring': [],
         'action_items': [{'task': 'Fee $100', 'deadline': '2026-08-16'}],
     }
-    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is False
-    assert 'quiet one' in parsed['summary']
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is True
+    assert 'quiet one' not in parsed['summary']
 
 
 def test_oneshot_lede_strip_failed_does_not_hold(monkeypatch):
     """If the sentence will not come out, 2.0 still does not park."""
     import oneshot_digest as od
-    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
-    monkeypatch.setattr(gate, 'strip_calm_lede', lambda _pd: False)
+    monkeypatch.setattr(gate, 'strip_calm_lede',
+                        lambda _pd, force=False: False)
     parsed = {
         'summary': 'Today looks like a quiet one. Enjoy the downtime!',
         'events': [],
@@ -1079,9 +1088,11 @@ def test_flag_on_title_explosion_sends_quietly(tmp, monkeypatch, sent_emails):
 
 
 def test_flag_on_gmail_clip_still_holds(tmp, monkeypatch, sent_emails):
-    """A letter that will arrive cut off still stops."""
+    """1.0: a letter that will arrive cut off still stops, even when
+    2.0 is on for other families."""
     sends, alerts = sent_emails
     monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     s, db, uid = _sender_with_real_db(tmp)
     monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
     result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
@@ -1107,15 +1118,19 @@ def test_oneshot_live_title_explosion_sends_without_ai_review_flag(
     assert alerts == []
 
 
-def test_oneshot_live_gmail_clip_still_holds(
+def test_oneshot_live_gmail_clip_sends(
         tmp, monkeypatch, sent_emails):
-    """2.0 still stops a letter that would arrive cut off."""
+    """2.0 never waits. Hide what we can, then send. No founder tap."""
     sends, alerts = sent_emails
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     s, db, uid = _sender_with_real_db(tmp, email='bettyojones@gmail.com')
+    db.create_held_digest(
+        user_id=uid, user_email='bettyojones@gmail.com',
+        reasons='["gmail_clip leftover"]', html='<div>old</div>',
+        subject='Yesterday')
     monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
     result = s.generate_and_send(['bettyojones@gmail.com'], _parsed(s), 3)
     assert result is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held', limit=10)) == 1
-    assert alerts and 'HELD a digest' in alerts[0]['subject']
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+    assert alerts == []

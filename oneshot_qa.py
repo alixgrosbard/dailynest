@@ -7,14 +7,13 @@ the AI layer held Betty Jones for a fat/duplicate letter.
 This module is the opposite of that email. It reads the last 24 hours
 for the 2.0 roster and writes one short scoreboard:
 
-  9 on 2.0. 8 sent. 1 held (broken letter).
+  9 on 2.0. 9 sent. Nothing needs you.
   Hid 3 junk rows on its own. You don't need to look at those.
 
-  NEEDS YOU (1):
-  Betty: the letter was empty so we didn't send. Tap to send it.
-
-It NEVER holds a send. It NEVER dumps Mac-trash / NEEDS_FOUNDER.md.
-Hides that already happened are a count, not a to-do.
+It NEVER holds a send. 2.0 fixes junk and sends. It NEVER dumps
+Mac-trash / NEEDS_FOUNDER.md. Hides that already happened are a
+count, not a to-do. The only "needs you" is a send that never went
+out (Gmail died, the job crashed).
 
 Flag: ONESHOT_QA_REPORT_ENABLED (default OFF). Preview always works at
 /admin/oneshot-qa. Scheduled send is 12:15 UTC (after the 7am ET wave).
@@ -26,20 +25,6 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime, timedelta, timezone
-
-# Same Betty-class check ids the safety gate now sends through on 2.0.
-_BETTY_IDS = frozenset({'title_explosion', 'title_repeat', 'size_warn'})
-_BROKEN_IDS = frozenset({
-    'gmail_clip', 'hero_truncated', 'render_swallowed', 'visible_entities',
-})
-_BETTY_TEXT = (
-    'unfolded duplicate', 'duplicate slipped', 'appears twice',
-    'appears 3 times', 'byte budget', 'final trim pass',
-)
-_BROKEN_TEXT = (
-    'hard-fit ceiling', 'never-clip ladder failed', 'ends mid-thought',
-    'broken email', 'swallowed', 'past the hard-fit',
-)
 
 _NICKNAMES = {
     'alixgrosbard@gmail.com': 'Alix',
@@ -114,20 +99,6 @@ def _parse_dt(value):
         return datetime.fromisoformat(text.replace('Z', '+00:00'))
     except ValueError:
         return None
-
-
-def _hold_kind(reasons):
-    """Classify a held_digests.reasons blob without needing check_ids."""
-    blob = (reasons or '').lower()
-    if 'manual_review_hold' in blob:
-        return 'waiting_room'
-    if any(token in blob for token in _BROKEN_IDS) or any(
-            needle in blob for needle in _BROKEN_TEXT):
-        return 'broken'
-    if any(token in blob for token in _BETTY_IDS) or any(
-            needle in blob for needle in _BETTY_TEXT):
-        return 'betty'
-    return 'other'
 
 
 def _digests_paused():
@@ -231,24 +202,12 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
     except Exception:
         hold = None
     if hold and _in_window(hold.get('created_at'), since, now):
-        kind = _hold_kind(hold.get('reasons'))
+        # 2.0 does not wait for a founder tap. A leftover hold is not
+        # homework — the next run sends it.
         row['hold_id'] = hold.get('id')
-        row['status'] = 'held_' + kind
-        row['needs_you'] = True
-        try:
-            from digest_safety_gate import signed_release_url
-            row['action_url'] = signed_release_url(
-                base_url, hold.get('id'), user['id'])
-        except Exception:
-            row['action_url'] = ''
-        if kind == 'broken':
-            row['action'] = 'The letter was broken so we did not send it. Tap to send it anyway.'
-        elif kind == 'betty':
-            row['action'] = 'We held this for a duplicate or a slightly fat letter. That was the Betty bug — tap to send it.'
-        elif kind == 'waiting_room':
-            row['action'] = 'Still sitting in the waiting room. Tap to send it.'
-        else:
-            row['action'] = 'We held this briefing. Tap to send it.'
+        row['status'] = 'retrying'
+        row['needs_you'] = False
+        row['action'] = 'Last letter got stuck. The next run will send it. You do not need to look.'
         return row
 
     job = None
@@ -263,7 +222,7 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
             row['needs_you'] = True
             err = (job.get('error') or '').strip()
             row['action'] = 'The briefing failed to send.' + (
-                ' ' + err[:120] if err else ' Trigger a send from /admin.')
+                ' We will retry.' if not err else ' We will retry. (' + err[:80] + ')')
             return row
         if status == 'paused':
             row['status'] = 'paused'
@@ -279,7 +238,7 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
 
     row['status'] = 'missing_send'
     row['needs_you'] = True
-    row['action'] = 'No briefing went out after their send time. Trigger a send from /admin.'
+    row['action'] = 'No briefing went out after their send time. We will retry. You do not need to tap anything.'
     return row
 
 
@@ -289,6 +248,7 @@ def assemble_report(rows, today_label, engine_on=True):
     n = len(rows)
     sent = [r for r in rows if r.get('status') == 'sent']
     waiting = [r for r in rows if r.get('status') == 'waiting']
+    retrying = [r for r in rows if r.get('status') == 'retrying']
     paused = [r for r in rows if r.get('status') == 'paused']
     inactive = [r for r in rows if r.get('status') == 'inactive']
     needs = [r for r in rows if r.get('needs_you')]
@@ -320,6 +280,9 @@ def assemble_report(rows, today_label, engine_on=True):
     if waiting:
         names = ', '.join(r['name'] for r in waiting)
         lines.append(f'Not their send time yet: {names}.')
+    if retrying:
+        names = ', '.join(r['name'] for r in retrying)
+        lines.append(f'Will send on the next run: {names}. You do not need to look.')
     if paused:
         names = ', '.join(r['name'] for r in paused)
         lines.append(f'Paused on purpose: {names}.')

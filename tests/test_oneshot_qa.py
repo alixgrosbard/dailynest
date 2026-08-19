@@ -3,8 +3,8 @@
 Pins:
   - a clean morning is one short "nothing needs you" — no Mac-trash dump
   - auto-hid junk is a count, not a to-do
-  - a broken-letter hold is NEEDS YOU with a send-it link
-  - a Betty-class leftover hold tells her to tap send (that was the bug)
+  - a leftover hold is retrying, not NEEDS YOU — no tap / send-it link
+  - a failed or missing send is the only needs-you
   - hides + waiting-on-their-time are not needs-you
   - engine-off is one line, not a roster novel
   - ONESHOT_QA_REPORT_ENABLED default OFF; /admin/oneshot-qa 404s
@@ -105,12 +105,11 @@ def test_clean_morning_nothing_needs_you():
     assert '<html' in html
 
 
-def test_broken_hold_is_the_only_needs_you():
+def test_failed_send_is_the_only_needs_you():
     rows = [
         _row(name='Alix', status='sent'),
-        _row(name='Betty', status='held_broken', needs_you=True,
-             action='The letter was broken so we did not send it. Tap to send it anyway',
-             action_url='https://dailynest.io/digest-gate/release/9?t=abc'),
+        _row(name='Meg', status='failed', needs_you=True,
+             action='The briefing failed to send. We will retry. (Anthropic 529)'),
         _row(name='Andrea', status='sent', hid=3),
     ]
     subject, text, html, n = oneshot_qa.assemble_report(
@@ -118,26 +117,31 @@ def test_broken_hold_is_the_only_needs_you():
     assert n == 1
     assert '1 needs you' in subject
     assert 'NEEDS YOU (1)' in text
-    assert 'Betty: The letter was broken' in text
-    assert 'Send it: https://dailynest.io/digest-gate/release/9?t=abc' in text
+    assert 'Meg: The briefing failed to send' in text
+    assert 'Send it:' not in text
+    assert 'tap' not in text.lower()
     assert 'Andrea' in text and 'Hid 3 junk' in text
     assert 'You do not need to look' in text
-    # Hides are not a second to-do.
     assert text.count('NEEDS YOU') == 1
-    assert 'send it' in html
+    assert 'failed to send' in html
 
 
-def test_betty_leftover_hold_tells_her_to_send():
+def test_leftover_hold_retries_without_needing_you():
     rows = [
-        _row(name='Betty', status='held_betty', needs_you=True,
-             action='We held this for a duplicate or a slightly fat letter. '
-                    'That was the Betty bug — tap to send it'),
+        _row(name='Betty', status='retrying', needs_you=False,
+             action='Last letter got stuck. The next run will send it. '
+                    'You do not need to look.'),
+        _row(name='Alix', status='sent'),
     ]
-    _subject, text, _html, n = oneshot_qa.assemble_report(
+    subject, text, _html, n = oneshot_qa.assemble_report(
         rows, 'Wednesday Aug 19', engine_on=True)
-    assert n == 1
-    assert 'Betty bug' in text
-    assert 'tap to send' in text.lower()
+    assert n == 0
+    assert 'Nothing needs you' in text
+    assert 'Will send on the next run: Betty' in text
+    assert 'tap' not in text.lower()
+    assert 'Send it:' not in text
+    assert 'NEEDS YOU' not in text
+    assert '1 of 2 sent' in subject
 
 
 def test_waiting_on_their_time_is_not_needs_you():
@@ -179,7 +183,7 @@ def test_classify_sent(monkeypatch):
     assert row['hid'] == 1
 
 
-def test_classify_broken_hold():
+def test_classify_leftover_clip_hold_retries():
     db = _FakeDB(
         users=[_user('bettyojones@gmail.com', uid='u-b')],
         holds={'u-b': {
@@ -191,14 +195,15 @@ def test_classify_broken_hold():
         }},
     )
     row = oneshot_qa.classify_account(db, 'bettyojones@gmail.com', now=NOW)
-    assert row['status'] == 'held_broken'
-    assert row['needs_you'] is True
+    assert row['status'] == 'retrying'
+    assert row['needs_you'] is False
     assert row['hold_id'] == 42
-    assert 'broken' in row['action'].lower()
-    assert '/digest-gate/release/42' in row['action_url']
+    assert 'next run' in row['action'].lower()
+    assert 'tap' not in row['action'].lower()
+    assert not row['action_url']
 
 
-def test_classify_betty_hold():
+def test_classify_leftover_betty_hold_retries():
     db = _FakeDB(
         users=[_user('bettyojones@gmail.com', uid='u-b')],
         holds={'u-b': {
@@ -210,9 +215,10 @@ def test_classify_betty_hold():
         }},
     )
     row = oneshot_qa.classify_account(db, 'bettyojones@gmail.com', now=NOW)
-    assert row['status'] == 'held_betty'
-    assert row['needs_you'] is True
-    assert 'Betty bug' in row['action']
+    assert row['status'] == 'retrying'
+    assert row['needs_you'] is False
+    assert 'tap' not in row['action'].lower()
+    assert not row['action_url']
 
 
 def test_classify_waiting_before_send_time():
