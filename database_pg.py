@@ -6184,6 +6184,33 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return bool(row and row[0] > 0)
 
+    def has_recent_draft_event(self, event_type: str, days: int = 3,
+                               blog_page_id: str = None) -> bool:
+        """True if an event of this type landed in the last `days` UTC days.
+        §2.4: datetime('now', '-N days') -> NOW() AT TIME ZONE 'UTC'
+        + INTERVAL '-N days'."""
+        days = max(0, int(days))
+        cutoff = f"(NOW() AT TIME ZONE 'UTC') + INTERVAL '-{days} days'"
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if blog_page_id:
+                cursor.execute(
+                    f"""SELECT COUNT(*) FROM draft_events
+                       WHERE event_type = %s
+                         AND blog_page_id = %s
+                         AND event_date >= {cutoff}""",
+                    (event_type, blog_page_id),
+                )
+            else:
+                cursor.execute(
+                    f"""SELECT COUNT(*) FROM draft_events
+                       WHERE event_type = %s
+                         AND event_date >= {cutoff}""",
+                    (event_type,),
+                )
+            row = cursor.fetchone()
+            return bool(row and row[0] > 0)
+
     def insert_briefing_snapshot(self, metrics: Dict) -> int:
         """Insert a new briefing snapshot row. Returns the new row id."""
         with self._connection() as conn:

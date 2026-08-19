@@ -16837,6 +16837,35 @@ class Database:
             row = cursor.fetchone()
             return bool(row and row[0] > 0)
 
+    def has_recent_draft_event(self, event_type: str, days: int = 3,
+                               blog_page_id: str = None) -> bool:
+        """True if an event of this type landed in the last `days` UTC days.
+
+        Used by the weekly content engine so a midweek nudge does not
+        re-send the same 'this week's pick' email. Optional blog_page_id
+        scopes the check to one row; omit it to mean 'any pick'.
+        """
+        days = max(0, int(days))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if blog_page_id:
+                cursor.execute(
+                    """SELECT COUNT(*) FROM draft_events
+                       WHERE event_type = ?
+                         AND blog_page_id = ?
+                         AND event_date >= datetime('now', ?)""",
+                    (event_type, blog_page_id, f'-{days} days'),
+                )
+            else:
+                cursor.execute(
+                    """SELECT COUNT(*) FROM draft_events
+                       WHERE event_type = ?
+                         AND event_date >= datetime('now', ?)""",
+                    (event_type, f'-{days} days'),
+                )
+            row = cursor.fetchone()
+            return bool(row and row[0] > 0)
+
     # ============ CHIEF OF STAFF BRIEFINGS ============
 
     def insert_briefing_snapshot(self, metrics: Dict) -> int:

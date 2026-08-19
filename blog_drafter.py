@@ -1,16 +1,16 @@
 """
 DailyNest blog drafter.
 
-Picks the next Queued blog topic from the Notion pipeline, writes a draft
-using Claude (with Luckie's voice doc + strategy doc as guardrails),
-appends the draft to the Notion page, and flips the Status to
-"Ready for Review".
+Picks or writes the next blog post using the weekly content engine
+(`content_engine.run_weekly_engine`) by default. The old next-Queued-row
+path is still here as `draft_next_post()` / `&legacy=1`.
 
 Entry points:
+    run_blog_cron() -> dict
     get_next_queued_post() -> Optional[dict]
     draft_blog_post(post_dict) -> dict
 
-The Render cron job (cron_blog_drafter.py) wraps these.
+The Render cron job (cron_blog_drafter.py) wraps `run_blog_cron`.
 """
 
 import re
@@ -207,6 +207,7 @@ def send_publish_reminders() -> Dict:
     sent: List[Dict] = []
     skipped: List[Dict] = []
     failed: List[Dict] = []
+    nudge = None
 
     for post in summary.get('publishing_today', []):
         if db.has_event_today(post['id'], 'publish_reminder_sent'):
@@ -227,13 +228,33 @@ def send_publish_reminders() -> Dict:
             print(f"[blog_drafter] Publish reminder failed for {post['title']}: {e}")
             failed.append({'title': post['title'], 'error': str(e)})
 
+    if not sent:
+        try:
+            from content_engine import content_engine_enabled, maybe_midweek_nudge
+            if content_engine_enabled():
+                nudge = maybe_midweek_nudge(notion=notion, db=db)
+        except Exception as e:
+            print(f"[blog_drafter] Midweek content nudge failed: {e}")
+            nudge = {'status': 'error', 'error': str(e)}
+
     return {
         'status': 'done',
         'sent': sent,
         'skipped': skipped,
         'failed': failed,
         'total_publishing_today': len(summary.get('publishing_today', [])),
+        'this_weeks_nudge': nudge,
     }
+
+
+def run_blog_cron() -> Dict:
+    """Sunday Render cron. Content engine by default; old draft-next if the
+    kill switch is off."""
+    from content_engine import content_engine_enabled, run_weekly_engine
+    if not content_engine_enabled():
+        return draft_next_post()
+    from database import Database
+    return run_weekly_engine(db=Database(), allow_write=True)
 
 
 # ============ DASHBOARD PIPELINE SUMMARY ============
@@ -299,6 +320,13 @@ def get_pipeline_summary(notion: Optional[NotionClient] = None) -> Dict:
     except Exception:
         pass
 
+    this_weeks_pick = None
+    try:
+        from content_engine import pick_for_dashboard
+        this_weeks_pick = pick_for_dashboard(rows)
+    except Exception:
+        this_weeks_pick = None
+
     return {
         'available': True,
         'total': len(rows),
@@ -307,6 +335,7 @@ def get_pipeline_summary(notion: Optional[NotionClient] = None) -> Dict:
         'publishing_today': publishing_today,
         'approved': approved,
         'publish_cooldown': cooldown,
+        'this_weeks_pick': this_weeks_pick,
     }
 
 

@@ -4,6 +4,7 @@ Founder-facing email notifications for the Chief of Staff content pipeline.
 Two notifications, sent via Resend (same path as digest emails):
     - send_draft_ready_email      when a new blog draft lands in Notion
     - send_publish_reminder_email when a post is scheduled to go live today
+    - send_this_weeks_post_email  weekly engine: the one post to ship/review
 
 Recipient defaults to NOTIFY_EMAIL env var, falling back to alixgrosbard@gmail.com.
 Plain text body, 2-3 sentences, no marketing voice.
@@ -42,6 +43,46 @@ def send_publish_reminder_email(blog_title: str, blog_page_url: str) -> None:
         f"\"{blog_title}\"\n\n"
         f"Open in Notion: {blog_page_url}\n"
     )
+    html_body = _plain_html(text_body)
+    send_email(_recipient(), subject, html_body, text_body=text_body)
+
+
+def send_this_weeks_post_email(pick) -> None:
+    """One post for this week. Alix should not have to open the databases."""
+    title = getattr(pick, "title", None) or "(untitled)"
+    why = getattr(pick, "why", "") or ""
+    url = getattr(pick, "page_url", "") or ""
+    action = getattr(pick, "action", "") or ""
+    if action == "publish":
+        do_next = (
+            "It's already approved. Open /admin, hit Publish on this row. "
+            "That's the whole job this week."
+        )
+        subject = f"Publish this week: \"{title}\""
+    elif action == "none":
+        do_next = (
+            "Nothing is ready to ship and the seasonal calendar had no gap. "
+            "No hunting required — there is not a post this week."
+        )
+        subject = "No blog post this week"
+    else:
+        do_next = (
+            "Open the draft, skim it, flip Status to Approved if it sounds "
+            "like you. Then Publish on /admin, or leave it and I'll remind you."
+        )
+        subject = f"This week's post: \"{title}\""
+    lines = [
+        "You do not need to go looking in Notion this week. This is the one.",
+        "",
+        why,
+        "",
+        do_next,
+    ]
+    if title and action != "none":
+        lines.extend(["", f"\"{title}\""])
+    if url:
+        lines.extend(["", f"Open in Notion: {url}"])
+    text_body = "\n".join(lines)
     html_body = _plain_html(text_body)
     send_email(_recipient(), subject, html_body, text_body=text_body)
 
