@@ -644,11 +644,11 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str}}
+      "source_subject": str, "source_email_num": 1}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str,
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
       "description": "one short context bullet or empty"}}
   ]{schema_extra}
 }}
@@ -720,7 +720,8 @@ Rules:
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
    read in August is out of season.
-9. "source_subject" is the subject line of the email each item came from.
+9. "source_email_num" is the EMAIL number (1, 2, 3...) that item came \
+from. "source_subject" is that email's subject line.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
 11. OPEN TO-DOS that are still true MUST appear in action_items. FUTURE
     STORED ITEMS are candidate facts — include a row if it is still true,
@@ -914,6 +915,31 @@ def _normalize_child(value, children):
     return 'Unknown'
 
 
+def _placeholder_gmail_id(gid):
+    """True when this is not a real Gmail message id.
+
+    Digest 2.0's prompt numbers emails `--- EMAIL 1 ---`. The model
+    sometimes copies that number into gmail_id / source_email_id. A
+    stamp of '1' on every row then blocks the real match, and every
+    See email button opens the same broken /email/1 page (lcfreeman,
+    2026-08-19)."""
+    s = str(gid or '').strip()
+    if not s:
+        return True
+    if s.isdigit():
+        return True
+    if re.fullmatch(r'(email|msg|message)\s*\d+', s, re.I):
+        return True
+    return False
+
+
+def _real_gmail_id(gid):
+    """Keep a real id; drop a copied EMAIL number so later stamping can
+    fill the actual Gmail message id."""
+    s = str(gid or '').strip()
+    return '' if _placeholder_gmail_id(s) else s
+
+
 def _normalize_parsed(data, children):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
@@ -934,8 +960,9 @@ def _normalize_parsed(data, children):
             'description': _shorten_oneshot_line(
                 e.get('description'), ONESHOT_BULLET_CHARS),
             'source_subject': (str(e.get('source_subject') or '')).strip(),
-            'gmail_id': (str(e.get('gmail_id') or e.get('source_email_id')
-                             or '')).strip(),
+            'source_email_num': e.get('source_email_num'),
+            'gmail_id': _real_gmail_id(
+                e.get('gmail_id') or e.get('source_email_id')),
         })
 
     action_items = []
@@ -954,8 +981,9 @@ def _normalize_parsed(data, children):
             'child': _normalize_child(a.get('child'), children),
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
-            'gmail_id': (str(a.get('gmail_id') or a.get('source_email_id')
-                             or '')).strip(),
+            'source_email_num': a.get('source_email_num'),
+            'gmail_id': _real_gmail_id(
+                a.get('gmail_id') or a.get('source_email_id')),
             'description': _shorten_oneshot_line(
                 a.get('description'), ONESHOT_BULLET_CHARS),
             # Undated to-dos only render when parent_actionable==1
@@ -1982,41 +2010,88 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
 def attach_source_from_emails(parsed, emails):
     """Stamp source_sender + gmail_id from the gathered window so the
     existing v2 renderer can prefix the org/school/program and wire
-    See email. Does not persist. Exact subject first, then a long
-    substring (the model often paraphrases Re:/Fwd: off)."""
+    See email. Does not persist.
+
+    Order: the EMAIL number the model returned (same as the 1.0 parser),
+    then exact subject, then a UNIQUE long substring. First-substring-
+    wins used to pin every row to the newest short subject that happened
+    to sit inside the others (kid name, "Reminder") — Lauren's See email
+    buttons all opened that one message."""
     parsed = parsed or {}
+    emails = [em for em in (emails or []) if isinstance(em, dict)]
     by_subject = {}
-    for em in emails or []:
+    for em in emails:
         subj = (em.get('subject') or '').strip().lower()
         if subj and subj not in by_subject:
             by_subject[subj] = em
 
-    def _match(subj):
-        if not subj:
+    def _gid(em):
+        return (em.get('gmail_id') or em.get('id') or '').strip()
+
+    def _stamp(item, em):
+        if not isinstance(item, dict) or not em:
+            return
+        sender = (em.get('sender') or '').strip()
+        if sender and not (item.get('source_sender') or '').strip():
+            item['source_sender'] = sender
+        gid = _gid(em)
+        if gid and _placeholder_gmail_id(item.get('gmail_id')):
+            item['gmail_id'] = gid
+        subj = (em.get('subject') or '').strip()
+        if subj and not (item.get('source_subject') or '').strip():
+            item['source_subject'] = subj
+
+    def _email_num(item):
+        raw = item.get('source_email_num')
+        try:
+            num = int(raw)
+        except (TypeError, ValueError):
             return None
-        em = by_subject.get(subj)
-        if em:
-            return em
-        if len(subj) < 16:
+        if 1 <= num <= len(emails):
+            return num
+        return None
+
+    def _unique_substring(subj):
+        if not subj or len(subj) < 16:
             return None
+        hits = []
         for k, v in by_subject.items():
+            # A short email subject ("Isabelle", "Reminder") sitting
+            # inside a longer item subject is not a match — it is how
+            # every button used to collapse onto the newest kid-name
+            # email.
+            if len(k) < 16 and k in subj and subj not in k:
+                continue
             if subj in k or k in subj:
-                return v
+                hits.append(v)
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            # Prefer the longest subject so a leftover short hit cannot
+            # beat the real newsletter subject it sits inside.
+            hits.sort(key=lambda em: len((em.get('subject') or '')),
+                      reverse=True)
+            top = len((hits[0].get('subject') or ''))
+            second = len((hits[1].get('subject') or ''))
+            if top > second:
+                return hits[0]
         return None
 
     for item in (parsed.get('events') or []) + (parsed.get('action_items') or []):
         if not isinstance(item, dict):
             continue
-        subj = (item.get('source_subject') or '').strip().lower()
-        em = _match(subj)
-        if not em:
+        num = _email_num(item)
+        if num:
+            _stamp(item, emails[num - 1])
             continue
-        sender = (em.get('sender') or '').strip()
-        if sender and not (item.get('source_sender') or '').strip():
-            item['source_sender'] = sender
-        gid = (em.get('gmail_id') or em.get('id') or '').strip()
-        if gid and not (item.get('gmail_id') or '').strip():
-            item['gmail_id'] = gid
+        subj = (item.get('source_subject') or '').strip().lower()
+        em = by_subject.get(subj) if subj else None
+        if em:
+            _stamp(item, em)
+            continue
+        em = _unique_substring(subj)
+        if em:
+            _stamp(item, em)
     return parsed
 
 

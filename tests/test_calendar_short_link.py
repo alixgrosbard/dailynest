@@ -74,3 +74,29 @@ def test_track_endpoint_rebuilds_calendar_redirect(client, temp_db):
     loc = r.headers['Location']
     assert loc.startswith('https://calendar.google.com/calendar/render')
     assert '20260629' in loc        # rebuilt from the stored event's date
+
+
+def test_track_allows_gmail_search_see_email_fallback(client):
+    """See email with a subject but no Gmail id is a mail.google.com
+    search. /track used to reject that host and dump every unmatched
+    button on /dashboard — the same page for every row (lcfreeman
+    2026-08-19)."""
+    from urllib.parse import urlencode
+    next_url = ('https://mail.google.com/mail/u/0/#search/'
+                'subject%3A(Picture%20Day)')
+    r = client.get('/track?' + urlencode({
+        'u': 'u1', 'kind': 'event', 'id': 'e1', 'aff': 'see_email',
+        'src': 'digest', 't': 'not-a-real-token', 'next': next_url,
+    }), follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers['Location'] == next_url
+
+
+def test_track_still_blocks_unknown_external_hosts(client):
+    from urllib.parse import urlencode
+    r = client.get('/track?' + urlencode({
+        'u': 'u1', 'kind': 'event', 'id': 'e1', 'aff': 'see_email',
+        'src': 'digest', 't': 'x', 'next': 'https://evil.example/phish',
+    }), follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers['Location'] == '/dashboard'

@@ -408,6 +408,97 @@ def test_attach_source_stamps_sender_and_gmail_id():
     assert out['action_items'][0]['gmail_id'] == 'g2'
 
 
+def test_attach_source_uses_email_number_not_subject():
+    """Digest 2.0 now asks for source_email_num (the --- EMAIL N ---
+    index), same as the 1.0 parser. That number wins over a wrong
+    source_subject so See email opens the numbered message."""
+    parsed = {
+        'events': [{'title': 'Picture day', 'source_email_num': 2,
+                    'source_subject': 'Practice moved'}],
+        'action_items': [{'task': 'Sign slip', 'source_email_num': 1}],
+    }
+    emails = [
+        {'gmail_id': 'g1', 'sender': 'PS 87 <news@ps87.org>',
+         'subject': 'Picture Day'},
+        {'gmail_id': 'g2', 'sender': 'Coach <coach@soccer.org>',
+         'subject': 'Practice moved'},
+    ]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['gmail_id'] == 'g2'
+    assert out['action_items'][0]['gmail_id'] == 'g1'
+
+
+def test_attach_source_does_not_collapse_every_row_onto_a_short_subject():
+    """lcfreeman 2026-08-19: newest email subject was a kid name sitting
+    inside every item's source_subject. First-substring-wins stamped
+    that one Gmail id onto every row, so every See email button opened
+    the same message."""
+    parsed = {
+        'events': [
+            {'title': 'Soccer starts',
+             'source_subject': 'PSC Fall Rec Soccer for Isabelle'},
+            {'title': 'Back to school night',
+             'source_subject': 'PUSD Back-to-School Night for Isabelle'},
+        ],
+        'action_items': [
+            {'task': 'Return library books',
+             'source_subject': 'Wildwood library books for Isabelle'},
+        ],
+    }
+    emails = [
+        {'gmail_id': 'wrong-newest', 'sender': 'Friend <a@x.com>',
+         'subject': 'Isabelle'},
+        {'gmail_id': 'soccer', 'sender': 'PSC <coach@x.com>',
+         'subject': 'PSC Fall Rec Soccer for Isabelle'},
+        {'gmail_id': 'school', 'sender': 'PUSD <news@x.com>',
+         'subject': 'PUSD Back-to-School Night for Isabelle'},
+        {'gmail_id': 'books', 'sender': 'Wildwood <w@x.com>',
+         'subject': 'Wildwood library books for Isabelle'},
+    ]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['gmail_id'] == 'soccer'
+    assert out['events'][1]['gmail_id'] == 'school'
+    assert out['action_items'][0]['gmail_id'] == 'books'
+    assert 'wrong-newest' not in {
+        out['events'][0]['gmail_id'],
+        out['events'][1]['gmail_id'],
+        out['action_items'][0]['gmail_id'],
+    }
+
+
+def test_attach_source_overwrites_hallucinated_email_number_id():
+    """Model copies '1' from --- EMAIL 1 --- into gmail_id. That used to
+    block the real stamp because a non-empty id was treated as already
+    set."""
+    parsed = {
+        'events': [{'title': 'Picture day', 'source_subject': 'Picture Day',
+                    'gmail_id': '1'}],
+        'action_items': [],
+    }
+    emails = [
+        {'gmail_id': '19ef47620bf2d5da', 'sender': 'PS 87 <news@ps87.org>',
+         'subject': 'Picture Day'},
+    ]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['gmail_id'] == '19ef47620bf2d5da'
+
+
+def test_normalize_parsed_drops_numeric_gmail_id():
+    data = {
+        'summary': 'Picture day.',
+        'events': [{'title': 'Picture day', 'child': 'Jack',
+                    'gmail_id': '1', 'source_email_num': 1,
+                    'source_subject': 'Picture Day'}],
+        'action_items': [{'task': 'Sign slip', 'child': 'Jack',
+                          'source_email_id': '2', 'source_email_num': 2}],
+    }
+    out = oneshot_digest._normalize_parsed(data, CHILDREN)
+    assert out['events'][0]['gmail_id'] == ''
+    assert out['events'][0]['source_email_num'] == 1
+    assert out['action_items'][0]['gmail_id'] == ''
+    assert out['action_items'][0]['source_email_num'] == 2
+
+
 def test_attach_source_matches_paraphrased_subject():
     parsed = {
         'events': [{'title': 'Funday',
