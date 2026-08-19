@@ -59,6 +59,9 @@ def _clear_oneshot_flags(monkeypatch):
     monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
     monkeypatch.delenv('ONESHOT_DIGEST_ACCOUNTS', raising=False)
     monkeypatch.delenv('ONESHOT_SHADOW_ACCOUNTS', raising=False)
+    monkeypatch.delenv('ONESHOT_FLEET_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_NEW_SIGNUPS_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_CUTOVER_WAVES_ENABLED', raising=False)
     monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
 
 
@@ -141,6 +144,9 @@ def test_flags_registered_in_known_flags():
         os.path.abspath(__file__))), 'web_server.py')).read()
     assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" in src
     assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" in src
+    assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
     assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
     assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src
@@ -651,6 +657,7 @@ def test_admin_shadow_routes_exist():
     assert 'sender._oneshot_path = True' in main_src
     assert 'stamp_live_format(sender)' in main_src
     assert 'user_on_live_path(target_email)' in src
+    assert "@app.route('/admin/oneshot-cutover')" in src
     oneshot_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
     assert 'stamp_live_format(sender)' in oneshot_src

@@ -2093,7 +2093,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # ONESHOT_DIGEST_ENABLED. See docs/DIGEST_THAT_WORKS_2026-08-14.md.
         try:
             import oneshot_digest as _oneshot
-            if _oneshot.user_on_live_path(user_email):
+            if _oneshot.user_on_live_path(user_email, user=user, db=db):
                 return _run_oneshot_live_digest(
                     db, user, user_id, user_email, job_id,
                     recipient_emails, config)
@@ -2102,7 +2102,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             # exception after the branch was taken — fail closed.
             if 'oneshot_digest' in sys.modules:
                 import oneshot_digest as _oneshot_retry
-                if _oneshot_retry.user_on_live_path(user_email):
+                if _oneshot_retry.user_on_live_path(
+                        user_email, user=user, db=db):
                     print(f"[oneshot] LIVE path raised for {user_email}: "
                           f"{_oneshot_live_err}")
                     raise

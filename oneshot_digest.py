@@ -136,6 +136,19 @@ def oneshot_digest_enabled():
     return _truthy(os.environ.get('ONESHOT_DIGEST_ENABLED'))
 
 
+def oneshot_fleet_enabled():
+    """Everyone except parked families uses 2.0. Default OFF. Read at
+    call time. Chained to ONESHOT_DIGEST_ENABLED. Sunset: delete when
+    2.0 is the only path."""
+    return _truthy(os.environ.get('ONESHOT_FLEET_ENABLED'))
+
+
+def oneshot_new_signups_enabled():
+    """Never-sent accounts start on 2.0. Default OFF. Chained to
+    ONESHOT_DIGEST_ENABLED. Sunset: redundant once fleet is on."""
+    return _truthy(os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED'))
+
+
 def oneshot_shadow_enabled():
     """Master switch for 2.0 shadow copies to the founder. Independent of
     the live engine so friendlies can stay on the old pipeline. Default OFF.
@@ -349,12 +362,25 @@ def first_check_claim_key(user_id):
     return f'{FIRST_CHECK_CLAIM_PREFIX}:{user_id}:{FIRST_CHECK_CLAIM_VERSION}'
 
 
-def user_on_live_path(email):
-    """True when this account's morning send is the 2.0 engine."""
+def user_on_live_path(email, user=None, db=None):
+    """True when this account's morning send is the 2.0 engine.
+
+    Master off → False. A parked family (`oneshot_blocked_at`) stays on
+    1.0 even if they are on the allowlist or the fleet switch is on.
+    Otherwise: allowlist, then a promote write, then fleet, then a
+    never-sent new signup. See oneshot_cutover.py.
+    """
     if not oneshot_digest_enabled():
         return False
-    addr = _norm_email(email)
-    return addr in _narrow_allowlist(LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
+    try:
+        import oneshot_cutover
+        return bool(oneshot_cutover.cutover_live_for(
+            email, user=user, db=db))
+    except Exception as e:
+        print(f'[oneshot] cutover live-path fell back to allowlist: {e}')
+        addr = _norm_email(email)
+        return addr in _narrow_allowlist(
+            LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
 
 
 def in_shadow_allowlist(email):

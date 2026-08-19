@@ -464,6 +464,115 @@ class PostgresDatabase:
             cursor.execute("SELECT * FROM users WHERE is_active = 1")
             return [dict(row) for row in cursor.fetchall()]
 
+    def set_oneshot_live(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_live_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def clear_oneshot_live(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_live_at = NULL WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def set_oneshot_blocked(self, user_id: str, reason: str = None) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_blocked_at = CURRENT_TIMESTAMP, "
+                "oneshot_blocked_reason = %s, oneshot_live_at = NULL "
+                "WHERE id = %s",
+                ((reason or '')[:500], user_id),
+            )
+            return cursor.rowcount > 0
+
+    def clear_oneshot_blocked(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_blocked_at = NULL, "
+                "oneshot_blocked_reason = NULL WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def record_oneshot_grade(self, user_id: str, email: str, verdict: str,
+                             grade: dict = None) -> int:
+        import json as _json
+        grade = grade or {}
+        missed = grade.get('missed') or []
+        titles = [m.get('title') for m in missed if isinstance(m, dict)]
+        classes = grade.get('check_classes') or {}
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "INSERT INTO oneshot_cutover_grades "
+                "(user_id, email, verdict, pipeline_events, oneshot_events, "
+                " missed_kid_titles, check_classes, error, detail, promoted) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0) "
+                "RETURNING id",
+                (
+                    user_id, email, verdict,
+                    int(grade.get('pipeline_events') or 0),
+                    int(grade.get('oneshot_events') or 0),
+                    _json.dumps(titles)[:4000],
+                    _json.dumps(classes)[:1000],
+                    (grade.get('error') or '')[:500] or None,
+                    _json.dumps(grade, default=str)[:8000],
+                ),
+            )
+            row = cursor.fetchone()
+            cursor.execute(
+                "UPDATE users SET oneshot_graded_at = CURRENT_TIMESTAMP, "
+                "oneshot_grade = %s WHERE id = %s",
+                (verdict, user_id),
+            )
+            return int(row['id']) if row else 0
+
+    def mark_oneshot_grade_promoted(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE oneshot_cutover_grades SET promoted = 1 "
+                "WHERE id = ("
+                "  SELECT id FROM oneshot_cutover_grades "
+                "   WHERE user_id = %s ORDER BY graded_at DESC, id DESC "
+                "   LIMIT 1)",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_latest_oneshot_grade(self, user_id: str) -> Optional[Dict]:
+        if not user_id:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_grades "
+                "WHERE user_id = %s ORDER BY graded_at DESC, id DESC LIMIT 1",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_active_households(self) -> List[Dict]:
         """Return all active households (is_active=1 or NULL)."""
         with self._connection() as conn:
