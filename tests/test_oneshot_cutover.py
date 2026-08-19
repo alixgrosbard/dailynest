@@ -706,6 +706,34 @@ def test_engine_fail_closed_on_brief_error():
     db.add_action_item.assert_not_called()
 
 
+def test_run_oneshot_digest_reuses_graded_parsed_without_a_second_model_call():
+    db = _cutover_db()
+    client = MagicMock()
+    graded = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack',
+             'gmail_id': 'm1'},
+        ],
+        'action_items': [
+            {'task': 'RSVP to picture day', 'deadline': '2026-08-20',
+             'child': 'Jack', 'gmail_id': 'm1'},
+        ],
+        '_check_flags': [],
+        '_email_count': 3,
+    }
+    result = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, parsed=graded, client=client,
+        check=True, first_double_check=True, as_of='2026-08-14')
+    assert 'error' not in result
+    client.messages.create.assert_not_called()
+    db.add_pending_event.assert_called()
+    db.add_action_item.assert_called()
+    titles = [e['title'] for e in result['events']]
+    assert 'Picture day' in titles
+    tasks = [a['task'] for a in result['action_items']]
+    assert 'RSVP to picture day' in tasks
+
+
 def test_shorten_oneshot_line_cuts_run_on_at_a_break():
     long_title = (
         'Complete student enrollment form via parent portal '

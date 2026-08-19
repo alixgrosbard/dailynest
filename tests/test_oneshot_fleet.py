@@ -372,6 +372,8 @@ def test_admin_cutover_route_registered():
     assert 'user_on_live_path(user_email, user=user, db=db)' in main_src
     assert 'should_dual_trial_new_user' in main_src
     assert 'run_new_user_dual_trial' in main_src
+    assert 'graded=_dual.get(\'oneshot_result\')' in main_src
+    assert 'clamp_admin_wave_limit' in src
 
 
 def test_named_extra_makes_2_0_better():
@@ -621,6 +623,51 @@ def test_recent_hold_does_not_eat_tomorrows_slot(temp_db, monkeypatch):
     emails2 = [p['email'] for p in oneshot_cutover.plan_wave(
         temp_db, limit=10, today=later)]
     assert 'stuck@example.com' in emails2
+
+
+def test_paused_family_is_not_in_todays_wave(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    paused = temp_db.create_user('away@example.com', 'g-away', 'Away')
+    nxt = temp_db.create_user('next@example.com', 'g-next', 'Next')
+    _mark_sent(temp_db, paused)
+    _mark_sent(temp_db, nxt)
+    temp_db.set_pause_until(paused, '2026-08-25')
+    emails = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, today=oneshot_cutover.date(2026, 8, 19))]
+    assert 'away@example.com' not in emails
+    assert 'next@example.com' in emails
+
+
+def test_admin_wave_limit_is_capped():
+    assert oneshot_cutover.clamp_admin_wave_limit('999') == 12
+    assert oneshot_cutover.clamp_admin_wave_limit('0') == 1
+    assert oneshot_cutover.clamp_admin_wave_limit('nope') == oneshot_cutover.wave_size()
+    assert oneshot_cutover.clamp_admin_wave_limit(None) == oneshot_cutover.wave_size()
+
+
+def test_wave_crash_still_emails(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    uid = temp_db.create_user('ann@example.com', 'g-ann', 'Ann')
+    _mark_sent(temp_db, uid)
+
+    def boom(*_a, **_k):
+        raise RuntimeError('grader exploded')
+
+    captured = {}
+
+    def capture(summary, **_kw):
+        captured['summary'] = summary
+
+    monkeypatch.setattr(oneshot_cutover, 'execute_wave', boom)
+    monkeypatch.setattr(oneshot_cutover, '_notify_wave', capture)
+    out = oneshot_cutover.process_cutover_waves(
+        db=temp_db, today=oneshot_cutover.date(2026, 8, 19), notify=True)
+    assert out['skipped'] == 'crashed'
+    assert captured['summary']['skipped'] == 'crashed'
+    subject, body = oneshot_cutover.compose_daily_report(
+        out, today=oneshot_cutover.date(2026, 8, 19))
+    assert 'crashed' in subject.lower()
+    assert 'grader exploded' in body
 
 
 def test_daily_email_calls_out_inconclusive():

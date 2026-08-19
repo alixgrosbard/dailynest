@@ -4942,9 +4942,10 @@ class Database:
             return dict(row) if row else {}
 
     def _upsert_oneshot_cutover_state(self, **fields) -> bool:
+        from datetime import timezone
         cols = {k: v for k, v in fields.items() if k in (
             'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
-        cols['updated_at'] = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        cols['updated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -4957,8 +4958,9 @@ class Database:
             return cursor.rowcount > 0
 
     def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
+        from datetime import timezone
         return self._upsert_oneshot_cutover_state(
-            halted_at=datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+            halted_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
             halt_reason=(reason or '')[:500],
         )
 
@@ -4967,7 +4969,8 @@ class Database:
             halted_at=None, halt_reason=None)
 
     def stamp_oneshot_cutover_wave(self) -> bool:
-        now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        from datetime import timezone
+        now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
         return self._upsert_oneshot_cutover_state(
             last_wave_at=now, last_report_at=now)
 

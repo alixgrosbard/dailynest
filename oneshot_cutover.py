@@ -12,7 +12,8 @@ How it works, in plain words:
 4. Pace is set to finish by 2 September 2026 unless a quality halt fires
    (too many real misses in one day). Halt stays until you unhalt.
 5. New families get both briefings in the background on their first
-   letter. They start on 2.0 unless 1.0 is clearly better.
+   letter. They start on 2.0 unless 1.0 is clearly better. The letter
+   that ships is the 2.0 we already graded.
 6. You get a plain-language email every day: who moved, why, when,
    and whether 2.0 is actually beating 1.0.
 7. `ONESHOT_FLEET_ENABLED` is the last-resort everyone-left switch.
@@ -96,6 +97,17 @@ def wave_size():
     except (TypeError, ValueError):
         return DEFAULT_WAVE_SIZE
     return max(1, min(n, 25))
+
+
+def clamp_admin_wave_limit(limit):
+    """Admin `limit=` cannot ask the one web worker to grade the fleet."""
+    if limit is None or limit == '':
+        return wave_size()
+    try:
+        n = int(limit)
+    except (TypeError, ValueError):
+        return wave_size()
+    return max(1, min(n, MAX_DAILY_QUOTA))
 
 
 def _now_iso():
@@ -494,7 +506,7 @@ def _recently_failed_grade(user, today=None):
     return (today - graded).days < HOLD_RETRY_DAYS
 
 
-def _gradeable(user):
+def _gradeable(user, today=None):
     if not user or not user.get('is_active', 1):
         return False
     if _row_blocked(user):
@@ -504,7 +516,11 @@ def _gradeable(user):
     pause = user.get('pause_until')
     if pause:
         try:
-            if str(pause)[:10] >= _today_iso():
+            if isinstance(today, date):
+                today_s = today.isoformat()
+            else:
+                today_s = today or _today_iso()
+            if str(pause)[:10] >= str(today_s)[:10]:
                 return False
         except Exception:
             pass
@@ -528,7 +544,7 @@ def plan_wave(db, limit=None, today=None, skip_recent=True):
     for user in sorted(users, key=lambda u: (
             u.get('created_at') or '', u.get('email') or '')):
         email = oneshot_digest._norm_email(user.get('email'))
-        if not email or not _gradeable(user):
+        if not email or not _gradeable(user, today=today):
             continue
         if cutover_live_for(email, user=user, db=db):
             continue
@@ -775,14 +791,16 @@ def pending_count(db):
     return len(plan_wave(db, limit=10000, skip_recent=False))
 
 
-def daily_quota(db, today=None):
+def daily_quota(db, today=None, n=None):
     """How many families to grade today so we finish by 2 September.
 
     At least 1 if anyone is waiting. Cap so one web worker does not melt.
     After the deadline, keep grinding at the cap until the list is empty
-    or a quality halt fires.
+    or a quality halt fires. Pass `n=` when the caller already counted
+    so we do not walk every active user twice.
     """
-    n = pending_count(db)
+    if n is None:
+        n = pending_count(db)
     if n == 0:
         return 0
     left = days_until_deadline(today)
@@ -847,7 +865,7 @@ def process_cutover_waves(db=None, today=None, notify=True, spawn_scan=True,
         db = Database()
     today = today or date.today()
     remaining_before = pending_count(db)
-    quota = daily_quota(db, today=today)
+    quota = daily_quota(db, today=today, n=remaining_before)
     halted = cutover_halted(db)
     summary = {
         'n': 0, 'passed': 0, 'held': 0, 'failed': 0, 'promoted': 0,
@@ -860,23 +878,34 @@ def process_cutover_waves(db=None, today=None, notify=True, spawn_scan=True,
     elif quota <= 0:
         summary['skipped'] = 'caught_up'
     else:
-        summary = execute_wave(
-            db, limit=quota, promote_passes=True, grade_fn=grade_fn,
-            notify=False, spawn_scan=spawn_scan, today=today)
-        halt, why = should_halt_wave(summary)
-        if halt and hasattr(db, 'set_oneshot_cutover_halt'):
-            persisted = False
-            try:
-                persisted = bool(db.set_oneshot_cutover_halt(why))
-            except Exception as e:
-                print(f'[cutover] halt persist failed: {e}')
-            if persisted:
-                halted = True
-                summary['halted'] = True
-                summary['halt_reason'] = why
-            else:
-                summary['halt_persist_failed'] = True
-                print('[cutover] halt did not persist; tomorrow will still run')
+        try:
+            summary = execute_wave(
+                db, limit=quota, promote_passes=True, grade_fn=grade_fn,
+                notify=False, spawn_scan=spawn_scan, today=today)
+            halt, why = should_halt_wave(summary)
+            if halt and hasattr(db, 'set_oneshot_cutover_halt'):
+                persisted = False
+                try:
+                    persisted = bool(db.set_oneshot_cutover_halt(why))
+                except Exception as e:
+                    print(f'[cutover] halt persist failed: {e}')
+                if persisted:
+                    halted = True
+                    summary['halted'] = True
+                    summary['halt_reason'] = why
+                else:
+                    summary['halt_persist_failed'] = True
+                    print('[cutover] halt did not persist; tomorrow will still run')
+        except Exception as e:
+            print(f'[cutover] wave crashed: {e}')
+            summary = {
+                'n': 0, 'passed': 0, 'held': 0, 'failed': 0, 'promoted': 0,
+                'oneshot_better': 0, 'tied': 0, 'pipeline_better': 0,
+                'pipeline_significantly_better': 0, 'inconclusive': 0,
+                'results': [],
+                'skipped': 'crashed',
+                'error': '%s: %s' % (type(e).__name__, e),
+            }
     remaining = pending_count(db)
     summary['quota'] = quota
     summary['remaining'] = remaining
@@ -946,6 +975,8 @@ def compose_daily_report(summary, today=None, remaining=None, days_left=None,
         subject = 'Digest 2.0 today: I stopped. %d families still waiting' % remaining
     elif summary.get('skipped') == 'caught_up':
         subject = 'Digest 2.0 today: everyone who can move, has'
+    elif summary.get('skipped') == 'crashed':
+        subject = 'Digest 2.0 today: the overnight check crashed'
     elif moved:
         subject = 'Digest 2.0 today: %d %s moved, %d to go' % (
             moved, 'family' if moved == 1 else 'families', remaining)
@@ -956,6 +987,12 @@ def compose_daily_report(summary, today=None, remaining=None, days_left=None,
         'Digest 2.0 today — %s' % date_label,
         '',
     ]
+    if summary.get('skipped') == 'crashed':
+        lines.extend([
+            'The overnight check crashed before it finished. Nobody moved.',
+            (summary.get('error') or 'unknown error'),
+            '',
+        ])
     results = summary.get('results') or []
     moved_rows = [r for r in results if r.get('promoted')]
     stayed = [r for r in results if not r.get('promoted')]

@@ -635,9 +635,11 @@ def _finalize_digest_job(db, job_id, cleanup=False):
 
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
-                             recipient_emails, config):
+                             recipient_emails, config, graded=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
-    promoters, and B4.x. Fail-closed: AI down → no send, founder alert."""
+    promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
+    Pass `graded=` to ship a briefing we already scored (new-user dual
+    trial) instead of writing 2.0 a second time on a different inbox slice."""
     import oneshot_digest
     from auth import get_user_credentials
 
@@ -660,7 +662,9 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
 
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
-        caller_prefix='oneshot_digest', first_double_check=True)
+        caller_prefix='oneshot_digest',
+        first_double_check=graded is None,
+        parsed=graded)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
@@ -2207,7 +2211,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     print(f"[Digest] dual trial picked 2.0 for {user_email}")
                     return _run_oneshot_live_digest(
                         db, user, user_id, user_email, job_id,
-                        recipient_emails, config)
+                        recipient_emails, config,
+                        graded=_dual.get('oneshot_result'))
                 _dual_parsed = _dual.get('pipeline_parsed')
                 print(
                     f"[Digest] dual trial kept 1.0 for {user_email}: "

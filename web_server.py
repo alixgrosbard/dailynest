@@ -22466,11 +22466,8 @@ def admin_oneshot_cutover():
         return user, None
 
     if request.args.get('wave') == '1':
-        limit = request.args.get('limit')
-        try:
-            limit = int(limit) if limit else oneshot_cutover.wave_size()
-        except (TypeError, ValueError):
-            limit = oneshot_cutover.wave_size()
+        limit = oneshot_cutover.clamp_admin_wave_limit(
+            request.args.get('limit'))
         planned = oneshot_cutover.plan_wave(db, limit=limit)
         if not execute:
             action = {
