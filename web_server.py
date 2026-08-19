@@ -95,6 +95,22 @@ def _csrf_token_valid(submitted: str) -> bool:
 app.jinja_env.globals['csrf_token'] = _get_csrf_token
 
 
+def _queue_gads_event(name: str) -> None:
+    """Queue a Google Ads conversion for the next HTML page render.
+
+    templates/base.html pops session['gads_events'] and fires the matching
+    gtag conversion once, so a refresh cannot double-count. Allowed names:
+    'purchase' (Stripe checkout confirmation) and 'lead' (lead-form
+    thank-you or new-account signup). Unknown names are ignored.
+    """
+    if name not in ('purchase', 'lead'):
+        return
+    queued = list(session.get('gads_events') or [])
+    if name not in queued:
+        queued.append(name)
+    session['gads_events'] = queued
+
+
 # Reject HTTP methods that proxies use to fingerprint the stack.
 @app.before_request
 def _reject_trace_methods():
@@ -1214,6 +1230,51 @@ def _start_scheduler():
         )
         print("[Scheduler] Morning QA report started (daily 10:45 UTC; send gated on MORNING_REPORT_ENABLED)")
 
+        # Digest 2.0 scoreboard — after the 7am ET wave (11:00 UTC in
+        # August), so the report can say who actually got a briefing.
+        # Reporter only. Gated on ONESHOT_QA_REPORT_ENABLED (default OFF).
+        def _oneshot_qa_tick():
+            try:
+                from oneshot_qa import (
+                    oneshot_qa_report_enabled, send_oneshot_qa_report)
+                if not oneshot_qa_report_enabled():
+                    print("[Scheduler] 2.0 scoreboard skipped "
+                          "(ONESHOT_QA_REPORT_ENABLED off)")
+                    return
+                result = send_oneshot_qa_report(Database())
+                print(f"[Scheduler] 2.0 scoreboard sent: "
+                      f"{(result or {}).get('subject')}")
+            except Exception as _e:
+                print(f"[Scheduler] 2.0 scoreboard failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_oneshot_qa_tick, 'oneshot_qa_report'),
+            trigger=CronTrigger(hour=12, minute=15, timezone=pytz.utc),
+            id='oneshot_qa_report',
+            name='Digest 2.0 daily scoreboard (sent / held / needs you)',
+            replace_existing=True,
+        )
+        print("[Scheduler] Digest 2.0 scoreboard started "
+              "(daily 12:15 UTC; send gated on ONESHOT_QA_REPORT_ENABLED)")
+
+        def _oneshot_cutover_wave_tick():
+            try:
+                from oneshot_cutover import process_cutover_waves
+                result = process_cutover_waves()
+                print(f"[Scheduler] 2.0 cutover wave: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] 2.0 cutover wave failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_oneshot_cutover_wave_tick, 'oneshot_cutover_wave'),
+            trigger=CronTrigger(hour=5, minute=0, timezone=pytz.utc),
+            id='oneshot_cutover_wave',
+            name='Digest 2.0 grade-then-promote wave',
+            replace_existing=True,
+        )
+        print("[Scheduler] Digest 2.0 cutover wave started "
+              "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -1959,6 +2020,10 @@ def mothers_day_lead():
     # a briefing CTA on this same browser without re-typing email.
     session['demo_funnel_email'] = email
     session['demo_funnel_lead_id'] = lead_id
+    # Google Ads Lead: this render IS the thank-you page. Queue before
+    # render so base.html fires it once on this response, not on the
+    # capture-form GET and not on a later refresh.
+    _queue_gads_event('lead')
     return render_template('mothers_day.html', submitted=True, lead_email=email)
 
 
@@ -3480,6 +3545,10 @@ def auth_callback():
             # latency. The route stays alive for direct links and rollback;
             # it is simply no longer the front door.
             flash('Welcome! A few quick questions and your first digest is on its way.', 'success')
+            # Google Ads Lead: homepage ads have no email form. Connecting
+            # Gmail and landing here is the signup-success moment. Returning
+            # logins do not take this branch.
+            _queue_gads_event('lead')
             resp = redirect(url_for('onboard_children'))
         elif not result['onboarding_complete']:
             flash('Welcome back! Let\'s finish setting up your account.', 'success')
@@ -5840,16 +5909,20 @@ def coming_up_correct_attribution(item_kind, item_id):
         if from_kid == new_child:
             return {'changed': False, 'reason': 'already this kid'}, 200
 
-        # Apply the UPDATE
+        # Apply the UPDATE. kid_write_source='user': this is the parent's
+        # own tap, and the door-kid restamp sweep must never undo it
+        # (0027 lesson, Alembic 0034).
         if item_kind == 'event':
             cur.execute(
-                "UPDATE pending_events SET child_name = ? "
+                "UPDATE pending_events SET child_name = ?, "
+                "kid_write_source = 'user' "
                 "WHERE event_id = ? AND user_id = ?",
                 (new_child, item_id, user_id),
             )
         else:
             cur.execute(
-                "UPDATE action_items SET child_name = ? "
+                "UPDATE action_items SET child_name = ?, "
+                "kid_write_source = 'user' "
                 "WHERE item_id = ? AND user_id = ?",
                 (new_child, item_id, user_id),
             )
@@ -5904,10 +5977,21 @@ def coming_up_edit(item_kind, item_id):
             return redirect(url_for('dashboard'))
         with db._connection() as conn:
             cur = conn.cursor()
+            # A DELIBERATE kid change stamps kid_write_source='user' so the
+            # door-kid restamp sweep never undoes it (0027 lesson, Alembic
+            # 0034). A title-only save leaves the stamp alone — re-saving
+            # the form must not freeze a machine guess as hers.
             cur.execute(
-                """UPDATE pending_events
+                "SELECT child_name FROM pending_events "
+                "WHERE event_id = ? AND user_id = ?", (item_id, user_id))
+            _prior = cur.fetchone()
+            _kid_changed = _prior is not None and (
+                (_prior[0] or '') != (child_name or ''))
+            _stamp_sql = ", kid_write_source = 'user'" if _kid_changed else ""
+            cur.execute(
+                f"""UPDATE pending_events
                    SET title = ?, start_time = ?, end_time = ?,
-                       child_name = ?, all_day = ?
+                       child_name = ?, all_day = ?{_stamp_sql}
                    WHERE event_id = ? AND user_id = ?""",
                 (title, start_time, end_time, child_name, all_day, item_id, user_id)
             )
@@ -5922,9 +6006,17 @@ def coming_up_edit(item_kind, item_id):
             return redirect(url_for('dashboard'))
         with db._connection() as conn:
             cur = conn.cursor()
+            # Same deliberate-change stamp as the event branch above.
             cur.execute(
-                """UPDATE action_items
-                   SET task = ?, deadline = ?, child_name = ?
+                "SELECT child_name FROM action_items "
+                "WHERE item_id = ? AND user_id = ?", (item_id, user_id))
+            _prior = cur.fetchone()
+            _kid_changed = _prior is not None and (
+                (_prior[0] or '') != (child_name or ''))
+            _stamp_sql = ", kid_write_source = 'user'" if _kid_changed else ""
+            cur.execute(
+                f"""UPDATE action_items
+                   SET task = ?, deadline = ?, child_name = ?{_stamp_sql}
                    WHERE item_id = ? AND user_id = ?""",
                 (task, deadline, child_name, item_id, user_id)
             )
@@ -7866,6 +7958,11 @@ def signup_start():
           f"(cohort={session.get('signup_cohort') or 'none'}, "
           f"utm_source={session.get('utm_source') or 'organic'})")
     _begin_signup_session(user_id, email)
+    # Google Ads Lead: /start is the email-form front door (Instagram
+    # in-app browser). Fire on the next page, after the account exists,
+    # not on the submit click. Existing / claimed addresses above never
+    # reach here.
+    _queue_gads_event('lead')
     return redirect(url_for('onboard_children'))
 
 
@@ -9333,6 +9430,10 @@ def billing_success():
         if session_id else 'StartTrial'
     )
     session['fb_events'] = ['CompleteRegistration', start_trial_event]
+    # Google Ads purchase: Stripe just confirmed. This route redirects, so
+    # the conversion fires on the dashboard page that actually loads — not
+    # on the checkout button click.
+    _queue_gads_event('purchase')
     return redirect(url_for('dashboard', first_digest='1'))
 
 
@@ -11536,11 +11637,12 @@ def track_click_route():
     # Sanitize next: relative path, any dailynest.io subdomain, or one
     # of a tight allowlist of trusted external destinations. The external
     # allowlist exists because + Calendar clicks (affordance
-    # 'add_to_calendar') redirect to calendar.google.com — Google's URL,
-    # which we can't host. Anything outside the allowlist falls through
+    # 'add_to_calendar') redirect to calendar.google.com, and See email
+    # falls back to a mail.google.com search when we have a subject but
+    # no Gmail id. Anything outside the allowlist falls through
     # to /dashboard so a leaked /track link can't be repurposed as an
     # open redirector to attacker-controlled hosts.
-    TRACK_EXTERNAL_HOSTS = ('calendar.google.com',)
+    TRACK_EXTERNAL_HOSTS = ('calendar.google.com', 'mail.google.com')
     safe_next = '/dashboard'
     if next_url:
         from urllib.parse import urlparse
@@ -21901,10 +22003,20 @@ def admin_test_recap():
     for it in parsed.get('items_to_bring', []):
         it.setdefault('_done_url', '#')
 
-    # Render via the v2 layout (live for all users).
+    # Render via the v2 layout (live for all users). 2.0 accounts get
+    # the 7am letter even on this preview path — forgetting the format
+    # stamp here is how test sends used to drift.
     from digest_sender import DigestSender
     sender = DigestSender(None, request.url_root.rstrip('/'), db, user_id=user_id)
     sender._use_v2_layout = True
+    try:
+        import oneshot_digest as _oneshot
+        if _oneshot.user_on_live_path(target_email):
+            from oneshot_format import stamp_live_format
+            sender._oneshot_path = True
+            stamp_live_format(sender)
+    except Exception as _oneshot_fmt_e:
+        print(f"[test-recap] 2.0 format stamp skipped: {_oneshot_fmt_e}")
     try:
         digest_html = sender._generate_html_v2(parsed, len(emails))
     except Exception as e:
@@ -22024,14 +22136,10 @@ def admin_oneshot_preview():
         for it in parsed.get('items_to_bring', []):
             it.setdefault('_done_url', '#')
 
-        from digest_sender import DigestSender
-        sender = DigestSender(None, request.url_root.rstrip('/'), db,
-                              user_id=user_id)
-        sender._use_v2_layout = True
-        sender._v2_skip_survey_card = True
         try:
-            digest_html = sender._generate_html_v2(
-                parsed, parsed.get('_email_count', 0))
+            digest_html, _text, _subj = oneshot_digest.render_oneshot_html(
+                db, user_id, parsed,
+                base_url=request.url_root.rstrip('/'))
         except Exception as e:
             import traceback
             return (f"<pre>Render error: {e}\n\n"
@@ -22266,21 +22374,26 @@ def admin_oneshot_deep_scan():
         return {'error': 'not found'}, 404
 
     import oneshot_digest
+    db = Database()
     raw = (request.args.get('user') or '').strip().lower()
     if not raw:
         return {'error': "missing 'user' (email or all)"}, 400
     if raw == 'all':
-        wanted = sorted(oneshot_digest.LIVE_ALLOWLIST)
+        try:
+            import oneshot_cutover
+            wanted = oneshot_cutover.live_emails(db=db)
+        except Exception:
+            wanted = sorted(oneshot_digest.LIVE_ALLOWLIST)
     else:
         wanted = [raw]
 
     execute = request.args.get('execute', '') == '1'
     force = request.args.get('force', '') == '1'
-    db = Database()
     planned = []
     for em in wanted:
         user = db.get_user_by_email(em)
-        live = bool(user) and oneshot_digest.user_on_live_path(em)
+        live = bool(user) and oneshot_digest.user_on_live_path(
+            em, user=user, db=db)
         planned.append({
             'email': em,
             'user_id': user['id'] if user else None,
@@ -22315,6 +22428,265 @@ def admin_oneshot_deep_scan():
         'the morning send is not held'
     )
     return jsonify(payload)
+
+
+@app.route('/admin/oneshot-cutover')
+def admin_oneshot_cutover():
+    """Move families onto Digest 2.0: board, grade, promote, park.
+
+    Usage:
+      /admin/oneshot-cutover?key=...
+      /admin/oneshot-cutover?key=...&json=1
+      /admin/oneshot-cutover?key=...&wave=1              dry next cohort
+      /admin/oneshot-cutover?key=...&wave=1&execute=1    grade + promote passes
+      /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
+      /admin/oneshot-cutover?key=...&promote=EMAIL&execute=1
+      /admin/oneshot-cutover?key=...&rollback=EMAIL&execute=1&reason=...
+      /admin/oneshot-cutover?key=...&unpark=EMAIL&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import oneshot_cutover
+    import oneshot_digest
+    db = Database()
+    execute = request.args.get('execute', '') == '1'
+    want_json = request.args.get('json', '') == '1'
+    key_q = html.escape(admin_key)
+    action = None
+
+    def _user_or_400(raw):
+        em = (raw or '').strip().lower()
+        if not em:
+            return None, ({'error': 'missing email'}, 400)
+        user = db.get_user_by_email(em)
+        if not user:
+            return None, ({'error': 'no account for %s' % em}, 404)
+        return user, None
+
+    if request.args.get('wave') == '1':
+        limit = oneshot_cutover.clamp_admin_wave_limit(
+            request.args.get('limit'))
+        planned = oneshot_cutover.plan_wave(db, limit=limit)
+        if not execute:
+            action = {
+                'action': 'wave',
+                'execute': False,
+                'planned': planned,
+                'note': 'dry — add &execute=1 to grade this group and move the ones that pass',
+            }
+        else:
+            action = {
+                'action': 'wave',
+                'execute': True,
+                **oneshot_cutover.spawn_wave(db, limit=limit, promote_passes=True),
+                'planned': planned,
+                'note': 'grading in the background. Refresh in a few minutes.',
+            }
+    elif request.args.get('grade'):
+        user, err = _user_or_400(request.args.get('grade'))
+        if err:
+            return err[0], err[1]
+        if not execute:
+            action = {
+                'action': 'grade',
+                'execute': False,
+                'email': user['email'],
+                'note': 'dry — add &execute=1 to run a 2.0 copy and score it',
+            }
+        else:
+            grade = oneshot_cutover.grade_user(db, user)
+            action = {'action': 'grade', 'execute': True, 'grade': grade}
+    elif request.args.get('promote'):
+        user, err = _user_or_400(request.args.get('promote'))
+        if err:
+            return err[0], err[1]
+        if not execute:
+            action = {
+                'action': 'promote',
+                'execute': False,
+                'email': user['email'],
+                'note': 'dry — add &execute=1 to put them on 2.0 tomorrow, even if they have not passed',
+            }
+        else:
+            action = {
+                'action': 'promote',
+                'execute': True,
+                **oneshot_cutover.promote_user(db, user, reason='admin'),
+            }
+    elif request.args.get('rollback'):
+        user, err = _user_or_400(request.args.get('rollback'))
+        if err:
+            return err[0], err[1]
+        reason = (request.args.get('reason') or '').strip()
+        if not execute:
+            action = {
+                'action': 'rollback',
+                'execute': False,
+                'email': user['email'],
+                'note': 'dry — add &execute=1 to put them back on the old briefing',
+            }
+        else:
+            action = {
+                'action': 'rollback',
+                'execute': True,
+                **oneshot_cutover.park_user(db, user, reason=reason),
+            }
+    elif request.args.get('unpark'):
+        user, err = _user_or_400(request.args.get('unpark'))
+        if err:
+            return err[0], err[1]
+        if not execute:
+            action = {
+                'action': 'unpark',
+                'execute': False,
+                'email': user['email'],
+            }
+        else:
+            action = {
+                'action': 'unpark',
+                'execute': True,
+                **oneshot_cutover.unpark_user(db, user),
+            }
+    elif request.args.get('unhalt') == '1':
+        if not execute:
+            action = {
+                'action': 'unhalt',
+                'execute': False,
+                'note': 'dry — add &execute=1 to start the daily move again',
+            }
+        else:
+            db.clear_oneshot_cutover_halt()
+            action = {
+                'action': 'unhalt',
+                'execute': True,
+                'note': 'Daily move is on again. Next 05:00 UTC wave will run.',
+            }
+
+    rows = oneshot_cutover.board_rows(db)
+    counts = oneshot_cutover.board_counts(rows)
+    payload = {
+        'engine_on': oneshot_digest.oneshot_digest_enabled(),
+        'fleet_on': oneshot_cutover.oneshot_fleet_enabled(),
+        'new_signups_on': oneshot_cutover.oneshot_new_signups_enabled(),
+        'waves_on': oneshot_cutover.oneshot_cutover_waves_enabled(),
+        'wave_status': oneshot_cutover.wave_status(),
+        'halted': oneshot_cutover.cutover_halted(db),
+        'halt_reason': oneshot_cutover.halt_reason(db),
+        'remaining': oneshot_cutover.pending_count(db),
+        'days_left': oneshot_cutover.days_until_deadline(),
+        'quota': oneshot_cutover.daily_quota(db),
+        'deadline': oneshot_cutover.FLEET_DEADLINE.isoformat(),
+        'counts': counts,
+        'rows': rows,
+        'action': action,
+    }
+    if want_json:
+        return jsonify(payload)
+
+    def _esc(val):
+        return html.escape('' if val is None else str(val))
+
+    status_label = {
+        'live_allowlist': 'On 2.0 (friendly)',
+        'live_promoted': 'On 2.0 (moved)',
+        'live_fleet': 'On 2.0 (fleet)',
+        'ready': 'Passed — can move',
+        'hold': 'Hold — you look',
+        'fail': 'Failed — a kid item was missing',
+        'pending': 'Not checked yet',
+        'parked': 'Parked on the old briefing',
+    }
+    table_rows = []
+    for row in rows:
+        em = _esc(row['email'])
+        st = _esc(status_label.get(row['status'], row['status']))
+        links = (
+            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;grade={em}'
+            f'&amp;execute=1">check</a> · '
+            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;promote={em}'
+            f'&amp;execute=1">move</a> · '
+            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;rollback={em}'
+            f'&amp;execute=1">park</a>'
+        )
+        if row['parked']:
+            links = (
+                f'<a href="/admin/oneshot-cutover?key={key_q}&amp;unpark={em}'
+                f'&amp;execute=1">unpark</a>'
+            )
+        table_rows.append(
+            f'<tr><td>{_esc(row["name"])}</td><td>{em}</td>'
+            f'<td>{st}</td><td>{_esc(row.get("grade") or "")}</td>'
+            f'<td>{_esc(row.get("blocked_reason") or "")}</td>'
+            f'<td>{links}</td></tr>'
+        )
+    table = ('<p class="note">No active families.</p>' if not table_rows else
+             '<table><thead><tr><th>name</th><th>email</th><th>where they are</th>'
+             '<th>last check</th><th>park reason</th><th></th></tr></thead><tbody>'
+             + ''.join(table_rows) + '</tbody></table>')
+    engine = 'on' if payload['engine_on'] else 'off'
+    fleet = 'on' if payload['fleet_on'] else 'off'
+    waves = 'on' if payload['waves_on'] else 'off'
+    halt_note = ''
+    if payload.get('halted'):
+        halt_note = (
+            '<p class="note"><b>I stopped the daily move.</b> '
+            + _esc(payload.get('halt_reason') or 'A quality check failed.')
+            + f' <a href="/admin/oneshot-cutover?key={key_q}&amp;unhalt=1'
+            '&amp;execute=1">start again</a>.</p>'
+        )
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Digest 2.0 cutover</title>
+<style>
+body {{ font-family: Nunito, Arial, sans-serif; background: #FDF8F3;
+       color: #1A1A1F; margin: 0; padding: 24px; }}
+h1 {{ font-family: Fraunces, Georgia, serif; font-weight: 500; }}
+h1 em {{ font-style: italic; color: #4A7AE5; }}
+a {{ color: #4A7AE5; }}
+table {{ border-collapse: collapse; width: 100%; background: #fff;
+         border: 1px solid #E4DCD0; border-radius: 12px; }}
+th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #E4DCD0;
+          font-size: 13px; vertical-align: top; }}
+th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: #E8726A; }}
+.note {{ color: #5C5854; font-size: 14px; max-width: 720px; }}
+.counts {{ display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }}
+.counts div {{ background: #fff; border: 1px solid #E4DCD0; border-radius: 12px;
+               padding: 12px 16px; min-width: 88px; }}
+.counts b {{ display: block; font-size: 22px; font-family: Fraunces, Georgia, serif; }}
+</style></head><body>
+<h1>Digest 2.0 <em>cutover</em></h1>
+<p class="note">The big switch is <b>{engine}</b>. Daily move is <b>{waves}</b>.
+Fleet (everyone except parked, no check) is <b>{fleet}</b>. Every day I check
+a group against the old briefing. If 2.0 dropped a real kid item, they stay
+put. A pass moves them. New families get both letters on signup and start
+on 2.0 unless the old one is clearly better. Target: everyone by September 2
+({payload['days_left']} days left, {payload['remaining']} waiting, today&rsquo;s
+group is {payload['quota']}). You get a plain email each day.</p>
+{halt_note}
+{(''.join(['<p class="note"><b>Just now:</b> ', _esc((action or {}).get('note') or (action or {}).get('action')), '</p>']) if action else '')}
+<div class="counts">
+<div><b>{counts['live']}</b> on 2.0</div>
+<div><b>{counts['ready']}</b> ready</div>
+<div><b>{counts['hold']}</b> hold</div>
+<div><b>{counts['fail']}</b> failed</div>
+<div><b>{counts['pending']}</b> not checked</div>
+<div><b>{counts['parked']}</b> parked</div>
+</div>
+<p class="note">
+<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1">preview next group</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;execute=1">
+check the next group and move the ones that pass</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;json=1">json</a>
+</p>
+{table}
+</body></html>"""
+    return page
 
 
 def _admin_key_or_404():
@@ -26010,6 +26382,84 @@ def admin_qa_morning_report():
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
+
+
+@app.route('/admin/oneshot-qa')
+def admin_oneshot_qa():
+    """Digest 2.0 daily scoreboard (see oneshot_qa.py).
+
+    Who on the 2.0 roster sent, who was held for a REALLY broken letter,
+    who is still waiting on their send time. Auto-hid junk is a count.
+    Does not dump the nightly spot-check or NEEDS_FOUNDER.md.
+
+    Default (dry): JSON preview, never emails.
+    Pass &send=1 to email NOTIFY_EMAIL. The scheduled 12:15 UTC send is
+    gated on ONESHOT_QA_REPORT_ENABLED; this &send=1 is the manual hatch
+    and is NOT gated on that flag.
+
+    Usage: /admin/oneshot-qa?key=...        (dry JSON preview)
+           /admin/oneshot-qa?key=...&send=1 (email it now)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    from oneshot_qa import build_oneshot_qa_report
+
+    try:
+        subject, html, text = build_oneshot_qa_report(Database())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    if request.args.get('send') in ('1', 'true', 'yes'):
+        try:
+            from email_service import send_email
+            to = (os.environ.get('NOTIFY_EMAIL')
+                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
+            send_email(to, subject, html, text_body=text)
+            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+        except Exception as e:
+            return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    return {'status': 'ok', 'subject': subject, 'text': text}, 200
+
+
+@app.route('/admin/left-out')
+def admin_left_out():
+    """Quality OS: recorded hides by reason. Read-only.
+
+    /admin/left-out?key=...&user=EMAIL&days=N
+    Includes marketing_sender (the footer query does not). Says on
+    the page that this is recorded hides only — not everything 2.0
+    declined.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    if not email or email == 'all':
+        return {
+            'error': 'pass user=<email>. Fleet roll-up is not in this slice.',
+        }, 400
+    try:
+        days = max(1, min(int(request.args.get('days') or 2), 30))
+    except (TypeError, ValueError):
+        days = 2
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': 'user not found'}, 404
+    from datetime import datetime, timedelta, timezone
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+        '%Y-%m-%dT%H:%M:%S')
+    hidden = db.get_hidden_items_for_user_since(
+        user['id'], since, include_marketing=True)
+    import quality_os
+    return quality_os.left_out_report(hidden, days=days, email=email), 200
 
 
 @app.route('/admin/forget-emails')
@@ -31606,6 +32056,231 @@ def admin_clue_cleanup():
     }), 200
 
 
+def _door_kid_restamp_one_user(db, uid: str, email: str, execute: bool) -> dict:
+    """Run the clue door over ONE user's stored rows. Returns the diff.
+
+    Same door as parse time (clue_attribution.apply_to_item + teacher-memory
+    quotes for the row's full sender address). Skips kid_write_source='user'
+    rows — a parent's own fix is never touched. Skips rows where the door
+    would not change the stored name. Execute writes child_name +
+    door_kid_source + kid_write_source='machine' in one UPDATE scoped to
+    that row id."""
+    import sqlite3 as _sq
+    import clue_attribution as _clue
+    from attribution_rules import _registered_first_names
+    from attribution_signals import extract_sender_address
+
+    children = db.get_user_children(uid) or []
+    first_names = _registered_first_names(children)
+    changes, errors = [], []
+    examined = skipped_user = 0
+    try:
+        with db._connection() as conn:
+            conn.row_factory = _sq.Row
+            cur = conn.cursor()
+            # action_items has no source_sender column; both tables fall
+            # back to processed_emails.sender (the same table the quotes
+            # lookup joins) via the row's source_email_id.
+            cur.execute(
+                """SELECT e.event_id AS sid, e.title AS label,
+                          COALESCE(e.child_name,'') AS cur,
+                          COALESCE(e.description,'') AS descr,
+                          COALESCE(e.source_subject,'') AS subj,
+                          COALESCE(NULLIF(e.source_sender, ''),
+                                   (SELECT p.sender FROM processed_emails p
+                                     WHERE p.user_id = e.user_id
+                                       AND p.email_id = e.source_email_id
+                                     LIMIT 1),
+                                   '') AS sender,
+                          e.door_kid_source, e.kid_write_source,
+                          'event' AS kind
+                     FROM pending_events e
+                    WHERE e.user_id = ? AND e.dismissed_at IS NULL""",
+                (uid,))
+            ev_rows = [dict(r) for r in cur.fetchall()]
+            cur.execute(
+                """SELECT a.item_id AS sid, a.task AS label,
+                          COALESCE(a.child_name,'') AS cur,
+                          '' AS descr,
+                          COALESCE(a.source_subject,'') AS subj,
+                          COALESCE((SELECT p.sender FROM processed_emails p
+                                     WHERE p.user_id = a.user_id
+                                       AND p.email_id = a.source_email_id
+                                     LIMIT 1),
+                                   '') AS sender,
+                          a.door_kid_source, a.kid_write_source,
+                          'action' AS kind
+                     FROM action_items a
+                    WHERE a.user_id = ? AND a.dismissed_at IS NULL""",
+                (uid,))
+            act_rows = [dict(r) for r in cur.fetchall()]
+    except Exception as e:  # noqa: BLE001
+        return {'user': email, 'error': f'query failed: {e}'}
+
+    quotes_cache: dict = {}
+    for row in ev_rows + act_rows:
+        examined += 1
+        if (row.get('kid_write_source') or '').strip().lower() == 'user':
+            skipped_user += 1
+            continue
+        kind = row['kind']
+        label = row.get('label') or ''
+        addr = extract_sender_address(row.get('sender') or '')
+        quotes = None
+        if addr:
+            if addr not in quotes_cache:
+                try:
+                    quotes_cache[addr] = db.list_sender_kid_quotes(uid, addr)
+                except Exception:  # noqa: BLE001 — fail-open, quotes optional
+                    quotes_cache[addr] = None
+            quotes = quotes_cache[addr]
+        it = {
+            'title': label if kind == 'event' else '',
+            'task': label if kind == 'action' else '',
+            'description': row.get('descr') or '',
+            'source_subject': row.get('subj') or '',
+            'child_name': row.get('cur') or '',
+            'child': row.get('cur') or '',
+            # Stored provenance rides in so the door's already-blank
+            # check works on rows a prior sweep blanked.
+            'door_kid_source': row.get('door_kid_source'),
+        }
+        try:
+            src = _clue.apply_to_item(it, children, first_names=first_names,
+                                      sender_quotes=quotes)
+        except Exception as e:  # noqa: BLE001 — fail-open, never crash a page
+            errors.append({'kind': kind, 'id': row['sid'], 'error': str(e)})
+            continue
+        if not src:
+            continue
+        new_kid = (it.get('child_name') or it.get('child') or '')
+        if new_kid == (row.get('cur') or ''):
+            # Provenance-only change (e.g. re-stamping an already-blank
+            # row). Not a name change; leave the row alone.
+            continue
+        entry = {
+            'kind': kind, 'id': row['sid'], 'title': label[:160],
+            'before': row.get('cur'), 'after': new_kid,
+            'door_source': it.get('door_kid_source') or src,
+        }
+        changes.append(entry)
+        if execute:
+            try:
+                with db._connection() as conn:
+                    c = conn.cursor()
+                    table, idcol = (('pending_events', 'event_id')
+                                    if kind == 'event'
+                                    else ('action_items', 'item_id'))
+                    c.execute(
+                        f"""UPDATE {table}
+                               SET child_name = ?, door_kid_source = ?,
+                                   kid_write_source = 'machine'
+                             WHERE user_id = ? AND {idcol} = ?""",
+                        (new_kid, it.get('door_kid_source') or src,
+                         uid, row['sid']))
+                    conn.commit()
+            except Exception as e:  # noqa: BLE001
+                entry['error'] = str(e)
+    return {
+        'user': email,
+        'examined': examined,
+        'skipped_because_user': skipped_user,
+        'changed': len(changes),
+        'rows': changes,
+        'errors': errors,
+    }
+
+
+@app.route('/admin/door-kid-restamp')
+def admin_door_kid_restamp():
+    """Fleet cleanup: re-run the clue door over STORED rows.
+
+    The kid door (clue_attribution) is live for NEW mail; names already
+    stuck on old rows do not restamp themselves. This walks non-dismissed
+    pending_events + action_items, applies the SAME unique-clue-or-blank
+    rule as parse time (headline names, grade band, teacher-memory quotes
+    for the row's full sender address), and shows the diff first.
+
+    A parent's own fix (kid_write_source='user') is never touched. Every
+    write this makes stamps kid_write_source='machine' so our sweep is
+    forever distinguishable from her tap (0027 lesson). A parser-asserted
+    genuine Family stays (the door already does this). The response JSON
+    IS the revert record — no auto-undo.
+
+    Not /admin/clue-cleanup: that route is Meg/Becky drawers only and
+    writes with no machine stamp. Do not grow it.
+
+    Dry-run by default. Fail-closed on a missing/wrong ADMIN_KEY.
+
+      /admin/door-kid-restamp?key=...&user=a@b.com             -> dry, one household
+      /admin/door-kid-restamp?key=...&user=a@b.com&execute=1   -> write one household
+      /admin/door-kid-restamp?key=...&user=all                 -> dry, first page
+      /admin/door-kid-restamp?key=...&user=all&limit=25&resume_after=<email>
+          -> next page. Never a single unbounded fleet UPDATE.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    raw = (request.args.get('user') or request.args.get('email') or '').strip().lower()
+    if not raw:
+        return {'error': 'pass &user=<email> or &user=all'}, 400
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    try:
+        limit = max(1, min(int(request.args.get('limit') or 25), 200))
+    except (TypeError, ValueError):
+        limit = 25
+    resume_after = (request.args.get('resume_after') or '').strip().lower()
+
+    import sqlite3 as _sq
+    db = Database()
+    targets = []
+    next_resume_after = None
+    if raw == 'all':
+        try:
+            with db._connection() as conn:
+                conn.row_factory = _sq.Row
+                cur = conn.cursor()
+                cur.execute(
+                    """SELECT id, email FROM users
+                        WHERE COALESCE(is_active, 1) = 1
+                          AND lower(email) > ?
+                        ORDER BY lower(email)
+                        LIMIT ?""",
+                    (resume_after, limit))
+                targets = [(r['id'], (r['email'] or '').lower())
+                           for r in cur.fetchall()]
+        except Exception as e:  # noqa: BLE001
+            return {'error': f'user list failed: {e}'}, 500
+        if len(targets) == limit:
+            next_resume_after = targets[-1][1]
+    else:
+        user = db.get_user_by_email(raw)
+        if not user:
+            return {'error': f'no user for {raw}'}, 404
+        targets = [(user.get('id') or user.get('user_id'), raw)]
+
+    reports = [_door_kid_restamp_one_user(db, uid, email, execute)
+               for uid, email in targets]
+    out = {
+        'dry_run': not execute,
+        'execute': execute,
+        'users_processed': len(targets),
+        'reports': reports,
+        'note': ('dry run — this diff is the proposal; add &execute=1 to '
+                 'write (each write stamps kid_write_source=machine)'
+                 if not execute else
+                 'applied; this JSON is the revert record — keep it'),
+    }
+    if raw == 'all':
+        out['next_resume_after'] = next_resume_after
+        if next_resume_after:
+            out['note'] += (f"; more users remain — repeat with "
+                            f"&resume_after={next_resume_after}")
+    return jsonify(out), 200
+
+
 @app.route('/admin/unhide-item')
 def admin_unhide_item():
     """Generic single-row unhide — clears hidden_at on ONE event or action so a
@@ -31773,7 +32448,11 @@ def admin_edit_item():
             if 'description' in changes:
                 sets.append('description = ?'); vals.append(changes['description'])
             if 'child_name' in changes:
+                # A deliberate single-row hand-fix counts as 'user' (0027
+                # lesson, Alembic 0034): the door-kid restamp sweep must
+                # not undo a human's explicit correction.
                 sets.append('child_name = ?'); vals.append(changes['child_name'])
+                sets.append("kid_write_source = 'user'")
             vals.extend([uid, item_id])
             cur.execute(f"UPDATE pending_events SET {', '.join(sets)} "
                         "WHERE user_id=? AND event_id=?", vals)
@@ -31782,7 +32461,9 @@ def admin_edit_item():
             if 'title' in changes:
                 sets.append('task = ?'); vals.append(changes['title'])
             if 'child_name' in changes:
+                # Same deliberate hand-fix stamp as the event branch.
                 sets.append('child_name = ?'); vals.append(changes['child_name'])
+                sets.append("kid_write_source = 'user'")
             vals.extend([uid, item_id])
             cur.execute(f"UPDATE action_items SET {', '.join(sets)} "
                         "WHERE user_id=? AND item_id=?", vals)
@@ -40710,6 +41391,29 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
+    #   AI_REVIEW_REPLACES_HOLD — founder 2026-08-16 ("I don't review.
+    #     Cut holds from the process."). LOOK AND FIX: numbered
+    #     inventory so hide #7 takes out a twin or a fake to-do
+    #     (last-copy guard keeps one). A calm opening over due-today
+    #     money is STRIPPED and sent. The SEND_HOLD_FOR_REVIEW waiting
+    #     room is skipped — a hold waits 45 minutes and ships the same
+    #     letter. Leftover findings (including a leftover HOLD or a
+    #     failed lede strip) are consumed quietly; no founder ding, no
+    #     park. The doorbell is silent. Duplicate-row and slightly-fat
+    #     safety-gate findings (title_explosion / title_repeat /
+    #     size_warn) SEND instead of holding (Betty 2026-08-17). A
+    #     truly broken letter (clipped, truncated hero, empty) still
+    #     holds. Flag OFF = the old waiting room (byte-identical).
+    #     CHAINED to FIRST_DIGEST_AI_AUTOFIX_ENABLED — the TRUE
+    #     prerequisite of look-and-fix (no autofix pass, no review).
+    #     Deliberately NOT chained to AI_REVIEW_ALL_DIGESTS_ENABLED:
+    #     a FIRST digest gets the pre-render review on the sentinel
+    #     alone (the INAPP_SMS_HANDOFF lesson). Companion env
+    #     PRESEND_REVIEW_MODEL picks the reviewer model (default
+    #     claude-sonnet-4-6; claude-opus-4-7 for Chief-of-Staff-grade
+    #     review). SUNSET: retire with SEND_HOLD_FOR_REVIEW and the
+    #     manual-review runbook at the 2.0 cutover.
+    ('AI_REVIEW_REPLACES_HOLD', 'bool', 'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
     #   ADULT_CONTENT_VETO_ENABLED — founder directive 2026-08-14: adult
     #     events, prescriptions and other non-kid content are ALL out of the
     #     digest, even when mislabeled with a kid pill. B4.8 pipeline pass
@@ -40765,6 +41469,33 @@ _KNOWN_FLAGS = (
     #     kill switch.
     ('ONESHOT_DIGEST_ENABLED', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
+    #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
+    #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
+    #     count, not a to-do. Pings the founder only when a 2.0 letter
+    #     is actually broken or never went out (Betty-class
+    #     duplicate/fat holds SEND on 2.0 even with
+    #     AI_REVIEW_REPLACES_HOLD off). Does NOT dump NEEDS_FOUNDER.md.
+    #     Preview: /admin/oneshot-qa. Scheduled 12:15 UTC. Default OFF.
+    #     SUNSET: retire when 2.0 is the only path and this is the
+    #     morning email, or keep as a never-send kill switch.
+    ('ONESHOT_QA_REPORT_ENABLED', 'bool', None),
+    #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
+    #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
+    #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
+    #     not flip fleet to skip the grade. Per-person park still wins.
+    #     SUNSET: delete when 2.0 is the only path.
+    #   ONESHOT_NEW_SIGNUPS_ENABLED — kill switch (unset = ON). First
+    #     digest dual-renders 1.0 and 2.0; they start on 2.0 unless 1.0
+    #     is clearly better. Set to 0 to leave new families on 1.0 until
+    #     a wave picks them up. SUNSET: redundant once fleet is on.
+    #   ONESHOT_CUTOVER_WAVES_ENABLED — kill switch (unset = ON). Daily
+    #     05:00 UTC grade-then-promote sized to finish by 2 Sep 2026.
+    #     Halts if 2.0 is clearly losing. Set to 0 to stop the overnight
+    #     move. SUNSET: delete after fleet, or keep as a never-auto
+    #     kill switch.
+    ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
+    ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
+    ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
@@ -40821,6 +41552,25 @@ _KNOWN_FLAGS = (
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
+    #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
+    #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
+    #     Founder-first (oneshot_digest.ADAPTIVE_COMING_UP_ALLOWLIST; env
+    #     ADAPTIVE_COMING_UP_ACCOUNTS may only narrow). Typical briefing
+    #     stays at 60 days — NEVER 30 (Mason day-31 anchor). Quiet (raw
+    #     HTML < 40,000 bytes) walks the render to 90; a walk that would
+    #     exceed HARD_FIT_CEILING peels its own 61-90d rows first, so the
+    #     0-60 set always survives. A whale (over HARD_FIT_CEILING) runs
+    #     tier 1 ONLY of the existing never-clip ladder (farthest >14d
+    #     Looking-Ahead rows, camp reserve, honest signpost, school-
+    #     calendar days exempt); tiers 2-5 stay skipped; still over =
+    #     ship oversized, same as 2.0 today. Remember widens to 90d only
+    #     when the 0-60 store is thin. The safety gate is told the cutoff
+    #     actually used (unflagged gate-stamp fix rides with this ship)
+    #     and a deliberately trimmed pile never unfolded_source-holds.
+    #     Default OFF = byte-identical. SUNSET: retire once ON two clean
+    #     founder weeks with no "where did soccer go" reports, then widen
+    #     off the founder frozenset, then make this the only 2.0 path.
+    ('ADAPTIVE_COMING_UP_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

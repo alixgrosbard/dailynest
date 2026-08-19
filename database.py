@@ -615,6 +615,154 @@ def _dedup_scope_asymmetry_blocks(new_set, row_set, row_dismissed_at) -> bool:
         return False
 
 
+def _dedup_revive_blank_visible_enabled() -> bool:
+    """Default-OFF flag (DEDUP_REVIVE_BLANK_VISIBLE). The VISIBLE half of the
+    blank-vs-named-twin problem — the sibling of DEDUP_SCOPE_ASYMMETRY_GUARD
+    (which owns the DISMISSED twin and must not be reused or changed).
+
+    Today: a door-blank arrival ("we now know this item should carry no kid
+    name") folds into a VISIBLE twin that carries a GUESSED kid name, and the
+    guess survives. The honest unlabeled version is eaten; the parent keeps
+    seeing the wrong name.
+
+    ON = still fold (one row, no duplicate trip), then UNCONFIRM the
+    survivor: child_name='', door_kid_source='blank', and
+    kid_write_source='machine' when that column exists. A parent's own edit
+    (kid_write_source='user') and a real clue (door_kid_source in
+    _DOOR_REAL_CLUE_SOURCES) are never cleared. Dismissed twins are not this
+    flag's job.
+
+    Read at call time so a Render env flip needs no redeploy. OFF =
+    byte-identical (today's fold, name stays). Sunset: after two clean weeks
+    ON with no rise in "a name I knew disappeared" reports, delete the flag
+    and make the unconfirm unconditional."""
+    import os as _os
+    return (_os.environ.get('DEDUP_REVIVE_BLANK_VISIBLE', '') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+# door_kid_source values that mean a REAL clue put the name there
+# (clue_attribution's vocabulary, plus the two the spec reserves for typed
+# program / class clues). Anything else — NULL, empty, 'blank', promoter
+# leftovers — is a guess and may be unconfirmed. A parent write is protected
+# separately via kid_write_source='user'.
+_DOOR_REAL_CLUE_SOURCES = frozenset({
+    'clue_title_names',
+    'clue_title_contradiction',
+    'clue_grade',
+    'clue_class',
+    'clue_typed_program',
+    'clue_sender_memory',
+})
+
+
+def _dedup_revive_blank_unconfirms(incoming_scope, incoming_door,
+                                   row_child_name, row_dismissed_at,
+                                   row_door_kid_source,
+                                   row_kid_write_source) -> bool:
+    """True when the fold's SURVIVOR must lose its guessed kid name under
+    DEDUP_REVIVE_BLANK_VISIBLE.
+
+    One predicate, shared by every fold in BOTH backends (database.py +
+    database_pg.py imports it by name), so the two can never drift. All six
+    conditions must hold:
+
+      1. flag ON
+      2. incoming door says blank (door_kid_source='blank') AND the incoming
+         kid scope is empty — the new email affirmatively did not support a
+         name
+      3. existing row is VISIBLE (dismissed_at IS NULL; a dismissed twin
+         belongs to DEDUP_SCOPE_ASYMMETRY_GUARD, not here)
+      4. existing row names a specific kid (_kid_scope_set non-empty)
+      5. existing row is not a parent write (kid_write_source != 'user';
+         a missing column reads as None = not a user write)
+      6. existing door_kid_source is not a real clue
+         (_DOOR_REAL_CLUE_SOURCES; NULL/empty/promoter leftovers are guesses)
+
+    Fully fail-open: any error returns False (today's behavior — the fold
+    proceeds and the name stays)."""
+    try:
+        if not _dedup_revive_blank_visible_enabled():
+            return False
+        if (str(incoming_door or '').strip().lower()) != 'blank':
+            return False
+        if incoming_scope:
+            return False
+        if row_dismissed_at is not None:
+            return False
+        if not _kid_scope_set(row_child_name):
+            return False
+        if (str(row_kid_write_source or '').strip().lower()) == 'user':
+            return False
+        if (str(row_door_kid_source or '').strip().lower()) \
+                in _DOOR_REAL_CLUE_SOURCES:
+            return False
+        return True
+    except Exception as e:      # noqa: BLE001
+        print(f"[dedup] blank-unconfirm predicate failed (non-fatal, "
+              f"name stays): exc_type={type(e).__name__} exc={e!r}")
+        return False
+
+
+def _maybe_unconfirm_blank_survivor(cursor, table: str, id_col: str,
+                                    row_id: str, incoming_scope,
+                                    incoming_door, placeholder: str = '?'
+                                    ) -> bool:
+    """Called at a dedup fold, right before the existing row's id is
+    returned, when the INCOMING row may be door-blank. When
+    DEDUP_REVIVE_BLANK_VISIBLE is ON and _dedup_revive_blank_unconfirms says
+    so, clear the survivor's guessed kid name: child_name='',
+    door_kid_source='blank', and kid_write_source='machine' when that column
+    exists (it ships with the restamp PR; until then it simply isn't
+    stamped).
+
+    Re-SELECTs the survivor itself (SELECT *) so the fold SELECTs don't have
+    to carry extra columns and a not-yet-migrated kid_write_source column
+    can't break anything — the row dict just won't have the key, which the
+    predicate reads as "not a user write" per the spec.
+
+    Shared verbatim by database_pg (imported by name; pass placeholder='%s').
+    Fully fail-open: any error keeps today's behavior (fold proceeds, name
+    stays). Returns True iff an unconfirm happened."""
+    if not _dedup_revive_blank_visible_enabled():
+        return False
+    try:
+        cursor.execute(
+            f"SELECT * FROM {table} WHERE {id_col} = {placeholder}",
+            (row_id,),
+        )
+        r = cursor.fetchone()
+        if not r:
+            return False
+        row = dict(r)
+        if not _dedup_revive_blank_unconfirms(
+                incoming_scope, incoming_door,
+                row.get('child_name'), row.get('dismissed_at'),
+                row.get('door_kid_source'), row.get('kid_write_source')):
+            return False
+        set_parts = [f"child_name = {placeholder}",
+                     f"door_kid_source = {placeholder}"]
+        params = ['', 'blank']
+        if 'kid_write_source' in row:
+            set_parts.append(f"kid_write_source = {placeholder}")
+            params.append('machine')
+        cursor.execute(
+            f"UPDATE {table} SET {', '.join(set_parts)} "
+            f"WHERE {id_col} = {placeholder}",
+            params + [row_id],
+        )
+        cursor.connection.commit()
+        print(f"[dedup] blank-unconfirm existing_id={row_id} "
+              f"before_kid={row.get('child_name')!r} table={table} "
+              f"(door-blank arrival did not support the guessed name)")
+        return True
+    except Exception as e:      # noqa: BLE001
+        print(f"[dedup] blank-unconfirm failed for {table}.{row_id} "
+              f"(non-fatal, name stays): "
+              f"exc_type={type(e).__name__} exc={e!r}")
+        return False
+
+
 def undated_event_persist_enabled() -> bool:
     """UNDATED_EVENT_PERSIST (default OFF). The one gate for the "shown once,
     then gone" class: when a guard cannot trust an event's date it strips the
@@ -1211,6 +1359,17 @@ class Database:
             except sqlite3.OperationalError:
                 pass  # Column already exists
 
+            # One-shot tracker for the FOUNDER alert about a signup stalled at
+            # Gmail CONNECT (2026-08-17): onboarding complete, 24h+, no Stripe,
+            # no mailbox. The abandoned-billing processor holds the customer's
+            # card email for these users (it would be false), so this alert
+            # cannot ride abandoned_billing_email_sent_at — that column must
+            # stay NULL so the card email fires once they connect.
+            try:
+                cursor.execute("ALTER TABLE users ADD COLUMN connect_stall_alerted_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+
             # TRIAL-ENDING NOTICE (2026-07-31). Separate one-shot trackers for
             # the pre-cutoff emails, same idiom as the two columns above:
             #   trial_ending_email_sent_at       — the 4-days-out WARNING
@@ -1439,6 +1598,66 @@ class Database:
                 cursor.execute("ALTER TABLE users ADD COLUMN seen_first_saturday_recap INTEGER DEFAULT 0")
             except sqlite3.OperationalError:
                 pass
+
+            # Digest 2.0 fleet cutover (2026-08-19). Per-person promote /
+            # park so we can move families onto 2.0 without editing the
+            # Python allowlist. Park beats allowlist AND the fleet flag.
+            # See oneshot_cutover.py.
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN oneshot_live_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN oneshot_blocked_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN oneshot_blocked_reason TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN oneshot_graded_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN oneshot_grade TEXT")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS oneshot_cutover_grades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    email TEXT,
+                    graded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    verdict TEXT NOT NULL,
+                    pipeline_events INTEGER DEFAULT 0,
+                    oneshot_events INTEGER DEFAULT 0,
+                    missed_kid_titles TEXT,
+                    check_classes TEXT,
+                    error TEXT,
+                    detail TEXT,
+                    promoted INTEGER DEFAULT 0
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_oneshot_cutover_user "
+                "ON oneshot_cutover_grades(user_id, graded_at DESC)"
+            )
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS oneshot_cutover_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    halted_at TEXT,
+                    halt_reason TEXT,
+                    last_wave_at TEXT,
+                    last_report_at TEXT,
+                    updated_at TEXT
+                )
+            """)
 
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
@@ -2845,6 +3064,24 @@ class Database:
                             print(f"[DB Migration] Added {col} column to {table}")
                         except sqlite3.OperationalError as e:
                             print(f"[DB Migration] {table}.{col} warning: {e}")
+
+            # Kid-pill write provenance (2026-08-16, Alembic 0034). WHO last
+            # wrote child_name: 'user' = a parent set it herself (Coming Up
+            # edit, tap-to-correct, SMS kid reply, admin hand-fix);
+            # 'machine' = an automated sweep. NULL = written before the
+            # column existed and is ELIGIBLE for the door-kid restamp
+            # cleanup — the opposite of 0027's unhide column, which reads
+            # NULL as user on purpose.
+            for table in ('pending_events', 'action_items'):
+                try:
+                    cursor.execute(f"SELECT kid_write_source FROM {table} LIMIT 1")
+                except sqlite3.OperationalError:
+                    try:
+                        cursor.execute(
+                            f"ALTER TABLE {table} ADD COLUMN kid_write_source TEXT")
+                        print(f"[DB Migration] Added kid_write_source column to {table}")
+                    except sqlite3.OperationalError as e:
+                        print(f"[DB Migration] {table}.kid_write_source warning: {e}")
 
             # Critic historical-cleanup sweep (2026-06-13): a lightweight
             # per-row marker so the sweep reviews each renderable item ONCE
@@ -4583,6 +4820,159 @@ class Database:
             cursor = conn.cursor()
             cursor.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
             return cursor.rowcount > 0
+
+    def set_oneshot_live(self, user_id: str) -> bool:
+        """Promote this account onto Digest 2.0. Next send uses the new engine."""
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_live_at = CURRENT_TIMESTAMP "
+                "WHERE id = ?",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def clear_oneshot_live(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_live_at = NULL WHERE id = ?",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def set_oneshot_blocked(self, user_id: str, reason: str = None) -> bool:
+        """Park this account on the old briefing. Beats allowlist and fleet."""
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_blocked_at = CURRENT_TIMESTAMP, "
+                "oneshot_blocked_reason = ?, oneshot_live_at = NULL "
+                "WHERE id = ?",
+                ((reason or '')[:500], user_id),
+            )
+            return cursor.rowcount > 0
+
+    def clear_oneshot_blocked(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_blocked_at = NULL, "
+                "oneshot_blocked_reason = NULL WHERE id = ?",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def record_oneshot_grade(self, user_id: str, email: str, verdict: str,
+                             grade: dict = None) -> int:
+        """Append a cutover grade and stamp the latest verdict on users."""
+        grade = grade or {}
+        missed = grade.get('missed') or []
+        titles = [m.get('title') for m in missed if isinstance(m, dict)]
+        classes = grade.get('check_classes') or {}
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO oneshot_cutover_grades "
+                "(user_id, email, verdict, pipeline_events, oneshot_events, "
+                " missed_kid_titles, check_classes, error, detail, promoted) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                (
+                    user_id, email, verdict,
+                    int(grade.get('pipeline_events') or 0),
+                    int(grade.get('oneshot_events') or 0),
+                    json.dumps(titles)[:4000],
+                    json.dumps(classes)[:1000],
+                    (grade.get('error') or '')[:500] or None,
+                    json.dumps(grade, default=str)[:8000],
+                ),
+            )
+            row_id = cursor.lastrowid
+            cursor.execute(
+                "UPDATE users SET oneshot_graded_at = CURRENT_TIMESTAMP, "
+                "oneshot_grade = ? WHERE id = ?",
+                (verdict, user_id),
+            )
+            return row_id
+
+    def mark_oneshot_grade_promoted(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE oneshot_cutover_grades SET promoted = 1 "
+                "WHERE id = ("
+                "  SELECT id FROM oneshot_cutover_grades "
+                "   WHERE user_id = ? ORDER BY graded_at DESC, id DESC "
+                "   LIMIT 1)",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_latest_oneshot_grade(self, user_id: str) -> Optional[Dict]:
+        if not user_id:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_grades "
+                "WHERE user_id = ? ORDER BY graded_at DESC, id DESC LIMIT 1",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_oneshot_cutover_state(self) -> Optional[Dict]:
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_state WHERE id = 1")
+            row = cursor.fetchone()
+            return dict(row) if row else {}
+
+    def _upsert_oneshot_cutover_state(self, **fields) -> bool:
+        from datetime import timezone
+        cols = {k: v for k, v in fields.items() if k in (
+            'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
+        cols['updated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR IGNORE INTO oneshot_cutover_state (id) VALUES (1)")
+            sets = ', '.join(f'{k} = ?' for k in cols)
+            cursor.execute(
+                f"UPDATE oneshot_cutover_state SET {sets} WHERE id = 1",
+                list(cols.values()),
+            )
+            return cursor.rowcount > 0
+
+    def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
+        from datetime import timezone
+        return self._upsert_oneshot_cutover_state(
+            halted_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+            halt_reason=(reason or '')[:500],
+        )
+
+    def clear_oneshot_cutover_halt(self) -> bool:
+        return self._upsert_oneshot_cutover_state(
+            halted_at=None, halt_reason=None)
+
+    def stamp_oneshot_cutover_wave(self) -> bool:
+        from datetime import timezone
+        now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        return self._upsert_oneshot_cutover_state(
+            last_wave_at=now, last_report_at=now)
 
     def attach_google_identity(self, user_id: str, google_id: str) -> bool:
         """Bind a Google account to a DailyNest account that doesn't have one.
@@ -7730,6 +8120,14 @@ class Database:
                         _maybe_resurrect_hidden_row(
                             cursor, 'pending_events', 'event_id',
                             row['event_id'])
+                        # DEDUP_REVIVE_BLANK_VISIBLE (default OFF) — the same
+                        # email re-parsed with the door now saying blank must
+                        # not keep a guessed name on the first-seen survivor
+                        # (flag-gated, fail-open).
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source)
                         return row['event_id']
 
         # Dedupe: check if this user already has a similar event on the same date.
@@ -7804,6 +8202,14 @@ class Database:
                         _maybe_resurrect_hidden_row(
                             cursor, 'pending_events', 'event_id',
                             row['event_id'])
+                        # DEDUP_REVIVE_BLANK_VISIBLE (default OFF) — a
+                        # door-blank arrival about the same event still folds,
+                        # but a GUESSED kid name on the visible survivor is
+                        # cleared (flag-gated, fail-open).
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source)
                         return row['event_id']
 
         # Fix #2 (2026-06-04): demote an obvious activity_type='camp' OVER-tag
@@ -8271,9 +8677,13 @@ class Database:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
+    def get_week_ahead_events(self, user_id: str, as_of: str = None,
+                              horizon_days: int = None) -> list:
         """
-        Get all upcoming pending events for a user (next 60 days).
+        Get all upcoming pending events for a user (next 60 days by default;
+        `horizon_days` widens/narrows the window — the adaptive Coming Up
+        window passes 90 so the quiet-day walk-out has candidates past 60.
+        None keeps the legacy 60-day window byte-identically).
         Deduplicates events with similar titles on the same date, and filters
         out events for children the user has not added (unless they've added
         no children at all, in which case everything is kept).
@@ -8314,19 +8724,30 @@ class Database:
                 "     AND COALESCE(date_stripped, 0) = 1"
                 "     AND COALESCE(confirmed, 0) = 0"
                 "     AND created_at >= datetime('now', '-30 days'))")
+        # Window width: legacy '+61 days' (60-day horizon, exclusive upper
+        # bound) unless a caller passes horizon_days. Validated int from
+        # CODE, never user input — interpolating it keeps as_of the only
+        # bound value (see the comment below).
+        _days = 61
+        try:
+            if horizon_days:
+                _days = max(1, int(horizon_days)) + 1
+        except (TypeError, ValueError):
+            _days = 61
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             # Plain string concatenation, not an f-string -- _as_of is bound
             # ONLY via the `?` placeholders below. _undated_arm is a static,
             # flag-selected literal with no interpolated value of its own
-            # (test_as_of_is_not_interpolated_into_the_sql_text guards this).
+            # (test_as_of_is_not_interpolated_into_the_sql_text guards this),
+            # and _days is a code-validated integer, never request data.
             query = ("""SELECT * FROM pending_events
                    WHERE user_id = ?
                    AND ((start_time >= date(COALESCE(?, 'now'))
                          OR end_time >= date(COALESCE(?, 'now')))""" + _undated_arm + """)
                    AND (start_time IS NULL
-                        OR start_time < date(COALESCE(?, 'now'), '+61 days'))
+                        OR start_time < date(COALESCE(?, 'now'), '+""" + str(_days) + """ days'))
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""")
@@ -8570,6 +8991,13 @@ class Database:
                         )
                         _maybe_resurrect_hidden_row(
                             cursor, 'action_items', 'item_id', row['item_id'])
+                        # DEDUP_REVIVE_BLANK_VISIBLE (default OFF) — a
+                        # door-blank arrival folding into a VISIBLE row that
+                        # carries a GUESSED kid name still folds, but the
+                        # survivor loses the guess (flag-gated, fail-open).
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'action_items', 'item_id',
+                            row['item_id'], _new_set, door_kid_source)
                         return row['item_id']
 
             # Stage 2c — AMOUNT-SIGNATURE dedup (2026-06-28 Frances spot-check:
@@ -8630,6 +9058,11 @@ class Database:
                             _maybe_resurrect_hidden_row(
                                 cursor, 'action_items', 'item_id',
                                 row['item_id'])
+                            # DEDUP_REVIVE_BLANK_VISIBLE — see the
+                            # exact-twin stage above.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source)
                             return row['item_id']
 
             # Stage 2
@@ -8694,6 +9127,11 @@ class Database:
                             _maybe_resurrect_hidden_row(
                                 cursor, 'action_items', 'item_id',
                                 row['item_id'])
+                            # DEDUP_REVIVE_BLANK_VISIBLE — see the
+                            # exact-twin stage above.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source)
                             return row['item_id']
 
             # THE UNDATED-MINT INVARIANT, durable half (2026-08-03,
@@ -11950,7 +12388,8 @@ class Database:
             print(f"[DB] repair_availability_actionable failed: {e}")
             return False
 
-    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str,
+                                        include_marketing: bool = False) -> dict:
         """Return all hidden items (events + actions) for this user
         whose hidden_at is >= since_iso. Used by the digest's "We hid
         the following items..." footer to show what got filtered in
@@ -11962,9 +12401,14 @@ class Database:
 
         marketing_sender hides are excluded from the ACTIONS query always, and
         from the EVENTS query unless MARKETING_EVENTS_IN_HIDDEN_FOOTER is on
-        (see _marketing_events_in_hidden_footer_enabled).
+        (see _marketing_events_in_hidden_footer_enabled), unless
+        include_marketing=True (admin left-out audit — every reason).
         """
         out = {'events': [], 'actions': []}
+        event_mkt = ('' if include_marketing
+                     else _hidden_footer_marketing_sql('event'))
+        action_mkt = ('' if include_marketing
+                      else "AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')")
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
@@ -11978,7 +12422,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
-                         {_hidden_footer_marketing_sql('event')}
+                         {event_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -11997,11 +12441,9 @@ class Database:
                         'description': row['description'],
                     })
                 # ACTIONS: the marketing_sender exclusion stays in BOTH flag
-                # states, deliberately. B-19's "bulk mail re-sends by nature"
-                # still holds for to-dos, and the founder filters to-dos
-                # tighter than events on purpose.
+                # states for the customer footer. Admin audit opts in.
                 cursor.execute(
-                    """SELECT item_id, task, deadline, child_name, item_type,
+                    f"""SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id
                        FROM action_items
@@ -12009,7 +12451,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {action_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -15213,6 +15655,15 @@ class Database:
             """, (cutoff,))
             return [dict(row) for row in cursor.fetchall()]
 
+    def mark_connect_stall_alerted(self, user_id: str):
+        """Record that the founder was alerted about this user's Gmail-connect
+        stall (one alert per user; see connect_stall_alerted_at migration)."""
+        with self._connection() as conn:
+            conn.execute(
+                "UPDATE users SET connect_stall_alerted_at = ? WHERE id = ?",
+                (datetime.now(), user_id))
+            conn.commit()
+
     def mark_abandoned_billing_email_sent(self, user_id: str):
         """Record that the abandoned-billing follow-up email was sent."""
         with self._connection() as conn:
@@ -15862,6 +16313,7 @@ class Database:
                 cursor = conn.cursor()
                 cursor.execute("""
                     SELECT id, email, display_name, household_id, is_active,
+                           google_id,
                            reconnect_episode_id, reauth_required_at,
                            reauth_email_sent_at
                     FROM users
@@ -15954,10 +16406,30 @@ class Database:
         """Claim the unique (user_id, campaign, step, episode_id) slot.
 
         Returns False if a row already exists with send_status='sent'
-        (duplicate job — caller must not send again). A 'failed' or
+        (duplicate job — caller must not send again). A 'failed' or STALE
         'claimed' row is retried in place so a Resend blip cannot
-        permanently silence the notice. IntegrityError on a race is
-        treated as a duplicate."""
+        permanently silence the notice. A FRESH 'claimed' row (younger
+        than 15 minutes) also returns False: it means another sender is
+        mid-flight RIGHT NOW — two hourly jobs both dispatch reconnect
+        2/3 (reauth_rescue + money_protection, registered at the same
+        boot instant so their ticks align), and treating an in-flight
+        claim as retryable is what double-sent "Your Gmail is still
+        disconnected" ~250ms apart on 2026-08-15 (linzkgeorge,
+        kevin.p.king). A crashed send's claim goes stale in 15 minutes
+        and the next hourly tick retries it, so nothing is permanently
+        silenced.
+
+        The reclaim UPDATE is a COMPARE-AND-SWAP on the exact
+        (send_status, created_at) just read, not an unconditional write
+        (Cursor Bugbot review of PR 57, 2026-08-17): without it, two
+        threads racing the SELECT above on the same stale-claimed or
+        failed row both pass the check and both UPDATE, so BOTH callers
+        get True and BOTH dispatch a send — the identical double-send
+        shape this function exists to close, just moved from the fresh-
+        claim window into the reclaim window. rowcount == 0 means someone
+        else's CAS won first; that caller retries next tick like any
+        other momentarily-contended claim. IntegrityError on the INSERT
+        race (first-ever claim on this slot) is treated as a duplicate."""
         episode_id = episode_id or ''
         now = created_at or datetime.utcnow().isoformat()
         try:
@@ -15965,25 +16437,50 @@ class Database:
                 conn.row_factory = sqlite3.Row
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT send_status FROM lifecycle_sends "
+                    "SELECT send_status, created_at FROM lifecycle_sends "
                     "WHERE user_id = ? AND campaign = ? AND step = ? "
                     "AND episode_id = ?",
                     (user_id, campaign, step, episode_id))
                 existing = cursor.fetchone()
                 if existing:
-                    if (existing['send_status'] or '') == 'sent':
+                    prior_status = (existing['send_status'] or '')
+                    prior_created_at = (existing['created_at'] or '')
+                    if prior_status == 'sent':
                         return False
+                    if prior_status == 'claimed':
+                        # Both writers of created_at use .isoformat()
+                        # (lifecycle._send_lifecycle and the fallback one
+                        # line above), so the lexical compare is safe; an
+                        # unparseable/legacy value compares "stale" and
+                        # falls through to the retry — the old behavior.
+                        claim_cutoff = (datetime.utcnow()
+                                        - timedelta(minutes=15)).isoformat()
+                        if prior_created_at > claim_cutoff:
+                            return False
+                    # CAS: only overwrite the row if it still matches what
+                    # was just read. A concurrent winner's UPDATE already
+                    # moved send_status/created_at, so this WHERE matches
+                    # nothing and rowcount is 0 — the losing caller must
+                    # not report success for a send it did not make.
+                    # COALESCE on both sides: a legacy row can carry a real
+                    # NULL in either column, and bare `col = ''` never
+                    # matches NULL in SQL — that would make a legacy-NULL
+                    # row permanently unreclaimable instead of merely
+                    # falling through to the (already-existing) stale-retry
+                    # path.
                     cursor.execute(
                         "UPDATE lifecycle_sends SET send_status = ?, "
                         "trigger = ?, template_version = ?, eligibility = ?, "
-                        "suppression_reason = ?, provider_message_id = NULL "
+                        "suppression_reason = ?, provider_message_id = NULL, "
+                        "created_at = ? "
                         "WHERE user_id = ? AND campaign = ? AND step = ? "
-                        "AND episode_id = ?",
+                        "AND episode_id = ? AND COALESCE(send_status, '') = ? "
+                        "AND COALESCE(created_at, '') = ?",
                         (send_status, trigger, template_version, eligibility,
-                         suppression_reason, user_id, campaign, step,
-                         episode_id))
+                         suppression_reason, now, user_id, campaign, step,
+                         episode_id, prior_status, prior_created_at))
                     conn.commit()
-                    return True
+                    return cursor.rowcount > 0
                 cursor.execute(
                     """INSERT INTO lifecycle_sends (
                            id, user_id, household_id, campaign, step, trigger,
@@ -19446,8 +19943,12 @@ class Database:
         try:
             with self._connection() as conn:
                 for table in ('pending_events', 'action_items'):
+                    # kid_write_source='user': she texted the kid's name
+                    # herself, so the door-kid restamp sweep must never
+                    # undo it (0027 lesson, Alembic 0034).
                     cur = conn.execute(
-                        f"UPDATE {table} SET child_name = ? "
+                        f"UPDATE {table} SET child_name = ?, "
+                        f"kid_write_source = 'user' "
                         f"WHERE user_id = ? AND source_email_id = ? "
                         f"{'' if overwrite else blank_filter}",
                         (kid, user_id, source_email_id))

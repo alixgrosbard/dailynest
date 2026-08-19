@@ -26,6 +26,16 @@ still goes out and a second email says it was unreviewed. Queue:
 time(ish) — the hold is a review window, never a dam. Silence is the
 defect the doorbell exists to close.
 
+**AI reviewer of record (founder 2026-08-16, restated the same day:
+"I don't review. Cut holds from the process.", flag
+`AI_REVIEW_REPLACES_HOLD`):** with this flag on, look-and-fix still
+runs, and the SEND_HOLD waiting room does not. Briefings send now. No
+doorbell. Leftover findings are consumed quietly. A hold used to wait
+45 minutes and ship the same letter. Flag OFF = the old waiting room.
+Catastrophic safety-gate holds (broken email) are unchanged. Model:
+`PRESEND_REVIEW_MODEL` env (default `claude-sonnet-4-6`; set
+`claude-opus-4-7` for Chief-of-Staff-grade review — the founder's ask).
+
 ## Cycle (per send wave; the big waves are ~09:00–14:00 UTC and 23:00 UTC)
 
 ### Wave 1 — item review BEFORE the wave (fleet-wide, agents + supervisor)
@@ -59,8 +69,9 @@ defect the doorbell exists to close.
 
 ### Wave 2 — held-digest review DURING the wave
 
-1. The doorbell email is the trigger. Do not wait to be asked. Skim
-   subject + preview (subject honesty, junk, duplicates, adult content).
+1. With `AI_REVIEW_REPLACES_HOLD` on there is no waiting-room queue.
+   Look-and-fix is the reviewer; briefings send now. Skip this wave.
+   The doorbell does not send. Do not wait on `/admin/send-hold`.
 2. Clean digest → tap RELEASE on that row. Problem digest → hide the
    offending rows first (step 4 above), then release: the release
    sends the EXACT snapshot, so for render-level problems prefer letting

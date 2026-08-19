@@ -32,15 +32,16 @@ def _prompt():
 def test_rule4_civic_names_town_operations_not_just_elections():
     prompt = _prompt()
     assert 'civic/municipal content' in prompt
-    assert 'town operations (water, trash, road closures)' in prompt
+    assert 'town water/trash/road closures' in prompt
     # the keep side of the golden: the kids' own school stays a kid hook
-    assert "these kids' own school is directly named" in prompt
+    assert "unless it names a kid or these kids'\n   own school" in prompt
 
 
 def test_rule12_org_on_title_only_when_that_org_runs_the_thing():
     prompt = _prompt()
-    assert 'An org goes on a title only when it RUNS\n    the thing' in prompt
-    assert 'a relayed town/utility notice gets no org prefix' in prompt
+    assert 'An org goes on a title only when it RUNS it' in prompt
+    assert ("a relayed town/utility notice or another school's row "
+            'gets no prefix') in prompt
 
 
 # ---- check: civic class examples match the class name -----------------------

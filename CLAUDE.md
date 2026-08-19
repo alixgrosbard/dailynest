@@ -1,6 +1,10 @@
 # DailyNest — Project Context for Claude Code
 
 > **Read this first.** Claude Code auto-loads this file at session start. It's the orientation map for the project. Skim, then open the file you need.
+>
+> **Talk to Alix ELI5, and keep it short.** Lead with the answer. Plain words. No jargon unless she used it first. Also enforced by `.cursor/rules/voice.mdc`.
+>
+> **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 
 ## What DailyNest is
 
@@ -17,7 +21,7 @@ Quick rules to keep in working memory:
 - **Body uses Nunito.** Weights 400–800.
 - **Logo wordmark is two-tone:** "Daily" blue, "Nest" coral. Never reverse, never recolor. Use SVGs from `static/brand/` — never recreate.
 - **CTAs are blue pill buttons** with white text, Nunito 700, fully rounded.
-- **Voice:** calm, capable friend. Short, confident sentences. Use contractions. No corporate phrases, no AI buzzwords, no exclamation stacks, no emojis in body copy.
+- **Voice, to Alix:** explain like she's 5. Short. Lead with the answer. Contractions. No jargon unless she used it first. Same bar as product copy: calm, capable friend. No corporate phrases, no AI buzzwords, no exclamation stacks, no emojis in body copy.
 
 ### CSS variables
 
@@ -259,8 +263,12 @@ Web service:
 - `CRM_MONEY_PROTECTION_ENABLED` (default OFF) — founder-approved Emails 7–9 (3-email Gmail reconnect), 14–15 (trial conversion), 21–24 (failed card + cancel). Module `lifecycle.py`. **Exempt from `CRM_EMAILS_PAUSED`.** Billing/trial still send while Gmail is disconnected; onboarding/retention stay suppressed (those senders are not in this module). When ON, the one-email reconnect (`REAUTH_RESCUE_ENABLED`) and the old 4-day/1-day trial-ending path are skipped in favor of this sequence. Email 14 is 7 days before `users.trial_ends_at` and only if there is no `stripe_subscription_id`; amount is Stripe list price from `STRIPE_PRICE_ID`, never a hardcoded $240 — unreadable price skips the send. Email 15 is 1 day before, card-on-file only, real charge label required, stamps `trial_ending_courtesy_sent_at` so it cannot be read as entitlement-warning evidence. Payment 21/23 fire from `invoice.payment_failed` (23 when `next_payment_attempt` is null); 22 is +3 days from an hourly sweep if the episode is still open; `invoice.paid` clears the episode. Cancel 24 fires from `customer.subscription.deleted` **before** household deactivate. Unique send log `lifecycle_sends`. **Do not flip until Stripe Customer emails for failed payment / receipt / cancel are inventoried** — Emails 20–23 likely duplicate Stripe's own dunning. **Do not send catch-up. Do not unpause nurture.** Rollback = unset. Sunset: retire (make this the only path, delete the one-email reconnect send) once ON two clean weeks with no duplicate sends and a recorded Stripe-dunning ownership decision. See `docs/handoffs/CRM_MONEY_PROTECTION_IMPL_2026-08-13.md` and `tests/test_lifecycle_money_protection.py`.
 
 **Flags shipped 2026-08-14 (Digest 2.0 cutover, both default OFF, read at call time, independent):**
-- `ONESHOT_DIGEST_ENABLED` (default OFF) — the LIVE 2.0 engine in `run_digest_for_user` for `oneshot_digest.LIVE_ALLOWLIST` (founder + Jordan, Becky, Samantha, Lauren as of 2026-08-15). Skips parser / promoters / B4.x. Fail-closed on the brief call. `ONESHOT_DIGEST_ACCOUNTS` may only narrow the allowlist. Rollback = unset. Sunset: retire when 2.0 is the only path. See `docs/DIGEST_THAT_WORKS_2026-08-14.md`.
-- `ONESHOT_SHADOW_ENABLED` (default OFF, **not** chained to live) — after a friendly's real pipeline digest sends **or** when `DIGESTS_PAUSED` skips that send, spawn a 2.0 copy emailed ONLY to `NOTIFY_EMAIL` / `alixgrosbard@gmail.com`. Subject `[2.0 shadow — localpart] …`. Persist nothing to their tables. Disk backup + admin viewer `/admin/oneshot-shadows` (list / view / `&execute=1` run). Allowlist: jpkafenbaum, beckykatzdavis, samanthasrappaport, lcfreeman. `ONESHOT_SHADOW_ACCOUNTS` may only narrow it. Leave live off until the founder says go. Sunset: delete after friendlies cut over, or keep as a never-shadow kill switch. See `tests/test_oneshot_cutover.py`.
+- `ONESHOT_DIGEST_ENABLED` (default OFF) — the LIVE 2.0 engine in `run_digest_for_user` for `oneshot_digest.LIVE_ALLOWLIST` (founder + Jordan, Becky, Samantha, Lauren, plus Frances, Andrea, Betty, Meg as of 2026-08-16). Skips parser / promoters / B4.x. Fail-closed on the brief call. Packed briefings re-render at 30 days (`ONESHOT_WHALE_HORIZON_DAYS`); typical stays 60. `ONESHOT_DIGEST_ACCOUNTS` may only narrow the allowlist. Rollback = unset. Sunset: retire when 2.0 is the only path. See `docs/DIGEST_THAT_WORKS_2026-08-14.md`.
+- `ONESHOT_SHADOW_ENABLED` (default OFF, **not** chained to live) — after a friendly's real pipeline digest sends **or** when `DIGESTS_PAUSED` skips that send, spawn a 2.0 copy emailed ONLY to `NOTIFY_EMAIL` / `alixgrosbard@gmail.com`. Subject `[2.0 shadow — localpart] …`. Persist nothing to their tables. Disk backup + admin viewer `/admin/oneshot-shadows` (list / view / `&execute=1` run). Allowlist is the live friendlies (kept for live-off rollback). `ONESHOT_SHADOW_ACCOUNTS` may only narrow it. Leave live off until the founder says go. Sunset: delete after friendlies cut over, or keep as a never-shadow kill switch. See `tests/test_oneshot_cutover.py`.
+- `ONESHOT_QA_REPORT_ENABLED` (default OFF) — one daily Digest 2.0 scoreboard to the founder (`oneshot_qa.py`). Who sent, who is still waiting on their time, who needs a tap. Auto-hid junk is a count, not a to-do. Does **not** dump the nightly spot-check or `docs/qa/NEEDS_FOUNDER.md`. Digest 2.0 never parks for duplicates / a slightly fat letter / the old waiting room (Betty 2026-08-17) — even with `AI_REVIEW_REPLACES_HOLD` off. A truly broken letter (empty, clipped, truncated hero) still holds and shows as NEEDS YOU with a send-it link. Preview: `/admin/oneshot-qa`. Scheduled 12:15 UTC (after the 7am ET wave). Rollback = unset. Sunset: retire when 2.0 is the only path and this is the morning email, or keep as a never-send kill switch. See `tests/test_oneshot_qa.py`.
+- `ONESHOT_FLEET_ENABLED` (default OFF, chained to `ONESHOT_DIGEST_ENABLED`) — 2.0 for every active family except anyone parked (`users.oneshot_blocked_at`). Daily waves are the 2-week path; do not flip this to skip the grade. Park still wins. Rollback = unset. Sunset: delete when 2.0 is the only path. See `oneshot_cutover.py`.
+- `ONESHOT_NEW_SIGNUPS_ENABLED` (kill switch, unset = ON, chained to live) — first digest dual-renders 1.0 and 2.0 on the same mail; the family starts on 2.0 unless 1.0 is clearly better (dropped a real kid item, crashed, or a junk pile). The letter that ships is the 2.0 we already graded (`parsed=` into the live send) — not a second model call on a different inbox slice. Set to `0` to leave new families on 1.0 until a daily wave picks them up. Sunset: redundant once fleet is on.
+- `ONESHOT_CUTOVER_WAVES_ENABLED` (kill switch, unset = ON, chained to live) — daily 05:00 UTC grade-then-promote, sized to finish by 2 September 2026 (`ceil(remaining / days_left)`, cap 12). A hold/fail is skipped for 2 days so one stuck family cannot freeze the line. 2.0 must be at least as good as 1.0 or they stay on 1.0. A missing stored-window read is `inconclusive` (no move), not a pass. Halt (persisted) if ≥40% of a wave of 3+ fail, or if the old briefing is clearly better for ≥30% with at least 2 such families. Quiet-window slot so it does not share the 11:00–14:00 UTC send pile. Plain-language founder email every day until the list is empty. Set to `0` to stop the overnight move. Admin: `/admin/oneshot-cutover` (`&unhalt=1&execute=1`). SQLite owns `oneshot_cutover_state` / `oneshot_cutover_grades`; Alembic 0036 mirrors both into Postgres (dual-write still dark). Sunset: delete after fleet, or keep as a never-auto-promote kill switch. See `tests/test_oneshot_fleet.py`.
 - `FOUNDER_CHECKIN_ENABLED` (default OFF) — Alix's digest-1 and digest-5 notes for **new** customers (`onboarding_completed_at` set). **Exempt from `CRM_EMAILS_PAUSED`.** Does **not** send to 2.0 `LIVE_ALLOWLIST` friends (founder 2026-08-15: they've been members for months; "thanks for trying it out" is the wrong letter). +2h after digest 1 and after digest 5. From `Alix at DailyNest`, Reply-To `hi@dailynest.io`. Copy never says she read the briefing. When the check-in applies, CRM Email 2 (buttons) waits +26h after the first digest instead of +2h so they never share a morning; CRM Email 5 checkup waits 48h if digest-5 just sent. No catch-up to old customers. Preview: `/admin/preview-founder-checkin`. Rollback = unset. Sunset: retire once this is the only first-week human path, or keep as a never-send kill switch. See `tests/test_founder_checkin.py`.
 
 **Flag shipped 2026-08-15 (check rubric, default OFF, read at call time). Found while reviewing PR 26:**
@@ -268,10 +276,16 @@ Web service:
 
 *Dropped from PR 26 after Cursor's review of `a8b52c8` (both need a respec, not a patch): `SEND_HOLD_CHECK_GATE` read `_check_flags`, which only the 2.0 engine populates — on a 1.0 digest that is empty, verdicts `clean`, and the gate would have silently disabled send-hold fleet-wide. `SEND_HOLD_ESCALATION_LADDER` keyed on `check_verdict`/`check_attempts`, columns `held_digests` does not have, so `machine_can_act` was permanently True, the founder was never emailed, and it also skipped the roster — reinstating the exact silent-park defect PR 26 exists to fix.*
 
+**Flag shipped 2026-08-16 (AI reviews every digest, default OFF, read at call time). The respec of PR 26's dropped `SEND_HOLD_CHECK_GATE`, hardened by a Claude review of PR 39 (1 blocker + 2 majors fixed pre-merge):**
+- `AI_REVIEW_REPLACES_HOLD` (default OFF) — founder 2026-08-16, restated the same day: "I don't review. Cut holds from the process." Look AND fix: numbered inventory so the helper can **hide #7** (duplicate newsletter, fake to-do); a second hide of the same title in one run is refused so the last copy stays. A calm opening over due-today money is **stripped and sent** (Betty floor). When ON, `digest_sender` skips the `SEND_HOLD_FOR_REVIEW` waiting room entirely — no marker required, no doorbell, leftover findings consumed quietly (including a leftover HOLD or a failed lede strip). A hold used to wait 45 minutes and ship the same letter. Look-and-fix still runs. Duplicate-row and slightly-fat safety-gate findings (`title_explosion` / `title_repeat` / `size_warn`) SEND instead of holding (Betty 2026-08-17). A truly broken letter (clipped, truncated hero, empty) still holds. Flag OFF = the old waiting room for 1.0. Digest 2.0 live-path accounts skip the waiting room and Betty-class holds even with this flag off. Rollback = unset. Sunset: retire with `SEND_HOLD_FOR_REVIEW` and the manual-review runbook when the 2.0 cutover makes the one-shot check the only review path. Companion env `PRESEND_REVIEW_MODEL` (default `claude-sonnet-4-6`; set `claude-opus-4-7` for Chief-of-Staff-grade review). Registered in `/admin/flags` CHAINED to `FIRST_DIGEST_AI_AUTOFIX_ENABLED`. See `tests/test_ai_review_replaces_hold.py`.
+
 **Flags shipped 2026-08-15 (conflict heads-up + school calendar spine, both default OFF, Digest 2.0 only, founder-only frozenset `alixgrosbard@gmail.com`; env `CONFLICT_HEADSUP_ACCOUNTS` / `SCHOOL_CALENDAR_ACCOUNTS` may only narrow):**
 - `CONFLICT_HEADSUP_ENABLED` (default OFF) — the model reports genuine time overlaps in a top-level `conflicts` array; the renderer shows one pullquote above Today. Code never injects a missed overlap (telemetry only via `conflict_heads_up.find_time_overlaps`). OFF = byte-identical. Rollback = unset. Sunset: ON 2 clean weeks with no false positive the founder objects to, then fold the prompt rule into the unconditional prompt and delete the flag. See `docs/SPEC_CONFLICTS_AND_CALENDAR_2026-08-15.md` and `tests/test_conflict_headsup.py`.
 - `SCHOOL_CALENDAR_SPINE` (default OFF) — published school closures ride the 2.0 Remember block (60 days) so Coming Up can give **30-day notice** for childcare planning. School-scoped shared rows (`school_calendars` / `school_calendar_events`, Alembic 0032). Coverage ledger: `/admin/school-calendar/coverage`. Set ICS: `/admin/school-calendar/set`. Set published dates: `/admin/school-calendar/set-dates?preset=ecfs-2026-27`. **ECFS public `?ical=1` is the WordPress events feed, not academic closures** — seed closures via the short-calendar preset (`source='web'`), not that ICS. Discover order: email ICS/webcal + one-hop HTML "click here" (`source='email_link'`), then site-probe, then calendar PDFs / published HTML (never auto-applied). Concierge seeds live in `SCHOOL_CALENDAR_PAGES`. Gap C PDF ingest still reuses `link_fetcher`. Gap D: once-per-user-per-school assurance line, then silent unless a date was added/removed/moved; no calendar → renders nothing. OFF = byte-identical. Rollback = unset. Sunset: D retires when coverage is universal (revisit at fleet). C does not retire. Flag widens to friendlies after 2 clean founder weeks, fleet once the coverage ledger is green; flag retires when calendar setup is a real onboarding surface. See `tests/test_school_calendar.py`.
 - `SCHOOL_CALENDAR_ASSURANCE` (default OFF, not chained to SPINE) — the Gap D intro sentence itself ("We've got X's calendar. N days off…"). Spine dates can still flow while this stays out of mail and does **not** stamp `school_calendar_announcements`. Read at call time. Rollback = leave unset. Sunset: flip ON when the founder wants the intro in emails; delete the flag once that is the default.
+
+**Flag shipped 2026-08-16 (adaptive Coming Up, default OFF, Digest 2.0 only, founder-first, read at call time):**
+- `ADAPTIVE_COMING_UP_ENABLED` (default OFF) — Coming Up: typical stays 60, look further if quiet, tier-1 trim on a whale. Built to the REVISED plan in `docs/plans/2026-08-16-adaptive-coming-up-plan.md` (PR #41) — the originally-signed 30-day base was CUT in review: a 2.0 whale clips because of today + this week (which adaptive never drops), so a shorter horizon cannot fix the clip and only deletes Mason's Multi-Sport at day 31, the exact defect 2.0 was raised to 60 for. Founder-first: `oneshot_digest.ADAPTIVE_COMING_UP_ALLOWLIST` (founder only), env `ADAPTIVE_COMING_UP_ACCOUNTS` may only narrow; also gated on `_is_oneshot_render()`, so 1.0 customers never touch it. ON: **(1)** typical briefing = today's 2.0, horizon 60, one render pass, byte-identical; **(2)** quiet (raw HTML < `ADAPTIVE_QUIET_MAX_BYTES` 40,000 — bytes only, no row-count gate) re-renders once at 90; a walk that would exceed `HARD_FIT_CEILING` peels its own 61-90d rows farthest-first, so the 0-60 set from the first pass ALWAYS survives (superset invariant) and a still-over walk is discarded outright (ledgers restored); **(3)** whale (raw HTML > `HARD_FIT_CEILING` 71,608 — NOT 1.0's softer `FINAL_BYTE_BUDGET`, which would hide Mason on a digest that is not clipping) runs **tier 1 only** of the existing never-clip ladder (`_v2_enforce_final_byte_budget(max_tier=1)`: farthest Looking-Ahead rows beyond today+14d, camp reserve kept, honest `dn-final-trim` signpost, published school-calendar structure days exempt via `_v2_school_calendar_protected_dates`); tiers 2–5 stay skipped on 2.0 (tier 3 ate Jordan's after-school); still over = ship oversized, same as 2.0 today. Remember candidates widen to 90d ONLY when the 0-60 store is thin (< `ADAPTIVE_THIN_STORE_EVENTS` 10 stored events; `get_week_ahead_events(horizon_days=90)`, param on both DB backends, default window unchanged); conserve is NOT widened. Two hide-invariants are pinned by test: the 90-walk is a superset of the 60-render, and a deliberately trimmed pile never `unfolded_source`-holds the send (`_v2_final_trim_dates` → gate exemption (e)). **Unflagged and riding with this ship (plan PR (a)): the pre-send safety gate is told the cutoff the render actually used** — `_v2_bucket_items` stamps `_render_horizon_days` (30 for 1.0, 60 for 2.0, 90 on a taken walk) and `_v2_gate_horizon_days` feeds it to `evaluate_and_act`, closing the standing bug where 2.0 rendered 60 days while the gate was told 30 (gate metadata, not email bytes; watch the first 2.0 mornings for extra parks — a day-45 pile that failed to render for a non-horizon reason was wrongly excused before and is a real hold now). OFF = byte-identical. Rollback = unset. Sunset: retire once ON two clean founder weeks with no "where did soccer go" reports, then widen off the founder frozenset, then make this the only 2.0 path. See `tests/test_coming_up_adaptive.py`.
 
 Cron services (each is a separate service in Render and gets its own env-var scope):
 - `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
@@ -346,14 +360,30 @@ first.
 
 ## Notion logging protocol — after every meaningful change
 
-**STANDING RULE (founder, 2026-07-28). Two Notion databases, every session, without being asked:**
+**STANDING RULE (founder, 2026-07-28; Cursor Tasks added 2026-08-18 after a session shipped a fix and did not write the boards until asked). Three Notion databases, every session, without being asked:**
 
-1. **Production Log — always update it after a change to the product.** Every shipped change gets a row. This is not batched to end-of-session; write the row when the change lands.
-2. **Roadmap — always update it too.** Check `Done` on anything from the Roadmap you complete, and ADD a row for any to-do we name but don't get to immediately, so nothing lives only in Alix's head or in a session transcript.
+1. **Cursor Tasks — always update it while you work.** This is Alix's live "what is in flight" board. Add or update a row when you start, when a PR exists, when it merges, and when it is actually live (`/health` SHA). Do not wait for her to ask.
+2. **Production Log — always update it after a change to the product.** Every shipped change gets a row. This is not batched to end-of-session; write the row when the change lands.
+3. **Roadmap — always update it too.** Check `Done` on anything from the Roadmap you complete, and ADD a row for any to-do we name but don't get to immediately, so nothing lives only in Alix's head or in a session transcript.
 
-Neither is optional and neither waits for a prompt. If a change touches the product, both databases are part of shipping it.
+None of these is optional and none waits for a prompt. If a change touches the product, Cursor Tasks + Production Log are part of shipping it. Roadmap is part of closing the loop.
 
-**When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`).
+Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`). Keep those two copies in sync.
+
+### Cursor Tasks
+
+Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`). Title property is `Name`. Search before creating — update the existing row.
+
+**When to write / flip:**
+- Start of work → Column `In progress`, Status `In progress`, PR in `Link` once it exists.
+- Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship please`, Please do `Ship it`.
+- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`, Please do `Nothing yet`.
+
+**Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Please do` (`Merge it` / `Ship it` / `Test it` / `Build it` / `Review it` / `Nothing yet`). Plain-English `Name`. A short body with the why is fine.
+
+**When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`). Same session: create or update the Cursor Tasks row so the board is not lying.
+
+### Production Log
 
 **What warrants a Production Log entry:**
 - Bug fixes (Type: `Fix shipped`)
@@ -384,6 +414,7 @@ Neither is optional and neither waits for a prompt. If a change touches the prod
 If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ... WHERE <bad state>` (or `WITH ... SELECT ...` CTE form) that returns `0` when healthy. The `/admin/regression-checks` page runs all of these automatically. Verify the query parses against the actual schema before publishing — don't reference columns from memory. Use `SELECT/WITH` only; UPDATE/DELETE/DROP are rejected.
 
 **Notion database IDs (paste-ready):**
+- **Cursor Tasks** — database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`, data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`
 - **Production Log** — database `48bcff01-715c-4a9e-a511-b1b083b98561`, data source `collection://1d889967-162c-40b5-9aec-e5140265dda3`
 - **Blog posts** — data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`
 - **Email drips** — data source `4cb17bc4-08a7-4195-9422-66e2db625b30`
@@ -403,7 +434,7 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 
 **Still hers, not ours:** don't restructure the board, rewrite her `Task` titles, re-prioritize existing rows, or reorganize `Phase` groupings. Add rows, tick `Done`, set the ship date, append to `Notes`. Anything beyond that, ask.
 
-**Relationship to the Production Log:** they answer different questions and a shipped change usually needs BOTH. Production Log = what happened to the system and why (the engineering record, one row per change). Roadmap = what we intend to do and what's finished (the founder's planning surface). A fix that closes a roadmap item writes a Production Log row AND ticks the Roadmap row.
+**Relationship to the other boards:** they answer different questions. A shipped change usually needs Cursor Tasks + Production Log, and the Roadmap row if one exists. Cursor Tasks = what this session is doing and whether it is live. Production Log = what happened to the system and why (the engineering record, one row per change). Roadmap = what we intend to do and what's finished (the founder's planning surface). A fix that closes a roadmap item writes a Production Log row AND ticks the Roadmap row AND flips the Cursor Task to the right `Where it is`.
 
 **If you forget at end-of-session:** Alix's recovery move is `git log --since="N days"`, cross-reference with a Notion query for that date range, fill the gaps. Better not to make her do that.
 
@@ -452,10 +483,11 @@ If you actually want to retire one, delete both the constant and the gate functi
 >
 > **For what actually happened recently, in this order:**
 > 1. `docs/handoffs/` — the newest `SESSION_HANDOFF_*.md` is the real end-of-session record.
-> 2. The **Production Log** Notion DB (data source `1d889967-162c-40b5-9aec-e5140265dda3`) — one
->    row per shipped change, and the only complete record.
-> 3. The **🗺️ Roadmap** Notion DB — what is intended and what is finished.
-> 4. `git log --since="2 weeks ago"`.
+> 2. **Cursor Tasks** — what is in flight vs live (`collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`).
+> 3. The **Production Log** Notion DB (data source `1d889967-162c-40b5-9aec-e5140265dda3`) — one
+>    row per shipped change, and the only complete engineering record.
+> 4. The **🗺️ Roadmap** Notion DB — what is intended and what is finished.
+> 5. `git log --since="2 weeks ago"`.
 >
 > `docs/CONVERGENCE_PLAN.md` still governs priorities and its rule moratorium is still in force.
 

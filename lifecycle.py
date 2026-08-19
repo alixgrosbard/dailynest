@@ -346,8 +346,63 @@ def _shell_text(first_name: str, paragraphs: list, cta_label: str,
     )
 
 
-def build_reconnect_email(step: int, first_name: str, inbox_email: str) -> dict:
+def build_reconnect_email(step: int, first_name: str, inbox_email: str,
+                          never_connected: bool = False) -> dict:
     inbox = inbox_email or 'your Gmail'
+    if never_connected:
+        # 2026-08-17: email-first signups who never attached Google get swept
+        # into this sequence by the dead-token backfill, and the standard copy
+        # ("DailyNest can no longer access...") claims we lost access we never
+        # had. Same three-step cadence and stop rule, honest framing: this is
+        # a first CONNECT, not a reconnect. The CTA URL is unchanged on
+        # purpose — the ordinary Google door adopts an unclaimed account by
+        # email (auth._adopt_unclaimed_account), so the same link works.
+        if step == 1:
+            paras = [
+                "Your DailyNest setup is saved: your kids, your schedule, "
+                "your digest time.",
+                f"The last step is connecting {html.escape(inbox)}, the "
+                "inbox where school and activity email arrives. Your first "
+                "digest follows from there.",
+                "It takes about a minute.",
+            ]
+            text = [
+                "Your DailyNest setup is saved: your kids, your schedule, "
+                "your digest time.",
+                f"The last step is connecting {inbox}, the inbox where "
+                "school and activity email arrives. Your first digest "
+                "follows from there.",
+                "It takes about a minute.",
+            ]
+            subject = 'Connect your Gmail to start DailyNest'
+        elif step == 2:
+            paras = [
+                "A quick reminder that your Gmail isn't connected to "
+                "DailyNest yet.",
+                "Until it's connected, we can't see the school and activity "
+                "email your digest is built from.",
+            ]
+            text = list(paras)
+            subject = 'Your first digest is waiting on Gmail'
+        elif step == 3:
+            paras = [
+                "One last reminder: your Gmail isn't connected to DailyNest "
+                "yet.",
+                "We won't keep emailing you about it.",
+                "Whenever you're ready, connect Gmail and your first digest "
+                "will be on its way.",
+            ]
+            text = list(paras)
+            subject = 'Last reminder to connect DailyNest'
+        else:
+            raise ValueError(f'bad reconnect step {step}')
+        return {
+            'subject': subject,
+            'html_body': _shell_html(first_name, paras, 'Connect Gmail',
+                                     RECONNECT_URL),
+            'text_body': _shell_text(first_name, text, 'Connect Gmail',
+                                     RECONNECT_URL),
+        }
     if step == 1:
         paras = [
             f"DailyNest can no longer access {html.escape(inbox)}, so new email from that inbox isn’t being included.",
@@ -549,7 +604,18 @@ def send_reconnect_for_user(db, user: dict, now: datetime = None,
     step = next_reconnect_step(db, user, now=now)
     if step is None:
         return 'waiting_or_done'
-    built = build_reconnect_email(step, _first_name(user), user.get('email') or '')
+    # Never-connected (email-first signup, google_id still 'pending:') gets
+    # the connect-framed copy; a real dead token keeps the reconnect copy.
+    # POSITIVE evidence only: the pending: prefix must actually be present.
+    # A row that simply lacks the google_id key (a narrower SELECT upstream)
+    # keeps the reconnect copy — for a genuinely disconnected customer it is
+    # exactly right, and for a never-connected one it is merely imprecise,
+    # so missing data must never flip everyone to the connect letter.
+    _gid = (user.get('google_id') or '').strip()
+    _never_connected = _gid.startswith('pending:')
+    built = build_reconnect_email(step, _first_name(user),
+                                  user.get('email') or '',
+                                  never_connected=_never_connected)
     outcome = _send_lifecycle(
         db, user, 'reconnect', f'reconnect_{step}',
         episode_id=episode, trigger='gmail_disconnected',

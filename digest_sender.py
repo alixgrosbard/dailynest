@@ -330,6 +330,44 @@ from title_utils import (truncate_at_word, truncate_preserving_fact,
 # not mistake for an un-instrumented wall (hold 92, beckykatzdavis 2026-07-09).
 DIGEST_RENDER_HORIZON_DAYS = 30
 
+# 2.0 whale cutoff (2026-08-16, Betty). Typical 2.0 stays 60 so Mason's
+# Multi-Sport at day 31 still shows. When the 60-day letter is over
+# HARD_FIT_CEILING, re-render at this many days — Disney-in-October on a
+# packed briefing is too far. Adaptive Coming Up (flag OFF) is a separate
+# quiet-walk / tier-1 path and does not change this default.
+ONESHOT_WHALE_HORIZON_DAYS = 30
+
+# ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2026-08-16, default OFF,
+# founder-first, Digest 2.0 renders ONLY — gated on _is_oneshot_render, so
+# 1.0 customers never touch this). Revised plan:
+# docs/plans/2026-08-16-adaptive-coming-up-plan.md (PR #41). The signed
+# 30-day base was CUT in review — a 2.0 whale clips because of today +
+# this week (which adaptive never drops), so a shorter horizon cannot fix
+# the clip; it only deletes Mason's Multi-Sport at day 31, the exact
+# defect 2.0 was raised to 60 for. When ON:
+#   1. Typical briefing = today's 2.0: horizon 60, one render pass,
+#      byte-identical. NEVER 30.
+#   2. QUIET (raw HTML under ADAPTIVE_QUIET_MAX_BYTES, bytes only — no
+#      row-count gate): re-render once at ADAPTIVE_QUIET_HORIZON_DAYS
+#      (90). If the widened render is over HARD_FIT_CEILING, the new
+#      61-90d rows are peeled farthest-first — the 0-60 set from the
+#      first pass always survives (superset invariant). No invented rows.
+#   3. WHALE (raw HTML over HARD_FIT_CEILING): tier 1 ONLY of the
+#      existing never-clip ladder (_v2_enforce_final_byte_budget with
+#      max_tier=1) — farthest Looking-Ahead rows beyond today+14d, camp
+#      reserve kept, honest "+N more" signpost, school-calendar spine
+#      dates exempt. Tiers 2-5 stay skipped on 2.0 (tier 3 ate Jordan's
+#      after-school). Still over after tier 1 = ship oversized, same as
+#      2.0 today.
+# The pre-send safety gate is told the cutoff actually used
+# (_v2_gate_horizon_days) and a deliberately trimmed pile never counts as
+# an unfolded_source wall (_v2_final_trim_dates → gate exemption (e)).
+# OFF = byte-identical. Sunset: retire once ON two clean founder weeks
+# with no "where did soccer go" reports, then widen off the founder
+# frozenset, then make this the only 2.0 path.
+ADAPTIVE_QUIET_MAX_BYTES = 40000
+ADAPTIVE_QUIET_HORIZON_DAYS = 90
+
 # Kid pills — subtle editorial palette. Each registered kid gets a
 # stable color from the cycle (assigned by registration order in
 # children table). Family / unknown attribution gets the warm-neutral
@@ -2093,6 +2131,11 @@ DIGEST_LAYOUT_REFRESH_ALLOWLIST = frozenset({
     'lcfreeman@gmail.com',         # Lauren Freeman
     'beckykatzdavis@gmail.com',    # Becky Davis
     'jpkafenbaum@gmail.com',       # Jordan Kafenbaum
+    'samanthasrappaport@gmail.com',
+    'meg.murphy07@gmail.com',
+    'francesmfontaine@gmail.com',
+    'andrea.mana2@gmail.com',
+    'bettyojones@gmail.com',
 })
 
 
@@ -3578,6 +3621,11 @@ class DigestSender:
         # Shares render rules with shadows (60-day horizon, no 1.0 editor)
         # via _is_oneshot_render. Default off.
         self._oneshot_path = False
+        # 2.0 format bar is Alix's latest digest: fixed "Your daily
+        # briefing." hero, no AI narrative. Prod often has
+        # STATIC_DIGEST_BODY_ENABLED on; a shadow of someone off that
+        # flag would otherwise ship "Clear until Monday" / guessed copy.
+        self._force_static_digest_body = False
         # Tier-4 emergency COMPACT render flag (2026-06-12). False for every
         # normal render — set ONLY by _v2_compact_rerender_if_needed for the
         # one extra assembly pass when tiers 1-3 of the byte budget couldn't
@@ -3625,6 +3673,12 @@ class DigestSender:
         """True when this user has never had a digest land. Fail-CLOSED: any
         error answers False, so a DB hiccup shows a normal digest rather than
         telling a two-year customer this is her first one."""
+        # 2.0 shadows of existing customers (Andrea, Betty, Meg, …)
+        # must not render "Your first one" just because the preview
+        # used a fresh local user row with empty digest_history.
+        if getattr(self, '_oneshot_read_only', False):
+            self._first_ever_digest_cache = False
+            return False
         cached = getattr(self, '_first_ever_digest_cache', None)
         if cached is not None:
             return cached
@@ -4204,17 +4258,21 @@ class DigestSender:
         # Kill switch: DIGEST_SAFETY_GATE_ENABLED=0 (read at call time).
         try:
             import digest_safety_gate as _dsg
-            # The render horizon date (today + DIGEST_RENDER_HORIZON_DAYS in the
-            # recipient's local TZ) — derived the SAME way _v2_bucket_items
-            # computes _horizon_30 so the gate and the renderer agree on which
-            # dates were never candidates to render. A pile dated beyond this
-            # renders zero rows by design; the gate skips it instead of falling
-            # back to the raw data count (hold 92). Fail-soft to None.
+            # The render horizon date (today + the cutoff THIS render used,
+            # in the recipient's local TZ) — _v2_gate_horizon_days reads the
+            # value _v2_bucket_items stamped, so the gate and the renderer
+            # agree on which dates were never candidates to render: 30 for
+            # 1.0, 60 for 2.0 (previously the gate was wrongly told 30
+            # while 2.0 rendered 60), or the adaptive tier actually taken
+            # when COMING_UP_ADAPTIVE_WINDOW is on. A pile dated beyond
+            # this renders zero rows by design; the gate skips it instead
+            # of falling back to the raw data count (hold 92). Fail-soft
+            # to None.
             try:
                 from datetime import timedelta as _gh_td
                 _gate_horizon_date = (
                     self._v2_now_local()
-                    + _gh_td(days=DIGEST_RENDER_HORIZON_DAYS)
+                    + _gh_td(days=self._v2_gate_horizon_days())
                 ).strftime('%Y-%m-%d')
             except Exception:
                 _gate_horizon_date = None
@@ -4233,6 +4291,14 @@ class DigestSender:
                 recipients=list(to_emails),
                 base_url=self.base_url,
                 render_horizon_date=_gate_horizon_date,
+                # Dates the adaptive 2.0 render DELIBERATELY trimmed
+                # (tier-1 whale trim / quiet-walk peel, both signposted /
+                # recoverable) — the unfolded_source check must not read a
+                # trimmed pile as a wall (exemption (e)). None on 1.0 and
+                # on every flag-off render, so nothing else changes.
+                final_trim_dates=(
+                    set(getattr(self, '_v2_final_trim_dates', None) or set())
+                    or None),
                 # Body-true operational row count (post-fold, post-trim) so the
                 # gate's subject_count_mismatch ALERT can reconcile the
                 # subject's "+N more" against the body it was derived from.
@@ -4250,6 +4316,12 @@ class DigestSender:
                 # from that unrelated path.
                 trigger_source=getattr(
                     self, '_first_digest_gate_trigger_source', None),
+                # AI_REVIEW_REPLACES_HOLD: THIS run's unresolved review
+                # findings, carried on the sender (not the per-user stash,
+                # which two same-user runs racing could cross-consume).
+                # None when no pre-render review ran.
+                presend_ai_leftovers=getattr(
+                    self, '_presend_ai_leftovers', None),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "
@@ -4288,7 +4360,36 @@ class DigestSender:
         try:
             _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
                       or '').strip().lower() in ('1', 'true', 'yes', 'on')
-            if _sh_on and not dry_run and self.db and self.user_id:
+            # Skip the waiting room when AI is the reviewer
+            # (AI_REVIEW_REPLACES_HOLD) OR this send is Digest 2.0
+            # (founder 2026-08-19: she does not review; Betty was held
+            # on a fat letter). Look-and-fix still runs. A hold waits
+            # 45 minutes and ships the same letter, so 2.0 never parks.
+            # 1.0 + both flags off = the old waiting room.
+            _sh_skip_park = False
+            if _sh_on and not dry_run:
+                try:
+                    import digest_safety_gate as _sh_dsg
+                    _sh_em = ''
+                    try:
+                        _sh_em = ((self.db.get_user(self.user_id) or {})
+                                  .get('email') or '') if self.db else ''
+                    except Exception:
+                        _sh_em = ''
+                    _sh_skip_park = (
+                        _sh_dsg.skip_manual_review_park(_sh_em)
+                        or self._oneshot_live_skips_manual_park(parsed_data)
+                    )
+                except Exception as _sh_ai_err:  # noqa: BLE001
+                    print(f"[send-hold] AI-reviewer check failed "
+                          f"(non-fatal): {_sh_ai_err}")
+                    _sh_skip_park = False
+                if _sh_skip_park:
+                    print(f"[send-hold] reviewer skip for "
+                          f"user {self.user_id} — manual-review park "
+                          "cut, sending now")
+            if (_sh_on and not _sh_skip_park and not dry_run
+                    and self.db and self.user_id):
                 import json as _sh_json
                 _sh_first = bool(getattr(
                     self, '_first_digest_gate_trigger_source', None)) or \
@@ -6364,7 +6465,7 @@ class DigestSender:
             llm_call = None
         review = radar_critic.review_subject_headline(
             base_subject, headline, top_items, llm_call=llm_call)
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             review['headline_ok'] = True
             review['suggested_headline'] = None
 
@@ -7708,21 +7809,91 @@ class DigestSender:
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
 
+    def _use_static_digest_body(self) -> bool:
+        """Alix's latest digest hero is the fixed 'Your daily briefing.'
+        2.0 shadows/live force that even when STATIC_DIGEST_BODY_ENABLED
+        is off in this process."""
+        return bool(getattr(self, '_force_static_digest_body', False)
+                    or self._is_oneshot_render()
+                    or _static_digest_body_enabled())
+
+    def _coming_up_adaptive_on(self) -> bool:
+        """ADAPTIVE_COMING_UP_ENABLED + founder-first allowlist + 2.0
+        render. See the ADAPTIVE_QUIET_MAX_BYTES comment at module top.
+        Fail-closed: any import/lookup problem keeps today's behavior."""
+        if not self._is_oneshot_render():
+            return False
+        try:
+            from oneshot_digest import adaptive_coming_up_enabled_for
+            return adaptive_coming_up_enabled_for(
+                self._cached_user_email or '')
+        except Exception:
+            return False
+
+    def _v2_gate_horizon_days(self) -> int:
+        """The Coming-Up cutoff (in days) this send ACTUALLY rendered with —
+        what the pre-send safety gate must be told (plan PR (a)).
+        _v2_bucket_items stamps _render_horizon_days on every render: 30
+        for 1.0, 60 for 2.0 (closing the standing gate-vs-render 30/60
+        mismatch), or 90 when the adaptive quiet walk was taken. Falls
+        back to the 1.0 constant when no render stamped it (legacy /
+        fallback html paths that never bucket)."""
+        try:
+            days = int(getattr(self, '_render_horizon_days', 0) or 0)
+        except (TypeError, ValueError):
+            days = 0
+        return days if days > 0 else DIGEST_RENDER_HORIZON_DAYS
+
+    def _oneshot_live_skips_manual_park(self, parsed_data) -> bool:
+        """True for a 2.0 send that should not sit in the 1.0 waiting
+        room. Those accounts already ran oneshot's own check; parking
+        them every day is the defect (founder 2026-08-19: she does not
+        review). Shadows are copies to the founder, not a queue.
+        A truly broken letter (empty / clipped / truncated hero) still
+        holds via the safety gate — that is not this waiting room.
+        Does NOT read `_check_flags` on 1.0 — that empty-looks-clean
+        hole is why PR 26's SEND_HOLD_CHECK_GATE was dropped."""
+        if not getattr(self, '_oneshot_path', False):
+            return False
+        return True
+
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
-        only ever applies on top of the new variant. Default OFF: every
-        refresh branch must leave the shipped bytes untouched when unset.
-        Scoped to DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled
-        (2026-08-05), using the user email already resolved once in __init__
-        (self._cached_user_email — no extra DB round-trip per call, and this
-        method is called ~17 times per render). The admin-preview
-        `_force_layout_refresh` override BYPASSES the allowlist entirely on
-        purpose — it's the "preview this to any account regardless of
-        rollout state" mechanism (/admin/send-digest?force_layout_refresh=1)
-        and must keep working on non-allowlisted test accounts."""
+        only ever applies on top of the new variant. Default OFF for 1.0:
+        every refresh branch must leave the shipped bytes untouched when
+        unset. 2.0 (`_is_oneshot_render`) always uses this layout — that
+        is the format, not an opt-in, and it must NOT wait on
+        `_render_variant == 'new'`. Default variant is `prod`; a 2.0
+        test/shadow that forgot the force flags used to AND that with
+        oneshot and fall back to On-your-list / cream. 1.0 stays scoped
+        to DIGEST_LAYOUT_REFRESH_ALLOWLIST via layout_refresh_enabled.
+        The admin-preview `_force_layout_refresh` override BYPASSES the
+        allowlist on purpose (/admin/send-digest?force_layout_refresh=1)."""
+        if self._is_oneshot_render():
+            return True
         return self._is_new_variant() and (
             getattr(self, '_force_layout_refresh', False) or
             layout_refresh_enabled(getattr(self, '_cached_user_email', '') or ''))
+
+    def _v2_split_affordance_row(self, left_html, right_html) -> str:
+        """+ Calendar (or Open / Did it) on the LEFT; Hide · See email on
+        the RIGHT. Gmail iOS shrinks a CSS-only width:100% table to
+        content, so the mute links sat next to + Calendar (Betty shadow,
+        2026-08-16). HTML width/align plus a 100% left cell push Hide /
+        See email to the right edge on iPhone Gmail."""
+        left = left_html or '&nbsp;'
+        right = right_html or ''
+        return (
+            '<table role="presentation" cellpadding="0" cellspacing="0" '
+            'border="0" width="100%" '
+            'style="width:100%;border-collapse:collapse;"><tr>'
+            f'<td align="left" width="100%" '
+            f'style="vertical-align:middle;text-align:left;">{left}</td>'
+            f'<td align="right" nowrap="nowrap" '
+            f'style="vertical-align:middle;text-align:right;'
+            f'white-space:nowrap;">{right}</td>'
+            '</tr></table>'
+        )
 
     def _v2_did_it_pill(self, action_id: str) -> str:
         """The 'Did it' confirm button for On-your-list to-do rows in the new
@@ -13623,12 +13794,8 @@ class DigestSender:
                     _left_cluster += (
                         '<span style="display:inline-block;width:8px;">&nbsp;</span>'
                         + _did_it)
-                affordances_html = (
-                    '<table role="presentation" cellpadding="0" cellspacing="0" '
-                    'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                    f'<td style="vertical-align:middle;text-align:left;">{_left_cluster}</td>'
-                    f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_hide_link}</td>'
-                    '</tr></table>')
+                affordances_html = self._v2_split_affordance_row(
+                    _left_cluster, _hide_link)
             else:
                 # + Calendar for DATED to-dos in the NEW layout (founder bug
                 # 2026-07-18, reported twice: the first fix landed only in
@@ -13667,12 +13834,8 @@ class DigestSender:
                     self._v2_new_quiet_link(_tracked_src2, 'See email'))
                 _new_sep = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
                 _links_html = _new_sep.join(quiet_links)
-                affordances_html = (
-                    '<table role="presentation" cellpadding="0" cellspacing="0" '
-                    'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                    f'<td style="vertical-align:middle;text-align:left;">{_cal_link_act}</td>'
-                    f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_links_html}</td>'
-                    '</tr></table>')
+                affordances_html = self._v2_split_affordance_row(
+                    _cal_link_act, _links_html)
             affordance_wrap_margin = 8 if (_act_compressed or self._is_refresh()) else 12
 
         # ============ Row layout ============
@@ -14223,6 +14386,24 @@ class DigestSender:
         except Exception:
             return ''
 
+    @staticmethod
+    def _v2_format_clock_label(raw) -> str:
+        """'6:00 PM' / '18:00' / '2026-08-20 18:00' -> '6 pm'. Never invent."""
+        s = re.sub(r'\s+', ' ', str(raw or '').strip())
+        if not s:
+            return ''
+        if len(s) >= 16 and s[4:5] == '-' and ':' in s:
+            s = s.replace('T', ' ')[11:16]
+        s = s.replace('.', '')
+        for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+            try:
+                sample = s.upper() if '%p' in fmt else s
+                dt = datetime.strptime(sample, fmt)
+                return dt.strftime('%-I:%M %p').lower().replace(':00', '')
+            except ValueError:
+                continue
+        return ''
+
     def _v2_render_event_row(self, event_dict: Dict) -> str:
         # child OR child_name (parity with the action row + pill resolver): a
         # known kid stored only in child_name must not read as 'Family'.
@@ -14293,6 +14474,13 @@ class DigestSender:
                 time_label = dt.strftime('%-I:%M %p').lower().replace(':00', '')
             except Exception:
                 pass
+        # 2.0 stores the clock in `time` ("6:00 PM") and the day in
+        # `date` ("YYYY-MM-DD"). The product row is Title · 6 pm, which
+        # this renderer only built from `YYYY-MM-DD HH:MM` on date.
+        # Never invent — empty time stays empty.
+        if not time_label and not all_day:
+            time_label = self._v2_format_clock_label(
+                event_dict.get('time') or event_dict.get('start_time') or '')
 
         date_label = self._v2_format_date(date_iso)
         # IN-PROGRESS multi-day range (founder digest 2026-06-12, twice):
@@ -14841,12 +15029,8 @@ class DigestSender:
                 self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
-            affordances_html = (
-                '<table role="presentation" cellpadding="0" cellspacing="0" '
-                'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                f'<td style="vertical-align:middle;text-align:left;">{_cal_link}</td>'
-                f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_mute_html_ev}</td>'
-                '</tr></table>')
+            affordances_html = self._v2_split_affordance_row(
+                _cal_link, _mute_html_ev)
             affordance_wrap_margin_ev = 8 if self._is_refresh() else 12
 
         # ============ Row layout ============
@@ -16111,6 +16295,12 @@ class DigestSender:
         # 'old' A/B control render stays byte-identical.
         if getattr(self, '_render_variant', 'prod') != 'old':
             actions = self._v2_dedup_action_event_same_email(actions, events_for_render, today_str)
+            # 2.0: the same-email pass misses Frances's twins — one email
+            # split into an event and a restatement to-do, often with a
+            # drifted date and a shared/missing gmail_id. Drop the to-do.
+            if self._is_oneshot_render():
+                actions = self._v2_oneshot_fold_restatement_actions(
+                    actions, events_for_render, today_str)
 
         # STEP 2.5 — stale-today filter (Option B, May 9 2026). Catches
         # mis-extracted today events that survived STEP 2's dedup
@@ -16249,11 +16439,24 @@ class DigestSender:
             # Remember and render on the same window so a candidate the
             # model kept cannot vanish from HTML.
             if self._is_oneshot_render():
-                _horizon_days = 60
+                # 2.0 renders 60 — NEVER 30 (Mason's Multi-Sport at day 31
+                # is the anchor defect). ADAPTIVE_COMING_UP_ENABLED's quiet
+                # walk re-renders once with _v2_adaptive_horizon_days set
+                # to 90; nothing else ever writes that attr.
+                _horizon_days = int(
+                    getattr(self, '_v2_adaptive_horizon_days', 0) or 60)
+            # The cutoff this render ACTUALLY used — generate_and_send
+            # forwards it to the safety gate via _v2_gate_horizon_days so
+            # the gate's beyond-horizon exemption matches reality (plan
+            # PR (a): the gate was wrongly told 30 while 2.0 rendered 60).
+            self._render_horizon_days = _horizon_days
             _horizon_30 = (_dt30.strptime(today_str, '%Y-%m-%d')
                            + _td30(days=_horizon_days)
                            ).strftime('%Y-%m-%d')
         except Exception:
+            # Unbounded fallback — tell the gate helper nothing so it
+            # falls back to the constant (the pre-change behavior).
+            self._render_horizon_days = None
             _horizon_30 = '9999-12-31'
         for ev in events_for_render:
             ev_date = (ev.get('date') or '')[:10]
@@ -16573,6 +16776,20 @@ class DigestSender:
                 e for e in this_week_events
                 if (e.get('date') or '')[:10] == tomorrow_str
             ]
+            # Sunday without week-ahead (or any eow that excludes
+            # tomorrow) parked Monday in looking-ahead. Tomorrow is
+            # tomorrow — lift it so the state machine and Tomorrow
+            # eyebrow agree.
+            _cu_tomorrow = [
+                e for e in coming_up_events
+                if (e.get('date') or '')[:10] == tomorrow_str
+            ]
+            if _cu_tomorrow:
+                tomorrow_events_v3 = tomorrow_events_v3 + _cu_tomorrow
+                _cu_tom_ids = {id(e) for e in _cu_tomorrow}
+                coming_up_events = [e for e in coming_up_events
+                                    if id(e) not in _cu_tom_ids]
+                this_week_events = this_week_events + _cu_tomorrow
             tomorrow_actions_v3 = [
                 a for a in actions
                 if (a.get('deadline') or '')[:10] == tomorrow_str
@@ -17805,7 +18022,8 @@ class DigestSender:
     FINAL_BYTE_BUDGET = _FINAL_BYTE_BUDGET
 
     def _v2_enforce_final_byte_budget(self, html_out, la_rows, budget=None,
-                                      tw_rows=None, gs_rows=None):
+                                      tw_rows=None, gs_rows=None,
+                                      max_tier=None):
         """NEVER-CLIP, final pass (2026-06-10 QA defect 5): measure the FINAL
         assembled email and trim only far-future Looking Ahead rows until it
         fits under the budget.
@@ -17866,6 +18084,17 @@ class DigestSender:
         before camp start dates. la_rows entries may be (key, html) or
         (key, html, camp_key); the camp key is None for non-camp rows and for
         the older 2-tuple callers.
+
+        max_tier (2026-08-16, ADAPTIVE_COMING_UP_ENABLED): when 1, this is
+        the 2.0 adaptive whale trim — TIER 1 ONLY. The nearer (within-14d)
+        tier-2 candidates and the tier-3 This-Week/schoolwide block are
+        skipped entirely (tier 3 ate Jordan's after-school); rows dated on
+        a published school-calendar structure day are exempt (the 30-day
+        childcare-notice promise); and every trimmed row's date is recorded
+        in self._v2_final_trim_dates so the safety gate's unfolded_source
+        check can tell a deliberate signposted trim from a wall (exemption
+        (e)). Still over after tier 1 = the caller ships oversized, same as
+        2.0 today. Default None = the legacy 1.0 ladder, byte-identical.
         """
         if budget is None:
             budget = self.FINAL_BYTE_BUDGET
@@ -17896,6 +18125,17 @@ class DigestSender:
         # enough.
         far = [c for c in dated if (c[0] or '')[:10] > near_cut]
         nearer = [c for c in dated if (c[0] or '')[:10] <= near_cut]
+        if max_tier == 1:
+            # TIER 1 ONLY (2.0 adaptive): never touch within-14d rows, and
+            # never touch a published school-calendar structure day.
+            nearer = []
+            _spine = self._v2_school_calendar_protected_dates()
+            if _spine:
+                _before = len(far)
+                far = [c for c in far if (c[0] or '')[:10] not in _spine]
+                if len(far) != _before:
+                    print(f"[v2 adaptive coming-up] {_before - len(far)} "
+                          f"school-calendar-day row(s) exempt from trim")
         if self._cap_priority_on():
             # PRIORITY TRIM ORDER (task #4): drop LOWEST priority first, then
             # farthest date. The _v2_item_priority key (c[3]) is a tuple where
@@ -17950,6 +18190,13 @@ class DigestSender:
             html_out = html_out.replace(row, placeholder if trimmed == 0 else '', 1)
             trimmed += 1
             size = len(html_out.encode('utf-8'))
+            if max_tier == 1:
+                # Record the trimmed row's date for the safety gate: a pile
+                # this pass deliberately removed (signposted, recoverable)
+                # must not read as an unfolded_source wall (exemption (e)).
+                _t = set(getattr(self, '_v2_final_trim_dates', None) or set())
+                _t.add((_entry[0] or '')[:10])
+                self._v2_final_trim_dates = _t
         if trimmed:
             # The farthest-future row is positionally LAST in the section, so
             # the signpost lands at the bottom of Looking Ahead.
@@ -17965,7 +18212,9 @@ class DigestSender:
                   f"Looking Ahead row(s); final {size} bytes (budget {budget})")
         # Tier 3: This-Week + dated General-School rows, farthest-first,
         # never today/tomorrow. See the trim-ladder docstring above.
-        if size > budget:
+        # Skipped entirely under max_tier=1 (2.0 adaptive: tier 3 ate
+        # Jordan's after-school; a still-over whale ships oversized).
+        if size > budget and max_tier != 1:
             try:
                 tomorrow_str = (_dt.strptime(today_str, '%Y-%m-%d')
                                 + _td(days=1)).strftime('%Y-%m-%d')
@@ -18260,6 +18509,465 @@ class DigestSender:
             print(f"[v2 hard-fit] re-render failed (non-fatal, keeping "
                   f"original): {_hf_e}")
             return html_out
+
+    # Attributes the adaptive quiet walk must restore when it DISCARDS the
+    # widened render: the nested _generate_html_v2 overwrote all of these,
+    # but the html we keep is the 60-day render's, so the ledgers must
+    # pair with THAT render (same defect class the tier-4/5 comment at the
+    # ladder call site describes for the keep-the-original branch).
+    _ADAPTIVE_LEDGER_ATTRS = (
+        '_v2_rendered_op_rows', '_v2_rendered_op_items',
+        '_manifest_rows', '_manifest_render_id', '_manifest_tray_items',
+        '_v2_last_buckets', '_render_horizon_days',
+        '_v2_deferred_camp_event_count', '_v2_last_la_row_sink',
+        '_v2_final_trim_dates',
+    )
+
+    def _v2_oneshot_whale_cut_to_30(self, html_out, parsed_data, email_count):
+        """2.0 whale: if the 60-day letter is over HARD_FIT_CEILING,
+        re-render at ONESHOT_WHALE_HORIZON_DAYS (30). Founder 2026-08-16
+        on Betty: Disney World in October on a packed briefing is too
+        far. Typical (under the ceiling) stays 60 so Mason at day 31
+        still shows. Recursion-guarded. Fail-open to the 60-day render.
+        Skipped when adaptive Coming Up is ON (that path has its own
+        whale trim)."""
+        try:
+            size = len((html_out or '').encode('utf-8'))
+            if size <= self.HARD_FIT_CEILING:
+                return html_out
+            saved = {a: getattr(self, a, None)
+                     for a in self._ADAPTIVE_LEDGER_ATTRS}
+            saved_horizon = getattr(self, '_v2_adaptive_horizon_days', None)
+            self._v2_whale_30_pass = True
+            self._v2_adaptive_horizon_days = ONESHOT_WHALE_HORIZON_DAYS
+            try:
+                tight = self._generate_html_v2(parsed_data, email_count)
+            finally:
+                self._v2_whale_30_pass = False
+            if tight:
+                tight_size = len(tight.encode('utf-8'))
+                print(f"[oneshot] whale {size} bytes — re-rendered at "
+                      f"{ONESHOT_WHALE_HORIZON_DAYS}d ({tight_size} bytes)")
+                return tight
+            self._v2_adaptive_horizon_days = saved_horizon
+            for a, v in saved.items():
+                setattr(self, a, v)
+            return html_out
+        except Exception as e:
+            print(f"[oneshot] whale-30 skipped (non-fatal): {e}")
+            return html_out
+
+    def _v2_oneshot_leftover_fit_if_needed(self, html_out, parsed_data,
+                                           email_count):
+        """Quality OS size emergency: drop leftover catalog to-dos and
+        re-render once so a fat 2.0 letter leaves the same morning.
+
+        Live 2.0 only. Shadows stay untrimmed. Today/Tomorrow stay.
+        Dated Coming Up the model named stay. Dropped leftovers are
+        Hidden-footer recoverable (reason oneshot_leftover_fit).
+        Fail-open. See quality_os.decide_size_emergency."""
+        orig_actions = orig_events = None
+        saved = {}
+        try:
+            if not getattr(self, '_oneshot_path', False):
+                return html_out
+            if getattr(self, '_oneshot_read_only', False):
+                return html_out
+            if getattr(self, '_v2_leftover_fit_mode', False):
+                return html_out
+            import quality_os
+            today_iso = None
+            try:
+                today_iso = self._v2_now_local().strftime('%Y-%m-%d')
+            except Exception:
+                today_iso = None
+            size = len((html_out or '').encode('utf-8'))
+            leftover_n = quality_os.count_droppable_leftovers(
+                parsed_data, today_iso=today_iso)
+            decision = quality_os.decide_size_emergency(
+                size, leftover_n, ceiling=self.HARD_FIT_CEILING)
+            if decision.get('action') != 'drop_leftovers':
+                return html_out
+            parsed = parsed_data or {}
+            dropped = []
+            slim_actions = []
+            for a in (parsed.get('action_items') or []):
+                if quality_os.is_droppable_leftover(a, 'action', today_iso):
+                    dropped.append(('action', a))
+                else:
+                    slim_actions.append(a)
+            slim_events = []
+            for e in (parsed.get('events') or []):
+                if quality_os.is_droppable_leftover(e, 'event', today_iso):
+                    dropped.append(('event', e))
+                else:
+                    slim_events.append(e)
+            if not dropped:
+                return html_out
+            orig_actions = parsed.get('action_items')
+            orig_events = parsed.get('events')
+            parsed['action_items'] = slim_actions
+            parsed['events'] = slim_events
+            saved = {a: getattr(self, a, None)
+                     for a in self._ADAPTIVE_LEDGER_ATTRS}
+            self._v2_leftover_fit_mode = True
+            try:
+                tight = self._generate_html_v2(parsed, email_count)
+            finally:
+                self._v2_leftover_fit_mode = False
+            if not tight:
+                parsed['action_items'] = orig_actions
+                parsed['events'] = orig_events
+                for a, v in saved.items():
+                    setattr(self, a, v)
+                return html_out
+            tight_size = len(tight.encode('utf-8'))
+            print(f"[oneshot leftover-fit] dropped {len(dropped)} leftover "
+                  f"row(s); before={size} after={tight_size} "
+                  f"(ceiling {self.HARD_FIT_CEILING})")
+            if tight_size >= size:
+                parsed['action_items'] = orig_actions
+                parsed['events'] = orig_events
+                for a, v in saved.items():
+                    setattr(self, a, v)
+                return html_out
+            self._v2_hide_dropped_leftovers(dropped)
+            return tight
+        except Exception as e:
+            self._v2_leftover_fit_mode = False
+            if orig_actions is not None and parsed_data is not None:
+                parsed_data['action_items'] = orig_actions
+                parsed_data['events'] = orig_events
+            for a, v in saved.items():
+                setattr(self, a, v)
+            print(f"[oneshot leftover-fit] skipped (non-fatal): {e}")
+            return html_out
+
+    def _v2_hide_dropped_leftovers(self, dropped):
+        """Make peeled leftovers Hidden-footer recoverable. Fail-open."""
+        if not self.db or not self.user_id:
+            return
+        for kind, item in dropped or []:
+            try:
+                if kind == 'action':
+                    aid = (item.get('_action_id') or item.get('item_id')
+                           or '')
+                    if aid and hasattr(self.db, 'mark_action_hidden'):
+                        self.db.mark_action_hidden(
+                            self.user_id, aid, 'oneshot_leftover_fit')
+                else:
+                    eid = (item.get('event_id') or item.get('_event_id')
+                           or '')
+                    if eid and hasattr(self.db, 'mark_event_hidden'):
+                        self.db.mark_event_hidden(
+                            self.user_id, eid, 'oneshot_leftover_fit')
+            except Exception as e:
+                print(f"[oneshot leftover-fit] hide skipped: {e}")
+
+    def _v2_adaptive_coming_up_rerender(self, html_out, parsed_data,
+                                        email_count, la_rows=None):
+        """ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2.0 only,
+        founder-first, default OFF). Revised plan (PR #41,
+        docs/plans/2026-08-16-adaptive-coming-up-plan.md): typical stays
+        60, quiet looks further, whale trims tier-1-only. NEVER 30.
+
+        The incoming html_out is the normal 60-day 2.0 render.
+
+        (c) QUIET WALK — bytes only: when raw HTML is under
+        ADAPTIVE_QUIET_MAX_BYTES, re-render once at 90 days
+        (_v2_adaptive_horizon_days, recursion-guarded by
+        _v2_adaptive_pass). If the widened render is over
+        HARD_FIT_CEILING, peel the NEW 61-90d rows farthest-first
+        (_v2_peel_walkout_rows) — the 0-60 set from the first pass always
+        survives, so the 90-walk is a superset of the 60-day render. A
+        peel that still cannot fit discards the walk entirely (ledgers
+        restored). An empty 61-90 band is a genuine quiet day: nothing is
+        invented.
+
+        (b) WHALE: when raw HTML is over HARD_FIT_CEILING, run TIER 1
+        ONLY of the existing never-clip ladder (max_tier=1: farthest
+        Looking-Ahead rows beyond today+14d, camp reserve, honest
+        signpost, school-calendar days exempt). Never tiers 2-5, never a
+        drop to 30. Still over = ship oversized, exactly like 2.0 today.
+
+        Fail-open: any error ships the base 60-day render."""
+        try:
+            size = len((html_out or '').encode('utf-8'))
+            # ---- (c) quiet walk 60 -> 90, bytes only --------------------
+            if size < ADAPTIVE_QUIET_MAX_BYTES:
+                saved = {a: getattr(self, a, None)
+                         for a in self._ADAPTIVE_LEDGER_ATTRS}
+                self._v2_adaptive_pass = True
+                self._v2_adaptive_horizon_days = ADAPTIVE_QUIET_HORIZON_DAYS
+                try:
+                    wide_html = self._generate_html_v2(
+                        parsed_data, email_count)
+                finally:
+                    self._v2_adaptive_pass = False
+                wide_size = len((wide_html or '').encode('utf-8'))
+                take = bool(wide_html)
+                if take and wide_size > self.HARD_FIT_CEILING:
+                    wide_html, wide_size, _peeled = \
+                        self._v2_peel_walkout_rows(
+                            wide_html,
+                            getattr(self, '_v2_last_la_row_sink', None))
+                    take = bool(wide_html) and (
+                        wide_size <= self.HARD_FIT_CEILING)
+                if take:
+                    html_out = wide_html
+                    size = wide_size
+                    print(f"[v2 adaptive coming-up] quiet email — walked "
+                          f"Coming Up to {ADAPTIVE_QUIET_HORIZON_DAYS}d "
+                          f"({size} bytes)")
+                else:
+                    # The walk must never be the reason an email clips —
+                    # keep the 60-day render and its ledgers.
+                    self._v2_adaptive_horizon_days = None
+                    for a, v in saved.items():
+                        setattr(self, a, v)
+                    print(f"[v2 adaptive coming-up] "
+                          f"{ADAPTIVE_QUIET_HORIZON_DAYS}d render is "
+                          f"{wide_size} bytes (ceiling "
+                          f"{self.HARD_FIT_CEILING}) — keeping the 60d "
+                          f"render")
+            # ---- (b) whale: tier-1-only never-clip ----------------------
+            if size > self.HARD_FIT_CEILING:
+                html_out = self._v2_enforce_final_byte_budget(
+                    html_out,
+                    getattr(self, '_v2_last_la_row_sink', None) or la_rows,
+                    budget=self.HARD_FIT_CEILING, max_tier=1)
+            return html_out
+        except Exception as _aw_e:
+            self._v2_adaptive_pass = False
+            print(f"[v2 adaptive coming-up] failed (non-fatal, keeping "
+                  f"base render): {_aw_e}")
+            return html_out
+
+    def _v2_peel_walkout_rows(self, html_out, la_rows):
+        """Peel quiet-walk rows dated beyond today+60 from the widened
+        render, farthest first, until it fits HARD_FIT_CEILING. Only the
+        61-90d band is touchable — a day-31 row that was already on the
+        60-day briefing is never trimmed to make room for day 75 (superset
+        invariant, plan hide-invariant #1). School-calendar structure days
+        are exempt here too. Peeled dates are recorded in
+        _v2_final_trim_dates so a fully-peeled same-source pile cannot
+        read as an unfolded_source wall. Returns (html, size, peeled)."""
+        size = len((html_out or '').encode('utf-8'))
+        try:
+            from datetime import timedelta as _td
+            cut60 = (self._v2_now_local()
+                     + _td(days=60)).strftime('%Y-%m-%d')
+            spine = self._v2_school_calendar_protected_dates()
+            band = [e for e in (la_rows or [])
+                    if e and e[0] and e[0] != '9999' and e[1]
+                    and (e[0] or '')[:10] > cut60
+                    and (e[0] or '')[:10] not in spine]
+            band.sort(key=lambda x: x[0], reverse=True)  # farthest first
+            peeled = 0
+            for entry in band:
+                if size <= self.HARD_FIT_CEILING:
+                    break
+                row = entry[1]
+                if row not in html_out:
+                    continue
+                html_out = html_out.replace(row, '', 1)
+                peeled += 1
+                size = len(html_out.encode('utf-8'))
+                _t = set(getattr(self, '_v2_final_trim_dates', None)
+                         or set())
+                _t.add((entry[0] or '')[:10])
+                self._v2_final_trim_dates = _t
+            if peeled:
+                print(f"[v2 adaptive coming-up] peeled {peeled} walk-out "
+                      f"(61-90d) row(s); {size} bytes (ceiling "
+                      f"{self.HARD_FIT_CEILING})")
+            return html_out, size, peeled
+        except Exception as _pe_e:
+            print(f"[v2 adaptive coming-up] peel failed (non-fatal): "
+                  f"{_pe_e}")
+            return html_out, size, 0
+
+    def _v2_school_calendar_protected_dates(self):
+        """Dates carrying a published school-calendar STRUCTURE row for
+        this user (next 90 days) — the 30-day childcare-notice promise
+        means the adaptive trim/peel must never eat a no-school / half-day
+        / first-day row. Date-level protection on purpose: the model may
+        rephrase the row's title, so matching the date is the conservative
+        cut (over-protecting an unrelated row on a closure day only costs
+        trimming a different row first). Empty set when the spine feature
+        is off for this user; fail-open to empty on any error."""
+        try:
+            import school_calendar as _sc
+            if not _sc.enabled_for(self._cached_user_email or ''):
+                return set()
+            if not (self.db and self.user_id):
+                return set()
+            from datetime import timedelta as _td
+            start = self._v2_now_local().strftime('%Y-%m-%d')
+            end = (self._v2_now_local()
+                   + _td(days=ADAPTIVE_QUIET_HORIZON_DAYS)
+                   ).strftime('%Y-%m-%d')
+            rows = self.db.get_school_calendar_events_for_user(
+                self.user_id, start=start, end=end,
+                kinds=sorted(_sc.STRUCTURE_KINDS)) or []
+            out = set()
+            for r in rows:
+                for k in ('date', 'end_date'):
+                    d = (r.get(k) or '')[:10]
+                    if d:
+                        out.add(d)
+            return out
+        except Exception as _sp_e:
+            print(f"[v2 adaptive coming-up] spine protection skipped "
+                  f"(non-fatal): {_sp_e}")
+            return set()
+
+    def _v2_oneshot_fold_restatement_actions(self, actions, events, today_str):
+        """2.0 only. Drop a to-do that restates an event already on the letter.
+
+        Frances 2026-08-16: "Auction winnings pickup" (Today event) plus
+        "Pick up auction winnings … tomorrow or Monday" (Tomorrow to-do);
+        "Collateral session with Dr. Juneja" (event) plus "Attend collateral
+        session …" (same-day to-do). Same pickup / same visit, two rows.
+
+        The 1.0 same-email pass cannot catch these: it needs the same
+        gmail_id, the same date, and an equal noun-core. 2.0 shadows often
+        share a stitch id, and a restatement adds "attend" / "Mount Sinai"
+        or slips one day.
+
+        Keep the EVENT. Drop the ACTION. Never fold two events (Pre-K
+        phase-in and consecutive closures stay). A to-do with its own chore
+        verb (rsvp / register / pay / sign / bring / pack / book / enroll)
+        stays unless the event title already has that verb. Two real
+        appointments that only share a doctor name stay — overlap must be
+        at least 3 distinctive tokens and 60% of the shorter side
+        (collateral vs weekly treatment shares `session` + `juneja` = 2).
+
+        Render-only, no DB write, fail-open. 1.0 never calls this.
+        Sunset: delete once the 2.0 check's duplicate-fold is the only
+        path and this pass is a no-op for two clean weeks."""
+        if not self._is_oneshot_render():
+            return actions
+        try:
+            import re as _re
+            STOP = {
+                'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of',
+                'in', 'is', 'on', 'at', 'be', 'this', 'that', 'your',
+                'you', 'please', 'by', 'due', 'before', 'school', 'class',
+                'today', 'tomorrow', 'family', 'from', 'into', 'also',
+            }
+            # Admin wrappers: restating "go to the thing", not a new chore.
+            LEAD_ADMIN = {
+                'complete', 'submit', 'finish', 'return', 'fill', 'file',
+                'attend', 'go', 'going',
+            }
+            # Real extra work. "Register for the Open" next to the
+            # tournament event must survive.
+            CHORE = {
+                'rsvp', 'register', 'pay', 'sign', 'bring', 'pack', 'book',
+                'enroll', 'buy', 'wear', 'label', 'dress', 'send', 'order',
+                'donate', 'volunteer', 'confirm', 'print', 'upload',
+            }
+            _DATE_TOK = _re.compile(
+                r'^(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|'
+                r'jun|jul|aug|sep|oct|nov|dec)',
+                _re.I)
+            kid_stop = self._kid_stop_tokens()
+
+            def _stem(w):
+                if len(w) > 3 and w.endswith('s') and not w.endswith('ss'):
+                    return w[:-1]
+                return w
+
+            def _toks(text, strip_admin=False):
+                raw = []
+                for t in self._v2_normalize_text(text or '').split():
+                    if (not t or t in STOP or t in kid_stop or t.isdigit()
+                            or _DATE_TOK.match(t) or len(t) < 4):
+                        continue
+                    raw.append(_stem(t))
+                if strip_admin and raw and raw[0] in LEAD_ADMIN:
+                    raw = raw[1:]
+                return set(raw)
+
+            def _tokens_match(a, b):
+                if a == b:
+                    return True
+                # pickup / pick, winnings already stemmed to winning
+                if len(a) >= 4 and len(b) >= 4 and (
+                        a.startswith(b) or b.startswith(a)):
+                    return True
+                return False
+
+            def _overlap(left, right):
+                unused = list(right)
+                n = 0
+                for x in left:
+                    for i, y in enumerate(unused):
+                        if _tokens_match(x, y):
+                            n += 1
+                            unused.pop(i)
+                            break
+                return n
+
+            def _kid_ok(a_kid, e_kid):
+                a = (a_kid or '').strip().lower()
+                e = (e_kid or '').strip().lower()
+                if a == e:
+                    return True
+                family = ('', 'family', 'unknown', 'both')
+                return a in family or e in family
+
+            ev_rows = []
+            for e in events or []:
+                d = (e.get('date') or '')[:10]
+                if not d or d < today_str:
+                    continue
+                et = _toks(e.get('title') or '')
+                if len(et) < 3:
+                    continue
+                ev_rows.append((et, d, self._v2_effective_kid(e),
+                                e.get('title') or ''))
+
+            kept = []
+            for a in actions or []:
+                task = a.get('task') or a.get('title') or ''
+                if task.startswith('Bring:'):
+                    kept.append(a)
+                    continue
+                a_toks = _toks(task, strip_admin=True)
+                if len(a_toks) < 3:
+                    kept.append(a)
+                    continue
+                a_date = (a.get('deadline') or a.get('date') or '')[:10]
+                a_kid = self._v2_effective_kid(a)
+                a_chore = a_toks & CHORE
+                is_dup = False
+                for et, e_date, e_kid, e_title in ev_rows:
+                    if not _kid_ok(a_kid, e_kid):
+                        continue
+                    if a_date and e_date and not _dates_within_days(
+                            a_date, e_date, 1):
+                        continue
+                    extra_chore = a_chore - et
+                    if extra_chore:
+                        continue
+                    ov = _overlap(a_toks, et)
+                    shorter = min(len(a_toks), len(et))
+                    if ov < 3 or ov < max(3, int(shorter * 0.6)):
+                        continue
+                    is_dup = True
+                    print(
+                        f"[v2 oneshot restatement] dropping action "
+                        f"{task[:80]!r} (restates {e_title[:80]!r} "
+                        f"on {e_date})")
+                    break
+                if not is_dup:
+                    kept.append(a)
+            return kept
+        except Exception as _e:
+            print(f"[v2 oneshot restatement] failed, no drop: {_e}")
+            return actions
 
     def _v2_dedup_action_event_same_email(self, actions, events, today_str):
         """GAP B: the parser sometimes splits ONE email into BOTH an event AND a
@@ -18743,7 +19451,17 @@ class DigestSender:
                 if shorter < 2:
                     continue
                 overlap = len(words & kw)
-                if overlap < max(2, int(shorter * 0.5)):
+                # 2.0: two real same-day appointments can share a doctor
+                # name (Frances: parent collateral vs Carlin's weekly
+                # treatment — overlap session/dr/juneja = 50%). 1.0's
+                # 50%/floor-2 bar folds them. Adjacent dates already
+                # abstain on this path (Pre-K phase-in). True restatements
+                # still collapse ("Collateral session" vs "Attend
+                # collateral session … Mount Sinai" is 100% of the shorter).
+                if self._is_oneshot_render():
+                    if overlap < max(3, int(shorter * 0.7)):
+                        continue
+                elif overlap < max(2, int(shorter * 0.5)):
                     continue
                 try:
                     d1 = datetime.strptime(date_iso, '%Y-%m-%d').date()
@@ -19449,7 +20167,7 @@ class DigestSender:
         # branch below runs, so all of it is provably unreachable while this
         # flag is on. The caller appends the period ("coral_with_period ="
         # ... + '.'"), so this returns the phrase WITHOUT a trailing period.
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return (STATIC_DIGEST_HEADLINE_TEXT, "")
         from datetime import timedelta as _td_compose
 
@@ -19649,7 +20367,7 @@ class DigestSender:
         body renders fine with an empty narrative (same as the empty-state
         and recap-branch paths already do today).
         """
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return ''
         # State-driven empty branches override parser summary entirely.
         # Empty digests should read with calm static copy, not LLM
@@ -20012,7 +20730,7 @@ class DigestSender:
         # this week" class-newsletter recap), so it needs its own early
         # return or it would silently keep its AI-paraphrased magazine
         # headline while the daily hero and subject were already static.
-        if _static_digest_body_enabled():
+        if self._use_static_digest_body():
             return (STATIC_DIGEST_HEADLINE_TEXT, '')
         coral_part = (magazine_headline or '').strip()
 
@@ -20749,11 +21467,9 @@ class DigestSender:
                 if _sc_cal_html or _sc_mute_html:
                     affordance_html = (
                         '<div style="margin-top:8px;">'
-                        '<table role="presentation" cellpadding="0" cellspacing="0" '
-                        'border="0" style="width:100%;border-collapse:collapse;"><tr>'
-                        f'<td style="vertical-align:middle;text-align:left;">{_sc_cal_html}</td>'
-                        f'<td style="vertical-align:middle;text-align:right;white-space:nowrap;">{_sc_mute_html}</td>'
-                        '</tr></table></div>')
+                        + self._v2_split_affordance_row(
+                            _sc_cal_html, _sc_mute_html)
+                        + '</div>')
                 else:
                     affordance_html = ''
 
@@ -22361,6 +23077,14 @@ class DigestSender:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
+        # 2.0 format lock: the 7am letter, even if this caller forgot the
+        # force flags or left `_render_variant` at its default `prod`.
+        if self._is_oneshot_render():
+            try:
+                from oneshot_format import stamp_live_format
+                stamp_live_format(self)
+            except Exception as _fmt_e:
+                print(f"[oneshot-format] stamp skipped (non-fatal): {_fmt_e}")
         # RENDER CONTRACT I4 (2026-07-19): sanitize EVERY input bin at the
         # front door — hidden/dismissed/marketing rows must surface on NO
         # downstream surface, current or future. Upstream DB fetches already
@@ -22386,6 +23110,15 @@ class DigestSender:
         # in PT it was still Sunday May 3).
         today = self._v2_now_local()
         date_label = today.strftime('%A %B %-d').upper().replace(' ', ' &middot; ', 1)
+        # Sunday week-ahead: Monday is Tomorrow, not Later. generate_and_send
+        # already sets _is_sunday_send. Direct callers (2.0 shadows, admin
+        # preview) used to leave it unset, so end-of-week became today and
+        # Monday rows rendered under Later. Honor an explicit pin; otherwise
+        # use the render clock (including _v2_local_now_cache).
+        if getattr(self, '_v2_force_sunday', False):
+            self._is_sunday_send = True
+        elif getattr(self, '_is_sunday_send', None) is None:
+            self._is_sunday_send = today.weekday() == 6
         # Sunday subtle layer: append "WEEK AHEAD" to the eyebrow when
         # this send is the Sunday digest. Daily v2 layout otherwise
         # unchanged so Dismiss / Who's got it? / pills all still render.
@@ -22717,7 +23450,14 @@ class DigestSender:
         # digest once their deadline crosses into the 30-day window.
         try:
             from datetime import timedelta as _td_lah
-            _la_days = (60 if self._is_oneshot_render() else 30)
+            if self._is_oneshot_render():
+                # Matches the bucket horizon: 60, or 90 on the adaptive
+                # quiet-walk re-render (far-future to-dos render in the
+                # same Coming Up section as the events).
+                _la_days = int(
+                    getattr(self, '_v2_adaptive_horizon_days', 0) or 60)
+            else:
+                _la_days = 30
             _la_horizon = (today + _td_lah(days=_la_days)).strftime('%Y-%m-%d')
             _beyond = [a for a in late_actions
                        if (a.get('deadline') or '')[:10] > _la_horizon]
@@ -22751,10 +23491,12 @@ class DigestSender:
         try:
             from todo_promotion import todo_surface_enabled as _todo_surface_enabled
             _todo_surface_on = (_todo_surface_enabled(self._cached_user_email or '')
-                                or getattr(self, '_force_todo_surface', False))
+                                or getattr(self, '_force_todo_surface', False)
+                                or self._is_oneshot_render())
         except Exception:
             # fail toward today's behavior (preview force still honored)
-            _todo_surface_on = getattr(self, '_force_todo_surface', False)
+            _todo_surface_on = (getattr(self, '_force_todo_surface', False)
+                                or self._is_oneshot_render())
         if _todo_surface_on:
             # ONE shared membership test (todo_promotion.on_your_list_member):
             # undated + parent_actionable==1 + not admin-residue vetoed. Same
@@ -23330,6 +24072,22 @@ class DigestSender:
                               if (a.get('deadline') or '')[:10] == tomorrow_v3]
             v3_tomorrow_e = [e for e in rest_this_week
                               if (e.get('date') or '')[:10] == tomorrow_v3]
+            # Belt: a tomorrow-dated row that still sat in looking-ahead
+            # (Sunday eow = today) belongs under Tomorrow, not Later.
+            _cu_tom_e = [e for e in coming_up_capped
+                         if (e.get('date') or '')[:10] == tomorrow_v3]
+            if _cu_tom_e:
+                v3_tomorrow_e = v3_tomorrow_e + _cu_tom_e
+                _cu_tom_e_ids = {id(e) for e in _cu_tom_e}
+                coming_up_capped = [e for e in coming_up_capped
+                                    if id(e) not in _cu_tom_e_ids]
+            _late_tom_a = [a for a in late_actions
+                           if (a.get('deadline') or '')[:10] == tomorrow_v3]
+            if _late_tom_a:
+                v3_tomorrow_a = v3_tomorrow_a + _late_tom_a
+                _late_tom_ids = {id(a) for a in _late_tom_a}
+                late_actions = [a for a in late_actions
+                                if id(a) not in _late_tom_ids]
             v3_after_a = [a for a in rest_actions
                            if self._v2_action_bucket(a.get('deadline'), today_str, tomorrow_v3, eow_str) == 'this_week']
             # Far-future to-dos were already pulled into `late_actions` above;
@@ -23792,7 +24550,7 @@ class DigestSender:
             # headline" rule and greeting_html (already set to the static
             # text above) would get overwritten here.
             if (getattr(self, '_is_sunday_send', False)
-                    and not _static_digest_body_enabled()):
+                    and not self._use_static_digest_body()):
                 _first = self._v2_first_name() or 'there'
                 greeting_html = (
                     f'<h1 class="dn-headline" style="font-family:\'Fraunces\',Georgia,serif;'
@@ -24286,7 +25044,46 @@ class DigestSender:
             # Jordan's Multi-Sport after-school sat in plaintext but
             # vanished from HTML (2026-08-14).
             if self._is_oneshot_render():
-                pass
+                # The adaptive quiet walk / peel needs THIS render's
+                # Looking-Ahead sink after the call returns (locals die
+                # with the frame) — stash it. Attr only, output-neutral.
+                self._v2_last_la_row_sink = list(_la_row_sink)
+                # Quality OS: decide + record, then peel leftovers.
+                try:
+                    import quality_os as _qos
+                    _today = None
+                    try:
+                        _today = self._v2_now_local().strftime('%Y-%m-%d')
+                    except Exception:
+                        _today = None
+                    _uemail = ''
+                    if self.db and self.user_id and hasattr(self.db, 'get_user'):
+                        _uemail = ((self.db.get_user(self.user_id) or {})
+                                   .get('email') or '')
+                    _qos.note_size_emergency(
+                        self.db, self.user_id, _uemail, html_out,
+                        parsed_data, today_iso=_today)
+                except Exception as _qos_e:
+                    print(f'[quality-os] size note skipped (non-fatal): {_qos_e}')
+                # Hands: drop leftovers first, then whale-30.
+                html_out = self._v2_oneshot_leftover_fit_if_needed(
+                    html_out, parsed_data, email_count)
+                if (not self._coming_up_adaptive_on()
+                        and not getattr(self, '_v2_whale_30_pass', False)):
+                    # Packed 2.0 briefing: stop around 30 days (Betty
+                    # Disney-in-October). Quiet/typical stays 60.
+                    html_out = self._v2_oneshot_whale_cut_to_30(
+                        html_out, parsed_data, email_count)
+                if (self._coming_up_adaptive_on()
+                        and not getattr(self, '_v2_adaptive_pass', False)):
+                    # ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED,
+                    # default OFF, founder-first): quiet walks 60→90 on
+                    # bytes only; a whale runs tier 1 only of the ladder
+                    # below at HARD_FIT_CEILING. Flag OFF keeps this
+                    # unconditional skip, byte-identical.
+                    html_out = self._v2_adaptive_coming_up_rerender(
+                        html_out, parsed_data, email_count,
+                        la_rows=_la_row_sink)
             elif getattr(self, '_render_variant', 'prod') != 'old':
                 html_out = self._v2_enforce_final_byte_budget(
                     html_out, _la_row_sink,
@@ -24399,4 +25196,10 @@ class DigestSender:
                 html_out = _redact_sensitive_ids_in_text_nodes(html_out)
         except Exception as _sid_e:
             print(f"[v2 id-redaction] skipped (non-fatal): {_sid_e}")
+        if self._is_oneshot_render():
+            try:
+                from oneshot_format import log_format_drift
+                log_format_drift(html_out, where='v2')
+            except Exception as _fd_e:
+                print(f"[oneshot-format] check skipped (non-fatal): {_fd_e}")
         return html_out

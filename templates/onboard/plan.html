@@ -26,7 +26,7 @@
                     -- create_checkout_session's back_to_school_promo_active()
                     check, same function this badge reads via the global
                     back_to_school_promo_on context processor. Showing $20 here
-                    while Stripe charges ~$10 is the exact mismatch the landing
+                    while Stripe charges ~$9.99 is the exact mismatch the landing
                     page's own comment warns about, just inverted. -#}
                 {%- if back_to_school_promo_on %}
                 <span style="font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--coral-deep, #C25750); background: var(--coral-soft, #FBE6E1); padding: 3px 9px; border-radius: 999px;">Back to school pricing, through Sept 15</span>
@@ -57,10 +57,10 @@
                        style="width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0;">
                 <span style="flex: 1;">
                     {%- if back_to_school_promo_on %}
-                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);"><span style="text-decoration: line-through; color: var(--text-mute, #8A8A94); font-weight: 500; margin-right: 6px;">{{ price_annual_monthly }}</span>$10/month, paid once a year</span>
+                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);"><span style="text-decoration: line-through; color: var(--text-mute, #8A8A94); font-weight: 500; margin-right: 6px;">{{ price_annual_monthly }}/month</span>$9.99/month when billed annually</span>
                     <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">$119 billed annually. Save $121 a year.</span>
                     {%- else %}
-                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_annual_monthly }}/month, paid once a year</span>
+                    <span style="display: block; font-size: 14.5px; font-weight: 700; color: var(--ink);">{{ price_annual_monthly }}/month when billed annually</span>
                     <span style="display: block; font-size: 13px; color: #4A5568; margin-top: 3px;">Billed annually. Save 17%.</span>
                     {%- endif %}
                 </span>

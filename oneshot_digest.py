@@ -78,6 +78,19 @@ ONESHOT_BULLET_CHARS = 90
 # decline, not a pasted row it cannot.
 REMEMBER_EVENT_HORIZON_DAYS = 60
 
+# ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2026-08-16, default OFF,
+# founder-first). Revised plan: docs/plans/2026-08-16-adaptive-coming-up-plan.md
+# (PR #41). The typical 2.0 briefing STAYS at 60 days — never 30 (Mason's
+# Multi-Sport at day 31 is the anchor defect). A QUIET briefing (raw HTML
+# under 40,000 bytes) walks the render to 90; here, Remember candidates
+# widen to 90 ONLY when the 0-60 stored calendar is already THIN (fewer
+# than ADAPTIVE_THIN_STORE_EVENTS events) — an unconditional widen would
+# pay brief tokens for 30 days a busy render then throws away, and the
+# model could surface a day-75 item in the summary. Candidates only — the
+# model still re-judges. Conserve is NOT widened. OFF = byte-identical.
+ADAPTIVE_REMEMBER_HORIZON_DAYS = 90
+ADAPTIVE_THIN_STORE_EVENTS = 10
+
 # One-time May 1 lookback (founder 2026-08-14). Daily 2.0 still uses
 # days=2. This wider window is signup + the first 2.0 cutover sweep only.
 # Floor is 120 days so a June signup still catches winter camp bookings.
@@ -123,6 +136,24 @@ def oneshot_digest_enabled():
     return _truthy(os.environ.get('ONESHOT_DIGEST_ENABLED'))
 
 
+def oneshot_fleet_enabled():
+    """Everyone except parked families uses 2.0. Default OFF. Read at
+    call time. Chained to ONESHOT_DIGEST_ENABLED. Sunset: delete when
+    2.0 is the only path."""
+    return _truthy(os.environ.get('ONESHOT_FLEET_ENABLED'))
+
+
+def oneshot_new_signups_enabled():
+    """Never-sent accounts dual-render 1.0 vs 2.0 on first digest.
+    Kill switch (unset = ON). See oneshot_cutover.oneshot_new_signups_enabled."""
+    try:
+        import oneshot_cutover
+        return oneshot_cutover.oneshot_new_signups_enabled()
+    except Exception:
+        raw = (os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED') or '').strip().lower()
+        return raw not in ('0', 'false', 'no', 'off')
+
+
 def oneshot_shadow_enabled():
     """Master switch for 2.0 shadow copies to the founder. Independent of
     the live engine so friendlies can stay on the old pipeline. Default OFF.
@@ -131,26 +162,61 @@ def oneshot_shadow_enabled():
     return _truthy(os.environ.get('ONESHOT_SHADOW_ENABLED'))
 
 
-# Live engine allowlist — founder + the four friendlies she named
-# for first real 2.0 mornings (2026-08-15). Env ONESHOT_DIGEST_ACCOUNTS
-# may only NARROW this, never widen it.
+def adaptive_coming_up_enabled():
+    """Adaptive Coming Up: typical briefing stays at 60 days, a quiet one
+    (bytes only) walks to 90, a whale runs tier 1 of the existing
+    never-clip ladder. 2.0 only — digest_sender additionally gates on
+    _is_oneshot_render(), so 1.0 customers never see this. Default OFF;
+    OFF is byte-identical. Read at call time. Sunset: retire once ON two
+    clean founder weeks with no "where did soccer go" reports, then widen
+    off the founder frozenset, then make this the only 2.0 path."""
+    return _truthy(os.environ.get('ADAPTIVE_COMING_UP_ENABLED'))
+
+
+# Founder-first. Env ADAPTIVE_COMING_UP_ACCOUNTS may only NARROW this
+# (same pattern as CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS).
+ADAPTIVE_COMING_UP_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
+
+def adaptive_coming_up_enabled_for(email):
+    """Flag AND founder-first allowlist."""
+    if not adaptive_coming_up_enabled():
+        return False
+    return _norm_email(email) in _narrow_allowlist(
+        ADAPTIVE_COMING_UP_ALLOWLIST, 'ADAPTIVE_COMING_UP_ACCOUNTS')
+
+
+# Live engine allowlist — founder + friendlies on 2.0 mornings.
+# Frances, Andrea, Betty, Meg joined 2026-08-16. Env
+# ONESHOT_DIGEST_ACCOUNTS may only NARROW this.
 LIVE_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
+    'francesmfontaine@gmail.com',
+    'andrea.mana2@gmail.com',
+    'bettyojones@gmail.com',
+    'meg.murphy07@gmail.com',
 })
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
+# Live friendlies stay on this list so a live-off rollback still shadows them.
 SHADOW_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',  # shadow test only; live engine stays off
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
     'samanthasrappaport@gmail.com',
     'lcfreeman@gmail.com',
+    'meg.murphy07@gmail.com',
+    'francesmfontaine@gmail.com',
+    'andrea.mana2@gmail.com',
+    'bettyojones@gmail.com',
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not
@@ -301,12 +367,26 @@ def first_check_claim_key(user_id):
     return f'{FIRST_CHECK_CLAIM_PREFIX}:{user_id}:{FIRST_CHECK_CLAIM_VERSION}'
 
 
-def user_on_live_path(email):
-    """True when this account's morning send is the 2.0 engine."""
+def user_on_live_path(email, user=None, db=None):
+    """True when this account's morning send is the 2.0 engine.
+
+    Master off → False. A parked family (`oneshot_blocked_at`) stays on
+    1.0 even if they are on the allowlist or the fleet switch is on.
+    Otherwise: allowlist, then a promote write, then fleet. New signups
+    dual-render on first digest and promote from there — they are not
+    live just because they have never been sent a letter.
+    """
     if not oneshot_digest_enabled():
         return False
-    addr = _norm_email(email)
-    return addr in _narrow_allowlist(LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
+    try:
+        import oneshot_cutover
+        return bool(oneshot_cutover.cutover_live_for(
+            email, user=user, db=db))
+    except Exception as e:
+        print(f'[oneshot] cutover live-path fell back to allowlist: {e}')
+        addr = _norm_email(email)
+        return addr in _narrow_allowlist(
+            LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS')
 
 
 def in_shadow_allowlist(email):
@@ -564,11 +644,11 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str}}
+      "source_subject": str, "source_email_num": 1}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
-      "urgency": "low|medium|high", "source_subject": str,
+      "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
       "description": "one short context bullet or empty"}}
   ]{schema_extra}
 }}
@@ -606,9 +686,10 @@ Rules:
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
-   screening or support groups, and civic/municipal content — elections
-   AND town operations (water, trash, road closures) — unless a specific
-   kid or these kids' own school is directly named.
+   screening or support groups, and civic/municipal content (elections,
+   town water/trash/road closures) unless it names a kid or these kids'
+   own school. Newsletter recap prose — no date, no homework, no ask
+   (RSVP, sign, pay, bring) — never becomes a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -631,7 +712,8 @@ Rules:
 6. Deduplicate: one entry per real-world event or task, even if several
    emails mention it. Prefer the most recent, most complete version.
    Same-day picnic from two school emails (Welcome Picnic + Link Family
-   picnic) is one event. RSVP is a to-do, not a second calendar row.
+   picnic) is one event, and one newsletter naming the same picnic twice
+   is still ONE picnic. RSVP is a to-do, not a second calendar row.
 7. A calendar thing is an event. A thing she has to do is an action
    item. Put each in its own list. Do not copy the to-do into the event
    as extra sentences.
@@ -639,15 +721,15 @@ Rules:
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
    read in August is out of season.
-9. "source_subject" is the subject line of the email each item came from.
+9. "source_email_num" is the EMAIL number (1, 2, 3...) that item came \
+from. "source_subject" is that email's subject line.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
 11. OPEN TO-DOS that are still true MUST appear in action_items. FUTURE
     STORED ITEMS are candidate facts — include a row if it is still true,
     still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
     was stored.
-12. Put a place in location. Never put org A on a title that already
-    names a different school. An org goes on a title only when it RUNS
-    the thing; a relayed town/utility notice gets no org prefix.
+12. Put a place in location. An org goes on a title only when it RUNS it;
+    a relayed town/utility notice or another school's row gets no prefix.
 {extra_rules}
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
@@ -756,6 +838,60 @@ def _normalize_date(value):
     return None
 
 
+def _parse_clock_to_hhmm(raw):
+    """'6:00 PM' / '6 pm' / '18:00' -> '18:00'. Empty if we cannot read it."""
+    s = re.sub(r'\s+', ' ', str(raw or '').strip())
+    if not s:
+        return ''
+    s = s.replace('.', '')
+    s = re.sub(r'\s+(am|pm)$', r' \1', s, flags=re.I)
+    for fmt in ('%I:%M %p', '%I %p', '%H:%M:%S', '%H:%M'):
+        try:
+            sample = s.upper() if '%p' in fmt else s
+            return datetime.strptime(sample, fmt).strftime('%H:%M')
+        except ValueError:
+            continue
+    return ''
+
+
+def _day_and_clock(date_value, time_value=''):
+    """The v2 renderer only prints · 6 pm when date is 'YYYY-MM-DD HH:MM'.
+    2.0 emits date and time as two fields. Stitch them. Never invent a clock."""
+    raw = str(date_value or '').strip()
+    day = None
+    if re.match(r'^\d{4}-\d{2}-\d{2}', raw):
+        day = _normalize_date(raw[:10])
+    if not day:
+        day = _normalize_date(raw)
+    if not day:
+        return None
+    if len(raw) > 10 and ':' in raw:
+        part = raw.replace('T', ' ')[11:16]
+        if re.match(r'^\d{2}:\d{2}$', part):
+            return f'{day} {part}'
+    hhmm = _parse_clock_to_hhmm(time_value)
+    if hhmm:
+        return f'{day} {hhmm}'
+    return day
+
+
+def _stamp_parsed_clocks(parsed):
+    """In-place-safe copy: put 2.0 `time` onto `date` so the product row
+    can show · 6 pm. Idempotent if date already carries a clock."""
+    out = dict(parsed or {})
+    stamped = []
+    for e in (out.get('events') or []):
+        if not isinstance(e, dict):
+            continue
+        row = dict(e)
+        combined = _day_and_clock(row.get('date'), row.get('time'))
+        if combined:
+            row['date'] = combined
+        stamped.append(row)
+    out['events'] = stamped
+    return out
+
+
 def _normalize_child(value, children):
     """Clamp the model's child value to a registered name, 'Family', or
     'Unknown'. Nickname matches resolve to the registered name."""
@@ -780,6 +916,31 @@ def _normalize_child(value, children):
     return 'Unknown'
 
 
+def _placeholder_gmail_id(gid):
+    """True when this is not a real Gmail message id.
+
+    Digest 2.0's prompt numbers emails `--- EMAIL 1 ---`. The model
+    sometimes copies that number into gmail_id / source_email_id. A
+    stamp of '1' on every row then blocks the real match, and every
+    See email button opens the same broken /email/1 page (lcfreeman,
+    2026-08-19)."""
+    s = str(gid or '').strip()
+    if not s:
+        return True
+    if s.isdigit():
+        return True
+    if re.fullmatch(r'(email|msg|message)\s*\d+', s, re.I):
+        return True
+    return False
+
+
+def _real_gmail_id(gid):
+    """Keep a real id; drop a copied EMAIL number so later stamping can
+    fill the actual Gmail message id."""
+    s = str(gid or '').strip()
+    return '' if _placeholder_gmail_id(s) else s
+
+
 def _normalize_parsed(data, children):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
@@ -793,15 +954,16 @@ def _normalize_parsed(data, children):
             continue
         events.append({
             'title': _shorten_oneshot_line(title),
-            'date': _normalize_date(e.get('date')),
+            'date': _day_and_clock(e.get('date'), e.get('time')),
             'time': (str(e.get('time') or '')).strip(),
             'child': _normalize_child(e.get('child'), children),
             'location': (str(e.get('location') or '')).strip(),
             'description': _shorten_oneshot_line(
                 e.get('description'), ONESHOT_BULLET_CHARS),
             'source_subject': (str(e.get('source_subject') or '')).strip(),
-            'gmail_id': (str(e.get('gmail_id') or e.get('source_email_id')
-                             or '')).strip(),
+            'source_email_num': e.get('source_email_num'),
+            'gmail_id': _real_gmail_id(
+                e.get('gmail_id') or e.get('source_email_id')),
         })
 
     action_items = []
@@ -820,8 +982,9 @@ def _normalize_parsed(data, children):
             'child': _normalize_child(a.get('child'), children),
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
-            'gmail_id': (str(a.get('gmail_id') or a.get('source_email_id')
-                             or '')).strip(),
+            'source_email_num': a.get('source_email_num'),
+            'gmail_id': _real_gmail_id(
+                a.get('gmail_id') or a.get('source_email_id')),
             'description': _shorten_oneshot_line(
                 a.get('description'), ONESHOT_BULLET_CHARS),
             # Undated to-dos only render when parent_actionable==1
@@ -1166,8 +1329,28 @@ def build_remember_block(db, user_id, user_email, today_iso,
         lines.append('')
 
     open_events = []
+    remember_horizon = REMEMBER_EVENT_HORIZON_DAYS
     try:
         open_events = list(db.get_week_ahead_events(user_id, as_of=as_of) or [])
+        # ADAPTIVE quiet-90 store fill: ONLY when the 0-60 store is already
+        # THIN does the fetch widen to 90 (plan PR (c)). A busy calendar
+        # keeps the default window byte-identically — no extra tokens, and
+        # the model never sees day 61-90 it would not render anyway. A db
+        # without the horizon_days parameter (fakes, older twins) fails
+        # open to the default window.
+        if adaptive_coming_up_enabled_for(user_email):
+            within_60 = sum(
+                1 for ev in open_events
+                if _date_within_horizon((ev.get('start_time') or '')[:10],
+                                        as_of, REMEMBER_EVENT_HORIZON_DAYS))
+            if within_60 < ADAPTIVE_THIN_STORE_EVENTS:
+                try:
+                    open_events = list(db.get_week_ahead_events(
+                        user_id, as_of=as_of,
+                        horizon_days=ADAPTIVE_REMEMBER_HORIZON_DAYS) or [])
+                    remember_horizon = ADAPTIVE_REMEMBER_HORIZON_DAYS
+                except TypeError:
+                    pass
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
     if open_events:
@@ -1178,7 +1361,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
             if not title:
                 continue
             date = (ev.get('start_time') or '')[:10]
-            if not _date_within_horizon(date, as_of, REMEMBER_EVENT_HORIZON_DAYS):
+            if not _date_within_horizon(date, as_of, remember_horizon):
                 continue
             kid = (ev.get('child_name') or '').strip()
             extra = ' '.join(x for x in (date, kid) if x)
@@ -1266,18 +1449,21 @@ CHECK_ACTIONS = {
     'wrong_kid': 'relabel',        # clue_attribution door-blank
     'duplicate': 'fold',           # survivor renders, twin to Hidden footer
     'marketing': 'hide',           # Hidden footer, recoverable
+    'newsletter_prose': 'hide',    # recap prose minted as a row — hide,
+                                   # never undate-and-keep a fake task
     'adult': 'hide',
     'civic': 'hide',
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
-    'systemic': 'hold',            # whole briefing looks wrong — park it
+    'systemic': 'report',          # whole briefing looks off — send, log
 }
 # Severity ladder the send-hold gate reads. 'severe' is the only verdict
-# that must not reach a customer without a human.
+# that must not reach a customer without a human. 'report' is not severe:
+# Quality OS never parks Digest 2.0 for a vibe.
 CHECK_SEVERITY = {
     'hold': 'severe', 'relabel': 'fixable', 'fold': 'fixable',
-    'undate': 'fixable', 'hide': 'fixable',
+    'undate': 'fixable', 'hide': 'fixable', 'report': 'report',
 }
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
@@ -1286,6 +1472,10 @@ _CHECK_RUBRIC = (
     "  duplicate    — two rows are the same real-world event or task.\n"
     "                 Name the one that should survive in `keep`.\n"
     "  marketing    — a retailer/promotion, not the family's own activity.\n"
+    "  newsletter_prose — a row minted from newsletter recap prose: not a\n"
+    "                 dated event, not homework, not an ask (RSVP, reply,\n"
+    "                 sign, pay, bring). Use this class, not date_suspect —\n"
+    "                 prose is not a real task with a bad date.\n"
     "  adult        — adult-only programming: worship services, galas,\n"
     "                 fundraisers, staffing/nanny, parent-only groups.\n"
     "  civic        — municipal content with no kid hook: elections AND\n"
@@ -1295,7 +1485,8 @@ _CHECK_RUBRIC = (
     "                 An outage AT these kids' own school, naming that\n"
     "                 school, IS a kid hook — keep it.\n"
     "  stale        — already happened and nothing is left to do.\n"
-    "  date_suspect — the date looks invented or contradicts the source.\n"
+    "  date_suspect — a REAL event or task whose date looks invented or\n"
+    "                 contradicts the source.\n"
     "  dismissed_returning — parent already dismissed this.\n"
     "  systemic     — the briefing as a whole looks wrong (mass wrong-kid,\n"
     "                 mostly junk, empty when mail existed). Use sparingly.\n"
@@ -1513,11 +1704,63 @@ def apply_check_actions(parsed, flags):
             flag['_resolved'] = True
         elif action == 'hide':
             # Resolved onto this exact row so a same-title sibling is not
-            # hidden with it.
+            # hidden with it. A second hide of the same title in this
+            # run is refused — never let two hide findings delete the
+            # last copy (the newsletter-twin class).
+            kind = 'event' if row in events else 'action'
+            title = _item_title(row, kind)
+            already = False
+            for seq, k in ((events, 'event'), (actions, 'action')):
+                for other in seq:
+                    if other is row or not _row_marked_hidden(other):
+                        continue
+                    if title and _titles_match(_item_title(other, k), title):
+                        already = True
+                        break
+                if already:
+                    break
+            if already:
+                print('[check-rubric] hide skipped — would remove the last '
+                      f'copy of {title or "row"!r}')
+                # Mark resolved so a title-matched hide filter cannot
+                # still eat the survivor.
+                flag['_resolved'] = True
+                continue
             row['_check_hidden'] = flag.get('reason') or 'check flagged'
             flag['_resolved'] = True
         applied[action] = applied.get(action, 0) + 1
     return applied
+
+
+def maybe_strip_oneshot_lede(parsed, today_iso=None):
+    """2.0 janitor: if the opening says relax over money due today,
+    take that sentence out. Never parks. Always on for 2.0 (force).
+    Hidden rows do not count as remaining urgent."""
+    try:
+        from digest_safety_gate import (
+            lede_contradicts_urgent, strip_calm_lede)
+        visible = dict(parsed or {})
+        visible['events'] = [e for e in (visible.get('events') or [])
+                             if isinstance(e, dict) and not _row_marked_hidden(e)]
+        visible['coming_up'] = [e for e in (visible.get('coming_up') or [])
+                                if isinstance(e, dict) and not _row_marked_hidden(e)]
+        visible['action_items'] = [
+            a for a in (visible.get('action_items') or [])
+            if isinstance(a, dict) and not _row_marked_hidden(a)]
+        visible['items_to_bring'] = [
+            a for a in (visible.get('items_to_bring') or [])
+            if isinstance(a, dict) and not _row_marked_hidden(a)]
+        summary = (parsed or {}).get('summary') or ''
+        if not lede_contradicts_urgent(summary, visible, today=today_iso,
+                                       force=True):
+            return False
+        ok = strip_calm_lede(parsed, force=True)
+        print('[oneshot] lede strip %s — sending' % (
+            'ok' if ok else 'failed, sending anyway'))
+        return ok
+    except Exception as e:
+        print(f'[oneshot] lede strip skipped: {e}')
+        return False
 
 
 def _item_title(item, kind):
@@ -1717,8 +1960,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         title = (row.get('title') or '').strip()
         if not title:
             continue
-        date = _normalize_date((row.get('start_time') or '')[:10]
-                               or row.get('date'))
+        date = _day_and_clock(row.get('start_time') or row.get('date'),
+                              row.get('time'))
         kid = (row.get('child_name') or row.get('child') or '')
         enrolled = _is_enrolled_kid_program(title, kid, registered)
         phase_in = _is_phase_in_schedule(title)
@@ -1730,7 +1973,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             continue
         if phase_in:
             if any(_titles_match(title, _item_title(e, 'event'))
-                   and _normalize_date(e.get('date')) == date
+                   and (e.get('date') or '')[:10] == (date or '')[:10]
                    for e in events):
                 continue
         elif any(_titles_match(title, t) for t in existing_event_titles):
@@ -1740,7 +1983,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         events.append({
             'title': _shorten_oneshot_line(title),
             'date': date,
-            'time': '',
+            'time': _parse_clock_to_hhmm(row.get('time')) or (
+                (str(row.get('start_time') or '')[11:16])
+                if ':' in str(row.get('start_time') or '') else ''),
             'child': kid or 'Unknown',
             'location': (row.get('location') or '').strip(),
             'description': _shorten_oneshot_line(
@@ -1771,41 +2016,88 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
 def attach_source_from_emails(parsed, emails):
     """Stamp source_sender + gmail_id from the gathered window so the
     existing v2 renderer can prefix the org/school/program and wire
-    See email. Does not persist. Exact subject first, then a long
-    substring (the model often paraphrases Re:/Fwd: off)."""
+    See email. Does not persist.
+
+    Order: the EMAIL number the model returned (same as the 1.0 parser),
+    then exact subject, then a UNIQUE long substring. First-substring-
+    wins used to pin every row to the newest short subject that happened
+    to sit inside the others (kid name, "Reminder") — Lauren's See email
+    buttons all opened that one message."""
     parsed = parsed or {}
+    emails = [em for em in (emails or []) if isinstance(em, dict)]
     by_subject = {}
-    for em in emails or []:
+    for em in emails:
         subj = (em.get('subject') or '').strip().lower()
         if subj and subj not in by_subject:
             by_subject[subj] = em
 
-    def _match(subj):
-        if not subj:
+    def _gid(em):
+        return (em.get('gmail_id') or em.get('id') or '').strip()
+
+    def _stamp(item, em):
+        if not isinstance(item, dict) or not em:
+            return
+        sender = (em.get('sender') or '').strip()
+        if sender and not (item.get('source_sender') or '').strip():
+            item['source_sender'] = sender
+        gid = _gid(em)
+        if gid and _placeholder_gmail_id(item.get('gmail_id')):
+            item['gmail_id'] = gid
+        subj = (em.get('subject') or '').strip()
+        if subj and not (item.get('source_subject') or '').strip():
+            item['source_subject'] = subj
+
+    def _email_num(item):
+        raw = item.get('source_email_num')
+        try:
+            num = int(raw)
+        except (TypeError, ValueError):
             return None
-        em = by_subject.get(subj)
-        if em:
-            return em
-        if len(subj) < 16:
+        if 1 <= num <= len(emails):
+            return num
+        return None
+
+    def _unique_substring(subj):
+        if not subj or len(subj) < 16:
             return None
+        hits = []
         for k, v in by_subject.items():
+            # A short email subject ("Isabelle", "Reminder") sitting
+            # inside a longer item subject is not a match — it is how
+            # every button used to collapse onto the newest kid-name
+            # email.
+            if len(k) < 16 and k in subj and subj not in k:
+                continue
             if subj in k or k in subj:
-                return v
+                hits.append(v)
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            # Prefer the longest subject so a leftover short hit cannot
+            # beat the real newsletter subject it sits inside.
+            hits.sort(key=lambda em: len((em.get('subject') or '')),
+                      reverse=True)
+            top = len((hits[0].get('subject') or ''))
+            second = len((hits[1].get('subject') or ''))
+            if top > second:
+                return hits[0]
         return None
 
     for item in (parsed.get('events') or []) + (parsed.get('action_items') or []):
         if not isinstance(item, dict):
             continue
-        subj = (item.get('source_subject') or '').strip().lower()
-        em = _match(subj)
-        if not em:
+        num = _email_num(item)
+        if num:
+            _stamp(item, emails[num - 1])
             continue
-        sender = (em.get('sender') or '').strip()
-        if sender and not (item.get('source_sender') or '').strip():
-            item['source_sender'] = sender
-        gid = (em.get('gmail_id') or em.get('id') or '').strip()
-        if gid and not (item.get('gmail_id') or '').strip():
-            item['gmail_id'] = gid
+        subj = (item.get('source_subject') or '').strip().lower()
+        em = by_subject.get(subj) if subj else None
+        if em:
+            _stamp(item, em)
+            continue
+        em = _unique_substring(subj)
+        if em:
+            _stamp(item, em)
     return parsed
 
 
@@ -2040,6 +2332,14 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                   f'title={title!r}: {e}')
     parsed['events'] = filtered_events
     parsed['_hidden_by_check'] = hidden_ids
+    try:
+        import quality_os
+        user_email = ''
+        if hasattr(db, 'get_user'):
+            user_email = ((db.get_user(user_id) or {}).get('email') or '')
+        quality_os.record_check_flags(db, user_id, user_email, hide_flags)
+    except Exception as e:
+        print(f'[quality-os] persist ledger skipped (non-fatal): {e}')
     return parsed
 
 
@@ -2065,12 +2365,15 @@ def _stub_render_urls(parsed):
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
                        caller_prefix='oneshot_digest', check=True, as_of=None,
-                       first_double_check=False):
+                       first_double_check=False, parsed=None):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
     `first_double_check` runs the first-digest reviewer ONCE per account
-    (claim-guarded) on top of the cheap check call."""
+    (claim-guarded) on top of the cheap check call.
+    Pass `parsed=` to persist/send a briefing we already graded — no second
+    model call, no second Gmail fetch. Used by a new family's first letter
+    so the letter that ships is the letter we scored."""
     try:
         user = db.get_user(user_id)
         if not user:
@@ -2079,6 +2382,21 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     if c.get('name')]
         user_email = user.get('email') or ''
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+
+        if parsed is not None:
+            if parsed.get('error'):
+                return parsed
+            import copy
+            parsed = copy.deepcopy(parsed)
+            hide_flags = parsed.get('_check_flags') or []
+            if persist:
+                parsed = persist_parsed(
+                    db, user_id, parsed, base_url, hide_flags=hide_flags)
+            else:
+                parsed = _stub_render_urls(parsed)
+            parsed = _apply_oneshot_attribution_fixes(
+                parsed, children, emails or [], user_email=user_email)
+            return parsed
 
         try:
             import school_calendar as _sc
@@ -2204,6 +2522,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
+        # Same janitor as 1.0 look-and-fix, no second AI: strip a calm
+        # opening over due-today money. Never parks a 2.0 send.
+        try:
+            maybe_strip_oneshot_lede(parsed, today_iso)
+        except Exception as _lede_e:
+            print(f'[oneshot] lede strip skipped (non-fatal): {_lede_e}')
 
         if persist:
             parsed = persist_parsed(
@@ -2327,29 +2651,33 @@ def list_shadow_artifacts(limit=40):
     return out
 
 
-def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io'):
-    """Same v2 renderer the customer gets. No send, no digest_history."""
+def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
+                        now=None):
+    """Same v2 renderer the live 2.0 send uses. No send, no digest_history.
+
+    Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
+    To do; + Calendar left, Hide / See email right; Your daily briefing).
+    2.0 always uses that layout (`_is_oneshot_render` → `_is_refresh`),
+    including Andrea / Betty / Meg shadows. Force flags stay as a
+    belt-and-suspenders so a forgotten gate cannot fall back to
+    On-your-list / Coming Up.
+    """
     from digest_sender import DigestSender
-    parsed = _stub_render_urls(dict(parsed))
+    from oneshot_format import stamp_live_format
+    parsed = _stamp_parsed_clocks(_stub_render_urls(dict(parsed)))
     sender = DigestSender(None, base_url, db, user_id=user_id)
-    sender._use_v2_layout = True
     sender._v2_skip_survey_card = True
-    # Same layout her 7am digest uses (Today / Tomorrow / Later, then
-    # the short to-do list; Calendar / See email / Hide). Default
-    # '_render_variant is 'prod', which puts On your list BETWEEN
-    # event sections and the wrong buttons under events.
-    try:
-        from digest_sender import resolve_render_variant
-        sender._render_variant = resolve_render_variant(
-            sender._cached_user_email)
-    except Exception:
-        sender._render_variant = 'new'
-    sender._force_todo_surface = True
+    # Format bar is Alix's 7am digest. stamp_live_format is the one
+    # writer; `_generate_html_v2` stamps again so a forgotten flag
+    # cannot fall back to On-your-list / Coming Up.
+    stamp_live_format(sender)
     # Shadows must not hide/edit the source account. persist=False already
     # skips oneshot writes; this stops the v2 renderer's render_sanity /
     # editor paths from marking stored rows hidden if today-safety
     # re-injects a DB-backed id.
     sender._oneshot_read_only = True
+    if now is not None:
+        sender._v2_local_now_cache = now
     html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
     try:
         text = sender._generate_text(parsed, parsed.get('_email_count', 0))

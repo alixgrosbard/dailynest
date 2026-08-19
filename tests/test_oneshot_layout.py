@@ -14,6 +14,14 @@ from digest_sender import DigestSender
 import oneshot_digest
 
 
+def _pinned_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime(2026, 8, 14, 7, 0, tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        return datetime(2026, 8, 14, 7, 0)
+
+
 def _sender(tmp):
     db = Database(db_path=os.path.join(tmp, 'oneshot_layout.db'))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-oneshot', 'Alix')
@@ -22,13 +30,10 @@ def _sender(tmp):
     s._use_v2_layout = True
     s._oneshot_read_only = True
     s._render_variant = 'new'
+    s._force_layout_refresh = True
     s._force_todo_surface = True
-    try:
-        from zoneinfo import ZoneInfo
-        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0,
-                                         tzinfo=ZoneInfo('America/New_York'))
-    except Exception:
-        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0)
+    s._force_static_digest_body = True
+    s._v2_local_now_cache = _pinned_now()
     return s, db, uid
 
 
@@ -119,9 +124,7 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         camp = html.lower().find('camp birchwood')
         funday = html.lower().find('family funday')
         gym = html.lower().find('shining starz')
-        onlist = html.lower().find('on your list')
-        if onlist < 0:
-            onlist = html.lower().find('>to do')
+        onlist = html.lower().find('>to do')
         shana = html.lower().find('reply to shana')
         paper = html.lower().find('submit smns')
         watch = html.lower().find('watch for ramapo')
@@ -163,16 +166,17 @@ def test_render_oneshot_html_uses_the_live_7am_variant():
     try:
         _s, db, uid = _sender(d)
         html, _text, _subj = oneshot_digest.render_oneshot_html(
-            db, uid, _parsed())
+            db, uid, _parsed(), now=_pinned_now())
         assert 'Family Funday at Dan and Nehas' in html
         assert '+ Calendar' in html
         assert 'To do:</span>' not in html
         funday = html.lower().find('family funday')
-        onlist = html.lower().find('on your list')
-        if onlist < 0:
-            onlist = html.lower().find('>to do')
+        onlist = html.lower().find('>to do')
         assert funday != -1 and onlist != -1
         assert funday < onlist
+        assert 'On your list' not in html
+        assert "Who's got it" not in html
+        assert 'background:#FFFFFF' in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -281,5 +285,382 @@ def test_live_oneshot_path_counts_as_oneshot_render():
         assert s._is_oneshot_render() is True
         s._oneshot_path = False
         assert s._is_oneshot_render() is False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_render_oneshot_html_forces_7am_layout_off_allowlist():
+    """Andrea/Betty/Meg are live 2.0. Their briefing still has to look
+    like Alix's latest digest: white page, Today/Tomorrow/Later, To do,
+    Open/Did it, no Who's got it."""
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'offlist.db'))
+        uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
+        html, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, _parsed(), now=_pinned_now())
+        assert 'background:#FFFFFF' in html
+        assert 'On your list' not in html
+        assert "Who's got it" not in html
+        assert 'Coming Up</div>' not in html
+        assert '>to do' in html.lower()
+        assert 'Did it' in html
+        assert '+ Calendar' in html
+        assert '>Hide<' in html
+        assert any(label in html for label in ('Today', 'Tomorrow', 'Later'))
+        assert 'Your daily briefing' in html
+        assert 'Your first one' not in html
+        assert 'Clear until' not in html
+        assert '12 pm' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_parse_clock_and_stamp_onto_date():
+    assert oneshot_digest._parse_clock_to_hhmm('6:00 PM') == '18:00'
+    assert oneshot_digest._parse_clock_to_hhmm('9:00 AM') == '09:00'
+    assert oneshot_digest._parse_clock_to_hhmm('12 pm') == '12:00'
+    assert oneshot_digest._parse_clock_to_hhmm('') == ''
+    assert oneshot_digest._day_and_clock('2026-08-20', '6:00 PM') == '2026-08-20 18:00'
+    assert oneshot_digest._day_and_clock('2026-08-20 18:00', '') == '2026-08-20 18:00'
+    assert oneshot_digest._day_and_clock('2026-08-20', '') == '2026-08-20'
+
+
+def test_oneshot_time_field_renders_product_dot_time():
+    """2.0 stores 6:00 PM in `time`. The product title is Title · 6 pm."""
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'clock.db'))
+        uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
+        parsed = {
+            'summary': '',
+            'events': [{
+                'title': '5th Grade Parent Orientation',
+                'date': '2026-08-20',
+                'time': '6:00 PM',
+                'child': 'Zoe',
+                'description': 'Kelly MacLachlan.',
+            }],
+            'action_items': [],
+        }
+        html, _text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        assert '5th Grade Parent Orientation' in html
+        assert '6 pm' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_monday_event_is_tomorrow_when_today_is_sunday():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        try:
+            from zoneinfo import ZoneInfo
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0,
+                                             tzinfo=ZoneInfo('America/New_York'))
+        except Exception:
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0)
+        parsed = oneshot_digest._stamp_parsed_clocks({
+            'summary': '',
+            'events': [{
+                'title': 'Gifted class begins',
+                'date': '2026-08-17',
+                'time': '',
+                'child': 'Zoe',
+            }, {
+                'title': 'Coffee with principals',
+                'date': '2026-08-28',
+                'time': '9:00 AM',
+                'child': 'Family',
+            }],
+            'action_items': [],
+        })
+        html = s._generate_html_v2(parsed, 1)
+        tom = html.find('>Tomorrow<')
+        later = html.find('>Later<')
+        gifted = html.lower().find('gifted class')
+        coffee = html.lower().find('coffee with principals')
+        assert tom != -1 and later != -1
+        assert tom < gifted < later < coffee
+        assert '9 am' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_monday_event_is_tomorrow_even_without_sunday_flag():
+    """The lift, not the week-ahead flag, is what keeps Monday out of Later."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        try:
+            from zoneinfo import ZoneInfo
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0,
+                                             tzinfo=ZoneInfo('America/New_York'))
+        except Exception:
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0)
+        s._is_sunday_send = False
+        parsed = oneshot_digest._stamp_parsed_clocks({
+            'summary': '',
+            'events': [{
+                'title': 'Gifted class begins',
+                'date': '2026-08-17',
+                'time': '',
+                'child': 'Zoe',
+            }, {
+                'title': 'Coffee with principals',
+                'date': '2026-08-28',
+                'time': '9:00 AM',
+                'child': 'Family',
+            }],
+            'action_items': [],
+        })
+        html = s._generate_html_v2(parsed, 1)
+        tom = html.find('>Tomorrow<')
+        later = html.find('>Later<')
+        gifted = html.lower().find('gifted class')
+        coffee = html.lower().find('coffee with principals')
+        assert tom != -1 and later != -1
+        assert tom < gifted < later < coffee
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_short_title_keeps_inline_dot_time():
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'short.db'))
+        uid = db.create_user('andrea.mana2@gmail.com', 'g-andrea', 'Andrea')
+        parsed = {
+            'summary': '',
+            'events': [{
+                'title': 'Swim',
+                'date': '2026-08-20',
+                'time': '6:00 PM',
+                'child': 'Zoe',
+            }],
+            'action_items': [],
+        }
+        html, _text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        assert '&middot; 6 pm' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_hide_and_see_email_sit_on_the_right():
+    """Gmail iOS was parking Hide · See email next to + Calendar. The
+    left cell must be width=100% so the mute links sit on the right."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        html = s._generate_html_v2(_parsed(), 2)
+        assert 'align="left" width="100%"' in html
+        assert 'align="right" nowrap="nowrap"' in html
+        cal = html.find('+ Calendar')
+        hide = html.find('>Hide<', cal)
+        assert cal != -1 and hide != -1
+        left_td = html.rfind('align="left" width="100%"', 0, cal)
+        right_td = html.rfind('align="right" nowrap="nowrap"', 0, hide)
+        assert left_td != -1 and right_td != -1
+        assert left_td < cal < right_td < hide
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_without_force_flags_still_uses_live_format():
+    """2.0 is the format. Forgetting the force flags must not fall
+    back to On your list / Coming Up. Default variant is prod — that
+    used to AND with refresh and ship the old letter on test sends."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._render_variant = 'prod'
+        s._force_layout_refresh = False
+        s._force_todo_surface = False
+        s._force_static_digest_body = False
+        s._oneshot_read_only = True
+        s._oneshot_path = True
+        assert s._is_refresh() is True
+        html = s._generate_html_v2(_parsed(), 2)
+        assert 'Your daily briefing' in html
+        assert 'On your list' not in html
+        assert 'Coming Up</div>' not in html
+        assert '+ Calendar' in html
+        assert '>Hide<' in html
+        from oneshot_format import format_drift
+        assert format_drift(html) == []
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_typical_2_0_keeps_day_31():
+    """Under the byte ceiling, 2.0 stays at 60 days — Mason at day 31
+    must not vanish on a normal-size briefing."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        html = s._generate_html_v2(_parsed(), 2)
+        assert 'Lucie after-school soccer begins' in html
+        assert s._render_horizon_days == 60
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _frances_dupes():
+    """The two twin pairs from Frances's 2026-08-16 2.0 shadow."""
+    events = [{
+        'title': 'Auction winnings pickup – Florence, MA',
+        'date': '2026-08-16',
+        'child': 'Family',
+        'description': 'Last pickup window today; Mon 8/17 10 AM-12 PM '
+                       'is the alternate, or arrange shipping.',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'title': 'Collateral session with Dr. Juneja – parent only',
+        'date': '2026-08-18',
+        'child': 'Carlin',
+        'description': 'Parent-only collateral session.',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'title': 'Carlin: first weekly treatment session with Dr. Juneja',
+        'date': '2026-08-18',
+        'child': 'Carlin',
+        'description': 'Carlin\'s own weekly session, not the parent visit.',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'title': "Carlin's Atlantic Open tennis tournament",
+        'date': '2026-08-22',
+        'child': 'Carlin',
+        'gmail_id': 'msg-open',
+    }]
+    actions = [{
+        'task': 'Pick up auction winnings in Florence, MA tomorrow '
+                '(2-5 PM) or Monday (10 AM-12 PM)',
+        'deadline': '2026-08-17',
+        'child': 'Family',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'task': 'Attend collateral session with Dr. Juneja at Mount Sinai '
+                'on August 18 – parent only',
+        'deadline': '2026-08-18',
+        'child': 'Carlin',
+        'gmail_id': 'stitch-shared',
+    }, {
+        'task': 'Register Carlin for the Atlantic Open tennis tournament',
+        'deadline': '2026-08-17',
+        'child': 'Carlin',
+        'gmail_id': 'msg-open',
+    }]
+    return events, actions
+
+
+def test_oneshot_keeps_two_real_juneja_appointments():
+    """Parent collateral and the kid's weekly treatment are two visits
+    on the same day. 2.0 must not fold them as event/event twins."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        events, _actions = _frances_dupes()
+        out = s._v2_dedup_events(events)
+        titles = [e['title'] for e in out]
+        assert any('Collateral session' in t for t in titles)
+        assert any('weekly treatment' in t for t in titles)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_folds_frances_restatement_todos():
+    """Same pickup on two days, and the two Dr. Juneja parent-visit
+    rows, collapse. Kid treatment and the register to-do stay."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        events, actions = _frances_dupes()
+        kept = s._v2_oneshot_fold_restatement_actions(
+            actions, events, '2026-08-16')
+        tasks = [a['task'] for a in kept]
+        assert not any('Pick up auction winnings' in t for t in tasks)
+        assert not any('Attend collateral session' in t for t in tasks)
+        assert any('Register Carlin' in t for t in tasks)
+        assert len(kept) == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_live_1_0_keeps_frances_twins():
+    """1.0 same-email pass needs equal cores + the same date. These
+    twins must still render there so 1.0 stays byte-identical."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._oneshot_read_only = False
+        s._oneshot_path = False
+        events, actions = _frances_dupes()
+        kept = s._v2_dedup_action_event_same_email(
+            actions, events, '2026-08-16')
+        assert len(kept) == 3
+        assert s._v2_oneshot_fold_restatement_actions(
+            actions, events, '2026-08-16') == actions
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_frances_html_shows_one_pickup_and_both_juneja_visits():
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        try:
+            from zoneinfo import ZoneInfo
+            s._v2_local_now_cache = datetime(
+                2026, 8, 16, 7, 0, tzinfo=ZoneInfo('America/New_York'))
+        except Exception:
+            s._v2_local_now_cache = datetime(2026, 8, 16, 7, 0)
+        events, actions = _frances_dupes()
+        parsed = {
+            'summary': 'Pickup today, then Carlin at Sinai.',
+            'events': events,
+            'action_items': actions,
+            'schedule_changes': [],
+            'items_to_bring': [],
+            'coming_up': [],
+        }
+        html = s._generate_html_v2(parsed, 4)
+        assert 'Auction winnings pickup' in html
+        assert 'Pick up auction winnings' not in html
+        assert 'Collateral session with Dr. Juneja' in html
+        assert 'Attend collateral session' not in html
+        assert 'first weekly treatment session' in html
+        assert 'Register Carlin' in html
+        assert html.lower().count('auction winnings') == 1
+        assert html.lower().count('attend collateral') == 0
+        assert html.lower().count('collateral session with dr. juneja') == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_whale_2_0_cuts_around_30_days():
+    """Packed briefing: drop October Disney, keep a day-20 row. Typical
+    60-day window still applies when the letter is not a whale."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s.HARD_FIT_CEILING = 4000
+        parsed = _parsed()
+        parsed['events'] = list(parsed['events']) + [{
+            'title': 'Disney World, Kona Cafe Lunch',
+            'date': '2026-10-13',
+            'time': '1:15 PM',
+            'child': 'Family',
+            'description': 'Confirmation 123.',
+        }, {
+            'title': 'Breck MS Girls Soccer Placement Practice',
+            'date': '2026-09-03',
+            'time': '',
+            'child': 'Mary',
+            'description': 'First placement.',
+        }]
+        html = s._generate_html_v2(parsed, 8)
+        assert 'Placement Practice' in html
+        assert 'Kona Cafe' not in html
+        assert s._render_horizon_days == 30
     finally:
         shutil.rmtree(d, ignore_errors=True)

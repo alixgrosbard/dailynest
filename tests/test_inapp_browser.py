@@ -436,6 +436,7 @@ def test_carry_params_round_trips_every_carried_key():
 def test_pii_and_double_fire_keys_are_never_carried():
     sess = {
         'fb_events': ['Lead', 'CompleteRegistration'],
+        'gads_events': ['lead', 'purchase'],
         'next': 'https://dailynest.io/settings',
         'oauth_login_hint': 'mom@example.com',
         'demo_funnel_email': 'mom@example.com',
@@ -446,6 +447,7 @@ def test_pii_and_double_fire_keys_are_never_carried():
     blob = '&'.join(f'{k}={v}' for k, v in params.items())
     assert 'mom@example.com' not in blob
     assert 'fb_events' not in blob and 'Lead' not in blob
+    assert 'gads_events' not in blob
     assert '/settings' not in blob
 
 

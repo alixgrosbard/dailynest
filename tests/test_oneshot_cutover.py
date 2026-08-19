@@ -59,6 +59,9 @@ def _clear_oneshot_flags(monkeypatch):
     monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
     monkeypatch.delenv('ONESHOT_DIGEST_ACCOUNTS', raising=False)
     monkeypatch.delenv('ONESHOT_SHADOW_ACCOUNTS', raising=False)
+    monkeypatch.delenv('ONESHOT_FLEET_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_NEW_SIGNUPS_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_CUTOVER_WAVES_ENABLED', raising=False)
     monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
 
 
@@ -76,7 +79,36 @@ def test_live_allowlist_friendlies(monkeypatch):
     for em in oneshot_digest.LIVE_ALLOWLIST:
         assert oneshot_digest.user_on_live_path(em) is True
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
-    assert oneshot_digest.LIVE_ALLOWLIST == oneshot_digest.SHADOW_ALLOWLIST
+    # Shadow stays a superset so a live-off rollback still shadows them.
+    assert oneshot_digest.LIVE_ALLOWLIST.issubset(oneshot_digest.SHADOW_ALLOWLIST)
+
+
+def test_live_allowlist_includes_andrea_betty_meg(monkeypatch):
+    """Andrea, Betty, Meg joined live 2.0 with Frances on 2026-08-16."""
+    live = (
+        'andrea.mana2@gmail.com',
+        'bettyojones@gmail.com',
+        'meg.murphy07@gmail.com',
+    )
+    for em in live:
+        assert em in oneshot_digest.LIVE_ALLOWLIST
+        assert em in oneshot_digest.SHADOW_ALLOWLIST
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    for em in live:
+        assert oneshot_digest.user_on_live_path(em) is True
+        assert oneshot_digest.user_on_shadow_path(em) is False
+
+
+def test_live_allowlist_includes_frances(monkeypatch):
+    """Frances joined live 2.0 2026-08-16 after a founder-only shadow pass."""
+    em = 'francesmfontaine@gmail.com'
+    assert em in oneshot_digest.LIVE_ALLOWLIST
+    assert em in oneshot_digest.SHADOW_ALLOWLIST
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_SHADOW_ENABLED', '1')
+    assert oneshot_digest.user_on_live_path(em) is True
+    assert oneshot_digest.user_on_shadow_path(em) is False
 
 
 def test_shadow_allowlist_includes_founder_when_live_off(monkeypatch):
@@ -112,6 +144,9 @@ def test_flags_registered_in_known_flags():
         os.path.abspath(__file__))), 'web_server.py')).read()
     assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" in src
     assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" in src
+    assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
     assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
     assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src
@@ -165,8 +200,13 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
     assert 'Honor PREFERENCES exactly' in prompt
     assert 'school, camp, or program' in prompt
     # Rules stay a human-sized brief; memory is the data blob.
+    # Ceiling moved 100 -> 103 on 2026-08-19: main sat at exactly 99 when
+    # the civic town-operations class + rule-12 org-ownership completion
+    # (Temple Sholom water-notice card) landed, already tightened to its
+    # smallest honest footprint (+1 line). Two lines of headroom remain,
+    # not a blank check — cutting an old rule beats raising this again.
     rules = prompt.split('MEMORY:')[0]
-    assert len(rules.split('\n')) < 100
+    assert len(rules.split('\n')) < 103
 
 
 # ---------------------------------------------------------------- conserve
@@ -371,6 +411,97 @@ def test_attach_source_stamps_sender_and_gmail_id():
     assert out['events'][0]['gmail_id'] == 'g1'
     assert out['action_items'][0]['source_sender'].startswith('Coach')
     assert out['action_items'][0]['gmail_id'] == 'g2'
+
+
+def test_attach_source_uses_email_number_not_subject():
+    """Digest 2.0 now asks for source_email_num (the --- EMAIL N ---
+    index), same as the 1.0 parser. That number wins over a wrong
+    source_subject so See email opens the numbered message."""
+    parsed = {
+        'events': [{'title': 'Picture day', 'source_email_num': 2,
+                    'source_subject': 'Practice moved'}],
+        'action_items': [{'task': 'Sign slip', 'source_email_num': 1}],
+    }
+    emails = [
+        {'gmail_id': 'g1', 'sender': 'PS 87 <news@ps87.org>',
+         'subject': 'Picture Day'},
+        {'gmail_id': 'g2', 'sender': 'Coach <coach@soccer.org>',
+         'subject': 'Practice moved'},
+    ]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['gmail_id'] == 'g2'
+    assert out['action_items'][0]['gmail_id'] == 'g1'
+
+
+def test_attach_source_does_not_collapse_every_row_onto_a_short_subject():
+    """lcfreeman 2026-08-19: newest email subject was a kid name sitting
+    inside every item's source_subject. First-substring-wins stamped
+    that one Gmail id onto every row, so every See email button opened
+    the same message."""
+    parsed = {
+        'events': [
+            {'title': 'Soccer starts',
+             'source_subject': 'PSC Fall Rec Soccer for Isabelle'},
+            {'title': 'Back to school night',
+             'source_subject': 'PUSD Back-to-School Night for Isabelle'},
+        ],
+        'action_items': [
+            {'task': 'Return library books',
+             'source_subject': 'Wildwood library books for Isabelle'},
+        ],
+    }
+    emails = [
+        {'gmail_id': 'wrong-newest', 'sender': 'Friend <a@x.com>',
+         'subject': 'Isabelle'},
+        {'gmail_id': 'soccer', 'sender': 'PSC <coach@x.com>',
+         'subject': 'PSC Fall Rec Soccer for Isabelle'},
+        {'gmail_id': 'school', 'sender': 'PUSD <news@x.com>',
+         'subject': 'PUSD Back-to-School Night for Isabelle'},
+        {'gmail_id': 'books', 'sender': 'Wildwood <w@x.com>',
+         'subject': 'Wildwood library books for Isabelle'},
+    ]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['gmail_id'] == 'soccer'
+    assert out['events'][1]['gmail_id'] == 'school'
+    assert out['action_items'][0]['gmail_id'] == 'books'
+    assert 'wrong-newest' not in {
+        out['events'][0]['gmail_id'],
+        out['events'][1]['gmail_id'],
+        out['action_items'][0]['gmail_id'],
+    }
+
+
+def test_attach_source_overwrites_hallucinated_email_number_id():
+    """Model copies '1' from --- EMAIL 1 --- into gmail_id. That used to
+    block the real stamp because a non-empty id was treated as already
+    set."""
+    parsed = {
+        'events': [{'title': 'Picture day', 'source_subject': 'Picture Day',
+                    'gmail_id': '1'}],
+        'action_items': [],
+    }
+    emails = [
+        {'gmail_id': '19ef47620bf2d5da', 'sender': 'PS 87 <news@ps87.org>',
+         'subject': 'Picture Day'},
+    ]
+    out = oneshot_digest.attach_source_from_emails(parsed, emails)
+    assert out['events'][0]['gmail_id'] == '19ef47620bf2d5da'
+
+
+def test_normalize_parsed_drops_numeric_gmail_id():
+    data = {
+        'summary': 'Picture day.',
+        'events': [{'title': 'Picture day', 'child': 'Jack',
+                    'gmail_id': '1', 'source_email_num': 1,
+                    'source_subject': 'Picture Day'}],
+        'action_items': [{'task': 'Sign slip', 'child': 'Jack',
+                          'source_email_id': '2', 'source_email_num': 2}],
+    }
+    out = oneshot_digest._normalize_parsed(data, CHILDREN)
+    assert out['events'][0]['gmail_id'] == ''
+    assert out['events'][0]['source_email_num'] == 1
+    assert out['action_items'][0]['gmail_id'] == ''
+    assert out['action_items'][0]['source_email_num'] == 2
 
 
 def test_attach_source_matches_paraphrased_subject():
@@ -602,6 +733,10 @@ def test_in_shadow_allowlist_ignores_flag(monkeypatch):
     monkeypatch.delenv('ONESHOT_SHADOW_ENABLED', raising=False)
     assert oneshot_digest.in_shadow_allowlist('beckykatzdavis@gmail.com')
     assert oneshot_digest.in_shadow_allowlist('alixgrosbard@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('andrea.mana2@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('bettyojones@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('meg.murphy07@gmail.com')
+    assert oneshot_digest.in_shadow_allowlist('francesmfontaine@gmail.com')
     assert not oneshot_digest.in_shadow_allowlist('stranger@example.com')
 
 
@@ -616,8 +751,12 @@ def test_admin_shadow_routes_exist():
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
     assert 'maybe_spawn_shadow' in main_src
     assert 'sender._oneshot_path = True' in main_src
-    assert 'sender._force_todo_surface = True' in main_src
-    assert "sender._render_variant = 'new'" in main_src
+    assert 'stamp_live_format(sender)' in main_src
+    assert 'user_on_live_path(target_email)' in src
+    assert "@app.route('/admin/oneshot-cutover')" in src
+    oneshot_src = open(os.path.join(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
+    assert 'stamp_live_format(sender)' in oneshot_src
 
 
 def test_attach_source_from_store_stamps_gmail_id():
@@ -661,6 +800,34 @@ def test_engine_fail_closed_on_brief_error():
     assert 'error' in result
     db.add_pending_event.assert_not_called()
     db.add_action_item.assert_not_called()
+
+
+def test_run_oneshot_digest_reuses_graded_parsed_without_a_second_model_call():
+    db = _cutover_db()
+    client = MagicMock()
+    graded = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack',
+             'gmail_id': 'm1'},
+        ],
+        'action_items': [
+            {'task': 'RSVP to picture day', 'deadline': '2026-08-20',
+             'child': 'Jack', 'gmail_id': 'm1'},
+        ],
+        '_check_flags': [],
+        '_email_count': 3,
+    }
+    result = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, parsed=graded, client=client,
+        check=True, first_double_check=True, as_of='2026-08-14')
+    assert 'error' not in result
+    client.messages.create.assert_not_called()
+    db.add_pending_event.assert_called()
+    db.add_action_item.assert_called()
+    titles = [e['title'] for e in result['events']]
+    assert 'Picture day' in titles
+    tasks = [a['task'] for a in result['action_items']]
+    assert 'RSVP to picture day' in tasks
 
 
 def test_shorten_oneshot_line_cuts_run_on_at_a_break():

@@ -47,12 +47,17 @@ def _sender(tmp, email, monkeypatch, flag_on):
     return s
 
 
-def test_allowlist_seeded_with_founder_plus_three_friendlies():
+def test_allowlist_seeded_with_founder_plus_2_0_friendlies():
     assert DIGEST_LAYOUT_REFRESH_ALLOWLIST == frozenset({
         'alixgrosbard@gmail.com',
         'lcfreeman@gmail.com',
         'beckykatzdavis@gmail.com',
         'jpkafenbaum@gmail.com',
+        'samanthasrappaport@gmail.com',
+        'meg.murphy07@gmail.com',
+        'francesmfontaine@gmail.com',
+        'andrea.mana2@gmail.com',
+        'bettyojones@gmail.com',
     })
 
 

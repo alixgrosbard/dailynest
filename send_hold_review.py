@@ -4,6 +4,13 @@ The hold exists so a human can look, then send. On 2026-08-15 the Saturday
 7am wave parked 26 digests and emailed nobody — the waiting room had no
 doorbell. This module is that doorbell.
 
+When AI_REVIEW_REPLACES_HOLD is on, the AI is the reviewer of record
+and the waiting room is cut: digest_sender never creates a
+manual_review_hold, and doorbell emails (first-park, roster,
+timeout-unreviewed) do not send. Staggered parks were one "Briefing
+held for review" email per account (Anne, Josh, Jen Himmel, 2026-08-16).
+This module stays for flag-OFF rollback.
+
 Fail-open: an alert error must never block a park or a timeout send.
 Sunset: delete with the manual-review runbook when 2.0 is fleet-wide.
 """
@@ -33,6 +40,14 @@ def env_timeouts():
     except (TypeError, ValueError):
         t_first = 10
     return t_norm, t_first
+
+
+def doorbell_enabled() -> bool:
+    """Founder emails about parked briefings. Off when the AI is the
+    reviewer of record (AI_REVIEW_REPLACES_HOLD). Read at call time.
+    Flag OFF = the old doorbell (byte-identical)."""
+    v = (os.environ.get('AI_REVIEW_REPLACES_HOLD') or '').strip().lower()
+    return v not in ('1', 'true', 'yes', 'on')
 
 
 def hold_age(created_at, now=None):
@@ -157,7 +172,12 @@ def notify_first_park(db, user_email: str, subject: str) -> bool:
 
     Does not stamp reminder_sent_at — the roster email a minute later
     still includes this hold. Returns True if an email was sent.
+    Silent when AI_REVIEW_REPLACES_HOLD is on.
     """
+    if not doorbell_enabled():
+        print(f"[send-hold] first-park ping skipped for {user_email} "
+              "(AI is the reviewer — no founder hold email)")
+        return False
     try:
         rows = db.list_held_digests(status='held', limit=200) or []
         pending = [
@@ -183,8 +203,12 @@ def notify_roster(db, base_url: str = 'https://dailynest.io') -> int:
     """Email the founder every unannounced hold still inside the window.
 
     Stamps reminder_sent_at so each hold is announced once. Returns how
-    many were announced.
+    many were announced. Silent when AI_REVIEW_REPLACES_HOLD is on.
     """
+    if not doorbell_enabled():
+        print("[send-hold] doorbell roster skipped "
+              "(AI is the reviewer — no founder hold email)")
+        return 0
     try:
         rows = db.list_held_digests(status='held', limit=200) or []
         pending_ids = [r.get('id') for r in unannounced_fresh_holds(rows)]
@@ -221,8 +245,13 @@ def notify_roster(db, base_url: str = 'https://dailynest.io') -> int:
 
 
 def notify_timeout_unreviewed(holds) -> None:
-    """Founder alert after the timeout path sends without a human release."""
+    """Founder alert after the timeout path sends without a human release.
+    Silent when AI_REVIEW_REPLACES_HOLD is on."""
     if not holds:
+        return
+    if not doorbell_enabled():
+        print(f"[send-hold] unreviewed-timeout alert skipped for "
+              f"{len(holds)} hold(s) (AI is the reviewer)")
         return
     try:
         import notifications

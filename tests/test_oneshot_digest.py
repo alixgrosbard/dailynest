@@ -97,6 +97,8 @@ def test_prompt_includes_kids_date_and_rules():
     # not a second calendar row.
     assert 'one entry per real-world event' in prompt
     assert 'Welcome Picnic' in prompt and 'Link Family' in prompt
+    assert 'source_email_num' in prompt
+    assert 'EMAIL number' in prompt
 
 
 def test_prompt_trims_long_bodies():

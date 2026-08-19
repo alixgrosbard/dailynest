@@ -51,17 +51,19 @@ from digest_spotcheck import FIRST_DIGEST_RUBRIC, review_first_digest
 # ---------------------------------------------------------------- fakes
 
 class _FakeMsg:
-    def __init__(self, text, in_tok=1000, out_tok=200):
+    def __init__(self, text, in_tok=1000, out_tok=200, stop_reason="end_turn"):
         self.content = [type("B", (), {"text": text})()]
         self.usage = type("U", (), {"input_tokens": in_tok,
                                     "output_tokens": out_tok})()
+        self.stop_reason = stop_reason
 
 
 class _FakeClient:
     """Stands in for anthropic.Anthropic(). Records every create() call."""
-    def __init__(self, text="", raise_exc=None):
+    def __init__(self, text="", raise_exc=None, stop_reason="end_turn"):
         self._text = text
         self._raise = raise_exc
+        self._stop_reason = stop_reason
         self.calls = []
         self.messages = self
 
@@ -73,7 +75,7 @@ class _FakeClient:
         self.calls.append(kwargs)
         if self._raise:
             raise self._raise
-        return _FakeMsg(self._text)
+        return _FakeMsg(self._text, stop_reason=self._stop_reason)
 
 
 _ONE_FINDING = ('{"findings": [{"message": '
@@ -603,7 +605,9 @@ def test_temperature_pinned_and_tokens_bounded():
     client = _FakeClient('{"findings": []}')
     review_first_digest(client, 'digest', [])
     assert client.last_kwargs['temperature'] == 0.0
-    assert client.last_kwargs['max_tokens'] == 4096
+    # 8192, not 4096: prod replies were overflowing the old cap daily and
+    # a truncated reply is an unread verdict (2026-08-17).
+    assert client.last_kwargs['max_tokens'] == 8192
     assert client.last_kwargs['model'] == 'claude-sonnet-4-6'
 
 
@@ -616,6 +620,16 @@ def test_usage_returned_and_zero_on_failure():
         _FakeClient(raise_exc=RuntimeError('down')), 'd', [])
     assert usage == {'input_tokens': 0, 'output_tokens': 0,
                      'call_failed': True}
+
+
+def test_truncated_reply_is_marked_unreadable():
+    """stop_reason == max_tokens: even if the sliced JSON happens to parse
+    (cut after a complete finding), the tail findings are silently gone —
+    a partially-read verdict must not count as a completed review."""
+    findings, verdicts, usage = review_first_digest(
+        _FakeClient('{"findings": []}', stop_reason='max_tokens'), 'd', [])
+    assert findings == [] and verdicts == []
+    assert usage.get('parse_failed') is True
 
 
 def test_markdown_fenced_json_tolerated():
@@ -1005,12 +1019,13 @@ def test_autofix_off_means_zero_mutations(tmp, monkeypatch, sent_emails):
     assert len(client.calls) == 1
 
 
-def test_flag_only_findings_still_flow_to_the_gate_with_autofix_on(
+def test_flag_only_leftovers_do_not_alert_with_autofix_on(
         tmp, monkeypatch, sent_emails):
-    """With autofix ON, a flag_only finding is not appliable — it must
-    survive the pre-pass, ride the stash, and alert like any major."""
+    """With autofix ON, a flag_only leftover is not a founder ping.
+    Look-and-fix already ran; send without the leftover alert."""
     sends, alerts = sent_emails
     _ai_env(monkeypatch, strict=False, autofix=True)
+    monkeypatch.setenv('AI_REVIEW_REPLACES_HOLD', '1')
     s, db, uid = _cash_household(tmp)
     parsed = _parsed(s)
     verdict = ('{"findings": [{"message": "The digest says the day is clear '
@@ -1025,8 +1040,7 @@ def test_flag_only_findings_still_flow_to_the_gate_with_autofix_on(
 
     assert result is True
     assert len(sends) == 1
-    assert len(alerts) == 1
-    assert 'day is clear' in alerts[0]['body']
+    assert not any('day is clear' in a['body'] for a in alerts)
     assert len(client.calls) == 1, 'stash consumed — no second call'
 
 

@@ -9,6 +9,84 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "dailynest-vs-ohai",
+        "title": "DailyNest vs Ohai",
+        "date": "2026-08-19",
+        "meta_description": "Ohai gets great press, and not by accident. It was founded by Sheila Lirio Marcelo, who built Care.com, and its backers include Mindy Kaling, Olivia Munn...",
+        "content": """
+<p>Ohai gets great press, and not by accident. It was founded by Sheila Lirio Marcelo, who built Care.com, and its backers include Mindy Kaling, Olivia Munn, and Abby Wambach. When a celebrity round lands, so do the headlines, and when the headlines land, parents search "Ohai review" and "what does Ohai cost." Fair questions. Here are honest answers, including where Ohai is the better pick.</p>
+
+<h2>What Ohai actually is</h2>
+
+<p>Ohai is an AI household assistant named O that you talk to mostly by text. You forward it things, you ask it questions, it texts you back. It syncs calendars across Google, Outlook, and Apple, plans meals, keeps lists, and can scan emails, PDFs, and photos to pull out dates. It also has a school calendar database covering more than 67,000 US schools, so you can pull your school's official calendar by zip code. What it costs: there is a free tier with reminders, lists, and meal planning. Premium starts at $9.99 a month and unlocks the shared household calendar and family coordination features. Checked July 2026. Pricing pages move, so confirm on their site.</p>
+
+<h2>What DailyNest actually is</h2>
+
+<p>DailyNest does one job. It connects to your Gmail, reads the school, camp, activity, and medical email that piles up there, and turns it into one daily briefing organized by child. The permission slip deadline, the picture day, the schedule change buried in paragraph four of the PTA newsletter. You read one email in the morning instead of eleven overnight.</p>
+
+<h2>The real difference</h2>
+
+<p>Ohai is a manager. DailyNest is a reader. With Ohai, you are in an ongoing conversation with an assistant. You forward, you ask, you confirm, and it keeps the household system updated. That is useful, and if what you want is a co-pilot for the whole household operation, meals and chores included, Ohai is the stronger product. But notice what the conversation costs you. An assistant you text is one more thread to keep up with. The school email still arrives addressed to you, and somebody still has to notice that it matters. DailyNest starts from the inbox itself. Nothing to forward, nothing to remember to ask. The briefing shows up whether or not you had bandwidth to think about it.</p>
+
+<h2>Pick Ohai if</h2>
+
+<ul>
+<li>You want one assistant for the whole household: meals, errands, lists, logistics</li><li>You like managing by text message and will actually text it</li><li>Your pain is coordination between adults, not email volume</li>
+</ul>
+
+<h2>Pick DailyNest if</h2>
+
+<ul>
+<li>Your pain is specifically the email, the 30 to 40 school and activity messages a week that somebody has to read</li><li>You want a fixed morning ritual, not an ongoing chat</li><li>You have multiple kids in multiple programs and need the day sorted by child</li>
+</ul>
+
+<h2>Can you use both?</h2>
+
+<p>Sure. They barely overlap. Ohai runs the household. DailyNest makes sure nothing in the school inbox gets past you. If you only have room for one more subscription, decide which problem is actually keeping you up at night: household coordination, or the unread count. [CTA block: Try DailyNest]</p>
+""",
+    },
+    {
+        "slug": "dailynest-vs-cozi",
+        "title": "DailyNest vs Cozi",
+        "date": "2026-08-19",
+        "meta_description": "Cozi is a place where you type things in. DailyNest reads the things that already arrived in your inbox. When the school sends you a permission slip, Cozi...",
+        "content": """
+<p>Cozi is a place where you type things in. DailyNest reads the things that already arrived in your inbox. When the school sends you a permission slip, Cozi makes you find the email, open it, and copy the date and the cost into Cozi's calendar yourself. DailyNest just pulls the slip out of your inbox and tells you about it in the next morning's briefing. Same email, different relationship. One tool wants you to do the work. The other does the work for you. If the difference feels small from the outside, it isn't small from the inside. The reason school emails get missed is not that parents are bad at organization. It's that triaging 40 messages a week, a third of which contain dates buried in paragraph four, is invisible labor that nobody trained you for and nobody volunteers to share. A tool that asks you to keep doing that labor and just enter the result more cleanly is a productivity hack. A tool that does the labor itself is something else.</p>
+
+<h2>What Cozi is</h2>
+
+<p>A family organizing app, twenty years old. Free with ads or $39 a year for Cozi Gold. Shared color-coded calendar across up to twelve family members, shopping lists, to-do lists, a recipe library, and meal planning. Almost everything in Cozi exists because someone in the household typed it in. Cozi has been the default in this category for two decades. It works. The shopping list is genuinely good. Multiple family members can check off items in real time across phones, which is exactly the workflow grocery runs need. If your household actually uses that feature, that's worth real money.</p>
+
+<h2>What changed in May 2024</h2>
+
+<p>Cozi gated the month view to Cozi Gold subscribers. The free tier got capped at a 30-day rolling window. For a tool people had been planning camp registrations and school years and family travel against for fifteen years, the move landed badly. Trustpilot reviews from that period read the same way over and over. "The free version of Cozi only includes access to the next 30 days of calendar and is virtually useless as a calendar tool" appears in a 2024 Trustpilot review. "Long-time users are calling the change a 'bait and switch'" shows up in the Trustpilot summary aggregation across reviews from 2024 and 2025. Cozi will tell you the change is reasonable. You can decide for yourself. The point is that the trust between Cozi and its long-tenured users took a hit and hasn't fully recovered.</p>
+
+<h2>What DailyNest is</h2>
+
+<p>A Gmail-native daily briefing for parents whose kids are in school and activities. You connect read-only Gmail. You tell us which senders matter, or we suggest them based on what's already in your inbox. Every morning at the time you choose, we send one email that organizes everything from those senders into events, action items, schedule changes, and things to bring, sorted by child and urgency. Each event has a one-tap button to add it to your Google Calendar. That's the whole product. No shopping list. No recipes. Not trying to be that.</p>
+
+<h2>The privacy piece</h2>
+
+<p>DailyNest's Gmail access is read-only. We never store the body of your emails. We process what we need, send the briefing, and delete. The only thing that lives in our database is the structured output: events, action items, things to bring. The original messages stay in your inbox. Cozi's free tier is ad-supported. That model has been the funding mechanism since 2005. It's a defensible choice and Cozi is not unusual for making it. It's also worth knowing about. When the product is free, the funding has to come from somewhere, and "somewhere" usually means showing you ads built on what the product knows about your household.</p>
+
+<h2>Three differences that show up in the math</h2>
+
+<p>Cozi is a calendar app. DailyNest is the email that reads your calendar context out loud. Cozi wants you to live inside its surface. We want you to keep using whatever calendar you already have (we send events to your existing Google Calendar with one tap) and let us handle the inbox part. Cozi makes you find the relevant email and translate it. DailyNest assumes you already get the email and want someone to translate it for you. The work shifts from your shoulders to ours. Cozi is free with ads or $39 a year. DailyNest is $240 a year. The case for the higher price is that the time you save on inbox triage is worth more than $20 a month. If it isn't, this isn't your product.</p>
+
+<h2>When Cozi is the right answer</h2>
+
+<p>If your household needs the shared shopping list more than it needs help with school emails, stay with Cozi. We don't have a list feature and we're not building one. If meal planning and recipe storage are the load-bearing parts of your family's organization stack, Cozi is the right tool. Same answer. We're not for everyone, and the page where we pretend otherwise hasn't been written yet.</p>
+
+<h2>When DailyNest is the right answer</h2>
+
+<p>If you are the parent in your household who reads every school email and every activity update and every doctor's note, who knows when picture day is and which kid needs the permission slip turned in, and the whole machine inside your head is exhausting and invisible, this is for you. We are not pretending that's a small problem. It's the problem we're trying to solve. If your inbox feels like a second job nobody asked you to take, we'll do that job. If it doesn't, that's actually wonderful, and you don't need this.</p>
+
+<h2>The fourteen-day trial</h2>
+
+<p>You can try DailyNest for two weeks without paying. The first morning briefing usually lands within a day of signup. After that you have thirteen mornings to decide whether the tool is doing what it claims. We don't capture a credit card before the trial unless you want to be billed automatically. If at the end of fourteen days you'd rather go back to typing things into Cozi, we'll be sad about it but we'll respect it. Email us. We'll cancel. --- Start your trial | What is DailyNest, is it safe? | Gmail permissions deep-dive</p>
+""",
+    },
+    {
         "slug": "two-different-products-for-two-different-problems",
         "title": "Two different products for two different problems",
         "date": "2026-08-03",

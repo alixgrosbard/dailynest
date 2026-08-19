@@ -48,6 +48,11 @@ from database import (
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
     _dedup_scope_asymmetry_blocks,
+    # DEDUP_REVIVE_BLANK_VISIBLE (2026-08-16): same one-predicate rule for
+    # the visible-twin unconfirm — imported by name, never re-implemented.
+    # The orchestrator is placeholder-parameterized (pass '%s' here).
+    _dedup_revive_blank_unconfirms,
+    _maybe_unconfirm_blank_survivor,
     _extract_payment_amount,
     _action_tasks_are_similar,
     _derive_camp_from_programs,
@@ -458,6 +463,157 @@ class PostgresDatabase:
             cursor = self._dict_cursor(conn)
             cursor.execute("SELECT * FROM users WHERE is_active = 1")
             return [dict(row) for row in cursor.fetchall()]
+
+    def set_oneshot_live(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_live_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def clear_oneshot_live(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_live_at = NULL WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def set_oneshot_blocked(self, user_id: str, reason: str = None) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_blocked_at = CURRENT_TIMESTAMP, "
+                "oneshot_blocked_reason = %s, oneshot_live_at = NULL "
+                "WHERE id = %s",
+                ((reason or '')[:500], user_id),
+            )
+            return cursor.rowcount > 0
+
+    def clear_oneshot_blocked(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET oneshot_blocked_at = NULL, "
+                "oneshot_blocked_reason = NULL WHERE id = %s",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def record_oneshot_grade(self, user_id: str, email: str, verdict: str,
+                             grade: dict = None) -> int:
+        import json as _json
+        grade = grade or {}
+        missed = grade.get('missed') or []
+        titles = [m.get('title') for m in missed if isinstance(m, dict)]
+        classes = grade.get('check_classes') or {}
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "INSERT INTO oneshot_cutover_grades "
+                "(user_id, email, verdict, pipeline_events, oneshot_events, "
+                " missed_kid_titles, check_classes, error, detail, promoted) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0) "
+                "RETURNING id",
+                (
+                    user_id, email, verdict,
+                    int(grade.get('pipeline_events') or 0),
+                    int(grade.get('oneshot_events') or 0),
+                    _json.dumps(titles)[:4000],
+                    _json.dumps(classes)[:1000],
+                    (grade.get('error') or '')[:500] or None,
+                    _json.dumps(grade, default=str)[:8000],
+                ),
+            )
+            row = cursor.fetchone()
+            cursor.execute(
+                "UPDATE users SET oneshot_graded_at = CURRENT_TIMESTAMP, "
+                "oneshot_grade = %s WHERE id = %s",
+                (verdict, user_id),
+            )
+            return int(row['id']) if row else 0
+
+    def mark_oneshot_grade_promoted(self, user_id: str) -> bool:
+        if not user_id:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE oneshot_cutover_grades SET promoted = 1 "
+                "WHERE id = ("
+                "  SELECT id FROM oneshot_cutover_grades "
+                "   WHERE user_id = %s ORDER BY graded_at DESC, id DESC "
+                "   LIMIT 1)",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_latest_oneshot_grade(self, user_id: str) -> Optional[Dict]:
+        if not user_id:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_grades "
+                "WHERE user_id = %s ORDER BY graded_at DESC, id DESC LIMIT 1",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_oneshot_cutover_state(self) -> Optional[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_state WHERE id = 1")
+            row = cursor.fetchone()
+            return dict(row) if row else {}
+
+    def _upsert_oneshot_cutover_state(self, **fields) -> bool:
+        from datetime import timezone
+        cols = {k: v for k, v in fields.items() if k in (
+            'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
+        cols['updated_at'] = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO oneshot_cutover_state (id) VALUES (1) "
+                "ON CONFLICT (id) DO NOTHING")
+            sets = ', '.join(f'{k} = %s' for k in cols)
+            cursor.execute(
+                f"UPDATE oneshot_cutover_state SET {sets} WHERE id = 1",
+                list(cols.values()),
+            )
+            return cursor.rowcount > 0
+
+    def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
+        from datetime import timezone
+        return self._upsert_oneshot_cutover_state(
+            halted_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+            halt_reason=(reason or '')[:500],
+        )
+
+    def clear_oneshot_cutover_halt(self) -> bool:
+        return self._upsert_oneshot_cutover_state(
+            halted_at=None, halt_reason=None)
+
+    def stamp_oneshot_cutover_wave(self) -> bool:
+        from datetime import timezone
+        now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        return self._upsert_oneshot_cutover_state(
+            last_wave_at=now, last_report_at=now)
 
     def get_active_households(self) -> List[Dict]:
         """Return all active households (is_active=1 or NULL)."""
@@ -1622,6 +1778,12 @@ class PostgresDatabase:
                             f"dropped drifted copy dated {date_part} "
                             f"(email={source_email_id})"
                         )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's rescan-drift fold.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source, placeholder='%s')
                         return row['event_id']
 
         # Dedupe: fuzzy-similar event already exists for this user/date.
@@ -1666,6 +1828,12 @@ class PostgresDatabase:
                                 f"UPDATE pending_events SET {set_clause} WHERE event_id = %s",
                                 list(updates.values()) + [row['event_id']]
                             )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's same-date fold.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'pending_events', 'event_id',
+                            row['event_id'], _kid_scope_set(child_name),
+                            door_kid_source, placeholder='%s')
                         return row['event_id']
 
         try:
@@ -1963,8 +2131,11 @@ class PostgresDatabase:
                 (user_id, start_date, end_date))
             return [dict(r) for r in cur.fetchall()]
 
-    def get_week_ahead_events(self, user_id: str, as_of: str = None) -> list:
-        """Get all upcoming pending events for a user (next 60 days).
+    def get_week_ahead_events(self, user_id: str, as_of: str = None,
+                              horizon_days: int = None) -> list:
+        """Get all upcoming pending events for a user (next 60 days by
+        default; `horizon_days` mirrors database.py — the adaptive Coming Up
+        window passes 90, None keeps the legacy 60-day window).
         Deduplicates events with similar titles on the same date, and
         filters out events for children the user has not added.
 
@@ -1999,6 +2170,14 @@ class PostgresDatabase:
                 "     AND COALESCE(date_stripped, 0) = 1"
                 "     AND COALESCE(confirmed, 0) = 0"
                 "     AND created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '30 days')")
+        # Window width: legacy + 61 (60-day horizon) unless a caller passes
+        # horizon_days. Code-validated int, same rule as the SQLite twin.
+        _days = 61
+        try:
+            if horizon_days:
+                _days = max(1, int(horizon_days)) + 1
+        except (TypeError, ValueError):
+            _days = 61
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
@@ -2007,7 +2186,7 @@ class PostgresDatabase:
                    AND ((start_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text
                          OR end_time >= COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date)::text){_undated_arm})
                    AND (start_time IS NULL
-                        OR start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + 61)::text)
+                        OR start_time < (COALESCE(%s::date, (NOW() AT TIME ZONE 'UTC')::date) + {_days})::text)
                    AND dismissed_at IS NULL
                    AND hidden_at IS NULL
                    ORDER BY start_time ASC""",
@@ -2314,6 +2493,12 @@ class PostgresDatabase:
                             f"item_id={row['item_id']} - returning "
                             f"existing to prevent reminder-spam dups"
                         )
+                        # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                        # database.py's exact-twin stage.
+                        _maybe_unconfirm_blank_survivor(
+                            cursor, 'action_items', 'item_id',
+                            row['item_id'], _new_set, door_kid_source,
+                            placeholder='%s')
                         return row['item_id']
 
             # Stage 2c — amount-signature dedup.
@@ -2356,6 +2541,12 @@ class PostgresDatabase:
                                 f"existing item_id={row['item_id']} "
                                 f"(task={row['task']!r}) - returning existing"
                             )
+                            # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                            # database.py's exact-twin stage.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source,
+                                placeholder='%s')
                             return row['item_id']
 
             # Stage 2 — fuzzy word-overlap dedup.
@@ -2402,6 +2593,12 @@ class PostgresDatabase:
                                 f"{existing_task!r}, deadline={date_part}) "
                                 f"- returning existing to preserve dismiss"
                             )
+                            # DEDUP_REVIVE_BLANK_VISIBLE — shared helper, see
+                            # database.py's exact-twin stage.
+                            _maybe_unconfirm_blank_survivor(
+                                cursor, 'action_items', 'item_id',
+                                row['item_id'], _new_set, door_kid_source,
+                                placeholder='%s')
                             return row['item_id']
 
             # THE UNDATED-MINT INVARIANT, durable half — the Postgres twin of
@@ -10768,11 +10965,17 @@ class PostgresDatabase:
             print(f"[DB] mass_unhide_topic_rematch failed: {e}")
         return res
 
-    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str,
+                                        include_marketing: bool = False) -> dict:
         # Same asymmetry as the SQLite backend, via the SHARED fragment helper
         # so the two cannot drift on which hides stay recoverable:
         # MARKETING_EVENTS_IN_HIDDEN_FOOTER drops the exclusion for EVENTS only.
+        # include_marketing=True is the admin left-out audit (every reason).
         out = {'events': [], 'actions': []}
+        event_mkt = ('' if include_marketing
+                     else _hidden_footer_marketing_sql('event'))
+        action_mkt = ('' if include_marketing
+                      else "AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')")
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
@@ -10785,7 +10988,7 @@ class PostgresDatabase:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= %s
                          AND dismissed_at IS NULL
-                         {_hidden_footer_marketing_sql('event')}
+                         {event_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -10803,9 +11006,10 @@ class PostgresDatabase:
                         'gmail_id': row['source_email_id'],
                         'description': row['description'],
                     })
-                # ACTIONS: exclusion stays in BOTH flag states (see database.py).
+                # ACTIONS: exclusion stays in BOTH flag states for the
+                # customer footer. Admin audit opts in.
                 cursor.execute(
-                    """SELECT item_id, task, deadline, child_name, item_type,
+                    f"""SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id
                        FROM action_items
@@ -10813,7 +11017,7 @@ class PostgresDatabase:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= %s
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {action_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
