@@ -25067,17 +25067,29 @@ def admin_briefing_regenerate():
 @app.route('/admin/blog/draft-next')
 def admin_blog_draft_next():
     """
-    Trigger a fresh blog draft. Called by the weekly Render cron and from a
-    browser for manual runs. Returns JSON with the draft outcome so cron
-    logs are useful.
+    Trigger this week's content engine. Called by the weekly Render cron
+    and from a browser for manual runs. Returns JSON with the pick so
+    cron logs are useful.
+
+    The engine emails Alix one timely post (from the existing pile, from
+    Growth Decisions, or a newly drafted seasonal topic). Pass
+    &legacy=1 to run the old "next Queued row" drafter instead.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+    if (request.args.get('legacy') or '').strip() in ('1', 'true', 'yes'):
+        try:
+            from blog_drafter import draft_next_post
+            return draft_next_post(), 200
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {'error': f'Blog draft failed: {e}'}, 500
     try:
-        from blog_drafter import draft_next_post
-        return draft_next_post(), 200
+        from blog_drafter import run_blog_cron
+        return run_blog_cron(), 200
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -41536,6 +41548,17 @@ _KNOWN_FLAGS = (
     #     this is the only first-week human path, or keep as a never-send
     #     kill switch.
     ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
+    #   CONTENT_ENGINE_ENABLED — weekly "this week's post" picker
+    #     (2026-08-19). Kill switch, unset = ON. Sunday cron emails Alix
+    #     one timely SEO post (existing pile first, then Growth Decisions,
+    #     then a seasonal draft) so she does not hunt the Notion databases.
+    #     Daily publish-reminder nudges midweek if she has not moved it.
+    #     Never auto-publishes. Set to 0 to fall back to the old
+    #     next-Queued-row drafter. Preview: /admin/blog/draft-next (dry
+    #     via the dashboard card). SUNSET: delete the legacy draft-next
+    #     path once this has run two clean weeks, or keep as a never-send
+    #     kill switch.
+    ('CONTENT_ENGINE_ENABLED', 'killsw', None),
     #   CHECK_RUBRIC_ENABLED — the 2.0 check call returns named classes
     #     with per-class ACTIONS instead of one flat "flag" list where
     #     every finding meant hide. wrong_kid RELABELS (blank pill, row
