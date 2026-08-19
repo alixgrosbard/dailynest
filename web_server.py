@@ -1267,13 +1267,13 @@ def _start_scheduler():
 
         scheduler.scheduler.add_job(
             func=_threaded(_oneshot_cutover_wave_tick, 'oneshot_cutover_wave'),
-            trigger=CronTrigger(hour=13, minute=0, timezone=pytz.utc),
+            trigger=CronTrigger(hour=5, minute=0, timezone=pytz.utc),
             id='oneshot_cutover_wave',
             name='Digest 2.0 grade-then-promote wave',
             replace_existing=True,
         )
         print("[Scheduler] Digest 2.0 cutover wave started "
-              "(daily 13:00 UTC; send gated on ONESHOT_CUTOVER_WAVES_ENABLED)")
+              "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
 
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
@@ -22466,11 +22466,8 @@ def admin_oneshot_cutover():
         return user, None
 
     if request.args.get('wave') == '1':
-        limit = request.args.get('limit')
-        try:
-            limit = int(limit) if limit else oneshot_cutover.wave_size()
-        except (TypeError, ValueError):
-            limit = oneshot_cutover.wave_size()
+        limit = oneshot_cutover.clamp_admin_wave_limit(
+            request.args.get('limit'))
         planned = oneshot_cutover.plan_wave(db, limit=limit)
         if not execute:
             action = {
@@ -22552,6 +22549,20 @@ def admin_oneshot_cutover():
                 'execute': True,
                 **oneshot_cutover.unpark_user(db, user),
             }
+    elif request.args.get('unhalt') == '1':
+        if not execute:
+            action = {
+                'action': 'unhalt',
+                'execute': False,
+                'note': 'dry — add &execute=1 to start the daily move again',
+            }
+        else:
+            db.clear_oneshot_cutover_halt()
+            action = {
+                'action': 'unhalt',
+                'execute': True,
+                'note': 'Daily move is on again. Next 05:00 UTC wave will run.',
+            }
 
     rows = oneshot_cutover.board_rows(db)
     counts = oneshot_cutover.board_counts(rows)
@@ -22561,6 +22572,12 @@ def admin_oneshot_cutover():
         'new_signups_on': oneshot_cutover.oneshot_new_signups_enabled(),
         'waves_on': oneshot_cutover.oneshot_cutover_waves_enabled(),
         'wave_status': oneshot_cutover.wave_status(),
+        'halted': oneshot_cutover.cutover_halted(db),
+        'halt_reason': oneshot_cutover.halt_reason(db),
+        'remaining': oneshot_cutover.pending_count(db),
+        'days_left': oneshot_cutover.days_until_deadline(),
+        'quota': oneshot_cutover.daily_quota(db),
+        'deadline': oneshot_cutover.FLEET_DEADLINE.isoformat(),
         'counts': counts,
         'rows': rows,
         'action': action,
@@ -22610,6 +22627,15 @@ def admin_oneshot_cutover():
              + ''.join(table_rows) + '</tbody></table>')
     engine = 'on' if payload['engine_on'] else 'off'
     fleet = 'on' if payload['fleet_on'] else 'off'
+    waves = 'on' if payload['waves_on'] else 'off'
+    halt_note = ''
+    if payload.get('halted'):
+        halt_note = (
+            '<p class="note"><b>I stopped the daily move.</b> '
+            + _esc(payload.get('halt_reason') or 'A quality check failed.')
+            + f' <a href="/admin/oneshot-cutover?key={key_q}&amp;unhalt=1'
+            '&amp;execute=1">start again</a>.</p>'
+        )
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Digest 2.0 cutover</title>
@@ -22632,10 +22658,14 @@ th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
 .counts b {{ display: block; font-size: 22px; font-family: Fraunces, Georgia, serif; }}
 </style></head><body>
 <h1>Digest 2.0 <em>cutover</em></h1>
-<p class="note">The big switch is <b>{engine}</b>. Fleet (everyone except
-parked) is <b>{fleet}</b>. We check a family first. If 2.0 dropped a real
-kid item, they stay put. A pass moves them tomorrow. Park puts anyone
-back on the old briefing in one click.</p>
+<p class="note">The big switch is <b>{engine}</b>. Daily move is <b>{waves}</b>.
+Fleet (everyone except parked, no check) is <b>{fleet}</b>. Every day I check
+a group against the old briefing. If 2.0 dropped a real kid item, they stay
+put. A pass moves them. New families get both letters on signup and start
+on 2.0 unless the old one is clearly better. Target: everyone by September 2
+({payload['days_left']} days left, {payload['remaining']} waiting, today&rsquo;s
+group is {payload['quota']}). You get a plain email each day.</p>
+{halt_note}
 {(''.join(['<p class="note"><b>Just now:</b> ', _esc((action or {}).get('note') or (action or {}).get('action')), '</p>']) if action else '')}
 <div class="counts">
 <div><b>{counts['live']}</b> on 2.0</div>
@@ -41415,20 +41445,21 @@ _KNOWN_FLAGS = (
     ('ONESHOT_QA_REPORT_ENABLED', 'bool', None),
     #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
     #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
-    #     to ONESHOT_DIGEST_ENABLED. Do not flip until /admin/oneshot-cutover
-    #     is mostly green. Per-person park still wins. SUNSET: delete when
-    #     2.0 is the only path.
-    #   ONESHOT_NEW_SIGNUPS_ENABLED — a family who has never been sent a
-    #     digest starts on 2.0. Default OFF. Chained to the live engine.
-    #     SUNSET: redundant once fleet is on.
-    #   ONESHOT_CUTOVER_WAVES_ENABLED — daily 13:00 UTC grade-then-promote
-    #     of the next N families (ONESHOT_CUTOVER_WAVE_SIZE, default 8).
-    #     Default OFF. Chained to the live engine. Admin one-click at
-    #     /admin/oneshot-cutover is the default path. SUNSET: delete after
-    #     fleet, or keep as a never-auto-promote kill switch.
+    #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
+    #     not flip fleet to skip the grade. Per-person park still wins.
+    #     SUNSET: delete when 2.0 is the only path.
+    #   ONESHOT_NEW_SIGNUPS_ENABLED — kill switch (unset = ON). First
+    #     digest dual-renders 1.0 and 2.0; they start on 2.0 unless 1.0
+    #     is clearly better. Set to 0 to leave new families on 1.0 until
+    #     a wave picks them up. SUNSET: redundant once fleet is on.
+    #   ONESHOT_CUTOVER_WAVES_ENABLED — kill switch (unset = ON). Daily
+    #     05:00 UTC grade-then-promote sized to finish by 2 Sep 2026.
+    #     Halts if 2.0 is clearly losing. Set to 0 to stop the overnight
+    #     move. SUNSET: delete after fleet, or keep as a never-auto
+    #     kill switch.
     ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
-    ('ONESHOT_NEW_SIGNUPS_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
-    ('ONESHOT_CUTOVER_WAVES_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
+    ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
+    ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:

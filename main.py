@@ -635,9 +635,11 @@ def _finalize_digest_job(db, job_id, cleanup=False):
 
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
-                             recipient_emails, config):
+                             recipient_emails, config, graded=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
-    promoters, and B4.x. Fail-closed: AI down → no send, founder alert."""
+    promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
+    Pass `graded=` to ship a briefing we already scored (new-user dual
+    trial) instead of writing 2.0 a second time on a different inbox slice."""
     import oneshot_digest
     from auth import get_user_credentials
 
@@ -660,7 +662,9 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
 
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
-        caller_prefix='oneshot_digest', first_double_check=True)
+        caller_prefix='oneshot_digest',
+        first_double_check=graded is None,
+        parsed=graded)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
@@ -2192,6 +2196,31 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             parent_first_name=user_first_name[0] if user_first_name else None,
         )
 
+        # New families: write both briefings on the same first-digest mail.
+        # Start them on 2.0 unless the old briefing is clearly better.
+        _dual_parsed = None
+        try:
+            import oneshot_cutover as _cutover
+            if _cutover.should_dual_trial_new_user(user, db=db):
+                print(f"[Digest] new-user dual trial (1.0 vs 2.0) "
+                      f"for {user_email}")
+                _dual = _cutover.run_new_user_dual_trial(
+                    db, user, emails=emails or [],
+                    children=known_children, spawn_scan=False)
+                if _dual.get('use_oneshot'):
+                    print(f"[Digest] dual trial picked 2.0 for {user_email}")
+                    return _run_oneshot_live_digest(
+                        db, user, user_id, user_email, job_id,
+                        recipient_emails, config,
+                        graded=_dual.get('oneshot_result'))
+                _dual_parsed = _dual.get('pipeline_parsed')
+                print(
+                    f"[Digest] dual trial kept 1.0 for {user_email}: "
+                    f"{((_dual.get('grade') or {}).get('winner') or '')}"
+                )
+        except Exception as _dual_err:
+            print(f"[Digest] dual trial skipped (non-fatal): {_dual_err}")
+
         if not emails:
             # Leave summary empty so the digest renderer's context-aware
             # narrative fallback can pivot to what's still on the radar
@@ -2221,7 +2250,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 timezone=user_tz,
                 user_email=user_email,
             )
-            parsed_data = parser.parse_emails(emails)
+            if _dual_parsed is not None:
+                parsed_data = _dual_parsed
+            else:
+                parsed_data = parser.parse_emails(emails)
 
             # Hallucination guard: verify each extracted event/action/etc.
             # is grounded in its source email body. Runs for every user.

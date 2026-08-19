@@ -144,9 +144,14 @@ def oneshot_fleet_enabled():
 
 
 def oneshot_new_signups_enabled():
-    """Never-sent accounts start on 2.0. Default OFF. Chained to
-    ONESHOT_DIGEST_ENABLED. Sunset: redundant once fleet is on."""
-    return _truthy(os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED'))
+    """Never-sent accounts dual-render 1.0 vs 2.0 on first digest.
+    Kill switch (unset = ON). See oneshot_cutover.oneshot_new_signups_enabled."""
+    try:
+        import oneshot_cutover
+        return oneshot_cutover.oneshot_new_signups_enabled()
+    except Exception:
+        raw = (os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED') or '').strip().lower()
+        return raw not in ('0', 'false', 'no', 'off')
 
 
 def oneshot_shadow_enabled():
@@ -367,8 +372,9 @@ def user_on_live_path(email, user=None, db=None):
 
     Master off → False. A parked family (`oneshot_blocked_at`) stays on
     1.0 even if they are on the allowlist or the fleet switch is on.
-    Otherwise: allowlist, then a promote write, then fleet, then a
-    never-sent new signup. See oneshot_cutover.py.
+    Otherwise: allowlist, then a promote write, then fleet. New signups
+    dual-render on first digest and promote from there — they are not
+    live just because they have never been sent a letter.
     """
     if not oneshot_digest_enabled():
         return False
@@ -2280,12 +2286,15 @@ def _stub_render_urls(parsed):
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
                        caller_prefix='oneshot_digest', check=True, as_of=None,
-                       first_double_check=False):
+                       first_double_check=False, parsed=None):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
     `first_double_check` runs the first-digest reviewer ONCE per account
-    (claim-guarded) on top of the cheap check call."""
+    (claim-guarded) on top of the cheap check call.
+    Pass `parsed=` to persist/send a briefing we already graded — no second
+    model call, no second Gmail fetch. Used by a new family's first letter
+    so the letter that ships is the letter we scored."""
     try:
         user = db.get_user(user_id)
         if not user:
@@ -2294,6 +2303,21 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     if c.get('name')]
         user_email = user.get('email') or ''
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+
+        if parsed is not None:
+            if parsed.get('error'):
+                return parsed
+            import copy
+            parsed = copy.deepcopy(parsed)
+            hide_flags = parsed.get('_check_flags') or []
+            if persist:
+                parsed = persist_parsed(
+                    db, user_id, parsed, base_url, hide_flags=hide_flags)
+            else:
+                parsed = _stub_render_urls(parsed)
+            parsed = _apply_oneshot_attribution_fixes(
+                parsed, children, emails or [], user_email=user_email)
+            return parsed
 
         try:
             import school_calendar as _sc

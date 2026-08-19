@@ -27,6 +27,10 @@ def _clear_cutover_flags(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+def _mark_sent(db, uid):
+    db.log_digest(1, 1, '<p>prior</p>', user_id=uid)
+
+
 def _score(pipeline, oneshot, children=None, flags=None):
     return oneshot_cutover.score_cutover(
         pipeline, oneshot, children=children or CHILDREN,
@@ -53,6 +57,7 @@ def test_miss_named_kid_event_fails():
     grade = _score(pipeline, oneshot)
     assert grade['verdict'] == 'fail'
     assert any('gymnastics' in m['title'].lower() for m in grade['missed'])
+    assert grade['winner'] == '1.0_significantly_better'
 
 
 def test_photo_catalog_is_not_a_miss():
@@ -159,10 +164,10 @@ def test_hide_pile_holds():
 
 # ---------------------------------------------------------------- gates
 
-def test_flags_default_off():
+def test_flags_default_off_except_kill_switches():
     assert oneshot_cutover.oneshot_fleet_enabled() is False
-    assert oneshot_cutover.oneshot_new_signups_enabled() is False
-    assert oneshot_cutover.oneshot_cutover_waves_enabled() is False
+    assert oneshot_cutover.oneshot_new_signups_enabled() is True
+    assert oneshot_cutover.oneshot_cutover_waves_enabled() is True
     assert oneshot_digest.user_on_live_path('stranger@example.com') is False
 
 
@@ -226,24 +231,31 @@ def test_master_off_beats_fleet_and_promote(monkeypatch):
         'alixgrosbard@gmail.com', user=user) is False
 
 
-def test_new_signup_never_sent(monkeypatch):
+def test_new_signup_is_not_automatically_live(monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
-    monkeypatch.setenv('ONESHOT_NEW_SIGNUPS_ENABLED', '1')
 
     class _DB:
+        def get_last_digest_sent_at(self, user_id):
+            return None
+
         def get_user_digest_history(self, user_id, limit=1):
             return []
 
     user = {'id': 'u7', 'email': 'brandnew@example.com'}
     assert oneshot_digest.user_on_live_path(
-        'brandnew@example.com', user=user, db=_DB()) is True
+        'brandnew@example.com', user=user, db=_DB()) is False
+    assert oneshot_cutover.should_dual_trial_new_user(user, db=_DB()) is True
 
-    class _Old:
-        def get_user_digest_history(self, user_id, limit=1):
-            return [{'sent_at': '2026-08-01 07:00:00'}]
+    monkeypatch.setenv('ONESHOT_NEW_SIGNUPS_ENABLED', '0')
+    assert oneshot_cutover.should_dual_trial_new_user(user, db=_DB()) is False
 
-    assert oneshot_digest.user_on_live_path(
-        'brandnew@example.com', user=user, db=_Old()) is False
+
+def test_waves_kill_switch(monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    assert oneshot_cutover.oneshot_cutover_waves_enabled() is True
+    monkeypatch.setenv('ONESHOT_CUTOVER_WAVES_ENABLED', '0')
+    assert oneshot_cutover.oneshot_cutover_waves_enabled() is False
+    assert oneshot_cutover.process_cutover_waves() == {'skipped': 'waves_off'}
 
 
 # ---------------------------------------------------------------- wave / db
@@ -278,6 +290,8 @@ def test_record_grade_and_wave_promotes_passes(temp_db, monkeypatch):
     a = temp_db.create_user('a@example.com', 'g-a', 'Ann')
     b = temp_db.create_user('b@example.com', 'g-b', 'Bea')
     temp_db.create_user('c@example.com', 'g-c', 'Cara')
+    _mark_sent(temp_db, a)
+    _mark_sent(temp_db, b)
 
     def fake_grade(user):
         email = user['email']
@@ -312,7 +326,8 @@ def test_record_grade_and_wave_promotes_passes(temp_db, monkeypatch):
 def test_wave_skips_already_live_allowlist(temp_db, monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     temp_db.create_user('alixgrosbard@gmail.com', 'g-alix', 'Alix')
-    temp_db.create_user('wait@example.com', 'g-w', 'Wait')
+    wait = temp_db.create_user('wait@example.com', 'g-w', 'Wait')
+    _mark_sent(temp_db, wait)
     planned = oneshot_cutover.plan_wave(temp_db, limit=10)
     emails = [p['email'] for p in planned]
     assert 'alixgrosbard@gmail.com' not in emails
@@ -322,6 +337,7 @@ def test_wave_skips_already_live_allowlist(temp_db, monkeypatch):
 def test_board_counts(temp_db, monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     uid = temp_db.create_user('ready@example.com', 'g-r', 'Ready')
+    _mark_sent(temp_db, uid)
     temp_db.record_oneshot_grade(uid, 'ready@example.com', 'pass', {
         'verdict': 'pass', 'missed': [], 'pipeline_events': 0,
         'oneshot_events': 0, 'check_classes': {},
@@ -354,3 +370,320 @@ def test_admin_cutover_route_registered():
     main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
     assert 'user_on_live_path(user_email, user=user, db=db)' in main_src
+    assert 'should_dual_trial_new_user' in main_src
+    assert 'run_new_user_dual_trial' in main_src
+    assert 'graded=_dual.get(\'oneshot_result\')' in main_src
+    assert 'clamp_admin_wave_limit' in src
+
+
+def test_named_extra_makes_2_0_better():
+    pipeline = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    oneshot = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+            {'title': "Lucie's gymnastics start", 'date': '2026-09-02',
+             'child': 'Lucie'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, oneshot)
+    assert grade['verdict'] == 'pass'
+    assert grade['winner'] == '2.0_better'
+
+
+def test_quiet_inbox_is_a_tie():
+    grade = _score({'events': [], 'action_items': []},
+                   {'events': [], 'action_items': []})
+    assert grade['verdict'] == 'pass'
+    assert grade['winner'] == 'tie'
+
+
+def test_junk_explosion_holds_not_a_fake_1_0_win():
+    flags = [
+        {'cls': 'marketing', 'action': 'hide', 'title': f'Ad {i}'}
+        for i in range(8)
+    ]
+    grade = _score(
+        {'events': [], 'action_items': []},
+        {'events': [{'title': 'Ad 0', 'child': 'Family'}], 'action_items': []},
+        flags=flags)
+    assert grade['verdict'] == 'hold'
+    assert grade['winner'] == '1.0_better'
+
+
+def test_daily_quota_hits_september_pace(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    ids = []
+    for i in range(14):
+        uid = temp_db.create_user(f'p{i}@example.com', f'g-{i}', f'P{i}')
+        _mark_sent(temp_db, uid)
+        ids.append(uid)
+    today = oneshot_cutover.date(2026, 8, 19)
+    assert oneshot_cutover.days_until_deadline(today) == 14
+    assert oneshot_cutover.daily_quota(temp_db, today=today) == 1
+    today_late = oneshot_cutover.date(2026, 9, 2)
+    assert oneshot_cutover.days_until_deadline(today_late) == 0
+    assert oneshot_cutover.daily_quota(temp_db, today=today_late) == min(
+        14, oneshot_cutover.MAX_DAILY_QUOTA)
+
+
+def test_wave_skips_never_sent(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    temp_db.create_user('new@example.com', 'g-new', 'New')
+    old = temp_db.create_user('old@example.com', 'g-old', 'Old')
+    _mark_sent(temp_db, old)
+    planned = oneshot_cutover.plan_wave(temp_db, limit=10)
+    emails = [p['email'] for p in planned]
+    assert 'new@example.com' not in emails
+    assert 'old@example.com' in emails
+
+
+def test_halt_on_high_fail_rate():
+    summary = {
+        'n': 5, 'failed': 3, 'pipeline_significantly_better': 3,
+        'passed': 2, 'held': 0, 'promoted': 2,
+    }
+    halt, why = oneshot_cutover.should_halt_wave(summary)
+    assert halt is True
+    assert 'stopped' in why.lower() or 'look' in why.lower()
+    small = {'n': 2, 'failed': 2, 'pipeline_significantly_better': 2}
+    halt, _ = oneshot_cutover.should_halt_wave(small)
+    assert halt is False
+
+
+def test_process_halts_and_stays_halted(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    users = []
+    for i in range(3):
+        uid = temp_db.create_user(f'f{i}@example.com', f'g-f{i}', f'F{i}')
+        _mark_sent(temp_db, uid)
+        users.append(uid)
+
+    def fail_grade(user):
+        return {
+            'verdict': 'fail',
+            'email': user['email'],
+            'user_id': user['id'],
+            'winner': '1.0_significantly_better',
+            'reasons': ['2.0 dropped a real kid item.'],
+            'missed': [{'title': "Lucie's gymnastics", 'child': 'Lucie'}],
+        }
+
+    summary = oneshot_cutover.process_cutover_waves(
+        db=temp_db, today=oneshot_cutover.date(2026, 9, 1),
+        notify=False, spawn_scan=False, grade_fn=fail_grade)
+    assert summary.get('halted') is True
+    assert summary.get('n') >= 3
+    assert oneshot_cutover.cutover_halted(temp_db) is True
+    again = oneshot_cutover.process_cutover_waves(
+        db=temp_db, today=oneshot_cutover.date(2026, 9, 1),
+        notify=False, spawn_scan=False, grade_fn=fail_grade)
+    assert again.get('skipped') == 'halted'
+    temp_db.clear_oneshot_cutover_halt()
+    assert oneshot_cutover.cutover_halted(temp_db) is False
+
+
+def test_daily_email_is_plain_language():
+    summary = {
+        'n': 2, 'promoted': 1, 'passed': 1, 'held': 1, 'failed': 0,
+        'oneshot_better': 1, 'tied': 0, 'pipeline_better': 1,
+        'pipeline_significantly_better': 0, 'quota': 2, 'remaining': 40,
+        'days_left': 14, 'halted': False,
+        'results': [
+            {
+                'email': 'ann@example.com', 'name': 'Ann',
+                'promoted': True, 'verdict': 'pass', 'winner': '2.0_better',
+                'reasons': ['Safe to move. 2.0 kept every kid item and dropped junk.'],
+                'missed': [],
+            },
+            {
+                'email': 'bea@example.com', 'name': 'Bea',
+                'promoted': False, 'verdict': 'hold', 'winner': '1.0_better',
+                'reasons': ['A kid name looked wrong.'],
+                'missed': [],
+            },
+        ],
+    }
+    subject, body = oneshot_cutover.compose_daily_report(
+        summary, today=oneshot_cutover.date(2026, 8, 19))
+    assert 'Ann' in body and 'ann@example.com' in body
+    assert 'Bea' in body
+    assert 'moved' in subject.lower()
+    assert 'Is 2.0 actually better' in body
+    assert 'one look at the inbox' in body
+    assert 'September 2' in body
+    assert 'I did not stop' in body
+
+
+def test_new_user_dual_picks_2_0_unless_1_0_is_clearly_better(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    uid = temp_db.create_user('brand@example.com', 'g-brand', 'Brand')
+    user = temp_db.get_user(uid)
+    children = [{'name': 'Lucie'}, {'name': 'Jack'}]
+    v2 = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    v1 = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    decision = oneshot_cutover.run_new_user_dual_trial(
+        temp_db, user, emails=[], children=children,
+        oneshot_result=v2, pipeline_parsed=v1,
+        persist_grade=True, notify=False, spawn_scan=False,
+        as_of=AS_OF)
+    assert decision['use_oneshot'] is True
+    assert temp_db.get_user(uid)['oneshot_live_at']
+
+    uid2 = temp_db.create_user('keep1@example.com', 'g-k1', 'Keep')
+    user2 = temp_db.get_user(uid2)
+    miss_v1 = {
+        'events': [
+            {'title': "Lucie's gymnastics start", 'date': '2026-09-02',
+             'child': 'Lucie'},
+        ],
+        'action_items': [],
+    }
+    miss_v2 = {'events': [], 'action_items': []}
+    decision2 = oneshot_cutover.run_new_user_dual_trial(
+        temp_db, user2, emails=[], children=children,
+        oneshot_result=miss_v2, pipeline_parsed=miss_v1,
+        persist_grade=True, notify=False, spawn_scan=False,
+        as_of=AS_OF)
+    assert decision2['use_oneshot'] is False
+    assert not temp_db.get_user(uid2).get('oneshot_live_at')
+    assert oneshot_cutover.decide_new_user_engine(
+        {'winner': '1.0_better'}) is True
+    note_subj, note_body = oneshot_cutover.compose_new_user_note(
+        decision, user)
+    assert 'Brand' in note_subj
+    assert 'new briefing' in note_body.lower() or '2.0' in note_body
+
+
+def test_unavailable_store_is_not_a_pass():
+    pipeline = {
+        'events': [], 'action_items': [],
+        '_unavailable': 'events: db locked',
+    }
+    oneshot = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, oneshot)
+    assert grade['verdict'] == 'hold'
+    assert grade['winner'] == 'inconclusive'
+    assert grade['oneshot_better'] is False
+
+
+def test_pipeline_crash_is_not_a_2_0_win():
+    grade = _score(
+        {'events': [], 'action_items': [], 'error': 'ClaudeParser boom'},
+        {'events': [{'title': 'Picture day', 'child': 'Jack'}],
+         'action_items': []})
+    assert grade['winner'] == 'inconclusive'
+    assert grade['verdict'] == 'hold'
+    # New families still start on 2.0 if the old parse never finished.
+    assert oneshot_cutover.decide_new_user_engine(grade) is True
+
+
+def test_recent_hold_does_not_eat_tomorrows_slot(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    a = temp_db.create_user('stuck@example.com', 'g-s', 'Stuck')
+    b = temp_db.create_user('next@example.com', 'g-n', 'Next')
+    _mark_sent(temp_db, a)
+    _mark_sent(temp_db, b)
+    temp_db.record_oneshot_grade(a, 'stuck@example.com', 'hold', {
+        'verdict': 'hold', 'winner': '1.0_better', 'missed': [],
+    })
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET oneshot_graded_at = '2026-08-19 12:00:00' "
+            "WHERE id = ?",
+            (a,),
+        )
+        conn.commit()
+    today = oneshot_cutover.date(2026, 8, 19)
+    emails = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, today=today)]
+    assert 'stuck@example.com' not in emails
+    assert 'next@example.com' in emails
+    later = oneshot_cutover.date(2026, 8, 21)
+    emails2 = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, today=later)]
+    assert 'stuck@example.com' in emails2
+
+
+def test_paused_family_is_not_in_todays_wave(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    paused = temp_db.create_user('away@example.com', 'g-away', 'Away')
+    nxt = temp_db.create_user('next@example.com', 'g-next', 'Next')
+    _mark_sent(temp_db, paused)
+    _mark_sent(temp_db, nxt)
+    temp_db.set_pause_until(paused, '2026-08-25')
+    emails = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, today=oneshot_cutover.date(2026, 8, 19))]
+    assert 'away@example.com' not in emails
+    assert 'next@example.com' in emails
+
+
+def test_admin_wave_limit_is_capped():
+    assert oneshot_cutover.clamp_admin_wave_limit('999') == 12
+    assert oneshot_cutover.clamp_admin_wave_limit('0') == 1
+    assert oneshot_cutover.clamp_admin_wave_limit('nope') == oneshot_cutover.wave_size()
+    assert oneshot_cutover.clamp_admin_wave_limit(None) == oneshot_cutover.wave_size()
+
+
+def test_wave_crash_still_emails(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    uid = temp_db.create_user('ann@example.com', 'g-ann', 'Ann')
+    _mark_sent(temp_db, uid)
+
+    def boom(*_a, **_k):
+        raise RuntimeError('grader exploded')
+
+    captured = {}
+
+    def capture(summary, **_kw):
+        captured['summary'] = summary
+
+    monkeypatch.setattr(oneshot_cutover, 'execute_wave', boom)
+    monkeypatch.setattr(oneshot_cutover, '_notify_wave', capture)
+    out = oneshot_cutover.process_cutover_waves(
+        db=temp_db, today=oneshot_cutover.date(2026, 8, 19), notify=True)
+    assert out['skipped'] == 'crashed'
+    assert captured['summary']['skipped'] == 'crashed'
+    subject, body = oneshot_cutover.compose_daily_report(
+        out, today=oneshot_cutover.date(2026, 8, 19))
+    assert 'crashed' in subject.lower()
+    assert 'grader exploded' in body
+
+
+def test_daily_email_calls_out_inconclusive():
+    summary = {
+        'n': 1, 'promoted': 0, 'passed': 0, 'held': 1, 'failed': 0,
+        'oneshot_better': 0, 'tied': 0, 'pipeline_better': 0,
+        'pipeline_significantly_better': 0, 'inconclusive': 1,
+        'quota': 1, 'remaining': 40, 'days_left': 14, 'halted': False,
+        'results': [{
+            'email': 'ann@example.com', 'name': 'Ann', 'promoted': False,
+            'verdict': 'hold', 'winner': 'inconclusive',
+            'reasons': ['I could not finish the old briefing to compare.'],
+            'missed': [],
+        }],
+    }
+    _subject, body = oneshot_cutover.compose_daily_report(
+        summary, today=oneshot_cutover.date(2026, 8, 19))
+    assert 'could not compare' in body.lower()
+    assert '2.0 won 0' in body

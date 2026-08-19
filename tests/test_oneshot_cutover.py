@@ -145,8 +145,8 @@ def test_flags_registered_in_known_flags():
     assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" in src
     assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" in src
     assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
-    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
-    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
     assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
     assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src
@@ -704,6 +704,34 @@ def test_engine_fail_closed_on_brief_error():
     assert 'error' in result
     db.add_pending_event.assert_not_called()
     db.add_action_item.assert_not_called()
+
+
+def test_run_oneshot_digest_reuses_graded_parsed_without_a_second_model_call():
+    db = _cutover_db()
+    client = MagicMock()
+    graded = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack',
+             'gmail_id': 'm1'},
+        ],
+        'action_items': [
+            {'task': 'RSVP to picture day', 'deadline': '2026-08-20',
+             'child': 'Jack', 'gmail_id': 'm1'},
+        ],
+        '_check_flags': [],
+        '_email_count': 3,
+    }
+    result = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, parsed=graded, client=client,
+        check=True, first_double_check=True, as_of='2026-08-14')
+    assert 'error' not in result
+    client.messages.create.assert_not_called()
+    db.add_pending_event.assert_called()
+    db.add_action_item.assert_called()
+    titles = [e['title'] for e in result['events']]
+    assert 'Picture day' in titles
+    tasks = [a['task'] for a in result['action_items']]
+    assert 'RSVP to picture day' in tasks
 
 
 def test_shorten_oneshot_line_cuts_run_on_at_a_break():
