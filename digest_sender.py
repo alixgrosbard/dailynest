@@ -4360,24 +4360,32 @@ class DigestSender:
         try:
             _sh_on = (os.environ.get('SEND_HOLD_FOR_REVIEW_ENABLED')
                       or '').strip().lower() in ('1', 'true', 'yes', 'on')
-            # AI-REVIEWED SKIP (AI_REVIEW_REPLACES_HOLD, default OFF;
-            # founder 2026-08-16, restated the same day: "I don't review.
-            # Cut holds from the process."). Look-and-fix still runs.
-            # The manual-review park does not: a hold waits 45 minutes
-            # and ships the same letter. When this flag is on, skip the
-            # park and send now. No marker required. No doorbell.
-            # Flag OFF = the old waiting room (byte-identical).
+            # Skip the waiting room when AI is the reviewer
+            # (AI_REVIEW_REPLACES_HOLD) OR this send is Digest 2.0
+            # (founder 2026-08-19: she does not review; Betty was held
+            # on a fat letter). Look-and-fix still runs. A hold waits
+            # 45 minutes and ships the same letter, so 2.0 never parks.
+            # 1.0 + both flags off = the old waiting room.
             _sh_skip_park = False
             if _sh_on and not dry_run:
                 try:
                     import digest_safety_gate as _sh_dsg
-                    _sh_skip_park = _sh_dsg.ai_review_replaces_hold_enabled()
+                    _sh_em = ''
+                    try:
+                        _sh_em = ((self.db.get_user(self.user_id) or {})
+                                  .get('email') or '') if self.db else ''
+                    except Exception:
+                        _sh_em = ''
+                    _sh_skip_park = (
+                        _sh_dsg.skip_manual_review_park(_sh_em)
+                        or self._oneshot_live_skips_manual_park(parsed_data)
+                    )
                 except Exception as _sh_ai_err:  # noqa: BLE001
                     print(f"[send-hold] AI-reviewer check failed "
                           f"(non-fatal): {_sh_ai_err}")
                     _sh_skip_park = False
                 if _sh_skip_park:
-                    print(f"[send-hold] AI is the reviewer for "
+                    print(f"[send-hold] reviewer skip for "
                           f"user {self.user_id} — manual-review park "
                           "cut, sending now")
             if (_sh_on and not _sh_skip_park and not dry_run
@@ -7837,18 +7845,15 @@ class DigestSender:
         return days if days > 0 else DIGEST_RENDER_HORIZON_DAYS
 
     def _oneshot_live_skips_manual_park(self, parsed_data) -> bool:
-        """True for a LIVE 2.0 family send that should not sit in the
-        1.0 waiting room. Those five accounts already ran oneshot's own
-        check; they have no 1.0 pre-render marker, and parking them
-        every day is the defect. Shadows are not families. A 2.0
-        `severe` verdict (systemic — the whole briefing is wrong) still
-        parks. Does NOT read `_check_flags` on 1.0 — that empty-looks-
-        clean hole is why PR 26's SEND_HOLD_CHECK_GATE was dropped."""
+        """True for a 2.0 send that should not sit in the 1.0 waiting
+        room. Those accounts already ran oneshot's own check; parking
+        them every day is the defect (founder 2026-08-19: she does not
+        review). Shadows are copies to the founder, not a queue.
+        A truly broken letter (empty / clipped / truncated hero) still
+        holds via the safety gate — that is not this waiting room.
+        Does NOT read `_check_flags` on 1.0 — that empty-looks-clean
+        hole is why PR 26's SEND_HOLD_CHECK_GATE was dropped."""
         if not getattr(self, '_oneshot_path', False):
-            return False
-        if getattr(self, '_oneshot_read_only', False):
-            return False
-        if (parsed_data or {}).get('_check_verdict') == 'severe':
             return False
         return True
 

@@ -97,7 +97,8 @@ def _clean_env_and_stash(monkeypatch):
                 'AI_REVIEW_ALL_DIGESTS_ENABLED',
                 'FIRST_DIGEST_AI_REVIEW_ENABLED',
                 'FIRST_DIGEST_AI_AUTOFIX_ENABLED',
-                'PRESEND_REVIEW_MODEL', 'DIGEST_GATE_STRICT'):
+                'PRESEND_REVIEW_MODEL', 'DIGEST_GATE_STRICT',
+                'ONESHOT_DIGEST_ENABLED', 'ONESHOT_QA_REPORT_ENABLED'):
         monkeypatch.delenv(var, raising=False)
     with gate._FIRST_DIGEST_AI_STASH_LOCK:
         gate._FIRST_DIGEST_AI_STASH.clear()
@@ -270,19 +271,22 @@ def test_flag_on_oneshot_severe_sends(tmp, monkeypatch, sent_emails):
     assert db.list_held_digests(status='held', limit=10) == []
 
 
-def test_flag_off_oneshot_live_still_parks(monkeypatch):
-    """OFF = byte-identical: 2.0 live still parks with SEND_HOLD on."""
+def test_flag_off_oneshot_live_skips_waiting_room(
+        tmp, monkeypatch, sent_emails):
+    """2.0 never sits in the waiting room, even with AI_REVIEW off."""
+    sends, _alerts = sent_emails
     monkeypatch.setenv('SEND_HOLD_FOR_REVIEW_ENABLED', '1')
-    s = _sender_with_mock_db()
+    s, db, uid = _sender_with_real_db(tmp)
     s._oneshot_path = True
-    parsed = dict(PARSED_MOCK)
-    parsed['_check_verdict'] = 'clean'
-    result = s.generate_and_send(['hold@example.com'], parsed, 3)
+    result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
     assert result is True
-    assert s.db.create_held_digest.called
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
 
 
-def test_oneshot_live_helper_only_severe_blocks():
+def test_oneshot_live_helper_skips_even_on_severe():
+    """A 2.0 severe check is not a founder queue. Broken letters still
+    hold via the safety gate (empty / clipped / truncated hero)."""
     s = DigestSender(None, "https://dailynest.io", mock.MagicMock(),
                      user_id="u-2")
     s._oneshot_path = True
@@ -292,8 +296,11 @@ def test_oneshot_live_helper_only_severe_blocks():
     assert s._oneshot_live_skips_manual_park(
         {'_check_verdict': 'fixable'}) is True
     assert s._oneshot_live_skips_manual_park(
-        {'_check_verdict': 'severe'}) is False
+        {'_check_verdict': 'severe'}) is True
     s._oneshot_read_only = True
+    assert s._oneshot_live_skips_manual_park(
+        {'_check_verdict': 'clean'}) is True
+    s._oneshot_path = False
     assert s._oneshot_live_skips_manual_park(
         {'_check_verdict': 'clean'}) is False
 
@@ -1078,6 +1085,36 @@ def test_flag_on_gmail_clip_still_holds(tmp, monkeypatch, sent_emails):
     s, db, uid = _sender_with_real_db(tmp)
     monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
     result = s.generate_and_send(['parent@example.com'], _parsed(s), 3)
+    assert result is True
+    assert sends == []
+    assert len(db.list_held_digests(status='held', limit=10)) == 1
+    assert alerts and 'HELD a digest' in alerts[0]['subject']
+
+
+def test_oneshot_live_title_explosion_sends_without_ai_review_flag(
+        tmp, monkeypatch, sent_emails):
+    """Betty 2026-08-19: 2.0 does not wait on AI_REVIEW_REPLACES_HOLD
+    to send a duplicate/fat letter."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    s, db, uid = _sender_with_real_db(tmp, email='bettyojones@gmail.com')
+    monkeypatch.setattr(
+        gate, 'run_checks', lambda html, pd: [_explosion(), _size_warn()])
+    result = s.generate_and_send(['bettyojones@gmail.com'], _parsed(s), 3)
+    assert result is True
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []
+    assert alerts == []
+
+
+def test_oneshot_live_gmail_clip_still_holds(
+        tmp, monkeypatch, sent_emails):
+    """2.0 still stops a letter that would arrive cut off."""
+    sends, alerts = sent_emails
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    s, db, uid = _sender_with_real_db(tmp, email='bettyojones@gmail.com')
+    monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
+    result = s.generate_and_send(['bettyojones@gmail.com'], _parsed(s), 3)
     assert result is True
     assert sends == []
     assert len(db.list_held_digests(status='held', limit=10)) == 1

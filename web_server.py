@@ -1230,6 +1230,33 @@ def _start_scheduler():
         )
         print("[Scheduler] Morning QA report started (daily 10:45 UTC; send gated on MORNING_REPORT_ENABLED)")
 
+        # Digest 2.0 scoreboard — after the 7am ET wave (11:00 UTC in
+        # August), so the report can say who actually got a briefing.
+        # Reporter only. Gated on ONESHOT_QA_REPORT_ENABLED (default OFF).
+        def _oneshot_qa_tick():
+            try:
+                from oneshot_qa import (
+                    oneshot_qa_report_enabled, send_oneshot_qa_report)
+                if not oneshot_qa_report_enabled():
+                    print("[Scheduler] 2.0 scoreboard skipped "
+                          "(ONESHOT_QA_REPORT_ENABLED off)")
+                    return
+                result = send_oneshot_qa_report(Database())
+                print(f"[Scheduler] 2.0 scoreboard sent: "
+                      f"{(result or {}).get('subject')}")
+            except Exception as _e:
+                print(f"[Scheduler] 2.0 scoreboard failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_oneshot_qa_tick, 'oneshot_qa_report'),
+            trigger=CronTrigger(hour=12, minute=15, timezone=pytz.utc),
+            id='oneshot_qa_report',
+            name='Digest 2.0 daily scoreboard (sent / held / needs you)',
+            replace_existing=True,
+        )
+        print("[Scheduler] Digest 2.0 scoreboard started "
+              "(daily 12:15 UTC; send gated on ONESHOT_QA_REPORT_ENABLED)")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -26074,6 +26101,49 @@ def admin_qa_morning_report():
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
 
 
+@app.route('/admin/oneshot-qa')
+def admin_oneshot_qa():
+    """Digest 2.0 daily scoreboard (see oneshot_qa.py).
+
+    Who on the 2.0 roster sent, who was held for a REALLY broken letter,
+    who is still waiting on their send time. Auto-hid junk is a count.
+    Does not dump the nightly spot-check or NEEDS_FOUNDER.md.
+
+    Default (dry): JSON preview, never emails.
+    Pass &send=1 to email NOTIFY_EMAIL. The scheduled 12:15 UTC send is
+    gated on ONESHOT_QA_REPORT_ENABLED; this &send=1 is the manual hatch
+    and is NOT gated on that flag.
+
+    Usage: /admin/oneshot-qa?key=...        (dry JSON preview)
+           /admin/oneshot-qa?key=...&send=1 (email it now)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    from oneshot_qa import build_oneshot_qa_report
+
+    try:
+        subject, html, text = build_oneshot_qa_report(Database())
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    if request.args.get('send') in ('1', 'true', 'yes'):
+        try:
+            from email_service import send_email
+            to = (os.environ.get('NOTIFY_EMAIL')
+                  or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
+            send_email(to, subject, html, text_body=text)
+            return {'status': 'sent', 'to': to, 'subject': subject}, 200
+        except Exception as e:
+            return {'error': f'{type(e).__name__}: {e}'}, 500
+
+    return {'status': 'ok', 'subject': subject, 'text': text}, 200
+
+
 @app.route('/admin/forget-emails')
 def admin_forget_processed_emails():
     """B-21: delete processed_emails rows so the next scheduled scan
@@ -41081,6 +41151,16 @@ _KNOWN_FLAGS = (
     #     kill switch.
     ('ONESHOT_DIGEST_ENABLED', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
+    #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
+    #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
+    #     count, not a to-do. Pings the founder only when a 2.0 letter
+    #     is actually broken or never went out (Betty-class
+    #     duplicate/fat holds SEND on 2.0 even with
+    #     AI_REVIEW_REPLACES_HOLD off). Does NOT dump NEEDS_FOUNDER.md.
+    #     Preview: /admin/oneshot-qa. Scheduled 12:15 UTC. Default OFF.
+    #     SUNSET: retire when 2.0 is the only path and this is the
+    #     morning email, or keep as a never-send kill switch.
+    ('ONESHOT_QA_REPORT_ENABLED', 'bool', None),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
