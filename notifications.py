@@ -55,8 +55,8 @@ def send_this_weeks_post_email(pick) -> None:
     action = getattr(pick, "action", "") or ""
     if action == "publish":
         do_next = (
-            "It's already approved. Open /admin, hit Publish on this row. "
-            "That's the whole job this week."
+            "It's already approved. Open the admin page and tap Publish "
+            "on this row. That's the whole job this week."
         )
         subject = f"Publish this week: \"{title}\""
     elif action == "none":
@@ -68,7 +68,8 @@ def send_this_weeks_post_email(pick) -> None:
     else:
         do_next = (
             "Open the draft, skim it, flip Status to Approved if it sounds "
-            "like you. Then Publish on /admin, or leave it and I'll remind you."
+            "like you. Then tap Publish on the admin page, or leave it and "
+            "I'll remind you."
         )
         subject = f"This week's post: \"{title}\""
     lines = [
@@ -82,6 +83,8 @@ def send_this_weeks_post_email(pick) -> None:
         lines.extend(["", f"\"{title}\""])
     if url:
         lines.extend(["", f"Open in Notion: {url}"])
+    if action != "none":
+        lines.extend(["", "Admin: https://dailynest.io/admin"])
     text_body = "\n".join(lines)
     html_body = _plain_html(text_body)
     send_email(_recipient(), subject, html_body, text_body=text_body)

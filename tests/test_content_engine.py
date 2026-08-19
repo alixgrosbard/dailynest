@@ -398,6 +398,7 @@ def test_this_weeks_email_says_publish_when_approved(monkeypatch):
     assert sent[0]["subject"].startswith("Publish this week:")
     assert "do not need to go looking" in sent[0]["text"]
     assert "https://www.notion.so/milo" in sent[0]["text"]
+    assert "https://dailynest.io/admin" in sent[0]["text"]
 
 
 def test_dashboard_pick_uses_pipeline_only():
@@ -406,8 +407,78 @@ def test_dashboard_pick_uses_pipeline_only():
     assert shown["action"] == "review"
 
 
+def test_aug_19_full_live_pile_still_picks_bts_apps():
+    """The real Blog posts DB as of 2026-08-19, not the shortened fixture."""
+    pile = [
+        row("1. What is DailyNest, is it safe, and can it really read my email",
+            "Approved", layer="Trust", priority="Critical", id="p1"),
+        row("2. Founder page (BLOCKED on accountability decision)",
+            "Blocked", layer="Trust", priority="High", id="p2"),
+        row("3. Gmail permissions deep-dive",
+            "Approved", layer="Trust", priority="High", id="p3"),
+        row("4. A taxonomy of school emails, ranked by urgency",
+            "Ready for Review", layer="Distribution", priority="High", id="p4"),
+        row("5. The six moments of parental email shame",
+            "Ready for Review", layer="Distribution", priority="High", id="p5"),
+        row("6. A week in one working parent's inbox",
+            "Ready for Review", layer="Distribution", priority="High", id="p6"),
+        row("7. Why the mental load framing undersells what working parents manage",
+            "Ready for Review", layer="Distribution", priority="Medium",
+            notes="Highest upside, needs Alix's voice the most.", id="p7"),
+        row("8. Why I keep missing school deadlines",
+            "Ready for Review", layer="Symptom", priority="Medium", id="p8"),
+        row("9. How to organize school emails without a new system",
+            "Ready for Review", layer="Symptom", priority="Medium", id="p9"),
+        row("10. What it's actually like to let AI read your Gmail",
+            "Ready for Review", layer="Early Adopter", priority="Medium",
+            notes="First-person founder voice cannot be fully automated.", id="p10"),
+        row("11. I let AI run my inbox for a month",
+            "Ready for Review",
+            notes="Finished-by-Alix piece. Alix writes the final draft.", id="p11"),
+        row("12. DailyNest vs Cozi", "Published", layer="Trust", id="p12"),
+        row("13. DailyNest vs Maple",
+            "Ready for Review", layer="Trust", priority="High", id="p13"),
+        row("14. DailyNest vs Hearth Display",
+            "Ready for Review", layer="Trust", priority="High", id="p14"),
+        row("15. DailyNest vs Skylight Calendar", "Published", id="p15"),
+        row("16. Milo shut down. The school emails kept coming.",
+            "Approved", layer="Trust", priority="Critical", id="p16"),
+        row("17. DailyNest vs Sense",
+            "Approved", layer="Trust", priority="High", id="p17"),
+        row("18. Your school switched to ParentSquare. Your inbox got louder.",
+            "Ready for Review", layer="Symptom", priority="High", id="p18"),
+        row("19. DailyNest vs Ohai", "Published", id="p19"),
+        row("20. The wall calendar can't read", "Blocked", id="p20"),
+        row("21. Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours)",
+            "Ready for Review", layer="Distribution", priority="High", id="p21"),
+    ]
+    pick = ce.pick_from_pipeline(pile, TODAY)
+    assert pick is not None
+    assert pick.page_id == "p21"
+    assert pick.action == "review"
+
+
+def test_dry_run_does_not_mail_or_create():
+    notion = FakeNotion(blog=REAL_PILE)
+    mailed = []
+    result = ce.run_weekly_engine(
+        notion=notion, db=FakeDB(), today=TODAY,
+        mailer=lambda p: mailed.append(p),
+        live_titles=["DailyNest vs Cozi"],
+        allow_write=False,
+    )
+    assert result["action"] == "review"
+    assert "Back-to-School Apps" in result["title"]
+    assert result["email"] == "skipped"
+    assert mailed == []
+    assert notion.created == []
+
+
 def test_run_blog_cron_honors_kill_switch():
     src = open("blog_drafter.py", encoding="utf-8").read()
     assert "from content_engine import content_engine_enabled, run_weekly_engine" in src
     assert "if not content_engine_enabled():" in src
     assert "return draft_next_post()" in src
+    assert "allow_write" in src
+    src_ws = open("web_server.py", encoding="utf-8").read()
+    assert "allow_write=not dry" in src_ws

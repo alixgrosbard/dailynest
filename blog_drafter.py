@@ -247,14 +247,15 @@ def send_publish_reminders() -> Dict:
     }
 
 
-def run_blog_cron() -> Dict:
+def run_blog_cron(allow_write: bool = True) -> Dict:
     """Sunday Render cron. Content engine by default; old draft-next if the
-    kill switch is off."""
+    kill switch is off. allow_write=False is a dry preview (no email, no
+    new Notion rows)."""
     from content_engine import content_engine_enabled, run_weekly_engine
     if not content_engine_enabled():
         return draft_next_post()
     from database import Database
-    return run_weekly_engine(db=Database(), allow_write=True)
+    return run_weekly_engine(db=Database(), allow_write=allow_write)
 
 
 # ============ DASHBOARD PIPELINE SUMMARY ============

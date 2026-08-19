@@ -114,6 +114,7 @@ A second loop, layered on top of the briefing system. It picks **one timely SEO 
    5. Nothing — a quiet email that there is not a post this week.
    - Emails Alix `This week's post: "…"` (or `Publish this week:` if already Approved) with the Notion link and one next step. Logs `this_weeks_pick` in `draft_events`.
    - Pass `&legacy=1` to run the old next-Queued-row drafter instead.
+   - Pass `&dry=1` to preview the pick with no email and no Notion writes.
    - Founder-hands-on rows (notes like "Alix writes" / "cannot be fully automated") are never auto-picked.
 
 3. **Daily 12:00 UTC.** The `dailynest-publish-reminder` cron still emails dated Target-publish-date posts. If none are due today, it nudges the same weekly pick again — but only if we have not sent `this_weeks_pick` in the last 3 days, and it never drafts.
@@ -144,6 +145,7 @@ From a terminal that has `ADMIN_KEY` set in its env:
 curl "https://dailynest.io/admin/blog/draft-next?key=$ADMIN_KEY"
 ```
 Add `&legacy=1` to run the old next-Queued-row drafter instead.
+Add `&dry=1` to preview the pick (no email, no new Notion rows).
 Or click "Trigger Run" on the `dailynest-blog-drafter` cron service in Render — its env var is already wired up. Watch the cron logs for the resulting JSON.
 
 ### Force the publish reminder check

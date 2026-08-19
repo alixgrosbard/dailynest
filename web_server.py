@@ -25074,6 +25074,7 @@ def admin_blog_draft_next():
     The engine emails Alix one timely post (from the existing pile, from
     Growth Decisions, or a newly drafted seasonal topic). Pass
     &legacy=1 to run the old "next Queued row" drafter instead.
+    Pass &dry=1 to preview the pick without emailing or writing Notion.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -25087,9 +25088,10 @@ def admin_blog_draft_next():
             import traceback
             traceback.print_exc()
             return {'error': f'Blog draft failed: {e}'}, 500
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
     try:
         from blog_drafter import run_blog_cron
-        return run_blog_cron(), 200
+        return run_blog_cron(allow_write=not dry), 200
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -41554,10 +41556,10 @@ _KNOWN_FLAGS = (
     #     then a seasonal draft) so she does not hunt the Notion databases.
     #     Daily publish-reminder nudges midweek if she has not moved it.
     #     Never auto-publishes. Set to 0 to fall back to the old
-    #     next-Queued-row drafter. Preview: /admin/blog/draft-next (dry
-    #     via the dashboard card). SUNSET: delete the legacy draft-next
-    #     path once this has run two clean weeks, or keep as a never-send
-    #     kill switch.
+    #     next-Queued-row drafter. Preview: /admin/blog/draft-next?dry=1
+    #     (no email, no Notion writes). SUNSET: delete the legacy
+    #     draft-next path once this has run two clean weeks, or keep as
+    #     a never-send kill switch.
     ('CONTENT_ENGINE_ENABLED', 'killsw', None),
     #   CHECK_RUBRIC_ENABLED — the 2.0 check call returns named classes
     #     with per-class ACTIONS instead of one flat "flag" list where
