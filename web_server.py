@@ -22730,6 +22730,33 @@ def admin_school_calendar_coverage():
     return jsonify(payload)
 
 
+@app.route('/admin/school-items-gap')
+def admin_school_items_gap():
+    """Families whose briefings are missing school items from mail.
+
+    Not the coverage ledger. Uncovered on /admin/school-calendar/coverage
+    does not mean the briefing is empty.
+
+    Usage: /admin/school-items-gap?key=...
+           &email=one@example.com   one family
+           &bucket=act              filter (act, act_hid, watch, ok, ...)
+    Read-only. No writes. No customer email.
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import school_items_gap as _gap
+    email = (request.args.get('email') or '').strip() or None
+    bucket = (request.args.get('bucket') or '').strip().lower() or None
+    payload = _gap.find_gaps(Database(), email=email)
+    if bucket:
+        payload['families'] = [
+            r for r in payload['families'] if r.get('bucket') == bucket]
+        payload['n'] = len(payload['families'])
+        payload['filter_bucket'] = bucket
+    return jsonify(payload)
+
+
 @app.route('/admin/school-calendar/set')
 def admin_school_calendar_set():
     """Fetch one ICS URL, print the first 10 dates, optionally store.
