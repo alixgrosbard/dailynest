@@ -686,9 +686,10 @@ Rules:
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
-   screening or support groups, and civic/electoral content unless a
-   specific kid is directly involved. Newsletter recap prose — no date,
-   no homework, no ask (RSVP, sign, pay, bring) — never becomes a to-do.
+   screening or support groups, and civic/municipal content (elections,
+   town water/trash/road closures) unless it names a kid or these kids'
+   own school. Newsletter recap prose — no date, no homework, no ask
+   (RSVP, sign, pay, bring) — never becomes a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -727,8 +728,8 @@ from. "source_subject" is that email's subject line.
     STORED ITEMS are candidate facts — include a row if it is still true,
     still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
     was stored.
-12. Put a place in location. Never put org A on a title that already
-    names a different school.
+12. Put a place in location. An org goes on a title only when it RUNS it;
+    a relayed town/utility notice or another school's row gets no prefix.
 {extra_rules}
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
@@ -1477,7 +1478,12 @@ _CHECK_RUBRIC = (
     "                 prose is not a real task with a bad date.\n"
     "  adult        — adult-only programming: worship services, galas,\n"
     "                 fundraisers, staffing/nanny, parent-only groups.\n"
-    "  civic        — electoral/municipal content with no kid hook.\n"
+    "  civic        — municipal content with no kid hook: elections AND\n"
+    "                 town operations (water/utility notices, trash\n"
+    "                 pickup, road closures), even when the title wears a\n"
+    "                 school/camp/synagogue name it does not belong to.\n"
+    "                 An outage AT these kids' own school, naming that\n"
+    "                 school, IS a kid hook — keep it.\n"
     "  stale        — already happened and nothing is left to do.\n"
     "  date_suspect — a REAL event or task whose date looks invented or\n"
     "                 contradicts the source.\n"
