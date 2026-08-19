@@ -11637,11 +11637,12 @@ def track_click_route():
     # Sanitize next: relative path, any dailynest.io subdomain, or one
     # of a tight allowlist of trusted external destinations. The external
     # allowlist exists because + Calendar clicks (affordance
-    # 'add_to_calendar') redirect to calendar.google.com — Google's URL,
-    # which we can't host. Anything outside the allowlist falls through
+    # 'add_to_calendar') redirect to calendar.google.com, and See email
+    # falls back to a mail.google.com search when we have a subject but
+    # no Gmail id. Anything outside the allowlist falls through
     # to /dashboard so a leaked /track link can't be repurposed as an
     # open redirector to attacker-controlled hosts.
-    TRACK_EXTERNAL_HOSTS = ('calendar.google.com',)
+    TRACK_EXTERNAL_HOSTS = ('calendar.google.com', 'mail.google.com')
     safe_next = '/dashboard'
     if next_url:
         from urllib.parse import urlparse
