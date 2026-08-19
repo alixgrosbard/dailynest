@@ -552,8 +552,8 @@ This is the plan, in order. Not a date for fleet.
 
 ## 10. Getting everyone else onto 2.0 (2026-08-19)
 
-Do not add emails to `LIVE_ALLOWLIST` one by one. Do not flip a
-fleet switch overnight.
+This runs on its own. Target: the whole fleet by **2 September 2026**,
+unless a quality check says stop.
 
 The cutover is `oneshot_cutover.py` + `/admin/oneshot-cutover`.
 
@@ -561,21 +561,29 @@ The cutover is `oneshot_cutover.py` + `/admin/oneshot-cutover`.
    nobody is on 2.0.
 2. **Park beats everything.** `users.oneshot_blocked_at` keeps one
    family on the old briefing even if they were a friendly or the
-   fleet flag is on. One click on the board.
+   fleet flag is on.
 3. **Promote is a database write.** `users.oneshot_live_at` puts a
-   family on 2.0 tomorrow with no deploy. The May 1 sweep spawns
-   when they move.
+   family on 2.0 with no deploy. The May 1 sweep spawns when they move.
 4. **Grade before auto-move.** A 2.0 copy is scored against still-true
-   named-kid items we already stored. Dropping Lucie's gymnastics is a
-   fail. Dropping camp photos is not. A wrong-kid finding is a hold
-   (you look). Only a pass auto-moves.
-5. **Waves.** Next 8 families (cap via `ONESHOT_CUTOVER_WAVE_SIZE`).
-   Click it on the board. `ONESHOT_CUTOVER_WAVES_ENABLED` is the
-   overnight version, default off.
-6. **New signups.** `ONESHOT_NEW_SIGNUPS_ENABLED` puts a never-sent
-   family on 2.0 so we stop adding old-engine debt.
-7. **Fleet last.** `ONESHOT_FLEET_ENABLED` is everyone left except
-   parked. Flip when the board is mostly green.
+   named-kid items (existing families) or a real 1.0 parse of the same
+   mail (new families). Dropping Lucie's gymnastics is a fail — 1.0 is
+   clearly better, they stay. Dropping camp photos is not. A wrong-kid
+   finding is a hold. Existing families auto-move only on pass (2.0 at
+   least as good). New families auto-move unless 1.0 is clearly better.
+5. **Daily waves, no click.** 13:00 UTC. Quota is
+   `ceil(remaining / days until 2 Sep)`, min 1, cap 12. Kill with
+   `ONESHOT_CUTOVER_WAVES_ENABLED=0`. If ≥40% of a wave of 3+ fail,
+   the job **halts** and stays halted until
+   `/admin/oneshot-cutover?unhalt=1&execute=1`.
+6. **New signups dual-render.** First digest writes 1.0 and 2.0 in the
+   background. They start on 2.0 unless 1.0 is clearly better. Kill
+   with `ONESHOT_NEW_SIGNUPS_ENABLED=0`.
+7. **A plain email every day.** Who moved, why, when. Whether 2.0 beat
+   1.0 on real mail (and that 2.0 is one look at the inbox, not a pile
+   of filters). Sent even on a 0-move day.
+8. **Fleet last.** `ONESHOT_FLEET_ENABLED` is everyone left except
+   parked, with no per-person grade. Do not flip this to skip the
+   2-week path.
 
 Per-person undo does not pull this morning's email out of their
 inbox. It changes tomorrow.

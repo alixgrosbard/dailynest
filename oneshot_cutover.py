@@ -1,44 +1,49 @@
-"""Digest 2.0 fleet cutover — grade, then move, then maybe fleet.
+"""Digest 2.0 fleet cutover — runs on its own until everyone is on 2.0.
 
-The 9 friendlies are already on 2.0 via LIVE_ALLOWLIST. This module is
-how everyone else gets there without:
-
-- editing a Python list and deploying for each family
-- flipping the whole fleet overnight
-- losing a real kid item (the Meg / Lucie bar)
-- shipping junk (the U-Haul bar)
+The 9 friendlies are already on 2.0 via LIVE_ALLOWLIST. Everyone else
+moves without you clicking, unless a quality check says stop.
 
 How it works, in plain words:
 
 1. The big switch `ONESHOT_DIGEST_ENABLED` still wins. Off = nobody on 2.0.
-2. A family you park (`oneshot_blocked_at`) stays on the old briefing,
-   even if the fleet switch is on.
-3. A family you promote (`oneshot_live_at`) is on 2.0 tomorrow, no deploy.
-4. Before a wave promotes anyone, we grade a 2.0 copy against the
-   still-true named-kid items we already stored. A miss or a wrong-kid
-   finding does not auto-move them.
-5. New signups can start on 2.0 (`ONESHOT_NEW_SIGNUPS_ENABLED`) so we
-   stop adding old-engine debt.
-6. The last step is `ONESHOT_FLEET_ENABLED` — everyone left, except
-   parked families. Do not flip that until the board is mostly green.
+2. A family you park (`oneshot_blocked_at`) stays on the old briefing.
+3. Every day at 13:00 UTC we grade the next group against their real
+   kid items. 2.0 must be at least as good as 1.0 or they stay put.
+4. Pace is set to finish by 2 September 2026 unless a quality halt fires
+   (too many real misses in one day). Halt stays until you unhalt.
+5. New families get both briefings in the background on their first
+   letter. They start on 2.0 unless 1.0 is clearly better.
+6. You get a plain-language email every day: who moved, why, when,
+   and whether 2.0 is actually beating 1.0.
+7. `ONESHOT_FLEET_ENABLED` is the last-resort everyone-left switch.
+   Daily waves are the 2-week path — do not flip fleet to skip the check.
 
 Admin: /admin/oneshot-cutover
-Sunset: retire these flags when 2.0 is the only path. The park column
-can stay as the one-person undo.
+Kill switches: set `ONESHOT_CUTOVER_WAVES_ENABLED=0` or
+`ONESHOT_NEW_SIGNUPS_ENABLED=0`. Unset means ON once the engine is on.
+Sunset: delete these flags when 2.0 is the only path. Park stays as
+the one-person undo.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import oneshot_digest
 
 DEFAULT_WAVE_SIZE = 8
 HIDE_HOLD_THRESHOLD = 4
+SIGNIFICANT_JUNK = 8
+MAX_DAILY_QUOTA = 12
+HALT_FAIL_RATE = 0.40
+HALT_MIN_N = 3
+FLEET_DEADLINE = date(2026, 9, 2)
+_OFFISH = ('0', 'false', 'no', 'off')
 
 GENERIC_LABELS = frozenset({
     '', 'family', 'unknown', 'both', 'all', 'none', 'n/a', 'na',
@@ -52,25 +57,33 @@ def _truthy(val):
     return oneshot_digest._truthy(val)
 
 
+def _kill_default_on(name):
+    """Unset/empty = ON. 0/false/no/off = off. Matches /admin/flags killsw."""
+    raw = (os.environ.get(name) or '').strip().lower()
+    return raw not in _OFFISH
+
+
 def oneshot_fleet_enabled():
     """Everyone except parked families uses 2.0. Chained in /admin/flags
-    to ONESHOT_DIGEST_ENABLED. Default OFF. Sunset: delete when 2.0 is
-    the only path (user_on_live_path becomes 'enabled and not parked')."""
+    to ONESHOT_DIGEST_ENABLED. Default OFF. Daily waves are the 2-week
+    path — do not flip this to skip the grade. Sunset: delete when 2.0
+    is the only path."""
     return _truthy(os.environ.get('ONESHOT_FLEET_ENABLED'))
 
 
 def oneshot_new_signups_enabled():
-    """Families who have never been sent a digest start on 2.0. Default
-    OFF. Chained to ONESHOT_DIGEST_ENABLED. Sunset: redundant once fleet
-    is on — delete with the fleet flag."""
-    return _truthy(os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED'))
+    """First digest dual-renders 1.0 and 2.0, then starts them on 2.0
+    unless 1.0 is clearly better. Kill switch: unset = ON. Set to 0 to
+    leave new families on 1.0 until a daily wave picks them up. Sunset:
+    redundant once fleet is on — delete with the fleet flag."""
+    return _kill_default_on('ONESHOT_NEW_SIGNUPS_ENABLED')
 
 
 def oneshot_cutover_waves_enabled():
-    """Daily auto-wave (grade + promote passes). Default OFF. Chained to
-    ONESHOT_DIGEST_ENABLED. Sunset: delete after fleet, or keep as a
-    never-auto-promote kill switch."""
-    return _truthy(os.environ.get('ONESHOT_CUTOVER_WAVES_ENABLED'))
+    """Daily auto-wave. Kill switch: unset = ON. Set to 0 to stop the
+    overnight move. Still no-ops if the live engine is off. Sunset:
+    delete after fleet, or keep as a never-auto-promote kill switch."""
+    return _kill_default_on('ONESHOT_CUTOVER_WAVES_ENABLED')
 
 
 def wave_size():
@@ -160,9 +173,13 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
     """Pure grader. No I/O. Verdict: pass | hold | fail.
 
     FAIL — 2.0 crashed, or a still-true named-kid item is missing, or
-    the check called the whole briefing systemic.
+    the check called the whole briefing systemic, or 2.0 is a junk pile.
     HOLD — a wrong-kid finding, or the check had to hide a pile of junk.
-    PASS — safe to move this family tomorrow.
+    PASS — 2.0 is at least as good as 1.0.
+
+    Winner: 2.0_better | tie | 1.0_better | 1.0_significantly_better.
+    Existing families auto-move only on pass. New families auto-move
+    unless the winner is 1.0_significantly_better.
     """
     as_of = as_of or _today_iso()
     roster = _roster_names(children)
@@ -189,6 +206,11 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         err = (oneshot_result or {}).get('error') or 'empty 2.0 result'
         result['verdict'] = 'fail'
         result['error'] = err
+        result['winner'] = '1.0_significantly_better'
+        result['oneshot_better'] = False
+        result['pipeline_significantly_better'] = True
+        result['extras'] = []
+        result['hide_n'] = 0
         reasons.append('2.0 did not finish: %s' % err)
         return result
 
@@ -245,6 +267,35 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
     if not hide_n:
         hide_n = sum(1 for f in flags if not f.get('cls'))
 
+    def _oneshot_item_for_title(kind, title):
+        rows = oneshot_events if kind == 'events' else oneshot_actions
+        for row in rows:
+            if oneshot_digest._titles_match(_item_title(row), title):
+                return row
+        return {'title': title, 'task': title}
+
+    extras = []
+    for kind, horizon_fn in (
+            ('events', _in_event_horizon),
+            ('action_items', _in_action_horizon)):
+        for title in (compared.get(kind) or {}).get('only_in_oneshot') or []:
+            if _is_skippable_title(title):
+                continue
+            item = _oneshot_item_for_title(kind, title)
+            if not is_named_kid_item(item, roster):
+                continue
+            day = _item_date(item)
+            if kind == 'events' and not horizon_fn(day, as_of):
+                continue
+            if kind == 'action_items' and not horizon_fn(day, as_of):
+                continue
+            extras.append({
+                'kind': 'event' if kind == 'events' else 'action',
+                'title': title,
+                'child': _item_child(item),
+                'date': day,
+            })
+
     named_pipeline = []
     for kind, rows, horizon_fn in (
             ('events', pipe_events, _in_event_horizon),
@@ -265,13 +316,18 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
     if missed:
         result['verdict'] = 'fail'
         reasons.append(
-            '2.0 dropped %d real kid item%s we already had stored.'
+            '2.0 dropped %d real kid item%s the old briefing had.'
             % (len(missed), '' if len(missed) == 1 else 's'))
     if oneshot_empty and named_pipeline:
         result['verdict'] = 'fail'
         reasons.append(
             '2.0 wrote an empty briefing but the old engine still had '
             'real kid items.')
+    if hide_n >= SIGNIFICANT_JUNK:
+        result['verdict'] = 'fail'
+        reasons.append(
+            '2.0 wanted to hide %d junk rows. That is a lot more noise '
+            'than the old briefing.' % hide_n)
 
     if result['verdict'] != 'fail':
         if class_counts.get('wrong_kid'):
@@ -285,21 +341,57 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                 'The check hid %d junk rows. Fine to send, not fine to '
                 'auto-move.' % hide_n)
 
-    if result['verdict'] == 'pass':
-        reasons.append('Safe to move. No dropped kid item, no wrong kid.')
+    if result['verdict'] == 'fail':
+        winner = '1.0_significantly_better'
+    elif result['verdict'] == 'hold':
+        winner = '1.0_better'
+    elif extras or hide_n > 0:
+        winner = '2.0_better'
+        if extras:
+            reasons.append(
+                'Safe to move. 2.0 kept every kid item and found %d '
+                'the old briefing did not.' % len(extras))
+        else:
+            reasons.append(
+                'Safe to move. 2.0 kept every kid item and dropped junk.')
+    else:
+        winner = 'tie'
+        reasons.append('Safe to move. Same kid items on both briefings.')
+
     result['missed'] = missed
+    result['extras'] = extras
+    result['winner'] = winner
+    result['oneshot_better'] = winner == '2.0_better'
+    result['pipeline_significantly_better'] = (
+        winner == '1.0_significantly_better')
+    result['hide_n'] = hide_n
     return result
 
 
-def _never_sent_digest(db, user):
+def _has_sent_digest(db, user):
+    """True when this family has already received a briefing.
+
+    New families (never sent) belong to the first-digest dual trial,
+    not the daily wave. Missing helpers fail open to "has sent" so a
+    wave still covers them rather than skipping the whole list.
+    """
     uid = (user or {}).get('id')
     if not uid or db is None:
         return False
+    if hasattr(db, 'get_last_digest_sent_at'):
+        try:
+            return bool(db.get_last_digest_sent_at(uid))
+        except Exception:
+            pass
     try:
         rows = db.get_user_digest_history(uid, limit=1) or []
-        return not rows
+        return bool(rows)
     except Exception:
-        return False
+        return True
+
+
+def _never_sent_digest(db, user):
+    return not _has_sent_digest(db, user)
 
 
 def _row_blocked(user):
@@ -330,7 +422,8 @@ def cutover_live_for(email, user=None, db=None):
     """Would this account's next send use 2.0? Master-off short-circuits.
 
     Order: parked beats everything; then allowlist, then a promote write,
-    then fleet, then never-sent new signups.
+    then fleet. New signups are NOT automatically live — their first
+    digest dual-renders and promotes only when 2.0 is at least as good.
     """
     if not oneshot_digest.oneshot_digest_enabled():
         return False
@@ -348,16 +441,6 @@ def cutover_live_for(email, user=None, db=None):
         return False
     if oneshot_fleet_enabled():
         return True
-    if oneshot_new_signups_enabled():
-        hist_db = db
-        if hist_db is None and row is not None:
-            try:
-                from database import Database
-                hist_db = Database()
-            except Exception:
-                hist_db = None
-        if _never_sent_digest(hist_db, row):
-            return True
     return False
 
 
@@ -410,6 +493,8 @@ def plan_wave(db, limit=None):
         if not email or not _gradeable(user):
             continue
         if cutover_live_for(email, user=user, db=db):
+            continue
+        if not _has_sent_digest(db, user):
             continue
         planned.append({
             'email': email,
@@ -548,9 +633,13 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
                 'error': '%s: %s' % (type(e).__name__, e),
                 'reasons': ['Grader crashed: %s' % e],
                 'missed': [],
+                'winner': '1.0_significantly_better',
+                'pipeline_significantly_better': True,
             }
         promoted = False
+        winner = grade.get('winner') or ''
         if (promote_passes and grade.get('verdict') == 'pass'
+                and winner != '1.0_significantly_better'
                 and hasattr(db, 'set_oneshot_live')):
             promote_user(db, user, reason='wave', spawn_scan=spawn_scan)
             promoted = True
@@ -561,7 +650,9 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
                     pass
         results.append({
             'email': row['email'],
+            'name': row.get('name') or row['email'].split('@')[0],
             'verdict': grade.get('verdict'),
+            'winner': winner,
             'reasons': grade.get('reasons') or [],
             'missed': grade.get('missed') or [],
             'promoted': promoted,
@@ -573,6 +664,12 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
         'held': sum(1 for r in results if r['verdict'] == 'hold'),
         'failed': sum(1 for r in results if r['verdict'] == 'fail'),
         'promoted': sum(1 for r in results if r['promoted']),
+        'oneshot_better': sum(1 for r in results if r.get('winner') == '2.0_better'),
+        'tied': sum(1 for r in results if r.get('winner') == 'tie'),
+        'pipeline_better': sum(1 for r in results if r.get('winner') == '1.0_better'),
+        'pipeline_significantly_better': sum(
+            1 for r in results
+            if r.get('winner') == '1.0_significantly_better'),
         'results': results,
     }
     _WAVE_STATUS['last'] = {
@@ -580,9 +677,10 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
         'promoted': summary['promoted'],
         'held': summary['held'],
         'failed': summary['failed'],
+        'winner': _day_winner_label(summary),
     }
     if notify:
-        _notify_wave(summary)
+        _notify_wave(summary, db=db)
     return summary
 
 
@@ -612,37 +710,428 @@ def wave_status():
     return dict(_WAVE_STATUS)
 
 
-def process_cutover_waves():
-    """Hourly/daily scheduler entry. No-op unless the waves flag is on."""
+def days_until_deadline(today=None):
+    today = today or date.today()
+    return max(0, (FLEET_DEADLINE - today).days)
+
+
+def pending_count(db):
+    return len(plan_wave(db, limit=10000))
+
+
+def daily_quota(db, today=None):
+    """How many families to grade today so we finish by 2 September.
+
+    At least 1 if anyone is waiting. Cap so one web worker does not melt.
+    After the deadline, keep grinding at the cap until the list is empty
+    or a quality halt fires.
+    """
+    n = pending_count(db)
+    if n == 0:
+        return 0
+    left = days_until_deadline(today)
+    if left <= 0:
+        return min(n, MAX_DAILY_QUOTA)
+    return max(1, min(int(math.ceil(n / float(left))), MAX_DAILY_QUOTA))
+
+
+def cutover_halted(db):
+    if db is None or not hasattr(db, 'get_oneshot_cutover_state'):
+        return False
+    try:
+        state = db.get_oneshot_cutover_state() or {}
+    except Exception:
+        return False
+    return bool(state.get('halted_at'))
+
+
+def halt_reason(db):
+    if db is None or not hasattr(db, 'get_oneshot_cutover_state'):
+        return ''
+    try:
+        state = db.get_oneshot_cutover_state() or {}
+    except Exception:
+        return ''
+    return (state.get('halt_reason') or '').strip()
+
+
+def should_halt_wave(summary):
+    """Stop auto-move when 2.0 is losing on real mail today."""
+    n = int(summary.get('n') or 0)
+    if n < HALT_MIN_N:
+        return False, ''
+    failed = int(summary.get('failed') or 0)
+    sig = int(summary.get('pipeline_significantly_better') or failed)
+    if failed / float(n) >= HALT_FAIL_RATE:
+        return True, (
+            'Too many families failed the check today (%d of %d). '
+            'I stopped moving people so we can look.'
+            % (failed, n))
+    if sig >= 2 and sig / float(n) >= 0.30:
+        return True, (
+            'The old briefing was clearly better for %d of %d families '
+            'today. I stopped moving people so we can look.'
+            % (sig, n))
+    return False, ''
+
+
+def process_cutover_waves(db=None, today=None, notify=True, spawn_scan=True,
+                          grade_fn=None):
+    """Daily scheduler entry. Runs on its own once the engine is on.
+
+    Kill with ONESHOT_CUTOVER_WAVES_ENABLED=0. Always emails when it
+    actually runs (including a 0-move day and a halt day).
+    """
     if not oneshot_digest.oneshot_digest_enabled():
         return {'skipped': 'engine_off'}
     if not oneshot_cutover_waves_enabled():
         return {'skipped': 'waves_off'}
-    from database import Database
-    return execute_wave(Database(), promote_passes=True, notify=True)
+    if db is None:
+        from database import Database
+        db = Database()
+    today = today or date.today()
+    remaining_before = pending_count(db)
+    quota = daily_quota(db, today=today)
+    halted = cutover_halted(db)
+    summary = {
+        'n': 0, 'passed': 0, 'held': 0, 'failed': 0, 'promoted': 0,
+        'oneshot_better': 0, 'tied': 0, 'pipeline_better': 0,
+        'pipeline_significantly_better': 0, 'results': [],
+    }
+    if halted:
+        summary['skipped'] = 'halted'
+        summary['halt_reason'] = halt_reason(db)
+    elif quota <= 0:
+        summary['skipped'] = 'caught_up'
+    else:
+        summary = execute_wave(
+            db, limit=quota, promote_passes=True, grade_fn=grade_fn,
+            notify=False, spawn_scan=spawn_scan)
+        halt, why = should_halt_wave(summary)
+        if halt and hasattr(db, 'set_oneshot_cutover_halt'):
+            try:
+                db.set_oneshot_cutover_halt(why)
+            except Exception as e:
+                print(f'[cutover] halt persist failed: {e}')
+            halted = True
+            summary['halted'] = True
+            summary['halt_reason'] = why
+    remaining = pending_count(db)
+    summary['quota'] = quota
+    summary['remaining'] = remaining
+    summary['remaining_before'] = remaining_before
+    summary['days_left'] = days_until_deadline(today)
+    summary['halted'] = halted
+    if hasattr(db, 'stamp_oneshot_cutover_wave'):
+        try:
+            db.stamp_oneshot_cutover_wave()
+        except Exception:
+            pass
+    if notify:
+        _notify_wave(summary, db=db, today=today)
+    return summary
 
 
-def _notify_wave(summary):
-    n = summary.get('promoted') or 0
-    held = summary.get('held') or 0
-    failed = summary.get('failed') or 0
-    if n + held + failed == 0:
-        return
+def _day_winner_label(summary):
+    ob = int(summary.get('oneshot_better') or 0)
+    tie = int(summary.get('tied') or 0)
+    sig = int(summary.get('pipeline_significantly_better') or 0)
+    better = int(summary.get('pipeline_better') or 0)
+    if sig and sig >= ob + tie:
+        return '1.0 was clearly better today'
+    if ob > sig + better:
+        return '2.0 was better today'
+    if ob + tie >= better + sig:
+        return '2.0 was at least as good today'
+    return 'mixed — 1.0 won some checks'
+
+
+def _plain_why(row):
+    reasons = row.get('reasons') or []
+    missed = row.get('missed') or []
+    if row.get('promoted'):
+        if reasons:
+            return reasons[-1]
+        return 'The new briefing kept every kid item.'
+    if missed:
+        titles = ', '.join(
+            '"%s"' % (m.get('title') or '') for m in missed[:3]
+            if (m.get('title') or ''))
+        return 'The new briefing missed %s. They stay on the old one.' % (
+            titles or 'a real kid item')
+    if reasons:
+        return reasons[0]
+    return 'They stay on the old briefing for now.'
+
+
+def compose_daily_report(summary, today=None, remaining=None, days_left=None,
+                         halted=None, halt_reason_text=None):
+    """Plain-language founder letter. Pure. No I/O."""
+    today = today or date.today()
+    date_label = today.strftime('%A %B %-d').replace(' 0', ' ')
+    # %-d is POSIX; fall back if needed
+    try:
+        date_label = today.strftime('%A %B ') + str(today.day)
+    except Exception:
+        date_label = today.isoformat()
+    remaining = remaining if remaining is not None else int(
+        summary.get('remaining') or 0)
+    days_left = days_left if days_left is not None else int(
+        summary.get('days_left') if summary.get('days_left') is not None
+        else days_until_deadline(today))
+    halted = bool(halted if halted is not None else summary.get('halted'))
+    halt_reason_text = halt_reason_text if halt_reason_text is not None else (
+        summary.get('halt_reason') or '')
+    moved = int(summary.get('promoted') or 0)
+    n = int(summary.get('n') or 0)
+    quota = int(summary.get('quota') or 0)
+
+    if halted and summary.get('skipped') == 'halted':
+        subject = 'Digest 2.0 today: I stopped. %d families still waiting' % remaining
+    elif summary.get('skipped') == 'caught_up':
+        subject = 'Digest 2.0 today: everyone who can move, has'
+    elif moved:
+        subject = 'Digest 2.0 today: %d %s moved, %d to go' % (
+            moved, 'family' if moved == 1 else 'families', remaining)
+    else:
+        subject = 'Digest 2.0 today: nobody moved, %d to go' % remaining
+
     lines = [
-        'Moved %d famil%s to Digest 2.0.'
-        % (n, 'y' if n == 1 else 'ies'),
+        'Digest 2.0 today — %s' % date_label,
+        '',
     ]
-    if held:
-        lines.append('%d waiting on you (a kid name looked wrong).' % held)
-    if failed:
-        lines.append('%d failed the check (a real kid item was missing).' % failed)
-    lines.append('Board: https://dailynest.io/admin/oneshot-cutover')
-    body = '\n'.join(lines)
+    results = summary.get('results') or []
+    moved_rows = [r for r in results if r.get('promoted')]
+    stayed = [r for r in results if not r.get('promoted')]
+
+    if moved_rows:
+        lines.append('Moved onto the new briefing (%d)' % len(moved_rows))
+        for row in moved_rows:
+            name = row.get('name') or row.get('email') or 'a family'
+            email = row.get('email') or ''
+            lines.append('- %s (%s) — %s' % (name, email, _plain_why(row)))
+        lines.append('')
+    else:
+        lines.append('Nobody moved onto the new briefing today.')
+        lines.append('')
+
+    if stayed:
+        lines.append('Stayed on the old briefing for now (%d)' % len(stayed))
+        for row in stayed:
+            name = row.get('name') or row.get('email') or 'a family'
+            lines.append('- %s — %s' % (name, _plain_why(row)))
+        lines.append('')
+
+    ob = int(summary.get('oneshot_better') or 0)
+    tie = int(summary.get('tied') or 0)
+    pb = int(summary.get('pipeline_better') or 0)
+    sig = int(summary.get('pipeline_significantly_better') or 0)
+    lines.extend([
+        'Is 2.0 actually better than 1.0?',
+        'The new briefing is one look at the inbox. The old one is a pile '
+        'of filters stacked over years. That is cleaner code.',
+        'On real mail today: 2.0 won %d, tied %d, the old briefing was '
+        'a bit better %d, the old briefing was clearly better %d.'
+        % (ob, tie, pb, sig),
+        'I only move a family when 2.0 is at least as good.',
+        '',
+        'Pace: %d families still on the old briefing. %s until September 2. '
+        'Today\'s target was %d. I checked %d.'
+        % (remaining,
+           ('%d day%s' % (days_left, '' if days_left == 1 else 's'))
+           if days_left else 'the two-week date has passed',
+           quota, n),
+    ])
+    if halted:
+        lines.extend([
+            '',
+            'I stopped. Nobody else moves until you say go.',
+        ])
+        if halt_reason_text:
+            lines.append(halt_reason_text)
+        lines.append(
+            'Board: https://dailynest.io/admin/oneshot-cutover '
+            '(add &unhalt=1&execute=1 when you want me to start again)')
+    else:
+        lines.extend([
+            '',
+            'I did not stop the daily move.',
+            'Board: https://dailynest.io/admin/oneshot-cutover',
+        ])
+    return subject, '\n'.join(lines)
+
+
+def _notify_wave(summary, db=None, today=None):
+    remaining = summary.get('remaining')
+    if remaining is None and db is not None:
+        try:
+            remaining = pending_count(db)
+        except Exception:
+            remaining = 0
+    subject, body = compose_daily_report(
+        summary, today=today, remaining=remaining,
+        days_left=summary.get('days_left'),
+        halted=summary.get('halted'),
+        halt_reason_text=summary.get('halt_reason'))
     try:
         from notifications import send_alert_email
-        send_alert_email('DailyNest: 2.0 cutover wave', body)
+        send_alert_email(subject, body)
     except Exception as e:
         print(f'[cutover] wave notify failed: {e}')
+
+
+def should_dual_trial_new_user(user, db=None):
+    """First digest for a never-sent family: run both engines."""
+    if not oneshot_digest.oneshot_digest_enabled():
+        return False
+    if not oneshot_new_signups_enabled():
+        return False
+    if not user:
+        return False
+    if _row_blocked(user) or _row_promoted(user):
+        return False
+    email = oneshot_digest._norm_email(user.get('email'))
+    if email in oneshot_digest._narrow_allowlist(
+            oneshot_digest.LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS'):
+        return False
+    if _has_sent_digest(db, user):
+        return False
+    return True
+
+
+def decide_new_user_engine(grade):
+    """New families start on 2.0 unless 1.0 is clearly better."""
+    winner = (grade or {}).get('winner') or ''
+    return winner != '1.0_significantly_better'
+
+
+def _parse_pipeline_for_trial(user, emails, children, db):
+    from claude_parser import ClaudeParser
+    if not emails:
+        return {
+            'events': [], 'action_items': [], 'schedule_changes': [],
+            'items_to_bring': [], 'summary': '',
+        }
+    parser = ClaudeParser(
+        user_name=((user.get('display_name') or '').split() or [None])[0],
+        known_children=children or [],
+        user_id=user.get('id'),
+        db=db,
+        timezone=user.get('timezone'),
+        user_email=user.get('email'),
+    )
+    return parser.parse_emails(emails)
+
+
+def run_new_user_dual_trial(db, user, emails=None, children=None,
+                            oneshot_result=None, pipeline_parsed=None,
+                            persist_grade=True, notify=True, spawn_scan=True,
+                            client=None, as_of=None):
+    """Render 1.0 and 2.0 on the same first-digest mail, then pick.
+
+    Inject oneshot_result / pipeline_parsed to stay offline in tests.
+    """
+    as_of = as_of or _today_iso()
+    uid = user['id']
+    email = oneshot_digest._norm_email(user.get('email'))
+    children = list(children or [])
+    if not children:
+        try:
+            children = list(db.get_user_children(uid) or [])
+        except Exception:
+            children = []
+    emails = list(emails or [])
+    if oneshot_result is None:
+        oneshot_result = oneshot_digest.run_oneshot_digest(
+            db, uid, days=2, client=client, emails=emails,
+            persist=False, check=True, as_of=as_of)
+    if pipeline_parsed is None:
+        try:
+            pipeline_parsed = _parse_pipeline_for_trial(
+                user, emails, children, db)
+        except Exception as e:
+            pipeline_parsed = {
+                'events': [], 'action_items': [],
+                'error': '%s: %s' % (type(e).__name__, e),
+            }
+            print(f'[cutover] new-user 1.0 parse failed for {email}: {e}')
+    grade = score_cutover(
+        pipeline_parsed, oneshot_result, children=children,
+        flags=(oneshot_result or {}).get('_check_flags'), as_of=as_of)
+    grade['email'] = email
+    grade['user_id'] = uid
+    grade['source'] = 'new_user_dual'
+    if persist_grade and hasattr(db, 'record_oneshot_grade'):
+        try:
+            db.record_oneshot_grade(uid, email, grade['verdict'], grade)
+        except Exception as e:
+            print(f'[cutover] new-user grade persist failed for {email}: {e}')
+    use_oneshot = decide_new_user_engine(grade)
+    promoted = False
+    if use_oneshot:
+        try:
+            promote_user(db, user, reason='new_user_dual',
+                         spawn_scan=spawn_scan)
+            promoted = True
+            if hasattr(db, 'mark_oneshot_grade_promoted'):
+                db.mark_oneshot_grade_promoted(uid)
+        except Exception as e:
+            print(f'[cutover] new-user promote failed for {email}: {e}')
+            use_oneshot = False
+    decision = {
+        'use_oneshot': use_oneshot,
+        'promoted': promoted,
+        'grade': grade,
+        'pipeline_parsed': pipeline_parsed,
+        'oneshot_result': oneshot_result,
+        'email': email,
+    }
+    if notify:
+        _notify_new_user(decision, user)
+    return decision
+
+
+def compose_new_user_note(decision, user=None):
+    name = ((user or {}).get('display_name') or '').strip()
+    email = decision.get('email') or (user or {}).get('email') or ''
+    who = name or (email.split('@')[0] if email else 'A new family')
+    grade = decision.get('grade') or {}
+    winner = grade.get('winner') or 'tie'
+    reasons = grade.get('reasons') or []
+    why = reasons[-1] if reasons else ''
+    if decision.get('use_oneshot'):
+        subject = 'Digest 2.0: %s starts on the new briefing' % who
+        body = (
+            '%s just signed up (%s).\n\n'
+            'I wrote both briefings in the background. 2.0 was %s, so '
+            'their first letter is the new briefing.\n\n%s\n'
+            % (who, email,
+               'better' if winner == '2.0_better' else 'at least as good',
+               why)
+        )
+    else:
+        subject = 'Digest 2.0: %s stays on the old briefing for now' % who
+        missed = grade.get('missed') or []
+        miss_line = ''
+        if missed:
+            miss_line = ' Missing: %s.' % ', '.join(
+                '"%s"' % (m.get('title') or '') for m in missed[:3])
+        body = (
+            '%s just signed up (%s).\n\n'
+            'I wrote both briefings in the background. The old one was '
+            'clearly better, so their first letter is the old briefing.%s\n\n%s\n'
+            % (who, email, miss_line, why)
+        )
+    return subject, body
+
+
+def _notify_new_user(decision, user):
+    subject, body = compose_new_user_note(decision, user)
+    try:
+        from notifications import send_alert_email
+        send_alert_email(subject, body)
+    except Exception as e:
+        print(f'[cutover] new-user notify failed: {e}')
 
 
 def board_rows(db):

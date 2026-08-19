@@ -144,9 +144,14 @@ def oneshot_fleet_enabled():
 
 
 def oneshot_new_signups_enabled():
-    """Never-sent accounts start on 2.0. Default OFF. Chained to
-    ONESHOT_DIGEST_ENABLED. Sunset: redundant once fleet is on."""
-    return _truthy(os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED'))
+    """Never-sent accounts dual-render 1.0 vs 2.0 on first digest.
+    Kill switch (unset = ON). See oneshot_cutover.oneshot_new_signups_enabled."""
+    try:
+        import oneshot_cutover
+        return oneshot_cutover.oneshot_new_signups_enabled()
+    except Exception:
+        raw = (os.environ.get('ONESHOT_NEW_SIGNUPS_ENABLED') or '').strip().lower()
+        return raw not in ('0', 'false', 'no', 'off')
 
 
 def oneshot_shadow_enabled():
@@ -367,8 +372,9 @@ def user_on_live_path(email, user=None, db=None):
 
     Master off → False. A parked family (`oneshot_blocked_at`) stays on
     1.0 even if they are on the allowlist or the fleet switch is on.
-    Otherwise: allowlist, then a promote write, then fleet, then a
-    never-sent new signup. See oneshot_cutover.py.
+    Otherwise: allowlist, then a promote write, then fleet. New signups
+    dual-render on first digest and promote from there — they are not
+    live just because they have never been sent a letter.
     """
     if not oneshot_digest_enabled():
         return False

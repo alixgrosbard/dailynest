@@ -145,8 +145,8 @@ def test_flags_registered_in_known_flags():
     assert "('ONESHOT_DIGEST_ENABLED', 'bool', None)" in src
     assert "('ONESHOT_SHADOW_ENABLED', 'bool', None)" in src
     assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
-    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
-    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
     assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
     assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src

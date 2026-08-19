@@ -1648,6 +1648,16 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_oneshot_cutover_user "
                 "ON oneshot_cutover_grades(user_id, graded_at DESC)"
             )
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS oneshot_cutover_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    halted_at TEXT,
+                    halt_reason TEXT,
+                    last_wave_at TEXT,
+                    last_report_at TEXT,
+                    updated_at TEXT
+                )
+            """)
 
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
@@ -4921,6 +4931,45 @@ class Database:
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def get_oneshot_cutover_state(self) -> Optional[Dict]:
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_state WHERE id = 1")
+            row = cursor.fetchone()
+            return dict(row) if row else {}
+
+    def _upsert_oneshot_cutover_state(self, **fields) -> bool:
+        cols = {k: v for k, v in fields.items() if k in (
+            'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
+        cols['updated_at'] = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR IGNORE INTO oneshot_cutover_state (id) VALUES (1)")
+            sets = ', '.join(f'{k} = ?' for k in cols)
+            cursor.execute(
+                f"UPDATE oneshot_cutover_state SET {sets} WHERE id = 1",
+                list(cols.values()),
+            )
+            return cursor.rowcount > 0
+
+    def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
+        return self._upsert_oneshot_cutover_state(
+            halted_at=datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+            halt_reason=(reason or '')[:500],
+        )
+
+    def clear_oneshot_cutover_halt(self) -> bool:
+        return self._upsert_oneshot_cutover_state(
+            halted_at=None, halt_reason=None)
+
+    def stamp_oneshot_cutover_wave(self) -> bool:
+        now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        return self._upsert_oneshot_cutover_state(
+            last_wave_at=now, last_report_at=now)
 
     def attach_google_identity(self, user_id: str, google_id: str) -> bool:
         """Bind a Google account to a DailyNest account that doesn't have one.

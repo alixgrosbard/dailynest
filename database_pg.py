@@ -573,6 +573,45 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_oneshot_cutover_state(self) -> Optional[Dict]:
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_state WHERE id = 1")
+            row = cursor.fetchone()
+            return dict(row) if row else {}
+
+    def _upsert_oneshot_cutover_state(self, **fields) -> bool:
+        cols = {k: v for k, v in fields.items() if k in (
+            'halted_at', 'halt_reason', 'last_wave_at', 'last_report_at')}
+        cols['updated_at'] = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO oneshot_cutover_state (id) VALUES (1) "
+                "ON CONFLICT (id) DO NOTHING")
+            sets = ', '.join(f'{k} = %s' for k in cols)
+            cursor.execute(
+                f"UPDATE oneshot_cutover_state SET {sets} WHERE id = 1",
+                list(cols.values()),
+            )
+            return cursor.rowcount > 0
+
+    def set_oneshot_cutover_halt(self, reason: str = None) -> bool:
+        return self._upsert_oneshot_cutover_state(
+            halted_at=datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S'),
+            halt_reason=(reason or '')[:500],
+        )
+
+    def clear_oneshot_cutover_halt(self) -> bool:
+        return self._upsert_oneshot_cutover_state(
+            halted_at=None, halt_reason=None)
+
+    def stamp_oneshot_cutover_wave(self) -> bool:
+        now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        return self._upsert_oneshot_cutover_state(
+            last_wave_at=now, last_report_at=now)
+
     def get_active_households(self) -> List[Dict]:
         """Return all active households (is_active=1 or NULL)."""
         with self._connection() as conn:

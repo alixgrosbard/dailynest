@@ -2192,6 +2192,30 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
             parent_first_name=user_first_name[0] if user_first_name else None,
         )
 
+        # New families: write both briefings on the same first-digest mail.
+        # Start them on 2.0 unless the old briefing is clearly better.
+        _dual_parsed = None
+        try:
+            import oneshot_cutover as _cutover
+            if _cutover.should_dual_trial_new_user(user, db=db):
+                print(f"[Digest] new-user dual trial (1.0 vs 2.0) "
+                      f"for {user_email}")
+                _dual = _cutover.run_new_user_dual_trial(
+                    db, user, emails=emails or [],
+                    children=known_children)
+                if _dual.get('use_oneshot'):
+                    print(f"[Digest] dual trial picked 2.0 for {user_email}")
+                    return _run_oneshot_live_digest(
+                        db, user, user_id, user_email, job_id,
+                        recipient_emails, config)
+                _dual_parsed = _dual.get('pipeline_parsed')
+                print(
+                    f"[Digest] dual trial kept 1.0 for {user_email}: "
+                    f"{((_dual.get('grade') or {}).get('winner') or '')}"
+                )
+        except Exception as _dual_err:
+            print(f"[Digest] dual trial skipped (non-fatal): {_dual_err}")
+
         if not emails:
             # Leave summary empty so the digest renderer's context-aware
             # narrative fallback can pivot to what's still on the radar
@@ -2221,7 +2245,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 timezone=user_tz,
                 user_email=user_email,
             )
-            parsed_data = parser.parse_emails(emails)
+            if _dual_parsed is not None:
+                parsed_data = _dual_parsed
+            else:
+                parsed_data = parser.parse_emails(emails)
 
             # Hallucination guard: verify each extracted event/action/etc.
             # is grounded in its source email body. Runs for every user.
