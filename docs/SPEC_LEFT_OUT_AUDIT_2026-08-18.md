@@ -14,11 +14,18 @@ belonged.` Measured from delivered HTML:
 
 | account | date | engine | rendered rows | LEFT OUT |
 |---|---|---|---|---|
-| `bettyojones` | Aug 18 | 2.0 | 16 | **91** |
+| `bettyojones` | Aug 18 | 2.0 | 16 | ~~91~~ **do not use — see note** |
 | `francesmfontaine` | Aug 16 | 2.0 | 19 | **50** |
 | `samanthasrappaport` | Aug 15 | 2.0 | 12 | **173** |
 | `beckykatzdavis` | Aug 15 | 2.0 | 13 | 63 |
 | `lcfreeman` | Aug 15 | 2.0 | 24 | 45 |
+
+**Correction (Cursor review, 2026-08-19): Betty's 91 is NOT a 2.0-missed-items
+score and must not be quoted as one.** It is polluted by `admin_manual` — 81
+leftover catalog to-dos hidden BY HAND that day — plus Amazon and Saint
+David's. The other rows are un-audited and may carry the same pollution. This
+is itself the argument for 3a: until the pile can be split by
+`hidden_reason`, every one of these counts is uninterpretable.
 
 Nobody has ever read one of those piles. It is the single largest unexamined
 risk in the cutover, and it is the *characteristic* risk of a one-shot
@@ -83,6 +90,11 @@ Add a read-only, admin-gated report:
 - **Grouped and counted by `hidden_reason`**, because that is the number that
   actually answers the founder's question: 91 marketing suppressions is a
   healthy digest; 91 `judge_relevance` hides on school mail is a fire.
+- **`admin_manual` MUST be separable from `oneshot_check` and from the
+  pipeline reasons** (Cursor, 2026-08-19). Betty's Aug 18 pile was 81
+  hand-hides; folded into one total it read as an engine drop. A report that
+  cannot split operator actions from engine actions produces exactly the
+  wrong conclusion, which is what happened in the first draft of this spec.
 - `&user=all` for a fleet roll-up of reason counts only (no titles), so the
   shape can be seen without reading every family's mail.
 
@@ -147,14 +159,32 @@ every scan verdict including drops — it may already be the missing half.
 
 ---
 
-## 5. Adjacent, found while measuring
+## 5. Adjacent — CORRECTED (Cursor review, 2026-08-19)
 
-`bettyojones` was **held for `gmail_clip`** on the morning of Aug 18
-("DailyNest HELD a digest: bettyojones@gmail.com — gmail_clip", 11:09 UTC;
-"STILL HELD (hold 249)" at 14:04) before sending at 14:35. Her delivered HTML
-is 59.5 KB against Gmail's ~102 KB clip threshold, so the guard fired on a
-digest that would not actually have clipped — worth a look at the threshold
-the guard uses. Separate issue, not specced here.
+The first draft of this section said Betty's `gmail_clip` hold was a false
+alarm. **It was not. The hold was correct**, and the claim was wrong two ways:
+
+1. **Wrong artifact.** The held letter was never sent, so it is not in Resend.
+   I measured the AFTERNOON send — a different, already-trimmed letter.
+2. **Wrong stick.** I compared 59.5 KiB of RAW html against Gmail's 102,400
+   ENCODED limit. Encoding inflates ~1.43x, so the raw ceiling is
+   `HARD_FIT_CEILING = 102400 / 1.43 = 71,608`
+   (`digest_qa_checks.py:69`), not 102,400.
+
+| Letter | Raw HTML | vs 71,608 ceiling |
+|---|---|---|
+| Morning, hold 249 (~11:09 UTC) | **80,090** | **OVER — would clip** |
+| Afternoon send (14:35 UTC) | 60,959 (59.5 KiB) | under, after 81 hand-hides |
+
+**The real defect is the HOURS, not the hold.** Live 2.0 skips the 1.0
+never-clip trim ladder (`_v2_enforce_final_byte_budget(max_tier=1)`; tiers 2-5
+stay off because tier 3 once ate Jordan's after-school). So when the morning
+letter came in over ceiling, nothing shed the leftover conserved homework and
+re-sent — it simply parked for 3.5 hours.
+
+Fix in flight: **PR #68** (drop leftover catalog to-dos, re-render once, send
+the same morning; shadows stay untrimmed; a true Today/Tomorrow whale still
+parks). Case notes: `docs/handoffs/BETTY_SIZE_HOLD_2026-08-18.md`.
 
 ---
 
