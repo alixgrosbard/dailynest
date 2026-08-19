@@ -326,11 +326,39 @@ def ai_review_replaces_hold_enabled() -> bool:
     quietly — no founder ding. Duplicate-row and slightly-fat
     safety-gate findings (title_explosion / title_repeat / size_warn)
     SEND instead of holding (Betty 2026-08-17). Flag OFF = the old
-    waiting room (byte-identical). Rollback = unset. Sunset: retire
-    with SEND_HOLD_FOR_REVIEW when 2.0 is the only path.
+    waiting room (byte-identical) for 1.0. Digest 2.0 live-path
+    accounts get the Betty send-through and skip the waiting room
+    even with this flag off — holding Betty for a fat letter was
+    the defect. Rollback = unset. Sunset: retire with
+    SEND_HOLD_FOR_REVIEW when 2.0 is the only path.
     AI_REVIEW_REPLACES_HOLD=1/true/yes/on."""
     v = (os.environ.get('AI_REVIEW_REPLACES_HOLD') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
+
+
+def _user_on_oneshot_live(user_email=None) -> bool:
+    """True when this account's morning send is Digest 2.0. Fail-open
+    to False so a 2.0 import error never widens a send-through."""
+    try:
+        from oneshot_digest import user_on_live_path
+        return bool(user_on_live_path(user_email or ''))
+    except Exception:
+        return False
+
+
+def betty_class_sends_for(user_email=None) -> bool:
+    """Duplicate-row / slightly-fat findings SEND instead of holding.
+    True when AI_REVIEW_REPLACES_HOLD is on (fleet look-and-fix) OR
+    this account is on the 2.0 live path (Betty 2026-08-17 / 2026-08-19).
+    A clipped / truncated-hero / empty letter still holds."""
+    return (ai_review_replaces_hold_enabled()
+            or _user_on_oneshot_live(user_email))
+
+
+def skip_manual_review_park(user_email=None) -> bool:
+    """Cut the SEND_HOLD_FOR_REVIEW waiting room for this send."""
+    return (ai_review_replaces_hold_enabled()
+            or _user_on_oneshot_live(user_email))
 
 
 def presend_review_model():
@@ -2221,8 +2249,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                     findings.extend(check_first_digest_ai_review(
                         db, user_id, _fd_text, _fd_children,
                         user_email=user_email, parsed_data=parsed_data))
-            elif ai_review_replaces_hold_enabled():
-                # NON-first sends (AI_REVIEW_REPLACES_HOLD, 2026-08-16):
+            elif skip_manual_review_park(user_email):
+                # NON-first sends (AI_REVIEW_REPLACES_HOLD, or 2.0 live):
                 # consume leftover findings quietly. Nobody works a
                 # leftover hold. Consume-only — NO model call. This
                 # run's leftovers ride the sender object (preferred
@@ -2239,13 +2267,14 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # mode). Kept out of hold_findings below by construction.
         alerts = [f for f in findings if f.severity == 'alert']
 
-        # AI is the reviewer: fold-class leftovers send, they do not park
-        # and they do not ding (Betty 2026-08-17, title_explosion).
-        if ai_review_replaces_hold_enabled():
+        # Duplicate / slightly-fat findings SEND (Betty 2026-08-17).
+        # 2.0 live-path accounts get this even when AI_REVIEW_REPLACES_HOLD
+        # is off — holding Betty for three copies of one to-do was the defect.
+        if betty_class_sends_for(user_email):
             dropped = [f for f in findings
                        if f.check_id in _AI_REVIEWER_SEND_THROUGH]
             if dropped:
-                print(f'[safety-gate] AI is the reviewer — sending despite '
+                print(f'[safety-gate] Betty-class send-through — sending despite '
                       f'{[f.check_id for f in dropped]} for '
                       f'{user_email or user_id} (nobody works a leftover hold)')
                 findings = [f for f in findings
