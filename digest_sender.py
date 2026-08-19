@@ -18557,6 +18557,134 @@ class DigestSender:
             print(f"[oneshot] whale-30 skipped (non-fatal): {e}")
             return html_out
 
+    def _v2_item_calendar_day(self, item):
+        raw = (item.get('deadline') or item.get('date')
+               or item.get('start_time') or '')
+        return str(raw)[:10]
+
+    def _v2_item_is_undated(self, item):
+        """Empty, 9999 sentinel, or unparseable — leftover homework,
+        not a calendar day. Conserve writes 9999-99-99 for no deadline."""
+        day = self._v2_item_calendar_day(item)
+        if not day or day.startswith('9999') or len(day) < 10:
+            return True
+        try:
+            datetime.strptime(day, '%Y-%m-%d')
+        except ValueError:
+            return True
+        return False
+
+    def _v2_is_today_or_tomorrow_item(self, item):
+        """Today and Tomorrow stay in the letter. Everything else can
+        wait if the letter is too fat to send."""
+        if self._v2_item_is_undated(item):
+            return False
+        day = self._v2_item_calendar_day(item)
+        today = self._v2_now_local().date()
+        try:
+            d = datetime.strptime(day, '%Y-%m-%d').date()
+        except ValueError:
+            return False
+        return d in (today, today + timedelta(days=1))
+
+    def _v2_oneshot_leftover_fit_if_needed(self, html_out, parsed_data,
+                                           email_count):
+        """Betty hold 249 (2026-08-18): live 2.0 skips the 1.0 trim
+        ladder, leftover conserved to-dos made the morning letter 80k,
+        and the gate parked it for hours. Today/Tomorrow was a handful
+        of real rows. Drop leftovers and re-render once so she gets
+        the letter the same morning.
+
+        Leftover = conserved and not today/tomorrow, or an undated
+        to-do. Dated Coming Up events the model named stay. Shadows
+        stay untrimmed (founder is scoring the full pile). Today and
+        Tomorrow are never dropped. Fail-open to the original render.
+        Mutates parsed_data when the slim letter is taken so a later
+        whale-30 pass does not put the leftovers back.
+        See docs/handoffs/BETTY_SIZE_HOLD_2026-08-18.md."""
+        orig_actions = orig_events = None
+        saved = {}
+        try:
+            if not getattr(self, '_oneshot_path', False):
+                return html_out
+            if getattr(self, '_oneshot_read_only', False):
+                return html_out
+            if getattr(self, '_v2_leftover_fit_mode', False):
+                return html_out
+            size = len((html_out or '').encode('utf-8'))
+            if size <= self.HARD_FIT_CEILING:
+                return html_out
+            parsed = parsed_data or {}
+            dropped = []
+
+            def _keep_action(a):
+                if not isinstance(a, dict):
+                    return True
+                if self._v2_is_today_or_tomorrow_item(a):
+                    return True
+                if a.get('_conserved') or self._v2_item_is_undated(a):
+                    dropped.append(a.get('task') or '')
+                    return False
+                return True
+
+            def _keep_event(e):
+                if not isinstance(e, dict):
+                    return True
+                if self._v2_is_today_or_tomorrow_item(e):
+                    return True
+                if e.get('_conserved'):
+                    dropped.append(e.get('title') or '')
+                    return False
+                return True
+
+            slim_actions = [a for a in (parsed.get('action_items') or [])
+                            if _keep_action(a)]
+            slim_events = [e for e in (parsed.get('events') or [])
+                           if _keep_event(e)]
+            if not dropped:
+                print(f"[oneshot leftover-fit] still {size} bytes and "
+                      f"nothing leftover to drop — Today/Tomorrow whale")
+                return html_out
+            orig_actions = parsed.get('action_items')
+            orig_events = parsed.get('events')
+            parsed['action_items'] = slim_actions
+            parsed['events'] = slim_events
+            saved = {a: getattr(self, a, None)
+                     for a in self._ADAPTIVE_LEDGER_ATTRS}
+            self._v2_leftover_fit_mode = True
+            try:
+                tight = self._generate_html_v2(parsed, email_count)
+            finally:
+                self._v2_leftover_fit_mode = False
+            if not tight:
+                parsed['action_items'] = orig_actions
+                parsed['events'] = orig_events
+                for a, v in saved.items():
+                    setattr(self, a, v)
+                return html_out
+            tight_size = len(tight.encode('utf-8'))
+            print(f"[oneshot leftover-fit] dropped {len(dropped)} leftover "
+                  f"row(s); before={size} after={tight_size} "
+                  f"(ceiling {self.HARD_FIT_CEILING})")
+            if tight_size >= size:
+                print("[oneshot leftover-fit] re-render did not shrink — "
+                      "keeping the original")
+                parsed['action_items'] = orig_actions
+                parsed['events'] = orig_events
+                for a, v in saved.items():
+                    setattr(self, a, v)
+                return html_out
+            return tight
+        except Exception as e:
+            self._v2_leftover_fit_mode = False
+            if orig_actions is not None and parsed_data is not None:
+                parsed_data['action_items'] = orig_actions
+                parsed_data['events'] = orig_events
+            for a, v in saved.items():
+                setattr(self, a, v)
+            print(f"[oneshot leftover-fit] skipped (non-fatal): {e}")
+            return html_out
+
     def _v2_adaptive_coming_up_rerender(self, html_out, parsed_data,
                                         email_count, la_rows=None):
         """ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2.0 only,
@@ -24941,6 +25069,12 @@ class DigestSender:
                 # Looking-Ahead sink after the call returns (locals die
                 # with the frame) — stash it. Attr only, output-neutral.
                 self._v2_last_la_row_sink = list(_la_row_sink)
+                # Betty hold 249: leftovers first, then whale-30. Live
+                # 2.0 skips the 1.0 ladder; leftover catalog to-dos
+                # parked her for hours. Drop those, then (if still
+                # over) cut the horizon. Shadows stay untrimmed here.
+                html_out = self._v2_oneshot_leftover_fit_if_needed(
+                    html_out, parsed_data, email_count)
                 if (not self._coming_up_adaptive_on()
                         and not getattr(self, '_v2_whale_30_pass', False)):
                     # Packed 2.0 briefing: stop around 30 days (Betty
