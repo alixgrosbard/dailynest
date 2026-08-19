@@ -1267,13 +1267,13 @@ def _start_scheduler():
 
         scheduler.scheduler.add_job(
             func=_threaded(_oneshot_cutover_wave_tick, 'oneshot_cutover_wave'),
-            trigger=CronTrigger(hour=13, minute=0, timezone=pytz.utc),
+            trigger=CronTrigger(hour=5, minute=0, timezone=pytz.utc),
             id='oneshot_cutover_wave',
             name='Digest 2.0 grade-then-promote wave',
             replace_existing=True,
         )
         print("[Scheduler] Digest 2.0 cutover wave started "
-              "(daily 13:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
+              "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
 
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
@@ -22564,7 +22564,7 @@ def admin_oneshot_cutover():
             action = {
                 'action': 'unhalt',
                 'execute': True,
-                'note': 'Daily move is on again. Next 13:00 UTC wave will run.',
+                'note': 'Daily move is on again. Next 05:00 UTC wave will run.',
             }
 
     rows = oneshot_cutover.board_rows(db)
@@ -41456,7 +41456,7 @@ _KNOWN_FLAGS = (
     #     is clearly better. Set to 0 to leave new families on 1.0 until
     #     a wave picks them up. SUNSET: redundant once fleet is on.
     #   ONESHOT_CUTOVER_WAVES_ENABLED — kill switch (unset = ON). Daily
-    #     13:00 UTC grade-then-promote sized to finish by 2 Sep 2026.
+    #     05:00 UTC grade-then-promote sized to finish by 2 Sep 2026.
     #     Halts if 2.0 is clearly losing. Set to 0 to stop the overnight
     #     move. SUNSET: delete after fleet, or keep as a never-auto
     #     kill switch.

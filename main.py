@@ -2202,7 +2202,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                       f"for {user_email}")
                 _dual = _cutover.run_new_user_dual_trial(
                     db, user, emails=emails or [],
-                    children=known_children)
+                    children=known_children, spawn_scan=False)
                 if _dual.get('use_oneshot'):
                     print(f"[Digest] dual trial picked 2.0 for {user_email}")
                     return _run_oneshot_live_digest(

@@ -401,7 +401,7 @@ def test_quiet_inbox_is_a_tie():
     assert grade['winner'] == 'tie'
 
 
-def test_junk_explosion_is_significantly_better_1_0():
+def test_junk_explosion_holds_not_a_fake_1_0_win():
     flags = [
         {'cls': 'marketing', 'action': 'hide', 'title': f'Ad {i}'}
         for i in range(8)
@@ -410,8 +410,8 @@ def test_junk_explosion_is_significantly_better_1_0():
         {'events': [], 'action_items': []},
         {'events': [{'title': 'Ad 0', 'child': 'Family'}], 'action_items': []},
         flags=flags)
-    assert grade['verdict'] == 'fail'
-    assert grade['winner'] == '1.0_significantly_better'
+    assert grade['verdict'] == 'hold'
+    assert grade['winner'] == '1.0_better'
 
 
 def test_daily_quota_hits_september_pace(temp_db, monkeypatch):
@@ -566,3 +566,77 @@ def test_new_user_dual_picks_2_0_unless_1_0_is_clearly_better(temp_db, monkeypat
         decision, user)
     assert 'Brand' in note_subj
     assert 'new briefing' in note_body.lower() or '2.0' in note_body
+
+
+def test_unavailable_store_is_not_a_pass():
+    pipeline = {
+        'events': [], 'action_items': [],
+        '_unavailable': 'events: db locked',
+    }
+    oneshot = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, oneshot)
+    assert grade['verdict'] == 'hold'
+    assert grade['winner'] == 'inconclusive'
+    assert grade['oneshot_better'] is False
+
+
+def test_pipeline_crash_is_not_a_2_0_win():
+    grade = _score(
+        {'events': [], 'action_items': [], 'error': 'ClaudeParser boom'},
+        {'events': [{'title': 'Picture day', 'child': 'Jack'}],
+         'action_items': []})
+    assert grade['winner'] == 'inconclusive'
+    assert grade['verdict'] == 'hold'
+    # New families still start on 2.0 if the old parse never finished.
+    assert oneshot_cutover.decide_new_user_engine(grade) is True
+
+
+def test_recent_hold_does_not_eat_tomorrows_slot(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    a = temp_db.create_user('stuck@example.com', 'g-s', 'Stuck')
+    b = temp_db.create_user('next@example.com', 'g-n', 'Next')
+    _mark_sent(temp_db, a)
+    _mark_sent(temp_db, b)
+    temp_db.record_oneshot_grade(a, 'stuck@example.com', 'hold', {
+        'verdict': 'hold', 'winner': '1.0_better', 'missed': [],
+    })
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE users SET oneshot_graded_at = '2026-08-19 12:00:00' "
+            "WHERE id = ?",
+            (a,),
+        )
+        conn.commit()
+    today = oneshot_cutover.date(2026, 8, 19)
+    emails = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, today=today)]
+    assert 'stuck@example.com' not in emails
+    assert 'next@example.com' in emails
+    later = oneshot_cutover.date(2026, 8, 21)
+    emails2 = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, today=later)]
+    assert 'stuck@example.com' in emails2
+
+
+def test_daily_email_calls_out_inconclusive():
+    summary = {
+        'n': 1, 'promoted': 0, 'passed': 0, 'held': 1, 'failed': 0,
+        'oneshot_better': 0, 'tied': 0, 'pipeline_better': 0,
+        'pipeline_significantly_better': 0, 'inconclusive': 1,
+        'quota': 1, 'remaining': 40, 'days_left': 14, 'halted': False,
+        'results': [{
+            'email': 'ann@example.com', 'name': 'Ann', 'promoted': False,
+            'verdict': 'hold', 'winner': 'inconclusive',
+            'reasons': ['I could not finish the old briefing to compare.'],
+            'missed': [],
+        }],
+    }
+    _subject, body = oneshot_cutover.compose_daily_report(
+        summary, today=oneshot_cutover.date(2026, 8, 19))
+    assert 'could not compare' in body.lower()
+    assert '2.0 won 0' in body

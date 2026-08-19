@@ -570,11 +570,13 @@ The cutover is `oneshot_cutover.py` + `/admin/oneshot-cutover`.
    clearly better, they stay. Dropping camp photos is not. A wrong-kid
    finding is a hold. Existing families auto-move only on pass (2.0 at
    least as good). New families auto-move unless 1.0 is clearly better.
-5. **Daily waves, no click.** 13:00 UTC. Quota is
-   `ceil(remaining / days until 2 Sep)`, min 1, cap 12. Kill with
-   `ONESHOT_CUTOVER_WAVES_ENABLED=0`. If ≥40% of a wave of 3+ fail,
-   the job **halts** and stays halted until
-   `/admin/oneshot-cutover?unhalt=1&execute=1`.
+5. **Daily waves, no click.** 05:00 UTC (quiet window). Quota is
+   `ceil(remaining / days until 2 Sep)`, min 1, cap 12. A hold/fail
+   is skipped for 2 days so one stuck family cannot freeze the line.
+   Kill with `ONESHOT_CUTOVER_WAVES_ENABLED=0`. If ≥40% of a wave of
+   3+ fail, the job **halts** and stays halted until
+   `/admin/oneshot-cutover?unhalt=1&execute=1`. A missing read is
+   inconclusive, not a pass.
 6. **New signups dual-render.** First digest writes 1.0 and 2.0 in the
    background. They start on 2.0 unless 1.0 is clearly better. Kill
    with `ONESHOT_NEW_SIGNUPS_ENABLED=0`.
