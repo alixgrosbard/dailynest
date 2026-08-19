@@ -9,6 +9,43 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "dailynest-vs-ohai",
+        "title": "DailyNest vs Ohai",
+        "date": "2026-08-19",
+        "meta_description": "Ohai gets great press, and not by accident. It was founded by Sheila Lirio Marcelo, who built Care.com, and its backers include Mindy Kaling, Olivia Munn...",
+        "content": """
+<p>Ohai gets great press, and not by accident. It was founded by Sheila Lirio Marcelo, who built Care.com, and its backers include Mindy Kaling, Olivia Munn, and Abby Wambach. When a celebrity round lands, so do the headlines, and when the headlines land, parents search "Ohai review" and "what does Ohai cost." Fair questions. Here are honest answers, including where Ohai is the better pick.</p>
+
+<h2>What Ohai actually is</h2>
+
+<p>Ohai is an AI household assistant named O that you talk to mostly by text. You forward it things, you ask it questions, it texts you back. It syncs calendars across Google, Outlook, and Apple, plans meals, keeps lists, and can scan emails, PDFs, and photos to pull out dates. It also has a school calendar database covering more than 67,000 US schools, so you can pull your school's official calendar by zip code. What it costs: there is a free tier with reminders, lists, and meal planning. Premium starts at $9.99 a month and unlocks the shared household calendar and family coordination features. Checked July 2026. Pricing pages move, so confirm on their site.</p>
+
+<h2>What DailyNest actually is</h2>
+
+<p>DailyNest does one job. It connects to your Gmail, reads the school, camp, activity, and medical email that piles up there, and turns it into one daily briefing organized by child. The permission slip deadline, the picture day, the schedule change buried in paragraph four of the PTA newsletter. You read one email in the morning instead of eleven overnight.</p>
+
+<h2>The real difference</h2>
+
+<p>Ohai is a manager. DailyNest is a reader. With Ohai, you are in an ongoing conversation with an assistant. You forward, you ask, you confirm, and it keeps the household system updated. That is useful, and if what you want is a co-pilot for the whole household operation, meals and chores included, Ohai is the stronger product. But notice what the conversation costs you. An assistant you text is one more thread to keep up with. The school email still arrives addressed to you, and somebody still has to notice that it matters. DailyNest starts from the inbox itself. Nothing to forward, nothing to remember to ask. The briefing shows up whether or not you had bandwidth to think about it.</p>
+
+<h2>Pick Ohai if</h2>
+
+<ul>
+<li>You want one assistant for the whole household: meals, errands, lists, logistics</li><li>You like managing by text message and will actually text it</li><li>Your pain is coordination between adults, not email volume</li>
+</ul>
+
+<h2>Pick DailyNest if</h2>
+
+<ul>
+<li>Your pain is specifically the email, the 30 to 40 school and activity messages a week that somebody has to read</li><li>You want a fixed morning ritual, not an ongoing chat</li><li>You have multiple kids in multiple programs and need the day sorted by child</li>
+</ul>
+
+<h2>Can you use both?</h2>
+
+<p>Sure. They barely overlap. Ohai runs the household. DailyNest makes sure nothing in the school inbox gets past you. If you only have room for one more subscription, decide which problem is actually keeping you up at night: household coordination, or the unread count. [CTA block: Try DailyNest]</p>
+""",
+    },
+    {
         "slug": "dailynest-vs-cozi",
         "title": "DailyNest vs Cozi",
         "date": "2026-08-19",
