@@ -547,3 +547,36 @@ This is the plan, in order. Not a date for fleet.
    with this deploy.
 5. **Fleet** is still not a date. Three hard accounts, clean
    mornings, Meg's wrong-kid bar, then you call it.
+
+---
+
+## 10. Getting everyone else onto 2.0 (2026-08-19)
+
+Do not add emails to `LIVE_ALLOWLIST` one by one. Do not flip a
+fleet switch overnight.
+
+The cutover is `oneshot_cutover.py` + `/admin/oneshot-cutover`.
+
+1. **The big switch still wins.** Unset `ONESHOT_DIGEST_ENABLED` and
+   nobody is on 2.0.
+2. **Park beats everything.** `users.oneshot_blocked_at` keeps one
+   family on the old briefing even if they were a friendly or the
+   fleet flag is on. One click on the board.
+3. **Promote is a database write.** `users.oneshot_live_at` puts a
+   family on 2.0 tomorrow with no deploy. The May 1 sweep spawns
+   when they move.
+4. **Grade before auto-move.** A 2.0 copy is scored against still-true
+   named-kid items we already stored. Dropping Lucie's gymnastics is a
+   fail. Dropping camp photos is not. A wrong-kid finding is a hold
+   (you look). Only a pass auto-moves.
+5. **Waves.** Next 8 families (cap via `ONESHOT_CUTOVER_WAVE_SIZE`).
+   Click it on the board. `ONESHOT_CUTOVER_WAVES_ENABLED` is the
+   overnight version, default off.
+6. **New signups.** `ONESHOT_NEW_SIGNUPS_ENABLED` puts a never-sent
+   family on 2.0 so we stop adding old-engine debt.
+7. **Fleet last.** `ONESHOT_FLEET_ENABLED` is everyone left except
+   parked. Flip when the board is mostly green.
+
+Per-person undo does not pull this morning's email out of their
+inbox. It changes tomorrow.
+

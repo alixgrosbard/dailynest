@@ -75,14 +75,22 @@ def _first_name(user):
     return local.replace('.', ' ').replace('_', ' ').split()[0].title() or 'Someone'
 
 
-def live_roster_emails():
-    """The 2.0 roster the scoreboard covers (env may only narrow)."""
+def live_roster_emails(db=None):
+    """The 2.0 roster the scoreboard covers.
+
+    Allowlist when we have no DB. Once families are promoted (or fleet
+    is on), the cutover board is the roster — parked people drop off.
+    """
     try:
-        import oneshot_digest
-        return sorted(oneshot_digest._narrow_allowlist(
-            oneshot_digest.LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS'))
+        import oneshot_cutover
+        return oneshot_cutover.live_emails(db)
     except Exception:
-        return []
+        try:
+            import oneshot_digest
+            return sorted(oneshot_digest._narrow_allowlist(
+                oneshot_digest.LIVE_ALLOWLIST, 'ONESHOT_DIGEST_ACCOUNTS'))
+        except Exception:
+            return []
 
 
 def _since_iso(now):
@@ -402,7 +410,7 @@ def build_oneshot_qa_report(db, now=None, roster=None,
         engine_on = oneshot_digest.oneshot_digest_enabled()
     except Exception:
         engine_on = False
-    emails = roster if roster is not None else live_roster_emails()
+    emails = roster if roster is not None else live_roster_emails(db)
     rows = [classify_account(db, em, now=now, base_url=base_url)
             for em in emails]
     subject, text, html, _n = assemble_report(

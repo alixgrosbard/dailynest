@@ -1257,6 +1257,24 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 scoreboard started "
               "(daily 12:15 UTC; send gated on ONESHOT_QA_REPORT_ENABLED)")
 
+        def _oneshot_cutover_wave_tick():
+            try:
+                from oneshot_cutover import process_cutover_waves
+                result = process_cutover_waves()
+                print(f"[Scheduler] 2.0 cutover wave: {result}")
+            except Exception as _e:
+                print(f"[Scheduler] 2.0 cutover wave failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_oneshot_cutover_wave_tick, 'oneshot_cutover_wave'),
+            trigger=CronTrigger(hour=13, minute=0, timezone=pytz.utc),
+            id='oneshot_cutover_wave',
+            name='Digest 2.0 grade-then-promote wave',
+            replace_existing=True,
+        )
+        print("[Scheduler] Digest 2.0 cutover wave started "
+              "(daily 13:00 UTC; send gated on ONESHOT_CUTOVER_WAVES_ENABLED)")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -22355,21 +22373,26 @@ def admin_oneshot_deep_scan():
         return {'error': 'not found'}, 404
 
     import oneshot_digest
+    db = Database()
     raw = (request.args.get('user') or '').strip().lower()
     if not raw:
         return {'error': "missing 'user' (email or all)"}, 400
     if raw == 'all':
-        wanted = sorted(oneshot_digest.LIVE_ALLOWLIST)
+        try:
+            import oneshot_cutover
+            wanted = oneshot_cutover.live_emails(db=db)
+        except Exception:
+            wanted = sorted(oneshot_digest.LIVE_ALLOWLIST)
     else:
         wanted = [raw]
 
     execute = request.args.get('execute', '') == '1'
     force = request.args.get('force', '') == '1'
-    db = Database()
     planned = []
     for em in wanted:
         user = db.get_user_by_email(em)
-        live = bool(user) and oneshot_digest.user_on_live_path(em)
+        live = bool(user) and oneshot_digest.user_on_live_path(
+            em, user=user, db=db)
         planned.append({
             'email': em,
             'user_id': user['id'] if user else None,
@@ -22404,6 +22427,235 @@ def admin_oneshot_deep_scan():
         'the morning send is not held'
     )
     return jsonify(payload)
+
+
+@app.route('/admin/oneshot-cutover')
+def admin_oneshot_cutover():
+    """Move families onto Digest 2.0: board, grade, promote, park.
+
+    Usage:
+      /admin/oneshot-cutover?key=...
+      /admin/oneshot-cutover?key=...&json=1
+      /admin/oneshot-cutover?key=...&wave=1              dry next cohort
+      /admin/oneshot-cutover?key=...&wave=1&execute=1    grade + promote passes
+      /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
+      /admin/oneshot-cutover?key=...&promote=EMAIL&execute=1
+      /admin/oneshot-cutover?key=...&rollback=EMAIL&execute=1&reason=...
+      /admin/oneshot-cutover?key=...&unpark=EMAIL&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import oneshot_cutover
+    import oneshot_digest
+    db = Database()
+    execute = request.args.get('execute', '') == '1'
+    want_json = request.args.get('json', '') == '1'
+    key_q = html.escape(admin_key)
+    action = None
+
+    def _user_or_400(raw):
+        em = (raw or '').strip().lower()
+        if not em:
+            return None, ({'error': 'missing email'}, 400)
+        user = db.get_user_by_email(em)
+        if not user:
+            return None, ({'error': 'no account for %s' % em}, 404)
+        return user, None
+
+    if request.args.get('wave') == '1':
+        limit = request.args.get('limit')
+        try:
+            limit = int(limit) if limit else oneshot_cutover.wave_size()
+        except (TypeError, ValueError):
+            limit = oneshot_cutover.wave_size()
+        planned = oneshot_cutover.plan_wave(db, limit=limit)
+        if not execute:
+            action = {
+                'action': 'wave',
+                'execute': False,
+                'planned': planned,
+                'note': 'dry — add &execute=1 to grade this group and move the ones that pass',
+            }
+        else:
+            action = {
+                'action': 'wave',
+                'execute': True,
+                **oneshot_cutover.spawn_wave(db, limit=limit, promote_passes=True),
+                'planned': planned,
+                'note': 'grading in the background. Refresh in a few minutes.',
+            }
+    elif request.args.get('grade'):
+        user, err = _user_or_400(request.args.get('grade'))
+        if err:
+            return err[0], err[1]
+        if not execute:
+            action = {
+                'action': 'grade',
+                'execute': False,
+                'email': user['email'],
+                'note': 'dry — add &execute=1 to run a 2.0 copy and score it',
+            }
+        else:
+            grade = oneshot_cutover.grade_user(db, user)
+            action = {'action': 'grade', 'execute': True, 'grade': grade}
+    elif request.args.get('promote'):
+        user, err = _user_or_400(request.args.get('promote'))
+        if err:
+            return err[0], err[1]
+        if not execute:
+            action = {
+                'action': 'promote',
+                'execute': False,
+                'email': user['email'],
+                'note': 'dry — add &execute=1 to put them on 2.0 tomorrow, even if they have not passed',
+            }
+        else:
+            action = {
+                'action': 'promote',
+                'execute': True,
+                **oneshot_cutover.promote_user(db, user, reason='admin'),
+            }
+    elif request.args.get('rollback'):
+        user, err = _user_or_400(request.args.get('rollback'))
+        if err:
+            return err[0], err[1]
+        reason = (request.args.get('reason') or '').strip()
+        if not execute:
+            action = {
+                'action': 'rollback',
+                'execute': False,
+                'email': user['email'],
+                'note': 'dry — add &execute=1 to put them back on the old briefing',
+            }
+        else:
+            action = {
+                'action': 'rollback',
+                'execute': True,
+                **oneshot_cutover.park_user(db, user, reason=reason),
+            }
+    elif request.args.get('unpark'):
+        user, err = _user_or_400(request.args.get('unpark'))
+        if err:
+            return err[0], err[1]
+        if not execute:
+            action = {
+                'action': 'unpark',
+                'execute': False,
+                'email': user['email'],
+            }
+        else:
+            action = {
+                'action': 'unpark',
+                'execute': True,
+                **oneshot_cutover.unpark_user(db, user),
+            }
+
+    rows = oneshot_cutover.board_rows(db)
+    counts = oneshot_cutover.board_counts(rows)
+    payload = {
+        'engine_on': oneshot_digest.oneshot_digest_enabled(),
+        'fleet_on': oneshot_cutover.oneshot_fleet_enabled(),
+        'new_signups_on': oneshot_cutover.oneshot_new_signups_enabled(),
+        'waves_on': oneshot_cutover.oneshot_cutover_waves_enabled(),
+        'wave_status': oneshot_cutover.wave_status(),
+        'counts': counts,
+        'rows': rows,
+        'action': action,
+    }
+    if want_json:
+        return jsonify(payload)
+
+    def _esc(val):
+        return html.escape('' if val is None else str(val))
+
+    status_label = {
+        'live_allowlist': 'On 2.0 (friendly)',
+        'live_promoted': 'On 2.0 (moved)',
+        'live_fleet': 'On 2.0 (fleet)',
+        'ready': 'Passed — can move',
+        'hold': 'Hold — you look',
+        'fail': 'Failed — a kid item was missing',
+        'pending': 'Not checked yet',
+        'parked': 'Parked on the old briefing',
+    }
+    table_rows = []
+    for row in rows:
+        em = _esc(row['email'])
+        st = _esc(status_label.get(row['status'], row['status']))
+        links = (
+            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;grade={em}'
+            f'&amp;execute=1">check</a> · '
+            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;promote={em}'
+            f'&amp;execute=1">move</a> · '
+            f'<a href="/admin/oneshot-cutover?key={key_q}&amp;rollback={em}'
+            f'&amp;execute=1">park</a>'
+        )
+        if row['parked']:
+            links = (
+                f'<a href="/admin/oneshot-cutover?key={key_q}&amp;unpark={em}'
+                f'&amp;execute=1">unpark</a>'
+            )
+        table_rows.append(
+            f'<tr><td>{_esc(row["name"])}</td><td>{em}</td>'
+            f'<td>{st}</td><td>{_esc(row.get("grade") or "")}</td>'
+            f'<td>{_esc(row.get("blocked_reason") or "")}</td>'
+            f'<td>{links}</td></tr>'
+        )
+    table = ('<p class="note">No active families.</p>' if not table_rows else
+             '<table><thead><tr><th>name</th><th>email</th><th>where they are</th>'
+             '<th>last check</th><th>park reason</th><th></th></tr></thead><tbody>'
+             + ''.join(table_rows) + '</tbody></table>')
+    engine = 'on' if payload['engine_on'] else 'off'
+    fleet = 'on' if payload['fleet_on'] else 'off'
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Digest 2.0 cutover</title>
+<style>
+body {{ font-family: Nunito, Arial, sans-serif; background: #FDF8F3;
+       color: #1A1A1F; margin: 0; padding: 24px; }}
+h1 {{ font-family: Fraunces, Georgia, serif; font-weight: 500; }}
+h1 em {{ font-style: italic; color: #4A7AE5; }}
+a {{ color: #4A7AE5; }}
+table {{ border-collapse: collapse; width: 100%; background: #fff;
+         border: 1px solid #E4DCD0; border-radius: 12px; }}
+th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #E4DCD0;
+          font-size: 13px; vertical-align: top; }}
+th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: #E8726A; }}
+.note {{ color: #5C5854; font-size: 14px; max-width: 720px; }}
+.counts {{ display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }}
+.counts div {{ background: #fff; border: 1px solid #E4DCD0; border-radius: 12px;
+               padding: 12px 16px; min-width: 88px; }}
+.counts b {{ display: block; font-size: 22px; font-family: Fraunces, Georgia, serif; }}
+</style></head><body>
+<h1>Digest 2.0 <em>cutover</em></h1>
+<p class="note">The big switch is <b>{engine}</b>. Fleet (everyone except
+parked) is <b>{fleet}</b>. We check a family first. If 2.0 dropped a real
+kid item, they stay put. A pass moves them tomorrow. Park puts anyone
+back on the old briefing in one click.</p>
+{(''.join(['<p class="note"><b>Just now:</b> ', _esc((action or {}).get('note') or (action or {}).get('action')), '</p>']) if action else '')}
+<div class="counts">
+<div><b>{counts['live']}</b> on 2.0</div>
+<div><b>{counts['ready']}</b> ready</div>
+<div><b>{counts['hold']}</b> hold</div>
+<div><b>{counts['fail']}</b> failed</div>
+<div><b>{counts['pending']}</b> not checked</div>
+<div><b>{counts['parked']}</b> parked</div>
+</div>
+<p class="note">
+<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1">preview next group</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;execute=1">
+check the next group and move the ones that pass</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;json=1">json</a>
+</p>
+{table}
+</body></html>"""
+    return page
 
 
 def _admin_key_or_404():
@@ -41161,6 +41413,22 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire when 2.0 is the only path and this is the
     #     morning email, or keep as a never-send kill switch.
     ('ONESHOT_QA_REPORT_ENABLED', 'bool', None),
+    #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
+    #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
+    #     to ONESHOT_DIGEST_ENABLED. Do not flip until /admin/oneshot-cutover
+    #     is mostly green. Per-person park still wins. SUNSET: delete when
+    #     2.0 is the only path.
+    #   ONESHOT_NEW_SIGNUPS_ENABLED — a family who has never been sent a
+    #     digest starts on 2.0. Default OFF. Chained to the live engine.
+    #     SUNSET: redundant once fleet is on.
+    #   ONESHOT_CUTOVER_WAVES_ENABLED — daily 13:00 UTC grade-then-promote
+    #     of the next N families (ONESHOT_CUTOVER_WAVE_SIZE, default 8).
+    #     Default OFF. Chained to the live engine. Admin one-click at
+    #     /admin/oneshot-cutover is the default path. SUNSET: delete after
+    #     fleet, or keep as a never-auto-promote kill switch.
+    ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
+    ('ONESHOT_NEW_SIGNUPS_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
+    ('ONESHOT_CUTOVER_WAVES_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
