@@ -9,23 +9,21 @@ working."*
 
 ## 1. The question, and why it is currently unanswerable
 
-Every 2.0 digest ends with a line like `Left out: 91 items we didn't think
-belonged.` Measured from delivered HTML:
+Every 2.0 digest ends with a line like `Left out: N items we didn't think
+belonged.` Footer counts measured from delivered HTML — **none of these
+are an engine-missed-items score** until they can be split by
+`hidden_reason`:
 
-| account | date | engine | rendered rows | LEFT OUT |
+| account | date | engine | rendered rows | footer "Left out" |
 |---|---|---|---|---|
-| `bettyojones` | Aug 18 | 2.0 | 16 | ~~91~~ **do not use — see note** |
-| `francesmfontaine` | Aug 16 | 2.0 | 19 | **50** |
-| `samanthasrappaport` | Aug 15 | 2.0 | 12 | **173** |
-| `beckykatzdavis` | Aug 15 | 2.0 | 13 | 63 |
-| `lcfreeman` | Aug 15 | 2.0 | 24 | 45 |
+| `bettyojones` | Aug 18 | 2.0 | 16 | ~~91~~ **do not use** — 81 were `admin_manual` hand-hides that day, plus Amazon and Saint David's |
+| `francesmfontaine` | Aug 16 | 2.0 | 19 | 50 — un-audited |
+| `samanthasrappaport` | Aug 15 | 2.0 | 12 | 173 — un-audited |
+| `beckykatzdavis` | Aug 15 | 2.0 | 13 | 63 — un-audited |
+| `lcfreeman` | Aug 15 | 2.0 | 24 | 45 — un-audited |
 
-**Correction (Cursor review, 2026-08-19): Betty's 91 is NOT a 2.0-missed-items
-score and must not be quoted as one.** It is polluted by `admin_manual` — 81
-leftover catalog to-dos hidden BY HAND that day — plus Amazon and Saint
-David's. The other rows are un-audited and may carry the same pollution. This
-is itself the argument for 3a: until the pile can be split by
-`hidden_reason`, every one of these counts is uninterpretable.
+Until 3a can split `admin_manual` from `oneshot_check` and the pipeline
+reasons, every one of these counts is uninterpretable.
 
 Nobody has ever read one of those piles. It is the single largest unexamined
 risk in the cutover, and it is the *characteristic* risk of a one-shot
@@ -72,9 +70,9 @@ has published is still the circular one.
 
 ### 3a. The cheap one, first: an admin listing of what was left out
 
-There is a customer route `/digest/hidden` (`web_server.py:11815`) but **no
-admin equivalent** — so nobody can look at another account's pile without
-being that customer.
+There is a customer route `/digest/hidden` (`web_server.py`,
+`digest_hidden`) but **no admin equivalent** — so nobody can look at
+another account's pile without being that customer.
 
 Add a read-only, admin-gated report:
 
@@ -88,8 +86,8 @@ Add a read-only, admin-gated report:
 - Per item: title, kind (event / action), kid label, date, `hidden_reason`,
   source sender.
 - **Grouped and counted by `hidden_reason`**, because that is the number that
-  actually answers the founder's question: 91 marketing suppressions is a
-  healthy digest; 91 `judge_relevance` hides on school mail is a fire.
+  actually answers the founder's question: N marketing suppressions is a
+  healthy digest; N `judge_relevance` hides on school mail is a fire.
 - **`admin_manual` MUST be separable from `oneshot_check` and from the
   pipeline reasons** (Cursor, 2026-08-19). Betty's Aug 18 pile was 81
   hand-hides; folded into one total it read as an engine drop. A report that
@@ -126,36 +124,38 @@ refused and named in the report, never silently included.
 
 Two of the three are on live 2.0 (Meg, Frances), so the grader can run on real
 2.0 output immediately with no consent change at all. **`bettyojones` and
-`andrea.mana2` are NOT consented** — the accounts with the biggest piles are
-the ones the instrument may not read. Adding them is a code change *and* a
+`andrea.mana2` are NOT consented.** Adding them is a code change *and* a
 consent decision that belongs to the founder, not to this PR.
 
 ---
 
-## 4. The open question Cursor should answer first
+## 4. Answered: `Left out: N` is only what got recorded
 
 Does `Left out: N` cover **everything** 2.0 declined, or only the part that
 got *recorded*?
 
-Grep shows 2.0 writes hidden rows at only two sites, both from the check
-layer:
+**Only what got recorded.** 2.0 writes hidden rows at persist time, and
+only for items the model mentioned and the check then hid
+(`oneshot_digest.persist_parsed`):
 
 ```
-oneshot_digest.py:2004   db.mark_action_hidden(user_id, action_id, 'oneshot_check')
-oneshot_digest.py:2039   db.mark_event_hidden(user_id, event_id, 'oneshot_check')
+oneshot_digest.py:2175   db.mark_action_hidden(user_id, action_id, 'oneshot_check')
+oneshot_digest.py:2210   db.mark_event_hidden(user_id, event_id, 'oneshot_check')
 ```
 
 2.0 is a single briefing pass over the inbox. An item the model simply never
 mentions is not "hidden" — it may have no row at all, and therefore no
 `hidden_at`, and therefore appear in no audit and no count.
 
-**If that is true, `Left out: 91` is the visible part of the drop, not the
-whole of it, and 3a alone will produce a falsely reassuring answer.** Confirm
-before building, and if confirmed, say so loudly in the report rather than
+So a footer count (and 3a reading `hidden_at` rows) is the visible part of
+the drop, not the whole of it. Say that loudly on the report rather than
 printing a number that understates.
 
-`SCAN_DISPOSITIONS_ENABLED` (default OFF, consent-scoped) exists to record
-every scan verdict including drops — it may already be the missing half.
+`SCAN_DISPOSITIONS_ENABLED` will **not** fill this hole. That flag is the
+scanner's drop ledger (`smart_scanner.py` only). `oneshot_digest.py` never
+writes it. Flipping it records "the scanner said this email is not
+kid-related." It does not record "the 2.0 briefing never mentioned this
+swim lesson."
 
 ---
 
@@ -176,21 +176,37 @@ alarm. **It was not. The hold was correct**, and the claim was wrong two ways:
 | Morning, hold 249 (~11:09 UTC) | **80,090** | **OVER — would clip** |
 | Afternoon send (14:35 UTC) | 60,959 (59.5 KiB) | under, after 81 hand-hides |
 
-**The real defect is the HOURS, not the hold.** Live 2.0 skips the 1.0
-never-clip trim ladder (`_v2_enforce_final_byte_budget(max_tier=1)`; tiers 2-5
-stay off because tier 3 once ate Jordan's after-school). So when the morning
-letter came in over ceiling, nothing shed the leftover conserved homework and
-re-sent — it simply parked for 3.5 hours.
+**The real defect is the HOURS, not the hold.** Live 2.0
+(`_is_oneshot_render`) never reaches the 1.0 never-clip ladder. That
+ladder (`_v2_enforce_final_byte_budget` tiers 1–5, then compact, then
+hard-fit) lives in the `elif` after the oneshot branch. 2.0 inherited
+the skip so shadows can be scored — Jordan's Multi-Sport after-school
+vanished from HTML when a trim ate it (2026-08-14). Live inherited the
+same skip.
 
-Fix in flight: **PR #68** (drop leftover catalog to-dos, re-render once, send
-the same morning; shadows stay untrimmed; a true Today/Tomorrow whale still
-parks). Case notes: `docs/handoffs/BETTY_SIZE_HOLD_2026-08-18.md`.
+What 2.0 *does* run when the letter is over ceiling (adaptive Coming Up
+is default OFF, so it was not in play):
+
+- **whale-30** — re-render Coming Up at 30 days (Disney in October).
+  Betty's fat was **undated leftover conserved to-dos**, not October
+  events. Whale-30 would not have saved her.
+
+`_v2_enforce_final_byte_budget(..., max_tier=1)` is **not** the live 2.0
+default. That call is only the adaptive Coming Up whale path
+(`ADAPTIVE_COMING_UP_ENABLED`, default OFF).
+
+So the morning letter came in over ceiling, nothing shed the leftover
+homework and re-sent, and it parked for ~3.5 hours.
+
+Fix in flight: **PR #68** (drop leftover catalog to-dos, re-render once,
+send the same morning; shadows stay untrimmed; a true Today/Tomorrow
+whale still parks). Case notes: `docs/handoffs/BETTY_SIZE_HOLD_2026-08-18.md`.
 
 ---
 
 ## 6. Suggested order
 
-1. Answer §4. It determines whether the rest is measuring the right thing.
+1. §4 is answered: 3a measures recorded hides only. Print that on the report.
 2. Build 3a (`/admin/left-out`), read-only, dry by default.
 3. Read Meg's and Frances's piles — both consented, both on live 2.0.
 4. Decide on consent for Betty and Andrea before pointing anything at them.
