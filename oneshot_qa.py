@@ -1,20 +1,15 @@
 """Digest 2.0 daily scoreboard — reporter only.
 
-Alix's complaint (2026-08-19): she cannot tell how 2.0 mornings went,
-the nightly spot-check dumps findings she does not know how to tap, and
-the AI layer held Betty Jones for a fat/duplicate letter.
+Quality OS cockpit. Reads the last 24 hours for the 2.0 roster and
+writes one short scoreboard:
 
-This module is the opposite of that email. It reads the last 24 hours
-for the 2.0 roster and writes one short scoreboard:
-
-  9 on 2.0. 8 sent. 1 held (broken letter).
-  Hid 3 junk rows on its own. You don't need to look at those.
-
-  NEEDS YOU (1):
-  Betty: the letter was empty so we didn't send. Tap to send it.
+    9 on 2.0. 8 sent. 1 retrying on its own. Nothing needs you.
+  Hid 3 rows on its own (Jordan 2, Meg 1). You do not need to look.
 
 It NEVER holds a send. It NEVER dumps Mac-trash / NEEDS_FOUNDER.md.
-Hides that already happened are a count, not a to-do.
+It NEVER asks her to tap Send. Machine hides are a count. Hand hides
+(`admin_manual`) are called out as work the team should have done.
+Silent drops (never minted) stay unknown until the left-out audit.
 
 Flag: ONESHOT_QA_REPORT_ENABLED (default OFF). Preview always works at
 /admin/oneshot-qa. Scheduled send is 12:15 UTC (after the 7am ET wave).
@@ -183,6 +178,8 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
         'action': '',
         'action_url': '',
         'hid': 0,
+        'hid_hand': 0,
+        'hid_summary': None,
         'hold_id': None,
         'subject': '',
     }
@@ -205,7 +202,15 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
 
     try:
         hidden = db.get_hidden_items_for_user_since(user['id'], since_iso) or {}
-        row['hid'] = len(hidden.get('events') or []) + len(hidden.get('actions') or [])
+        try:
+            import quality_os
+            summary = quality_os.summarize_hides(hidden)
+            row['hid_summary'] = summary
+            row['hid'] = int(summary.get('machine') or 0)
+            row['hid_hand'] = int(summary.get('hand') or 0)
+        except Exception:
+            row['hid'] = (len(hidden.get('events') or [])
+                          + len(hidden.get('actions') or []))
     except Exception:
         row['hid'] = 0
 
@@ -234,21 +239,16 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
         kind = _hold_kind(hold.get('reasons'))
         row['hold_id'] = hold.get('id')
         row['status'] = 'held_' + kind
-        row['needs_you'] = True
-        try:
-            from digest_safety_gate import signed_release_url
-            row['action_url'] = signed_release_url(
-                base_url, hold.get('id'), user['id'])
-        except Exception:
-            row['action_url'] = ''
+        row['needs_you'] = False
+        row['action_url'] = ''
         if kind == 'broken':
-            row['action'] = 'The letter was broken so we did not send it. Tap to send it anyway.'
+            row['action'] = 'Broken letter — we retry. You do not tap.'
         elif kind == 'betty':
-            row['action'] = 'We held this for a duplicate or a slightly fat letter. That was the Betty bug — tap to send it.'
+            row['action'] = 'Fat or duplicate letter — we shrink and send. You do not tap.'
         elif kind == 'waiting_room':
-            row['action'] = 'Still sitting in the waiting room. Tap to send it.'
+            row['action'] = 'Waiting-room leftover — we send through. You do not tap.'
         else:
-            row['action'] = 'We held this briefing. Tap to send it.'
+            row['action'] = 'Held leftover — we retry. You do not tap.'
         return row
 
     job = None
@@ -260,10 +260,10 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
         status = (job.get('status') or '').lower()
         if status == 'failed':
             row['status'] = 'failed'
-            row['needs_you'] = True
+            row['needs_you'] = False
             err = (job.get('error') or '').strip()
-            row['action'] = 'The briefing failed to send.' + (
-                ' ' + err[:120] if err else ' Trigger a send from /admin.')
+            row['action'] = 'Send failed — we retry. You do not tap.' + (
+                ' ' + err[:120] if err else '')
             return row
         if status == 'paused':
             row['status'] = 'paused'
@@ -278,8 +278,8 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
         return row
 
     row['status'] = 'missing_send'
-    row['needs_you'] = True
-    row['action'] = 'No briefing went out after their send time. Trigger a send from /admin.'
+    row['needs_you'] = False
+    row['action'] = 'No briefing after send time — we retry. You do not tap.'
     return row
 
 
@@ -292,8 +292,9 @@ def assemble_report(rows, today_label, engine_on=True):
     paused = [r for r in rows if r.get('status') == 'paused']
     inactive = [r for r in rows if r.get('status') == 'inactive']
     needs = [r for r in rows if r.get('needs_you')]
-    hid_total = sum(int(r.get('hid') or 0) for r in rows)
-    hid_people = [r for r in rows if int(r.get('hid') or 0) > 0]
+    retrying = [r for r in rows if (
+        str(r.get('status') or '').startswith('held_')
+        or r.get('status') in ('failed', 'missing_send'))]
 
     if not engine_on:
         subject = f'Digest 2.0 — engine is off ({today_label})'
@@ -309,14 +310,21 @@ def assemble_report(rows, today_label, engine_on=True):
     if n_needs:
         verb = 'needs' if n_needs == 1 else 'need'
         subject = f'Digest 2.0 — {n_needs} {verb} you ({today_label})'
+    elif retrying:
+        subject = f'Digest 2.0 — {len(retrying)} retrying ({today_label})'
     else:
         subject = f'Digest 2.0 — {len(sent)} of {n} sent ({today_label})'
 
     lines = [f'Digest 2.0 — {today_label}', '']
-    lines.append(
-        f'{n} on 2.0. {len(sent)} sent.'
-        + (f' {n_needs} need you.' if n_needs else ' Nothing needs you.')
-    )
+    head = f'{n} on 2.0. {len(sent)} sent.'
+    if retrying:
+        head += f' {len(retrying)} retrying on its own.' if len(retrying) == 1 \
+            else f' {len(retrying)} retrying on their own.'
+    if n_needs:
+        head += f' {n_needs} need you.'
+    else:
+        head += ' Nothing needs you.'
+    lines.append(head)
     if waiting:
         names = ', '.join(r['name'] for r in waiting)
         lines.append(f'Not their send time yet: {names}.')
@@ -326,23 +334,41 @@ def assemble_report(rows, today_label, engine_on=True):
     if inactive:
         names = ', '.join(r['name'] for r in inactive)
         lines.append(f'Account off: {names}.')
-    if hid_total:
-        bits = ', '.join(f"{r['name']} {r['hid']}" for r in hid_people)
-        lines.append(
-            f'Hid {hid_total} junk row'
-            f"{'' if hid_total == 1 else 's'} on its own"
-            f' ({bits}). You do not need to look at those.'
-        )
+    try:
+        import quality_os
+        pairs = []
+        for r in rows:
+            summary = r.get('hid_summary')
+            if not summary:
+                summary = {
+                    'machine': int(r.get('hid') or 0),
+                    'hand': int(r.get('hid_hand') or 0),
+                }
+            pairs.append((r['name'], summary))
+        for line in quality_os.hid_scoreboard_line(pairs):
+            lines.append(line)
+    except Exception:
+        hid_total = sum(int(r.get('hid') or 0) for r in rows)
+        hid_people = [r for r in rows if int(r.get('hid') or 0) > 0]
+        if hid_total:
+            bits = ', '.join(f"{r['name']} {r['hid']}" for r in hid_people)
+            lines.append(
+                f'Hid {hid_total} row'
+                f"{'' if hid_total == 1 else 's'} on its own"
+                f' ({bits}). You do not need to look at those.'
+            )
     lines.append('')
+    if retrying:
+        lines.append(f'RETRYING ({len(retrying)}):')
+        for r in retrying:
+            action = (r.get('action') or 'We retry.').rstrip('.')
+            lines.append(f"{r['name']}: {action}.")
+        lines.append('')
     if needs:
         lines.append(f'NEEDS YOU ({n_needs}):')
         for r in needs:
             action = (r.get('action') or 'Look at this one.').rstrip('.')
-            url = r.get('action_url') or ''
-            line = f"{r['name']}: {action}."
-            if url:
-                line += f' Send it: {url}'
-            lines.append(line)
+            lines.append(f"{r['name']}: {action}.")
         lines.append('')
         lines.append('That is the whole list. Everything else already sent or hid itself.')
     else:

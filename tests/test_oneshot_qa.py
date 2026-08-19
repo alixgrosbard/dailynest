@@ -2,9 +2,10 @@
 
 Pins:
   - a clean morning is one short "nothing needs you" — no Mac-trash dump
-  - auto-hid junk is a count, not a to-do
-  - a broken-letter hold is NEEDS YOU with a send-it link
-  - a Betty-class leftover hold tells her to tap send (that was the bug)
+  - auto-hid rows are a count, not a to-do, and not called junk
+  - a leftover hold is retrying, not a tap-to-send
+  - a broken-letter hold is retrying, not a tap-to-send
+  - hand hides (admin_manual) are not "the system hid junk"
   - hides + waiting-on-their-time are not needs-you
   - engine-off is one line, not a roster novel
   - ONESHOT_QA_REPORT_ENABLED default OFF; /admin/oneshot-qa 404s
@@ -63,6 +64,7 @@ def _row(**kw):
     base = {
         'email': 'x@example.com', 'name': 'X', 'status': 'sent',
         'needs_you': False, 'action': '', 'action_url': '', 'hid': 0,
+        'hid_hand': 0, 'hid_summary': None,
     }
     base.update(kw)
     return base
@@ -99,45 +101,62 @@ def test_clean_morning_nothing_needs_you():
     assert 'Nothing needs you' in text
     assert 'NEEDS YOU' not in text
     assert 'Mac Trash' not in text
-    assert 'Hid 3 junk rows on its own' in text
+    assert 'Hid 3 rows on its own' in text
     assert 'You do not need to look' in text
+    assert 'junk' not in text.lower()
     assert 'Empty the' not in text
     assert '<html' in html
 
 
-def test_broken_hold_is_the_only_needs_you():
+def test_broken_hold_is_retrying_not_a_tap():
     rows = [
         _row(name='Alix', status='sent'),
-        _row(name='Betty', status='held_broken', needs_you=True,
-             action='The letter was broken so we did not send it. Tap to send it anyway',
-             action_url='https://dailynest.io/digest-gate/release/9?t=abc'),
+        _row(name='Betty', status='held_broken', needs_you=False,
+             action='Broken letter — we retry. You do not tap.'),
         _row(name='Andrea', status='sent', hid=3),
     ]
     subject, text, html, n = oneshot_qa.assemble_report(
         rows, 'Wednesday Aug 19', engine_on=True)
-    assert n == 1
-    assert '1 needs you' in subject
-    assert 'NEEDS YOU (1)' in text
-    assert 'Betty: The letter was broken' in text
-    assert 'Send it: https://dailynest.io/digest-gate/release/9?t=abc' in text
-    assert 'Andrea' in text and 'Hid 3 junk' in text
+    assert n == 0
+    assert 'retrying' in subject
+    assert 'NEEDS YOU' not in text
+    assert 'Betty: Broken letter' in text
+    assert 'Send it:' not in text
+    assert '/digest-gate/release' not in text
+    assert 'Andrea' in text and 'Hid 3 rows' in text
     assert 'You do not need to look' in text
-    # Hides are not a second to-do.
-    assert text.count('NEEDS YOU') == 1
-    assert 'send it' in html
+    assert 'tap' not in html.lower() or 'do not tap' in html.lower()
+    assert 'junk' not in text.lower()
 
 
-def test_betty_leftover_hold_tells_her_to_send():
+def test_leftover_hold_is_retrying_not_a_tap():
     rows = [
-        _row(name='Betty', status='held_betty', needs_you=True,
-             action='We held this for a duplicate or a slightly fat letter. '
-                    'That was the Betty bug — tap to send it'),
+        _row(name='Betty', status='held_betty', needs_you=False,
+             action='Fat or duplicate letter — we shrink and send. You do not tap.'),
+    ]
+    subject, text, _html, n = oneshot_qa.assemble_report(
+        rows, 'Wednesday Aug 19', engine_on=True)
+    assert n == 0
+    assert 'retrying' in subject
+    assert 'NEEDS YOU' not in text
+    assert 'tap to send' not in text.lower()
+    assert 'You do not tap' in text
+
+
+def test_hand_hides_are_not_called_machine_junk():
+    rows = [
+        _row(name='Betty', status='sent', hid=1, hid_hand=81,
+             hid_summary={'machine': 1, 'hand': 81}),
+        _row(name='Jordan', status='sent', hid=2, hid_hand=0,
+             hid_summary={'machine': 2, 'hand': 0}),
     ]
     _subject, text, _html, n = oneshot_qa.assemble_report(
         rows, 'Wednesday Aug 19', engine_on=True)
-    assert n == 1
-    assert 'Betty bug' in text
-    assert 'tap to send' in text.lower()
+    assert n == 0
+    assert 'Hid 3 rows on its own' in text
+    assert '81 rows were hidden by hand' in text
+    assert 'junk' not in text.lower()
+    assert 'That should have been automatic' in text
 
 
 def test_waiting_on_their_time_is_not_needs_you():
@@ -192,13 +211,13 @@ def test_classify_broken_hold():
     )
     row = oneshot_qa.classify_account(db, 'bettyojones@gmail.com', now=NOW)
     assert row['status'] == 'held_broken'
-    assert row['needs_you'] is True
+    assert row['needs_you'] is False
     assert row['hold_id'] == 42
-    assert 'broken' in row['action'].lower()
-    assert '/digest-gate/release/42' in row['action_url']
+    assert 'retry' in row['action'].lower()
+    assert row['action_url'] == ''
 
 
-def test_classify_betty_hold():
+def test_classify_leftover_hold():
     db = _FakeDB(
         users=[_user('bettyojones@gmail.com', uid='u-b')],
         holds={'u-b': {
@@ -211,8 +230,9 @@ def test_classify_betty_hold():
     )
     row = oneshot_qa.classify_account(db, 'bettyojones@gmail.com', now=NOW)
     assert row['status'] == 'held_betty'
-    assert row['needs_you'] is True
-    assert 'Betty bug' in row['action']
+    assert row['needs_you'] is False
+    assert 'tap' not in row['action'].lower() or 'do not tap' in row['action'].lower()
+    assert row['action_url'] == ''
 
 
 def test_classify_waiting_before_send_time():
@@ -229,7 +249,8 @@ def test_classify_missing_send_after_window():
                               digest_time='07:00', name='Lauren')])
     row = oneshot_qa.classify_account(db, 'lcfreeman@gmail.com', now=NOW)
     assert row['status'] == 'missing_send'
-    assert row['needs_you'] is True
+    assert row['needs_you'] is False
+    assert 'retry' in row['action'].lower()
 
 
 def test_classify_failed_job():
@@ -243,8 +264,9 @@ def test_classify_failed_job():
     )
     row = oneshot_qa.classify_account(db, 'meg.murphy07@gmail.com', now=NOW)
     assert row['status'] == 'failed'
-    assert row['needs_you'] is True
+    assert row['needs_you'] is False
     assert 'Anthropic 529' in row['action']
+    assert 'retry' in row['action'].lower()
 
 
 def test_classify_inactive_is_not_needs_you():
@@ -273,7 +295,8 @@ def test_build_report_clean(monkeypatch):
         roster=['alixgrosbard@gmail.com', 'bettyojones@gmail.com'])
     assert '2 of 2 sent' in subject
     assert 'Nothing needs you' in text
-    assert 'Hid 2 junk rows' in text
+    assert 'Hid 2 rows' in text
+    assert 'junk' not in text.lower()
     assert 'NEEDS YOU' not in text
     assert 'Betty' in text
     assert '<html' in html
