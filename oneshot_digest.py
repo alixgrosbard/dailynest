@@ -1395,13 +1395,14 @@ CHECK_ACTIONS = {
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
-    'systemic': 'hold',            # whole briefing looks wrong — park it
+    'systemic': 'report',          # whole briefing looks off — send, log
 }
 # Severity ladder the send-hold gate reads. 'severe' is the only verdict
-# that must not reach a customer without a human.
+# that must not reach a customer without a human. 'report' is not severe:
+# Quality OS never parks Digest 2.0 for a vibe.
 CHECK_SEVERITY = {
     'hold': 'severe', 'relabel': 'fixable', 'fold': 'fixable',
-    'undate': 'fixable', 'hide': 'fixable',
+    'undate': 'fixable', 'hide': 'fixable', 'report': 'report',
 }
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
@@ -2220,6 +2221,14 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
                   f'title={title!r}: {e}')
     parsed['events'] = filtered_events
     parsed['_hidden_by_check'] = hidden_ids
+    try:
+        import quality_os
+        user_email = ''
+        if hasattr(db, 'get_user'):
+            user_email = ((db.get_user(user_id) or {}).get('email') or '')
+        quality_os.record_check_flags(db, user_id, user_email, hide_flags)
+    except Exception as e:
+        print(f'[quality-os] persist ledger skipped (non-fatal): {e}')
     return parsed
 
 

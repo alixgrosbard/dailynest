@@ -24941,6 +24941,24 @@ class DigestSender:
                 # Looking-Ahead sink after the call returns (locals die
                 # with the frame) — stash it. Attr only, output-neutral.
                 self._v2_last_la_row_sink = list(_la_row_sink)
+                # Quality OS brain: decide + record. Does not peel.
+                # Leftover DROP lives in leftover-fit (PR 68). Fail-open.
+                try:
+                    import quality_os as _qos
+                    _today = None
+                    try:
+                        _today = self._v2_now_local().strftime('%Y-%m-%d')
+                    except Exception:
+                        _today = None
+                    _uemail = ''
+                    if self.db and self.user_id and hasattr(self.db, 'get_user'):
+                        _uemail = ((self.db.get_user(self.user_id) or {})
+                                   .get('email') or '')
+                    _qos.note_size_emergency(
+                        self.db, self.user_id, _uemail, html_out,
+                        parsed_data, today_iso=_today)
+                except Exception as _qos_e:
+                    print(f'[quality-os] size note skipped (non-fatal): {_qos_e}')
                 if (not self._coming_up_adaptive_on()
                         and not getattr(self, '_v2_whale_30_pass', False)):
                     # Packed 2.0 briefing: stop around 30 days (Betty
