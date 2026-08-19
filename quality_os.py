@@ -3,18 +3,18 @@
 See the miss, fix the class, send, prove it, remember it.
 Alix is not in the runtime.
 
-This module is the BRAIN, not the peeler:
+This module is the BRAIN. The hands live next to it:
 
   - one policy table (class → action). `systemic` does not hold on 2.0.
   - size emergency decision (drop leftovers if we can; else send oversized).
+  - leftover DROP in DigestSender leftover-fit.
+  - 2.0 never-hold in digest_safety_gate.oneshot_never_holds.
+  - /admin/left-out for recorded hides by reason.
   - ledger on existing digest_quality_events (no new table).
   - honest hide counts (admin_manual is not "the system hid junk").
 
-The leftover DROP itself is DigestSender leftover-fit (PR 68). This
-module decides and records. It never parks a 2.0 letter. A true
-Today/Tomorrow whale that still will not fit is send_oversized, not
-held_digests — Alix does not tap. PR 68 may still park that whale;
-that conflict is named in the design doc.
+A true Today/Tomorrow whale that still will not fit is send_oversized,
+not held_digests. Alix does not tap.
 
 No new env flag. Record is fail-open. Decide is pure.
 
@@ -138,26 +138,27 @@ def is_today_or_tomorrow(item, today_iso):
     return d in (today, today + timedelta(days=1))
 
 
-def count_droppable_leftovers(parsed, today_iso=None):
-    """Count rows the size peeler may drop. Does not drop them.
+def is_droppable_leftover(item, kind, today_iso=None):
+    """One keep rule for the counter and the peeler. Today/Tomorrow
+    stay. Dated Coming Up the model named stays. Conserved leftovers
+    and undated to-dos may drop."""
+    if not isinstance(item, dict):
+        return False
+    if today_iso and is_today_or_tomorrow(item, today_iso):
+        return False
+    if kind == 'action':
+        return bool(item.get('_conserved') or is_undated(item))
+    return bool(item.get('_conserved'))
 
-    Matches PR 68 keep rules: conserved and not today/tomorrow, or an
-    undated to-do. Dated Coming Up the model named stays.
-    """
+
+def count_droppable_leftovers(parsed, today_iso=None):
+    """Count rows the size peeler may drop. Does not drop them."""
     n = 0
     for a in (parsed or {}).get('action_items') or []:
-        if not isinstance(a, dict):
-            continue
-        if today_iso and is_today_or_tomorrow(a, today_iso):
-            continue
-        if a.get('_conserved') or is_undated(a):
+        if is_droppable_leftover(a, 'action', today_iso):
             n += 1
     for e in (parsed or {}).get('events') or []:
-        if not isinstance(e, dict):
-            continue
-        if today_iso and is_today_or_tomorrow(e, today_iso):
-            continue
-        if e.get('_conserved'):
+        if is_droppable_leftover(e, 'event', today_iso):
             n += 1
     return n
 
@@ -258,6 +259,46 @@ def summarize_hides(hidden):
     }
 
 
+def left_out_report(hidden, days=1, email=''):
+    """Admin left-out page payload. Recorded hides only.
+
+    Caller must pass hidden from get_hidden_items_for_user_since(
+    include_marketing=True) so marketing_sender is visible. The
+    customer footer query excludes that reason — do not wrap it
+    blindly. Silent drops (model never minted a row) are not here.
+    """
+    summary = summarize_hides(hidden)
+    items = []
+    for kind, key in (('event', 'events'), ('action', 'actions')):
+        for row in (hidden or {}).get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            items.append({
+                'kind': kind,
+                'title': (row.get('title') or row.get('task') or '')[:200],
+                'child': row.get('child') or '',
+                'date': (row.get('date') or row.get('deadline') or '')[:16],
+                'hidden_reason': (row.get('hidden_reason') or 'unknown'),
+                'source_subject': (row.get('source_subject') or '')[:160],
+            })
+    return {
+        'email': email,
+        'days': days,
+        'recorded_hides_only': True,
+        'silent_drops_unknown': True,
+        'includes_marketing': True,
+        'footer_excludes_marketing': True,
+        'summary': summary,
+        'items': items,
+        'caveat': (
+            'This is recorded hides only. An item the 2.0 briefing never '
+            'mentioned may have no row. The customer footer excludes '
+            'marketing_sender; this page includes it so admin_manual and '
+            'oneshot_check can be split from marketing.'
+        ),
+    }
+
+
 def hid_scoreboard_line(name_to_summary):
     """Plain-English hide line. Empty if nothing to say."""
     machine_bits = []
@@ -352,7 +393,8 @@ def record_check_flags(db, user_id, user_email, flags):
 
 def note_size_emergency(db, user_id, user_email, html_out, parsed,
                         today_iso=None):
-    """Count leftovers, decide, record. Does not peel. Fail-open."""
+    """Count leftovers, decide, record. The peeler in DigestSender
+    executes drop_leftovers. Fail-open."""
     try:
         raw_bytes = len((html_out or '').encode('utf-8'))
     except Exception:

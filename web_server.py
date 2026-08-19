@@ -26426,6 +26426,41 @@ def admin_oneshot_qa():
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
 
 
+@app.route('/admin/left-out')
+def admin_left_out():
+    """Quality OS: recorded hides by reason. Read-only.
+
+    /admin/left-out?key=...&user=EMAIL&days=N
+    Includes marketing_sender (the footer query does not). Says on
+    the page that this is recorded hides only — not everything 2.0
+    declined.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('user') or '').strip().lower()
+    if not email or email == 'all':
+        return {
+            'error': 'pass user=<email>. Fleet roll-up is not in this slice.',
+        }, 400
+    try:
+        days = max(1, min(int(request.args.get('days') or 2), 30))
+    except (TypeError, ValueError):
+        days = 2
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': 'user not found'}, 404
+    from datetime import datetime, timedelta, timezone
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+        '%Y-%m-%dT%H:%M:%S')
+    hidden = db.get_hidden_items_for_user_since(
+        user['id'], since, include_marketing=True)
+    import quality_os
+    return quality_os.left_out_report(hidden, days=days, email=email), 200
+
+
 @app.route('/admin/forget-emails')
 def admin_forget_processed_emails():
     """B-21: delete processed_emails rows so the next scheduled scan

@@ -96,6 +96,28 @@ def test_summarize_hides_splits_machine_from_hand():
     assert summary['silent_drops_unknown'] is True
 
 
+def test_left_out_report_is_recorded_hides_only():
+    hidden = {
+        'events': [{'title': 'Gala', 'child': 'Family',
+                    'hidden_reason': 'oneshot_check'}],
+        'actions': [
+            {'task': 'Old packet', 'child': 'Mary',
+             'hidden_reason': 'admin_manual'},
+            {'task': 'Sale', 'child': '',
+             'hidden_reason': 'marketing_sender'},
+        ],
+    }
+    report = quality_os.left_out_report(hidden, days=2, email='a@b.com')
+    assert report['recorded_hides_only'] is True
+    assert report['includes_marketing'] is True
+    assert report['summary']['hand'] == 1
+    assert report['summary']['by_reason']['marketing_sender'] == 1
+    assert report['summary']['by_reason']['admin_manual'] == 1
+    assert any(i['hidden_reason'] == 'marketing_sender'
+               for i in report['items'])
+    assert 'recorded hides only' in report['caveat'].lower()
+
+
 def test_hid_scoreboard_does_not_call_hand_hides_junk():
     lines = quality_os.hid_scoreboard_line([
         ('Betty', {'machine': 1, 'hand': 81}),

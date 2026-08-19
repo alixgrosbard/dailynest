@@ -349,10 +349,16 @@ def _user_on_oneshot_live(user_email=None) -> bool:
 def betty_class_sends_for(user_email=None) -> bool:
     """Duplicate-row / slightly-fat findings SEND instead of holding.
     True when AI_REVIEW_REPLACES_HOLD is on (fleet look-and-fix) OR
-    this account is on the 2.0 live path (Betty 2026-08-17 / 2026-08-19).
-    A clipped / truncated-hero / empty letter still holds."""
+    this account is on the 2.0 live path (Betty 2026-08-17 / 2026-08-19)."""
     return (ai_review_replaces_hold_enabled()
             or _user_on_oneshot_live(user_email))
+
+
+def oneshot_never_holds(user_email=None) -> bool:
+    """Digest 2.0: fix what we can and SEND. Never park for a founder
+    tap. Quality OS SOP: 2.0 never waits. 1.0 still holds a truly
+    broken letter."""
+    return _user_on_oneshot_live(user_email)
 
 
 def skip_manual_review_park(user_email=None) -> bool:
@@ -889,13 +895,14 @@ def _leftover_parks_for_review(f):
         return False
 
 
-def strip_calm_lede(parsed_data):
+def strip_calm_lede(parsed_data, force=False):
     """Take calm sentences out of parsed_data['summary'] so the real
     render does not say "enjoy the downtime" over a due-today money
     row. Returns True when the remaining summary does not claim quiet
     (empty is fine — the v2 fallback writes a factual line). Flag-
-    gated; never raises. The Betty fix: strip and send, do not park."""
-    if not ai_review_replaces_hold_enabled():
+    gated unless force=True (2.0 janitor). Never raises. The Betty
+    fix: strip and send, do not park."""
+    if not force and not ai_review_replaces_hold_enabled():
         return False
     try:
         if not isinstance(parsed_data, dict):
@@ -917,13 +924,13 @@ def strip_calm_lede(parsed_data):
         return False
 
 
-def lede_contradicts_urgent(digest_text, parsed_data, today=None):
+def lede_contradicts_urgent(digest_text, parsed_data, today=None, force=False):
     """True when the opening says the day is quiet AND a remaining
     row is money or due today/tomorrow. The Betty floor: do not send
     "enjoy the downtime" over a $100 cancel due today. Flag-gated
-    (AI_REVIEW_REPLACES_HOLD); never raises. Caller strips; a failed
-    strip still sends (the waiting room is cut)."""
-    if not ai_review_replaces_hold_enabled():
+    (AI_REVIEW_REPLACES_HOLD) unless force=True (2.0 janitor). Never
+    raises. Caller strips; a failed strip still sends."""
+    if not force and not ai_review_replaces_hold_enabled():
         return False
     try:
         opening = ((digest_text or '')[:1000]
@@ -2318,6 +2325,32 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                               f'({f.check_id}) user={user_email or user_id}')
         except Exception as e:
             print(f'[safety-gate] wall-hold escalation failed open: {e}')
+        # Quality OS: Digest 2.0 never parks. Hide/fold/strip already
+        # ran. Leftover peel already ran. A Today/Tomorrow whale sends
+        # oversized. 1.0 still holds a truly broken letter.
+        if oneshot_never_holds(user_email):
+            if hold_findings or catastrophic or major or alerts:
+                print(f'[safety-gate] 2.0 fix-and-send — sending despite '
+                      f'{[f.check_id for f in (hold_findings or findings)]} '
+                      f'for {user_email or user_id}')
+                try:
+                    for f in (hold_findings or findings or []):
+                        db.log_quality_event(
+                            user_id=user_id, user_email=user_email,
+                            kind='flagged', detail=f.check_id,
+                            severity=f.severity)
+                except Exception:
+                    pass
+            try:
+                open_hold = db.get_open_hold_for_user(user_id) if db else None
+                if open_hold:
+                    db.update_held_digest_status(
+                        open_hold['id'], 'released_auto')
+                    print(f'[safety-gate] hold_id={open_hold["id"]} '
+                          f'released_auto (2.0 never waits)')
+            except Exception as e:
+                print(f'[safety-gate] 2.0 hold release skipped: {e}')
+            return result
         if hold_findings and not is_exempt(user_email):
             # Trend data (always-on, append-only, founder-invisible): a real-
             # customer HOLD is a 'held' event. The real-time founder PAGE is in

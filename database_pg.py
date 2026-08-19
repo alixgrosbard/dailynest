@@ -10965,11 +10965,17 @@ class PostgresDatabase:
             print(f"[DB] mass_unhide_topic_rematch failed: {e}")
         return res
 
-    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str,
+                                        include_marketing: bool = False) -> dict:
         # Same asymmetry as the SQLite backend, via the SHARED fragment helper
         # so the two cannot drift on which hides stay recoverable:
         # MARKETING_EVENTS_IN_HIDDEN_FOOTER drops the exclusion for EVENTS only.
+        # include_marketing=True is the admin left-out audit (every reason).
         out = {'events': [], 'actions': []}
+        event_mkt = ('' if include_marketing
+                     else _hidden_footer_marketing_sql('event'))
+        action_mkt = ('' if include_marketing
+                      else "AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')")
         try:
             with self._connection() as conn:
                 cursor = self._dict_cursor(conn)
@@ -10982,7 +10988,7 @@ class PostgresDatabase:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= %s
                          AND dismissed_at IS NULL
-                         {_hidden_footer_marketing_sql('event')}
+                         {event_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -11000,9 +11006,10 @@ class PostgresDatabase:
                         'gmail_id': row['source_email_id'],
                         'description': row['description'],
                     })
-                # ACTIONS: exclusion stays in BOTH flag states (see database.py).
+                # ACTIONS: exclusion stays in BOTH flag states for the
+                # customer footer. Admin audit opts in.
                 cursor.execute(
-                    """SELECT item_id, task, deadline, child_name, item_type,
+                    f"""SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id
                        FROM action_items
@@ -11010,7 +11017,7 @@ class PostgresDatabase:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= %s
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {action_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )

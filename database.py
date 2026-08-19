@@ -12388,7 +12388,8 @@ class Database:
             print(f"[DB] repair_availability_actionable failed: {e}")
             return False
 
-    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str) -> dict:
+    def get_hidden_items_for_user_since(self, user_id: str, since_iso: str,
+                                        include_marketing: bool = False) -> dict:
         """Return all hidden items (events + actions) for this user
         whose hidden_at is >= since_iso. Used by the digest's "We hid
         the following items..." footer to show what got filtered in
@@ -12400,9 +12401,14 @@ class Database:
 
         marketing_sender hides are excluded from the ACTIONS query always, and
         from the EVENTS query unless MARKETING_EVENTS_IN_HIDDEN_FOOTER is on
-        (see _marketing_events_in_hidden_footer_enabled).
+        (see _marketing_events_in_hidden_footer_enabled), unless
+        include_marketing=True (admin left-out audit — every reason).
         """
         out = {'events': [], 'actions': []}
+        event_mkt = ('' if include_marketing
+                     else _hidden_footer_marketing_sql('event'))
+        action_mkt = ('' if include_marketing
+                      else "AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')")
         try:
             with self._connection() as conn:
                 conn.row_factory = sqlite3.Row
@@ -12416,7 +12422,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
-                         {_hidden_footer_marketing_sql('event')}
+                         {event_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )
@@ -12435,11 +12441,9 @@ class Database:
                         'description': row['description'],
                     })
                 # ACTIONS: the marketing_sender exclusion stays in BOTH flag
-                # states, deliberately. B-19's "bulk mail re-sends by nature"
-                # still holds for to-dos, and the founder filters to-dos
-                # tighter than events on purpose.
+                # states for the customer footer. Admin audit opts in.
                 cursor.execute(
-                    """SELECT item_id, task, deadline, child_name, item_type,
+                    f"""SELECT item_id, task, deadline, child_name, item_type,
                               hidden_at, hidden_reason, source_subject,
                               source_email_id
                        FROM action_items
@@ -12447,7 +12451,7 @@ class Database:
                          AND hidden_at IS NOT NULL
                          AND hidden_at >= ?
                          AND dismissed_at IS NULL
-                         AND (hidden_reason IS NULL OR hidden_reason != 'marketing_sender')
+                         {action_mkt}
                        ORDER BY hidden_at DESC""",
                     (user_id, since_iso),
                 )

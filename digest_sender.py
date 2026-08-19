@@ -18557,6 +18557,113 @@ class DigestSender:
             print(f"[oneshot] whale-30 skipped (non-fatal): {e}")
             return html_out
 
+    def _v2_oneshot_leftover_fit_if_needed(self, html_out, parsed_data,
+                                           email_count):
+        """Quality OS size emergency: drop leftover catalog to-dos and
+        re-render once so a fat 2.0 letter leaves the same morning.
+
+        Live 2.0 only. Shadows stay untrimmed. Today/Tomorrow stay.
+        Dated Coming Up the model named stay. Dropped leftovers are
+        Hidden-footer recoverable (reason oneshot_leftover_fit).
+        Fail-open. See quality_os.decide_size_emergency."""
+        orig_actions = orig_events = None
+        saved = {}
+        try:
+            if not getattr(self, '_oneshot_path', False):
+                return html_out
+            if getattr(self, '_oneshot_read_only', False):
+                return html_out
+            if getattr(self, '_v2_leftover_fit_mode', False):
+                return html_out
+            import quality_os
+            today_iso = None
+            try:
+                today_iso = self._v2_now_local().strftime('%Y-%m-%d')
+            except Exception:
+                today_iso = None
+            size = len((html_out or '').encode('utf-8'))
+            leftover_n = quality_os.count_droppable_leftovers(
+                parsed_data, today_iso=today_iso)
+            decision = quality_os.decide_size_emergency(
+                size, leftover_n, ceiling=self.HARD_FIT_CEILING)
+            if decision.get('action') != 'drop_leftovers':
+                return html_out
+            parsed = parsed_data or {}
+            dropped = []
+            slim_actions = []
+            for a in (parsed.get('action_items') or []):
+                if quality_os.is_droppable_leftover(a, 'action', today_iso):
+                    dropped.append(('action', a))
+                else:
+                    slim_actions.append(a)
+            slim_events = []
+            for e in (parsed.get('events') or []):
+                if quality_os.is_droppable_leftover(e, 'event', today_iso):
+                    dropped.append(('event', e))
+                else:
+                    slim_events.append(e)
+            if not dropped:
+                return html_out
+            orig_actions = parsed.get('action_items')
+            orig_events = parsed.get('events')
+            parsed['action_items'] = slim_actions
+            parsed['events'] = slim_events
+            saved = {a: getattr(self, a, None)
+                     for a in self._ADAPTIVE_LEDGER_ATTRS}
+            self._v2_leftover_fit_mode = True
+            try:
+                tight = self._generate_html_v2(parsed, email_count)
+            finally:
+                self._v2_leftover_fit_mode = False
+            if not tight:
+                parsed['action_items'] = orig_actions
+                parsed['events'] = orig_events
+                for a, v in saved.items():
+                    setattr(self, a, v)
+                return html_out
+            tight_size = len(tight.encode('utf-8'))
+            print(f"[oneshot leftover-fit] dropped {len(dropped)} leftover "
+                  f"row(s); before={size} after={tight_size} "
+                  f"(ceiling {self.HARD_FIT_CEILING})")
+            if tight_size >= size:
+                parsed['action_items'] = orig_actions
+                parsed['events'] = orig_events
+                for a, v in saved.items():
+                    setattr(self, a, v)
+                return html_out
+            self._v2_hide_dropped_leftovers(dropped)
+            return tight
+        except Exception as e:
+            self._v2_leftover_fit_mode = False
+            if orig_actions is not None and parsed_data is not None:
+                parsed_data['action_items'] = orig_actions
+                parsed_data['events'] = orig_events
+            for a, v in saved.items():
+                setattr(self, a, v)
+            print(f"[oneshot leftover-fit] skipped (non-fatal): {e}")
+            return html_out
+
+    def _v2_hide_dropped_leftovers(self, dropped):
+        """Make peeled leftovers Hidden-footer recoverable. Fail-open."""
+        if not self.db or not self.user_id:
+            return
+        for kind, item in dropped or []:
+            try:
+                if kind == 'action':
+                    aid = (item.get('_action_id') or item.get('item_id')
+                           or '')
+                    if aid and hasattr(self.db, 'mark_action_hidden'):
+                        self.db.mark_action_hidden(
+                            self.user_id, aid, 'oneshot_leftover_fit')
+                else:
+                    eid = (item.get('event_id') or item.get('_event_id')
+                           or '')
+                    if eid and hasattr(self.db, 'mark_event_hidden'):
+                        self.db.mark_event_hidden(
+                            self.user_id, eid, 'oneshot_leftover_fit')
+            except Exception as e:
+                print(f"[oneshot leftover-fit] hide skipped: {e}")
+
     def _v2_adaptive_coming_up_rerender(self, html_out, parsed_data,
                                         email_count, la_rows=None):
         """ADAPTIVE COMING UP (ADAPTIVE_COMING_UP_ENABLED, 2.0 only,
@@ -24941,8 +25048,7 @@ class DigestSender:
                 # Looking-Ahead sink after the call returns (locals die
                 # with the frame) — stash it. Attr only, output-neutral.
                 self._v2_last_la_row_sink = list(_la_row_sink)
-                # Quality OS brain: decide + record. Does not peel.
-                # Leftover DROP lives in leftover-fit (PR 68). Fail-open.
+                # Quality OS: decide + record, then peel leftovers.
                 try:
                     import quality_os as _qos
                     _today = None
@@ -24959,6 +25065,9 @@ class DigestSender:
                         parsed_data, today_iso=_today)
                 except Exception as _qos_e:
                     print(f'[quality-os] size note skipped (non-fatal): {_qos_e}')
+                # Hands: drop leftovers first, then whale-30.
+                html_out = self._v2_oneshot_leftover_fit_if_needed(
+                    html_out, parsed_data, email_count)
                 if (not self._coming_up_adaptive_on()
                         and not getattr(self, '_v2_whale_30_pass', False)):
                     # Packed 2.0 briefing: stop around 30 days (Betty

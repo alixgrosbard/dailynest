@@ -1,6 +1,8 @@
 # Quality OS — standing operating procedure
 
-**Status:** Slice A in this PR (brain + ledger + honest scoreboard). Peeler is PR 68. Left-out audit is PR 61.
+**Status:** One system. Brain (#69) + fleet cutover (#70) are on main.
+This slice wires the hands: leftover peel, 2.0 never-hold, left-out
+audit. Open PRs 61 / 66 / 68 are the same work, not a second product.
 **Date:** 2026-08-19
 **Job:** DailyNest runs itself the way a three-person quality product team would. Alix is not in the runtime.
 
@@ -114,10 +116,11 @@ New classes enter per SOP #10. Not a flag. A row. Not a founder vote.
 
 | Piece | Owner |
 |---|---|
-| Policy table, size **decision**, leftover **count**, Finding ledger on `digest_quality_events`, `systemic` → `report`, honest hid-by-reason scoreboard | **This PR** |
-| Leftover DROP / re-render (`_v2_oneshot_leftover_fit_if_needed`) | **PR 68** |
-| Make “Left out: N” readable by `hidden_reason`; items the model never minted | **PR 61** |
-| 2.0 never-hold in the safety gate | **PR 66** |
+| Policy table, size decision, leftover count, Finding ledger, `systemic` → `report`, honest hid-by-reason scoreboard | **#69 (on main)** |
+| Fleet cutover grade / promote / park | **#70 (on main)** |
+| Leftover DROP / re-render + recoverable hide | **This slice** (`_v2_oneshot_leftover_fit_if_needed`) |
+| 2.0 never-hold in the safety gate | **This slice** (`oneshot_never_holds`) |
+| `/admin/left-out` recorded hides by reason | **This slice** |
 | New `/admin/quality` cockpit | **Not this PR** (SRE: no new morning page) |
 | New `Finding` table | **Not this PR** (use `digest_quality_events.detail` JSON) |
 | New env flag | **None.** Rollback is revert. |

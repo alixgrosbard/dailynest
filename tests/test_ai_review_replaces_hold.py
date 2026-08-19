@@ -322,15 +322,17 @@ def test_oneshot_lede_strip_does_not_park(monkeypatch):
     assert 'downtime' not in (parsed.get('summary') or '').lower()
 
 
-def test_oneshot_lede_strip_off_does_not_touch(monkeypatch):
+def test_oneshot_lede_strip_runs_without_ai_review_flag(monkeypatch):
+    """2.0 janitor always strips a calm lede over due-today money."""
     import oneshot_digest as od
+    monkeypatch.delenv('AI_REVIEW_REPLACES_HOLD', raising=False)
     parsed = {
         'summary': 'Today looks like a quiet one. Enjoy the downtime!',
         'events': [],
         'action_items': [{'task': 'Fee $100', 'deadline': '2026-08-16'}],
     }
-    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is False
-    assert 'quiet one' in parsed['summary']
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-16') is True
+    assert 'quiet' not in parsed['summary'].lower()
 
 
 def test_oneshot_lede_strip_failed_does_not_hold(monkeypatch):
@@ -1107,15 +1109,14 @@ def test_oneshot_live_title_explosion_sends_without_ai_review_flag(
     assert alerts == []
 
 
-def test_oneshot_live_gmail_clip_still_holds(
+def test_oneshot_live_gmail_clip_sends(
         tmp, monkeypatch, sent_emails):
-    """2.0 still stops a letter that would arrive cut off."""
+    """Quality OS: 2.0 never parks. A clipped letter sends; 1.0 still holds."""
     sends, alerts = sent_emails
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     s, db, uid = _sender_with_real_db(tmp, email='bettyojones@gmail.com')
     monkeypatch.setattr(gate, 'run_checks', lambda html, pd: [_clipped()])
     result = s.generate_and_send(['bettyojones@gmail.com'], _parsed(s), 3)
     assert result is True
-    assert sends == []
-    assert len(db.list_held_digests(status='held', limit=10)) == 1
-    assert alerts and 'HELD a digest' in alerts[0]['subject']
+    assert len(sends) == 1
+    assert db.list_held_digests(status='held', limit=10) == []

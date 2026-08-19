@@ -1700,14 +1700,11 @@ def apply_check_actions(parsed, flags):
 
 def maybe_strip_oneshot_lede(parsed, today_iso=None):
     """2.0 janitor: if the opening says relax over money due today,
-    take that sentence out. Never parks. Flag-gated so OFF is
-    byte-identical. Hidden rows do not count as remaining urgent."""
+    take that sentence out. Never parks. Always on for 2.0 (force).
+    Hidden rows do not count as remaining urgent."""
     try:
         from digest_safety_gate import (
-            ai_review_replaces_hold_enabled, lede_contradicts_urgent,
-            strip_calm_lede)
-        if not ai_review_replaces_hold_enabled():
-            return False
+            lede_contradicts_urgent, strip_calm_lede)
         visible = dict(parsed or {})
         visible['events'] = [e for e in (visible.get('events') or [])
                              if isinstance(e, dict) and not _row_marked_hidden(e)]
@@ -1720,9 +1717,10 @@ def maybe_strip_oneshot_lede(parsed, today_iso=None):
             a for a in (visible.get('items_to_bring') or [])
             if isinstance(a, dict) and not _row_marked_hidden(a)]
         summary = (parsed or {}).get('summary') or ''
-        if not lede_contradicts_urgent(summary, visible, today=today_iso):
+        if not lede_contradicts_urgent(summary, visible, today=today_iso,
+                                       force=True):
             return False
-        ok = strip_calm_lede(parsed)
+        ok = strip_calm_lede(parsed, force=True)
         print('[oneshot] lede strip %s — sending' % (
             'ok' if ok else 'failed, sending anyway'))
         return ok
