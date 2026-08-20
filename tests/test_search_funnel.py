@@ -6,6 +6,7 @@ Google, card-required visible before OAuth, /pricing is a real page, and
 the purchase conversion still fires only after Stripe confirms.
 """
 import os
+import re
 
 import pytest
 
@@ -293,9 +294,11 @@ class TestAndroidStartEscape:
         html = _body(client.get('/start', headers={'User-Agent': INSTAGRAM_ANDROID}))
         assert 'name="email"' in html
         assert 'id="inapp-escape-btn"' in html
-        assert 'intent://' in html
-        assert 'dailynest.io/start' in html
-        assert 'dailynest.io/auth/login' not in html
+        m = re.search(r'href="(intent://[^"]+)"', html)
+        assert m, 'Android /start must render the external-browser intent'
+        href = m.group(1).replace('&amp;', '&')
+        assert '/start' in href
+        assert '/auth/login' not in href
 
     def test_android_inapp_login_escape_still_targets_login(
             self, client, monkeypatch):
@@ -305,7 +308,10 @@ class TestAndroidStartEscape:
         html = _body(client.get(
             '/auth/login', headers={'User-Agent': INSTAGRAM_ANDROID}))
         assert 'id="inapp-escape-btn"' in html
-        assert 'dailynest.io/auth/login' in html
+        m = re.search(r'href="(intent://[^"]+)"', html)
+        assert m, 'Android /auth/login must still render the escape intent'
+        href = m.group(1).replace('&amp;', '&')
+        assert '/auth/login' in href
         assert 'Continue with Google' not in html
         assert 'Email me a link instead' in html
 
