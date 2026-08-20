@@ -111,9 +111,11 @@ def test_flag_on_instagram_ios_gets_the_escape(client, monkeypatch):
     reason = _card_text(body, 'inapp-escape-reason')
     assert reason
     assert 'Instagram' in reason
-    # The Google button survives, de-emphasised, never removed.
-    assert 'google-btn google-btn-quiet' in body
-    assert 'Continue with Google' in body
+    # The Google button is hidden in Instagram/Facebook: /auth/google
+    # immediately 302s back to /start, which is a loop. Email-link is
+    # the path.
+    assert 'Continue with Google' not in body
+    assert 'Email me a link instead' in body
     # The instructions carry Instagram's own menu wording, not Safari's.
     assert 'then Open in external browser.' in body
     assert 'Open in Safari' not in body
@@ -210,9 +212,9 @@ def test_sms_flag_off_leaves_the_browser_button_primary(client, monkeypatch):
     # form here to send one. (Whether the promise line renders at all is
     # the separate guard below; this is about what it can't point at.)
     assert 'text' not in _card_text(body, 'inapp-escape-promise').lower()
-    # Google still there, still quiet.
-    assert 'google-btn google-btn-quiet' in body
-    assert 'Continue with Google' in body
+    # No Google button in-app (it loops back to /start). Email-link instead.
+    assert 'Continue with Google' not in body
+    assert 'Email me a link instead' in body
 
 
 def test_sms_flag_off_on_ios_makes_the_instructions_the_only_action(
@@ -230,8 +232,8 @@ def test_sms_flag_off_on_ios_makes_the_instructions_the_only_action(
     assert 'class="inapp-escape-help"' not in body
     assert 'Text me the sign-in link' not in body
     assert 'Or open it here yourself.' not in body
-    assert 'google-btn google-btn-quiet' in body
-    assert 'Continue with Google' in body
+    assert 'Continue with Google' not in body
+    assert 'Email me a link instead' in body
     # ONE DIRECTIVE ON THE CARD, which is what the old `count('one tap')
     # == 1` assertion was reaching for. The screen the founder called
     # embarrassing had a reason line, a promise line and a three-sentence
@@ -307,8 +309,10 @@ def test_escape_renders_before_the_headline(client, path, headline):
     assert MARKER_MARKUP in body
     assert body.index(MARKER_MARKUP) < body.index(headline)
     # And above the permissions paragraph / privacy note too, since those
-    # were the other things doing the pushing.
-    assert body.index(MARKER_MARKUP) < body.index('Continue with Google')
+    # were the other things doing the pushing. Google is hidden in-app;
+    # the email-link is the remaining CTA.
+    assert 'Continue with Google' not in body
+    assert body.index(MARKER_MARKUP) < body.index('Email me a link instead')
 
 
 # --------------------------------------- the retired compose-sheet escape

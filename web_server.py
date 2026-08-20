@@ -2757,20 +2757,25 @@ def _inapp_carry_params(app_name, is_returning):
         referral_code=ref_code)
 
 
-def _inapp_handoff_url(app_name, is_returning):
-    """The URL the BUTTON points at: /auth/login in her real browser,
-    carrying the pre-auth session as query params. Returns None if it
-    can't be built.
+def _inapp_handoff_url(app_name, is_returning, endpoint='auth_login'):
+    """The URL the BUTTON points at in her real browser, carrying the
+    pre-auth session as query params. Returns None if it can't be built.
+
+    From /auth/login this is /auth/login. From the Instagram/Facebook
+    /start email form this is /start — they were already on the email
+    door, so Android "Open in external browser" must not dump them on
+    the Google login screen. Desktop /start then 302s to Google, which
+    is the right next step once they are out of the webview.
 
     NOT a credential. It bypasses nothing — she still does Google OAuth
-    on arrival.
+    on arrival (or types her email on /start).
 
     The SMS path does NOT use this. It carries an opaque token instead,
     because this URL's query string is chosen by the sender and the SMS
     variant is read as prose by the recipient. See _inapp_sms_url.
     """
     try:
-        return url_for('auth_login', _external=True, _scheme='https',
+        return url_for(endpoint, _external=True, _scheme='https',
                        **_inapp_carry_params(app_name, is_returning))
     except Exception as e:
         print(f"[inapp] handoff url build failed (non-fatal): {e}")
@@ -2802,10 +2807,12 @@ def _inapp_sms_url(app_name, is_returning):
         return None
 
 
-def _inapp_login_treatment(is_returning):
+def _inapp_login_treatment(is_returning, escape_endpoint='auth_login'):
     """Build the escape-hatch context for the sign-in screen, or None.
 
     None means render exactly what we rendered before this existed.
+    escape_endpoint is the Flask endpoint the Android/external-browser
+    button should open. /start must keep them on /start.
     """
     preview = (request.args.get('inapp') or '').strip().lower()
     if preview in ('1', 'true', 'yes', 'ios'):
@@ -2824,7 +2831,8 @@ def _inapp_login_treatment(is_returning):
     # The referral cookie is httponly and scoped to .dailynest.io, so
     # Safari cannot see it. Convert the id back to its signed code for
     # the trip; only a valid code grants credit on the other side.
-    target = _inapp_handoff_url(result.app_name, is_returning)
+    target = _inapp_handoff_url(result.app_name, is_returning,
+                               endpoint=escape_endpoint)
     if target is None:
         return None
 
@@ -3028,20 +3036,24 @@ def auth_login():
     the default annual one. Anything else (annual, missing, garbage) is
     ignored — the checkout helper falls back to the annual default.
 
-    Returning-user detection: when this page is reached via
-    @login_required or @onboarding_required redirecting from a protected
-    route, OR when the dn_authed cookie is present (set on every
-    successful auth callback with a 1-year max-age), render the
+    Returning-user detection: the dn_authed cookie (set on every
+    successful auth callback with a 1-year max-age), a valid remember
+    cookie, or the in-app handoff's carried returning hint. Render the
     streamlined "Welcome back" copy instead of the full first-time-user
     pitch about Gmail access and the 30-day trial.
 
-    Why: Safari ITP can evict the Flask session cookie after ~7 days,
-    silently logging the user out. When that happens mid-flow (e.g. a
-    customer of several weeks clicks "Add to your briefing" on the
-    recipients page), the first-time-user copy ("Connect your Gmail to
-    get started") reads as "DailyNest is asking authorization for the
-    person I'm trying to add as a recipient." Customer-reported bug
-    from Jordan Kafenbaum, 2026-05-05.
+    session['next'] is NOT a returning-user signal. login_required
+    stashes it for every logged-out hit to a protected page, including a
+    first-time visitor opening /onboard. That used to greet new parents
+    with "You've been signed out."
+
+    Why the cookies still matter: Safari ITP can evict the Flask session
+    cookie after ~7 days, silently logging the user out. When that
+    happens mid-flow (e.g. a customer of several weeks clicks "Add to
+    your briefing" on the recipients page), the first-time-user copy
+    ("Connect your Gmail to get started") reads as "DailyNest is asking
+    authorization for the person I'm trying to add as a recipient."
+    Customer-reported bug from Jordan Kafenbaum, 2026-05-05.
     """
     plan_choice = (request.args.get('plan') or '').strip().lower()
     cadence_choice = (request.args.get('cadence') or '').strip().lower()
@@ -3083,8 +3095,7 @@ def auth_login():
         return redirect(url_for('auth_google', prompt='none'))
 
     is_returning = (
-        bool(session.get('next'))
-        or has_dn_authed
+        has_dn_authed
         or has_remember
         # Carried across the handoff: dn_authed and the remember cookie
         # live in the webview's cookie jar, so without this a six-month
@@ -3095,16 +3106,21 @@ def auth_login():
         or (_inapp_args.get(inapp_browser.RETURNING_PARAM) or '') == '1'
     )
     inapp = _inapp_login_treatment(is_returning)
-    # Instagram/Facebook first-time: show the email-link even when
-    # INAPP_BROWSER_HANDOFF is off (that flag only renders the Safari
-    # escape banner). Search CTAs never land here; Sign in can.
-    meta_email_signup = (not is_returning) and _wants_email_first_signup()
+    # Instagram/Facebook: Google in this webview 302s straight back to
+    # /start, which is a loop. Hide that button. The email form on
+    # /start is the path; keep "Email me a link instead." The inapp
+    # treatment also covers the ?inapp= preview so the founder sees
+    # the same screen.
+    hide_google_button = _wants_email_first_signup() or bool(inapp)
+    meta_email_signup = hide_google_button
     if inapp is None and not _inapp_cookies:
         return render_template('login.html', is_returning=is_returning,
-                               meta_email_signup=meta_email_signup)
+                               meta_email_signup=meta_email_signup,
+                               hide_google_button=hide_google_button)
     resp = make_response(
         render_template('login.html', is_returning=is_returning, inapp=inapp,
-                        meta_email_signup=meta_email_signup))
+                        meta_email_signup=meta_email_signup,
+                        hide_google_button=hide_google_button))
     for name, value in _inapp_cookies:
         resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
                         httponly=True, secure=True, samesite='Lax',
@@ -7902,7 +7918,10 @@ def _mail_connect_link(user: dict, ip: str, reason: str) -> bool:
 def _render_signup_start(**kw):
     """The email-first screen, with the in-app escape banner when it applies."""
     kw.setdefault('copy', signup_link)
-    kw.setdefault('inapp', _inapp_login_treatment(False))
+    # Escape from THIS page must reopen /start, not /auth/login. They
+    # were already on the email form.
+    kw.setdefault('inapp', _inapp_login_treatment(
+        False, escape_endpoint='signup_start'))
     return render_template('signup/start.html', **kw)
 
 
@@ -9508,9 +9527,23 @@ def billing_success():
     session['fb_events'] = ['CompleteRegistration', start_trial_event]
     # Google Ads purchase: Stripe just confirmed. This route redirects, so
     # the conversion fires on the dashboard page that actually loads — not
-    # on the checkout button click.
+    # on the checkout button click, and not on refresh (session queue is
+    # popped once). Label: AW-17802871319/YTIxCLPox58cEJeEialC
+    # (templates/base.html send_to, ev == 'purchase').
     _queue_gads_event('purchase')
     return redirect(url_for('dashboard', first_digest='1'))
+
+
+@app.route('/billing')
+@app.route('/billing/')
+def billing_index():
+    """Ads and old links hit /billing. The real pages are
+    /billing/setup-required and /billing/success. Do not 404 this URL.
+
+    302 to setup-required; login_required on that route then sends a
+    logged-out visitor to sign in.
+    """
+    return redirect(url_for('billing_setup_required'))
 
 
 @app.route('/billing/setup-required')

@@ -203,6 +203,15 @@ def test_android_escape_is_browsable_intent_with_fallback():
     assert 'S.browser_fallback_url=https%3A%2F%2Fdailynest.io' in u
 
 
+def test_android_escape_can_target_start():
+    """From the /start email form, the intent must reopen /start, not
+    dump them on /auth/login. escape_url wraps whatever https URL it is
+    given; this pins that /start survives that wrap."""
+    u = ib.escape_url('https://dailynest.io/start?dnh=1&hg=Instagram', 'android')
+    assert u.startswith('intent://dailynest.io/start?dnh=1&hg=Instagram#Intent')
+    assert '/auth/login' not in u
+
+
 def test_unknown_platform_gets_no_button():
     assert ib.escape_url('https://dailynest.io/auth/login', '') is None
     assert ib.escape_url('https://dailynest.io/auth/login', 'windows') is None
