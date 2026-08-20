@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+
+{% block title %}School and camp emails, one daily schedule | DailyNest{% endblock %}
+
+{% block meta_description %}Not a family calendar app. DailyNest reads school, camp, and after-school emails and sends one short briefing each morning. Connect Gmail in about 3 minutes. 30 days free.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/kids-schedule{% endblock %}
+
+{% block og_title %}School and camp emails, one daily schedule.{% endblock %}
+{% block og_description %}DailyNest reads the emails you already get and sends one briefing each morning. No typing. 30 days free.{% endblock %}
+{% block og_url %}https://dailynest.io/kids-schedule{% endblock %}
+
+{% block twitter_title %}School and camp emails, one daily schedule.{% endblock %}
+{% block twitter_description %}DailyNest reads school, camp, and after-school email and sends one briefing each morning.{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Kids schedule from school and camp email",
+    "url": "https://dailynest.io/kids-schedule",
+    "description": "DailyNest reads school, camp, and after-school emails and sends one daily briefing for parents.",
+    "isPartOf": {
+        "@type": "WebSite",
+        "name": "DailyNest",
+        "url": "https://dailynest.io"
+    }
+}
+</script>
+{% endblock %}
+
+{% block extra_head %}
+<style>
+{% include "_ad_lp_styles.html" %}
+</style>
+{% endblock %}
+
+{% block full_width %}
+{% if not session.user_id %}
+<div class="adlp-nav">
+    <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
+    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day trial</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="adlp-wrap">
+    <section class="adlp-hero">
+        <div class="adlp-eyebrow">Kids' schedules</div>
+        <h1>School and camp emails. <em>One daily schedule.</em></h1>
+        <p class="lede">Not another family calendar app. DailyNest reads the emails you already get from school, camp, and after-school, and sends one short briefing each morning.</p>
+    </section>
+
+    <section class="adlp-section">
+        <h2>The morning pile <em>is the problem.</em></h2>
+        <p>Picture day. Early dismissal. After-school pickup change. The form due Friday. They all arrive as email. A calendar you type into waits for you to copy them over, every time.</p>
+        <p>DailyNest connects Gmail in about 3 minutes, read-only, and pulls those dates out for you. You read one briefing with coffee. Add a co-parent so they see the same week without a second login.</p>
+    </section>
+
+    <div class="adlp-grid">
+        <div class="adlp-card">
+            <h3>School, camp, after-school</h3>
+            <p>Teacher threads, camp packets, sports updates, doctor reminders. One briefing, not forty tabs.</p>
+        </div>
+        <div class="adlp-card">
+            <h3>Nothing to type</h3>
+            <p>No forwarding. No snapping flyers as the main job. Connect Gmail once and the briefing keeps coming.</p>
+        </div>
+        <div class="adlp-card">
+            <h3>About 3 minutes</h3>
+            <p>Connect Gmail, tell us the kids' names, pick a morning time. First briefing is on its way the same day.</p>
+        </div>
+        <div class="adlp-card">
+            <h3>Share the week</h3>
+            <p>Partner, sitter, grandparent. Same briefing. They don't have to learn an app.</p>
+        </div>
+    </div>
+
+    <section class="adlp-cta">
+        <h2>See tomorrow's schedule <em>in your inbox.</em></h2>
+        <p>30 days free. Then one plan covers every kid and both parents.</p>
+        <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day trial</a>
+        <p class="micro">{% if card_free_on %}30 days free. Cancel anytime.{% else %}30 days free. Card required. You won't be charged until the trial ends.{% endif %} <a href="{{ url_for('pricing') }}">See pricing</a></p>
+    </section>
+
+    <p class="adlp-foot">
+        Questions? <a href="{{ url_for('faq') }}">Read the FAQ</a>
+        or email <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>.
+    </p>
+</div>
+{% endblock %}

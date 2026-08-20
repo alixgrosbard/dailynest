@@ -13179,6 +13179,8 @@ _SITEMAP_STATIC_URLS = [
     ('/about', '0.7', 'monthly'),
     ('/faq', '0.7', 'monthly'),
     ('/pricing', '0.8', 'monthly'),
+    ('/family-calendar', '0.8', 'monthly'),
+    ('/kids-schedule', '0.8', 'monthly'),
     ('/blog', '0.8', 'weekly'),
     ('/for-busy-parents', '0.8', 'monthly'),
     ('/sample-digest', '0.7', 'monthly'),
@@ -42261,6 +42263,45 @@ def switch_maple():
     beyond the ad copy itself pointing here.
     """
     return render_template('switch_maple.html')
+
+
+def _paid_search_landing(landing_path, template):
+    """Unauthed ad landing. Logged-in customers skip the pitch."""
+    if 'user_id' in session:
+        try:
+            db = Database()
+            user = db.get_user(session['user_id'])
+            if user and user.get('onboarding_complete'):
+                return redirect(url_for('dashboard'))
+            elif user:
+                return redirect(url_for('onboard'))
+        except Exception:
+            session.clear()
+    ref = request.args.get('ref')
+    if ref:
+        session['referrer_id'] = ref
+    _capture_attribution(landing_path=landing_path)
+    return render_template(template)
+
+
+@app.route('/family-calendar')
+@app.route('/skylight')
+def family_calendar():
+    """Paid Search: Alternatives + Skylight. Canonical is /family-calendar
+    so an ad display URL need not say Skylight. /skylight is the same page
+    if a campaign wants that scent in the address bar.
+    """
+    path = request.path if request.path in ('/family-calendar', '/skylight') else '/family-calendar'
+    return _paid_search_landing(path, 'family_calendar.html')
+
+
+@app.route('/kids-schedule')
+def kids_schedule():
+    """Paid Search: Problem-aware (kids schedule / morning / after-school).
+
+    Not a family-calendar pitch. School and camp email into one briefing.
+    """
+    return _paid_search_landing('/kids-schedule', 'kids_schedule.html')
 
 
 @app.route('/v2')

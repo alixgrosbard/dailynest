@@ -157,3 +157,55 @@ class TestAdsConversionsStayOnSuccess:
             "elif not result['onboarding_complete']:")[0]
         assert "_queue_gads_event('lead')" in oauth
         assert "_queue_gads_event('purchase')" not in oauth
+
+
+class TestAdLandings:
+    """Calendar shoppers and 'kids schedule' clicks need their own pages.
+    Homepage scent is 'every school email, one daily summary.'"""
+
+    def test_family_calendar_leads_with_the_wall_calendar(self, client):
+        html = _body(client.get('/family-calendar', headers={'User-Agent': CHROME}))
+        assert 'Skylight' in html
+        assert '$299' in html
+        assert "You're still the one typing" in html
+        assert 'Every school email' not in html
+        assert CARD_LINE in html
+        assert 'href="/auth/login"' in html
+        assert 'href="/pricing"' in html
+        assert 'href="/start"' not in html
+
+    def test_skylight_url_is_the_same_page(self, client):
+        html = _body(client.get('/skylight', headers={'User-Agent': CHROME}))
+        assert 'Skylight' in html
+        assert '$299' in html
+        assert CARD_LINE in html
+        assert 'https://dailynest.io/family-calendar' in html
+
+    def test_kids_schedule_is_not_a_calendar_app_pitch(self, client):
+        html = _body(client.get('/kids-schedule', headers={'User-Agent': CHROME}))
+        assert 'One daily schedule' in html
+        assert 'Not another family calendar app' in html
+        assert 'Skylight' not in html
+        assert 'Every school email' not in html
+        assert CARD_LINE in html
+        assert 'href="/auth/login"' in html
+        assert 'href="/pricing"' in html
+        assert 'href="/start"' not in html
+
+    def test_instagram_still_gets_the_email_door(self, client):
+        for path in ('/family-calendar', '/kids-schedule'):
+            html = _body(client.get(path, headers={'User-Agent': INSTAGRAM_IOS}))
+            assert 'href="/start"' in html, path
+            assert CARD_LINE in html, path
+
+    def test_skylight_stashes_its_own_landing_path(self, client):
+        with client:
+            client.get('/skylight')
+            from flask import session
+            assert session.get('landing_path') == '/skylight'
+
+    def test_sitemap_lists_canonical_ad_pages_not_the_alias(self, client):
+        xml = _body(client.get('/sitemap.xml'))
+        assert 'https://dailynest.io/family-calendar' in xml
+        assert 'https://dailynest.io/kids-schedule' in xml
+        assert 'https://dailynest.io/skylight' not in xml

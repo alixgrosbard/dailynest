@@ -59,6 +59,8 @@ FLAG_GATED_SURFACES = [
     'login.html',
     os.path.join('signup', 'start.html'),
     'pricing.html',
+    'family_calendar.html',
+    'kids_schedule.html',
     # onboard/schedule.html carried the card_free_on plan/payment branches
     # until the 2026-08-03 two-screen split moved them onto onboard/plan.html
     # (the actual last onboarding screen now). schedule.html no longer reads
@@ -224,12 +226,13 @@ class TestCardFreeCopy(unittest.TestCase):
         """If someone later "simplifies" this by deleting the conditionals, the
         copy stops tracking the flag and this suite goes quiet. Pin the mechanism.
 
-        login.html, signup/start.html, and pricing.html were moved back
-        onto the flag-gated list 2026-08-20 so Search visitors see
+        login.html, signup/start.html, pricing.html, and the paid-search
+        landings were moved onto the flag-gated list so Search visitors see
         "Card required" before OAuth, while a card-free flip cannot lie.
         """
         for name in ('faq.html', 'terms.html', 'login.html',
-                     os.path.join('signup', 'start.html'), 'pricing.html'):
+                     os.path.join('signup', 'start.html'), 'pricing.html',
+                     'family_calendar.html', 'kids_schedule.html'):
             self.assertIn('card_free_on', _read(name),
                           f'{name} no longer reads the flag')
 

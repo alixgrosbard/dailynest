@@ -20,6 +20,8 @@ SURFACES = [
     'templates/faq.html',
     'templates/for_parents.html',
     'templates/login.html',
+    'templates/family_calendar.html',
+    'templates/kids_schedule.html',
     'templates/sample_digest.html',
     'templates/terms.html',
     'templates/blog_post.html',

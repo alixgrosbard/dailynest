@@ -133,6 +133,8 @@ TEMPLATE_SURFACES = [
     'templates/for_parents.html',
     'templates/login.html',
     'templates/pricing.html',
+    'templates/family_calendar.html',
+    'templates/kids_schedule.html',
     'templates/switch_maple.html',
     'templates/try.html',
     'templates/sample_digest.html',
