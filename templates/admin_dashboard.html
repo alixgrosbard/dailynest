@@ -924,6 +924,28 @@
                     {% endfor %}
                 </div>
 
+                {% if pipeline.this_weeks_pick %}
+                    <div class="pipeline-section">
+                        <h4>This week's post</h4>
+                        <div class="pipeline-row">
+                            {% if pipeline.this_weeks_pick.url %}
+                                <a href="{{ pipeline.this_weeks_pick.url }}" target="_blank" rel="noopener">{{ pipeline.this_weeks_pick.title }}</a>
+                            {% else %}
+                                {{ pipeline.this_weeks_pick.title }}
+                            {% endif %}
+                            <span class="pipeline-badge">
+                                {% if pipeline.this_weeks_pick.action == 'publish' %}Publish{% elif pipeline.this_weeks_pick.action == 'draft' %}Write{% else %}Review{% endif %}
+                            </span>
+                        </div>
+                        {% if pipeline.this_weeks_pick.why %}
+                            <div class="pipeline-empty" style="margin-top:6px;">{{ pipeline.this_weeks_pick.why }}</div>
+                        {% endif %}
+                        {% if pipeline.this_weeks_pick.ig_hook %}
+                            <div class="pipeline-empty" style="margin-top:6px;">IG: {{ pipeline.this_weeks_pick.ig_hook }}</div>
+                        {% endif %}
+                    </div>
+                {% endif %}
+
                 {% if pipeline.publishing_today %}
                     <div class="pipeline-section">
                         <h4>Publishing today</h4>

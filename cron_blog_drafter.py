@@ -1,12 +1,12 @@
 """
-Weekly blog drafter cron entry point.
+Weekly content engine cron.
 
 On Render: BLOG_DRAFTER_TRIGGER_URL + ADMIN_KEY are set, so this script
 makes one HTTP request to /admin/blog/draft-next on the web service.
-The web service does the actual work (Notion + Claude + SQLite + email)
-because it owns the persistent disk.
+The web service runs the content engine (pick one timely post, stage or
+draft if needed, email Alix) because it owns the persistent disk.
 
-Locally: those env vars are unset, so we call draft_next_post() directly.
+Locally: those env vars are unset, so we call run_blog_cron() directly.
 """
 
 import json
@@ -32,8 +32,8 @@ def _run_via_http(url: str, admin_key: str) -> int:
 
 
 def _run_locally() -> int:
-    from blog_drafter import draft_next_post
-    result = draft_next_post()
+    from blog_drafter import run_blog_cron
+    result = run_blog_cron()
     print(f"[cron_blog_drafter] Local run: {json.dumps(result, indent=2)}")
     return 0
 

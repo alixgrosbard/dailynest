@@ -12,6 +12,7 @@ Public surface:
         .query_database_pages(database_id) -> list  # [{id, url, title, properties}, ...]
         .get_database_row(page_id) -> dict          # {id, url, title, properties} for one row
         .set_db_property(page_id, name, value, type) # update typed db property
+        .create_database_page(database_id, properties, markdown='')  # new row + optional body
         .get_page_property(page_id, name) -> str    # legacy: "**Name:** value" body parse
         .set_page_property(page_id, name, value)    # legacy: rewrites the matching block
 
@@ -182,6 +183,7 @@ class NotionClient:
             'url': page.get('url', ''),
             'title': title,
             'properties': flat,
+            'created_time': page.get('created_time') or '',
         }
 
     def set_db_property(self, page_id: str, property_name: str, value, prop_type: str = 'select') -> None:
@@ -204,6 +206,67 @@ class NotionClient:
         else:
             raise ValueError(f"Unsupported prop_type: {prop_type}")
         self._client.pages.update(page_id=page_id, properties=payload)
+
+    def create_database_page(self, database_id: str, properties: Dict,
+                             markdown: str = "") -> Dict:
+        """
+        Create a row in a Notion database. `properties` is a flat
+        {name: python value} map (same names the dashboard already uses).
+        Optional `markdown` becomes the page body. Returns the same
+        {id, url, title, properties} shape as query_database_pages.
+        """
+        payload = self._properties_to_notion(properties)
+        children = self._markdown_to_blocks(markdown) if markdown else []
+        # Notion caps children at 100 per create call; extra blocks append after.
+        first, rest = children[:100], children[100:]
+        kwargs = {
+            "parent": {"database_id": database_id},
+            "properties": payload,
+        }
+        if first:
+            kwargs["children"] = first
+        page = self._client.pages.create(**kwargs)
+        parsed = self._parse_database_row(page)
+        for i in range(0, len(rest), 100):
+            self._client.blocks.children.append(
+                block_id=parsed["id"], children=rest[i:i + 100],
+            )
+        return parsed
+
+    @staticmethod
+    def _chunk_rich_text(value: str, limit: int = 2000) -> List[Dict]:
+        text = str(value or "")
+        if not text:
+            return []
+        out = []
+        for i in range(0, len(text), limit):
+            chunk = text[i:i + limit]
+            out.append({"type": "text", "text": {"content": chunk}})
+        return out
+
+    def _properties_to_notion(self, properties: Dict) -> Dict:
+        """Map a flat {name: value} dict onto Notion property payloads."""
+        title_keys = {"title", "name"}
+        select_keys = {"status", "layer", "priority", "lane", "effort"}
+        url_keys = {"live url", "url"}
+        date_keys = {"target publish date", "draft assigned date", "date surfaced"}
+        payload = {}
+        for name, value in (properties or {}).items():
+            key = name.strip()
+            lowered = key.lower()
+            if lowered in title_keys or lowered == "title":
+                chunks = self._chunk_rich_text(value)
+                # Title properties use the same rich-text objects.
+                payload[key] = {"title": chunks or [{"type": "text", "text": {"content": ""}}]}
+            elif lowered in select_keys:
+                payload[key] = {"select": {"name": value} if value else None}
+            elif lowered in url_keys:
+                payload[key] = {"url": value or None}
+            elif lowered in date_keys:
+                payload[key] = {"date": {"start": value} if value else None}
+            else:
+                payload[key] = {"rich_text": self._chunk_rich_text(value)}
+        return payload
 
     # ============ LEGACY: BODY-TEXT PROPERTY PARSE ============
 

@@ -100,35 +100,36 @@ The `ADMIN_KEY` is currently the hardcoded default `dailynest-admin-2026` and is
 
 # Content Production
 
-A second loop, layered on top of the briefing system. It drafts blog posts on a schedule, surfaces them in Notion for Alix to review, and pings Alix on key events (new draft ready, post publishing today).
+A second loop, layered on top of the briefing system. It thinks like a **head of growth**, not a queue processor: one parent moment worth saying this week, written fresh, with an Instagram carousel in the same email. Alix should not have to hunt Blog posts or Growth Decisions.
 
 ## End-to-end workflow
 
-1. **Pipeline lives in a Notion database.** The `Blog posts` database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded inside the DailyNest Blog Pipeline page) holds one row per blog topic. Typed properties: `Status`, `Layer`, `Priority`, `Target word count`, `Draft assigned date`, `Target publish date`, `Live URL`, `Notes`. Strategic guidance + drafts live in the row's page body. Status values: `Queued`, `Draft Next`, `Drafting`, `Ready for Review`, `Approved`, `Scheduled`, `Published`, `Blocked`.
+1. **Pipeline lives in a Notion database.** The `Blog posts` database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded inside the DailyNest Blog Pipeline page) holds one row per blog topic. Typed properties: `Status`, `Layer`, `Priority`, `Target word count`, `Draft assigned date`, `Target publish date`, `Live URL`, `Notes`. Strategic guidance + drafts live in the row's page body. Status values: `Queued`, `Draft Next`, `Drafting`, `Ready for Review`, `Approved`, `Scheduled`, `Published`, `Blocked`. Growth Decisions (`dbda13a3f2e54c32bb54b435ae71bf5d`) is a scout log — the engine reads **fresh** Competitor/Press rows from the last 14 days as a signal, and never pastes an old scout body.
 
-2. **Weekly draft (Sunday 18:00 UTC).** The `dailynest-blog-drafter` cron hits `/admin/blog/draft-next`. The web service:
-   - Calls `get_next_queued_post()`. Selection order:
-     1. **First** any row with Status `Draft Next` — Alix's manual jump-the-line flag.
-     2. **Otherwise** the first `Queued` row, sorted by the leading number in the title (1, 2, 3, ..., 11). Notion sorts strings alphabetically by default, so the code sorts numerically.
-     - Skips `Blocked`, `Drafting`, `Ready for Review`, etc.
-   - If nothing matches, returns `{status: nothing_to_draft}`. No email, no event.
-   - If found: pulls the voice doc + strategy doc + topic guidance, calls Claude Opus 4.7 to write the draft, appends `## Current Draft (YYYY-MM-DD)` to the row's page body, sets Status property to `Ready for Review`, sets Draft assigned date property to today.
-   - Logs a `drafted` event in `draft_events`.
-   - Sends Alix an email (`send_draft_ready_email`) with subject `New draft ready: "<title>"`.
+2. **Sunday 18:00 UTC — this week's post.** The `dailynest-blog-drafter` cron hits `/admin/blog/draft-next`. The web service runs `content_engine.run_weekly_engine()` (kill switch `CONTENT_ENGINE_ENABLED`, unset = on). It asks: what would a suburban mom of kids 5-12 screenshot, save, or search this week?
+   1. Score in-season moments by peak-of-window + Instagram shareability. Skip anything already live on dailynest.io (`blog_posts.py`). Skip a moment we drafted in the last ~3 weeks so we do not nag the same unused draft.
+   2. A Competitor or Press row surfaced in the last 14 days can win if it scores higher than the seasonal play. The draft is NEW.
+   3. Write a fresh Blog posts row (Luckie voice + strategy docs) and stamp `content engine ({moment_id}). picked=YYYY-MM-DD`. Include a cream-tile Instagram carousel in the Notion body and in the founder email.
+   4. If we already drafted this moment earlier this week, nudge that row instead of writing another.
+   5. Quiet week only when nothing timely is left.
+   - Unpublished Ready/Approved pile is **ignored**. Do not keep serving Blog 21.
+   - Emails Alix `This week's post: "…"` with the Notion link, why this week, and the Instagram slides. Logs `this_weeks_pick` in `draft_events`.
+   - Pass `&legacy=1` to run the old next-Queued-row drafter instead.
+   - Never auto-publishes.
 
-3. **Daily publish reminder (12:00 UTC).** The `dailynest-publish-reminder` cron hits `/admin/blog/publish-reminders`. The web service:
-   - Pulls every blog page, finds those whose `Target publish date` is today (NYC time) AND Status is Approved or Scheduled.
-   - For each, checks `draft_events` for an existing `publish_reminder_sent` event today (UTC date). If found, skips. Otherwise, sends `send_publish_reminder_email` and logs the event.
-   - Idempotent: triggering manually after the daily run won't double-send.
+3. **Daily 12:00 UTC.** The `dailynest-publish-reminder` cron still emails dated Target-publish-date posts. If none are due today, it nudges the same weekly pick again — but only if we have not sent `this_weeks_pick` in the last 3 days, and it never drafts.
 
-4. **The dashboard surface.** The `/admin` page reads the live pipeline (status counts, up to 3 ready-for-review drafts, anything publishing today) every load via the Notion API. The briefing card mentions pipeline counts only when a draft is ready for review or a post is publishing today.
+4. **The dashboard surface.** The `/admin` Content Pipeline card leads with **This week's post** (the growth play, not the old pile), then status counts, ready-for-review, and Approved + Publish buttons.
+
+5. **Publish is still a tap.** `/admin/blog/publish` commits `blog_posts.py` via GitHub. Needs `GITHUB_TOKEN` on the web service. A commit is not live until the next batched Render deploy. The engine never publishes on its own.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `notion_api.py` | Wrapper around the official `notion-client` package. Reads pages as markdown, writes blocks back, queries databases via `query_database_pages()`, updates typed properties via `set_db_property()`. |
-| `blog_drafter.py` | The brain. `draft_next_post()`, `send_publish_reminders()`, `get_pipeline_summary()` (for the dashboard), `draft_blog_post(post_dict)` (lower-level). Reads from the `Blog posts` database via `BLOG_POSTS_DATABASE_ID`. |
+| `content_engine.py` | Weekly growth picker. Seasonal calendar + Instagram pack + fresh competitor signal. `run_weekly_engine()`, `maybe_midweek_nudge()`, `choose_pick()`. |
+| `notion_api.py` | Wrapper around the official `notion-client` package. Reads pages as markdown, writes blocks back, queries databases via `query_database_pages()`, updates typed properties via `set_db_property()`, creates rows via `create_database_page()`. |
+| `blog_drafter.py` | Drafter + cron façade. `run_blog_cron()` (engine by default), `draft_next_post()` (legacy), `send_publish_reminders()`, `get_pipeline_summary()`, `draft_blog_post(post_dict)`. |
 | `notifications.py` | Email senders via Resend. Plain text, no marketing voice. Recipient defaults to `alixgrosbard@gmail.com`, override via `NOTIFY_EMAIL` env. |
 | `cron_blog_drafter.py` | Render cron entry point. HTTP trigger on Render, direct call locally. |
 | `cron_publish_reminder.py` | Same pattern, daily. |
@@ -138,11 +139,12 @@ A second loop, layered on top of the briefing system. It drafts blog posts on a 
 
 All admin endpoints require the `ADMIN_KEY` env var (set in Render). The hardcoded fallback was retired in commit `4deb2e8`. Don't paste the key into chat with any AI tool — pasting puts the secret in transcripts.
 
-### Force a draft right now (no waiting for Sunday)
+### Force this week's post right now (no waiting for Sunday)
 From a terminal that has `ADMIN_KEY` set in its env:
 ```bash
 curl "https://dailynest.io/admin/blog/draft-next?key=$ADMIN_KEY"
 ```
+Add `&legacy=1` to run the old next-Queued-row drafter instead.
 Or click "Trigger Run" on the `dailynest-blog-drafter` cron service in Render — its env var is already wired up. Watch the cron logs for the resulting JSON.
 
 ### Force the publish reminder check
@@ -198,8 +200,8 @@ Both run as standalone Render cron services, **without** persistent disks (same 
 
 | Service | Schedule | Purpose |
 |---|---|---|
-| `dailynest-blog-drafter` | `0 18 * * 0` (Sunday 18:00 UTC) | Draft next Queued post |
-| `dailynest-publish-reminder` | `0 12 * * *` (daily 12:00 UTC) | Email reminder for posts publishing today |
+| `dailynest-blog-drafter` | `0 18 * * 0` (Sunday 18:00 UTC) | This week's post (content engine) |
+| `dailynest-publish-reminder` | `0 12 * * *` (daily 12:00 UTC) | Dated publish reminder, plus a midweek nudge if she has not moved the weekly pick |
 
 Each cron service needs `ADMIN_KEY` and a `*_TRIGGER_URL` env var — same pattern as the briefing cron. The web service holds `NOTION_API_KEY`.
 

@@ -90,11 +90,11 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.6
 
-  # Chief of Staff blog drafter — picks the next Queued blog post,
-  # writes a draft via Claude, posts it back to Notion, and emails
-  # Alix. Runs Sunday at 18:00 UTC (1 PM ET in winter, 2 PM ET in
-  # summer). All real work happens on the web service — this cron
-  # is just an HTTP trigger (no disk needed).
+  # Chief of Staff content engine — thinks like a growth lead: one parent
+  # moment this week, written fresh, plus an Instagram carousel. Dedups
+  # against live posts, not the unpublished pile. Kill switch
+  # CONTENT_ENGINE_ENABLED (unset = on). Sunday 18:00 UTC. HTTP trigger
+  # (no disk needed).
   - type: cron
     name: dailynest-blog-drafter
     runtime: python

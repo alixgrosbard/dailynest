@@ -2630,6 +2630,14 @@ def test_insert_draft_event_and_has_event_today(db):
     assert db.has_event_today("page-1", "publish_reminder_sent") is False
 
 
+def test_has_recent_draft_event(db):
+    db.insert_draft_event("page-2", "This week's post", "this_weeks_pick")
+    assert db.has_recent_draft_event("this_weeks_pick", days=3) is True
+    assert db.has_recent_draft_event("this_weeks_pick", days=3, blog_page_id="page-2") is True
+    assert db.has_recent_draft_event("this_weeks_pick", days=3, blog_page_id="other") is False
+    assert db.has_recent_draft_event("published", days=3) is False
+
+
 def test_insert_and_get_latest_briefing(db):
     db.insert_briefing_snapshot({'signups_today': 3, 'mrr_cents': 100000,
                                   'summary_text': "All quiet"})
