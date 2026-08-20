@@ -61,14 +61,15 @@ def send_this_weeks_post_email(pick) -> None:
         subject = f"Publish this week: \"{title}\""
     elif action == "none":
         do_next = (
-            "Nothing is ready to ship and the seasonal calendar had no gap. "
+            "Nothing timely to say this week that we do not already have live. "
             "No hunting required — there is not a post this week."
         )
         subject = "No blog post this week"
     else:
         do_next = (
             "Open the draft, skim it, flip Status to Approved if it sounds "
-            "like you. Then Publish on /admin, or leave it and I'll remind you."
+            "like you. Then Publish on /admin, or leave it and I'll remind you. "
+            "The Instagram slides are in the same email if you want to post them too."
         )
         subject = f"This week's post: \"{title}\""
     lines = [
@@ -82,9 +83,37 @@ def send_this_weeks_post_email(pick) -> None:
         lines.extend(["", f"\"{title}\""])
     if url:
         lines.extend(["", f"Open in Notion: {url}"])
+    ig_block = _instagram_email_block(pick)
+    if ig_block:
+        lines.extend(["", *ig_block])
     text_body = "\n".join(lines)
     html_body = _plain_html(text_body)
     send_email(_recipient(), subject, html_body, text_body=text_body)
+
+
+def _instagram_email_block(pick) -> list:
+    hook = getattr(pick, "ig_hook", None) or ""
+    if not hook:
+        return []
+    lines = [
+        "Instagram for this week (cream tile, coral + blue italic, no prices):",
+        "",
+    ]
+    eyebrow = getattr(pick, "ig_eyebrow", None) or ""
+    fmt = getattr(pick, "ig_format", None) or "tile"
+    if eyebrow:
+        lines.append(f"Eyebrow: {eyebrow}")
+    lines.append(f"Format: {fmt}")
+    lines.append(f"On the tile: {hook}")
+    slides = getattr(pick, "ig_slides", None) or ()
+    if slides:
+        lines.append("Slides:")
+        for i, slide in enumerate(slides, 1):
+            lines.append(f"  {i}. {slide}")
+    caption = getattr(pick, "ig_caption", None) or ""
+    if caption:
+        lines.extend(["", "Caption:", caption])
+    return lines
 
 
 def send_alert_email(subject: str, body: str, recipient: str = None) -> None:

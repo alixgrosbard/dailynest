@@ -1,68 +1,72 @@
-"""Weekly content engine — pick one timely post, don't make Alix hunt."""
+"""Weekly content engine — growth lead, not a queue processor."""
 from datetime import date
-
-import pytest
 
 import content_engine as ce
 
 
-TODAY = date(2026, 8, 19)  # mid BTS season
+TODAY = date(2026, 8, 19)  # first-week-of-school season
+
+LIVE = [
+    "DailyNest vs Ohai",
+    "DailyNest vs Cozi",
+    "The Skylight Calendar Is Beautiful. It Still Can't Read Your Email.",
+    "I Missed Another Permission Slip and I'm Done Pretending I Have It Together",
+    "How to Keep Track of School Emails Without Losing Your Mind",
+    "What 47 Emails a Week From My Kids' Schools Actually Looks Like",
+    "Gmail Filters Won't Save You: Why School Emails Need Something Different",
+]
 
 
-def row(title, status, layer="Symptom", priority="High", notes="", id="p1"):
+def row(title, status, layer="Symptom", priority="High", notes="", id="p1",
+        target=None):
+    props = {
+        "Status": status,
+        "Layer": layer,
+        "Priority": priority,
+        "Notes": notes,
+        "Title": title,
+    }
+    if target:
+        props["Target publish date"] = target
     return {
         "id": id,
         "url": f"https://www.notion.so/{id}",
         "title": title,
-        "properties": {
-            "Status": status,
-            "Layer": layer,
-            "Priority": priority,
-            "Notes": notes,
-            "Title": title,
-        },
+        "properties": props,
     }
 
 
-def growth(name, lane="SEO/Content", status="Approved", reason="", id="g1"):
+def growth(name, lane="Competitor", status="New", reason="", id="g1",
+           surfaced=None, created_time=None):
+    props = {
+        "Name": name,
+        "Lane": lane,
+        "Status": status,
+        "Reason": reason,
+        "Effort": "Low",
+    }
+    if surfaced:
+        props["Date Surfaced"] = surfaced
     return {
         "id": id,
         "url": f"https://www.notion.so/{id}",
         "title": name,
-        "properties": {
-            "Name": name,
-            "Lane": lane,
-            "Status": status,
-            "Reason": reason,
-            "Effort": "Low",
-        },
+        "properties": props,
+        "created_time": created_time or "",
     }
 
 
 REAL_PILE = [
     row("1. What is DailyNest, is it safe, and can it really read my email",
         "Approved", layer="Trust", priority="Critical", id="p1"),
-    row("2. Founder page (BLOCKED on accountability decision)",
-        "Blocked", layer="Trust", priority="High", id="p2"),
-    row("3. Gmail permissions deep-dive",
-        "Approved", layer="Trust", priority="High", id="p3"),
     row("10. What it's actually like to let AI read your Gmail",
         "Ready for Review", layer="Early Adopter", priority="Medium",
         notes="Best press potential. Almost certainly needs Alix's hands-on edit. "
               "First-person founder voice cannot be fully automated.",
         id="p10"),
-    row("11. I let AI run my inbox for a month",
-        "Ready for Review",
-        notes="Finished-by-Alix piece. The system can produce a research-and-outline "
-              "foundation but Alix writes the final draft.",
-        id="p11"),
-    row("16. Milo shut down. The school emails kept coming.",
-        "Approved", layer="Trust", priority="Critical", id="p16"),
     row("18. Your school switched to ParentSquare. Your inbox got louder.",
         "Ready for Review", layer="Symptom", priority="High",
         notes="August force-enrollment wave is the timing.", id="p18"),
-    row("20. The wall calendar can't read",
-        "Blocked", layer="Symptom", priority="Critical", id="p20"),
     row("21. Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours)",
         "Ready for Review", layer="Distribution", priority="High", id="p21"),
 ]
@@ -126,127 +130,160 @@ def test_titles_overlap_same_piece():
     )
     assert not ce.titles_overlap(
         "DailyNest vs Sense",
-        "Best back-to-school apps for parents this year",
+        "The supply list was email 23",
     )
 
 
-def test_founder_hands_on_rows_are_skipped():
-    assert ce.is_founder_hands_on(REAL_PILE[3]) is True
-    assert ce.is_founder_hands_on(REAL_PILE[4]) is True
-    assert ce.is_founder_hands_on(REAL_PILE[-1]) is False
+def test_aug_19_does_not_serve_the_bts_apps_pile():
+    pick = ce.choose_pick(REAL_PILE, [], TODAY, live_titles=LIVE)
+    assert pick.action == "draft"
+    assert pick.page_id is None
+    assert "Back-to-School Apps" not in pick.title
+    assert pick.moment_id != "back_to_school_apps"
 
 
-def test_aug_19_picks_bts_apps_from_the_real_pile():
-    pick = ce.pick_from_pipeline(REAL_PILE, TODAY)
-    assert pick is not None
-    assert pick.action == "review"
-    assert "Back-to-School Apps" in pick.title
-    assert pick.page_id == "p21"
-    assert pick.moment_id == "back_to_school_apps"
+def test_aug_19_picks_supply_list_and_includes_instagram():
+    pick = ce.choose_pick([], [], TODAY, live_titles=LIVE)
+    assert pick.action == "draft"
+    assert pick.moment_id == "supply_list_buried"
+    assert pick.ig_hook
+    assert "email 23" in pick.ig_hook.lower()
+    assert pick.ig_slides
+    assert pick.ig_caption
+    assert "no pricing" in ce.IG_HOUSE_RULES.lower() or "No pricing" in ce.IG_HOUSE_RULES
 
 
-def test_blocked_and_published_never_win():
-    pile = [
-        row("21. Best Back-to-School Apps", "Blocked", id="blocked"),
-        row("18. ParentSquare too many notifications", "Published", id="pub"),
-    ]
-    assert ce.pick_from_pipeline(pile, TODAY) is None
+def test_live_volume_post_does_not_block_supply_list():
+    # "47 emails a week" is live. Supply list is a different hunt.
+    assert ce.live_covers_moment(
+        next(m for m in ce.SEASONAL_MOMENTS if m.id == "supply_list_buried"),
+        LIVE,
+    ) is False
 
 
-def test_approved_in_season_is_publish_not_review():
-    pile = [
-        row("18. Your school switched to ParentSquare. Your inbox got louder.",
-            "Approved", id="p18"),
-        row("21. Best Back-to-School Apps for Parents in 2026",
-            "Ready for Review", id="p21"),
-    ]
-    pick = ce.pick_from_pipeline(pile, TODAY)
-    # Both in season; Approved scores higher.
-    assert pick.page_id == "p18"
-    assert pick.action == "publish"
+def test_live_covers_skips_duplicate_seo():
+    picture = next(m for m in ce.SEASONAL_MOMENTS if m.id == "picture_day")
+    assert ce.live_covers_moment(picture, ["Forgot picture day at school"]) is True
+    assert ce.live_covers_moment(picture, LIVE) is False
 
 
-def test_choose_pick_does_not_stage_when_in_season_draft_exists():
+def test_choose_pick_ignores_approved_growth_scout_from_july():
     growth_rows = [
-        growth("ClassDojo notification-overload capture post", id="g-dojo"),
+        growth(
+            "ClassDojo notification-overload capture post",
+            lane="SEO/Content",
+            status="Approved",
+            reason="August force-enrollment.",
+            id="g-dojo",
+            surfaced="2026-07-02",
+        ),
     ]
-    pick = ce.choose_pick(REAL_PILE, growth_rows, TODAY, live_titles=[])
-    assert pick.source == "pipeline"
-    assert pick.page_id == "p21"
-    assert pick.action == "review"
-
-
-def test_choose_pick_stages_approved_growth_when_pile_has_no_seasonal():
-    pile = [
-        row("1. What is DailyNest", "Approved", layer="Trust",
-            priority="Critical", id="p1"),
-    ]
-    growth_rows = [
-        growth("ClassDojo notification-overload capture post",
-               reason="August force-enrollment.", id="g-dojo"),
-        growth("Atlanta Parent Magazine pitch", lane="Press", id="g-press"),
-    ]
-    pick = ce.choose_pick(pile, growth_rows, TODAY, live_titles=["DailyNest vs Cozi"])
-    assert pick.action == "stage"
-    assert pick.growth_page_id == "g-dojo"
-    assert "ClassDojo" in pick.title
-
-
-def test_press_lane_is_not_a_blog_candidate():
-    assert ce.unmatched_growth_rows(
-        [growth("Atlanta pitch", lane="Press")],
-        [],
-    ) == []
-
-
-def test_growth_already_in_pipeline_is_not_restaged():
-    pile = [row("18. Your school switched to ParentSquare. Your inbox got louder.",
-                "Ready for Review", id="p18")]
-    growth_rows = [growth("ParentSquare inbox-overload capture post")]
-    assert ce.unmatched_growth_rows(growth_rows, pile) == []
-
-
-def test_calendar_gap_when_nothing_covers_the_moment():
-    moment = ce.calendar_gap(
-        TODAY,
-        blog_rows=[row("1. What is DailyNest", "Approved", id="p1")],
-        live_titles=["DailyNest vs Cozi"],
-    )
-    assert moment is not None
-    assert moment.id in {
-        "back_to_school_apps", "school_app_overload", "first_week_overload",
-        "fall_sports",
-    }
-
-
-def test_calendar_gap_skips_moments_already_live():
-    moment = ce.calendar_gap(
-        date(2026, 1, 10),
-        blog_rows=[],
-        live_titles=["How to organize school emails without a new system"],
-    )
-    # new_year_inbox matches "organize school"
-    if moment is not None:
-        assert moment.id != "new_year_inbox"
-
-
-def test_choose_pick_drafts_seasonal_gap_when_pile_and_growth_are_empty():
-    pick = ce.choose_pick([], [], TODAY, live_titles=["DailyNest vs Cozi"])
+    pick = ce.choose_pick(REAL_PILE, growth_rows, TODAY, live_titles=LIVE)
     assert pick.action == "draft"
     assert pick.source == "calendar"
-    assert pick.guidance
-    assert pick.layer in {"Distribution", "Symptom"}
+    assert pick.growth_page_id is None
+    assert pick.moment_id == "supply_list_buried"
 
 
-def test_choose_pick_falls_back_to_evergreen_approved():
+def test_fresh_competitor_signal_can_win_in_a_quiet_week():
+    dead = date(2026, 7, 20)  # between camp_started end and BTS start; forwarded_thread is on
+    growth_rows = [
+        growth(
+            "Sense just launched a school-email reader",
+            lane="Competitor",
+            status="New",
+            reason="Paid ads hitting our moms this week.",
+            id="g-sense",
+            surfaced="2026-07-18",
+        ),
+    ]
+    pick = ce.choose_pick([], growth_rows, dead, live_titles=LIVE)
+    # Forwarded-thread scores ~32; a 2-day-old competitor signal scores 72.
+    assert pick.source == "signal"
+    assert pick.action == "draft"
+    assert "Sense" in pick.title
+    assert pick.ig_hook
+
+
+def test_stale_competitor_cannot_beat_september():
+    growth_rows = [
+        growth(
+            "Sense just launched a school-email reader",
+            lane="Competitor",
+            status="New",
+            id="g-sense",
+            surfaced="2026-08-10",  # 9 days old → signal score 50, supply list ~70
+        ),
+    ]
+    pick = ce.choose_pick([], growth_rows, TODAY, live_titles=LIVE)
+    assert pick.moment_id == "supply_list_buried"
+    assert pick.source == "calendar"
+
+
+def test_press_lane_is_a_signal_instagram_lane_is_not():
+    rows = [
+        growth("Atlanta pitch", lane="Press", surfaced="2026-08-18", id="g-press"),
+        growth("IG caption dump", lane="Instagram", surfaced="2026-08-18", id="g-ig"),
+    ]
+    hit = ce.fresh_competitor_signal(rows, TODAY, live_titles=[])
+    assert hit["id"] == "g-press"
+
+
+def test_killed_signal_is_ignored():
+    rows = [
+        growth("Dead idea", lane="Competitor", status="Killed",
+               surfaced="2026-08-18", id="g-dead"),
+    ]
+    assert ce.fresh_competitor_signal(rows, TODAY, live_titles=[]) is None
+
+
+def test_reuse_this_weeks_engine_row_instead_of_redrafting():
+    pile = [
+        row(
+            "22. The supply list was email 23",
+            "Ready for Review",
+            id="engine-1",
+            notes="Created by the weekly content engine (supply_list_buried). picked=2026-08-16",
+        ),
+    ]
+    pick = ce.choose_pick(pile, [], TODAY, live_titles=LIVE)
+    assert pick.action == "review"
+    assert pick.source == "engine"
+    assert pick.page_id == "engine-1"
+    assert pick.ig_hook
+
+
+def test_weeks_old_engine_draft_is_dead_pick_a_different_play():
+    pile = [
+        row(
+            "22. The supply list was email 23",
+            "Ready for Review",
+            id="old-engine",
+            notes="Created by the weekly content engine (supply_list_buried). picked=2026-08-03",
+        ),
+    ]
+    pick = ce.choose_pick(pile, [], TODAY, live_titles=LIVE)
+    assert pick.action == "draft"
+    assert pick.moment_id != "supply_list_buried"
+    assert pick.page_id is None
+
+
+def test_july_falls_back_to_forwarded_thread_not_the_trust_pile():
     pile = [row("1. What is DailyNest", "Approved", layer="Trust",
                 priority="Critical", id="p1")]
-    # January 10 after new_year might still be active — use a dead week.
-    dead = date(2026, 7, 20)  # between summer logistics end (7/15) and BTS (8/1)
-    pick = ce.choose_pick(pile, [], dead, live_titles=["Camp packing list"])
-    assert pick.action == "publish"
-    assert pick.page_id == "p1"
-    assert pick.extra.get("evergreen") is True
+    dead = date(2026, 7, 20)
+    pick = ce.choose_pick(pile, [], dead, live_titles=LIVE)
+    assert pick.action == "draft"
+    assert pick.moment_id == "forwarded_thread"
+    assert pick.page_id is None
+
+
+def test_picture_day_wins_in_mid_september():
+    pick = ce.choose_pick([], [], date(2026, 9, 16), live_titles=LIVE)
+    assert pick.action == "draft"
+    # form_pile still in season (ends 9/20, peak 9/4) vs picture_day peak 9/18
+    assert pick.moment_id in {"picture_day", "form_pile"}
+    assert pick.ig_slides
 
 
 def test_next_title_number():
@@ -254,78 +291,72 @@ def test_next_title_number():
     assert ce.next_title_number([]) == 1
 
 
+def test_this_weeks_thursday():
+    assert ce.this_weeks_thursday(date(2026, 8, 23)) == date(2026, 8, 27)  # Sun
+    assert ce.this_weeks_thursday(date(2026, 8, 27)) == date(2026, 8, 27)  # Thu
+    assert ce.this_weeks_thursday(date(2026, 8, 28)) == date(2026, 9, 3)   # Fri
+
+
 # ---------------------------------------------------------------------------
 # Engine I/O with fakes
 # ---------------------------------------------------------------------------
 
-def test_weekly_engine_emails_the_bts_pick_and_does_not_create_another_draft():
+def test_weekly_engine_drafts_fresh_and_does_not_stage_the_pile():
     notion = FakeNotion(blog=REAL_PILE, growth_rows=[
-        growth("ClassDojo notification-overload capture post"),
+        growth("ClassDojo notification-overload capture post",
+               lane="SEO/Content", status="Approved", surfaced="2026-07-02"),
     ])
-    db = FakeDB()
-    mailed = []
-
-    result = ce.run_weekly_engine(
-        notion=notion, db=db, today=TODAY,
-        mailer=lambda p: mailed.append(p),
-        live_titles=["DailyNest vs Cozi"],
-        allow_write=True,
-    )
-    assert result["action"] == "review"
-    assert "Back-to-School Apps" in result["title"]
-    assert notion.created == []
-    assert len(mailed) == 1
-    assert mailed[0].page_id == "p21"
-    assert db.events[0]["event_type"] == ce.EVENT_THIS_WEEKS_PICK
-
-
-def test_weekly_engine_stages_growth_draft_without_calling_claude():
-    pile = [row("1. What is DailyNest", "Approved", id="p1")]
-    notion = FakeNotion(
-        blog=pile,
-        growth_rows=[growth("ClassDojo notification-overload capture post",
-                            id="g-dojo")],
-        contents={"g-dojo": "## ClassDojo is loud\n\nMute it here."},
-    )
-    drafted = []
-
-    result = ce.run_weekly_engine(
-        notion=notion, db=FakeDB(), today=TODAY,
-        mailer=lambda p: None,
-        drafter=lambda *a, **k: drafted.append(a) or {"status": "drafted"},
-        live_titles=["DailyNest vs Cozi"],
-        allow_write=True,
-    )
-    assert drafted == []
-    assert len(notion.created) == 1
-    created = notion.created[0]
-    assert created["properties"]["Status"] == "Ready for Review"
-    assert created["properties"]["Title"].startswith("2. ")
-    assert "Current Draft" in created["markdown"]
-    assert "ClassDojo is loud" in created["markdown"]
-    assert result["applied"] == "staged"
-    assert result["action"] == "review"
-
-
-def test_weekly_engine_drafts_a_calendar_gap_through_the_production_drafter():
-    notion = FakeNotion(blog=[], growth_rows=[])
     drafted = []
 
     def fake_drafter(post, notion=None):
         drafted.append(post)
         return {"status": "drafted", "detail": "900 word draft written"}
 
+    mailed = []
     result = ce.run_weekly_engine(
         notion=notion, db=FakeDB(), today=TODAY,
-        mailer=lambda p: None,
+        mailer=lambda p: mailed.append(p),
         drafter=fake_drafter,
-        live_titles=["DailyNest vs Cozi"],
+        live_titles=LIVE,
         allow_write=True,
     )
     assert result["applied"] == "drafted"
     assert len(drafted) == 1
-    assert drafted[0]["title"].startswith("1. ")
-    assert notion.created[0]["properties"]["Status"] == "Draft Next"
+    assert len(notion.created) == 1
+    created = notion.created[0]
+    assert "Back-to-School Apps" not in created["properties"]["Title"]
+    assert created["properties"]["Status"] == "Draft Next"
+    assert "supply_list_buried" in created["properties"]["Notes"]
+    assert "picked=2026-08-19" in created["properties"]["Notes"]
+    assert "Instagram" in created["markdown"]
+    assert "email 23" in created["markdown"].lower()
+    assert mailed[0].ig_hook
+    assert result["action"] == "review"
+
+
+def test_weekly_engine_reuses_this_weeks_row_without_calling_claude():
+    pile = [
+        row(
+            "22. The supply list was email 23",
+            "Ready for Review",
+            id="engine-1",
+            notes="Created by the weekly content engine (supply_list_buried). picked=2026-08-16",
+        ),
+    ]
+    notion = FakeNotion(blog=pile)
+    drafted = []
+    result = ce.run_weekly_engine(
+        notion=notion, db=FakeDB(), today=TODAY,
+        mailer=lambda p: None,
+        drafter=lambda *a, **k: drafted.append(a) or {"status": "drafted"},
+        live_titles=LIVE,
+        allow_write=True,
+    )
+    assert drafted == []
+    assert notion.created == []
+    assert result["applied"] is None
+    assert result["action"] == "review"
+    assert result["page_id"] == "engine-1"
 
 
 def test_midweek_nudge_skips_when_pick_was_recent():
@@ -351,18 +382,27 @@ def test_midweek_nudge_does_not_draft():
     assert mailed == []
 
 
-def test_midweek_nudge_resends_a_shippable_pick():
+def test_midweek_nudge_resends_this_weeks_engine_row():
+    pile = [
+        row(
+            "22. The supply list was email 23",
+            "Ready for Review",
+            id="engine-1",
+            notes="Created by the weekly content engine (supply_list_buried). picked=2026-08-16",
+        ),
+    ]
     mailed = []
     out = ce.maybe_midweek_nudge(
-        notion=FakeNotion(blog=REAL_PILE),
+        notion=FakeNotion(blog=pile),
         db=FakeDB(recent=False),
         today=TODAY,
         mailer=lambda p: mailed.append(p),
     )
     assert out["status"] == "ok"
     assert out["nudge"] is True
-    assert "Back-to-School Apps" in out["title"]
+    assert out["page_id"] == "engine-1"
     assert len(mailed) == 1
+    assert mailed[0].ig_hook
 
 
 def test_kill_switch_defaults_on(monkeypatch):
@@ -380,7 +420,7 @@ def test_flag_registered():
     assert "CONTENT_ENGINE_ENABLED" in src
 
 
-def test_this_weeks_email_says_publish_when_approved(monkeypatch):
+def test_this_weeks_email_includes_instagram(monkeypatch):
     sent = []
 
     def fake_send(to, subject, html, text_body=None):
@@ -388,22 +428,20 @@ def test_this_weeks_email_says_publish_when_approved(monkeypatch):
 
     monkeypatch.setattr("notifications.send_email", fake_send)
     import notifications
-    pick = ce.Pick(
-        action="publish",
-        title="16. Milo shut down. The school emails kept coming.",
-        why="Milo search is still live.",
-        page_url="https://www.notion.so/milo",
-    )
+    pick = ce.choose_pick([], [], TODAY, live_titles=LIVE)
     notifications.send_this_weeks_post_email(pick)
-    assert sent[0]["subject"].startswith("Publish this week:")
+    assert sent[0]["subject"].startswith("This week's post:")
     assert "do not need to go looking" in sent[0]["text"]
-    assert "https://www.notion.so/milo" in sent[0]["text"]
+    assert "Instagram for this week" in sent[0]["text"]
+    assert "email 23" in sent[0]["text"].lower()
 
 
-def test_dashboard_pick_uses_pipeline_only():
+def test_dashboard_pick_is_the_growth_play_not_the_pile():
     shown = ce.pick_for_dashboard(REAL_PILE, today=TODAY)
-    assert shown["id"] == "p21"
-    assert shown["action"] == "review"
+    assert shown["action"] == "draft"
+    assert shown["id"] is None
+    assert "Back-to-School" not in shown["title"]
+    assert shown.get("ig_hook")
 
 
 def test_run_blog_cron_honors_kill_switch():
@@ -411,3 +449,13 @@ def test_run_blog_cron_honors_kill_switch():
     assert "from content_engine import content_engine_enabled, run_weekly_engine" in src
     assert "if not content_engine_enabled():" in src
     assert "return draft_next_post()" in src
+
+
+def test_every_moment_has_instagram():
+    for moment in ce.SEASONAL_MOMENTS:
+        assert moment.ig_hook, moment.id
+        assert moment.ig_caption, moment.id
+        assert moment.ig_slides, moment.id
+        assert "*" in moment.ig_hook, moment.id  # blue italic emphasis
+        assert "$" not in moment.ig_caption
+        assert "$" not in moment.ig_hook

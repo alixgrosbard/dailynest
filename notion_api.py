@@ -183,6 +183,7 @@ class NotionClient:
             'url': page.get('url', ''),
             'title': title,
             'properties': flat,
+            'created_time': page.get('created_time') or '',
         }
 
     def set_db_property(self, page_id: str, property_name: str, value, prop_type: str = 'select') -> None:

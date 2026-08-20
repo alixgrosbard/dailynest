@@ -100,25 +100,26 @@ The `ADMIN_KEY` is currently the hardcoded default `dailynest-admin-2026` and is
 
 # Content Production
 
-A second loop, layered on top of the briefing system. It picks **one timely SEO post each week**, emails it to Alix, and only writes a new draft when the pile has nothing in season. Alix should not have to open the Blog posts or Growth Decisions databases to find something to publish.
+A second loop, layered on top of the briefing system. It thinks like a **head of growth**, not a queue processor: one parent moment worth saying this week, written fresh, with an Instagram carousel in the same email. Alix should not have to hunt Blog posts or Growth Decisions.
 
 ## End-to-end workflow
 
-1. **Pipeline lives in a Notion database.** The `Blog posts` database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded inside the DailyNest Blog Pipeline page) holds one row per blog topic. Typed properties: `Status`, `Layer`, `Priority`, `Target word count`, `Draft assigned date`, `Target publish date`, `Live URL`, `Notes`. Strategic guidance + drafts live in the row's page body. Status values: `Queued`, `Draft Next`, `Drafting`, `Ready for Review`, `Approved`, `Scheduled`, `Published`, `Blocked`. Growth Decisions (`dbda13a3f2e54c32bb54b435ae71bf5d`) is the idea log — Approved SEO/Content and Competitor rows can be staged into Blog posts.
+1. **Pipeline lives in a Notion database.** The `Blog posts` database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded inside the DailyNest Blog Pipeline page) holds one row per blog topic. Typed properties: `Status`, `Layer`, `Priority`, `Target word count`, `Draft assigned date`, `Target publish date`, `Live URL`, `Notes`. Strategic guidance + drafts live in the row's page body. Status values: `Queued`, `Draft Next`, `Drafting`, `Ready for Review`, `Approved`, `Scheduled`, `Published`, `Blocked`. Growth Decisions (`dbda13a3f2e54c32bb54b435ae71bf5d`) is a scout log — the engine reads **fresh** Competitor/Press rows from the last 14 days as a signal, and never pastes an old scout body.
 
-2. **Sunday 18:00 UTC — this week's post.** The `dailynest-blog-drafter` cron hits `/admin/blog/draft-next`. The web service runs `content_engine.run_weekly_engine()` (kill switch `CONTENT_ENGINE_ENABLED`, unset = on). Pick order, stop at the first hit:
-   1. An existing Blog posts row that is **in season** and already drafted (`Approved` or `Ready for Review`). Do not write another draft while these sit.
-   2. An **Approved** Growth Decisions row in SEO/Content or Competitor that is not already in the blog pipeline. Stage the scout draft as-is (no Claude rewrite).
-   3. A seasonal calendar gap with no matching draft or live post. Create a Blog posts row with guidance and run the production drafter (Luckie voice + strategy docs).
-   4. An evergreen Approved/Ready row, so the stagger keeps moving.
-   5. Nothing — a quiet email that there is not a post this week.
-   - Emails Alix `This week's post: "…"` (or `Publish this week:` if already Approved) with the Notion link and one next step. Logs `this_weeks_pick` in `draft_events`.
+2. **Sunday 18:00 UTC — this week's post.** The `dailynest-blog-drafter` cron hits `/admin/blog/draft-next`. The web service runs `content_engine.run_weekly_engine()` (kill switch `CONTENT_ENGINE_ENABLED`, unset = on). It asks: what would a suburban mom of kids 5-12 screenshot, save, or search this week?
+   1. Score in-season moments by peak-of-window + Instagram shareability. Skip anything already live on dailynest.io (`blog_posts.py`). Skip a moment we drafted in the last ~3 weeks so we do not nag the same unused draft.
+   2. A Competitor or Press row surfaced in the last 14 days can win if it scores higher than the seasonal play. The draft is NEW.
+   3. Write a fresh Blog posts row (Luckie voice + strategy docs) and stamp `content engine ({moment_id}). picked=YYYY-MM-DD`. Include a cream-tile Instagram carousel in the Notion body and in the founder email.
+   4. If we already drafted this moment earlier this week, nudge that row instead of writing another.
+   5. Quiet week only when nothing timely is left.
+   - Unpublished Ready/Approved pile is **ignored**. Do not keep serving Blog 21.
+   - Emails Alix `This week's post: "…"` with the Notion link, why this week, and the Instagram slides. Logs `this_weeks_pick` in `draft_events`.
    - Pass `&legacy=1` to run the old next-Queued-row drafter instead.
-   - Founder-hands-on rows (notes like "Alix writes" / "cannot be fully automated") are never auto-picked.
+   - Never auto-publishes.
 
 3. **Daily 12:00 UTC.** The `dailynest-publish-reminder` cron still emails dated Target-publish-date posts. If none are due today, it nudges the same weekly pick again — but only if we have not sent `this_weeks_pick` in the last 3 days, and it never drafts.
 
-4. **The dashboard surface.** The `/admin` Content Pipeline card leads with **This week's post**, then status counts, ready-for-review, and Approved + Publish buttons.
+4. **The dashboard surface.** The `/admin` Content Pipeline card leads with **This week's post** (the growth play, not the old pile), then status counts, ready-for-review, and Approved + Publish buttons.
 
 5. **Publish is still a tap.** `/admin/blog/publish` commits `blog_posts.py` via GitHub. Needs `GITHUB_TOKEN` on the web service. A commit is not live until the next batched Render deploy. The engine never publishes on its own.
 
@@ -126,7 +127,7 @@ A second loop, layered on top of the briefing system. It picks **one timely SEO 
 
 | File | Role |
 |---|---|
-| `content_engine.py` | Weekly picker. Seasonal SEO calendar + Growth Decisions intake + existing-pile ranking. `run_weekly_engine()`, `maybe_midweek_nudge()`, `choose_pick()`. |
+| `content_engine.py` | Weekly growth picker. Seasonal calendar + Instagram pack + fresh competitor signal. `run_weekly_engine()`, `maybe_midweek_nudge()`, `choose_pick()`. |
 | `notion_api.py` | Wrapper around the official `notion-client` package. Reads pages as markdown, writes blocks back, queries databases via `query_database_pages()`, updates typed properties via `set_db_property()`, creates rows via `create_database_page()`. |
 | `blog_drafter.py` | Drafter + cron façade. `run_blog_cron()` (engine by default), `draft_next_post()` (legacy), `send_publish_reminders()`, `get_pipeline_summary()`, `draft_blog_post(post_dict)`. |
 | `notifications.py` | Email senders via Resend. Plain text, no marketing voice. Recipient defaults to `alixgrosbard@gmail.com`, override via `NOTIFY_EMAIL` env. |

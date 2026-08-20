@@ -1,9 +1,10 @@
 """
 DailyNest blog drafter.
 
-Picks or writes the next blog post using the weekly content engine
-(`content_engine.run_weekly_engine`) by default. The old next-Queued-row
-path is still here as `draft_next_post()` / `&legacy=1`.
+Sunday cron uses the weekly content engine
+(`content_engine.run_weekly_engine`) by default: one fresh growth play
+plus Instagram. The old next-Queued-row path is still here as
+`draft_next_post()` / `&legacy=1`.
 
 Entry points:
     run_blog_cron() -> dict

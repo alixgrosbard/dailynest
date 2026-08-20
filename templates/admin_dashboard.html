@@ -934,11 +934,14 @@
                                 {{ pipeline.this_weeks_pick.title }}
                             {% endif %}
                             <span class="pipeline-badge">
-                                {% if pipeline.this_weeks_pick.action == 'publish' %}Publish{% else %}Review{% endif %}
+                                {% if pipeline.this_weeks_pick.action == 'publish' %}Publish{% elif pipeline.this_weeks_pick.action == 'draft' %}Write{% else %}Review{% endif %}
                             </span>
                         </div>
                         {% if pipeline.this_weeks_pick.why %}
                             <div class="pipeline-empty" style="margin-top:6px;">{{ pipeline.this_weeks_pick.why }}</div>
+                        {% endif %}
+                        {% if pipeline.this_weeks_pick.ig_hook %}
+                            <div class="pipeline-empty" style="margin-top:6px;">IG: {{ pipeline.this_weeks_pick.ig_hook }}</div>
                         {% endif %}
                     </div>
                 {% endif %}
