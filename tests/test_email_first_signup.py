@@ -665,15 +665,20 @@ class TestAfterTheAttach:
 # --------------------------------------------------------- the flag is off
 
 class TestFlagOffIsTheStatusQuo:
-    def test_cta_points_where_it_always_did(self, client, monkeypatch):
-        monkeypatch.delenv('SIGNUP_LINK_CONNECT', raising=False)
-        body = client.get('/').get_data(as_text=True)
-        assert '/start' not in body.replace('/started', '')
-        assert '/auth/login' in body
-
-    def test_cta_points_at_start_when_on(self, client, monkeypatch):
+    def test_cta_points_at_google_on_chrome(self, client, monkeypatch):
+        """Search/web never wait on an inbox, even if the old email-first
+        flag is still on in Render."""
         monkeypatch.setenv('SIGNUP_LINK_CONNECT', '1')
         body = client.get('/').get_data(as_text=True)
+        assert 'href="/start"' not in body
+        assert '/auth/login' in body
+
+    def test_cta_points_at_start_inside_instagram(self, client, monkeypatch):
+        monkeypatch.setenv('SIGNUP_LINK_CONNECT', '1')
+        ua = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) '
+              'AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21F90 '
+              'Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5; en_US)')
+        body = client.get('/', headers={'User-Agent': ua}).get_data(as_text=True)
         assert 'href="/start"' in body
 
     def test_sign_in_never_moves(self, client, monkeypatch):
@@ -684,6 +689,16 @@ class TestFlagOffIsTheStatusQuo:
 
     def test_the_route_lives_in_both_states(self, client, monkeypatch):
         """Same rule as /connect: gate the entrance, never the completion. A
-        link or a bookmark cannot be broken by flipping the flag back."""
+        link or a bookmark cannot be broken by flipping the flag back.
+
+        Chrome GET /start hops to Google. Instagram GET /start still
+        renders the email form. Neither 404s.
+        """
         monkeypatch.delenv('SIGNUP_LINK_CONNECT', raising=False)
-        assert client.get('/start').status_code == 200
+        chrome = client.get('/start')
+        assert chrome.status_code == 302
+        assert '/auth/login' in chrome.headers['Location']
+        ua = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) '
+              'AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21F90 '
+              'Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5; en_US)')
+        assert client.get('/start', headers={'User-Agent': ua}).status_code == 200

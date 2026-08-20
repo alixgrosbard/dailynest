@@ -1,11 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Start your DailyNest trial{% endblock %}
 {% block content %}
-{# The new front door. One field, no password, and no Google button anywhere
-   on it: this whole screen exists because the Google button is the thing that
-   fails inside Instagram's in-app browser. Gmail gets connected at the END,
-   from a link we mail her. #}
+{# Email-first door for Instagram/Facebook in-app browsers. Chrome and
+   Search never wait here: /start GET redirects them to /auth/login. #}
 <div class="container" style="max-width:520px;margin:48px auto;padding:24px;">
+  {% if inapp %}{% include "_inapp_escape.html" %}{% endif %}
   <h1 style="font-family:Fraunces,Georgia,serif;font-weight:600;font-size:34px;line-height:1.2;color:var(--ink);margin:0 0 14px;">
     {{ copy.START_HEADLINE_LEAD }} <em style="font-style:italic;color:var(--blue);">{{ copy.START_HEADLINE_EM }}</em>
   </h1>
@@ -39,6 +38,14 @@
   </form>
 
   <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:20px 0 0;">
+    {% if card_free_on %}
+    30 days free.
+    {% else %}
+    30 days free. Card required. You won't be charged until the trial ends.
+    {% endif %}
+  </p>
+
+  <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:12px 0 0;">
     Already have an account?
     <a href="{{ url_for('auth_login') }}" style="color:var(--blue);text-decoration:none;font-weight:700;">Sign in</a>
   </p>

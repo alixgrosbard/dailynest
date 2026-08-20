@@ -82,7 +82,7 @@
     <p>Every item in your digest has a "See email" link so you can open the original and check it yourself. If something is wrong, reply to the digest and tell us, and a person reads it. You can also add specific senders to watch from your dashboard.</p>
 
     <h2 style="margin-top: 32px;">Do I need a credit card for the free trial?</h2>
-    <p>{% if card_free_on %}No. You can start your 30-day trial without entering any payment details. When the trial ends, you add a card if you want to keep going. If you don't, your digests stop and you're never charged.{% else %}Yes, we collect payment info upfront, but you won't be charged until your 30-day trial ends. You can cancel anytime before then from your dashboard and you'll never be charged.{% endif %}</p>
+    <p>{% if card_free_on %}No. You can start your 30-day trial without entering any payment details. When the trial ends, you add a card if you want to keep going. If you don't, your digests stop and you're never charged.{% else %}Yes, we collect payment info upfront, but you won't be charged until your 30-day trial ends. You can cancel anytime before then from your dashboard and you'll never be charged.{% endif %} See <a href="{{ url_for('pricing') }}" style="color: var(--blue);">current pricing</a>.</p>
 
     <h2 style="margin-top: 32px;">When does the digest arrive?</h2>
     <p>You choose. During setup, you pick the time that works best for you. Most parents set it for 7am (before the school run) or 7pm (after bedtime). You can change it anytime from your dashboard.</p>
@@ -95,6 +95,8 @@
     <span style="font-weight: 800;"><span style="color: var(--blue);">Daily</span><span style="color: var(--coral);">Nest</span></span>
     <span style="margin: 0 6px;">&middot;</span>
     <a href="/" style="color: var(--text-mute); text-decoration: none;">Home</a>
+    <span style="margin: 0 6px;">&middot;</span>
+    <a href="{{ url_for('pricing') }}" style="color: var(--text-mute); text-decoration: none;">Pricing</a>
     <span style="margin: 0 6px;">&middot;</span>
     <a href="{{ url_for('privacy') }}" style="color: var(--text-mute); text-decoration: none;">Privacy</a>
     <span style="margin: 0 6px;">&middot;</span>

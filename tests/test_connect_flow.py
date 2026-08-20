@@ -471,8 +471,11 @@ class TestAttachGoogleIdentity:
 
 
 class TestFlagIsEntranceOnly:
-    """SIGNUP_LINK_CONNECT gates where CTAs point (Phase 2), never whether a
-    link we already mailed still works."""
+    """SIGNUP_LINK_CONNECT no longer chooses the homepage door (Search
+    was leaking through /start). The flag stays registered; /start and
+    /connect/<token> stay live in both states so a mailed link cannot
+    404.
+    """
 
     def test_flag_defaults_off(self, monkeypatch):
         import web_server

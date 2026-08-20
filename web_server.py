@@ -2420,28 +2420,60 @@ def _inject_card_free():
         return {'card_free_on': False}
 
 
-@app.context_processor
-def _inject_signup_cta_url():
-    """Where "Get started" goes. THE ENTRANCE, and the only thing
-    SIGNUP_LINK_CONNECT actually gates.
+# Query keys a signup hop may carry so a ?plan=monthly click on the
+# homepage still lands on the same cadence after a /start ↔ /auth/login
+# bounce. Attribution keys are already captured into the session on the
+# landing page; carrying them here is belt-and-suspenders for ads that
+# deep-link past `/`.
+_SIGNUP_CARRY_KEYS = (
+    'plan', 'cadence', 'cohort',
+    'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
+    'ref', 'gclid', 'gbraid', 'wbraid',
+)
 
-    Off (today): exactly url_for('auth_login'), so every CTA that uses this
-    renders byte-identical HTML to what it rendered before. On: /start, the
-    email-first front door.
 
-    A template variable rather than a redirect inside /auth/login, because
-    /auth/login is ALSO the returning-customer path (Safari ITP silent
-    re-auth, the "Reconnect Gmail" links, every "Sign in" in the nav) and a
-    redirect there could not tell those apart from a new visitor. Here the two
-    are already distinct: "Sign in" links keep pointing at auth_login and are
-    left alone.
+def _signup_carry_args():
+    """Safe subset of the current query string to forward across signup hops."""
+    out = {}
+    for key in _SIGNUP_CARRY_KEYS:
+        val = (request.args.get(key) or '').strip()
+        if val:
+            out[key] = val
+    return out
 
-    Read at call time so a Render flip moves the funnel on the next request,
-    and fail-open to the old target: a broken flag read must never take the
-    signup button off the homepage.
+
+def _wants_email_first_signup() -> bool:
+    """Instagram/Facebook in-app browsers only.
+
+    SIGNUP_LINK_CONNECT used to point every homepage CTA at /start. That
+    made Search clicks wait on an inbox before Google. The flag still
+    exists so a mailed /start or /connect/<token> link keeps working; it
+    no longer chooses the homepage door. Detection is UA-only and does
+    not need INAPP_BROWSER_HANDOFF.
     """
     try:
-        if signup_link_connect_enabled():
+        return inapp_browser.is_meta_inapp(request.headers.get('User-Agent'))
+    except Exception:
+        return False
+
+
+@app.context_processor
+def _inject_signup_cta_url():
+    """Where "Get started" goes.
+
+    Chrome / Safari / Google Search: /auth/login (Continue with Google).
+    Instagram / Facebook in-app: /start (email-link), because Google
+    OAuth cannot see her saved password in those webviews.
+
+    "Sign in" links keep pointing at auth_login either way: a returning
+    customer must never be routed into the new-signup entrance.
+
+    Fail-open to /auth/login: a broken UA read must never take the
+    signup button off the homepage, and must not send Search back
+    through the inbox wait.
+    """
+    try:
+        if _wants_email_first_signup():
             return {'signup_cta_url': url_for('signup_start')}
     except Exception as e:
         print(f"[Signup] CTA url fell back to /auth/login: {e!r}")
@@ -3101,6 +3133,20 @@ def auth_google():
     # values (e.g. prompt=consent) should go through ?force_consent=1.
     prompt_qs = (request.args.get('prompt') or '').strip().lower()
     prompt_override = 'none' if prompt_qs == 'none' else None
+    # Instagram/Facebook in-app, first-time: do not send her into Google
+    # from a webview that cannot see her saved password. /fix-account
+    # (force_consent), silent recovery (prompt=none), and the mailed
+    # connect link (connect_account_id) are existing-customer paths and
+    # keep going to Google.
+    if (_wants_email_first_signup()
+            and not force
+            and prompt_override != 'none'
+            and not session.get('connect_account_id')
+            and not session.get('user_id')
+            and request.cookies.get('dn_authed') != '1'
+            and not _verify_remember_token(
+                request.cookies.get(REMEMBER_COOKIE_NAME))):
+        return redirect(url_for('signup_start', **_signup_carry_args()))
     authorization_url, state = get_authorization_url(
         force_consent=force, prompt_override=prompt_override,
     )
@@ -3586,6 +3632,11 @@ def auth_callback():
         # Store full traceback for admin debugging only (not shown to users)
         app._last_error = _tb.format_exc()
         flash('Login failed. Please try again.', 'error')
+        # Same Meta in-app fallback as the front door: a failed Google
+        # hop in Instagram should not bounce her back onto the button
+        # that just failed.
+        if _wants_email_first_signup():
+            return redirect(url_for('signup_start', **_signup_carry_args()))
         return redirect(url_for('auth_login'))
 
 
@@ -7837,13 +7888,25 @@ def _mail_connect_link(user: dict, ip: str, reason: str) -> bool:
         return False
 
 
+def _render_signup_start(**kw):
+    """The email-first screen, with the in-app escape banner when it applies."""
+    kw.setdefault('copy', signup_link)
+    kw.setdefault('inapp', _inapp_login_treatment(False))
+    return render_template('signup/start.html', **kw)
+
+
 @app.route('/start', methods=['GET', 'POST'])
 def signup_start():
-    """The new front door: one email field, no password.
+    """Email-first front door for Instagram/Facebook in-app browsers.
 
-    Live in both flag states, the same way /connect is. SIGNUP_LINK_CONNECT
-    controls where the CTAs point, never whether a URL someone already has
-    works.
+    Chrome / Safari / Google Search never wait here: GET redirects to
+    /auth/login (Continue with Google). An active email-first session
+    (she is mid-signup, or came back from the connect fork to fix a
+    typo) still renders the form on any device.
+
+    SIGNUP_LINK_CONNECT no longer chooses this as the homepage door.
+    The URL stays live in both flag states so a mailed or bookmarked
+    /start cannot 404.
 
     THREE COLLISION CASES, and the two that look like edge cases are the ones
     that matter:
@@ -7876,25 +7939,28 @@ def signup_start():
         return redirect(url_for('dashboard'))
 
     if request.method == 'GET':
-        return render_template('signup/start.html',
-                               copy=signup_link,
-                               prefill=(session.get(SIGNUP_PENDING_EMAIL_KEY)
-                                        if _signup_session_active() else ''))
+        # Search/web: one hop to Google. In-app, or a half-finished
+        # email-first session, stay on this form.
+        if (not _wants_email_first_signup()
+                and not _signup_session_active()):
+            return redirect(url_for('auth_login', **_signup_carry_args()))
+        return _render_signup_start(
+            prefill=(session.get(SIGNUP_PENDING_EMAIL_KEY)
+                     if _signup_session_active() else ''))
 
     ip = (request.remote_addr or '').strip()
     email = signup_link.normalize_email(request.form.get('email'))
     if not email:
-        return render_template('signup/start.html', copy=signup_link,
-                               prefill='', error=signup_link.START_BAD_EMAIL), 200
+        return _render_signup_start(
+            prefill='', error=signup_link.START_BAD_EMAIL), 200
 
     # Bounds ACCOUNT CREATION, which the send limiter cannot: case (c) writes
     # a row and deliberately sends no mail.
     ok, why = signup_link.reserve_signup_attempt(ip)
     if not ok:
         print(f"[Signup] /start refused ip={ip or 'unknown'} limit={why}")
-        return render_template('signup/start.html', copy=signup_link,
-                               prefill='',
-                               error=signup_link.START_RATE_LIMITED), 429
+        return _render_signup_start(
+            prefill='', error=signup_link.START_RATE_LIMITED), 429
 
     db = Database()
     existing = db.get_user_by_email(email)
@@ -7937,9 +8003,8 @@ def signup_start():
         )
     except Exception as e:
         print(f"[Signup] create_user failed for {email}: {e!r}")
-        return render_template('signup/start.html', copy=signup_link,
-                               prefill='',
-                               error=signup_link.START_RATE_LIMITED), 200
+        return _render_signup_start(
+            prefill='', error=signup_link.START_RATE_LIMITED), 200
 
     # Same clock the OAuth path stamps at account creation, for the same
     # reason: the trial-length copy she is about to read has to match what
@@ -13113,6 +13178,7 @@ _SITEMAP_STATIC_URLS = [
     ('/', '1.0', 'weekly'),
     ('/about', '0.7', 'monthly'),
     ('/faq', '0.7', 'monthly'),
+    ('/pricing', '0.8', 'monthly'),
     ('/blog', '0.8', 'weekly'),
     ('/for-busy-parents', '0.8', 'monthly'),
     ('/sample-digest', '0.7', 'monthly'),
@@ -40991,10 +41057,11 @@ _KNOWN_FLAGS = (
     # still sends. This is the only route that can text a stranger's phone;
     # its readout has to be literal.
     ('INAPP_SMS_HANDOFF_ENABLED', 'bool', None),
-    # Email-first signup (2026-07-31). Default OFF. Gates only the ENTRANCE:
-    # where the signup CTAs point (Phase 2). /connect/<token> and the OAuth
-    # connect branch are live in BOTH states on purpose, so flipping this off
-    # mid-flow can't strand a parent holding a link we already mailed her.
+    # Email-first signup (2026-07-31). Default OFF. Used to gate homepage
+    # CTAs; Search leaked through that door, so CTAs now key off the
+    # Instagram/Facebook UA instead. The flag stays registered: /start and
+    # /connect/<token> remain live in both states, and /admin/flags still
+    # reports it. Do not wire it back to the homepage door.
     ('SIGNUP_LINK_CONNECT', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('SMS_INBOUND_ENABLED', 'bool', None),
@@ -42152,6 +42219,17 @@ def terms():
 def faq():
     """FAQ page."""
     return render_template('faq.html')
+
+
+@app.route('/pricing')
+def pricing():
+    """Public pricing page. Same offer as the homepage card.
+
+    Was 404. Ads and the homepage footer/nav now point here. Card is
+    required unless CARD_FREE_TRIAL_ENABLED is on; copy tracks that flag
+    the same way FAQ does.
+    """
+    return render_template('pricing.html')
 
 
 @app.route('/about')

@@ -132,6 +132,7 @@ TEMPLATE_SURFACES = [
     'templates/terms.html',
     'templates/for_parents.html',
     'templates/login.html',
+    'templates/pricing.html',
     'templates/switch_maple.html',
     'templates/try.html',
     'templates/sample_digest.html',
@@ -173,6 +174,14 @@ def test_the_homepage_price_is_present_and_qualified(client, app):
     assert MONTHLY.search(body), (
         'the homepage no longer names the monthly price at all, which makes '
         'the monthly-frame guard above vacuous')
+    assert QUALIFIER.search(body)
+
+
+def test_rendered_pricing_page_matches_the_homepage_frame(client, app):
+    """/pricing used to 404. Same monthly-frame rule as the homepage card."""
+    body = _visible(client.get('/pricing').get_data(as_text=True))
+    _assert_monthly_frame(body, 'GET /pricing')
+    assert MONTHLY.search(body)
     assert QUALIFIER.search(body)
 
 

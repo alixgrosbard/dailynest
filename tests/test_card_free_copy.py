@@ -12,7 +12,7 @@
      different rule from (1)/(2): it's not "say the right thing for each flag
      state," it's "don't make this claim on these surfaces, full stop."
 
-FLAG_AGNOSTIC_SURFACES (landing, login, for_parents, sample_digest, switch_maple)
+FLAG_AGNOSTIC_SURFACES (landing, for_parents, sample_digest, switch_maple)
 implement rule 3: no card_free_on conditional, no card-status claim in either
 direction, period. FLAG_GATED_SURFACES (faq, terms) keep the flag-gated design
 from rule 1/2 on purpose — an FAQ that literally asks "do I need a credit card"
@@ -43,9 +43,10 @@ TEMPLATES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 
 # Rule 3 surfaces (2026-07-30 evening): never assert card status, either way.
 # No card_free_on conditional should exist on these at all.
+# login.html left this list 2026-08-20: Search ads need the card line
+# visible before OAuth, so it is flag-gated again like FAQ.
 FLAG_AGNOSTIC_SURFACES = [
     'landing.html',
-    'login.html',
     'for_parents.html',
     'sample_digest.html',
     'switch_maple.html',
@@ -55,6 +56,9 @@ FLAG_AGNOSTIC_SURFACES = [
 FLAG_GATED_SURFACES = [
     'faq.html',
     'terms.html',
+    'login.html',
+    os.path.join('signup', 'start.html'),
+    'pricing.html',
     # onboard/schedule.html carried the card_free_on plan/payment branches
     # until the 2026-08-03 two-screen split moved them onto onboard/plan.html
     # (the actual last onboarding screen now). schedule.html no longer reads
@@ -76,6 +80,7 @@ CUSTOMER_SURFACES = FLAG_GATED_SURFACES
 CARD_REQUIRED_CLAIMS = [
     r'credit card required',
     r'card is required',
+    r'card required',
     r'valid credit card',
     r'we collect payment info upfront',
     r"you'll be taken to stripe",
@@ -219,11 +224,12 @@ class TestCardFreeCopy(unittest.TestCase):
         """If someone later "simplifies" this by deleting the conditionals, the
         copy stops tracking the flag and this suite goes quiet. Pin the mechanism.
 
-        login.html dropped out of this check 2026-07-30 evening when it moved to
-        FLAG_AGNOSTIC_SURFACES (rule 3) — it no longer branches on the flag at
-        all, on purpose. faq.html and terms.html keep the flag-gated design
-        because they answer a direct question / describe real billing terms."""
-        for name in ('faq.html', 'terms.html'):
+        login.html, signup/start.html, and pricing.html were moved back
+        onto the flag-gated list 2026-08-20 so Search visitors see
+        "Card required" before OAuth, while a card-free flip cannot lie.
+        """
+        for name in ('faq.html', 'terms.html', 'login.html',
+                     os.path.join('signup', 'start.html'), 'pricing.html'):
             self.assertIn('card_free_on', _read(name),
                           f'{name} no longer reads the flag')
 

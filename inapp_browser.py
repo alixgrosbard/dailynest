@@ -125,6 +125,25 @@ def detect(user_agent) -> InAppResult:
     return InAppResult(True, platform, app_name)
 
 
+# Instagram and Facebook (including Messenger) in-app browsers. Google
+# sign-in is clunky there because the webview has its own cookie jar and
+# cannot see the saved Google password. Those visitors get the email-link
+# /start path. Chrome, Safari, and Google Search do not.
+META_INAPP_APPS = frozenset({'Instagram', 'Facebook'})
+
+
+def is_meta_inapp(user_agent) -> bool:
+    """True only for Instagram/Facebook in-app browsers.
+
+    TikTok/Snapchat/etc. are still in-app, but Search traffic does not
+    come from them, and the rec that rerouted the homepage is scoped to
+    the Meta webviews that actually broke OAuth. Fail-open: junk UA is
+    a normal browser.
+    """
+    result = detect(user_agent)
+    return bool(result.is_inapp and result.app_name in META_INAPP_APPS)
+
+
 # ---------------------------------------------------------------- flag
 
 def handoff_enabled() -> bool:

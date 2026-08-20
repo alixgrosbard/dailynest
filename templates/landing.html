@@ -743,13 +743,14 @@
     </button>
     <div class="lp-nav-links" id="lp-nav-menu">
         <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('pricing') }}">Pricing</a>
         <a href="{{ url_for('faq') }}">FAQ</a>
         <a href="{{ url_for('blog_index') }}">Blog</a>
         <a href="{{ url_for('auth_login') }}">Sign in</a>
-        {# signup_cta_url is url_for('auth_login') until SIGNUP_LINK_CONNECT is
-           on, so this renders identical HTML today. "Sign in" above keeps
-           pointing at auth_login either way: returning customers must never
-           be routed into the new-signup entrance. #}
+        {# signup_cta_url is /auth/login on Chrome/Search and /start inside
+           Instagram/Facebook. "Sign in" above keeps pointing at auth_login
+           either way: returning customers must never be routed into the
+           new-signup entrance. #}
         <a href="{{ signup_cta_url }}" class="lp-nav-cta">Get Started</a>
     </div>
 </div>
@@ -1617,6 +1618,7 @@
     </a>
     <div class="lp-footer-links">
         <a href="{{ url_for('about') }}">About</a> ·
+        <a href="{{ url_for('pricing') }}">Pricing</a> ·
         <a href="{{ url_for('for_busy_parents') }}">For busy parents</a> ·
         <a href="{{ url_for('sample_digest') }}">Sample digest</a> ·
         <a href="{{ url_for('faq') }}">FAQ</a> ·

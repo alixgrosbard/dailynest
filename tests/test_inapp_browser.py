@@ -130,6 +130,19 @@ def test_unknown_platform_still_detected_as_inapp():
     assert r.app_name == 'Instagram'
 
 
+def test_is_meta_inapp_is_instagram_and_facebook_only():
+    assert ib.is_meta_inapp(
+        "Mozilla/5.0 (iPhone) Instagram 334.0.0.32.98") is True
+    assert ib.is_meta_inapp(
+        "Mozilla/5.0 (iPhone) [FBAN/FBIOS;FBAV/435.0.0.30.109;]") is True
+    assert ib.is_meta_inapp(
+        "Mozilla/5.0 (iPhone) musical_ly_31.5.0") is False
+    assert ib.is_meta_inapp(
+        "Mozilla/5.0 (Macintosh) Chrome/125.0.0.0 Safari/537.36") is False
+    assert ib.is_meta_inapp('') is False
+    assert ib.is_meta_inapp(None) is False
+
+
 # ------------------------------------------------------------- flag
 
 def test_flag_defaults_off(monkeypatch):

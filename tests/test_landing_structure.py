@@ -23,6 +23,7 @@ _TEMPLATES = [
     'templates/about.html',
     'templates/faq.html',
     'templates/login.html',
+    'templates/pricing.html',
     'templates/home_v4.html',
 ]
 
