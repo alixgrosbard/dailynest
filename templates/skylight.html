@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+
+{% block title %}The $299 family calendar still needs you to type | DailyNest{% endblock %}
+
+{% block meta_description %}Skylight is a $299 wall calendar. You still type every school event onto it. DailyNest connects Gmail in about 3 minutes, pulls the dates out, and emails one briefing. No device. 30 days free.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/skylight{% endblock %}
+
+{% block og_title %}The $299 family calendar still needs you to type.{% endblock %}
+{% block og_description %}DailyNest reads school and activity email and sends one briefing. No wall screen. No typing. 30 days free.{% endblock %}
+{% block og_url %}https://dailynest.io/skylight{% endblock %}
+
+{% block twitter_title %}The $299 family calendar still needs you to type.{% endblock %}
+{% block twitter_description %}DailyNest reads school and activity email and sends one briefing. No wall screen. No typing.{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Skylight alternative without the typing",
+    "url": "https://dailynest.io/skylight",
+    "description": "DailyNest reads school, camp, and activity emails and sends one daily briefing. An alternative to typing events into a Skylight wall calendar.",
+    "isPartOf": {
+        "@type": "WebSite",
+        "name": "DailyNest",
+        "url": "https://dailynest.io"
+    }
+}
+</script>
+{% endblock %}
+
+{% block extra_head %}
+<style>
+{% include "_ad_lp_styles.html" %}
+</style>
+{% endblock %}
+
+{% block full_width %}
+{% if not session.user_id %}
+<div class="adlp-nav">
+    <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
+    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day trial</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<div class="adlp-wrap">
+    <section class="adlp-hero">
+        <div class="adlp-eyebrow">Family calendar</div>
+        <h1>The $299 wall calendar. <em>You're still the one typing.</em></h1>
+        <p class="lede">Skylight looks great in the kitchen. It cannot open the school newsletter. DailyNest connects Gmail in about 3 minutes, finds the dates, and emails you one briefing. No device. No typing.</p>
+        <p class="adlp-offer">{% include "_signup_offer_line.html" %}</p>
+    </section>
+
+    <section class="adlp-section">
+        <h2>A screen shows the week. <em>It does not build it.</em></h2>
+        <p>Before picture day, early dismissal, or soccer can appear on the wall, someone has to find them in email and tap them in. That someone is usually one parent. Skylight, Cozi, and a shared Google Calendar all wait on that typing.</p>
+        <p>DailyNest does the inbox job first. Connect Gmail once, read-only. We pull the dates out of school, camp, and activity emails and send one short briefing every morning. Add a date to the calendar you already use, including a Skylight if you have one.</p>
+    </section>
+
+    <div class="adlp-grid">
+        <div class="adlp-card">
+            <h3>About 3 minutes</h3>
+            <p>Connect Gmail. Tell us the kids' names. Pick a time. No hardware to mount, no events to type.</p>
+        </div>
+        <div class="adlp-card">
+            <h3>No $299 screen</h3>
+            <p>Nothing to hang on the wall. If you already have a Skylight, keep it. DailyNest fills it. If you don't, skip the gadget.</p>
+        </div>
+        <div class="adlp-card">
+            <h3>Both parents see it</h3>
+            <p>Add a co-parent, sitter, or grandparent. They get the same briefing. They never have to sign up.</p>
+        </div>
+        <div class="adlp-card">
+            <h3>Read-only Gmail</h3>
+            <p>We never send from your account. Your digest comes from digest@dailynest.io.</p>
+        </div>
+    </div>
+
+    <section class="adlp-cta">
+        <h2>Start in <em>about 3 minutes.</em></h2>
+        <p>Read-only Gmail. We never send from your account.</p>
+        <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day trial</a>
+        <p class="micro"><a href="{{ url_for('pricing') }}">See pricing</a></p>
+    </section>
+
+    <p class="adlp-foot">
+        Questions? <a href="{{ url_for('faq') }}">Read the FAQ</a>
+        or email <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>.
+    </p>
+</div>
+{% endblock %}

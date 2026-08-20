@@ -25,11 +25,14 @@ CHROME = (
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
 CARD_LINE = "30 days free. Card required. You won't be charged until the trial ends."
+HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually ($119/year)."
 
 
 @pytest.fixture(autouse=True)
 def _session_cookie_on_localhost(app, monkeypatch):
     monkeypatch.setitem(app.config, 'SESSION_COOKIE_DOMAIN', None)
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
 
 
 def _body(resp):
@@ -37,11 +40,18 @@ def _body(resp):
 
 
 class TestHomepageCta:
-    def test_chrome_get_started_goes_to_google_login(self, client, monkeypatch):
+    def test_chrome_get_started_goes_to_google(self, client, monkeypatch):
         monkeypatch.setenv('SIGNUP_LINK_CONNECT', '1')
         html = _body(client.get('/', headers={'User-Agent': CHROME}))
-        assert 'href="/auth/login"' in html
+        assert 'href="/auth/google"' in html
         assert 'href="/start"' not in html
+        # Sign in stays on the login screen for returning customers.
+        assert 'href="/auth/login"' in html
+
+    def test_chrome_hero_states_card_and_price_before_the_button(self, client):
+        html = _body(client.get('/', headers={'User-Agent': CHROME}))
+        assert HERO_OFFER in html
+        assert html.index(HERO_OFFER) < html.index('class="lp-cta-pair"')
 
     def test_instagram_get_started_goes_to_email_start(self, client):
         html = _body(client.get('/', headers={'User-Agent': INSTAGRAM_IOS}))
@@ -53,17 +63,17 @@ class TestHomepageCta:
 
 
 class TestStartDoor:
-    def test_chrome_start_redirects_to_google_login(self, client):
+    def test_chrome_start_redirects_to_google(self, client):
         resp = client.get('/start', headers={'User-Agent': CHROME})
         assert resp.status_code == 302
-        assert '/auth/login' in resp.headers['Location']
+        assert '/auth/google' in resp.headers['Location']
         assert 'name="email"' not in _body(resp)
 
     def test_chrome_start_carries_plan_params(self, client):
         resp = client.get('/start?plan=monthly&cohort=backtoschool',
                           headers={'User-Agent': CHROME})
         loc = resp.headers['Location']
-        assert '/auth/login' in loc
+        assert '/auth/google' in loc
         assert 'plan=monthly' in loc
         assert 'cohort=backtoschool' in loc
 
@@ -95,7 +105,10 @@ class TestGoogleAuthFallback:
         customers in Instagram still need /auth/login."""
         resp = client.get('/auth/login', headers={'User-Agent': INSTAGRAM_IOS})
         assert resp.status_code == 200
-        assert 'Continue with Google' in _body(resp)
+        html = _body(resp)
+        assert 'Continue with Google' in html
+        assert 'Email me a link instead' in html
+        assert 'href="/start"' in html
 
     def test_login_screen_states_card_required(self, client, monkeypatch):
         monkeypatch.delenv('CARD_FREE_TRIAL_ENABLED', raising=False)
@@ -103,6 +116,7 @@ class TestGoogleAuthFallback:
         assert 'Continue with Google' in html
         assert CARD_LINE in html
         assert 'name="email"' not in html
+        assert 'Email me a link instead' not in html
 
     def test_card_free_flag_does_not_claim_a_card_is_required(
             self, client, monkeypatch):
@@ -134,7 +148,7 @@ class TestPricingPage:
 
     def test_pricing_cta_is_the_same_door_as_the_homepage(self, client):
         html = _body(client.get('/pricing', headers={'User-Agent': CHROME}))
-        assert 'href="/auth/login"' in html
+        assert 'href="/auth/google"' in html
         assert 'href="/start"' not in html
 
     def test_sitemap_lists_pricing(self, client):
@@ -163,23 +177,32 @@ class TestAdLandings:
     """Calendar shoppers and 'kids schedule' clicks need their own pages.
     Homepage scent is 'every school email, one daily summary.'"""
 
-    def test_family_calendar_leads_with_the_wall_calendar(self, client):
+    def test_family_calendar_leads_with_shared_calendar_not_skylight(self, client):
         html = _body(client.get('/family-calendar', headers={'User-Agent': CHROME}))
+        assert "You're still typing every event" in html
+        assert 'Cozi' in html
+        assert 'shared Google Calendar' in html
         assert 'Skylight' in html
-        assert '$299' in html
-        assert "You're still the one typing" in html
+        assert '$299' not in html
         assert 'Every school email' not in html
-        assert CARD_LINE in html
-        assert 'href="/auth/login"' in html
+        assert HERO_OFFER in html
+        assert html.index(HERO_OFFER) < html.index('class="adlp-cta"')
+        assert 'href="/auth/google"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
+        assert 'https://dailynest.io/family-calendar' in html
+        assert 'https://dailynest.io/skylight' not in html
 
-    def test_skylight_url_is_the_same_page(self, client):
+    def test_skylight_is_its_own_page(self, client):
         html = _body(client.get('/skylight', headers={'User-Agent': CHROME}))
         assert 'Skylight' in html
         assert '$299' in html
-        assert CARD_LINE in html
-        assert 'https://dailynest.io/family-calendar' in html
+        assert "You're still the one typing" in html
+        assert HERO_OFFER in html
+        assert html.index(HERO_OFFER) < html.index('class="adlp-cta"')
+        assert 'https://dailynest.io/skylight' in html
+        assert 'https://dailynest.io/family-calendar' not in html
+        assert 'href="/auth/google"' in html
 
     def test_kids_schedule_is_not_a_calendar_app_pitch(self, client):
         html = _body(client.get('/kids-schedule', headers={'User-Agent': CHROME}))
@@ -187,16 +210,17 @@ class TestAdLandings:
         assert 'Not another family calendar app' in html
         assert 'Skylight' not in html
         assert 'Every school email' not in html
-        assert CARD_LINE in html
-        assert 'href="/auth/login"' in html
+        assert HERO_OFFER in html
+        assert html.index(HERO_OFFER) < html.index('class="adlp-cta"')
+        assert 'href="/auth/google"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
 
     def test_instagram_still_gets_the_email_door(self, client):
-        for path in ('/family-calendar', '/kids-schedule'):
+        for path in ('/family-calendar', '/kids-schedule', '/skylight'):
             html = _body(client.get(path, headers={'User-Agent': INSTAGRAM_IOS}))
             assert 'href="/start"' in html, path
-            assert CARD_LINE in html, path
+            assert HERO_OFFER in html, path
 
     def test_skylight_stashes_its_own_landing_path(self, client):
         with client:
@@ -204,8 +228,8 @@ class TestAdLandings:
             from flask import session
             assert session.get('landing_path') == '/skylight'
 
-    def test_sitemap_lists_canonical_ad_pages_not_the_alias(self, client):
+    def test_sitemap_lists_canonical_ad_pages(self, client):
         xml = _body(client.get('/sitemap.xml'))
         assert 'https://dailynest.io/family-calendar' in xml
         assert 'https://dailynest.io/kids-schedule' in xml
-        assert 'https://dailynest.io/skylight' not in xml
+        assert 'https://dailynest.io/skylight' in xml

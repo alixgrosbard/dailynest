@@ -69,6 +69,10 @@
         font-family: 'Nunito', sans-serif; font-size: 16px; font-weight: 800;
         color: var(--ink); letter-spacing: 0.1px; margin: -10px 0 24px 0;
     }
+    .lp-hero-offer {
+        font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
+        color: var(--ink); line-height: 1.45; margin: 0 0 18px; max-width: 460px;
+    }
     .lp-cta-btn {
         display: inline-block; background: var(--blue); color: white !important;
         font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
@@ -747,7 +751,7 @@
         <a href="{{ url_for('faq') }}">FAQ</a>
         <a href="{{ url_for('blog_index') }}">Blog</a>
         <a href="{{ url_for('auth_login') }}">Sign in</a>
-        {# signup_cta_url is /auth/login on Chrome/Search and /start inside
+        {# signup_cta_url is /auth/google on Chrome/Search and /start inside
            Instagram/Facebook. "Sign in" above keeps pointing at auth_login
            either way: returning customers must never be routed into the
            new-signup entrance. #}
@@ -797,6 +801,9 @@
         {% endif %}
         {%- if landing_v3 %}
         <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No manual event entry. Never forward another email.{% else %}No new app. No new device. No extra work.{% endif %}</div>
+        {%- endif %}
+        {%- if hero_variant != 'mothers-day' %}
+        <p class="lp-hero-offer">{% include "_signup_offer_line.html" %}</p>
         {%- endif %}
         {#- Secondary CTA added 2026-07-29 (founder). Every path off this page
             used to end at the Google consent screen, so a visitor who was not
@@ -1538,7 +1545,7 @@
         </ul>
         {%- endif %}
         <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
-        <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}30 days free. Cancel anytime.{% endif %}</div>
+        <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}{% include "_signup_offer_line.html" %}{% endif %}</div>
         {%- if preview_r2 and hero_variant != 'mothers-day' %}
         {#- PRESS (2026-08-01, founder mockup "dailynest-nypost-placements",
             Placement D "The Share Card"). Two references, both pointing at

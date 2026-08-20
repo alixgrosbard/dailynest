@@ -51,6 +51,7 @@
         <div class="adlp-eyebrow">Kids' schedules</div>
         <h1>School and camp emails. <em>One daily schedule.</em></h1>
         <p class="lede">Not another family calendar app. DailyNest reads the emails you already get from school, camp, and after-school, and sends one short briefing each morning.</p>
+        <p class="adlp-offer">{% include "_signup_offer_line.html" %}</p>
     </section>
 
     <section class="adlp-section">
@@ -80,9 +81,9 @@
 
     <section class="adlp-cta">
         <h2>See tomorrow's schedule <em>in your inbox.</em></h2>
-        <p>30 days free. Then one plan covers every kid and both parents.</p>
+        <p>Read-only Gmail. We never send from your account.</p>
         <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day trial</a>
-        <p class="micro">{% if card_free_on %}30 days free. Cancel anytime.{% else %}30 days free. Card required. You won't be charged until the trial ends.{% endif %} <a href="{{ url_for('pricing') }}">See pricing</a></p>
+        <p class="micro"><a href="{{ url_for('pricing') }}">See pricing</a></p>
     </section>
 
     <p class="adlp-foot">

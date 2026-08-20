@@ -2421,7 +2421,7 @@ def _inject_card_free():
 
 
 # Query keys a signup hop may carry so a ?plan=monthly click on the
-# homepage still lands on the same cadence after a /start ↔ /auth/login
+# homepage still lands on the same cadence after a /start ↔ /auth/google
 # bounce. Attribution keys are already captured into the session on the
 # landing page; carrying them here is belt-and-suspenders for ads that
 # deep-link past `/`.
@@ -2461,14 +2461,17 @@ def _wants_email_first_signup() -> bool:
 def _inject_signup_cta_url():
     """Where "Get started" goes.
 
-    Chrome / Safari / Google Search: /auth/login (Continue with Google).
+    Chrome / Safari / Google Search: /auth/google (skip the extra Get
+    Started page; card-and-price already sat in the landing hero).
     Instagram / Facebook in-app: /start (email-link), because Google
-    OAuth cannot see her saved password in those webviews.
+    OAuth cannot see her saved password in those webviews. /auth/google
+    also bounces Meta first-timers to /start, so a stray Google hop
+    still has the email door.
 
     "Sign in" links keep pointing at auth_login either way: a returning
     customer must never be routed into the new-signup entrance.
 
-    Fail-open to /auth/login: a broken UA read must never take the
+    Fail-open to /auth/google: a broken UA read must never take the
     signup button off the homepage, and must not send Search back
     through the inbox wait.
     """
@@ -2476,8 +2479,8 @@ def _inject_signup_cta_url():
         if _wants_email_first_signup():
             return {'signup_cta_url': url_for('signup_start')}
     except Exception as e:
-        print(f"[Signup] CTA url fell back to /auth/login: {e!r}")
-    return {'signup_cta_url': url_for('auth_login')}
+        print(f"[Signup] CTA url fell back to /auth/google: {e!r}")
+    return {'signup_cta_url': url_for('auth_google')}
 
 
 def _in_summer_months(now=None) -> bool:
@@ -3092,10 +3095,16 @@ def auth_login():
         or (_inapp_args.get(inapp_browser.RETURNING_PARAM) or '') == '1'
     )
     inapp = _inapp_login_treatment(is_returning)
+    # Instagram/Facebook first-time: show the email-link even when
+    # INAPP_BROWSER_HANDOFF is off (that flag only renders the Safari
+    # escape banner). Search CTAs never land here; Sign in can.
+    meta_email_signup = (not is_returning) and _wants_email_first_signup()
     if inapp is None and not _inapp_cookies:
-        return render_template('login.html', is_returning=is_returning)
+        return render_template('login.html', is_returning=is_returning,
+                               meta_email_signup=meta_email_signup)
     resp = make_response(
-        render_template('login.html', is_returning=is_returning, inapp=inapp))
+        render_template('login.html', is_returning=is_returning, inapp=inapp,
+                        meta_email_signup=meta_email_signup))
     for name, value in _inapp_cookies:
         resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
                         httponly=True, secure=True, samesite='Lax',
@@ -3126,6 +3135,8 @@ def auth_google():
     potential information leak.
     """
     force = (request.args.get('force_consent') or '').strip() in ('1', 'true', 'yes')
+    # Stash ?plan / ?cadence from a landing CTA that skipped /auth/login.
+    _capture_signup_plan_params()
     # Optional ?prompt= override. Used by /auth/login's silent-recovery
     # path with prompt=none — if Google still has the user's auth in
     # the browser, the consent screen is skipped entirely. Only "none"
@@ -7900,7 +7911,7 @@ def signup_start():
     """Email-first front door for Instagram/Facebook in-app browsers.
 
     Chrome / Safari / Google Search never wait here: GET redirects to
-    /auth/login (Continue with Google). An active email-first session
+    /auth/google. An active email-first session
     (she is mid-signup, or came back from the connect fork to fix a
     typo) still renders the form on any device.
 
@@ -7943,7 +7954,7 @@ def signup_start():
         # email-first session, stay on this form.
         if (not _wants_email_first_signup()
                 and not _signup_session_active()):
-            return redirect(url_for('auth_login', **_signup_carry_args()))
+            return redirect(url_for('auth_google', **_signup_carry_args()))
         return _render_signup_start(
             prefill=(session.get(SIGNUP_PENDING_EMAIL_KEY)
                      if _signup_session_active() else ''))
@@ -13180,6 +13191,7 @@ _SITEMAP_STATIC_URLS = [
     ('/faq', '0.7', 'monthly'),
     ('/pricing', '0.8', 'monthly'),
     ('/family-calendar', '0.8', 'monthly'),
+    ('/skylight', '0.6', 'monthly'),
     ('/kids-schedule', '0.8', 'monthly'),
     ('/blog', '0.8', 'weekly'),
     ('/for-busy-parents', '0.8', 'monthly'),
@@ -42308,14 +42320,22 @@ def _paid_search_landing(landing_path, template):
 
 
 @app.route('/family-calendar')
-@app.route('/skylight')
 def family_calendar():
-    """Paid Search: Alternatives + Skylight. Canonical is /family-calendar
-    so an ad display URL need not say Skylight. /skylight is the same page
-    if a campaign wants that scent in the address bar.
+    """Paid Search: Alternatives (Cozi / shared calendar / still typing).
+
+    Own page, own canonical. Skylight is a mention, not the headline.
     """
-    path = request.path if request.path in ('/family-calendar', '/skylight') else '/family-calendar'
-    return _paid_search_landing(path, 'family_calendar.html')
+    return _paid_search_landing('/family-calendar', 'family_calendar.html')
+
+
+@app.route('/skylight')
+def skylight_landing():
+    """Paid Search: Skylight / $299 wall calendar.
+
+    Own page, own canonical. Ads that want that scent in the address bar
+    can use this URL. Display ads should still say DailyNest, not Skylight.
+    """
+    return _paid_search_landing('/skylight', 'skylight.html')
 
 
 @app.route('/kids-schedule')

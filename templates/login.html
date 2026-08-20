@@ -170,6 +170,12 @@
             30 days free. Card required. You won't be charged until the trial ends.
             {% endif %}
         </div>
+        {% if meta_email_signup|default(false) %}
+        <p class="login-privacy-link" style="margin-top: 16px; line-height: 1.5;">
+            Google sign-in often fails inside Instagram and Facebook.
+            <a href="{{ url_for('signup_start') }}">Email me a link instead</a>
+        </p>
+        {% endif %}
         {% endif %}
     </div>
 </div>

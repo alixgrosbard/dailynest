@@ -1,0 +1,13 @@
+{# Hero offer line for Search landings and the homepage. Search clicks
+   never scroll to the pricing card, so the card-and-price sentence has
+   to sit above the first button. Gate on card_free_on so a card-free
+   flip cannot lie. Promo numbers come from back_to_school_promo_on,
+   the same flag the pricing card already uses.
+
+   $9.99/mo is the annual plan ($119/year), not month-to-month ($14).
+   "billed annually" stays in the sentence on purpose. #}
+{%- if card_free_on -%}
+{%- if back_to_school_promo_on -%}30 days free. Then $9.99/mo billed annually ($119/year).{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
+{%- else -%}
+{%- if back_to_school_promo_on -%}30 days free. Card required. Then $9.99/mo billed annually ($119/year).{%- else -%}30 days free. Card required. Then $20/mo billed annually.{%- endif -%}
+{%- endif -%}
