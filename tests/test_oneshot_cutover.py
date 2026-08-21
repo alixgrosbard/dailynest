@@ -672,6 +672,28 @@ def test_sonnet_5_omits_temperature_46_keeps_it():
     assert s46['max_tokens'] == oneshot_digest.MAX_OUTPUT_TOKENS
 
 
+def test_messages_create_retries_without_temperature():
+    class _Client:
+        def __init__(self):
+            self.calls = []
+            self.messages = self
+
+        def create(self, **kw):
+            self.calls.append(kw)
+            if 'temperature' in kw:
+                raise TypeError(
+                    "Messages.create() got an unexpected keyword "
+                    "argument 'temperature'")
+            return 'ok'
+
+    client = _Client()
+    out = oneshot_digest._messages_create(
+        client, model='claude-sonnet-4-6', temperature=0, max_tokens=8)
+    assert out == 'ok'
+    assert len(client.calls) == 2
+    assert 'temperature' not in client.calls[1]
+
+
 def test_response_text_skips_thinking_block():
     thinking = MagicMock(spec=['type'])
     thinking.type = 'thinking'

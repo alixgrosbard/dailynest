@@ -47,9 +47,10 @@ HALT_MIN_N = 3
 HOLD_RETRY_DAYS = 2
 FLEET_DEADLINE = date(2026, 9, 2)
 # Bump when the grader's miss rules change so last night's freeze and
-# 2-day skip do not keep using the old score. Sunset: delete the
-# stale-halt clear once v1 rows are gone.
-GRADER_VERSION = 2
+# 2-day skip do not keep using the old score. v3 = 1am ET 2026-08-21
+# died on a temperature TypeError; that halt must not stick.
+# Sunset: delete the stale-halt clear once v1/v2 rows are gone.
+GRADER_VERSION = 3
 _OFFISH = ('0', 'false', 'no', 'off')
 
 GENERIC_LABELS = frozenset({
