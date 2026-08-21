@@ -1183,6 +1183,46 @@ def _titles_match(a, b, threshold=0.6):
     return len(ta & tb) / min(len(ta), len(tb)) >= threshold
 
 
+def _is_store_floor(row):
+    """Copied from the family's saved 1.0 list. The check may not hide it."""
+    return bool(isinstance(row, dict) and (
+        row.get('_from_store') or row.get('_conserved')))
+
+
+def _store_already_covers(stored, existing_titles):
+    """Skip a saved row only when 2.0 already has that homework.
+
+    Overlap-over-the-smaller-set is too greedy: "Reply to Erica" would
+    block "Reply to Erica with preferred start time for Friday 8/21",
+    then the short line gets hidden and the real to-do vanishes.
+    """
+    stored_tok = _tokens(stored)
+    if not stored_tok:
+        return True
+    stored_low = (stored or '').strip().lower()
+    for t in existing_titles:
+        if (t or '').strip().lower() == stored_low:
+            return True
+        exist = _tokens(t)
+        if not exist:
+            continue
+        if len(stored_tok & exist) / len(stored_tok) >= 0.8:
+            return True
+    return False
+
+
+def _visible_titles(items, kind):
+    """Titles the letter will still show — hidden model rows do not count."""
+    out = []
+    for item in items or []:
+        if _row_marked_hidden(item):
+            continue
+        title = _item_title(item, kind)
+        if title:
+            out.append(title)
+    return out
+
+
 def _match_lists(oneshot_titles, pipeline_titles):
     """Greedy one-to-one fuzzy matching between two title lists."""
     both = []
@@ -1707,6 +1747,10 @@ def apply_check_actions(parsed, flags):
                     row[key] = None
             row['_check_undated'] = flag.get('reason') or 'date not supported'
         elif action == 'fold':
+            if _is_store_floor(row):
+                print('[check-rubric] fold skipped — store floor '
+                      f'{_item_title(row, "event") or _item_title(row, "action")!r}')
+                continue
             # The flagged row is the TWIN; `keep` names the survivor. The
             # twin routes to the Hidden footer through the normal hide
             # path, so a fold is recoverable, never a silent drop.
@@ -1717,6 +1761,11 @@ def apply_check_actions(parsed, flags):
             row['_check_hidden'] = flag.get('reason') or 'duplicate'
             flag['_resolved'] = True
         elif action == 'hide':
+            if _is_store_floor(row):
+                print('[check-rubric] hide skipped — store floor '
+                      f'{_item_title(row, "event") or _item_title(row, "action")!r}')
+                flag['_resolved'] = True
+                continue
             # Resolved onto this exact row so a same-title sibling is not
             # hidden with it. A second hide of the same title in this
             # run is refused — never let two hide findings delete the
@@ -1894,6 +1943,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None):
     existing = []
     for item in list(parsed.get('events') or []) + list(
             parsed.get('coming_up') or []):
+        if _row_marked_hidden(item):
+            continue
         title = (item.get('title') or '').strip()
         if title:
             existing.append(title)
@@ -1913,7 +1964,7 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None):
             (row.get('start_time') or row.get('date') or '')[:10])
         if not _date_within_horizon(day, as_of, REMEMBER_EVENT_HORIZON_DAYS):
             continue
-        if any(_titles_match(title, t) for t in existing):
+        if _store_already_covers(title, existing):
             continue
         coming.append({
             'title': title,
@@ -2033,11 +2084,11 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     parsed = parsed or {}
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
-    conserved = []
+    conserved = list(parsed.get('_conserved') or [])
     as_of = as_of or datetime.now().strftime('%Y-%m-%d')
 
-    existing_event_titles = [_item_title(e, 'event') for e in events]
-    existing_action_titles = [_item_title(a, 'action') for a in actions]
+    existing_event_titles = _visible_titles(events, 'event')
+    existing_action_titles = _visible_titles(actions, 'action')
     registered = {(c.get('name') or '').strip().lower()
                   for c in (children or []) if c.get('name')}
 
@@ -2048,15 +2099,18 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         deadline = _normalize_date(row.get('deadline'))
         if not _action_in_conserve_horizon(deadline, as_of, action_horizon_days):
             continue
-        if any(_titles_match(task, t) for t in existing_action_titles):
+        if _store_already_covers(task, existing_action_titles):
             continue
         if _conserve_is_catalog_noise(task):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
             pa = 1
+        # Dated homework keeps the saved wording so the cutover check
+        # can still see it. Undated to-dos stay short for the 7am list.
+        shown = task if deadline else _shorten_oneshot_line(task)
         actions.append({
-            'task': _shorten_oneshot_line(task),
+            'task': shown,
             'deadline': deadline,
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
             'urgency': 'medium',
@@ -2089,9 +2143,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         if phase_in:
             if any(_titles_match(title, _item_title(e, 'event'))
                    and (e.get('date') or '')[:10] == (date or '')[:10]
-                   for e in events):
+                   for e in events if not _row_marked_hidden(e)):
                 continue
-        elif any(_titles_match(title, t) for t in existing_event_titles):
+        elif _store_already_covers(title, existing_event_titles):
             continue
         if _is_congregation_adult(title):
             continue
@@ -2313,7 +2367,14 @@ def _title_is_flagged(title, flags):
 
 def _row_is_hidden(row, kind, flags):
     """Single hide predicate for render + persist: row-level first, then
-    the legacy title match for flags that never resolved to a row."""
+    the legacy title match for flags that never resolved to a row.
+
+    Saved 1.0 homework the letter copied in (`_conserved` / `_from_store`)
+    is the floor. Hiding it is how a short model line plus a check flag
+    made a real dated kid item vanish, and froze the family on 1.0.
+    """
+    if _is_store_floor(row):
+        return False
     if _row_marked_hidden(row):
         return True
     return _title_is_flagged(_item_title(row, kind), flags)
@@ -2639,6 +2700,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
+        # The check may have hidden a short model line that blocked the
+        # saved homework. Copy the saved dated kid items back in now.
+        parsed = conserve_open_items(
+            parsed, open_actions, open_events, as_of=today_iso,
+            children=children)
+        parsed = seed_coming_up_from_store(
+            parsed, open_events, children=children, as_of=today_iso)
+        parsed = _cap_action_items(parsed)
         # Same janitor as 1.0 look-and-fix, no second AI: strip a calm
         # opening over due-today money. Never parks a 2.0 send.
         try:

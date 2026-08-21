@@ -1275,9 +1275,10 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 cutover wave started "
               "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
 
-        # Founder 2026-08-21: 1am ET already ran on the old grader and
-        # froze. Run today's wave at 2am ET (06:00 UTC). If this deploy
-        # lands after 2am, fire once on boot. Delete after 2026-08-22.
+        # Founder 2026-08-21: after the 2am catch-up, four families
+        # stayed because 2.0 dropped a real dated kid item. This boot
+        # catch-up re-checks those fails the same day (and the next
+        # waiting group). Delete after 2026-08-22.
         from apscheduler.triggers.date import DateTrigger
         _catchup_2am = datetime(2026, 8, 21, 6, 0, tzinfo=pytz.utc)
         _now_utc = datetime.now(pytz.utc)
@@ -1288,13 +1289,13 @@ def _start_scheduler():
             scheduler.scheduler.add_job(
                 func=_threaded(
                     _oneshot_cutover_wave_tick,
-                    'oneshot_cutover_wave_2am'),
+                    'oneshot_cutover_wave_retry'),
                 trigger=DateTrigger(run_date=_run_at),
-                id='oneshot_cutover_wave_2026_08_21_2am',
+                id='oneshot_cutover_wave_2026_08_21_retry',
                 misfire_grace_time=6 * 3600,
                 replace_existing=True,
             )
-            print("[Scheduler] Digest 2.0 2am ET catch-up "
+            print("[Scheduler] Digest 2.0 same-day retry "
                   f"fires {_run_at.isoformat()}")
 
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
@@ -22817,6 +22818,8 @@ def admin_oneshot_cutover():
       /admin/oneshot-cutover?key=...&json=1
       /admin/oneshot-cutover?key=...&wave=1              dry next cohort
       /admin/oneshot-cutover?key=...&wave=1&execute=1    grade + promote passes
+      /admin/oneshot-cutover?key=...&retry_fails=1       dry families who failed on a missed kid item
+      /admin/oneshot-cutover?key=...&retry_fails=1&execute=1
       /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
       /admin/oneshot-cutover?key=...&promote=EMAIL&execute=1
       /admin/oneshot-cutover?key=...&rollback=EMAIL&execute=1&reason=...
@@ -22862,6 +22865,25 @@ def admin_oneshot_cutover():
                 **oneshot_cutover.spawn_wave(db, limit=limit, promote_passes=True),
                 'planned': planned,
                 'note': 'grading in the background. Refresh in a few minutes.',
+            }
+    elif request.args.get('retry_fails') == '1':
+        planned = oneshot_cutover.plan_recovery_wave(db)
+        if not execute:
+            action = {
+                'action': 'retry_fails',
+                'execute': False,
+                'planned': planned,
+                'note': 'dry — add &execute=1 to re-check families who failed because 2.0 missed a kid item, and move the ones that pass',
+            }
+        else:
+            action = {
+                'action': 'retry_fails',
+                'execute': True,
+                **oneshot_cutover.spawn_wave(
+                    db, planned=planned, promote_passes=True,
+                    promote_reason='recovery'),
+                'planned': planned,
+                'note': 're-checking in the background. Refresh in a few minutes.',
             }
     elif request.args.get('grade'):
         user, err = _user_or_400(request.args.get('grade'))
@@ -23059,6 +23081,11 @@ group is {payload['quota']}). You get a plain email each day.</p>
  ·
 <a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;execute=1">
 check the next group and move the ones that pass</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1">preview failed families</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1&amp;execute=1">
+re-check failed families and move the ones that pass</a>
  ·
 <a href="/admin/oneshot-cutover?key={key_q}&amp;json=1">json</a>
 </p>

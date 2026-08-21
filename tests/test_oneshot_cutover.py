@@ -945,3 +945,84 @@ def test_cap_action_items_keeps_model_rows_then_conserved():
     assert len(tasks) == 6
     assert tasks[:4] == [f'Model task {i}' for i in range(4)]
     assert tasks[4:] == ['Conserved 0', 'Conserved 1']
+
+
+def test_short_model_line_does_not_block_specific_stored_homework():
+    """Josh 2026-08-21: 2.0 wrote 'Reply to Erica', skipped the saved
+    Friday start-time to-do, then hid the short line. The saved wording
+    has to ride."""
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Reply to Erica',
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+    }
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{
+            'task': (
+                "Reply to Erica with preferred start time for Friday "
+                "8/21 session (she's available 10:30AM–1:15PM as start times)"
+            ),
+            'deadline': '2026-08-21',
+            'child_name': 'Benji',
+        }],
+        open_events=[],
+        as_of='2026-08-21',
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('preferred start time' in t for t in tasks)
+
+
+def test_hidden_model_event_does_not_block_coming_up_seed():
+    """Allison 2026-08-21: a short therapy line was hidden, so Coming Up
+    never got the saved Thursday sessions."""
+    parsed = {
+        'events': [{
+            'title': "Daniel's therapy with Karinna",
+            'date': '2026-09-03',
+            'child': 'Daniel',
+            '_check_hidden': 'stale',
+        }],
+        'coming_up': [],
+        'action_items': [],
+    }
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed,
+        open_events=[{
+            'title': (
+                "Daniel's therapy sessions with Karinna – "
+                "Thursdays at 2:45 PM (fall)"
+            ),
+            'start_time': '2026-09-03',
+            'child_name': 'Daniel',
+        }],
+        children=[{'name': 'Daniel'}],
+        as_of='2026-08-21',
+    )
+    titles = [e['title'] for e in out['coming_up']]
+    assert any('Thursdays' in t for t in titles)
+
+
+def test_check_cannot_hide_conserved_homework():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Reply to Erica about Friday',
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+            '_conserved': True,
+        }],
+    }
+    oneshot_digest.apply_check_actions(parsed, [{
+        'action': 'hide', 'kind': 'action', 'idx': 0,
+        'title': 'Reply to Erica about Friday',
+    }])
+    row = parsed['action_items'][0]
+    assert not row.get('_check_hidden')
+    assert oneshot_digest._row_is_hidden(
+        row, 'action',
+        [{'action': 'hide', 'title': 'Reply to Erica about Friday'}]
+    ) is False

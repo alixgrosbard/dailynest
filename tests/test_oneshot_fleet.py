@@ -443,7 +443,7 @@ def test_admin_cutover_route_registered():
         os.path.abspath(__file__))), 'web_server.py')).read()
     assert "@app.route('/admin/oneshot-cutover')" in src
     assert 'oneshot_cutover_wave' in src
-    assert 'oneshot_cutover_wave_2026_08_21_2am' in src
+    assert 'oneshot_cutover_wave_2026_08_21_retry' in src
     main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
     assert 'user_on_live_path(user_email, user=user, db=db)' in main_src
@@ -451,6 +451,7 @@ def test_admin_cutover_route_registered():
     assert 'run_new_user_dual_trial' in main_src
     assert 'graded=_dual.get(\'oneshot_result\')' in main_src
     assert 'clamp_admin_wave_limit' in src
+    assert 'retry_fails' in src
 
 
 def test_named_extra_makes_2_0_better():
@@ -817,3 +818,91 @@ def test_daily_email_calls_out_inconclusive():
         summary, today=oneshot_cutover.date(2026, 8, 19))
     assert 'could not compare' in body.lower()
     assert '2.0 won 0' in body
+
+
+def test_recovery_wave_retries_miss_fails_not_the_next_new_family(
+        temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    failed = temp_db.create_user('joshgold@gmail.com', 'g-j', 'Josh Gold')
+    waiting = temp_db.create_user('next@example.com', 'g-n', 'Next')
+    _mark_sent(temp_db, failed)
+    _mark_sent(temp_db, waiting)
+    temp_db.record_oneshot_grade(failed, 'joshgold@gmail.com', 'fail', {
+        'verdict': 'fail',
+        'winner': '1.0_significantly_better',
+        'missed': [{
+            'kind': 'action',
+            'title': 'Reply to Erica with preferred start time',
+            'child': 'Benji',
+            'date': '2026-08-21',
+        }],
+        'grader_version': oneshot_cutover.GRADER_VERSION,
+    })
+    today = oneshot_cutover.date(2026, 8, 21)
+    daily = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, today=today)]
+    recovery = [p['email'] for p in oneshot_cutover.plan_recovery_wave(
+        temp_db, limit=10, today=today)]
+    assert 'joshgold@gmail.com' not in daily
+    assert 'next@example.com' in daily
+    assert 'joshgold@gmail.com' in recovery
+    assert 'next@example.com' not in recovery
+
+
+def test_process_cutover_retries_miss_fails_and_moves_them(
+        temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    failed = temp_db.create_user('allison@example.com', 'g-a', 'Allison')
+    waiting = temp_db.create_user('next@example.com', 'g-n', 'Next')
+    _mark_sent(temp_db, failed)
+    _mark_sent(temp_db, waiting)
+    temp_db.record_oneshot_grade(failed, 'allison@example.com', 'fail', {
+        'verdict': 'fail',
+        'winner': '1.0_significantly_better',
+        'missed': [{
+            'kind': 'event',
+            'title': "Daniel's therapy sessions with Karinna",
+            'child': 'Daniel',
+            'date': '2026-09-03',
+        }],
+        'grader_version': oneshot_cutover.GRADER_VERSION,
+    })
+
+    def pass_grade(user):
+        return {
+            'verdict': 'pass',
+            'email': user['email'],
+            'user_id': user['id'],
+            'winner': '2.0_better',
+            'reasons': ['Safe to move. 2.0 kept every kid item and dropped junk.'],
+            'missed': [],
+            'error': None,
+        }
+
+    summary = oneshot_cutover.process_cutover_waves(
+        db=temp_db, today=oneshot_cutover.date(2026, 8, 21),
+        notify=False, spawn_scan=False, grade_fn=pass_grade)
+    assert summary.get('promoted') >= 2
+    emails = [r['email'] for r in summary.get('results') or []]
+    assert 'allison@example.com' in emails
+    assert 'next@example.com' in emails
+    assert temp_db.get_user(failed).get('oneshot_live_at')
+    assert temp_db.get_user(waiting).get('oneshot_live_at')
+
+
+def test_recovery_skips_engine_crash_without_missed_items(
+        temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    uid = temp_db.create_user('crash@example.com', 'g-c', 'Crash')
+    _mark_sent(temp_db, uid)
+    temp_db.record_oneshot_grade(uid, 'crash@example.com', 'fail', {
+        'verdict': 'fail',
+        'winner': '1.0_significantly_better',
+        'missed': [],
+        'error': 'TypeError: temperature',
+        'reasons': ['2.0 did not finish: TypeError'],
+        'grader_version': oneshot_cutover.GRADER_VERSION,
+    })
+    recovery = oneshot_cutover.plan_recovery_wave(
+        temp_db, today=oneshot_cutover.date(2026, 8, 21))
+    assert recovery == []

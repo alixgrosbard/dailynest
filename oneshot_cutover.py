@@ -606,6 +606,72 @@ def plan_wave(db, limit=None, today=None, skip_recent=True):
     return planned
 
 
+def plan_recovery_wave(db, limit=None, today=None):
+    """Families who failed because 2.0 missed a real kid item.
+
+    The daily wave skips them for 2 days so they cannot eat the next
+    group's slot. This queue re-checks them the same day, once the
+    letter actually keeps those saved items.
+    """
+    limit = int(limit or MAX_DAILY_QUOTA)
+    today = today or date.today()
+    users = []
+    try:
+        users = db.get_active_users() or []
+    except Exception:
+        users = []
+    planned = []
+    for user in sorted(users, key=lambda u: (
+            u.get('oneshot_graded_at') or '', u.get('email') or '')):
+        email = oneshot_digest._norm_email(user.get('email'))
+        if not email or not _gradeable(user, today=today):
+            continue
+        if cutover_live_for(email, user=user, db=db):
+            continue
+        if not _has_sent_digest(db, user):
+            continue
+        if (user.get('oneshot_grade') or '').strip().lower() != 'fail':
+            continue
+        missed = []
+        if db is not None and hasattr(db, 'get_latest_oneshot_grade'):
+            try:
+                row = db.get_latest_oneshot_grade(user.get('id')) or {}
+                detail = json.loads(row.get('detail') or '{}')
+                missed = list(detail.get('missed') or [])
+            except Exception:
+                missed = []
+        if not missed:
+            continue
+        planned.append({
+            'email': email,
+            'user_id': user.get('id'),
+            'name': (user.get('display_name') or '').strip()
+                    or email.split('@')[0],
+            'grade': 'fail',
+            'graded_at': user.get('oneshot_graded_at'),
+        })
+        if len(planned) >= limit:
+            break
+    return planned
+
+
+def _merge_wave_summaries(first, second):
+    """One founder letter for the daily group plus the same-day retry."""
+    if not second or not int(second.get('n') or 0):
+        return first
+    if not first or not int(first.get('n') or 0):
+        return second
+    out = dict(first)
+    for key in (
+            'n', 'passed', 'held', 'failed', 'promoted', 'oneshot_better',
+            'tied', 'pipeline_better', 'pipeline_significantly_better',
+            'inconclusive'):
+        out[key] = int(first.get(key) or 0) + int(second.get(key) or 0)
+    out['results'] = list(first.get('results') or []) + list(
+        second.get('results') or [])
+    return out
+
+
 def pipeline_window_parsed(db, user_id, as_of=None, days=14):
     """Visible stored rows for the grader — not dismissed, not hidden.
 
@@ -723,9 +789,16 @@ def unpark_user(db, user):
 
 
 def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
-                 notify=False, spawn_scan=True, today=None):
-    """Grade the next cohort. Promote only PASSes unless promote_passes=False."""
-    planned = plan_wave(db, limit=limit, today=today)
+                 notify=False, spawn_scan=True, today=None, planned=None,
+                 skip_recent=True, promote_reason='wave'):
+    """Grade a cohort. Promote only PASSes unless promote_passes=False.
+
+    Pass `planned` to grade a specific list (the miss-fail recovery
+    queue) instead of the next never-tried families.
+    """
+    planned = (list(planned) if planned is not None
+               else plan_wave(db, limit=limit, today=today,
+                              skip_recent=skip_recent))
     results = []
     grader = grade_fn or (lambda user: grade_user(db, user))
     for row in planned:
@@ -751,7 +824,7 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
         if (promote_passes and grade.get('verdict') == 'pass'
                 and winner != '1.0_significantly_better'
                 and hasattr(db, 'set_oneshot_live')):
-            promote_user(db, user, reason='wave', spawn_scan=spawn_scan)
+            promote_user(db, user, reason=promote_reason, spawn_scan=spawn_scan)
             promoted = True
             if hasattr(db, 'mark_oneshot_grade_promoted'):
                 try:
@@ -796,7 +869,8 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
     return summary
 
 
-def spawn_wave(db, limit=None, promote_passes=True):
+def spawn_wave(db, limit=None, promote_passes=True, planned=None,
+               promote_reason='wave'):
     """Background so the admin click does not hold the one web worker."""
     if not _WAVE_LOCK.acquire(blocking=False):
         return {'ok': False, 'error': 'a wave is already running'}
@@ -805,7 +879,8 @@ def spawn_wave(db, limit=None, promote_passes=True):
     def _run():
         try:
             execute_wave(
-                db, limit=limit, promote_passes=promote_passes, notify=True)
+                db, limit=limit, promote_passes=promote_passes, notify=True,
+                planned=planned, promote_reason=promote_reason)
         except Exception as e:
             print(f'[cutover] wave thread failed: {e}')
             _WAVE_STATUS['last'] = {'at': _now_iso(), 'error': str(e)}
@@ -815,7 +890,11 @@ def spawn_wave(db, limit=None, promote_passes=True):
 
     threading.Thread(
         target=_run, name='oneshot-cutover-wave', daemon=True).start()
-    return {'ok': True, 'running': True, 'limit': int(limit or wave_size())}
+    return {
+        'ok': True, 'running': True,
+        'limit': int(limit or (len(planned) if planned is not None
+                               else wave_size())),
+    }
 
 
 def wave_status():
@@ -943,9 +1022,20 @@ def process_cutover_waves(db=None, today=None, notify=True, spawn_scan=True,
         summary['skipped'] = 'caught_up'
     else:
         try:
+            recovery_planned = plan_recovery_wave(
+                db, limit=MAX_DAILY_QUOTA, today=today)
             summary = execute_wave(
                 db, limit=quota, promote_passes=True, grade_fn=grade_fn,
                 notify=False, spawn_scan=spawn_scan, today=today)
+            recovery = execute_wave(
+                db, planned=recovery_planned,
+                promote_passes=True, grade_fn=grade_fn,
+                notify=False, spawn_scan=spawn_scan, today=today,
+                promote_reason='recovery')
+            if int(recovery.get('n') or 0):
+                print('[cutover] recovery wave n=%s promoted=%s' % (
+                    recovery.get('n'), recovery.get('promoted')))
+            summary = _merge_wave_summaries(summary, recovery)
             halt, why = should_halt_wave(summary)
             if halt and hasattr(db, 'set_oneshot_cutover_halt'):
                 persisted = False
