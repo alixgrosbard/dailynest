@@ -87,3 +87,17 @@ class TestMetadataSurfacesFixedToo:
         text = self._src().lower()
         assert '"description": "see a real example' not in text
         assert 'most likely to need your attention' in text
+
+
+class TestSampleControlsShowTheyAreADemo:
+    """The + Calendar / Hide / See email controls are inert on this
+    page. Hover + title have to say so, or the sample promises
+    interactivity it does not have."""
+
+    def test_controls_have_sample_tooltips(self):
+        text = _read('templates/sample_digest.html')
+        assert text.count('This is a sample. In your briefing, this adds the event to your calendar.') == 4
+        assert text.count('This is a sample. In your briefing, this hides the item.') == 4
+        assert text.count('This is a sample. In your briefing, this opens the original email.') == 4
+        assert '.sdn-cal:hover' in text
+        assert 'cursor: help' in text

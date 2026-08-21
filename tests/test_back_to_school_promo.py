@@ -252,10 +252,14 @@ def test_homepage_shows_the_promo_when_active(app, monkeypatch):
     monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
     body = app.test_client().get('/').get_data(as_text=True)
     assert 'Back to school pricing, until Sept 15' in body
-    assert 'id="lp-price-was">$20<' in body
     assert 'id="lp-price-amount">$9.99<' in body
     assert '$119 billed annually.' in body
-    assert 'Save $121 a year' in body
+    assert 'Save $49 a year vs monthly' in body
+    # List-price strikethrough and list-price "savings" were a lie:
+    # $9.99 vs $20 is not a plan she can pick, and Monthly is $14.
+    assert 'id="lp-price-was"' not in body
+    assert 'Save $121' not in body
+    assert 'Save $120' not in body
 
 
 def test_homepage_hides_the_promo_when_inactive(app, monkeypatch):
@@ -283,8 +287,11 @@ def test_js_promo_flag_and_toggle_amounts_present(app, monkeypatch):
     monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
     body = app.test_client().get('/').get_data(as_text=True)
     assert 'PROMO_ACTIVE = true' in body
-    assert "amt: '$14', was: '$24'" in body
-    assert "amt: '$9.99', was: '$20'" in body
+    assert "amt: '$14'" in body
+    assert "amt: '$9.99'" in body
+    assert "save: 'Save $49 a year vs monthly'" in body
+    assert "was: '$24'" not in body
+    assert "was: '$20'" not in body
 
 
 def test_js_promo_flag_is_false_when_inactive(app, monkeypatch):

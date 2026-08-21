@@ -244,9 +244,15 @@
 .sdn-time { font-size: 0.82em; color: var(--text-mute, #8A8A94); white-space: nowrap; }
 .sdn-meta { font-size: 12.5px; font-weight: 500; color: var(--text-mute, #8A8A94); line-height: 1.4; margin: 2px 0 0; }
 .sdn-acts { display: flex; align-items: center; justify-content: space-between; margin-top: 5px; }
-.sdn-cal { font-size: 13px; font-weight: 700; color: var(--blue, #4A7AE5); }
+.sdn-cal { font-size: 13px; font-weight: 700; color: var(--blue, #4A7AE5);
+           padding: 2px 6px; margin: -2px -6px; border-radius: 6px; cursor: help;
+           transition: background 0.15s, color 0.15s; }
+.sdn-cal:hover, .sdn-cal:focus { background: var(--blue-soft, #DCE7FB); color: var(--blue-deep, #3A5FBE); outline: none; }
 .sdn-mutes { display: flex; gap: 18px; }
-.sdn-mutes span { font-size: 12px; font-weight: 500; color: var(--text-mute, #8A8A94); }
+.sdn-mutes span { font-size: 12px; font-weight: 500; color: var(--text-mute, #8A8A94);
+                  padding: 2px 6px; margin: -2px -6px; border-radius: 6px; cursor: help;
+                  transition: background 0.15s, color 0.15s; }
+.sdn-mutes span:hover, .sdn-mutes span:focus { background: var(--cream-deep, #F4EFE7); color: var(--ink, #1A1A1F); outline: none; }
 .sdn-foot { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line, #E4DCD0);
             font-size: 12px; color: var(--text-mute, #8A8A94); line-height: 1.6; }
 
@@ -299,7 +305,7 @@
                     <p class="sdn-title">School health forms due</p>
                     <span class="sdn-kid sdn-kid-a">Ethan</span>
                 </div>
-                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
+                <div class="sdn-acts"><span class="sdn-cal" tabindex="0" title="This is a sample. In your briefing, this adds the event to your calendar.">+ Calendar</span><span class="sdn-mutes"><span tabindex="0" title="This is a sample. In your briefing, this hides the item.">Hide</span><span tabindex="0" title="This is a sample. In your briefing, this opens the original email.">See email</span></span></div>
             </div>
 
             <p class="sdn-eyebrow">Tomorrow</p>
@@ -308,7 +314,7 @@
                     <p class="sdn-title">Fall ballet class starts <span class="sdn-time">&middot; 3:15 pm</span></p>
                     <span class="sdn-kid sdn-kid-b">Lily</span>
                 </div>
-                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
+                <div class="sdn-acts"><span class="sdn-cal" tabindex="0" title="This is a sample. In your briefing, this adds the event to your calendar.">+ Calendar</span><span class="sdn-mutes"><span tabindex="0" title="This is a sample. In your briefing, this hides the item.">Hide</span><span tabindex="0" title="This is a sample. In your briefing, this opens the original email.">See email</span></span></div>
             </div>
 
             <p class="sdn-eyebrow">Next week</p>
@@ -319,7 +325,7 @@
                 </div>
                 <p class="sdn-title">Pre-K Phase Begins</p>
                 <p class="sdn-meta">Pick up at 11:30 am</p>
-                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
+                <div class="sdn-acts"><span class="sdn-cal" tabindex="0" title="This is a sample. In your briefing, this adds the event to your calendar.">+ Calendar</span><span class="sdn-mutes"><span tabindex="0" title="This is a sample. In your briefing, this hides the item.">Hide</span><span tabindex="0" title="This is a sample. In your briefing, this opens the original email.">See email</span></span></div>
             </div>
 
             <div class="sdn-item">
@@ -329,7 +335,7 @@
                 </div>
                 <p class="sdn-title">Soccer practice <span class="sdn-time">&middot; 11:00 am</span></p>
                 <p class="sdn-meta">Time changed, was 9:00 am</p>
-                <div class="sdn-acts"><span class="sdn-cal">+ Calendar</span><span class="sdn-mutes"><span>Hide</span><span>See email</span></span></div>
+                <div class="sdn-acts"><span class="sdn-cal" tabindex="0" title="This is a sample. In your briefing, this adds the event to your calendar.">+ Calendar</span><span class="sdn-mutes"><span tabindex="0" title="This is a sample. In your briefing, this hides the item.">Hide</span><span tabindex="0" title="This is a sample. In your briefing, this opens the original email.">See email</span></span></div>
             </div>
 
             <div class="sdn-foot">You're on top of it. Enjoy your day.</div>

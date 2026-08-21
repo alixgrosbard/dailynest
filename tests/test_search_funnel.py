@@ -6,6 +6,7 @@ Google, card-required visible before OAuth, /pricing is a real page, and
 the purchase conversion still fires only after Stripe confirms.
 """
 import os
+import re
 
 import pytest
 
@@ -20,12 +21,17 @@ FACEBOOK_IOS = (
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
     "[FBAN/FBIOS;FBAV/435.0.0.30.109;FBBV/123;]"
 )
+INSTAGRAM_ANDROID = (
+    "Mozilla/5.0 (Linux; Android 13; SM-S918B; wv) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Version/4.0 Chrome/119.0.6045.163 Mobile "
+    "Safari/537.36 Instagram 309.1.0.41.113 Android"
+)
 CHROME = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
 CARD_LINE = "30 days free. Card required. You won't be charged until the trial ends."
-HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually ($119/year)."
+HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually, or $14/mo."
 
 
 @pytest.fixture(autouse=True)
@@ -102,11 +108,13 @@ class TestGoogleAuthFallback:
 
     def test_instagram_sign_in_still_opens_the_login_screen(self, client):
         """Sign in must not become the email-first signup door. Returning
-        customers in Instagram still need /auth/login."""
+        customers in Instagram still need /auth/login. Google in this
+        webview is a loop (/auth/google 302s back to /start), so that
+        button is hidden; the email link is the path."""
         resp = client.get('/auth/login', headers={'User-Agent': INSTAGRAM_IOS})
         assert resp.status_code == 200
         html = _body(resp)
-        assert 'Continue with Google' in html
+        assert 'Continue with Google' not in html
         assert 'Email me a link instead' in html
         assert 'href="/start"' in html
 
@@ -145,6 +153,16 @@ class TestPricingPage:
                        'when billed annually'):
             if needle in home:
                 assert needle in pricing, needle
+
+    def test_pricing_annual_save_is_vs_monthly_not_list(self, client):
+        html = _body(client.get('/pricing'))
+        assert 'Save $49 a year vs monthly' in html
+        assert 'Save $121' not in html
+        assert 'Save $120' not in html
+        # Monthly JS must not advertise a savings pill.
+        monthly = html.split("if (cadence === 'monthly')")[1].split('return')[1].split('};')[0]
+        assert "save: ''" in monthly
+        assert 'Save $49' not in monthly
 
     def test_pricing_cta_is_the_same_door_as_the_homepage(self, client):
         html = _body(client.get('/pricing', headers={'User-Agent': CHROME}))
@@ -233,3 +251,90 @@ class TestAdLandings:
         assert 'https://dailynest.io/family-calendar' in xml
         assert 'https://dailynest.io/kids-schedule' in xml
         assert 'https://dailynest.io/skylight' in xml
+
+
+class TestBillingBareUrl:
+    def test_logged_out_billing_redirects_to_setup_required(self, client):
+        resp = client.get('/billing')
+        assert resp.status_code == 302
+        assert '/billing/setup-required' in resp.headers['Location']
+        assert resp.status_code != 404
+
+    def test_billing_trailing_slash_also_redirects(self, client):
+        resp = client.get('/billing/')
+        assert resp.status_code == 302
+        assert '/billing/setup-required' in resp.headers['Location']
+
+
+class TestWelcomeBackIsReturningOnly:
+    def test_logged_out_onboard_is_first_time_copy(self, client):
+        html = _body(client.get('/onboard', follow_redirects=True))
+        assert "You've been signed out" not in html
+        assert 'Welcome back' not in html
+        assert 'Connect your Gmail to get started' in html
+
+    def test_logged_out_dashboard_settings_and_billing_are_first_time_copy(
+            self, client):
+        for path in ('/dashboard', '/settings', '/billing/setup-required'):
+            html = _body(client.get(path, follow_redirects=True))
+            assert "You've been signed out" not in html, path
+            assert 'Welcome back' not in html, path
+            assert 'Connect your Gmail to get started' in html, path
+
+    def test_stashed_next_url_is_not_a_returning_user(self, client):
+        """login_required always sets session['next']. That is not an account."""
+        with client.session_transaction() as sess:
+            sess['next'] = 'http://localhost/onboard'
+        html = _body(client.get('/auth/login', headers={'User-Agent': CHROME}))
+        assert 'Welcome back' not in html
+        assert 'Connect your Gmail to get started' in html
+        assert 'Continue with Google' in html
+
+    def test_inapp_returning_hint_still_gets_welcome_back(self, client):
+        html = _body(client.get(
+            '/auth/login?dnh=1&hg=Instagram&hz=1&show_login=1',
+            headers={'User-Agent': CHROME}))
+        assert 'Welcome back' in html
+        assert 'Connect your Gmail to get started' not in html
+
+
+class TestAndroidStartEscape:
+    def test_android_inapp_start_opens_start_not_login(self, client, monkeypatch):
+        monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+        html = _body(client.get('/start', headers={'User-Agent': INSTAGRAM_ANDROID}))
+        assert 'name="email"' in html
+        assert 'id="inapp-escape-btn"' in html
+        m = re.search(r'href="(intent://[^"]+)"', html)
+        assert m, 'Android /start must render the external-browser intent'
+        href = m.group(1).replace('&amp;', '&')
+        assert '/start' in href
+        assert '/auth/login' not in href
+
+    def test_android_inapp_login_escape_still_targets_login(
+            self, client, monkeypatch):
+        """Sign-in screen escape stays on /auth/login. Only /start's
+        button must reopen /start."""
+        monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+        html = _body(client.get(
+            '/auth/login', headers={'User-Agent': INSTAGRAM_ANDROID}))
+        assert 'id="inapp-escape-btn"' in html
+        m = re.search(r'href="(intent://[^"]+)"', html)
+        assert m, 'Android /auth/login must still render the escape intent'
+        href = m.group(1).replace('&amp;', '&')
+        assert '/auth/login' in href
+        assert 'Continue with Google' not in html
+        assert 'Email me a link instead' in html
+
+
+class TestTermsMatchAutomaticScan:
+    def test_terms_do_not_claim_a_user_built_watchlist(self, client):
+        html = _body(client.get('/terms'))
+        assert 'watchlist' not in html.lower()
+        assert 'automatically scan' in html.lower()
+        assert 'school, camp, and activity' in html.lower()
+        assert 'your Google Calendar' not in html
+
+    def test_landings_do_not_say_watchlist_either(self, client):
+        for path in ('/', '/family-calendar', '/kids-schedule', '/skylight'):
+            html = _body(client.get(path)).lower()
+            assert 'watchlist' not in html, path

@@ -1275,6 +1275,29 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 cutover wave started "
               "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
 
+        # Founder 2026-08-21: after the 2am catch-up, four families
+        # stayed because 2.0 dropped a real dated kid item. This boot
+        # catch-up re-checks those fails the same day (and the next
+        # waiting group). Delete after 2026-08-22.
+        from apscheduler.triggers.date import DateTrigger
+        _catchup_2am = datetime(2026, 8, 21, 6, 0, tzinfo=pytz.utc)
+        _now_utc = datetime.now(pytz.utc)
+        if _now_utc < datetime(2026, 8, 22, tzinfo=pytz.utc):
+            _run_at = (
+                _catchup_2am if _now_utc < _catchup_2am
+                else _now_utc + timedelta(seconds=20))
+            scheduler.scheduler.add_job(
+                func=_threaded(
+                    _oneshot_cutover_wave_tick,
+                    'oneshot_cutover_wave_retry'),
+                trigger=DateTrigger(run_date=_run_at),
+                id='oneshot_cutover_wave_2026_08_21_retry',
+                misfire_grace_time=6 * 3600,
+                replace_existing=True,
+            )
+            print("[Scheduler] Digest 2.0 same-day retry "
+                  f"fires {_run_at.isoformat()}")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -2623,13 +2646,18 @@ def waitlist_signup():
             return jsonify({'ok': False, 'error': 'Forbidden'}), 403, _waitlist_cors_headers()
         email = (data.get('email') or '').strip().lower()
         source = data.get('source', 'unknown')
+        if not isinstance(source, str):
+            source = 'unknown'
     else:
         submitted_token = request.form.get('csrf_token', '')
         if not _csrf_token_valid(submitted_token):
             flash('Your session expired. Please try again.', 'error')
             return redirect(url_for('index'))
-        email = (request.form.get('email') or '').strip().lower()
-        source = 'main_site'
+        email = (request.form.get('email') or request.form.get('notify_email') or '').strip().lower()
+        source = (request.form.get('source') or 'main_site').strip()
+
+    source = (source or 'unknown')[:80]
+    provider_notify = (source == 'provider_notify')
 
     if not _is_valid_email(email):
         if is_json:
@@ -2641,25 +2669,28 @@ def waitlist_signup():
     is_new = db.add_to_waitlist(email, source=source)
 
     if is_new:
-        # Send confirmation email (designed template in templates/emails/)
-        try:
-            from email_service import send_email
-            from urllib.parse import quote
-            unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
-            html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
-            text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
-            send_email(
-                to=email,
-                subject="You're on the DailyNest waitlist!",
-                html_body=html_body,
-                text_body=text_body,
-                extra_headers={
-                    'List-Unsubscribe': f'<{unsubscribe_url}>',
-                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                },
-            )
-        except Exception as e:
-            print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
+        from email_service import send_email
+        # provider_notify is "tell me when Outlook works," not the
+        # pre-launch waitlist. That confirmation email says DailyNest
+        # isn't ready yet, which is a lie now. Still ping the founder.
+        if not provider_notify:
+            try:
+                from urllib.parse import quote
+                unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
+                html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
+                text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
+                send_email(
+                    to=email,
+                    subject="You're on the DailyNest waitlist!",
+                    html_body=html_body,
+                    text_body=text_body,
+                    extra_headers={
+                        'List-Unsubscribe': f'<{unsubscribe_url}>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    },
+                )
+            except Exception as e:
+                print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
         # Notify Alix
         try:
@@ -2673,10 +2704,13 @@ def waitlist_signup():
         except Exception as e:
             print(f"[Waitlist] Failed to send admin notification: {e}")
 
+    thanks = ("We'll email you when we support other inboxes."
+              if provider_notify
+              else "You're on the list! We'll be in touch soon.")
     if is_json:
-        return jsonify({'ok': True, 'new': is_new}), 200, _waitlist_cors_headers()
+        return jsonify({'ok': True, 'new': is_new, 'message': thanks}), 200, _waitlist_cors_headers()
 
-    flash("You're on the list! We'll be in touch soon.", 'success')
+    flash(thanks, 'success')
     return redirect(url_for('index'))
 
 
@@ -2757,20 +2791,25 @@ def _inapp_carry_params(app_name, is_returning):
         referral_code=ref_code)
 
 
-def _inapp_handoff_url(app_name, is_returning):
-    """The URL the BUTTON points at: /auth/login in her real browser,
-    carrying the pre-auth session as query params. Returns None if it
-    can't be built.
+def _inapp_handoff_url(app_name, is_returning, endpoint='auth_login'):
+    """The URL the BUTTON points at in her real browser, carrying the
+    pre-auth session as query params. Returns None if it can't be built.
+
+    From /auth/login this is /auth/login. From the Instagram/Facebook
+    /start email form this is /start — they were already on the email
+    door, so Android "Open in external browser" must not dump them on
+    the Google login screen. Desktop /start then 302s to Google, which
+    is the right next step once they are out of the webview.
 
     NOT a credential. It bypasses nothing — she still does Google OAuth
-    on arrival.
+    on arrival (or types her email on /start).
 
     The SMS path does NOT use this. It carries an opaque token instead,
     because this URL's query string is chosen by the sender and the SMS
     variant is read as prose by the recipient. See _inapp_sms_url.
     """
     try:
-        return url_for('auth_login', _external=True, _scheme='https',
+        return url_for(endpoint, _external=True, _scheme='https',
                        **_inapp_carry_params(app_name, is_returning))
     except Exception as e:
         print(f"[inapp] handoff url build failed (non-fatal): {e}")
@@ -2802,10 +2841,12 @@ def _inapp_sms_url(app_name, is_returning):
         return None
 
 
-def _inapp_login_treatment(is_returning):
+def _inapp_login_treatment(is_returning, escape_endpoint='auth_login'):
     """Build the escape-hatch context for the sign-in screen, or None.
 
     None means render exactly what we rendered before this existed.
+    escape_endpoint is the Flask endpoint the Android/external-browser
+    button should open. /start must keep them on /start.
     """
     preview = (request.args.get('inapp') or '').strip().lower()
     if preview in ('1', 'true', 'yes', 'ios'):
@@ -2824,7 +2865,8 @@ def _inapp_login_treatment(is_returning):
     # The referral cookie is httponly and scoped to .dailynest.io, so
     # Safari cannot see it. Convert the id back to its signed code for
     # the trip; only a valid code grants credit on the other side.
-    target = _inapp_handoff_url(result.app_name, is_returning)
+    target = _inapp_handoff_url(result.app_name, is_returning,
+                               endpoint=escape_endpoint)
     if target is None:
         return None
 
@@ -3028,20 +3070,24 @@ def auth_login():
     the default annual one. Anything else (annual, missing, garbage) is
     ignored — the checkout helper falls back to the annual default.
 
-    Returning-user detection: when this page is reached via
-    @login_required or @onboarding_required redirecting from a protected
-    route, OR when the dn_authed cookie is present (set on every
-    successful auth callback with a 1-year max-age), render the
+    Returning-user detection: the dn_authed cookie (set on every
+    successful auth callback with a 1-year max-age), a valid remember
+    cookie, or the in-app handoff's carried returning hint. Render the
     streamlined "Welcome back" copy instead of the full first-time-user
     pitch about Gmail access and the 30-day trial.
 
-    Why: Safari ITP can evict the Flask session cookie after ~7 days,
-    silently logging the user out. When that happens mid-flow (e.g. a
-    customer of several weeks clicks "Add to your briefing" on the
-    recipients page), the first-time-user copy ("Connect your Gmail to
-    get started") reads as "DailyNest is asking authorization for the
-    person I'm trying to add as a recipient." Customer-reported bug
-    from Jordan Kafenbaum, 2026-05-05.
+    session['next'] is NOT a returning-user signal. login_required
+    stashes it for every logged-out hit to a protected page, including a
+    first-time visitor opening /onboard. That used to greet new parents
+    with "You've been signed out."
+
+    Why the cookies still matter: Safari ITP can evict the Flask session
+    cookie after ~7 days, silently logging the user out. When that
+    happens mid-flow (e.g. a customer of several weeks clicks "Add to
+    your briefing" on the recipients page), the first-time-user copy
+    ("Connect your Gmail to get started") reads as "DailyNest is asking
+    authorization for the person I'm trying to add as a recipient."
+    Customer-reported bug from Jordan Kafenbaum, 2026-05-05.
     """
     plan_choice = (request.args.get('plan') or '').strip().lower()
     cadence_choice = (request.args.get('cadence') or '').strip().lower()
@@ -3083,8 +3129,7 @@ def auth_login():
         return redirect(url_for('auth_google', prompt='none'))
 
     is_returning = (
-        bool(session.get('next'))
-        or has_dn_authed
+        has_dn_authed
         or has_remember
         # Carried across the handoff: dn_authed and the remember cookie
         # live in the webview's cookie jar, so without this a six-month
@@ -3095,16 +3140,21 @@ def auth_login():
         or (_inapp_args.get(inapp_browser.RETURNING_PARAM) or '') == '1'
     )
     inapp = _inapp_login_treatment(is_returning)
-    # Instagram/Facebook first-time: show the email-link even when
-    # INAPP_BROWSER_HANDOFF is off (that flag only renders the Safari
-    # escape banner). Search CTAs never land here; Sign in can.
-    meta_email_signup = (not is_returning) and _wants_email_first_signup()
+    # Instagram/Facebook: Google in this webview 302s straight back to
+    # /start, which is a loop. Hide that button. The email form on
+    # /start is the path; keep "Email me a link instead." The inapp
+    # treatment also covers the ?inapp= preview so the founder sees
+    # the same screen.
+    hide_google_button = _wants_email_first_signup() or bool(inapp)
+    meta_email_signup = hide_google_button
     if inapp is None and not _inapp_cookies:
         return render_template('login.html', is_returning=is_returning,
-                               meta_email_signup=meta_email_signup)
+                               meta_email_signup=meta_email_signup,
+                               hide_google_button=hide_google_button)
     resp = make_response(
         render_template('login.html', is_returning=is_returning, inapp=inapp,
-                        meta_email_signup=meta_email_signup))
+                        meta_email_signup=meta_email_signup,
+                        hide_google_button=hide_google_button))
     for name, value in _inapp_cookies:
         resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
                         httponly=True, secure=True, samesite='Lax',
@@ -7902,7 +7952,10 @@ def _mail_connect_link(user: dict, ip: str, reason: str) -> bool:
 def _render_signup_start(**kw):
     """The email-first screen, with the in-app escape banner when it applies."""
     kw.setdefault('copy', signup_link)
-    kw.setdefault('inapp', _inapp_login_treatment(False))
+    # Escape from THIS page must reopen /start, not /auth/login. They
+    # were already on the email form.
+    kw.setdefault('inapp', _inapp_login_treatment(
+        False, escape_endpoint='signup_start'))
     return render_template('signup/start.html', **kw)
 
 
@@ -9508,9 +9561,23 @@ def billing_success():
     session['fb_events'] = ['CompleteRegistration', start_trial_event]
     # Google Ads purchase: Stripe just confirmed. This route redirects, so
     # the conversion fires on the dashboard page that actually loads — not
-    # on the checkout button click.
+    # on the checkout button click, and not on refresh (session queue is
+    # popped once). Label: AW-17802871319/YTIxCLPox58cEJeEialC
+    # (templates/base.html send_to, ev == 'purchase').
     _queue_gads_event('purchase')
     return redirect(url_for('dashboard', first_digest='1'))
+
+
+@app.route('/billing')
+@app.route('/billing/')
+def billing_index():
+    """Ads and old links hit /billing. The real pages are
+    /billing/setup-required and /billing/success. Do not 404 this URL.
+
+    302 to setup-required; login_required on that route then sends a
+    logged-out visitor to sign in.
+    """
+    return redirect(url_for('billing_setup_required'))
 
 
 @app.route('/billing/setup-required')
@@ -13315,19 +13382,25 @@ _UNSUB_HOLDER_BTN = (
     "color:#FFFFFF;background:#4A7AE5;border:0;border-radius:999px;"
     "padding:13px 26px;cursor:pointer;")
 
+_UNSUB_HOLDER_BTN_QUIET = (
+    "font-family:'Nunito',sans-serif;font-size:14px;font-weight:700;"
+    "color:#6B6660;background:none;border:0;text-decoration:underline;"
+    "text-underline-offset:2px;padding:8px 0;cursor:pointer;")
+
 
 def _unsub_holder_button(action: str, label: str, query: str,
-                         extra_fields: str = '') -> str:
+                         extra_fields: str = '', quiet: bool = False) -> str:
     """One choice: its own form POSTing back to the SAME tokenized URL.
 
     No session and no JavaScript (the reader is almost certainly logged out in
     whatever browser their mail app opened). The HMAC token in the URL is the
     authorization, exactly as on /unsubscribe/recipient."""
+    style = _UNSUB_HOLDER_BTN_QUIET if quiet else _UNSUB_HOLDER_BTN
     return (
         f"<form method=\"post\" action=\"{query}\" style=\"margin:0 0 12px;\">"
         f"<input type=\"hidden\" name=\"action\" value=\"{action}\">"
         f"{extra_fields}"
-        f"<button type=\"submit\" style=\"{_UNSUB_HOLDER_BTN}\">"
+        f"<button type=\"submit\" style=\"{style}\">"
         f"{label}</button></form>"
     )
 
@@ -13341,23 +13414,35 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     on GET, so a spam filter could silently opt a customer out. Same
     discipline as /unsubscribe/recipient.
 
-    Two choices, per the founder's 2026-07-29 revision (the earlier
-    three-option version was rejected: "announcement emails" is internal
-    jargon to a parent, and that category is paused anyway via
-    CRM_EMAILS_PAUSED). POST applies exactly ONE action, named in the form:
+    Three choices, pause first, cancel last (founder 2026-08-21, after
+    Anne DiPiro had to email "How do I cancel?" because Unsubscribe did
+    not look like a fork). POST applies exactly ONE action, named in the
+    form:
 
-      stop_digest   -> users.digests_stopped_at = now (what actually stops
-                       the digest), then a result page inviting them to
-                       finish CANCELLING the account at the EXISTING
-                       /account/delete-flow.
-      start_digest  -> users.digests_stopped_at = NULL. The one-click undo,
-                       right here on the same tokenized page, no login.
-      pause_menu    -> renders the how-long page. Writes NOTHING.
+      pause_menu    -> vacation how-long page. Writes NOTHING.
       pause_1week   -> users.pause_until = today + 7d
       pause_2weeks  -> users.pause_until = today + 14d
       pause_until   -> users.pause_until = the date they picked (floored to
                        tomorrow, capped 60 days out, same rules as
                        /settings/pause/set)
+      summer_menu   -> summer how-long page. Writes NOTHING.
+      pause_1month  -> users.pause_until = today + 30d
+      pause_2months -> users.pause_until = today + 60d
+      pause_3months -> users.pause_until = today + 90d
+      cancel_menu   -> why-survey. Writes NOTHING.
+      cancel_reason -> logs digest_quality_events kind=deletion_reason
+                       (source=unsubscribe), then the free-year offer
+                       unless deletion_flow.offer_step_applies is False.
+      cancel_stay   -> apply_retention_coupon (real free year, once).
+                       Clears digests_stopped_at so mail actually keeps
+                       coming, then 303-redirects to ?stayed=1 so a
+                       refresh cannot grant again. The one action that
+                       may touch billing, on purpose.
+      cancel_finish / stop_digest
+                    -> users.digests_stopped_at = now, then a result page
+                       inviting them to finish CANCELLING at the EXISTING
+                       /account/delete-flow (login wall, on purpose).
+      start_digest  -> users.digests_stopped_at = NULL. The one-click undo.
 
     stop_digest writes digests_stopped_at, NOT is_active. The first build
     used is_active=0 — the same column that means "account deactivated"
@@ -13377,13 +13462,14 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
 
     Stopping the digest is deliberately TWO STAGES. Stage 1 (this POST) honors
     their ask instantly with no login, because that is the thing they actually
-    asked for and making them sign in first is what broke last time. Stage 2 is
+    asked for and making them sign in first is what broke last time.     Stage 2 is
     the account cancellation, and it keeps its login wall on purpose: an
     emailed link is forwardable, so cancelling a paid account from one with no
     authentication would let anyone with a copy of the digest close someone
     else's account. We say that in plain words on the page. We do NOT cancel
-    Stripe here and do NOT duplicate the deletion flow — that flow already
-    captures a reason and makes the real free-year retention offer.
+    Stripe here. The why-survey and free-year offer now sit ON this page
+    (before the login wall) so a parent who clicked Unsubscribe actually
+    sees them. The existing /account/delete-flow is still the Stripe close.
 
     A BARE POST with no form body is Gmail/Apple RFC 8058 one-click. It stops
     the DIGEST when the URL carries &a=digest (which only the digest's
@@ -13391,8 +13477,9 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     announcement-only behavior, so announcement blasts are unaffected. It
     never cancels an account.
 
-    Never touches billing, never cancels a Stripe subscription, never deletes
-    anything. Every action is reversible.
+    Pause and stop never touch billing. cancel_stay is the one exception:
+    it grants the free year they just accepted. Never deletes anything.
+    Every action except a finished Stripe cancel is reversible.
     """
     from datetime import datetime as _dt, timedelta as _td
     base = (request.host_url or 'https://dailynest.io/').rstrip('/')
@@ -13443,7 +13530,7 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     latest = today + _td(days=60)
 
     def _paused_page(resume_date):
-        """Shared result page for all three pause actions."""
+        """Shared result page for vacation and summer pause actions."""
         owner_uid = _resolve_state_owner_uid(db, user) or user_id
         db.set_pause_until(owner_uid, resume_date.strftime('%Y-%m-%d'))
         print(f"[unsubscribe] paused u={user_id} (owner={owner_uid}) "
@@ -13456,7 +13543,7 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
             + _unsub_holder_small("Your subscription is unchanged."))
 
     def _pause_menu(error: str = ''):
-        """How-long page. Writes NOTHING."""
+        """Vacation how-long page. Writes NOTHING."""
         d7 = (today + _td(days=7)).strftime('%b %-d')
         d14 = (today + _td(days=14)).strftime('%b %-d')
         date_field = (
@@ -13471,7 +13558,7 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
             "margin-bottom:12px;display:block;width:100%;"
             "box-sizing:border-box;\">")
         return _unsub_holder_page(
-            _unsub_holder_h1("How long?")
+            _unsub_holder_h1("How long for vacation?")
             + _unsub_holder_p(
                 "Pick when your digests should start again. Nothing arrives "
                 "until then.")
@@ -13489,38 +13576,128 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                 "Didn't mean to click? Close this page. Nothing changes "
                 "until you pick one."))
 
+    def _summer_menu():
+        """Summer how-long page. Writes NOTHING. 1/2/3 months, 30-day months."""
+        d30 = (today + _td(days=30)).strftime('%b %-d')
+        d60 = (today + _td(days=60)).strftime('%b %-d')
+        d90 = (today + _td(days=90)).strftime('%b %-d')
+        return _unsub_holder_page(
+            _unsub_holder_h1("Pause for summer")
+            + _unsub_holder_p(
+                "School's out. We'll hold the briefing and start it again "
+                "on its own.")
+            + _unsub_holder_button('pause_1month', f"1 month (until {d30})",
+                                   query)
+            + _unsub_holder_button('pause_2months', f"2 months (until {d60})",
+                                   query)
+            + _unsub_holder_button('pause_3months', f"3 months (until {d90})",
+                                   query)
+            + _unsub_holder_small("Your subscription is unchanged.")
+            + _unsub_holder_small(
+                "Didn't mean to click? Close this page. Nothing changes "
+                "until you pick one."))
+
+    def _stopped_page():
+        """Stage 1 of cancel: emails off, billing still on, login to finish."""
+        owner_uid = _resolve_state_owner_uid(db, user) or user_id
+        db.set_digests_stopped(owner_uid, True)
+        print(f"[unsubscribe] stop_digest u={user_id} (owner={owner_uid})")
+        return _unsub_holder_page(
+            _unsub_holder_h1("Your daily digests have stopped")
+            + _unsub_holder_p(
+                f"You won't get another one at {email}.")
+            + _unsub_holder_p(
+                "Your account isn't cancelled yet, so a paid "
+                "subscription would still renew. To close it for "
+                "good, finish up here: "
+                f"<a href=\"{base}/account/delete-flow\" "
+                "style=\"color:#4A7AE5;font-weight:700;\">"
+                "Cancel my account</a>.")
+            + _unsub_holder_small(
+                "That step asks you to sign in. It's how we make sure "
+                "nobody else can cancel your account from a forwarded "
+                "email.")
+            + _unsub_holder_small(
+                "Changed your mind? Press the button below and your "
+                "digests start again right away.")
+            + _unsub_holder_button('start_digest',
+                                   "Start digests again", query))
+
+    def _cancel_menu():
+        """Why-survey. Writes NOTHING. Same reasons as /account/delete-flow."""
+        from deletion_flow import DELETION_REASONS, DELETION_REASON_LABELS
+        radios = []
+        for key in DELETION_REASONS:
+            label = html.escape(DELETION_REASON_LABELS.get(key, key))
+            radios.append(
+                "<label style=\"display:block;font-family:'Nunito',sans-serif;"
+                "font-size:15px;color:#2D2A26;padding:10px 12px;"
+                "border:1px solid #E4DCD0;border-radius:10px;"
+                "margin:0 0 8px;cursor:pointer;\">"
+                f"<input type=\"radio\" name=\"reason\" value=\"{html.escape(key)}\" "
+                f"style=\"margin-right:10px;\">{label}</label>")
+        note = (
+            "<textarea name=\"note\" maxlength=\"2000\" rows=\"3\" "
+            "placeholder=\"Say more if you'd like (optional)\" "
+            "style=\"font-family:'Nunito',sans-serif;font-size:15px;"
+            "padding:11px 14px;border:1px solid #E4DCD0;border-radius:10px;"
+            "margin:8px 0 14px;display:block;width:100%;"
+            "box-sizing:border-box;\"></textarea>")
+        return _unsub_holder_page(
+            _unsub_holder_h1("Mind telling us why?")
+            + _unsub_holder_p(
+                "Totally optional. It just helps us fix what's actually "
+                "wrong.")
+            + f"<form method=\"post\" action=\"{query}\" style=\"margin:0;\">"
+            + "<input type=\"hidden\" name=\"action\" value=\"cancel_reason\">"
+            + ''.join(radios)
+            + note
+            + f"<button type=\"submit\" style=\"{_UNSUB_HOLDER_BTN}\">"
+            "Continue</button></form>"
+            + "<form method=\"post\" action=\"" + query
+            + "\" style=\"margin:8px 0 0;\">"
+            + "<input type=\"hidden\" name=\"action\" value=\"cancel_reason\">"
+            + "<input type=\"hidden\" name=\"skip\" value=\"1\">"
+            + f"<button type=\"submit\" style=\"{_UNSUB_HOLDER_BTN_QUIET}\">"
+            "Skip this</button></form>")
+
+    def _stay_result_page():
+        """Shown after cancel_stay, and on GET ?stayed=1 (refresh-safe)."""
+        return _unsub_holder_page(
+            _unsub_holder_h1("You're staying")
+            + _unsub_holder_p(
+                "A year is on us. Your digests keep coming on "
+                "your usual schedule.")
+            + _unsub_holder_small(
+                "Nothing was cancelled. Nothing was paused."))
+
+    def _cancel_offer_page():
+        """Free-year stay offer. Writes NOTHING until they pick."""
+        return _unsub_holder_page(
+            _unsub_holder_h1("Want to stay?")
+            + _unsub_holder_p(
+                "The rest of the year is on us. No strings.")
+            + _unsub_holder_p(
+                "Pause is still an option too, if you just need a break.")
+            + _unsub_holder_button('cancel_stay',
+                                   "Stay. A year is on us.", query)
+            + _unsub_holder_button('pause_menu', "Pause for a vacation",
+                                   query)
+            + _unsub_holder_button('summer_menu',
+                                   "Pause for summer", query)
+            + _unsub_holder_button(
+                'cancel_finish', "No thanks, I still want to cancel",
+                query, quiet=True))
+
     # ---- POST with a named action. ----
     if request.method == 'POST':
         try:
-            if action == 'stop_digest':
+            if action in ('stop_digest', 'cancel_finish'):
                 # STAGE 1: honor the ask immediately, no login. Reversible,
                 # nothing deleted, billing untouched. Writes
                 # digests_stopped_at on the household state owner — never
                 # is_active, which would lock them out of the undo below.
-                owner_uid = _resolve_state_owner_uid(db, user) or user_id
-                db.set_digests_stopped(owner_uid, True)
-                print(f"[unsubscribe] stop_digest u={user_id} "
-                      f"(owner={owner_uid})")
-                return _unsub_holder_page(
-                    _unsub_holder_h1("Your daily digests have stopped")
-                    + _unsub_holder_p(
-                        f"You won't get another one at {email}.")
-                    + _unsub_holder_p(
-                        "Your account isn't cancelled yet, so a paid "
-                        "subscription would still renew. To close it for "
-                        "good, finish up here: "
-                        f"<a href=\"{base}/account/delete-flow\" "
-                        "style=\"color:#4A7AE5;font-weight:700;\">"
-                        "Cancel my account</a>.")
-                    + _unsub_holder_small(
-                        "That step asks you to sign in. It's how we make sure "
-                        "nobody else can cancel your account from a forwarded "
-                        "email.")
-                    + _unsub_holder_small(
-                        "Changed your mind? Press the button below and your "
-                        "digests start again right away.")
-                    + _unsub_holder_button('start_digest',
-                                           "Start digests again", query))
+                return _stopped_page()
             if action == 'start_digest':
                 # The one-click UNDO. Clears ONLY digests_stopped_at — it
                 # never re-activates a deactivated account (is_active stays
@@ -13537,10 +13714,20 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                     + _unsub_holder_small("Your subscription is unchanged."))
             if action == 'pause_menu':
                 return _pause_menu()          # no write
+            if action == 'summer_menu':
+                return _summer_menu()         # no write
+            if action == 'cancel_menu':
+                return _cancel_menu()         # no write
             if action == 'pause_1week':
                 return _paused_page(today + _td(days=7))
             if action == 'pause_2weeks':
                 return _paused_page(today + _td(days=14))
+            if action == 'pause_1month':
+                return _paused_page(today + _td(days=30))
+            if action == 'pause_2months':
+                return _paused_page(today + _td(days=60))
+            if action == 'pause_3months':
+                return _paused_page(today + _td(days=90))
             if action == 'pause_until':
                 raw = (request.form.get('until') or '').strip()[:10]
                 try:
@@ -13555,6 +13742,48 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
                         f"{earliest.strftime('%b %-d')} and "
                         f"{latest.strftime('%b %-d')}.")
                 return _paused_page(picked)
+            if action == 'cancel_reason':
+                import json as _json
+                from deletion_flow import DELETION_REASONS
+                reason = (request.form.get('reason') or '').strip()
+                skipped = (request.form.get('skip') == '1'
+                           or reason not in DELETION_REASONS)
+                if skipped:
+                    reason = ''
+                note = (request.form.get('note') or '').strip()[:2000]
+                if reason or note:
+                    db.log_quality_event(
+                        user_id=user_id, kind='deletion_reason',
+                        detail=_json.dumps({
+                            'reason': reason or 'skipped',
+                            'note': note,
+                            'source': 'unsubscribe',
+                        }),
+                        severity='info',
+                        user_email=(user.get('email') or '').strip())
+                    print(f"[unsubscribe] cancel_reason u={user_id} "
+                          f"reason={reason or 'skipped'}")
+                is_partner = (user.get('role') or 'primary') == 'partner'
+                # Always offer the free year from Unsubscribe, even if they
+                # skipped the survey. Skip the offer only when it cannot
+                # land: kids aged out, or a partner who doesn't own billing.
+                if reason == 'kids_dont_need' or is_partner:
+                    return _stopped_page()
+                return _cancel_offer_page()
+            if action == 'cancel_stay':
+                from deletion_flow import apply_retention_coupon
+                apply_retention_coupon(user_id, db=db)
+                owner_uid = _resolve_state_owner_uid(db, user) or user_id
+                if db.digests_stopped(owner_uid):
+                    db.set_digests_stopped(owner_uid, False)
+                print(f"[unsubscribe] cancel_stay u={user_id} "
+                      f"(owner={owner_uid})")
+                stay_qs = [p for p in (request.query_string.decode(
+                    'utf-8', 'ignore') or '').split('&')
+                           if p and not p.startswith('stayed=')]
+                stay_qs.append('stayed=1')
+                return redirect(
+                    request.base_url + '?' + '&'.join(stay_qs), code=303)
         except Exception as e:
             print(f"[unsubscribe] action {action!r} failed u={user_id}: {e}")
             return _unsub_holder_page(
@@ -13565,22 +13794,30 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         # Unknown action: fall through to the choice page. No write.
 
     # ---- GET (and unknown POST action): the choice page. No write. ----
-    # A holder whose digests are already stopped gets the UNDO first — this
-    # page is the tokenized, no-login surface, so it must be the way back in
-    # as well as the way out (the dead-button defect this flow exists to fix).
+    # PRG for cancel_stay: the POST 303s here with ?stayed=1 so a refresh
+    # cannot grant a second year. Token still required (same signed URL).
+    if (request.args.get('stayed') or '').strip() == '1':
+        return _stay_result_page()
+    # Pause first, cancel last. A holder whose digests are already stopped
+    # gets the UNDO first — this page is the tokenized, no-login surface, so
+    # it must be the way back in as well as the way out.
     _already_stopped = db.digests_stopped(
         _resolve_state_owner_uid(db, user) or user_id)
     body = (
-        _unsub_holder_h1("What would you like to do?")
+        _unsub_holder_h1("Taking a break?")
         + _unsub_holder_p(f"This is the DailyNest account for {email}.")
         + ((_unsub_holder_p("Your daily digests are currently stopped.")
             + _unsub_holder_button('start_digest', "Start digests again",
                                    query))
-           if _already_stopped else
-           _unsub_holder_button(
-               'stop_digest', "Stop daily digests and cancel my account",
-               query))
-        + _unsub_holder_button('pause_menu', "Pause digests", query)
+           if _already_stopped else '')
+        + _unsub_holder_button('pause_menu', "Pause for a vacation", query)
+        + _unsub_holder_button(
+            'summer_menu', "Pause for summer (1 to 3 months)", query)
+        + "<div style=\"border-top:1px solid #E4DCD0;padding-top:18px;"
+          "margin-top:10px;\">"
+        + _unsub_holder_button('cancel_menu', "Cancel my account",
+                               query, quiet=True)
+        + "</div>"
         + _unsub_holder_small(
             "Didn't mean to click? Close this page. Nothing changes until "
             "you pick one.")
@@ -13601,8 +13838,8 @@ def unsubscribe():
     Two behaviors live here, switched by HOLDER_UNSUBSCRIBE_FIX:
 
     FLAG ON -> _unsubscribe_holder_v2 below. GET is safe (no write) and
-    renders a choice page: stop the daily digest, pause two weeks, or just
-    stop announcements. POST applies the chosen one.
+    renders a choice page: pause for a vacation, pause for summer, cancel
+    last (survey + free-year stay offer). POST applies the chosen one.
 
     FLAG OFF (default, the code below) -> today's behavior, unchanged byte for
     byte. This opt-out governs announcement blasts ONLY; the paid daily digest
@@ -22156,11 +22393,16 @@ def admin_oneshot_preview():
                                   extraction run; labeled in the output)
                      &memory=1    run the Digest 2.0 engine (Remember + check
                                   + conserve). Still no DB writes, no send.
+                     &assurance=1 school-calendar intro preview. Never stamps.
+                                  No Claude / Gmail unless &memory=1.
+                                  Optional &today=YYYY-MM-DD (defaults today).
+                                  &render=1 with this flag returns the School
+                                  calendar HTML block only.
 
     Side effects: one Anthropic API call (real cost; FAILS while the API
-    spend cap is in place), one Gmail read of the window. No DB writes, no
-    email sent, no customer-facing surface. See
-    docs/ONESHOT_DIGEST_EXPERIMENT.md.
+    spend cap is in place), one Gmail read of the window — skipped on the
+    cheap &assurance=1 path. No DB writes, no email sent, no customer-facing
+    surface. See docs/ONESHOT_DIGEST_EXPERIMENT.md.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -22183,7 +22425,67 @@ def admin_oneshot_preview():
     user_id = user['id']
 
     import oneshot_digest
+    want_assurance = request.args.get('assurance', '') == '1'
+    want_render = request.args.get('render', '') == '1'
+    want_compare = request.args.get('compare', '') == '1'
     want_memory = request.args.get('memory', '') == '1'
+
+    # Cheap school-calendar preview: no Claude, no Gmail, never stamps.
+    # Preview ignores SCHOOL_CALENDAR_ASSURANCE and the school-has-started
+    # live gate so we can show Alix the sentence before first day.
+    if want_assurance and not want_memory and not want_compare:
+        import school_calendar as _sc
+        today_iso = (request.args.get('today') or '').strip()[:10]
+        if len(today_iso) != 10:
+            today_iso = datetime.now().strftime('%Y-%m-%d')
+        lines = _sc.assurance_lines(
+            db, user_id, today_iso, stamp=False, preview=True) or []
+        started_rows = []
+        try:
+            cals = db.list_school_calendars_for_user(user_id) or []
+        except Exception:
+            cals = []
+        for cal in cals:
+            started_rows.append({
+                'school': (cal.get('school_name')
+                           or cal.get('school_key') or ''),
+                'started': bool(_sc.school_has_started(
+                    db, cal.get('id'), today_iso)),
+            })
+        payload = {
+            'preview': True,
+            'stamped': False,
+            'user': target_email,
+            'today': today_iso,
+            'lines': lines,
+            'school_started': started_rows,
+            'assurance_flag': _sc.school_calendar_assurance_enabled(),
+        }
+        if want_render:
+            if not lines:
+                return (
+                    '<p style="font-family:Nunito,sans-serif;color:#1A1A1F;">'
+                    'No school-calendar sentence for this user on '
+                    + html.escape(today_iso) + '.</p>'
+                ), 200
+            body = ''.join(
+                '<p style="font-family:Nunito,sans-serif;font-weight:400;'
+                'font-size:15px;line-height:1.5;color:#1A1A1F;'
+                'margin:0 0 %spx 0;">%s</p>' % (
+                    8 if i < len(lines) - 1 else 0, html.escape(line))
+                for i, line in enumerate(lines)
+            )
+            return (
+                '<div style="margin:24px;max-width:560px;'
+                'background:#FDF8F3;padding:24px;border-radius:12px;">'
+                '<div style="font-family:Nunito,sans-serif;font-size:11px;'
+                'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+                'text-transform:uppercase;margin:0 0 8px 0;">'
+                'School calendar</div>'
+                f'{body}</div>'
+            ), 200
+        return jsonify(payload)
+
     if want_memory:
         result = oneshot_digest.run_oneshot_digest(
             db, user_id, days=days, persist=False)
@@ -22192,9 +22494,6 @@ def admin_oneshot_preview():
     if result.get('error'):
         return {'error': result['error'], 'user': target_email,
                 'days': days}, 502
-
-    want_render = request.args.get('render', '') == '1'
-    want_compare = request.args.get('compare', '') == '1'
 
     comparison = None
     if want_compare:
@@ -22519,6 +22818,8 @@ def admin_oneshot_cutover():
       /admin/oneshot-cutover?key=...&json=1
       /admin/oneshot-cutover?key=...&wave=1              dry next cohort
       /admin/oneshot-cutover?key=...&wave=1&execute=1    grade + promote passes
+      /admin/oneshot-cutover?key=...&retry_fails=1       dry families who failed on a missed kid item
+      /admin/oneshot-cutover?key=...&retry_fails=1&execute=1
       /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
       /admin/oneshot-cutover?key=...&promote=EMAIL&execute=1
       /admin/oneshot-cutover?key=...&rollback=EMAIL&execute=1&reason=...
@@ -22564,6 +22865,25 @@ def admin_oneshot_cutover():
                 **oneshot_cutover.spawn_wave(db, limit=limit, promote_passes=True),
                 'planned': planned,
                 'note': 'grading in the background. Refresh in a few minutes.',
+            }
+    elif request.args.get('retry_fails') == '1':
+        planned = oneshot_cutover.plan_recovery_wave(db)
+        if not execute:
+            action = {
+                'action': 'retry_fails',
+                'execute': False,
+                'planned': planned,
+                'note': 'dry — add &execute=1 to re-check families who failed because 2.0 missed a kid item, and move the ones that pass',
+            }
+        else:
+            action = {
+                'action': 'retry_fails',
+                'execute': True,
+                **oneshot_cutover.spawn_wave(
+                    db, planned=planned, promote_passes=True,
+                    promote_reason='recovery'),
+                'planned': planned,
+                'note': 're-checking in the background. Refresh in a few minutes.',
             }
     elif request.args.get('grade'):
         user, err = _user_or_400(request.args.get('grade'))
@@ -22761,6 +23081,11 @@ group is {payload['quota']}). You get a plain email each day.</p>
  ·
 <a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;execute=1">
 check the next group and move the ones that pass</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1">preview failed families</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;retry_fails=1&amp;execute=1">
+re-check failed families and move the ones that pass</a>
  ·
 <a href="/admin/oneshot-cutover?key={key_q}&amp;json=1">json</a>
 </p>
@@ -41675,11 +42000,13 @@ _KNOWN_FLAGS = (
     #     coverage ledger is green; flag retires when calendar setup
     #     is a real onboarding surface.
     #   SCHOOL_CALENDAR_ASSURANCE — the Gap D intro sentence itself
-    #     ("We've got X's calendar. N days off…"). Default OFF, not
-    #     chained to SPINE: dates can flow while this stays out of
-    #     mail and does not stamp school_calendar_announcements.
-    #     SUNSET: flip ON when the founder wants the intro; delete
-    #     the flag once that is the default.
+    #     ("We've got X's calendar…"). Default OFF, not chained to
+    #     SPINE. Dates still flow in Remember / Coming Up. Intro is
+    #     skipped and NOT stamped while held. Preview:
+    #     /admin/oneshot-preview&assurance=1 never stamps. Live also
+    #     waits until a stored first-day date is today or past
+    #     (NOW-only). SUNSET: flip ON when the founder wants the
+    #     intro in mail; delete once that is the default.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
@@ -41702,6 +42029,22 @@ _KNOWN_FLAGS = (
     #     founder weeks with no "where did soccer go" reports, then widen
     #     off the founder frozenset, then make this the only 2.0 path.
     ('ADAPTIVE_COMING_UP_ENABLED', 'bool', None),
+    #   ONE_THING_ENABLED / RECEIPT_LINE_ENABLED (2026-08-21) — worth-$240
+    #     bets 1 and 2. Digest 2.0 only. Default OFF. Allowlist is Alix +
+    #     Jordan + Becky + Lauren; env ONE_THING_ACCOUNTS / RECEIPT_LINE_ACCOUNTS
+    #     may only narrow. Hero stays "Your daily briefing." The one
+    #     thing is a grounded sentence from rows that will render (today
+    #     action wins; Betty floor: never a quiet line over a today
+    #     deadline). A morning with nothing due still gets the one thing
+    #     pointed at the next real day (Thursday's / Tomorrow's / coming
+    #     Sep 10). Never "nothing needs you." Receipt is "We read N
+    #     emails. M need you." on busy AND quiet days (the quiet-only
+    #     proof line is unchanged when this is off). OFF = byte-identical. SUNSET: retire once ON two
+    #     clean test weeks with no wrong one-thing, then widen off the
+    #     frozenset. Flags stay independent so the receipt can go wider
+    #     while the one thing stays on the test list.
+    ('ONE_THING_ENABLED', 'bool', None),
+    ('RECEIPT_LINE_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason

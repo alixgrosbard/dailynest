@@ -15,7 +15,9 @@ in a dev shell.
 """
 
 import os
+import re
 import sys
+import time
 import traceback
 import uuid
 from datetime import datetime, timedelta
@@ -24,6 +26,14 @@ from datetime import datetime, timedelta
 # Match the server's clamping defaults (B.5 enforces 1-100 anyway).
 DEFAULT_BATCH_SIZE = 25
 HTTP_TIMEOUT_SECONDS = 120
+# Overnight deploys take the site down for ~90s (disk = stop-the-world).
+# The 03:00 UTC LUP cron shares that window. One 502 used to abort the
+# whole night; wait and try again until a typical deploy is back.
+TRANSIENT_HTTP = frozenset({502, 503, 504})
+RETRY_BACKOFF_SECONDS = (15, 30, 60, 60, 60)
+# Render request logs already store the query string. Our own print()
+# must not also dump ADMIN_KEY when requests.HTTPError includes the URL.
+_KEY_IN_URL = re.compile(r'([?&]key=)[^&\s]+', re.I)
 # Cross-cron resume window: if a previous run crashed and got partway
 # through the user list, today's run should skip users completed in
 # that window. Tuned below 24h so consecutive nightly cron firings
@@ -36,6 +46,65 @@ HTTP_TIMEOUT_SECONDS = 120
 # changed to twice-daily or a different cadence, revisit this constant
 # so the resume window is between (cadence - some margin) and 24h.
 RESUME_WINDOW_HOURS = 22
+
+
+def _redact_secrets(text: str) -> str:
+    """Strip ADMIN_KEY out of URLs before they hit stdout.
+
+    requests.HTTPError includes the full URL. Tonight's 502 printed
+    `...?key=<secret>` into Render logs. Query-string redaction only —
+    we still want the host and path.
+    """
+    return _KEY_IN_URL.sub(r'\1REDACTED', text or '')
+
+
+def _response_preview(response) -> str:
+    """Short, secret-safe snippet. A Render 502 body is a 200KB HTML
+    error page (embedded font). Dumping 500 chars of that is noise."""
+    if response is None:
+        return 'no response'
+    raw = (getattr(response, 'text', None) or '')[:200]
+    stripped = ' '.join(raw.split())
+    if stripped.lower().startswith('<!doctype') or stripped.lower().startswith('<html'):
+        return f'HTML error page ({len(getattr(response, "text", "") or "")} bytes)'
+    return _redact_secrets(stripped)
+
+
+def _get_with_retry(url: str, params: dict, timeout: int):
+    """GET, retrying 502/503/504 and connection errors.
+
+    First try is immediate. Then 15s / 30s / 60s / 60s / 60s — long
+    enough to outlast a typical DailyNest deploy (~90s of downtime)
+    without hanging the cron if the site is actually broken.
+    """
+    import requests
+
+    last_status = None
+    last_response = None
+    delays = (0,) + RETRY_BACKOFF_SECONDS
+    attempts = len(delays)
+    for i, delay in enumerate(delays):
+        if delay:
+            print(
+                f"[cron_lup_aggregator] site not ready "
+                f"(status={last_status}); retry {i}/{attempts - 1} "
+                f"in {delay}s"
+            )
+            time.sleep(delay)
+        try:
+            last_response = requests.get(url, params=params, timeout=timeout)
+        except Exception as e:
+            last_status = 'exception'
+            last_response = None
+            print(
+                f"[cron_lup_aggregator] HTTP request error: "
+                f"{_redact_secrets(str(e))}"
+            )
+            continue
+        last_status = last_response.status_code
+        if last_response.status_code not in TRANSIENT_HTTP:
+            return last_response
+    return last_response
 
 
 def _notify_alert(base_url: str, admin_key: str, subject: str, body: str) -> None:
@@ -77,15 +146,16 @@ def _notify_alert(base_url: str, admin_key: str, subject: str, body: str) -> Non
         # itself broke (e.g., Resend down, admin key rotated mid-run).
         r.raise_for_status()
     except Exception as e:
-        print(f"[cron_lup_aggregator] _notify_alert failed (silent): {e}")
+        print(
+            f"[cron_lup_aggregator] _notify_alert failed (silent): "
+            f"{_redact_secrets(str(e))}"
+        )
 
 
 def _run_via_http(base_url: str, admin_key: str) -> int:
     """Drive the paginated /admin/lup/run-aggregator endpoint until
     done=True. Each iteration processes `DEFAULT_BATCH_SIZE` users.
     Aggregates per-iteration stats for a single summary print."""
-    import requests
-
     run_id = uuid.uuid4().hex
     resume_after = (
         datetime.utcnow() - timedelta(hours=RESUME_WINDOW_HOURS)
@@ -108,22 +178,24 @@ def _run_via_http(base_url: str, admin_key: str) -> int:
             'offset': offset,
             'resume_after': resume_after,
         }
-        r = requests.get(base_url, params=params, timeout=HTTP_TIMEOUT_SECONDS)
-        if r.status_code != 200:
+        r = _get_with_retry(base_url, params, HTTP_TIMEOUT_SECONDS)
+        if r is None or r.status_code != 200:
+            status = getattr(r, 'status_code', 'no-response')
+            body = _response_preview(r)
             print(
                 f"[cron_lup_aggregator] HTTP trigger FAILED at offset={offset} "
-                f"(status {r.status_code}): {r.text[:500]}"
+                f"(status {status}): {body}"
             )
             _notify_alert(
                 base_url, admin_key,
-                subject=f"LUP aggregator: HTTP {r.status_code} from web service",
+                subject=f"LUP aggregator: HTTP {status} from web service",
                 body=(
                     f"The LUP aggregator cron got a non-200 response from the "
-                    f"web service and aborted.\n\n"
+                    f"web service and aborted after retries.\n\n"
                     f"run_id: {run_id}\n"
                     f"offset: {offset}\n"
-                    f"status code: {r.status_code}\n\n"
-                    f"Response body (first 500 chars):\n{r.text[:500]}"
+                    f"status code: {status}\n\n"
+                    f"Response preview:\n{body}"
                 ),
             )
             return 1
@@ -133,7 +205,7 @@ def _run_via_http(base_url: str, admin_key: str) -> int:
         except Exception:
             print(
                 f"[cron_lup_aggregator] Bad JSON at offset={offset}: "
-                f"{r.text[:500]}"
+                f"{_response_preview(r)}"
             )
             return 1
 
@@ -252,8 +324,8 @@ def main() -> int:
         else:
             code = _run_locally()
     except Exception as e:
-        tb = traceback.format_exc()
-        print(f"[cron_lup_aggregator] FAILED: {e}")
+        tb = _redact_secrets(traceback.format_exc())
+        print(f"[cron_lup_aggregator] FAILED: {_redact_secrets(str(e))}")
         print(tb)
         if url and admin_key:
             # Best-effort alert. If the exception came from the network

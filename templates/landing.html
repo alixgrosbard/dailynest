@@ -589,6 +589,7 @@
         color: var(--coral-deep, #D55A53); font-size: 12.5px; font-weight: 800;
         padding: 4px 10px; border-radius: 100px; margin-left: 4px;
     }
+    .lp-save-pill:empty { display: none; }
     .lp-toggle {
         display: inline-flex; background: #F4EFE7; border-radius: 100px; padding: 4px; gap: 4px; margin-bottom: 6px;
     }
@@ -1482,13 +1483,13 @@
             skim of this file would hit the same wall. -#}
         {%- if show_promo %}
         <div class="lp-price-row">
-            <span class="lp-price-was" id="lp-price-was">$20</span>
             <span class="lp-price" id="lp-price-amount">$9.99</span><span class="lp-per" id="lp-price-per">/month</span>
         </div>
         {#- Must match priceFor()'s annual string exactly: renderPrice()
             runs on load and would otherwise rewrite this a beat after the
-            page paints. -#}
-        <div class="lp-cadence"><span id="lp-price-cadence">$119 billed annually.</span> <span class="lp-save-pill" id="lp-price-save">Save $121 a year</span></div>
+            page paints. Save is vs monthly ($14 x 12 = $168 vs $119 = $49),
+            not vs the retired list price. Hide the pill on Monthly. -#}
+        <div class="lp-cadence"><span id="lp-price-cadence">$119 billed annually.</span> <span class="lp-save-pill" id="lp-price-save">Save $49 a year vs monthly</span></div>
         {%- else %}
         <div class="lp-price-row">
             <span class="lp-price" id="lp-price-amount">$20</span><span class="lp-per" id="lp-price-per">/month</span>
@@ -1702,16 +1703,15 @@
     function priceFor(tier, cadence) {
         // Household branches removed 2026-07-29 with the tier itself.
         if (PROMO_ACTIVE) {
-            // Annual list price drops to $119/yr ($121 off); monthly
-            // $14 (not $12) is deliberate: annual must keep saving MORE
-            // per year than monthly, or the promo points people at the
-            // cadence we don't want them to pick.
+            // Annual is $119/yr billed annually. Monthly is $14.
+            // Savings copy is vs the other plan, Annual tab only.
+            // Struck list prices are not the real alternative.
             if (cadence === 'monthly') {
-                return {amt: '$14', was: '$24', cad: 'Billed monthly. Cancel anytime.',
-                       save: 'Save $120 a year'};
+                return {amt: '$14', was: '', cad: 'Billed monthly. Cancel anytime.',
+                       save: ''};
             }
-            return {amt: '$9.99', was: '$20', cad: '$119 billed annually.',
-                   save: 'Save $121 a year'};
+            return {amt: '$9.99', was: '', cad: '$119 billed annually.',
+                   save: 'Save $49 a year vs monthly'};
         }
         if (cadence === 'monthly') return {amt: '$24', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
         // default: individual annual
@@ -1723,8 +1723,14 @@
         if (amt) amt.textContent = p.amt;
         if (per) per.textContent = '/month';
         if (cad) cad.textContent = p.cad;
-        if (was) was.textContent = p.was;
-        if (save) save.textContent = p.save;
+        if (was) {
+            was.textContent = p.was;
+            was.style.display = p.was ? '' : 'none';
+        }
+        if (save) {
+            save.textContent = p.save;
+            save.style.display = p.save ? '' : 'none';
+        }
 
         // Show household-only features when household tier is selected
         var hhFeatures = document.querySelectorAll('.lp-feature-household');

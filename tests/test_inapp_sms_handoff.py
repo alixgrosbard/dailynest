@@ -116,8 +116,8 @@ def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
     order rather than presence: presence passed on both.
 
     Reading down the screen: why she's stuck, the phone form, "or open it
-    here yourself" plus the browser button, then the Google button (which
-    lives in login.html, below this partial, deliberately de-emphasised).
+    here yourself" plus the browser button, then the email-link (Google
+    in this webview loops back to /start, so that button is hidden).
 
     ANDROID, because 2026-07-31 (later still) removed the browser button on
     iOS entirely: the founder proved the x-safari- scheme dead on her own
@@ -135,11 +135,12 @@ def test_three_options_render_in_order_and_nothing_else(client, monkeypatch):
     form = 'Text me the sign-in link'
     or_line = 'Or open it here yourself.'
     button = '>Open in external browser</a>'
-    google = 'Continue with Google'
-    for marker in (reason, form, or_line, button, google):
+    email_link = 'Email me a link instead'
+    for marker in (reason, form, or_line, button, email_link):
         assert marker in body, marker
     assert (body.index(reason) < body.index(form) < body.index(or_line)
-            < body.index(button) < body.index(google))
+            < body.index(button) < body.index(email_link))
+    assert 'Continue with Google' not in body
 
     # The fourth option, the client-side compose sheet, is gone.
     assert 'sms:' not in body
@@ -151,7 +152,8 @@ def test_ios_with_the_form_up_is_the_form_then_the_instructions(
     """The iOS shape of the same screen. There is no browser button on iOS
     (escape_url returns None; the scheme was tested dead on the founder's
     iPhone), so the order is: why she's stuck, the phone form, the
-    instructions that drive Instagram's own menu, then Google.
+    instructions that drive Instagram's own menu, then the email-link.
+    Google in this webview loops back to /start, so that button is hidden.
 
     The connective "Or open it here yourself." must NOT render: it only
     makes sense when a button follows it, and pointing at nothing is the
@@ -166,11 +168,13 @@ def test_ios_with_the_form_up_is_the_form_then_the_instructions(
     reason = 'class="inapp-escape-reason"'
     form = 'Text me the sign-in link'
     steps = 'then Open in external browser.'
-    google = 'Continue with Google'
-    for marker in (reason, form, steps, google):
+    email_link = 'Email me a link instead'
+    for marker in (reason, form, steps, email_link):
         assert marker in body, marker
     assert body.index(reason) < body.index(form) < body.index(steps) \
-        < body.index(google)
+        < body.index(email_link)
+
+    assert 'Continue with Google' not in body
 
     assert 'Or open it here yourself.' not in body
     assert 'id="inapp-escape-btn"' not in body
