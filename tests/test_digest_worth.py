@@ -205,6 +205,47 @@ def test_day_ahead_wrapper_is_not_the_one_thing():
     _assert_not_lame(sentence)
 
 
+def test_alix_real_friday_rows_pick_the_tip():
+    """The actual rows from her 2026-08-21 letter (via Gmail replay).
+
+    The last-day event leads the Today card, but the ONE THING is the
+    urgent tip to-do (founder: 'tipping is actually an important
+    action'). The confirm half of that row is dropped as the letter
+    arguing with itself.
+    """
+    friday = '2026-08-21'
+    sentence = dw.one_thing_sentence(
+        actions=[{
+            'task': 'Confirm Camp Ramapo is in session today and tip camp staff',
+            'deadline': None,
+            'urgency': 'high',
+        }],
+        this_week=[
+            {'title': 'Camp Ramapo: Last Day of Summer Session',
+             'date': friday, 'child': 'Jack'},
+            {'title': 'Camp Ramapo: Last Day of Summer Session',
+             'date': friday, 'child': 'Lucie'},
+        ],
+        today_iso=friday)
+    assert sentence == 'If you only do one thing today: Tip camp staff.'
+
+
+def test_green_out_morning_still_says_wear_green():
+    """Thu Aug 20: the theme day (prep) beats urgent undated admin."""
+    thursday = '2026-08-20'
+    sentence = dw.one_thing_sentence(
+        actions=[{
+            'task': "Upload Jack's OTC Medication Form to Magnus Health",
+            'deadline': None,
+            'urgency': 'high',
+        }],
+        this_week=[{'title': 'Camp Ramapo: Green Out Theme Day',
+                    'date': thursday, 'child': 'Jack'}],
+        today_iso=thursday)
+    assert 'Green Out' in sentence
+    assert sentence.startswith('If you only do one thing today:')
+
+
 def test_salvage_keeps_the_tip_and_drops_the_confirm():
     assert dw.salvage_confused_title(
         'Confirm Camp Ramapo is in session today and tip camp staff'

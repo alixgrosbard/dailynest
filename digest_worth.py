@@ -291,16 +291,29 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
     prep = [e for e in today_events if _is_prep(e['title'])]
     if prep:
         return {'title': prep[0]['title'], 'date': today, 'today': True}
-    if today_events:
-        return {'title': today_events[0]['title'], 'date': today, 'today': True}
 
     # Undated Need-you rows. They lost to Your Day Ahead on Alix's
     # 2026-08-21 letter because the picker only looked at deadline.
-    # They must not beat a real today event (soccer still wins).
+    # An URGENT undated to-do beats a plain today event (founder:
+    # "Tip camp staff" is the one thing on last day of camp, not the
+    # last-day event itself — the event still leads the Today card).
+    # A prep event still wins (Green Out morning says wear green).
     undated_actions = [a for a in titled(actions, 'deadline', _action_date)
                        if not a['date']]
+    undated_actions.sort(key=_action_sort_key)
+    urgent_undated = [
+        a for a in undated_actions
+        if (a.get('urgency') or '').strip().lower() == 'high'
+        and not _is_watch(a['title'])
+    ]
+    if urgent_undated:
+        pick = urgent_undated[0]
+        return {'title': pick['title'], 'date': today, 'today': True}
+
+    if today_events:
+        return {'title': today_events[0]['title'], 'date': today, 'today': True}
+
     if undated_actions:
-        undated_actions.sort(key=_action_sort_key)
         pick = undated_actions[0]
         return {'title': pick['title'], 'date': today, 'today': True}
 
