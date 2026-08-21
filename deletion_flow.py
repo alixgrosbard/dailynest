@@ -31,6 +31,18 @@ DELETION_REASONS = (
     'other',
 )
 
+# Same labels the /account/delete-flow template shows. The emailed
+# unsubscribe cancel ladder uses this dict so the two surveys cannot drift.
+DELETION_REASON_LABELS = {
+    'too_expensive': 'Too expensive',
+    'missing_feature': 'Missing something I need',
+    'not_using_enough': "Wasn't using it enough",
+    'found_alternative': 'Found something that works better',
+    'kids_dont_need': "My kids don't need this anymore",
+    'something_broke': "Something didn't work right",
+    'other': 'Other',
+}
+
 # Reasons that skip Step 2 (the retention offer) and go straight to Step 3.
 _SKIP_OFFER_REASONS = frozenset({'kids_dont_need'})
 

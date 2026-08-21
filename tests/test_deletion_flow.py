@@ -77,7 +77,9 @@ def test_offer_step_skips_for_partner():
     assert deletion_flow.offer_step_applies('missing_feature', False, True) is False
 
 
-def test_offer_step_applies_for_normal_reason():
+def test_reason_labels_cover_every_reason():
+    assert set(deletion_flow.DELETION_REASON_LABELS) == set(
+        deletion_flow.DELETION_REASONS)
     assert deletion_flow.offer_step_applies('missing_feature', False, False) is True
 
 
