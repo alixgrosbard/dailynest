@@ -193,9 +193,11 @@ def draft_next_post() -> Dict:
 
 def send_publish_reminders() -> Dict:
     """
-    Run by the daily publish-reminder cron. For every post whose Target
-    publish date is today (NYC time) and Status is Approved or Scheduled,
-    send a reminder email — but only if we haven't already sent one today.
+    Run by the daily publish-reminder cron. Always processes Alix's Blog
+    board first (one Publish this, then one Draft this). Then, for every
+    post whose Target publish date is today (NYC time) and Status is
+    Approved or Scheduled, send a reminder email — but only if we haven't
+    already sent one today.
     """
     notion = NotionClient()
     summary = get_pipeline_summary(notion)
@@ -209,6 +211,14 @@ def send_publish_reminders() -> Dict:
     skipped: List[Dict] = []
     failed: List[Dict] = []
     nudge = None
+    board = None
+
+    try:
+        from content_engine import process_blog_board
+        board = process_blog_board(notion=notion, db=db)
+    except Exception as e:
+        print(f"[blog_drafter] Blog board processor failed: {e}")
+        board = {'status': 'error', 'error': str(e)}
 
     for post in summary.get('publishing_today', []):
         if db.has_event_today(post['id'], 'publish_reminder_sent'):
@@ -245,6 +255,7 @@ def send_publish_reminders() -> Dict:
         'failed': failed,
         'total_publishing_today': len(summary.get('publishing_today', [])),
         'this_weeks_nudge': nudge,
+        'board': board,
     }
 
 

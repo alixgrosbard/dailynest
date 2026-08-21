@@ -14,7 +14,18 @@ Each Sunday:
 Growth Decisions is a FRESH signal (last 14 days, Competitor or Press).
 We never paste an old scout body.
 
-Never publishes. Kill switch CONTENT_ENGINE_ENABLED (unset = on).
+Alix's Blog board is the decision, same handshake as Cursor Tasks.
+Drag to Draft this → we write that row. Drag to Publish this → we
+commit it to main (still not on the site until the next batched ship).
+Sunday still picks a seasonal play only if she has not dragged Draft this
+and we have not already handed her a post this week.
+
+The daily job also drops new timely cards into Ideas (seasonal window
+or a fresh Competitor/Press signal). It does not write them until she
+drags Draft this, or Sunday picks one. Parked cards are not re-added.
+
+Never publishes unless she dragged Publish this (or taps Publish on
+/admin). Kill switch CONTENT_ENGINE_ENABLED (unset = on).
 Sunset: delete the legacy draft-next Sunday path once this has run two
 clean weeks, or keep as a never-send kill switch.
 """
@@ -66,6 +77,27 @@ ENGINE_NOTE_RE = re.compile(
 
 EVENT_THIS_WEEKS_PICK = "this_weeks_pick"
 MIDWEEK_NUDGE_DAYS = 3
+
+# Alix's drag board (same idea as Cursor Tasks). Her Column is the decision.
+COL_IDEAS = "Ideas"
+COL_DRAFT = "Draft this"
+COL_REVIEW = "Needs my look"
+COL_PUBLISH = "Publish this"
+COL_LIVE = "Live"
+COL_PARKED = "Parked"
+BOARD_SKIP_TITLES = frozenset({
+    "how this board works",
+    "drop a card here",
+})
+# A short list she can drag, not 18 of the same joke. Quiet logistics
+# still stay off Ideas; this only caps how many screenshot-worthy
+# cards sit there at once. Park one and a new one can fill the slot.
+MAX_OPEN_IDEA_CARDS = 4
+PUBLISHABLE_STATUSES = frozenset({"Ready for Review", "Approved"})
+BLOG_BOARD_URL = (
+    "https://www.notion.so/524287e64eca44aea3e08dbc0ac2b3fd"
+    "?v=3c34f2f99ec5818abd76000c81a359f7"
+)
 THIS_WEEK_DAYS = 6
 COOLDOWN_DAYS = 20
 FRESH_SIGNAL_DAYS = 14
@@ -142,6 +174,9 @@ def _g(role: str, include: str, avoid: str) -> str:
     )
 
 
+# If a sister would not screenshot it and send it in the group text,
+# it does not belong on this list. Logistics-only "the date was in an
+# email" is not a post. A line she already says out loud is.
 SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     Moment(
         id="supply_list_buried",
@@ -151,10 +186,10 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
                   "what to buy for school"),
         seo=("school supply list in email",
              "where is the school supply list"),
-        layer="Symptom", priority="High", ig_share=9,
+        layer="Symptom", priority="High", ig_share=7,
         growth_why=(
-            "First week of school, she is hunting one PDF. We do not already "
-            "rank for this, and a checklist carousel is a save."
+            "First week of school, she is hunting one PDF. Useful in a quiet "
+            "week. Not a group-text screenshot, so it stays off Ideas."
         ),
         guidance=_g(
             "The supply list is never the email. It is buried in a newsletter, "
@@ -303,70 +338,296 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
         ),
     ),
     Moment(
+        id="unpaid_admin",
+        title="I did not apply to be the school's unpaid admin",
+        start=(8, 12), end=(10, 15), peak=(8, 22),
+        keywords=("school unpaid admin", "parent volunteer default",
+                  "mental load school emails"),
+        seo=("mental load school emails",
+             "why am I the school administrator"),
+        layer="Symptom", priority="High", ig_share=10,
+        growth_why=(
+            "This is the line she sends her sister. Not a checklist. "
+            "The job she never posted for."
+        ),
+        guidance=_g(
+            "Name the job: unofficial office manager for a building that "
+            "already has a staff. Forms, spirit week, the portal password, "
+            "the volunteer slot that filled while she was in a meeting.",
+            "One scene where she is doing school ops at 9:40pm. Two kids "
+            "doubles the department. The product is not 'be more organized.' "
+            "It is stop holding the whole office in your head.",
+            "No 'mama' voice. No girlboss. No productivity tips. DailyNest "
+            "last, and only as the briefing that does the sorting.",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="THE JOB",
+        ig_hook="I did not apply *to be the school's unpaid admin.*",
+        ig_slides=(
+            "I did not apply *to be the school's unpaid admin.*",
+            "Forms. Spirit week. A portal password I reset twice.",
+            "The volunteer slot filled while I was in a meeting.",
+            "I can do the job. *I should not have to invent it every morning.*",
+        ),
+        ig_caption=(
+            "Nobody posted this job. You still have it. DailyNest reads "
+            "the pile and puts the actual work on one morning list so "
+            "the school office in your head can close."
+        ),
+    ),
+    Moment(
+        id="default_parent",
+        title="I'm the default parent. I never applied.",
+        start=(8, 12), end=(10, 31), peak=(8, 25),
+        keywords=("default parent", "default parent school emails",
+                  "why am i the only one who sees school email"),
+        seo=("default parent school emails",
+             "one parent gets all the school emails"),
+        layer="Symptom", priority="High", ig_share=10,
+        growth_why=(
+            "Identity post. She already uses this phrase. The grid will "
+            "save it. The blog has never said it."
+        ),
+        guidance=_g(
+            "The default parent is the one the school emails, the nurse "
+            "calls, the coach texts. Not a personality. A setting nobody "
+            "chose.",
+            "One inbox has everything. The other has a forwarded FYI at "
+            "11pm. Sharing a Gmail password is not how families run. The "
+            "briefing can go to both.",
+            "No relationship advice. No 'just tell him to check email.' "
+            "Do not invent a household price.",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="DEFAULT PARENT",
+        ig_hook="I'm the default parent. *I never applied.*",
+        ig_slides=(
+            "I'm the default parent. *I never applied.*",
+            "The school has one email on file. Guess whose.",
+            "He got the FYI at 11pm. I got the due date at 9am.",
+            "Same briefing. Both of you. *Nobody copies anyone.*",
+        ),
+        ig_caption=(
+            "Default parent is not a personality. It is the email the "
+            "school has on file. DailyNest sends the same morning briefing "
+            "to both of you. You still do the job. You do not have to be "
+            "the forwarding machine."
+        ),
+    ),
+    Moment(
+        id="other_mom",
+        title="I found out from another mom. Again.",
+        start=(8, 12), end=(11, 15), peak=(9, 8),
+        keywords=("found out from another mom", "school mom told me",
+                  "missed school email another parent"),
+        seo=("found out from another parent school",
+             "how do other parents know school news"),
+        layer="Symptom", priority="High", ig_share=10,
+        growth_why=(
+            "The shame is social, not logistical. This is the screenshot "
+            "in the group chat."
+        ),
+        guidance=_g(
+            "The information existed. It lived in a newsletter, a portal, "
+            "or a thread she did not open. Another parent texted. That is "
+            "the product failure the school will never admit.",
+            "Pickup line. The bake sale tomorrow. The early dismissal "
+            "already in progress. Stay kind. She is not flaky. The channel "
+            "is broken.",
+            "No shaming other moms. No 'just join the Facebook group.' "
+            "DailyNest last.",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="THE PICKUP LINE",
+        ig_hook="I found out from another mom. *Again.*",
+        ig_slides=(
+            "I found out from another mom. *Again.*",
+            "Bake sale tomorrow. Early dismissal today. She saw the email.",
+            "I had it too. In a newsletter. Under 'a few reminders.'",
+            "I want the briefing. *Not the grapevine.*",
+        ),
+        ig_caption=(
+            "The grapevine is not a school system. DailyNest reads the "
+            "same pile that other mom read, and puts the actual thing on "
+            "your morning list so pickup is not how you find out."
+        ),
+    ),
+    Moment(
+        id="seven_year_old_ceo",
+        title="A 7-year-old has more meetings than you do",
+        start=(8, 12), end=(11, 30), peak=(9, 5),
+        keywords=("kid schedule busier than mine", "child calendar overload",
+                  "too many kids activities emails"),
+        seo=("kids have too many activities",
+             "child schedule busier than parents"),
+        layer="Symptom", priority="High", ig_share=10,
+        growth_why=(
+            "The line from our own social voice. Absurd on purpose. "
+            "She will send it."
+        ),
+        guidance=_g(
+            "Soccer, Hebrew school, a birthday, picture day, a form. "
+            "All Tuesday. The joke is the calendar. The wound is that "
+            "none of it arrived in one place.",
+            "Count the conflicts like a real week. Two kids. One 6pm. "
+            "The emails that created the week landed across four days.",
+            "No 'cut activities' lecture. No slow-parenting essay. "
+            "DailyNest is how she sees the week, not how she empties it.",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="THE CALENDAR",
+        ig_hook="A 7-year-old has *more meetings than you do.*",
+        ig_slides=(
+            "A 7-year-old has *more meetings than you do.*",
+            "Soccer. Hebrew school. A birthday. Picture day. A form.",
+            "All Tuesday. The emails arrived all week.",
+            "One briefing. *Then you can actually pick.*",
+        ),
+        ig_caption=(
+            "Your kid has a denser calendar than your job. The invites "
+            "did not arrive together. DailyNest puts the week on one "
+            "morning list so you can see the collision before Tuesday "
+            "does."
+        ),
+    ),
+    Moment(
+        id="group_chat",
+        title="The class group chat is not a school system",
+        start=(8, 15), end=(11, 30), peak=(9, 10),
+        keywords=("class group chat", "class mom text thread",
+                  "school information in imessage"),
+        seo=("class group chat too many messages",
+             "school updates in group text"),
+        layer="Symptom", priority="High", ig_share=9,
+        growth_why=(
+            "This is where she actually lives. The chat is loud, late, "
+            "and missing the PDF."
+        ),
+        guidance=_g(
+            "The group chat is love and also a firehose. Someone dumps "
+            "a screenshot. Someone asks a question the newsletter already "
+            "answered. The actual form is not in the chat.",
+            "Mute vs miss. The one text that was the early dismissal. "
+            "DailyNest is not another chat. It is the briefing so she "
+            "can mute the chat and still know.",
+            "Do not dunk on class moms. Do not pitch 'leave the chat.'",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="THE CHAT",
+        ig_hook="The class group chat *is not a school system.*",
+        ig_slides=(
+            "The class group chat *is not a school system.*",
+            "47 texts. One screenshot of a PDF. Nobody attached the PDF.",
+            "Mute it and you miss the early dismissal. Stay and you miss your evening.",
+            "Read the briefing. *Then mute whoever you want.*",
+        ),
+        ig_caption=(
+            "The chat is where parents are. It is not where the school "
+            "put the form. DailyNest reads the email the chat is guessing "
+            "about, and puts the actual thing on the morning list."
+        ),
+    ),
+    Moment(
+        id="nanny_inbox",
+        title="The sitter has the kids. The email has the early dismissal.",
+        start=(8, 12), end=(9, 30), peak=(8, 27),
+        keywords=("nanny school email", "sitter early dismissal",
+                  "share school updates with caregiver"),
+        seo=("share school emails with nanny",
+             "caregiver school pickup changes"),
+        layer="Symptom", priority="High", ig_share=9,
+        growth_why=(
+            "Working-parent specific. The person with the kids is not "
+            "on the school email. September makes this expensive."
+        ),
+        guidance=_g(
+            "Early dismissal, a late bus, a nurse note. The sitter is "
+            "at the school. The email is on the parent's phone at work.",
+            "Forwarding at 11:40am is not a system. The briefing can "
+            "include a second recipient. Stay practical.",
+            "Do not write a nanny-management guide. Do not invent "
+            "legal advice about who can pick up.",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="WHO'S WITH THEM",
+        ig_hook="The sitter has the kids. *The email has the early dismissal.*",
+        ig_slides=(
+            "The sitter has the kids. *The email has the early dismissal.*",
+            "You saw it at 1:15. Pickup was 12:40.",
+            "Forwarding at lunch is not a system.",
+            "Same briefing. Sitter on the list. *Before anyone leaves.*",
+        ),
+        ig_caption=(
+            "The person standing at school is not on the school's email. "
+            "DailyNest can send the same morning briefing to you and to "
+            "whoever is actually there at 12:40."
+        ),
+    ),
+    Moment(
         id="fall_sports",
-        title="Fall sports signup is in your inbox, not on the fridge",
+        title="The coach texts. School emails. The league has a portal.",
         start=(8, 20), end=(9, 30), peak=(9, 8),
         keywords=("fall sports signup", "soccer registration email",
                   "rec league deadline", "teamsnap"),
         seo=("kids sports signup deadline",
              "soccer registration email kids"),
-        layer="Symptom", priority="Medium", ig_share=7,
+        layer="Symptom", priority="High", ig_share=9,
         growth_why=(
-            "Activity registration hides in forwarded emails and team apps. "
-            "A missed rec-league date is a real Saturday problem."
+            "Three channels, one Saturday. She already jokes about this. "
+            "Write the joke, then the collision."
         ),
         guidance=_g(
-            "The fridge calendar cannot see a TeamSnap email. Stay on the "
-            "inbox, not sports-parenting.",
-            "One kid, two sports, a deadline that lived in an email from "
-            "last Tuesday. Sibling practices that overlap. The form that "
-            "was 'quick'.",
+            "Coach text. School email. League portal. None of them know "
+            "the others exist. The collision is a Saturday with two "
+            "practices and a form.",
+            "One kid, two sports. A deadline that lived in TeamSnap. A "
+            "picture day the school emailed the same week.",
             "Do not rank leagues. Do not pretend we book them.",
         ),
         ig_format="carousel",
-        ig_eyebrow="FALL SPORTS",
-        ig_hook="The signup wasn't on the fridge. *It was in last Tuesday's email.*",
+        ig_eyebrow="THREE INBOXES",
+        ig_hook="The coach texts. School emails. *The league has a portal.*",
         ig_slides=(
-            "The signup wasn't on the fridge. *It was in last Tuesday's email.*",
-            "TeamSnap. The coach. A forwarded thread from last year.",
-            "Two kids. Two sports. One overlapping Saturday.",
-            "The deadline, on the briefing. *Before the league closes.*",
+            "The coach texts. School emails. *The league has a portal.*",
+            "None of them know the others exist.",
+            "Two practices. One Saturday. A form due Friday.",
+            "One list. *Before you promise both coaches.*",
         ),
         ig_caption=(
-            "Fall sports does not live on the family calendar until someone "
-            "puts it there. The date is in a TeamSnap email, or a coach "
-            "forward, or a league newsletter with a 14-day window. DailyNest "
-            "pulls the deadline out and puts it on the morning list, by kid."
+            "Fall sports does not live in one place. DailyNest reads the "
+            "email. You still read the coach. At least the Saturday "
+            "collision shows up on the morning list before you say yes "
+            "to both."
         ),
     ),
     Moment(
         id="picture_day",
-        title="Picture day was in an email you filed as later",
+        title="Wrong kid. Wrong shirt. Picture day.",
         start=(9, 1), end=(10, 20), peak=(9, 18),
-        keywords=("picture day", "school photos", "photo day outfit"),
+        keywords=("picture day", "school photos", "photo day outfit",
+                  "wrong shirt picture day"),
         seo=("school picture day reminder",
              "forgot picture day"),
         layer="Symptom", priority="Medium", ig_share=9,
         growth_why=(
-            "Picture day is the tiny dated event she feels when she misses "
-            "it. Checklist carousel. We have never published this."
+            "The 7:40am feeling. Tiny, dated, and she will send the slide."
         ),
         guidance=_g(
-            "Screenshot-test event. Tiny, dated, easy to miss, and she "
-            "feels it when she does.",
-            "The email, the outfit, the sibling who has it a different day. "
-            "Why a reminder she had to type herself fails.",
+            "Lead with the wrong shirt, not the newsletter. Then the sibling "
+            "whose day is Thursday. Then where the date actually lived.",
+            "One kid Tuesday. The other Thursday. Different collared shirts. "
+            "The subject line was September newsletter.",
             "No shaming. No outfit roundup with affiliate links. DailyNest "
             "once, late.",
         ),
         ig_format="carousel",
         ig_eyebrow="PICTURE DAY",
-        ig_hook="Picture day was in an email *you filed as later.*",
+        ig_hook="Wrong kid. Wrong shirt. *Picture day.*",
         ig_slides=(
-            "Picture day was in an email *you filed as later.*",
-            "One kid Tuesday. The other Thursday. Different shirts.",
+            "Wrong kid. Wrong shirt. *Picture day.*",
+            "One kid Tuesday. The other Thursday. Different collars.",
             "The email subject was 'September newsletter'.",
-            "It is on the briefing the morning it matters.",
+            "It is on the briefing *the morning it matters.*",
         ),
         ig_caption=(
             "Picture day is never the emergency. Until it is 7:40am and the "
@@ -376,76 +637,146 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="open_house",
-        title="Back-to-school night is not the time to find the email",
+        title="I walked into curriculum night with nothing",
         start=(8, 25), end=(9, 30), peak=(9, 12),
         keywords=("back to school night", "curriculum night",
                   "open house school", "what to ask teacher"),
         seo=("back to school night what to ask",
              "curriculum night school email"),
-        layer="Symptom", priority="Medium", ig_share=7,
+        layer="Symptom", priority="Medium", ig_share=8,
         growth_why=(
-            "Parents search 'what to ask at back to school night' every "
-            "September. Answer it, then show that the email pile is why "
-            "she walked in cold."
+            "The feeling is walking in cold. The packet was email 11. "
+            "Useful questions, then the honest why she didn't have them."
         ),
         guidance=_g(
-            "Useful on purpose. Three real questions. Then the inbox "
-            "reason she did not have them.",
-            "The packet that went out Monday. The teacher who emailed a "
-            "different time. Two buildings, one night. What she actually "
-            "needs in her pocket at 6pm.",
-            "Do not write a parenting-expert list of 17 questions. No "
-            "first-person founder essay.",
+            "Lead with the parking-lot phone-hunt. Then three questions "
+            "worth asking. Then the inbox reason she walked in empty-handed.",
+            "Two buildings, one night, two start times. The PDF that said "
+            "please read before you come.",
+            "Do not write 17 expert questions. No first-person founder essay.",
         ),
         ig_format="carousel",
         ig_eyebrow="CURRICULUM NIGHT",
-        ig_hook="Back-to-school night. *The packet was email 11.*",
+        ig_hook="I walked into curriculum night *with nothing.*",
         ig_slides=(
-            "Back-to-school night. *The packet was email 11.*",
+            "I walked into curriculum night *with nothing.*",
+            "The packet said please read this first. It was email 11.",
             "Two buildings. One night. Two different start times.",
-            "Three questions worth asking. They were in the PDF.",
-            "Read them with coffee. *Not in the hallway at 6pm.*",
+            "Read it with coffee. *Not in the hallway at 6pm.*",
         ),
         ig_caption=(
-            "The time change, the room number, the 'please read before you "
-            "come' packet. They are in three different emails. DailyNest "
-            "puts them on the morning briefing so you walk in knowing what "
-            "to ask, not hunting your inbox in the parking lot."
+            "The time, the room, the 'please read before you come' packet. "
+            "DailyNest puts them on the morning briefing so you walk in "
+            "knowing what to ask, not hunting your inbox in the parking lot."
         ),
     ),
     Moment(
-        id="lunch_account",
-        title="The lunch account hit zero. The email was last Thursday.",
-        start=(9, 1), end=(10, 31), peak=(9, 22),
-        keywords=("lunch account balance", "school lunch unpaid",
-                  "myschoolbucks", "cafeteria balance"),
-        seo=("school lunch account zero",
-             "lunch balance email school"),
-        layer="Symptom", priority="Low", ig_share=8,
+        id="nurse_email",
+        title="The nurse emailed at 11:42. I saw it at pickup.",
+        start=(9, 1), end=(6, 15), peak=(9, 22),
+        keywords=("school nurse email", "nurse called pickup",
+                  "child sick at school email"),
+        seo=("school nurse email missed",
+             "kid sick at school didn't see email"),
+        layer="Symptom", priority="High", ig_share=9,
         growth_why=(
-            "Hyper-specific. Parents screenshot the 'your child could not "
-            "buy lunch' note. Tiny SEO, strong save."
+            "The body-feeling post. Not a balance notice. A kid waiting "
+            "in the office while the email sat unopened."
         ),
         guidance=_g(
-            "One embarrassing email. The balance notice arrived last week "
-            "and looked like spam. Stay kind.",
-            "The portal, the auto-pay that failed, the kid who told you "
-            "at pickup. Two schools, two accounts.",
-            "No finance lecture. Do not name a specific district's vendor "
-            "as if it is universal — say 'the lunch portal' and mention "
-            "MySchoolBucks as an example.",
+            "One morning. The nurse note. Work. The kid who waited. Stay "
+            "kind. The channel is email for something that should have "
+            "been a text, and DailyNest still would have put it on the "
+            "list if it arrived before the briefing. Be honest about that.",
+            "If it arrived at 11:42, the morning briefing already sent. "
+            "Say the product does not replace a phone call. Say the "
+            "pattern around it: fever policy PDFs, pickup lists, the "
+            "sibling who also needs a plan.",
+            "No medical advice. No scare. DailyNest is not the nurse line.",
         ),
         ig_format="tile",
-        ig_eyebrow="THE EMAIL YOU MISSED",
-        ig_hook="The lunch account hit zero. *The email was last Thursday.*",
+        ig_eyebrow="THE OFFICE",
+        ig_hook="The nurse emailed at 11:42. *I saw it at pickup.*",
         ig_slides=(
-            "The lunch account hit zero. *The email was last Thursday.*",
+            "The nurse emailed at 11:42. *I saw it at pickup.*",
         ),
         ig_caption=(
-            "It looks like a receipt. It is not. It is the note that your "
-            "kid went through the line and there was nothing on the account. "
-            "DailyNest pulls the balance emails out of the pile and puts "
-            "them on the briefing before it gets embarrassing."
+            "Some things should be a call. The fever policy, the pickup "
+            "list, the 'keep them home if' PDF should not be a scavenger "
+            "hunt the night before. DailyNest puts those on the briefing. "
+            "The 11:42 email still wants a phone."
+        ),
+    ),
+    Moment(
+        id="volunteer_trap",
+        title="One PTA email is a snow day. The other is your Saturday.",
+        start=(8, 25), end=(11, 15), peak=(9, 18),
+        keywords=("pta volunteer email", "school volunteer signup",
+                  "class parent ask"),
+        seo=("pta volunteer emails",
+             "school volunteer signup too many"),
+        layer="Symptom", priority="Medium", ig_share=9,
+        growth_why=(
+            "She can smell the volunteer trap. Help her keep the real "
+            "logistics and skip the guilt."
+        ),
+        guidance=_g(
+            "Two emails that look the same. One is early dismissal. One "
+            "is three hours of a Saturday. DailyNest should surface the "
+            "first and not turn the second into a fake personal to-do.",
+            "The subject lines that both say 'a quick ask.' Stay funny. "
+            "Do not dunk on PTA. They are tired too.",
+            "No 'just say no' essay. No guilt. DailyNest last.",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="QUICK ASK",
+        ig_hook="One PTA email is a snow day. *The other is your Saturday.*",
+        ig_slides=(
+            "One PTA email is a snow day. *The other is your Saturday.*",
+            "Same sender. Same 'quick ask.' Completely different job.",
+            "I can miss the bake sale. I cannot miss 11:30 pickup.",
+            "The briefing should know *which is which.*",
+        ),
+        ig_caption=(
+            "Schools send logistics and volunteer asks in the same voice. "
+            "DailyNest is for the snow day, the form, the early dismissal. "
+            "The Saturday shift can stay in the newsletter."
+        ),
+    ),
+    Moment(
+        id="spirit_week",
+        title="Spirit week is seven emails and a glue gun",
+        start=(9, 8), end=(10, 25), peak=(10, 2),
+        keywords=("spirit week", "twin day school",
+                  "crazy hair day email", "pajama day school"),
+        seo=("school spirit week emails",
+             "crazy hair day reminder"),
+        layer="Symptom", priority="Medium", ig_share=9,
+        growth_why=(
+            "October screenshot. Twin day, pajama day, the color that "
+            "changed. Two kids, two themes."
+        ),
+        guidance=_g(
+            "The week is a costume shop in email form. Stay specific: "
+            "Tuesday is twins. Thursday is the color that is not what "
+            "last year's PDF said.",
+            "Sibling schools that do not match. The glue gun at 7:40. "
+            "Funny, not mean.",
+            "No craft roundup. No Amazon list.",
+        ),
+        ig_format="carousel",
+        ig_eyebrow="SPIRIT WEEK",
+        ig_hook="Spirit week is seven emails *and a glue gun.*",
+        ig_slides=(
+            "Spirit week is seven emails *and a glue gun.*",
+            "Tuesday is twins. Thursday is a color that changed.",
+            "Two kids. Two schools. Two different Tuesdays.",
+            "The actual theme. *The morning it matters.*",
+        ),
+        ig_caption=(
+            "Spirit week is not one email. It is a new instruction every "
+            "night. DailyNest puts tomorrow's theme on the morning list "
+            "so you are not in the hallway with the wrong color."
         ),
     ),
     Moment(
@@ -486,31 +817,31 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="conferences",
-        title="Parent-teacher conferences live in three different emails",
+        title="I booked the wrong kid's conference",
         start=(10, 1), end=(11, 20), peak=(10, 28),
         keywords=("parent teacher conference signup", "ptc slots",
-                  "signupgenius conference"),
+                  "signupgenius conference", "wrong kid conference"),
         seo=("parent teacher conference reminder",
              "conference signup school email"),
         layer="Symptom", priority="Medium", ig_share=7,
         growth_why=(
-            "Classic missed-deadline search. Two kids, two buildings, one "
-            "overlapping slot."
+            "The joke she already tells. Two buildings, one overlapping "
+            "slot. Quiet on Ideas; Sunday can still grab it."
         ),
         guidance=_g(
-            "The SignUpGenius, the portal, the teacher who emailed a "
-            "different link. What she needs the night before.",
+            "Lead with the mix-up, not SignUpGenius. Then the three links. "
+            "Then the night-before briefing.",
             "Two kids, two buildings, one overlapping slot. The reminder "
             "that looked like a newsletter.",
             "Do not write a 'how to prepare for conferences' parenting guide.",
         ),
         ig_format="carousel",
         ig_eyebrow="CONFERENCES",
-        ig_hook="Two kids. Two buildings. *One overlapping slot.*",
+        ig_hook="I booked the *wrong kid's conference.*",
         ig_slides=(
-            "Two kids. Two buildings. *One overlapping slot.*",
+            "I booked the *wrong kid's conference.*",
+            "Two kids. Two buildings. One overlapping slot.",
             "SignUpGenius. The portal. A teacher who emailed a different link.",
-            "The reminder looked like a newsletter.",
             "Both times, on the briefing. *The night before.*",
         ),
         ig_caption=(
@@ -522,7 +853,7 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="thanksgiving_week",
-        title="Thanksgiving week is when the school emails get weird",
+        title="Wednesday is 11:30 and nobody is watching your kid",
         start=(11, 10), end=(11, 30), peak=(11, 20),
         keywords=("thanksgiving early dismissal", "half day thanksgiving",
                   "no aftercare wednesday"),
@@ -530,14 +861,13 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
              "early dismissal thanksgiving week"),
         layer="Symptom", priority="Low", ig_share=6,
         growth_why=(
-            "Short week, early dismissals, the leftover that is actually "
-            "childcare. Working parents search this in November."
+            "The leftover that is actually childcare. Working parents "
+            "search this. It is not a screenshot, so it stays off Ideas."
         ),
         guidance=_g(
-            "Dated logistics. Wednesday early pickup, no after-school, "
-            "the bus that does not run.",
-            "One working-parent scene. The email that said 11:30 in the "
-            "third paragraph.",
+            "Lead with the coverage hole, not the newsletter. Wednesday "
+            "early pickup, no after-school, the bus that does not run.",
+            "One working-parent scene. 11:30 lived in paragraph three.",
             "No recipe content. No gratitude-list filler.",
         ),
         ig_format="tile",
@@ -555,7 +885,7 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="winter_break",
-        title="Winter break childcare is hiding in a December newsletter",
+        title="Winter break is a childcare problem wearing a newsletter",
         start=(11, 20), end=(12, 20), peak=(12, 5),
         keywords=("winter break childcare", "holiday break camp",
                   "school closed december"),
@@ -563,8 +893,8 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
              "school winter break schedule"),
         layer="Symptom", priority="High", ig_share=7,
         growth_why=(
-            "Working parents search this in November. Coverage dates are "
-            "in a PDF. 30-day notice is the product job."
+            "Working parents search this in November. Useful. Not a "
+            "group-text screenshot, so it stays off Ideas."
         ),
         guidance=_g(
             "When school is closed, what after-school does, the camp that "
@@ -592,26 +922,25 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="camp_research",
-        title="Camp research starts in January. The emails start in March.",
+        title="It's January and I'm already behind on camp",
         start=(1, 15), end=(3, 1), peak=(2, 1),
         keywords=("camp fair january", "summer camp research",
-                  "camp brochure email"),
+                  "camp brochure email", "behind on camp"),
         seo=("when to start looking at summer camps",
              "summer camp research"),
         layer="Symptom", priority="Medium", ig_share=6,
         growth_why="Camp is a DailyNest-native season. January is calm. March is not.",
         guidance=_g(
-            "Early, calm post. Brochures in email, sibling sessions that "
-            "do not overlap, the waitlist that opened last Tuesday.",
-            "The fair flyer. The returning-camper deadline hiding in a "
-            "January note.",
+            "The feeling is already-behind, not a brochure recap. Sibling "
+            "sessions that do not overlap. The waitlist that opened Tuesday.",
+            "The fair flyer. The returning-camper deadline in a January note.",
             "Do not rank camps. Do not pretend we book them.",
         ),
         ig_format="tile",
         ig_eyebrow="CAMP SEASON",
-        ig_hook="Camp research starts now. *The panic starts in March.*",
+        ig_hook="It's January. *I'm already behind on camp.*",
         ig_slides=(
-            "Camp research starts now. *The panic starts in March.*",
+            "It's January. *I'm already behind on camp.*",
         ),
         ig_caption=(
             "The brochure is in your inbox in January. The returning-camper "
@@ -621,28 +950,28 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="camp_registration",
-        title="Summer camp registration is due and the email is from February",
+        title="I thought I signed up for camp",
         start=(2, 15), end=(4, 15), peak=(3, 10),
         keywords=("camp registration deadline", "summer camp signup email",
-                  "forgot camp deposit"),
+                  "forgot camp deposit", "thought i signed up for camp"),
         seo=("summer camp registration deadline",
              "forgot camp signup"),
-        layer="Symptom", priority="Critical", ig_share=8,
+        layer="Symptom", priority="Critical", ig_share=9,
         growth_why=(
-            "Highest-intent seasonal search of the year for this audience. "
-            "A missed camp deadline is a childcare crisis."
+            "Highest-intent seasonal search of the year, and the line she "
+            "says out loud. A missed camp deadline is a childcare crisis."
         ),
         guidance=_g(
-            "The date that lived in a January newsletter. Two kids, two "
-            "camps, one deposit. What 'I thought I signed up' looks like.",
+            "Lead with 'I thought I signed up.' Then two kids, two camps, "
+            "one deposit. Then the February email that actually held the date.",
             "Returning-camper window. Sibling discount. The waitlist.",
             "No camp-ranking list. DailyNest last. No fake urgency.",
         ),
         ig_format="carousel",
         ig_eyebrow="CAMP DEADLINE",
-        ig_hook="Registration is Tuesday. *The email is from February.*",
+        ig_hook="I thought I *signed up for camp.*",
         ig_slides=(
-            "Registration is Tuesday. *The email is from February.*",
+            "I thought I *signed up for camp.*",
             "Two kids. Two camps. One deposit.",
             "Returning-camper window. You are not returning if you miss it.",
             "The date, on the briefing. *While there are still spots.*",
@@ -656,7 +985,7 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="spring_break",
-        title="Spring break is on the school calendar. The coverage plan is not.",
+        title="School is off. Aftercare didn't get the memo.",
         start=(3, 1), end=(4, 15), peak=(3, 20),
         keywords=("spring break childcare", "april break camp",
                   "school closed spring"),
@@ -684,26 +1013,25 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="end_of_year",
-        title="Field day, the yearbook form, and eight other May emails",
+        title="Wear blue. Not yellow. Field day is Wednesday.",
         start=(5, 1), end=(6, 15), peak=(5, 20),
         keywords=("field day shirt color", "yearbook order email",
                   "moving up ceremony", "last day of school email"),
         seo=("end of school year emails",
              "field day school reminder"),
         layer="Symptom", priority="Medium", ig_share=8,
-        growth_why="May is a pile of one-off dated items. The screenshot test lives here.",
+        growth_why="May is a pile of one-off dated items. The screenshot is the shirt.",
         guidance=_g(
-            "Field day shirt color, yearbook order, the moving-up ceremony "
-            "that is only for one grade. Two kids, two schools.",
-            "The last-day early dismissal. The teacher gift thread. Stay "
-            "on the logistics.",
+            "Lead with the wrong color. Then yearbook, moving-up, the last "
+            "day that is 11:30. Two kids, two schools.",
+            "The teacher gift thread can be a beat, not the post. Stay funny.",
             "No 'savor the moment' closer.",
         ),
         ig_format="carousel",
         ig_eyebrow="MAY",
-        ig_hook="Field day is Wednesday. *Wear blue. Not yellow. Not last year's email.*",
+        ig_hook="Wear blue. Not yellow. *Field day is Wednesday.*",
         ig_slides=(
-            "Field day is Wednesday. *Wear blue. Not yellow.*",
+            "Wear blue. Not yellow. *Field day is Wednesday.*",
             "Yearbook form. Moving-up ceremony. Only one grade.",
             "Last day is 11:30. Aftercare is not.",
             "Eight emails. One briefing. *Before you pack the bag.*",
@@ -717,7 +1045,7 @@ SEASONAL_MOMENTS: Tuple[Moment, ...] = (
     ),
     Moment(
         id="camp_started",
-        title="Camp started. The packing list was in an email from May.",
+        title="Camp is Monday. The packing list is from May.",
         start=(5, 20), end=(7, 15), peak=(6, 15),
         keywords=("camp packing list email", "camp bus stop change",
                   "first day of camp labeled clothes"),
@@ -800,7 +1128,7 @@ class Pick:
     page_url: Optional[str] = None
     status: Optional[str] = None
     moment_id: Optional[str] = None
-    source: str = "calendar"  # calendar | signal | engine | none
+    source: str = "calendar"  # calendar | signal | engine | board | none
     growth_page_id: Optional[str] = None
     guidance: Optional[str] = None
     layer: Optional[str] = None
@@ -926,6 +1254,69 @@ def pipeline_status(row: Dict) -> str:
     return _normalize_status((row.get("properties") or {}).get("Status"))
 
 
+def column_from_status(status: str) -> str:
+    """Fallback when Column is blank. Never infers Draft this or Publish this."""
+    s = _normalize_status(status)
+    if s == "Published":
+        return COL_LIVE
+    if s == "Blocked":
+        return COL_PARKED
+    if s in ("Ready for Review", "Approved", "Scheduled"):
+        return COL_REVIEW
+    return COL_IDEAS
+
+
+def is_board_skip_row(row: Dict) -> bool:
+    title = (row.get("title") or "").strip().lower()
+    return title in BOARD_SKIP_TITLES
+
+
+def board_column(row: Dict) -> str:
+    raw = ((row.get("properties") or {}).get("Column") or "").strip()
+    if raw:
+        return raw
+    return column_from_status(pipeline_status(row))
+
+
+def board_rows_in(blog_rows: Sequence[Dict], column: str) -> List[Dict]:
+    out: List[Dict] = []
+    for row in _sorted_by_number(list(blog_rows)):
+        if is_board_skip_row(row):
+            continue
+        if pipeline_status(row) in SKIP_STATUSES:
+            continue
+        if board_column(row) == column:
+            out.append(row)
+    return out
+
+
+def board_draft_row(blog_rows: Sequence[Dict]) -> Optional[Dict]:
+    rows = board_rows_in(blog_rows, COL_DRAFT)
+    return rows[0] if rows else None
+
+
+def board_publish_rows(blog_rows: Sequence[Dict]) -> List[Dict]:
+    return board_rows_in(blog_rows, COL_PUBLISH)
+
+
+def pick_from_board_row(row: Dict, action: str) -> Pick:
+    if action == "draft":
+        why = "You dragged this to Draft this."
+    elif action == "publish":
+        why = "You dragged this to Publish this."
+    else:
+        why = f"This one is in {board_column(row)}."
+    return Pick(
+        action=action,
+        title=row.get("title") or "",
+        why=why,
+        page_id=row.get("id"),
+        page_url=row.get("url"),
+        status=pipeline_status(row),
+        source="board",
+    )
+
+
 def next_title_number(rows: Sequence[Dict]) -> int:
     highest = 0
     for row in rows:
@@ -969,6 +1360,38 @@ def engine_age_days(row: Dict, today: date) -> Optional[int]:
     if picked is None:
         return None
     return (today - picked).days
+
+
+def existing_moment_row(
+    blog_rows: Sequence[Dict],
+    moment_id: str,
+) -> Optional[Dict]:
+    """Any board row already stamped with this moment id."""
+    for row in blog_rows:
+        if is_board_skip_row(row):
+            continue
+        mid, _picked = engine_meta(row)
+        if mid == moment_id:
+            return row
+    return None
+
+
+def moment_is_parked(row: Dict) -> bool:
+    return (
+        board_column(row) == COL_PARKED
+        or pipeline_status(row) == "Blocked"
+    )
+
+
+def board_covers_moment(blog_rows: Sequence[Dict], moment: Moment) -> bool:
+    if existing_moment_row(blog_rows, moment.id):
+        return True
+    for row in blog_rows:
+        if is_board_skip_row(row):
+            continue
+        if titles_overlap(moment.title, row.get("title") or ""):
+            return True
+    return False
 
 
 def this_weeks_engine_row(
@@ -1166,6 +1589,9 @@ def best_growth_play(
     for moment in active_moments(today, moments):
         if live_covers_moment(moment, live_titles):
             continue
+        sitting = existing_moment_row(blog_rows, moment.id)
+        if sitting and moment_is_parked(sitting):
+            continue
         if moment_on_cooldown(blog_rows, moment.id, today):
             continue
         candidates.append((score_moment(today, moment), moment, "calendar", None))
@@ -1197,6 +1623,14 @@ def choose_pick(
     moments: Sequence[Moment] = SEASONAL_MOMENTS,
 ) -> Pick:
     """Pure decision. No I/O. The weekly run applies this pick."""
+    dragged = board_draft_row(blog_rows)
+    if dragged:
+        return pick_from_board_row(dragged, "draft")
+
+    to_ship = board_publish_rows(blog_rows)
+    if to_ship:
+        return pick_from_board_row(to_ship[0], "publish")
+
     live = list(live_titles) if live_titles is not None else _live_titles()
     play = best_growth_play(today, blog_rows, growth_rows, live, moments)
     if not play:
@@ -1218,6 +1652,21 @@ def choose_pick(
         )
         return decorate_pick_from_row(pick, existing)
 
+    sitting = existing_moment_row(blog_rows, moment.id)
+    if sitting and not moment_is_parked(sitting):
+        status = pipeline_status(sitting)
+        if status == "Approved":
+            pick = pick_from_moment(moment, "publish", why, score, source, gid)
+        elif status == "Ready for Review":
+            pick = pick_from_moment(moment, "review", why, score, source, gid)
+        else:
+            pick = pick_from_moment(moment, "draft", why, score, source, gid)
+        pick.page_id = sitting.get("id")
+        pick.page_url = sitting.get("url")
+        pick.title = sitting.get("title") or pick.title
+        pick.status = status
+        return pick
+
     return pick_from_moment(
         moment, "draft", why, score, source, gid,
     )
@@ -1226,6 +1675,333 @@ def choose_pick(
 # ---------------------------------------------------------------------------
 # Apply (I/O)
 # ---------------------------------------------------------------------------
+
+def _set_column(notion, page_id: str, column: str) -> None:
+    try:
+        notion.set_db_property(page_id, "Column", column, "select")
+    except Exception as e:
+        print(f"[content_engine] Column update failed: {e}")
+
+
+def already_handed_a_post_this_week(db) -> bool:
+    if db is None:
+        return False
+    try:
+        return bool(db.has_recent_draft_event(EVENT_THIS_WEEKS_PICK, days=THIS_WEEK_DAYS))
+    except Exception as e:
+        print(f"[content_engine] already_handed_a_post_this_week failed: {e}")
+        return False
+
+
+def draft_existing_row(notion, row: Dict, drafter: Optional[Callable] = None) -> Dict:
+    """Write the draft onto an existing Blog posts row, then park it in Needs my look."""
+    drafter = drafter or _default_drafter()
+    result = drafter(
+        {
+            "id": row["id"],
+            "title": row.get("title") or "",
+            "url": row.get("url") or "",
+        },
+        notion=notion,
+    ) or {}
+    if result.get("status") == "drafted":
+        _set_column(notion, row["id"], COL_REVIEW)
+    return result
+
+
+def _note_draft_result(pick: Pick, result: Optional[Dict], *,
+                       from_board: bool) -> str:
+    """Stamp a successful draft onto the pick. A miss keeps action=draft
+    so we never email 'the draft is ready'."""
+    status = (result or {}).get("status") or "error"
+    if status == "drafted":
+        pick.status = "Ready for Review"
+        pick.action = "review"
+        if from_board:
+            pick.why = (
+                "You dragged this to Draft this. "
+                "The draft is ready for your look."
+            )
+    return status
+
+
+def _default_publisher():
+    from blog_publisher import publish_post
+    return publish_post
+
+
+def _default_alerter(subject: str, body: str) -> None:
+    from notifications import send_alert_email
+    send_alert_email(subject, body)
+
+
+def _notify(alerter, subject: str, body: str) -> None:
+    if not alerter:
+        return
+    try:
+        alerter(subject, body)
+    except Exception as e:
+        print(f"[content_engine] Alert email failed: {e}")
+
+
+def process_blog_board(
+    notion=None,
+    db=None,
+    today: Optional[date] = None,
+    drafter: Optional[Callable] = None,
+    publisher: Optional[Callable] = None,
+    mailer=None,
+    alerter: Optional[Callable] = None,
+    live_titles: Optional[Sequence[str]] = None,
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
+) -> Dict:
+    """
+    Daily job. Her drag is the decision.
+
+    Seed new timely Ideas, then Publish this (one card), then Draft this
+    (one card). Does not wait for Sunday. Does not mint a seasonal draft.
+    """
+    today = today or _today()
+    if notion is None:
+        from notion_api import NotionClient
+        notion = NotionClient()
+    alerter = alerter or _default_alerter
+    mailer = mailer or _default_mailer
+    publisher = publisher or _default_publisher()
+
+    out: Dict = {
+        "status": "ok",
+        "published": None,
+        "drafted": None,
+        "ideas_added": [],
+        "errors": [],
+    }
+
+    blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+    try:
+        growth_rows = notion.query_database_pages(GROWTH_DECISIONS_DATABASE_ID)
+    except Exception as e:
+        print(f"[content_engine] Growth Decisions unread: {e}")
+        growth_rows = []
+
+    added = seed_topical_ideas(
+        notion, blog_rows, growth_rows, today,
+        live_titles=live_titles, moments=moments,
+    )
+    out["ideas_added"] = [
+        {"title": r.get("title"), "id": r.get("id")} for r in added
+    ]
+    if added:
+        titles = "\n".join(r.get("title") or "" for r in added)
+        _notify(
+            alerter,
+            "New blog ideas on the board",
+            (
+                f"I put {len(added)} new idea(s) in Ideas. "
+                f"Drag one to Draft this if you want it written.\n\n"
+                f"{titles}\n\n{BLOG_BOARD_URL}"
+            ),
+        )
+
+    blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+    pubs = board_publish_rows(blog_rows)
+    if pubs:
+        row = pubs[0]
+        status = pipeline_status(row)
+        title = row.get("title") or "(untitled)"
+        if status not in PUBLISHABLE_STATUSES:
+            msg = (
+                f"\"{title}\" is in Publish this but is not a finished draft "
+                f"(status is {status}). Drag it to Draft this first."
+            )
+            out["errors"].append({"title": title, "error": msg})
+            _notify(alerter, "Couldn't publish that post yet", msg)
+        else:
+            if status == "Ready for Review":
+                try:
+                    notion.set_db_property(row["id"], "Status", "Approved", "select")
+                except Exception as e:
+                    print(f"[content_engine] Approve-before-publish failed: {e}")
+            try:
+                result = publisher(row["id"], notion=notion, db=db)
+            except Exception as e:
+                result = {"status": "error", "error": str(e)}
+            if result.get("status") == "published":
+                out["published"] = {
+                    "title": result.get("title") or title,
+                    "page_id": row["id"],
+                    "commit_sha": result.get("commit_sha"),
+                    "note": result.get("note"),
+                }
+                live = result.get("live_url_after_deploy") or ""
+                commit = result.get("commit_url") or ""
+                _notify(
+                    alerter,
+                    f"Published: \"{out['published']['title']}\"",
+                    (
+                        f"\"{out['published']['title']}\" is on main now. "
+                        f"It is not on the site until we ship. "
+                        f"The card moved to Live.\n\n{live}\n{commit}"
+                    ),
+                )
+            else:
+                err = (
+                    result.get("error")
+                    or result.get("message")
+                    or str(result)
+                )
+                out["errors"].append({
+                    "title": title,
+                    "error": err,
+                    "result": result.get("status"),
+                })
+                _notify(
+                    alerter,
+                    f"Couldn't publish \"{title}\"",
+                    (
+                        f"Couldn't put \"{title}\" on the site. "
+                        f"I left the card in Publish this.\n\n{err}"
+                    ),
+                )
+
+    blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+    dragged = board_draft_row(blog_rows)
+    if dragged:
+        title = dragged.get("title") or "(untitled)"
+        try:
+            result = draft_existing_row(notion, dragged, drafter=drafter)
+        except Exception as e:
+            result = {"status": "error", "error": str(e)}
+        if result.get("status") == "drafted":
+            pick = pick_from_board_row(dragged, "review")
+            pick.status = "Ready for Review"
+            pick.why = (
+                "You dragged this to Draft this. The draft is ready for your look."
+            )
+            out["drafted"] = {"title": title, "page_id": dragged["id"]}
+            try:
+                mailer(pick)
+            except Exception as e:
+                print(f"[content_engine] Board draft email failed: {e}")
+            _log_pick(db, pick, "board_draft applied=drafted")
+        else:
+            err = result.get("error") or result.get("detail") or str(result)
+            out["errors"].append({"title": title, "error": err})
+            _notify(
+                alerter,
+                f"Couldn't draft \"{title}\"",
+                f"I left the card in Draft this.\n\n{err}",
+            )
+
+    return out
+
+
+IDEA_SKIP_IDS = frozenset({"forwarded_thread"})
+# Quiet logistics can still win a dead Sunday. They do not belong
+# on Ideas. If a sister would not screenshot it, keep it under 8.
+MIN_IDEA_IG_SHARE = 8
+
+
+def open_idea_count(blog_rows: Sequence[Dict]) -> int:
+    """Real idea cards only. Placeholders do not fill a slot."""
+    return len(board_rows_in(blog_rows, COL_IDEAS))
+
+
+def moment_page_markdown(moment: Moment) -> str:
+    seo_line = ", ".join(moment.seo) if moment.seo else ""
+    markdown = moment.guidance or ""
+    markdown += f"\n## Why this week\n{moment.growth_why}\n"
+    if seo_line:
+        markdown += f"\n## SEO queries\n{seo_line}\n"
+    markdown += "\n" + ig_pack_markdown(moment)
+    return markdown
+
+
+def topical_moments_to_seed(
+    today: date,
+    blog_rows: Sequence[Dict],
+    growth_rows: Sequence[Dict],
+    live_titles: Sequence[str],
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
+) -> List[Moment]:
+    """In-window plays that are not live, not parked, and not already a card."""
+    due: List[Tuple[float, Moment]] = []
+    for moment in active_moments(today, moments):
+        if moment.id in IDEA_SKIP_IDS:
+            continue
+        if moment.ig_share < MIN_IDEA_IG_SHARE:
+            continue
+        if live_covers_moment(moment, live_titles):
+            continue
+        sitting = existing_moment_row(blog_rows, moment.id)
+        if sitting and moment_is_parked(sitting):
+            continue
+        if board_covers_moment(blog_rows, moment):
+            continue
+        due.append((score_moment(today, moment), moment))
+
+    signal_row = fresh_competitor_signal(growth_rows, today, live_titles)
+    if signal_row:
+        sig = moment_from_signal(signal_row, today)
+        if (
+            not live_covers_moment(sig, live_titles)
+            and not board_covers_moment(blog_rows, sig)
+        ):
+            sitting = existing_moment_row(blog_rows, sig.id)
+            if not (sitting and moment_is_parked(sitting)):
+                due.append((signal_score(signal_row, today), sig))
+
+    due.sort(key=lambda t: t[0], reverse=True)
+    return [moment for _score, moment in due]
+
+
+def create_idea_row(notion, moment: Moment, blog_rows: Sequence[Dict],
+                    today: date) -> Dict:
+    number = next_title_number(blog_rows)
+    title = f"{number}. {moment.title}"
+    return notion.create_database_page(
+        BLOG_POSTS_DATABASE_ID,
+        properties={
+            "Title": title,
+            "Status": "Queued",
+            "Layer": moment.layer or "Symptom",
+            "Priority": moment.priority or "Medium",
+            "Target word count": TARGET_WORD_COUNT,
+            "Notes": (
+                f"Created by the weekly content engine ({moment.id}). "
+                f"idea={today.isoformat()}"
+            ),
+            "Column": COL_IDEAS,
+        },
+        markdown=moment_page_markdown(moment),
+    )
+
+
+def seed_topical_ideas(
+    notion,
+    blog_rows: Sequence[Dict],
+    growth_rows: Sequence[Dict],
+    today: date,
+    live_titles: Optional[Sequence[str]] = None,
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
+) -> List[Dict]:
+    """Drop new timely cards into Ideas. Does not call Claude. Idempotent.
+
+    Caps the Ideas column at MAX_OPEN_IDEA_CARDS so the board stays a
+    short list, nearest-to-peak first. Park one and a new one can fill.
+    """
+    live = list(live_titles) if live_titles is not None else _live_titles()
+    working = list(blog_rows)
+    created: List[Dict] = []
+    room = max(0, MAX_OPEN_IDEA_CARDS - open_idea_count(working))
+    for moment in topical_moments_to_seed(
+        today, working, growth_rows, live, moments,
+    )[:room]:
+        row = create_idea_row(notion, moment, working, today)
+        working.append(row)
+        created.append(row)
+    return created
+
 
 def _today(now: Optional[datetime] = None) -> date:
     now = now or datetime.now(DASHBOARD_TZ)
@@ -1277,6 +2053,7 @@ def draft_fresh_row(notion, pick: Pick, blog_rows: Sequence[Dict],
                 f"Created by the weekly content engine ({pick.moment_id}). "
                 f"picked={picked}"
             ),
+            "Column": COL_REVIEW,
         },
         markdown=markdown,
     )
@@ -1337,6 +2114,7 @@ def run_weekly_engine(
     drafter: Optional[Callable] = None,
     live_titles: Optional[Sequence[str]] = None,
     allow_write: bool = True,
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
 ) -> Dict:
     """Sunday job. Picks this week's growth play, drafts if needed, emails Alix."""
     today = today or _today()
@@ -1351,22 +2129,60 @@ def run_weekly_engine(
         print(f"[content_engine] Growth Decisions unread: {e}")
         growth_rows = []
 
-    pick = choose_pick(blog_rows, growth_rows, today, live_titles)
+    if allow_write:
+        seed_topical_ideas(
+            notion, blog_rows, growth_rows, today,
+            live_titles=live_titles, moments=moments,
+        )
+        blog_rows = _sorted_by_number(
+            notion.query_database_pages(BLOG_POSTS_DATABASE_ID)
+        )
+
+    pick = choose_pick(blog_rows, growth_rows, today, live_titles, moments=moments)
     applied = None
+    skip_email = False
 
     if allow_write and pick.action == "draft":
-        created = draft_fresh_row(
-            notion, pick, blog_rows, today, drafter=drafter,
-        )
-        pick.page_id = created["id"]
-        pick.page_url = created.get("url")
-        pick.title = created.get("title") or pick.title
-        pick.status = "Ready for Review"
-        pick.action = "review"
-        applied = "drafted"
+        if pick.source == "board" and pick.page_id:
+            row = next((r for r in blog_rows if r.get("id") == pick.page_id), None)
+            if row:
+                try:
+                    result = draft_existing_row(notion, row, drafter=drafter)
+                except Exception as e:
+                    print(f"[content_engine] Board draft failed: {e}")
+                    result = {"status": "error", "error": str(e)}
+                applied = _note_draft_result(pick, result, from_board=True)
+                if applied != "drafted":
+                    skip_email = True
+        elif already_handed_a_post_this_week(db):
+            applied = "skipped_already_picked"
+            skip_email = True
+        elif pick.page_id:
+            row = next((r for r in blog_rows if r.get("id") == pick.page_id), None)
+            if row:
+                try:
+                    result = draft_existing_row(notion, row, drafter=drafter)
+                except Exception as e:
+                    print(f"[content_engine] Sitting draft failed: {e}")
+                    result = {"status": "error", "error": str(e)}
+                applied = _note_draft_result(pick, result, from_board=False)
+                if applied != "drafted":
+                    skip_email = True
+        else:
+            created = draft_fresh_row(
+                notion, pick, blog_rows, today, drafter=drafter,
+            )
+            pick.page_id = created["id"]
+            pick.page_url = created.get("url")
+            pick.title = created.get("title") or pick.title
+            applied = _note_draft_result(
+                pick, created.get("draft_result"), from_board=False,
+            )
+            if applied != "drafted":
+                skip_email = True
 
     email_status = "skipped"
-    if allow_write:
+    if allow_write and not skip_email:
         email_status = _send_pick_email(pick, mailer=mailer)
         _log_pick(db, pick, f"action={pick.action} applied={applied} email={email_status}")
 
@@ -1434,11 +2250,15 @@ def maybe_midweek_nudge(
 
 
 def pick_for_dashboard(blog_rows: Sequence[Dict], today: Optional[date] = None) -> Optional[Dict]:
-    """What the growth engine would ship this week. Not the old Ready pile."""
+    """What to show on /admin. Her drag beats the growth play."""
     today = today or _today()
-    pick = choose_pick(blog_rows, [], today)
-    if not pick or pick.action == "none":
-        return None
+    to_ship = board_publish_rows(blog_rows)
+    if to_ship:
+        pick = pick_from_board_row(to_ship[0], "publish")
+    else:
+        pick = choose_pick(blog_rows, [], today)
+        if not pick or pick.action == "none":
+            return None
     return {
         "action": pick.action,
         "title": pick.title,

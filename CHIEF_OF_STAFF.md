@@ -106,28 +106,28 @@ A second loop, layered on top of the briefing system. It thinks like a **head of
 
 1. **Pipeline lives in a Notion database.** The `Blog posts` database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded inside the DailyNest Blog Pipeline page) holds one row per blog topic. Typed properties: `Status`, `Layer`, `Priority`, `Target word count`, `Draft assigned date`, `Target publish date`, `Live URL`, `Notes`. Strategic guidance + drafts live in the row's page body. Status values: `Queued`, `Draft Next`, `Drafting`, `Ready for Review`, `Approved`, `Scheduled`, `Published`, `Blocked`. Growth Decisions (`dbda13a3f2e54c32bb54b435ae71bf5d`) is a scout log — the engine reads **fresh** Competitor/Press rows from the last 14 days as a signal, and never pastes an old scout body.
 
-2. **Sunday 18:00 UTC — this week's post.** The `dailynest-blog-drafter` cron hits `/admin/blog/draft-next`. The web service runs `content_engine.run_weekly_engine()` (kill switch `CONTENT_ENGINE_ENABLED`, unset = on). It asks: what would a suburban mom of kids 5-12 screenshot, save, or search this week?
+2. **Sunday 18:00 UTC — this week's post.** The `dailynest-blog-drafter` cron hits `/admin/blog/draft-next`. The web service runs `content_engine.run_weekly_engine()` (kill switch `CONTENT_ENGINE_ENABLED`, unset = on). **Alix's Blog board is the decision.** If a card is in **Draft this**, we write that row. If a card is in **Publish this**, we do not mint a new seasonal post. Only if she has not dragged Draft this, and we have not already handed her a post this week, we ask: what would a suburban mom of kids 5-12 screenshot, save, or search this week?
    1. Score in-season moments by peak-of-window + Instagram shareability. Skip anything already live on dailynest.io (`blog_posts.py`). Skip a moment we drafted in the last ~3 weeks so we do not nag the same unused draft.
    2. A Competitor or Press row surfaced in the last 14 days can win if it scores higher than the seasonal play. The draft is NEW.
-   3. Write a fresh Blog posts row (Luckie voice + strategy docs) and stamp `content engine ({moment_id}). picked=YYYY-MM-DD`. Include a cream-tile Instagram carousel in the Notion body and in the founder email.
+   3. Write a fresh Blog posts row (Luckie voice + strategy docs) and stamp `content engine ({moment_id}). picked=YYYY-MM-DD`. Put it in **Needs my look**. Include a cream-tile Instagram carousel in the Notion body and in the founder email.
    4. If we already drafted this moment earlier this week, nudge that row instead of writing another.
    5. Quiet week only when nothing timely is left.
-   - Unpublished Ready/Approved pile is **ignored**. Do not keep serving Blog 21.
+   - Unpublished Ready/Approved pile is **ignored** unless she dragged the card. Do not keep serving Blog 21.
    - Emails Alix `This week's post: "…"` with the Notion link, why this week, and the Instagram slides. Logs `this_weeks_pick` in `draft_events`.
    - Pass `&legacy=1` to run the old next-Queued-row drafter instead.
-   - Never auto-publishes.
+   - Never auto-publishes unless she dragged **Publish this**.
 
-3. **Daily 12:00 UTC.** The `dailynest-publish-reminder` cron still emails dated Target-publish-date posts. If none are due today, it nudges the same weekly pick again — but only if we have not sent `this_weeks_pick` in the last 3 days, and it never drafts.
+3. **Daily 12:00 UTC.** The `dailynest-publish-reminder` cron still emails dated Target-publish-date posts. It **always** runs the Blog board processor first: seed new timely **Ideas** (seasonal window or a fresh Competitor/Press signal; no Claude call), then one **Publish this** card (Approve if Ready for Review, then `blog_publisher.publish_post`), then one **Draft this** card. Stagger is still 3 days. Missing `GITHUB_TOKEN` emails her and leaves the card in Publish this. If no dated reminder fired, it may nudge the weekly pick again — but only if we have not sent `this_weeks_pick` in the last 3 days, and that nudge never drafts.
 
-4. **The dashboard surface.** The `/admin` Content Pipeline card leads with **This week's post** (the growth play, not the old pile), then status counts, ready-for-review, and Approved + Publish buttons.
+4. **The dashboard surface.** The `/admin` Content Pipeline card leads with **This week's post** (her drag, then the growth play, not the old pile), then status counts, ready-for-review, and Approved + Publish buttons. Board: Blog posts → tab **Blog board** (https://www.notion.so/524287e64eca44aea3e08dbc0ac2b3fd). Columns: Ideas → Draft this → Needs my look → Publish this → Live → Parked. Same drag handshake as Cursor Tasks.
 
-5. **Publish is still a tap.** `/admin/blog/publish` commits `blog_posts.py` via GitHub. Needs `GITHUB_TOKEN` on the web service. A commit is not live until the next batched Render deploy. The engine never publishes on its own.
+5. **Publish is still a tap — or a drag.** `/admin/blog/publish` commits `blog_posts.py` via GitHub. Needs `GITHUB_TOKEN` on the web service. Dragging to **Publish this** is the same approval. A commit is not live until the next batched Render deploy. The engine never publishes on its own.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `content_engine.py` | Weekly growth picker. Seasonal calendar + Instagram pack + fresh competitor signal. `run_weekly_engine()`, `maybe_midweek_nudge()`, `choose_pick()`. |
+| `content_engine.py` | Weekly growth picker + Alix's Blog board. Seasonal calendar + Instagram pack + fresh competitor signal. `run_weekly_engine()`, `process_blog_board()`, `maybe_midweek_nudge()`, `choose_pick()`. |
 | `notion_api.py` | Wrapper around the official `notion-client` package. Reads pages as markdown, writes blocks back, queries databases via `query_database_pages()`, updates typed properties via `set_db_property()`, creates rows via `create_database_page()`. |
 | `blog_drafter.py` | Drafter + cron façade. `run_blog_cron()` (engine by default), `draft_next_post()` (legacy), `send_publish_reminders()`, `get_pipeline_summary()`, `draft_blog_post(post_dict)`. |
 | `notifications.py` | Email senders via Resend. Plain text, no marketing voice. Recipient defaults to `alixgrosbard@gmail.com`, override via `NOTIFY_EMAIL` env. |
@@ -162,7 +162,15 @@ Without `BLOG_DRAFTER_TRIGGER_URL` or `PUBLISH_REMINDER_TRIGGER_URL` set, the sc
 
 ## How to add a new blog post to the pipeline
 
-The pipeline cap is 20 pieces. Add new entries directly to the `Blog posts` Notion database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`, embedded in the DailyNest Blog Pipeline page).
+The pipeline cap is 20 pieces. Add new entries directly to the `Blog posts` Notion database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`). Use the **Blog board** tab (same drag as Cursor Tasks).
+
+**Columns (left to right):** Ideas → Draft this → Needs my look → Publish this → Live → Parked.
+
+- **Ideas** — sitting. At most four cards, the ones closest to this week. We add timely ones when a season opens or a competitor moves. Only the screenshot-worthy lines (a sister would send it in the group text). Quiet logistics stay off this column; Sunday can still use them in a dead week. Drag one to Draft this to write it. Park one and a new one can fill the slot.
+- **Draft this** — we write that row (does not wait for Sunday).
+- **Needs my look** — draft is waiting for you.
+- **Publish this** — we commit it to main. Not on the site until the next batched ship. Leave at least 3 days between publishes.
+- Instructional cards named "How this board works" or "Drop a card here" are skipped.
 
 **Add a row:**
 1. Click `+ New` in the database

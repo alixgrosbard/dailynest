@@ -247,7 +247,7 @@ class NotionClient:
     def _properties_to_notion(self, properties: Dict) -> Dict:
         """Map a flat {name: value} dict onto Notion property payloads."""
         title_keys = {"title", "name"}
-        select_keys = {"status", "layer", "priority", "lane", "effort"}
+        select_keys = {"status", "layer", "priority", "lane", "effort", "column"}
         url_keys = {"live url", "url"}
         date_keys = {"target publish date", "draft assigned date", "date surfaced"}
         payload = {}
