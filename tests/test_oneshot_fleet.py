@@ -443,6 +443,7 @@ def test_admin_cutover_route_registered():
         os.path.abspath(__file__))), 'web_server.py')).read()
     assert "@app.route('/admin/oneshot-cutover')" in src
     assert 'oneshot_cutover_wave' in src
+    assert 'oneshot_cutover_wave_2026_08_21_2am' in src
     main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
     assert 'user_on_live_path(user_email, user=user, db=db)' in main_src

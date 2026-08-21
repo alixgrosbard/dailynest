@@ -49,12 +49,18 @@ class TestLandingTierToggle:
         assert 'lp-toggle-annual' in body
         assert 'lp-toggle-monthly' in body
 
-    def test_default_price_is_still_20(self, client, app):
-        """Default selection is one-inbox annual — price reads $20."""
+    def test_default_price_is_still_20(self, client, app, monkeypatch):
+        """Default selection is one-inbox annual — list price reads $20.
+
+        Force the promo off so this pins the regular price. During the
+        back-to-school window the same span reads $9.99, and the old
+        struck-through $20 is gone on purpose (it was not a plan anyone
+        could buy). Promo copy is pinned in test_back_to_school_promo.
+        """
+        monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
         resp = client.get('/')
         body = resp.get_data(as_text=True)
-        # The $20 amount appears in the initial server-rendered price-span
-        assert '>$20<' in body
+        assert 'id="lp-price-amount">$20<' in body
 
 
 class TestLandingV3Flag:

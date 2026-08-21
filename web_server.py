@@ -1275,6 +1275,28 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 cutover wave started "
               "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
 
+        # Founder 2026-08-21: 1am ET already ran on the old grader and
+        # froze. Run today's wave at 2am ET (06:00 UTC). If this deploy
+        # lands after 2am, fire once on boot. Delete after 2026-08-22.
+        from apscheduler.triggers.date import DateTrigger
+        _catchup_2am = datetime(2026, 8, 21, 6, 0, tzinfo=pytz.utc)
+        _now_utc = datetime.now(pytz.utc)
+        if _now_utc < datetime(2026, 8, 22, tzinfo=pytz.utc):
+            _run_at = (
+                _catchup_2am if _now_utc < _catchup_2am
+                else _now_utc + timedelta(seconds=20))
+            scheduler.scheduler.add_job(
+                func=_threaded(
+                    _oneshot_cutover_wave_tick,
+                    'oneshot_cutover_wave_2am'),
+                trigger=DateTrigger(run_date=_run_at),
+                id='oneshot_cutover_wave_2026_08_21_2am',
+                misfire_grace_time=6 * 3600,
+                replace_existing=True,
+            )
+            print("[Scheduler] Digest 2.0 2am ET catch-up "
+                  f"fires {_run_at.isoformat()}")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
@@ -2623,13 +2645,18 @@ def waitlist_signup():
             return jsonify({'ok': False, 'error': 'Forbidden'}), 403, _waitlist_cors_headers()
         email = (data.get('email') or '').strip().lower()
         source = data.get('source', 'unknown')
+        if not isinstance(source, str):
+            source = 'unknown'
     else:
         submitted_token = request.form.get('csrf_token', '')
         if not _csrf_token_valid(submitted_token):
             flash('Your session expired. Please try again.', 'error')
             return redirect(url_for('index'))
-        email = (request.form.get('email') or '').strip().lower()
-        source = 'main_site'
+        email = (request.form.get('email') or request.form.get('notify_email') or '').strip().lower()
+        source = (request.form.get('source') or 'main_site').strip()
+
+    source = (source or 'unknown')[:80]
+    provider_notify = (source == 'provider_notify')
 
     if not _is_valid_email(email):
         if is_json:
@@ -2641,25 +2668,28 @@ def waitlist_signup():
     is_new = db.add_to_waitlist(email, source=source)
 
     if is_new:
-        # Send confirmation email (designed template in templates/emails/)
-        try:
-            from email_service import send_email
-            from urllib.parse import quote
-            unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
-            html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
-            text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
-            send_email(
-                to=email,
-                subject="You're on the DailyNest waitlist!",
-                html_body=html_body,
-                text_body=text_body,
-                extra_headers={
-                    'List-Unsubscribe': f'<{unsubscribe_url}>',
-                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                },
-            )
-        except Exception as e:
-            print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
+        from email_service import send_email
+        # provider_notify is "tell me when Outlook works," not the
+        # pre-launch waitlist. That confirmation email says DailyNest
+        # isn't ready yet, which is a lie now. Still ping the founder.
+        if not provider_notify:
+            try:
+                from urllib.parse import quote
+                unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
+                html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
+                text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
+                send_email(
+                    to=email,
+                    subject="You're on the DailyNest waitlist!",
+                    html_body=html_body,
+                    text_body=text_body,
+                    extra_headers={
+                        'List-Unsubscribe': f'<{unsubscribe_url}>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    },
+                )
+            except Exception as e:
+                print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
         # Notify Alix
         try:
@@ -2673,10 +2703,13 @@ def waitlist_signup():
         except Exception as e:
             print(f"[Waitlist] Failed to send admin notification: {e}")
 
+    thanks = ("We'll email you when we support other inboxes."
+              if provider_notify
+              else "You're on the list! We'll be in touch soon.")
     if is_json:
-        return jsonify({'ok': True, 'new': is_new}), 200, _waitlist_cors_headers()
+        return jsonify({'ok': True, 'new': is_new, 'message': thanks}), 200, _waitlist_cors_headers()
 
-    flash("You're on the list! We'll be in touch soon.", 'success')
+    flash(thanks, 'success')
     return redirect(url_for('index'))
 
 

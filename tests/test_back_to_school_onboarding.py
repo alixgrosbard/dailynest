@@ -47,9 +47,9 @@ def test_promo_on_shows_badge_and_discounted_price(app, temp_db, monkeypatch):
     assert '$9.99/month when billed annually' in html
     assert '$119 billed annually' in html
     assert '$14/month' in html
-    # The struck-through list price stays visible, not replaced.
-    assert '$20' in html
-    assert '$24' in html
+    assert 'Save $49 a year vs monthly' in html
+    assert 'Save $121' not in html
+    assert 'Save $120' not in html
 
 
 def test_promo_flag_is_the_same_gate_checkout_uses(monkeypatch):
