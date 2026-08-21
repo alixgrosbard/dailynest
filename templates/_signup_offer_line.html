@@ -6,9 +6,12 @@
 
    $9.99/mo is the annual plan ($119/year), not month-to-month ($14).
    Say "billed annually" next to $9.99 so a visitor who wants monthly
-   does not think $9.99 is the monthly price. #}
+   does not think $9.99 is the monthly price. Those numbers are the
+   back-to-school sale, not the regular price ($20/mo billed annually
+   or $24/mo), so the sale line has to say until Sept 15. After the
+   cutoff this include already falls back to the regular line. #}
 {%- if card_free_on -%}
-{%- if back_to_school_promo_on -%}30 days free. Then $9.99/mo billed annually, or $14/mo.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
+{%- if back_to_school_promo_on -%}30 days free. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
 {%- else -%}
-{%- if back_to_school_promo_on -%}30 days free. Card required. Then $9.99/mo billed annually, or $14/mo.{%- else -%}30 days free. Card required. Then $20/mo billed annually.{%- endif -%}
+{%- if back_to_school_promo_on -%}30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Card required. Then $20/mo billed annually.{%- endif -%}
 {%- endif -%}
