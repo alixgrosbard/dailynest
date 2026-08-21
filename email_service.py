@@ -64,8 +64,9 @@ def holder_unsubscribe_fix_enabled() -> bool:
 
     ON: the holder's footer link carries their signed token, the holder's
     List-Unsubscribe header points at the same working URL, and the
-    /unsubscribe page becomes a GET-safe choice page (stop the digest / pause
-    two weeks / announcements only) whose POST applies exactly one action.
+    /unsubscribe page becomes a GET-safe choice page (pause for a vacation /
+    pause for summer / cancel last, with a why-survey and a free-year stay
+    offer) whose POST applies exactly one action.
 
     OFF (default): every rendered byte, every header, and every route branch
     is exactly what ships today, including today's GET-mutates behavior for
