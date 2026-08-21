@@ -117,7 +117,7 @@ A second loop, layered on top of the briefing system. It thinks like a **head of
    - Pass `&legacy=1` to run the old next-Queued-row drafter instead.
    - Never auto-publishes unless she dragged **Publish this**.
 
-3. **Daily 12:00 UTC.** The `dailynest-publish-reminder` cron still emails dated Target-publish-date posts. It **always** runs the Blog board processor first: one **Publish this** card (Approve if Ready for Review, then `blog_publisher.publish_post`), then one **Draft this** card. Stagger is still 3 days. Missing `GITHUB_TOKEN` emails her and leaves the card in Publish this. If no dated reminder fired, it may nudge the weekly pick again — but only if we have not sent `this_weeks_pick` in the last 3 days, and that nudge never drafts.
+3. **Daily 12:00 UTC.** The `dailynest-publish-reminder` cron still emails dated Target-publish-date posts. It **always** runs the Blog board processor first: seed new timely **Ideas** (seasonal window or a fresh Competitor/Press signal; no Claude call), then one **Publish this** card (Approve if Ready for Review, then `blog_publisher.publish_post`), then one **Draft this** card. Stagger is still 3 days. Missing `GITHUB_TOKEN` emails her and leaves the card in Publish this. If no dated reminder fired, it may nudge the weekly pick again — but only if we have not sent `this_weeks_pick` in the last 3 days, and that nudge never drafts.
 
 4. **The dashboard surface.** The `/admin` Content Pipeline card leads with **This week's post** (her drag, then the growth play, not the old pile), then status counts, ready-for-review, and Approved + Publish buttons. Board: Blog posts → tab **Blog board** (https://www.notion.so/524287e64eca44aea3e08dbc0ac2b3fd). Columns: Ideas → Draft this → Needs my look → Publish this → Live → Parked. Same drag handshake as Cursor Tasks.
 
@@ -166,6 +166,7 @@ The pipeline cap is 20 pieces. Add new entries directly to the `Blog posts` Noti
 
 **Columns (left to right):** Ideas → Draft this → Needs my look → Publish this → Live → Parked.
 
+- **Ideas** — sitting. We add timely ones here when a season opens or a competitor moves. Drag one to Draft this to write it.
 - **Draft this** — we write that row (does not wait for Sunday).
 - **Needs my look** — draft is waiting for you.
 - **Publish this** — we commit it to main. Not on the site until the next batched ship. Leave at least 3 days between publishes.

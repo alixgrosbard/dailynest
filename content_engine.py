@@ -20,6 +20,10 @@ commit it to main (still not on the site until the next batched ship).
 Sunday still picks a seasonal play only if she has not dragged Draft this
 and we have not already handed her a post this week.
 
+The daily job also drops new timely cards into Ideas (seasonal window
+or a fresh Competitor/Press signal). It does not write them until she
+drags Draft this, or Sunday picks one. Parked cards are not re-added.
+
 Never publishes unless she dragged Publish this (or taps Publish on
 /admin). Kill switch CONTENT_ENGINE_ENABLED (unset = on).
 Sunset: delete the legacy draft-next Sunday path once this has run two
@@ -1058,6 +1062,38 @@ def engine_age_days(row: Dict, today: date) -> Optional[int]:
     return (today - picked).days
 
 
+def existing_moment_row(
+    blog_rows: Sequence[Dict],
+    moment_id: str,
+) -> Optional[Dict]:
+    """Any board row already stamped with this moment id."""
+    for row in blog_rows:
+        if is_board_skip_row(row):
+            continue
+        mid, _picked = engine_meta(row)
+        if mid == moment_id:
+            return row
+    return None
+
+
+def moment_is_parked(row: Dict) -> bool:
+    return (
+        board_column(row) == COL_PARKED
+        or pipeline_status(row) == "Blocked"
+    )
+
+
+def board_covers_moment(blog_rows: Sequence[Dict], moment: Moment) -> bool:
+    if existing_moment_row(blog_rows, moment.id):
+        return True
+    for row in blog_rows:
+        if is_board_skip_row(row):
+            continue
+        if titles_overlap(moment.title, row.get("title") or ""):
+            return True
+    return False
+
+
 def this_weeks_engine_row(
     blog_rows: Sequence[Dict],
     moment_id: str,
@@ -1253,6 +1289,9 @@ def best_growth_play(
     for moment in active_moments(today, moments):
         if live_covers_moment(moment, live_titles):
             continue
+        sitting = existing_moment_row(blog_rows, moment.id)
+        if sitting and moment_is_parked(sitting):
+            continue
         if moment_on_cooldown(blog_rows, moment.id, today):
             continue
         candidates.append((score_moment(today, moment), moment, "calendar", None))
@@ -1312,6 +1351,21 @@ def choose_pick(
             score, "engine", gid,
         )
         return decorate_pick_from_row(pick, existing)
+
+    sitting = existing_moment_row(blog_rows, moment.id)
+    if sitting and not moment_is_parked(sitting):
+        status = pipeline_status(sitting)
+        if status == "Approved":
+            pick = pick_from_moment(moment, "publish", why, score, source, gid)
+        elif status == "Ready for Review":
+            pick = pick_from_moment(moment, "review", why, score, source, gid)
+        else:
+            pick = pick_from_moment(moment, "draft", why, score, source, gid)
+        pick.page_id = sitting.get("id")
+        pick.page_url = sitting.get("url")
+        pick.title = sitting.get("title") or pick.title
+        pick.status = status
+        return pick
 
     return pick_from_moment(
         moment, "draft", why, score, source, gid,
@@ -1381,12 +1435,14 @@ def process_blog_board(
     publisher: Optional[Callable] = None,
     mailer=None,
     alerter: Optional[Callable] = None,
+    live_titles: Optional[Sequence[str]] = None,
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
 ) -> Dict:
     """
     Daily job. Her drag is the decision.
 
-    Publish this first (one card), then Draft this (one card). Does not
-    wait for Sunday. Does not mint a seasonal post.
+    Seed new timely Ideas, then Publish this (one card), then Draft this
+    (one card). Does not wait for Sunday. Does not mint a seasonal draft.
     """
     today = today or _today()
     if notion is None:
@@ -1400,8 +1456,35 @@ def process_blog_board(
         "status": "ok",
         "published": None,
         "drafted": None,
+        "ideas_added": [],
         "errors": [],
     }
+
+    blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+    try:
+        growth_rows = notion.query_database_pages(GROWTH_DECISIONS_DATABASE_ID)
+    except Exception as e:
+        print(f"[content_engine] Growth Decisions unread: {e}")
+        growth_rows = []
+
+    added = seed_topical_ideas(
+        notion, blog_rows, growth_rows, today,
+        live_titles=live_titles, moments=moments,
+    )
+    out["ideas_added"] = [
+        {"title": r.get("title"), "id": r.get("id")} for r in added
+    ]
+    if added:
+        titles = "\n".join(r.get("title") or "" for r in added)
+        _notify(
+            alerter,
+            "New blog ideas on the board",
+            (
+                f"I put {len(added)} new idea(s) in Ideas. "
+                f"Drag one to Draft this if you want it written.\n\n"
+                f"{titles}\n\n{BLOG_BOARD_URL}"
+            ),
+        )
 
     blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
     pubs = board_publish_rows(blog_rows)
@@ -1494,6 +1577,98 @@ def process_blog_board(
             )
 
     return out
+
+
+IDEA_SKIP_IDS = frozenset({"forwarded_thread"})
+
+
+def moment_page_markdown(moment: Moment) -> str:
+    seo_line = ", ".join(moment.seo) if moment.seo else ""
+    markdown = moment.guidance or ""
+    markdown += f"\n## Why this week\n{moment.growth_why}\n"
+    if seo_line:
+        markdown += f"\n## SEO queries\n{seo_line}\n"
+    markdown += "\n" + ig_pack_markdown(moment)
+    return markdown
+
+
+def topical_moments_to_seed(
+    today: date,
+    blog_rows: Sequence[Dict],
+    growth_rows: Sequence[Dict],
+    live_titles: Sequence[str],
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
+) -> List[Moment]:
+    """In-window plays that are not live, not parked, and not already a card."""
+    due: List[Tuple[float, Moment]] = []
+    for moment in active_moments(today, moments):
+        if moment.id in IDEA_SKIP_IDS:
+            continue
+        if live_covers_moment(moment, live_titles):
+            continue
+        sitting = existing_moment_row(blog_rows, moment.id)
+        if sitting and moment_is_parked(sitting):
+            continue
+        if board_covers_moment(blog_rows, moment):
+            continue
+        due.append((score_moment(today, moment), moment))
+
+    signal_row = fresh_competitor_signal(growth_rows, today, live_titles)
+    if signal_row:
+        sig = moment_from_signal(signal_row, today)
+        if (
+            not live_covers_moment(sig, live_titles)
+            and not board_covers_moment(blog_rows, sig)
+        ):
+            sitting = existing_moment_row(blog_rows, sig.id)
+            if not (sitting and moment_is_parked(sitting)):
+                due.append((signal_score(signal_row, today), sig))
+
+    due.sort(key=lambda t: t[0], reverse=True)
+    return [moment for _score, moment in due]
+
+
+def create_idea_row(notion, moment: Moment, blog_rows: Sequence[Dict],
+                    today: date) -> Dict:
+    number = next_title_number(blog_rows)
+    title = f"{number}. {moment.title}"
+    return notion.create_database_page(
+        BLOG_POSTS_DATABASE_ID,
+        properties={
+            "Title": title,
+            "Status": "Queued",
+            "Layer": moment.layer or "Symptom",
+            "Priority": moment.priority or "Medium",
+            "Target word count": TARGET_WORD_COUNT,
+            "Notes": (
+                f"Created by the weekly content engine ({moment.id}). "
+                f"idea={today.isoformat()}"
+            ),
+            "Column": COL_IDEAS,
+        },
+        markdown=moment_page_markdown(moment),
+    )
+
+
+def seed_topical_ideas(
+    notion,
+    blog_rows: Sequence[Dict],
+    growth_rows: Sequence[Dict],
+    today: date,
+    live_titles: Optional[Sequence[str]] = None,
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
+) -> List[Dict]:
+    """Drop new timely cards into Ideas. Does not call Claude. Idempotent."""
+    live = list(live_titles) if live_titles is not None else _live_titles()
+    working = list(blog_rows)
+    created: List[Dict] = []
+    for moment in topical_moments_to_seed(
+        today, working, growth_rows, live, moments,
+    ):
+        row = create_idea_row(notion, moment, working, today)
+        working.append(row)
+        created.append(row)
+    return created
 
 
 def _today(now: Optional[datetime] = None) -> date:
@@ -1607,6 +1782,7 @@ def run_weekly_engine(
     drafter: Optional[Callable] = None,
     live_titles: Optional[Sequence[str]] = None,
     allow_write: bool = True,
+    moments: Sequence[Moment] = SEASONAL_MOMENTS,
 ) -> Dict:
     """Sunday job. Picks this week's growth play, drafts if needed, emails Alix."""
     today = today or _today()
@@ -1621,7 +1797,16 @@ def run_weekly_engine(
         print(f"[content_engine] Growth Decisions unread: {e}")
         growth_rows = []
 
-    pick = choose_pick(blog_rows, growth_rows, today, live_titles)
+    if allow_write:
+        seed_topical_ideas(
+            notion, blog_rows, growth_rows, today,
+            live_titles=live_titles, moments=moments,
+        )
+        blog_rows = _sorted_by_number(
+            notion.query_database_pages(BLOG_POSTS_DATABASE_ID)
+        )
+
+    pick = choose_pick(blog_rows, growth_rows, today, live_titles, moments=moments)
     applied = None
     skip_email = False
 
@@ -1633,7 +1818,8 @@ def run_weekly_engine(
                 pick.status = "Ready for Review"
                 pick.action = "review"
                 pick.why = (
-                    "You dragged this to Draft this. The draft is ready for your look."
+                    "You dragged this to Draft this. "
+                    "The draft is ready for your look."
                 )
                 applied = (
                     "drafted" if result.get("status") == "drafted"
@@ -1642,6 +1828,16 @@ def run_weekly_engine(
         elif already_handed_a_post_this_week(db):
             applied = "skipped_already_picked"
             skip_email = True
+        elif pick.page_id:
+            row = next((r for r in blog_rows if r.get("id") == pick.page_id), None)
+            if row:
+                result = draft_existing_row(notion, row, drafter=drafter)
+                pick.status = "Ready for Review"
+                pick.action = "review"
+                applied = (
+                    "drafted" if result.get("status") == "drafted"
+                    else result.get("status")
+                )
         else:
             created = draft_fresh_row(
                 notion, pick, blog_rows, today, drafter=drafter,

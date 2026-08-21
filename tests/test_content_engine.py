@@ -332,15 +332,18 @@ def test_weekly_engine_drafts_fresh_and_does_not_stage_the_pile():
     )
     assert result["applied"] == "drafted"
     assert len(drafted) == 1
-    assert len(notion.created) == 1
-    created = notion.created[0]
-    assert "Back-to-School Apps" not in created["properties"]["Title"]
-    assert created["properties"]["Status"] == "Draft Next"
-    assert created["properties"]["Column"] == "Needs my look"
-    assert "supply_list_buried" in created["properties"]["Notes"]
-    assert "picked=2026-08-19" in created["properties"]["Notes"]
-    assert "Instagram" in created["markdown"]
-    assert "email 23" in created["markdown"].lower()
+    titles = [c["properties"]["Title"] for c in notion.created]
+    assert any("supply list" in t.lower() for t in titles)
+    assert all("Back-to-School Apps" not in t for t in titles)
+    drafted_id = drafted[0]["id"]
+    drafted_row = next(r for r in notion.blog if r["id"] == drafted_id)
+    assert drafted_row["properties"]["Column"] == "Needs my look"
+    assert "supply_list_buried" in drafted_row["properties"]["Notes"]
+    idea_md = next(
+        c["markdown"] for c in notion.created if c["row"]["id"] == drafted_id
+    )
+    assert "Instagram" in idea_md
+    assert "email 23" in idea_md.lower()
     assert mailed[0].ig_hook
     assert result["action"] == "review"
 
@@ -364,10 +367,11 @@ def test_weekly_engine_reuses_this_weeks_row_without_calling_claude():
         allow_write=True,
     )
     assert drafted == []
-    assert notion.created == []
     assert result["applied"] is None
     assert result["action"] == "review"
     assert result["page_id"] == "engine-1"
+    assert not any("supply list" in (c["properties"]["Title"] or "").lower()
+                   for c in notion.created)
 
 
 def test_midweek_nudge_skips_when_pick_was_recent():
@@ -520,6 +524,7 @@ def test_weekly_engine_drafts_the_dragged_row_not_a_new_seasonal():
         drafter=fake_drafter,
         live_titles=LIVE,
         allow_write=True,
+        moments=(),
     )
     assert result["applied"] == "drafted"
     assert result["source"] == "board"
@@ -546,7 +551,6 @@ def test_weekly_engine_skips_seasonal_if_we_already_handed_a_post():
     )
     assert result["applied"] == "skipped_already_picked"
     assert drafted == []
-    assert notion.created == []
     assert mailed == []
     assert result["email"] == "skipped"
 
@@ -562,6 +566,7 @@ def test_process_blog_board_does_nothing_without_a_drag():
         publisher=lambda *a, **k: published.append(a) or {"status": "published"},
         mailer=lambda p: None,
         alerter=lambda s, b: alerts.append((s, b)),
+        moments=(),
     )
     assert out["published"] is None
     assert out["drafted"] is None
@@ -607,6 +612,7 @@ def test_process_blog_board_publishes_then_drafts():
         publisher=fake_publisher,
         mailer=lambda p: mailed.append(p),
         alerter=lambda s, b: alerts.append((s, b)),
+        moments=(),
     )
     assert published == ["ship-me"]
     assert out["published"]["page_id"] == "ship-me"
@@ -642,6 +648,7 @@ def test_process_blog_board_approves_ready_row_before_publish():
         drafter=lambda *a, **k: {"status": "drafted"},
         mailer=lambda p: None,
         alerter=lambda s, b: None,
+        moments=(),
     )
     assert seen["status"] == "Approved"
 
@@ -661,6 +668,7 @@ def test_process_blog_board_leaves_card_on_github_failure():
         drafter=lambda *a, **k: {"status": "drafted"},
         mailer=lambda p: None,
         alerter=lambda s, b: alerts.append((s, b)),
+        moments=(),
     )
     card = notion.blog[0]
     assert card["properties"]["Column"] == "Publish this"
@@ -681,6 +689,56 @@ def test_column_from_status_never_infers_a_drag():
     assert ce.column_from_status("Published") == "Live"
     assert ce.column_from_status("Blocked") == "Parked"
     assert ce.column_from_status("Draft Next") == "Ideas"
+
+
+def test_seed_puts_timely_ideas_on_the_board_without_writing():
+    notion = FakeNotion(blog=[])
+    added = ce.seed_topical_ideas(
+        notion, [], [], TODAY, live_titles=LIVE,
+    )
+    titles = [r["title"] for r in added]
+    assert any("supply list" in t.lower() for t in titles)
+    assert any("six forms" in t.lower() for t in titles)
+    assert all(r["properties"]["Column"] == "Ideas" for r in added)
+    assert all(r["properties"]["Status"] == "Queued" for r in added)
+    assert not any("forwarded you 12" in t.lower() for t in titles)
+    again = ce.seed_topical_ideas(
+        notion, list(notion.blog), [], TODAY, live_titles=LIVE,
+    )
+    assert again == []
+
+
+def test_seed_skips_live_and_parked():
+    parked = row(
+        "22. The supply list was email 23",
+        "Queued",
+        id="parked-supply",
+        notes="Created by the weekly content engine (supply_list_buried). idea=2026-08-12",
+        column="Parked",
+    )
+    notion = FakeNotion(blog=[parked])
+    added = ce.seed_topical_ideas(
+        notion, [parked], [], TODAY, live_titles=LIVE,
+    )
+    assert not any("supply list" in (r["title"] or "").lower() for r in added)
+
+
+def test_process_blog_board_seeds_ideas_and_does_not_draft_them():
+    notion = FakeNotion(blog=[])
+    drafted = []
+    alerts = []
+    out = ce.process_blog_board(
+        notion=notion, db=FakeDB(), today=TODAY,
+        drafter=lambda *a, **k: drafted.append(a) or {"status": "drafted"},
+        publisher=lambda *a, **k: {"status": "published"},
+        mailer=lambda p: None,
+        alerter=lambda s, b: alerts.append((s, b)),
+        live_titles=LIVE,
+    )
+    assert drafted == []
+    assert out["ideas_added"]
+    assert any("New blog ideas" in s for s, _b in alerts)
+    assert all(r["properties"]["Column"] == "Ideas" for r in notion.created)
 
 
 def test_run_blog_cron_honors_kill_switch():
