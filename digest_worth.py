@@ -176,6 +176,33 @@ def salvage_confused_title(title):
     return out[0].upper() + out[1:]
 
 
+# A title that trails off mid-thought sounds silly in a headline slot.
+# Anchor: a real Friday row ended "...given conflicting". Dangling
+# connectors and half-sentences are rejected — the picker moves on to
+# the next row, and if nothing clean remains the line says nothing.
+_DANGLING_TAIL_RE = re.compile(
+    r'(?i)[,;:]$|\b('
+    r'and|or|but|the|a|an|to|for|with|of|at|by|from|about|'
+    r'given|whether|if|before|after|until|unless|because|so that'
+    r')$'
+)
+
+
+def reads_clean(title):
+    """True when a title can stand alone under the hero without
+    sounding broken. Deterministic; errs toward rejecting."""
+    t = re.sub(r'\s+', ' ', (title or '').strip()).rstrip('.')
+    if len(t) < 4:
+        return False
+    if not re.search(r'[a-zA-Z]{3}', t):
+        return False
+    if _DANGLING_TAIL_RE.search(t):
+        return False
+    if t.count('(') != t.count(')') or t.count('"') % 2:
+        return False
+    return True
+
+
 def item_title(item):
     for key in ('task', 'title', 'change'):
         val = (item.get(key) or '').strip()
@@ -260,7 +287,7 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
             if not title or is_shell_title(title):
                 continue
             title = salvage_confused_title(title)
-            if not title:
+            if not title or not reads_clean(title):
                 continue
             if date_fn:
                 date = date_fn(it)

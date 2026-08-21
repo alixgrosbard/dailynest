@@ -307,6 +307,41 @@ def test_action_date_field_counts_as_today():
     assert 'Day Ahead' not in sentence
 
 
+def test_broken_titles_never_reach_the_sentence():
+    """'Sounds silly' guard. A row that trails off mid-thought is
+    skipped; the picker moves to the next clean row; nothing clean
+    left = no sentence at all (the line would rather say nothing)."""
+    broken = [
+        'Sign the form before',
+        'Pick up the',
+        'Reply to Vivi and',
+        'RSVP (details',
+        'Ok',
+    ]
+    for t in broken:
+        assert dw.reads_clean(t) is False, t
+        assert dw.one_thing_sentence(
+            actions=[{'task': t, 'deadline': TODAY, 'urgency': 'high'}],
+            today_iso=TODAY) is None, t
+    # The real Friday fragment dies in the confused filter instead.
+    assert dw.one_thing_sentence(
+        actions=[{'task': 'Final day of summer camp given conflicting',
+                  'deadline': TODAY, 'urgency': 'high'}],
+        today_iso=TODAY) is None
+    assert dw.reads_clean('Tip camp staff') is True
+    assert dw.reads_clean("Sign Lucie's field-trip form") is True
+    assert dw.reads_clean('Soccer') is True
+    # Broken row is skipped, clean row wins.
+    sentence = dw.one_thing_sentence(
+        actions=[
+            {'task': 'Final day of summer camp given conflicting',
+             'deadline': TODAY, 'urgency': 'high'},
+            {'task': "Sign Lucie's field-trip form", 'deadline': TODAY},
+        ],
+        today_iso=TODAY)
+    assert sentence == "One thing today: Sign Lucie's field-trip form."
+
+
 def test_shell_title_helper():
     assert dw.is_shell_title('Your Day Ahead 08/21/2026') is True
     assert dw.is_shell_title('Day Ahead') is True
