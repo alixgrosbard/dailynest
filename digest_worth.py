@@ -149,6 +149,33 @@ def is_confused_title(title):
     return bool(t) and bool(_CONFUSED_RE.search(t))
 
 
+def salvage_confused_title(title):
+    """Keep the real half of a partly-confused row.
+
+    Alix 2026-08-21: "Confirm Camp Ramapo is in session today and tip
+    camp staff" — the confirm half is the letter arguing with itself,
+    the tip half is a real parent action worth keeping. Returns the
+    title unchanged when nothing is confused, the surviving clause(s)
+    when some are, '' when every clause is confused (skip the row).
+    Only ever REMOVES words that were in the row — never invents."""
+    t = re.sub(r'\s+', ' ', (title or '').strip())
+    if not t:
+        return ''
+    if not _CONFUSED_RE.search(t):
+        return t
+    parts = re.split(r'(?i)\s+and\s+|,\s*', t)
+    keep = []
+    for p in parts:
+        p = p.strip(' .;:')
+        if not p or _CONFUSED_RE.search(p) or is_shell_title(p):
+            continue
+        keep.append(p)
+    if not keep:
+        return ''
+    out = ' and '.join(keep)
+    return out[0].upper() + out[1:]
+
+
 def item_title(item):
     for key in ('task', 'title', 'change'):
         val = (item.get(key) or '').strip()
@@ -230,8 +257,10 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
         out = []
         for it in items or []:
             title = item_title(it)
-            if (not title or is_shell_title(title)
-                    or is_confused_title(title)):
+            if not title or is_shell_title(title):
+                continue
+            title = salvage_confused_title(title)
+            if not title:
                 continue
             if date_fn:
                 date = date_fn(it)

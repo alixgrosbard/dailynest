@@ -182,8 +182,8 @@ def test_prep_event_beats_a_plain_today_event():
 def test_day_ahead_wrapper_is_not_the_one_thing():
     """Alix 2026-08-21: opener named the newsletter, then a fake confirm.
 
-    Last day of camp is the real thing. Confirm-in-session is the
-    letter arguing with itself.
+    Founder: tipping is the important action. The tip half of the
+    confused row survives; the confirm-in-session half does not.
     """
     friday = '2026-08-21'
     sentence = dw.one_thing_sentence(
@@ -199,22 +199,30 @@ def test_day_ahead_wrapper_is_not_the_one_thing():
             'child': 'Jack, Lucie',
         }],
         today_iso=friday)
-    assert sentence == (
-        'If you only do one thing today: '
-        'Camp Ramapo: Last Day of Summer Session.')
+    assert sentence == 'If you only do one thing today: Tip camp staff.'
     assert 'Day Ahead' not in sentence
     assert 'in session' not in sentence
     _assert_not_lame(sentence)
 
 
-def test_confirm_in_session_is_not_a_to_do():
-    friday = '2026-08-21'
-    assert dw.is_confused_title(
-        'Confirm Camp Ramapo is in session today and tip camp staff')
-    assert dw.is_confused_title(
+def test_salvage_keeps_the_tip_and_drops_the_confirm():
+    assert dw.salvage_confused_title(
+        'Confirm Camp Ramapo is in session today and tip camp staff'
+    ) == 'Tip camp staff'
+    assert dw.salvage_confused_title(
         'Final day of summer camp, confirm whether camp is in session '
-        'today given conflicting')
-    assert not dw.is_confused_title('Confirm pickup time')
+        'today given conflicting'
+    ) == 'Final day of summer camp'
+    # A row that is ALL confusion is skipped, not invented around.
+    assert dw.salvage_confused_title(
+        'Confirm whether camp is in session today given conflicting') == ''
+    # A normal confirm is untouched.
+    assert dw.salvage_confused_title(
+        'Confirm pickup time') == 'Confirm pickup time'
+
+
+def test_all_confused_row_is_skipped():
+    friday = '2026-08-21'
     assert dw.one_thing_sentence(
         actions=[{
             'task': 'Confirm Camp Ramapo is in session today',
