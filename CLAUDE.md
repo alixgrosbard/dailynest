@@ -5,6 +5,8 @@
 > **Talk to Alix ELI5, and keep it short.** Lead with the answer. Plain words. No jargon unless she used it first. Also enforced by `.cursor/rules/voice.mdc`.
 >
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
+>
+> **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
 
 ## What DailyNest is
 
@@ -288,6 +290,10 @@ Web service:
 **Flag shipped 2026-08-16 (adaptive Coming Up, default OFF, Digest 2.0 only, founder-first, read at call time):**
 - `ADAPTIVE_COMING_UP_ENABLED` (default OFF) — Coming Up: typical stays 60, look further if quiet, tier-1 trim on a whale. Built to the REVISED plan in `docs/plans/2026-08-16-adaptive-coming-up-plan.md` (PR #41) — the originally-signed 30-day base was CUT in review: a 2.0 whale clips because of today + this week (which adaptive never drops), so a shorter horizon cannot fix the clip and only deletes Mason's Multi-Sport at day 31, the exact defect 2.0 was raised to 60 for. Founder-first: `oneshot_digest.ADAPTIVE_COMING_UP_ALLOWLIST` (founder only), env `ADAPTIVE_COMING_UP_ACCOUNTS` may only narrow; also gated on `_is_oneshot_render()`, so 1.0 customers never touch it. ON: **(1)** typical briefing = today's 2.0, horizon 60, one render pass, byte-identical; **(2)** quiet (raw HTML < `ADAPTIVE_QUIET_MAX_BYTES` 40,000 — bytes only, no row-count gate) re-renders once at 90; a walk that would exceed `HARD_FIT_CEILING` peels its own 61-90d rows farthest-first, so the 0-60 set from the first pass ALWAYS survives (superset invariant) and a still-over walk is discarded outright (ledgers restored); **(3)** whale (raw HTML > `HARD_FIT_CEILING` 71,608 — NOT 1.0's softer `FINAL_BYTE_BUDGET`, which would hide Mason on a digest that is not clipping) runs **tier 1 only** of the existing never-clip ladder (`_v2_enforce_final_byte_budget(max_tier=1)`: farthest Looking-Ahead rows beyond today+14d, camp reserve kept, honest `dn-final-trim` signpost, published school-calendar structure days exempt via `_v2_school_calendar_protected_dates`); tiers 2–5 stay skipped on 2.0 (tier 3 ate Jordan's after-school); still over = ship oversized, same as 2.0 today. Remember candidates widen to 90d ONLY when the 0-60 store is thin (< `ADAPTIVE_THIN_STORE_EVENTS` 10 stored events; `get_week_ahead_events(horizon_days=90)`, param on both DB backends, default window unchanged); conserve is NOT widened. Two hide-invariants are pinned by test: the 90-walk is a superset of the 60-render, and a deliberately trimmed pile never `unfolded_source`-holds the send (`_v2_final_trim_dates` → gate exemption (e)). **Unflagged and riding with this ship (plan PR (a)): the pre-send safety gate is told the cutoff the render actually used** — `_v2_bucket_items` stamps `_render_horizon_days` (30 for 1.0, 60 for 2.0, 90 on a taken walk) and `_v2_gate_horizon_days` feeds it to `evaluate_and_act`, closing the standing bug where 2.0 rendered 60 days while the gate was told 30 (gate metadata, not email bytes; watch the first 2.0 mornings for extra parks — a day-45 pile that failed to render for a non-horizon reason was wrongly excused before and is a real hold now). OFF = byte-identical. Rollback = unset. Sunset: retire once ON two clean founder weeks with no "where did soccer go" reports, then widen off the founder frozenset, then make this the only 2.0 path. See `tests/test_coming_up_adaptive.py`.
 
+**Flags shipped 2026-08-21 (worth-$240 opener, both default OFF, Digest 2.0 only, Alix + Jordan + Becky + Lauren):**
+- `ONE_THING_ENABLED` (default OFF) — one grounded sentence under the fixed "Your daily briefing." hero: *If you only do one thing today: sign Lucie's field-trip form.* A morning with nothing due still gets the one thing, pointed at the next real day (*Thursday's one thing: Submit physical.* / *Tomorrow's one thing: …* / *The one thing coming: …, Sep 10.*). Never "nothing needs you." Code picks from rows that will render (today action wins; a watch-for loses to a real form). Never a quiet/relax line over a today deadline (Betty floor). Founder asked to test with herself and a friendly or two: `digest_worth.TEST_ALLOWLIST` is Alix + Jordan + Becky + Lauren; env `ONE_THING_ACCOUNTS` may only narrow. 2.0 only (`_is_oneshot_render`). OFF = the empty 2.0 narrative, byte-identical. Rollback = unset. Sunset: retire once ON two clean test weeks with no wrong one-thing, then widen off the frozenset, then make this the 2.0 opener. See `tests/test_digest_worth.py`.
+- `RECEIPT_LINE_ENABLED` (default OFF) — *We read 47 emails. 4 need you.* N is emails the 2.0 engine actually read; M is visible to-dos. Same allowlist / narrow-only env `RECEIPT_LINE_ACCOUNTS`. Independent of the one thing so this can go wider first. Quiet days print the count only (no stacked "nothing needs you"). Zero emails omits the line. OFF = the existing quiet-only proof line, byte-identical. Sunset: same as above, or keep as a never-show kill switch.
+
 **Flag shipped 2026-08-19 (weekly content engine, kill switch, unset = ON):**
 - `CONTENT_ENGINE_ENABLED` (kill switch, unset = ON) — Sunday cron thinks like a growth lead: pick the one parent moment worth saying this week, write it fresh (Luckie voice), and email Alix the blog plus a cream-tile Instagram carousel. Dedups against live `blog_posts.py` titles, not the unpublished Ready pile. Growth Decisions is a 14-day Competitor/Press signal, never a scout body to paste. Midweek nudge never drafts. Never auto-publishes. Set to `0` to fall back to the old next-Queued-row drafter. Preview: `/admin/blog/draft-next`. See `content_engine.py` and `tests/test_content_engine.py`. Sunset: delete the legacy draft-next Sunday path once this has run two clean weeks, or keep as a never-send kill switch.
 
@@ -372,14 +378,14 @@ first.
 
 None of these is optional and none waits for a prompt. If a change touches the product, Cursor Tasks + Production Log are part of shipping it. Roadmap is part of closing the loop.
 
-Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`). Keep those two copies in sync.
+Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`) and `AGENTS.md`. Keep those copies in sync.
 
 ### Cursor Tasks
 
 Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`). Title property is `Name`. Search before creating — update the existing row.
 
 **When to write / flip:**
-- Start of work → Column `In progress`, Status `In progress`, PR in `Link` once it exists.
+- Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, PR in `Link` once it exists. Name it in words Alix would say.
 - Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship please`, Please do `Ship it`.
 - Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`, Please do `Nothing yet`.
 
@@ -401,17 +407,19 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 **What does NOT need an entry:**
 - Pure docs commits (CLAUDE.md edits, README tweaks)
 - Whitespace / formatting / rename-only changes
-- WIP commits on a feature branch that aren't yet merged to `main`
+- A feature-branch draft that has **not** merged and is **not** live
 - Memory file updates in `~/.claude/.../memory/`
 
+WIP on a branch is not a skip once it merges or goes live. Write the row that same day. That is how PRs 42 and 43 shipped with no row.
+
 **Required fields per row:**
-- `What` — concise descriptive title (the user reads these in a table view, so lead with the noun)
+- `What` — title Alix can read in the table. Words you’d say to a friend. No flag names. No file paths.
 - `date:Date:start` — today (ISO `YYYY-MM-DD`)
 - `Type` — per above
 - `Status` — `Shipped` (deployed + working) / `Verifying` (deployed, watching) / `Verified` (confirmed in prod) / `Reverted` / `Insight`
 - `Commit` — git SHA(s); concat with ` + ` if multiple
 - `Theme` — JSON array, one or more of `["Discovery mechanism", "Classification", "Routing", "Data model", "Scheduler", "Onboarding", "Admin tools", "Methodology", "Dedup"]`
-- `AI Summary` — 1-2 sentences on WHY + WHAT (not how)
+- `AI Summary` — 1-2 sentences, plain English: why it matters, what a parent would notice, what is still not done. Not how. No flag names.
 - `Needs verification` — `__YES__` if you want to come back to this, otherwise `__NO__`
 
 **Optional but encouraged: `Recurrence check`**

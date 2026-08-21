@@ -1,0 +1,323 @@
+"""The one thing + receipt line. OFF = byte-identical. Allowlist-gated."""
+import os
+import re
+import html
+from datetime import datetime
+from unittest.mock import MagicMock
+
+import pytest
+
+import digest_worth as dw
+from digest_sender import DigestSender
+from database import Database
+import oneshot_format
+
+
+FOUNDER = 'alixgrosbard@gmail.com'
+JORDAN = 'jpkafenbaum@gmail.com'
+STRANGER = 'random.parent@gmail.com'
+TODAY = '2026-08-15'
+
+BETTY_CANCEL = {
+    'task': 'Cancel KSD spot before August 15 if needed '
+            '(cancellation fee $100; no refunds at all starting August 16)',
+    'deadline': TODAY,
+    'urgency': 'high',
+}
+
+_LAME_QUIET = (
+    'nothing needs you', 'next up:', 'enjoy', 'relax',
+    'quiet day', 'all clear', "you're on top", "you are on top",
+)
+
+
+def _assert_not_lame(sentence):
+    low = (sentence or '').lower()
+    for phrase in _LAME_QUIET:
+        assert phrase not in low, sentence
+
+
+@pytest.fixture(autouse=True)
+def _clean_env():
+    for k in (
+        'ONE_THING_ENABLED', 'ONE_THING_ACCOUNTS',
+        'RECEIPT_LINE_ENABLED', 'RECEIPT_LINE_ACCOUNTS',
+    ):
+        os.environ.pop(k, None)
+    yield
+    for k in (
+        'ONE_THING_ENABLED', 'ONE_THING_ACCOUNTS',
+        'RECEIPT_LINE_ENABLED', 'RECEIPT_LINE_ACCOUNTS',
+    ):
+        os.environ.pop(k, None)
+
+
+def _strip(html):
+    return re.sub(r'<[^>]+>', '', html or '').strip()
+
+
+def test_flag_off_nobody_gets_it():
+    assert dw.one_thing_enabled_for(FOUNDER) is False
+    assert dw.receipt_line_enabled_for(FOUNDER) is False
+    assert dw.one_thing_enabled_for(JORDAN) is False
+
+
+def test_flag_on_allowlist_only(monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    monkeypatch.setenv('RECEIPT_LINE_ENABLED', '1')
+    assert dw.one_thing_enabled_for(FOUNDER) is True
+    assert dw.one_thing_enabled_for(JORDAN) is True
+    assert dw.one_thing_enabled_for('beckykatzdavis@gmail.com') is True
+    assert dw.one_thing_enabled_for('lcfreeman@gmail.com') is True
+    assert dw.one_thing_enabled_for(STRANGER) is False
+    assert dw.receipt_line_enabled_for(STRANGER) is False
+
+
+def test_env_may_only_narrow(monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    monkeypatch.setenv('ONE_THING_ACCOUNTS', FOUNDER)
+    assert dw.one_thing_enabled_for(FOUNDER) is True
+    assert dw.one_thing_enabled_for(JORDAN) is False
+    monkeypatch.setenv('ONE_THING_ACCOUNTS', STRANGER)
+    assert dw.one_thing_enabled_for(FOUNDER) is False
+    assert dw.one_thing_enabled_for(STRANGER) is False
+
+
+def test_alix_only_narrow_hides_the_sentence_from_jordan(tmp_path, monkeypatch):
+    """Day-one test can be Alix alone. Jordan stays on today's letter."""
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    monkeypatch.setenv('ONE_THING_ACCOUNTS', FOUNDER)
+    jordan, _, _ = _sender(tmp_path / 'j', email=JORDAN)
+    assert jordan._v2_narrative_html(
+        {'summary': ''}, [], [BETTY_CANCEL], [], []) == ''
+    alix, _, _ = _sender(tmp_path / 'a', email=FOUNDER)
+    html = alix._v2_narrative_html(
+        {'summary': ''}, [], [BETTY_CANCEL], [], [])
+    assert 'Cancel KSD' in html
+
+
+def test_betty_money_due_today_is_the_one_thing():
+    sentence = dw.one_thing_sentence(
+        actions=[BETTY_CANCEL],
+        this_week=[{'title': 'Soccer practice', 'date': TODAY, 'child': 'Mary'}],
+        today_iso=TODAY)
+    assert sentence.startswith('If you only do one thing today:')
+    assert 'Cancel KSD' in sentence
+    _assert_not_lame(sentence)
+
+
+def test_watch_for_loses_to_a_real_form():
+    sentence = dw.one_thing_sentence(
+        actions=[
+            {'task': 'Watch for mid-August email about pickup',
+             'deadline': TODAY, 'urgency': 'high'},
+            {'task': "Sign Lucie's field-trip form",
+             'deadline': TODAY, 'urgency': 'medium'},
+        ],
+        today_iso=TODAY)
+    assert "field-trip form" in sentence
+    assert 'Watch for' not in sentence
+
+
+def test_quiet_day_is_still_the_one_thing():
+    sentence = dw.one_thing_sentence(
+        actions=[{'task': 'Submit physical', 'deadline': '2026-08-20'}],
+        this_week=[{'title': 'Chess lessons begin', 'date': '2026-09-10'}],
+        today_iso=TODAY)
+    assert sentence == "Thursday's one thing: Submit physical."
+    _assert_not_lame(sentence)
+
+
+def test_tomorrow_is_named_tomorrow():
+    sentence = dw.one_thing_sentence(
+        actions=[{'task': 'Pack the green shirt', 'deadline': '2026-08-16'}],
+        today_iso=TODAY)
+    assert sentence == "Tomorrow's one thing: Pack the green shirt."
+    _assert_not_lame(sentence)
+
+
+def test_far_date_uses_the_month_not_a_weekday():
+    sentence = dw.one_thing_sentence(
+        this_week=[{'title': 'Chess lessons begin', 'date': '2026-09-10'}],
+        today_iso=TODAY)
+    assert sentence == 'The one thing coming: Chess lessons begin, Sep 10.'
+    _assert_not_lame(sentence)
+
+
+def test_same_weekday_next_week_is_the_date():
+    """Today is Saturday Aug 15. Next Saturday is Aug 22, not 'Saturday'."""
+    assert dw.coming_when(TODAY, '2026-08-22') == 'Aug 22'
+    sentence = dw.one_thing_sentence(
+        this_week=[{'title': 'Soccer', 'date': '2026-08-22'}],
+        today_iso=TODAY)
+    assert sentence == 'The one thing coming: Soccer, Aug 22.'
+    _assert_not_lame(sentence)
+
+
+def test_empty_lists_invent_nothing():
+    assert dw.one_thing_sentence(today_iso=TODAY) is None
+    assert dw.one_thing_sentence(
+        actions=[{'task': '', 'deadline': TODAY}], today_iso=TODAY) is None
+
+
+def test_today_schedule_change_beats_a_later_to_do():
+    sentence = dw.one_thing_sentence(
+        actions=[{'task': 'Pay camp', 'deadline': '2026-08-22'}],
+        schedule_changes=[{'change': 'Early dismissal at 1pm', 'date': TODAY}],
+        today_iso=TODAY)
+    assert sentence.startswith('If you only do one thing today:')
+    assert 'Early dismissal' in sentence
+
+
+def test_prep_event_beats_a_plain_today_event():
+    sentence = dw.one_thing_sentence(
+        this_week=[
+            {'title': 'Soccer practice', 'date': TODAY},
+            {'title': 'Theme Day: Green Out', 'date': TODAY},
+        ],
+        today_iso=TODAY)
+    assert 'Theme Day' in sentence
+
+
+def test_title_cut_looks_cut():
+    long_title = 'Complete the very long annual health enrollment packet ' * 3
+    out = dw.shorten_title(long_title, cap=40)
+    assert out.endswith('...')
+    assert len(out) <= 44
+    assert dw.shorten_title('Sign the form', cap=40) == 'Sign the form'
+
+
+def test_receipt_busy_and_quiet_and_zero():
+    assert dw.receipt_sentence(47, 4) == 'We read 47 emails. 4 need you.'
+    assert dw.receipt_sentence(1, 1) == 'We read 1 email. 1 needs you.'
+    assert dw.receipt_sentence(12, 0) == 'We read 12 emails.'
+    assert dw.receipt_sentence(0, 4) is None
+    assert dw.receipt_sentence(None, 4) is None
+
+
+def _sender(tmp, email=FOUNDER, oneshot=True):
+    db = Database(db_path=os.path.join(tmp, 'worth.db'))
+    uid = db.create_user(email, 'g-worth', 'Alix')
+    s = DigestSender(gmail_client=MagicMock(), base_url='https://dailynest.io',
+                     database=db, user_id=uid)
+    oneshot_format.stamp_live_format(s)
+    s._cached_user_email = email
+    if oneshot:
+        s._oneshot_read_only = True
+    try:
+        from zoneinfo import ZoneInfo
+        s._v2_local_now_cache = datetime(2026, 8, 15, 7, 0,
+                                         tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        s._v2_local_now_cache = datetime(2026, 8, 15, 7, 0)
+    return s, db, uid
+
+
+def test_static_2_0_narrative_stays_empty_when_flag_off(tmp_path):
+    s, _, _ = _sender(tmp_path)
+    html = s._v2_narrative_html(
+        {'summary': 'Today looks like a quiet one.'},
+        [], [BETTY_CANCEL], [], [])
+    assert html == ''
+
+
+def test_one_thing_renders_under_static_hero(tmp_path, monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    s, _, _ = _sender(tmp_path)
+    html = s._v2_narrative_html(
+        {'summary': 'Today looks like a quiet one. Enjoy the downtime!'},
+        [], [BETTY_CANCEL], [], [])
+    text = _strip(html)
+    assert text.startswith('If you only do one thing today:')
+    assert 'Cancel KSD' in text
+    assert 'quiet' not in text.lower()
+    assert 'Fraunces' in html
+
+
+def test_one_thing_does_not_render_for_a_stranger(tmp_path, monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    s, _, _ = _sender(tmp_path, email=STRANGER)
+    html = s._v2_narrative_html(
+        {'summary': ''}, [], [BETTY_CANCEL], [], [])
+    assert html == ''
+
+
+def test_one_thing_does_not_render_on_1_0(tmp_path, monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    s, _, _ = _sender(tmp_path, oneshot=False)
+    s._force_static_digest_body = True
+    html = s._v2_narrative_html(
+        {'summary': ''}, [], [BETTY_CANCEL], [], [])
+    assert html == ''
+
+
+def test_receipt_line_on_a_busy_2_0_letter(tmp_path, monkeypatch):
+    monkeypatch.setenv('RECEIPT_LINE_ENABLED', '1')
+    s, _, _ = _sender(tmp_path)
+    html = s._v2_proof_line_html(47, has_items=True, need_you_count=4)
+    assert 'We read 47 emails. 4 need you.' in html
+
+
+def test_receipt_line_off_busy_day_stays_blank(tmp_path):
+    s, _, _ = _sender(tmp_path)
+    assert s._v2_proof_line_html(47, has_items=True, need_you_count=4) == ''
+
+
+def test_full_2_0_letter_flag_off_has_no_new_copy(tmp_path):
+    s, _, _ = _sender(tmp_path)
+    parsed = {
+        'summary': 'Quiet day.',
+        'events': [{'title': 'Soccer', 'date': TODAY, 'child': 'Jack'}],
+        'action_items': [dict(BETTY_CANCEL)],
+        'schedule_changes': [],
+        'coming_up': [],
+        '_email_count': 47,
+    }
+    html = s._generate_html_v2(parsed, 47)
+    assert 'If you only do one thing today' not in html
+    assert 'We read 47 emails. ' not in html
+    assert 'Your daily briefing' in html
+
+
+def test_full_2_0_letter_flag_on_has_both(tmp_path, monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    monkeypatch.setenv('RECEIPT_LINE_ENABLED', '1')
+    s, _, _ = _sender(tmp_path)
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [{'title': 'Soccer', 'date': TODAY, 'child': 'Jack'}],
+        'action_items': [dict(BETTY_CANCEL)],
+        'schedule_changes': [],
+        'coming_up': [],
+        '_email_count': 47,
+    }
+    html = s._generate_html_v2(parsed, 47)
+    assert 'If you only do one thing today' in html
+    assert 'Cancel KSD' in html
+    assert 'We read 47 emails. 1 needs you.' in html
+    assert 'Your daily briefing' in html
+    assert not oneshot_format.format_drift(html)
+    # Hero still the fixed 7am line — we did not redesign it.
+    assert html.count('Your daily briefing') >= 1
+    assert 'enjoy the downtime' not in html.lower()
+
+
+def test_full_quiet_letter_still_names_the_one_thing(tmp_path, monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    s, _, _ = _sender(tmp_path)
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [{'title': 'Chess lessons begin', 'date': '2026-09-10',
+                    'child': 'Jack'}],
+        'action_items': [{'task': 'Submit physical', 'deadline': '2026-08-20'}],
+        'schedule_changes': [],
+        'coming_up': [],
+        '_email_count': 12,
+    }
+    letter = s._generate_html_v2(parsed, 12)
+    opener = s._v2_narrative_html(
+        parsed, [], parsed['action_items'], parsed['events'], [])
+    text = html.unescape(_strip(opener))
+    assert text == "Thursday's one thing: Submit physical."
+    _assert_not_lame(text)
+    assert 'Nothing needs you' not in letter

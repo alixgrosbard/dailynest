@@ -610,6 +610,71 @@ def test_run_oneshot_digest_shadow_does_not_persist():
     assert result.get('_conserved')
 
 
+def test_run_oneshot_digest_copies_saved_line_when_conserve_skips(monkeypatch):
+    """Bugbot: a patched overnight preview is not the letter. The send
+    path has to copy the saved line in too, even when conserve no-ops."""
+    db = _cutover_db(email='joshgold@gmail.com')
+    db.get_user_children.return_value = [{'name': 'Benji'}]
+    db.get_open_action_items.return_value = [{
+        'task': "Reply to Erica with preferred start time for Friday "
+                "8/21 session",
+        'deadline': '2026-08-21',
+        'child_name': 'Benji',
+        'source_subject': 'Therapy',
+    }]
+    db.get_week_ahead_events.return_value = []
+    empty = json.dumps({
+        'summary': '', 'events': [], 'action_items': [], 'coming_up': [],
+    })
+    client = _mock_client(empty)
+    monkeypatch.setattr(
+        oneshot_digest, 'conserve_open_items',
+        lambda parsed, *a, **k: parsed)
+    monkeypatch.setattr(
+        oneshot_digest, 'seed_coming_up_from_store',
+        lambda parsed, *a, **k: parsed)
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', days=2, client=client, emails=EMAILS, persist=True,
+        check=False, as_of='2026-08-21')
+    assert 'error' not in out
+    tasks = [a.get('task') for a in (out.get('action_items') or [])]
+    assert any('Erica' in (t or '') for t in tasks)
+    assert out.get('_repaired')
+    db.add_action_item.assert_called()
+
+
+def test_run_oneshot_digest_copies_saved_event_when_seed_skips(monkeypatch):
+    db = _cutover_db(email='heather@example.com')
+    db.get_user_children.return_value = [{'name': 'Sam'}]
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = [{
+        'title': 'Little Stars Season End',
+        'start_time': '2026-08-28',
+        'child_name': 'Sam',
+        'description': '',
+        'location': '',
+        'source_subject': 'Camp',
+    }]
+    empty = json.dumps({
+        'summary': '', 'events': [], 'action_items': [], 'coming_up': [],
+    })
+    client = _mock_client(empty)
+    monkeypatch.setattr(
+        oneshot_digest, 'conserve_open_items',
+        lambda parsed, *a, **k: parsed)
+    monkeypatch.setattr(
+        oneshot_digest, 'seed_coming_up_from_store',
+        lambda parsed, *a, **k: parsed)
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', days=2, client=client, emails=EMAILS, persist=False,
+        check=False, as_of='2026-08-21')
+    assert 'error' not in out
+    titles = [e.get('title') for e in (out.get('coming_up') or [])]
+    assert 'Little Stars Season End' in titles
+    assert out.get('_repaired')
+    db.add_pending_event.assert_not_called()
+
+
 def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeypatch):
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     db = _cutover_db(email='beckykatzdavis@gmail.com')
@@ -929,19 +994,347 @@ def test_optional_if_interested_is_not_a_todo():
     assert not any('if interested' in t.lower() for t in tasks)
 
 
-def test_cap_action_items_keeps_model_rows_then_conserved():
+def test_cap_action_items_never_drops_conserved_homework():
+    """Josh 2026-08-21 retry: conserved Friday therapy to-dos must not
+    lose to a pile of model undated rows."""
     parsed = {
         'action_items': [
             {'task': f'Model task {i}', 'parent_actionable': 1}
-            for i in range(4)
+            for i in range(8)
         ] + [
-            {'task': f'Conserved {i}', 'parent_actionable': 1,
-             '_conserved': True}
-            for i in range(5)
+            {'task': "Reply to Erica with preferred start time for Friday",
+             'deadline': '2026-08-21', '_conserved': True},
+            {'task': 'Conserved undated leftover', '_conserved': True},
         ],
     }
-    out = oneshot_digest._cap_action_items(parsed, cap=6)
+    out = oneshot_digest._cap_action_items(parsed, cap=5)
     tasks = [a['task'] for a in out['action_items']]
-    assert len(tasks) == 6
-    assert tasks[:4] == [f'Model task {i}' for i in range(4)]
-    assert tasks[4:] == ['Conserved 0', 'Conserved 1']
+    assert "Reply to Erica with preferred start time for Friday" in tasks
+    assert 'Conserved undated leftover' in tasks
+    model = [t for t in tasks if t.startswith('Model task')]
+    assert len(model) == 5
+
+
+def test_short_model_line_does_not_block_specific_stored_homework():
+    """Josh 2026-08-21: 2.0 wrote 'Reply to Erica', skipped the saved
+    Friday start-time to-do, then hid the short line. The saved wording
+    has to ride."""
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Reply to Erica',
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+    }
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{
+            'task': (
+                "Reply to Erica with preferred start time for Friday "
+                "8/21 session (she's available 10:30AM–1:15PM as start times)"
+            ),
+            'deadline': '2026-08-21',
+            'child_name': 'Benji',
+        }],
+        open_events=[],
+        as_of='2026-08-21',
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('preferred start time' in t for t in tasks)
+
+
+def test_hidden_model_event_does_not_block_coming_up_seed():
+    """Allison 2026-08-21: a short therapy line was hidden, so Coming Up
+    never got the saved Thursday sessions."""
+    parsed = {
+        'events': [{
+            'title': "Daniel's therapy with Karinna",
+            'date': '2026-09-03',
+            'child': 'Daniel',
+            '_check_hidden': 'stale',
+        }],
+        'coming_up': [],
+        'action_items': [],
+    }
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed,
+        open_events=[{
+            'title': (
+                "Daniel's therapy sessions with Karinna – "
+                "Thursdays at 2:45 PM (fall)"
+            ),
+            'start_time': '2026-09-03',
+            'child_name': 'Daniel',
+        }],
+        children=[{'name': 'Daniel'}],
+        as_of='2026-08-21',
+    )
+    titles = [e['title'] for e in out['coming_up']]
+    assert any('Thursdays' in t for t in titles)
+
+
+def test_title_flagged_cover_does_not_block_saved_homework():
+    """Josh retry 2026-08-21: 2.0 wrote the saved line, the check hid it
+    by title (no _check_hidden stamp), conserve skipped, preview strip
+    dropped it. Flags have to un-cover so the saved wording rides."""
+    long_task = (
+        "Reply to Erica with preferred start time for Friday "
+        "8/21 session (she's available 10:30AM–1:15PM as start times)"
+    )
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+    }
+    flags = [{'action': 'hide', 'title': long_task, 'kind': 'action'}]
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child_name': 'Benji',
+        }],
+        open_events=[],
+        as_of='2026-08-21',
+        flags=flags,
+    )
+    kept = [a for a in out['action_items']
+            if a.get('_conserved') and 'preferred start time' in a['task']]
+    assert kept
+    assert oneshot_digest._row_is_hidden(kept[0], 'action', flags) is False
+
+
+def test_title_flagged_cover_does_not_block_coming_up_seed():
+    """Grace 2026-08-21: a covering Coming Up / event line hid by title
+    must not block seeding the saved summer-camp end date."""
+    title = 'Summer Camps run through September 4'
+    parsed = {
+        'events': [{
+            'title': title,
+            'date': '2026-09-04',
+            'child': 'Riley',
+        }],
+        'coming_up': [],
+        'action_items': [],
+    }
+    flags = [{'action': 'hide', 'title': title, 'kind': 'event'}]
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed,
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-04',
+            'child_name': 'Riley',
+        }],
+        children=[{'name': 'Riley'}],
+        as_of='2026-08-21',
+        flags=flags,
+    )
+    titles = [e['title'] for e in out['coming_up']]
+    assert title in titles
+    seeded = [e for e in out['coming_up'] if e['title'] == title][0]
+    assert seeded.get('_from_store') is True
+
+
+def test_check_cannot_hide_conserved_homework():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Reply to Erica about Friday',
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+            '_conserved': True,
+        }],
+    }
+    oneshot_digest.apply_check_actions(parsed, [{
+        'action': 'hide', 'kind': 'action', 'idx': 0,
+        'title': 'Reply to Erica about Friday',
+    }])
+    row = parsed['action_items'][0]
+    assert not row.get('_check_hidden')
+    assert oneshot_digest._row_is_hidden(
+        row, 'action',
+        [{'action': 'hide', 'title': 'Reply to Erica about Friday'}]
+    ) is False
+
+
+def test_preview_strip_then_conserve_keeps_josh_homework():
+    """Wave grades persist=False. Covering line is hidden and stripped;
+    the saved wording has to come back or the grader calls a miss."""
+    long_task = (
+        "Reply to Erica with preferred start time for Friday "
+        "8/21 session (she's available 10:30AM–1:15PM as start times)"
+    )
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+        'coming_up': [],
+    }
+    flags = [{'action': 'hide', 'title': long_task, 'kind': 'action'}]
+    parsed['action_items'] = [
+        a for a in parsed['action_items']
+        if not oneshot_digest._row_is_hidden(a, 'action', flags)]
+    parsed = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child_name': 'Benji',
+        }],
+        open_events=[],
+        as_of='2026-08-21',
+        flags=flags,
+    )
+    parsed = oneshot_digest._cap_action_items(parsed)
+    tasks = [a['task'] for a in parsed['action_items']]
+    assert any('preferred start time' in t for t in tasks)
+
+
+def test_seed_family_pill_when_title_names_kid():
+    """Neha 2026-08-21: Enroll Lyla sat on Family and never made Coming Up."""
+    title = (
+        'Enroll Lyla for Summer 2027 at Camp Walden (half session) '
+        'as soon as possible to guarantee her spot'
+    )
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-01',
+            'child_name': 'Family',
+        }],
+        children=[{'name': 'Lyla'}, {'name': 'Bodie'}],
+        as_of='2026-08-21',
+    )
+    assert title in [e['title'] for e in out['coming_up']]
+
+
+def test_family_pill_does_not_seed_common_word_name():
+    """A kid named Grace must not pull 'grace period' onto Coming Up."""
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': 'Payment grace period ends September 4',
+            'start_time': '2026-09-04',
+            'child_name': 'Family',
+        }],
+        children=[{'name': 'Grace'}, {'name': 'Will'}],
+        as_of='2026-08-21',
+    )
+    assert out['coming_up'] == []
+
+
+def test_family_pill_seeds_possessive_common_word_name():
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': "Grace's dental checkup",
+            'start_time': '2026-08-24',
+            'child_name': 'Family',
+        }],
+        children=[{'name': 'Grace'}],
+        as_of='2026-08-21',
+    )
+    assert "Grace's dental checkup" in [e['title'] for e in out['coming_up']]
+
+
+def test_second_conserve_does_not_duplicate_shortened_undated():
+    """Preview re-conserve used to paste a twin because the first pass
+    stored a shortened line and the second compared the full wording."""
+    long_task = (
+        "Once Benji's back-to-school schedule is known, coordinate a "
+        "recurring therapy timeslot with Erica and send the intake packet"
+    )
+    assert len(long_task) > oneshot_digest.ONESHOT_TITLE_CHARS
+    open_actions = [{
+        'task': long_task,
+        'deadline': None,
+        'child_name': 'Benji',
+    }]
+    parsed = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=open_actions, open_events=[], as_of='2026-08-21')
+    n1 = len(parsed['action_items'])
+    assert n1 == 1
+    parsed = oneshot_digest.conserve_open_items(
+        parsed, open_actions=open_actions, open_events=[], as_of='2026-08-21')
+    assert len(parsed['action_items']) == n1
+
+
+def test_shared_shorten_prefix_does_not_drop_second_homework():
+    """Two long saved to-dos can cut at the same comma. The stamp is
+    the original wording, so the second one still rides."""
+    prefix = 'Please reply to Erica this Friday morning'
+    a = (prefix + ", then upload Benji's immunization card from "
+         "Tuesday's visit at the pediatrician office downtown")
+    b = (prefix + ", then confirm the bus waiver with the front office "
+         "and send a signed copy home today")
+    assert oneshot_digest._shorten_oneshot_line(a) == prefix
+    assert oneshot_digest._shorten_oneshot_line(b) == prefix
+    parsed = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': a, 'deadline': None, 'child_name': 'Benji'},
+            {'task': b, 'deadline': None, 'child_name': 'Benji'},
+        ],
+        open_events=[], as_of='2026-08-21')
+    stamps = {row.get('_store_title') for row in parsed['action_items']}
+    assert a in stamps and b in stamps
+    parsed = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[
+            {'task': a, 'deadline': None, 'child_name': 'Benji'},
+            {'task': b, 'deadline': None, 'child_name': 'Benji'},
+        ],
+        open_events=[], as_of='2026-08-21')
+    stamps = {row.get('_store_title') for row in parsed['action_items']}
+    assert a in stamps and b in stamps
+    assert len(parsed['action_items']) == 2
+
+
+def test_second_conserve_does_not_duplicate_enrolled_event():
+    title = (
+        "Mason's after-school multi-sport program at the gym every "
+        "Tuesday through Friday with pickup at the side door"
+    )
+    assert len(title) > oneshot_digest.ONESHOT_TITLE_CHARS
+    open_events = [{
+        'title': title,
+        'start_time': '2026-09-14',
+        'child_name': 'Mason',
+    }]
+    children = [{'name': 'Mason'}]
+    parsed = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[], open_events=open_events, as_of='2026-08-21',
+        children=children)
+    n1 = len(parsed['events'])
+    assert n1 == 1
+    parsed = oneshot_digest.conserve_open_items(
+        parsed, open_actions=[], open_events=open_events, as_of='2026-08-21',
+        children=children)
+    assert len(parsed['events']) == n1
+
+
+def test_undate_skips_store_floor():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Reply to Erica about Friday',
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+            '_conserved': True,
+        }],
+    }
+    oneshot_digest.apply_check_actions(parsed, [{
+        'action': 'undate', 'kind': 'action', 'idx': 0,
+        'title': 'Reply to Erica about Friday',
+    }])
+    assert parsed['action_items'][0].get('deadline') == '2026-08-21'

@@ -632,10 +632,13 @@
             <span class="home4-row-label">Your account</span>
             <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
         </a>
+        {# Anne DiPiro 2026-08-20 emailed "How do I cancel?" from the
+           briefing. "Billing" reads like invoices; the word cancel has to
+           be on this row. The Stripe portal is still the destination. #}
         {% if user_role != 'partner' %}
         <form action="{{ url_for('billing_portal') }}" method="POST" style="margin:0;">
             <button type="submit" class="home4-row nav">
-                <span class="home4-row-label">Billing</span>
+                <span class="home4-row-label">Billing &amp; cancel</span>
                 <span class="home4-row-chevron" aria-hidden="true">&rsaquo;</span>
             </button>
         </form>

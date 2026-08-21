@@ -27,6 +27,7 @@ _SURFACES = [
     'templates/onboard/start.html',
     'templates/pair.html',
     'templates/faq.html',
+    'templates/terms.html',
 ]
 
 # "from Settings", "in Settings", "from your Settings page" ... as a
@@ -141,6 +142,7 @@ class TestBillingIsReachableFromTheDashboard:
         assert "url_for('billing_portal')" in src
         i = src.index("url_for('billing_portal')")
         assert 'Billing' in src[i:i + 400]
+        assert 'cancel' in src[i:i + 400].lower()
 
 
 class TestScheduleScreenAgreesWithItsOwnHandler:

@@ -220,7 +220,7 @@ def test_primary_shows_billing(app, temp_db, monkeypatch):
     monkeypatch.setenv('HOME_V4', '1')
     uid = _make_user(temp_db)
     html = _render_dashboard(app, uid)
-    assert 'Billing' in html
+    assert 'Billing &amp; cancel' in html
     assert '/billing/portal' in html
 
 
