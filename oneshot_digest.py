@@ -307,6 +307,20 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     return kw
 
 
+def _messages_create(client, **kw):
+    """Call messages.create. If this SDK build does not take
+    temperature, drop it and retry. 1am ET 2026-08-21 died on that."""
+    try:
+        return client.messages.create(**kw)
+    except TypeError as e:
+        if 'temperature' in str(e) and 'temperature' in kw:
+            kw = dict(kw)
+            kw.pop('temperature', None)
+            print('[oneshot] SDK rejected temperature; retrying without it')
+            return client.messages.create(**kw)
+        raise
+
+
 def _response_text(resp):
     """Sonnet 5 returns a thinking block, then text. 4.6 is text only.
     Never read content[0].text — that AttributeError is what killed the
@@ -1127,8 +1141,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             client = anthropic.Anthropic(
                 timeout=300.0 if _model_rejects_temperature(model) else 180.0)
 
-        resp = client.messages.create(
-            **_oneshot_create_kwargs(model, prompt),
+        resp = _messages_create(
+            client, **_oneshot_create_kwargs(model, prompt),
         )
         text = _response_text(resp)
         data = _extract_json(text)
@@ -1572,8 +1586,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "Empty flag list if clean.\n\n"
                 f"{json.dumps(payload)}"
             )
-        resp = client.messages.create(
-            **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
+        resp = _messages_create(
+            client, **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
         )
         _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
         data = _extract_json(_response_text(resp))
@@ -2538,8 +2552,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 import anthropic
                 client = anthropic.Anthropic(
                     timeout=300.0 if _model_rejects_temperature(model) else 180.0)
-            resp = client.messages.create(
-                **_oneshot_create_kwargs(model, prompt),
+            resp = _messages_create(
+                client, **_oneshot_create_kwargs(model, prompt),
             )
             _log_oneshot_call(resp, f'{caller_prefix}.brief', model, user_id)
             text = _response_text(resp)
@@ -3107,7 +3121,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                  caller='oneshot_digest.deep'):
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso, remember_block=_LOOKBACK_REMEMBER)
-    resp = client.messages.create(**_oneshot_create_kwargs(model, prompt))
+    resp = _messages_create(client, **_oneshot_create_kwargs(model, prompt))
     _log_oneshot_call(resp, caller, model, user_id)
     data = _extract_json(_response_text(resp))
     if not isinstance(data, dict):
