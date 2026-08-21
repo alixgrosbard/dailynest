@@ -13432,9 +13432,11 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
       cancel_reason -> logs digest_quality_events kind=deletion_reason
                        (source=unsubscribe), then the free-year offer
                        unless deletion_flow.offer_step_applies is False.
-      cancel_stay   -> apply_retention_coupon (real free year). Does NOT
-                       stop the digest. The one action that may touch
-                       billing, on purpose.
+      cancel_stay   -> apply_retention_coupon (real free year, once).
+                       Clears digests_stopped_at so mail actually keeps
+                       coming, then 303-redirects to ?stayed=1 so a
+                       refresh cannot grant again. The one action that
+                       may touch billing, on purpose.
       cancel_finish / stop_digest
                     -> users.digests_stopped_at = now, then a result page
                        inviting them to finish CANCELLING at the EXISTING
@@ -13658,6 +13660,16 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
             + f"<button type=\"submit\" style=\"{_UNSUB_HOLDER_BTN_QUIET}\">"
             "Skip this</button></form>")
 
+    def _stay_result_page():
+        """Shown after cancel_stay, and on GET ?stayed=1 (refresh-safe)."""
+        return _unsub_holder_page(
+            _unsub_holder_h1("You're staying")
+            + _unsub_holder_p(
+                "A year is on us. Your digests keep coming on "
+                "your usual schedule.")
+            + _unsub_holder_small(
+                "Nothing was cancelled. Nothing was paused."))
+
     def _cancel_offer_page():
         """Free-year stay offer. Writes NOTHING until they pick."""
         return _unsub_holder_page(
@@ -13760,14 +13772,17 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
             if action == 'cancel_stay':
                 from deletion_flow import apply_retention_coupon
                 apply_retention_coupon(user_id, db=db)
-                print(f"[unsubscribe] cancel_stay u={user_id}")
-                return _unsub_holder_page(
-                    _unsub_holder_h1("You're staying")
-                    + _unsub_holder_p(
-                        "A year is on us. Your digests keep coming on "
-                        "your usual schedule.")
-                    + _unsub_holder_small(
-                        "Nothing was cancelled. Nothing was paused."))
+                owner_uid = _resolve_state_owner_uid(db, user) or user_id
+                if db.digests_stopped(owner_uid):
+                    db.set_digests_stopped(owner_uid, False)
+                print(f"[unsubscribe] cancel_stay u={user_id} "
+                      f"(owner={owner_uid})")
+                stay_qs = [p for p in (request.query_string.decode(
+                    'utf-8', 'ignore') or '').split('&')
+                           if p and not p.startswith('stayed=')]
+                stay_qs.append('stayed=1')
+                return redirect(
+                    request.base_url + '?' + '&'.join(stay_qs), code=303)
         except Exception as e:
             print(f"[unsubscribe] action {action!r} failed u={user_id}: {e}")
             return _unsub_holder_page(
@@ -13778,6 +13793,10 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         # Unknown action: fall through to the choice page. No write.
 
     # ---- GET (and unknown POST action): the choice page. No write. ----
+    # PRG for cancel_stay: the POST 303s here with ?stayed=1 so a refresh
+    # cannot grant a second year. Token still required (same signed URL).
+    if (request.args.get('stayed') or '').strip() == '1':
+        return _stay_result_page()
     # Pause first, cancel last. A holder whose digests are already stopped
     # gets the UNDO first — this page is the tokenized, no-login surface, so
     # it must be the way back in as well as the way out.

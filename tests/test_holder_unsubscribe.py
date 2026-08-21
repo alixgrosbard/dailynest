@@ -679,21 +679,57 @@ class TestUnsubscribeRetentionLadder:
     def test_cancel_stay_grants_the_year_and_keeps_the_digest(
             self, app, temp_db, monkeypatch):
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
-        granted = []
-
-        def _fake_grant(user_id, db=None):
-            granted.append(user_id)
-
-        monkeypatch.setattr('deletion_flow.apply_retention_coupon', _fake_grant)
         uid = temp_db.create_user('stay@example.com', 'g-stay', 'Stay')
         billing_before = _billing_snapshot(temp_db, uid)
-        page = self._post(app, uid, 'cancel_stay')
-        assert granted == [uid]
+        resp = self._post(app, uid, 'cancel_stay')
+        assert getattr(resp, 'status_code', None) == 303
+        loc = resp.headers['Location']
+        assert 'stayed=1' in loc
+        from urllib.parse import urlparse
+        parsed = urlparse(loc)
+        path = parsed.path + ('?' + parsed.query if parsed.query else '')
+        from web_server import unsubscribe
+        with app.test_request_context(path, method='GET'):
+            page = unsubscribe()
         assert "You're staying" in page
         assert temp_db.digests_stopped(uid) is False
         assert temp_db.get_pause_until(uid) is None
-        assert _billing_snapshot(temp_db, uid) == billing_before
+        after = _billing_snapshot(temp_db, uid)
+        assert after['stripe_subscription_id'] == billing_before['stripe_subscription_id']
+        assert after['stripe_customer_id'] == billing_before['stripe_customer_id']
+        # The stay grant is the one billing write: a year of trial.
+        assert after['trial_ends_at'] != billing_before['trial_ends_at']
         assert '—' not in page and '&mdash;' not in page
+
+    def test_cancel_stay_turns_mail_back_on(self, app, temp_db, monkeypatch):
+        """Bugbot: cancel_stay said mail keeps coming but left
+        digests_stopped_at set if they had already stopped."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('stay2@example.com', 'g-st2', 'Stay')
+        temp_db.set_digests_stopped(uid, True)
+        self._post(app, uid, 'cancel_stay')
+        assert temp_db.digests_stopped(uid) is False
+
+    def test_cancel_stay_refresh_does_not_stack_the_year(
+            self, app, temp_db, monkeypatch):
+        """Bugbot: a second POST (double-click / refresh) must not add
+        another 365 days."""
+        from datetime import datetime, timedelta
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('stay3@example.com', 'g-st3', 'Stay')
+        base = datetime.now().replace(microsecond=0) + timedelta(days=10)
+        temp_db.update_user_billing(uid, trial_ends_at=base.isoformat())
+        self._post(app, uid, 'cancel_stay')
+        first = temp_db.get_user(uid)['trial_ends_at']
+        resp2 = self._post(app, uid, 'cancel_stay')
+        assert getattr(resp2, 'status_code', None) == 303
+        assert temp_db.get_user(uid)['trial_ends_at'] == first
+        with temp_db._connection() as conn:
+            n = conn.execute(
+                "SELECT COUNT(*) FROM digest_quality_events "
+                "WHERE user_id = ? AND kind = 'retention_offer_accepted'",
+                (uid,)).fetchone()[0]
+        assert n == 1
 
     def test_cancel_finish_stops_mail_and_points_at_delete_flow(
             self, app, temp_db, monkeypatch):
