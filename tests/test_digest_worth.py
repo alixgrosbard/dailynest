@@ -1,6 +1,7 @@
 """The one thing + receipt line. OFF = byte-identical. Allowlist-gated."""
 import os
 import re
+import html
 from datetime import datetime
 from unittest.mock import MagicMock
 
@@ -23,6 +24,17 @@ BETTY_CANCEL = {
     'deadline': TODAY,
     'urgency': 'high',
 }
+
+_LAME_QUIET = (
+    'nothing needs you', 'next up:', 'enjoy', 'relax',
+    'quiet day', 'all clear', "you're on top", "you are on top",
+)
+
+
+def _assert_not_lame(sentence):
+    low = (sentence or '').lower()
+    for phrase in _LAME_QUIET:
+        assert phrase not in low, sentence
 
 
 @pytest.fixture(autouse=True)
@@ -90,8 +102,7 @@ def test_betty_money_due_today_is_the_one_thing():
         today_iso=TODAY)
     assert sentence.startswith('If you only do one thing today:')
     assert 'Cancel KSD' in sentence
-    assert 'quiet' not in sentence.lower()
-    assert 'relax' not in sentence.lower()
+    _assert_not_lame(sentence)
 
 
 def test_watch_for_loses_to_a_real_form():
@@ -107,13 +118,39 @@ def test_watch_for_loses_to_a_real_form():
     assert 'Watch for' not in sentence
 
 
-def test_quiet_day_names_the_next_real_thing():
+def test_quiet_day_is_still_the_one_thing():
     sentence = dw.one_thing_sentence(
         actions=[{'task': 'Submit physical', 'deadline': '2026-08-20'}],
         this_week=[{'title': 'Chess lessons begin', 'date': '2026-09-10'}],
         today_iso=TODAY)
-    assert sentence.startswith('Nothing needs you today. Next up:')
-    assert 'Submit physical' in sentence
+    assert sentence == "Thursday's one thing: Submit physical."
+    _assert_not_lame(sentence)
+
+
+def test_tomorrow_is_named_tomorrow():
+    sentence = dw.one_thing_sentence(
+        actions=[{'task': 'Pack the green shirt', 'deadline': '2026-08-16'}],
+        today_iso=TODAY)
+    assert sentence == "Tomorrow's one thing: Pack the green shirt."
+    _assert_not_lame(sentence)
+
+
+def test_far_date_uses_the_month_not_a_weekday():
+    sentence = dw.one_thing_sentence(
+        this_week=[{'title': 'Chess lessons begin', 'date': '2026-09-10'}],
+        today_iso=TODAY)
+    assert sentence == 'The one thing coming: Chess lessons begin, Sep 10.'
+    _assert_not_lame(sentence)
+
+
+def test_same_weekday_next_week_is_the_date():
+    """Today is Saturday Aug 15. Next Saturday is Aug 22, not 'Saturday'."""
+    assert dw.coming_when(TODAY, '2026-08-22') == 'Aug 22'
+    sentence = dw.one_thing_sentence(
+        this_week=[{'title': 'Soccer', 'date': '2026-08-22'}],
+        today_iso=TODAY)
+    assert sentence == 'The one thing coming: Soccer, Aug 22.'
+    _assert_not_lame(sentence)
 
 
 def test_empty_lists_invent_nothing():
@@ -262,3 +299,24 @@ def test_full_2_0_letter_flag_on_has_both(tmp_path, monkeypatch):
     # Hero still the fixed 7am line — we did not redesign it.
     assert html.count('Your daily briefing') >= 1
     assert 'enjoy the downtime' not in html.lower()
+
+
+def test_full_quiet_letter_still_names_the_one_thing(tmp_path, monkeypatch):
+    monkeypatch.setenv('ONE_THING_ENABLED', '1')
+    s, _, _ = _sender(tmp_path)
+    parsed = {
+        'summary': 'Today looks like a quiet one. Enjoy the downtime!',
+        'events': [{'title': 'Chess lessons begin', 'date': '2026-09-10',
+                    'child': 'Jack'}],
+        'action_items': [{'task': 'Submit physical', 'deadline': '2026-08-20'}],
+        'schedule_changes': [],
+        'coming_up': [],
+        '_email_count': 12,
+    }
+    letter = s._generate_html_v2(parsed, 12)
+    opener = s._v2_narrative_html(
+        parsed, [], parsed['action_items'], parsed['events'], [])
+    text = html.unescape(_strip(opener))
+    assert text == "Thursday's one thing: Submit physical."
+    _assert_not_lame(text)
+    assert 'Nothing needs you' not in letter

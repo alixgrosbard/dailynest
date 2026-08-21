@@ -41805,9 +41805,11 @@ _KNOWN_FLAGS = (
     #     may only narrow. Hero stays "Your daily briefing." The one
     #     thing is a grounded sentence from rows that will render (today
     #     action wins; Betty floor: never a quiet line over a today
-    #     deadline). Receipt is "We read N emails. M need you." on busy
-    #     AND quiet days (the quiet-only proof line is unchanged when
-    #     this is off). OFF = byte-identical. SUNSET: retire once ON two
+    #     deadline). A morning with nothing due still gets the one thing
+    #     pointed at the next real day (Thursday's / Tomorrow's / coming
+    #     Sep 10). Never "nothing needs you." Receipt is "We read N
+    #     emails. M need you." on busy AND quiet days (the quiet-only
+    #     proof line is unchanged when this is off). OFF = byte-identical. SUNSET: retire once ON two
     #     clean test weeks with no wrong one-thing, then widen off the
     #     frozenset. Flags stay independent so the receipt can go wider
     #     while the one thing stays on the test list.

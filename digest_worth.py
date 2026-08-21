@@ -20,6 +20,16 @@ the receipt can go wider while the one thing stays on the test list.
 """
 import os
 import re
+from datetime import datetime
+
+_WEEKDAYS = (
+    'Monday', 'Tuesday', 'Wednesday', 'Thursday',
+    'Friday', 'Saturday', 'Sunday',
+)
+_MONTHS = (
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+)
 
 TEST_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
@@ -192,10 +202,35 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
     return None
 
 
+def _parse_iso(iso):
+    try:
+        return datetime.strptime((iso or '')[:10], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
+
+
+def coming_when(today_iso, date_iso):
+    """Name a future day the way a person would. Tomorrow stays
+    tomorrow. This week is the weekday. Farther out is the date, so
+    'Saturday' never means next week."""
+    today = _parse_iso(today_iso)
+    day = _parse_iso(date_iso)
+    if not today or not day or day <= today:
+        return None
+    delta = (day - today).days
+    if delta == 1:
+        return 'tomorrow'
+    if delta <= 6:
+        return _WEEKDAYS[day.weekday()]
+    return f'{_MONTHS[day.month - 1]} {day.day}'
+
+
 def one_thing_sentence(actions=None, this_week=None, schedule_changes=None,
                        coming_up=None, today_iso=''):
     """Plain customer sentence, or None. No em-dashes. No quiet claim
-    over a today row (by construction: today rows use the first template)."""
+    over a today row (by construction: today rows use the first template).
+    A morning with nothing due still gets THE one thing, pointed at the
+    next real day. We never pad with 'nothing needs you'."""
     pick = pick_one_thing(
         actions=actions, this_week=this_week,
         schedule_changes=schedule_changes, coming_up=coming_up,
@@ -207,7 +242,14 @@ def one_thing_sentence(actions=None, this_week=None, schedule_changes=None,
         return None
     if pick.get('today'):
         return f'If you only do one thing today: {title}.'
-    return f'Nothing needs you today. Next up: {title}.'
+    when = coming_when(today_iso, pick.get('date'))
+    if when == 'tomorrow':
+        return f"Tomorrow's one thing: {title}."
+    if when in _WEEKDAYS:
+        return f"{when}'s one thing: {title}."
+    if when:
+        return f'The one thing coming: {title}, {when}.'
+    return f'The one thing coming: {title}.'
 
 
 def receipt_sentence(email_count, need_you_count):
