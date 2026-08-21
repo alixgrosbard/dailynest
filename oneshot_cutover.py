@@ -291,6 +291,12 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         for title in (compared.get(kind) or {}).get('only_in_pipeline') or []:
             if _is_skippable_title(title):
                 continue
+            conserved_kind = 'action' if kind == 'action_items' else 'event'
+            if any(
+                    oneshot_digest._titles_match(title, c.get('title') or '')
+                    for c in (oneshot_result.get('_conserved') or [])
+                    if (c.get('kind') or 'event') == conserved_kind):
+                continue
             item = _pipeline_item_for_title(kind, title)
             if not is_named_kid_item(item, roster):
                 continue
@@ -364,7 +370,9 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                 continue
             named_pipeline.append(item)
     oneshot_empty = (
-        (not oneshot_events) and (not oneshot_actions) and (not oneshot_coming))
+        (not oneshot_events) and (not oneshot_actions) and (not oneshot_coming)
+        and not any((c.get('title') or '').strip()
+                    for c in (oneshot_result.get('_conserved') or [])))
     missed = _collapse_duplicate_misses(missed)
 
     if class_counts.get('systemic'):

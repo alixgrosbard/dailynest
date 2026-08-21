@@ -818,18 +818,24 @@ def _is_weak_todo(task):
 def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
     """Keep the undated To do list short (7am: 5 open). Dated homework
     stays on the calendar, so it is not counted against this cap.
-    Model rows first, then conserved homework."""
+
+    Saved 1.0 lines (`_conserved` / `_from_store`) always stay. The
+    2026-08-21 Josh retry copied Friday's therapy to-dos in, then this
+    cap dropped them behind a pile of model undated rows, and the
+    grader called that a miss.
+    """
     parsed = parsed or {}
     actions = [a for a in (parsed.get('action_items') or [])
                if isinstance(a, dict) and (a.get('task') or '').strip()]
-    dated = [a for a in actions if a.get('deadline')]
-    undated = [a for a in actions if not a.get('deadline')
+    floor = [a for a in actions if _is_store_floor(a)]
+    floor_ids = {id(a) for a in floor}
+    rest = [a for a in actions if id(a) not in floor_ids]
+    dated = [a for a in rest if a.get('deadline')]
+    undated = [a for a in rest if not a.get('deadline')
                and not _is_weak_todo(a.get('task'))]
     if len(undated) > int(cap):
-        model = [a for a in undated if not a.get('_conserved')]
-        conserved = [a for a in undated if a.get('_conserved')]
-        undated = (model + conserved)[:int(cap)]
-    parsed['action_items'] = dated + undated
+        undated = undated[:int(cap)]
+    parsed['action_items'] = floor + dated + undated
     return parsed
 
 
@@ -1752,6 +1758,10 @@ def apply_check_actions(parsed, flags):
             row['child'] = ''
             row['_check_relabelled'] = flag.get('reason') or 'wrong kid'
         elif action == 'undate':
+            if _is_store_floor(row):
+                print('[check-rubric] undate skipped — store floor '
+                      f'{_item_title(row, "event") or _item_title(row, "action")!r}')
+                continue
             for key in ('date', 'deadline'):
                 if row.get(key):
                     row[key] = None
@@ -1969,9 +1979,15 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if not title or _is_leftover_catalog_title(title):
             continue
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
-        if not kid or kid in ('family', 'unknown', 'both', 'all', '', 'none'):
-            continue
-        if firsts and not any(
+        generic = (not kid or kid in (
+            'family', 'unknown', 'both', 'all', '', 'none'))
+        title_tokens = set(re.findall(r'[a-z][a-z]+', title.lower()))
+        if generic:
+            # Family pill still seeds when the headline names a roster
+            # kid (Neha: "Enroll Lyla … Camp Walden").
+            if not firsts or not (title_tokens & firsts):
+                continue
+        elif firsts and not any(
                 n == kid or n in kid.split(',') or n in kid.split()
                 for n in firsts):
             continue
@@ -2749,6 +2765,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed['action_items'] = [
                     a for a in (parsed.get('action_items') or [])
                     if not _row_is_hidden(a, 'action', hide_flags)]
+            # The strip above can drop a covering model line after
+            # conserve already ran. Copy the saved dated kid items back.
+            parsed = conserve_open_items(
+                parsed, open_actions, open_events, as_of=today_iso,
+                children=children, flags=hide_flags)
+            parsed = seed_coming_up_from_store(
+                parsed, open_events, children=children, as_of=today_iso,
+                flags=hide_flags)
+            parsed = _cap_action_items(parsed)
             parsed = _stub_render_urls(parsed)
 
         # After persist so conserved rows keep their stored IDs (a title

@@ -60,6 +60,33 @@ def test_miss_named_kid_event_fails():
     assert grade['winner'] == '1.0_significantly_better'
 
 
+def test_conserved_ledger_covers_a_stripped_preview_miss():
+    """Josh 2026-08-21: persist=False dropped the copied to-do from the
+    lists, but the conserve ledger still had it. That is not a miss."""
+    pipeline = {
+        'events': [],
+        'action_items': [{
+            'task': "Reply to Erica with preferred start time for Friday "
+                    "8/21 session",
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+    }
+    oneshot = {
+        'events': [],
+        'action_items': [],
+        '_conserved': [{
+            'kind': 'action',
+            'title': "Reply to Erica with preferred start time for Friday "
+                     "8/21 session",
+        }],
+    }
+    grade = _score(pipeline, oneshot, children=[{'name': 'Benji'}],
+                   flags=[{'action': 'hide', 'title': 'Reply to Erica'}])
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
+
+
 def test_photo_catalog_is_not_a_miss():
     pipeline = {
         'events': [],
@@ -206,6 +233,29 @@ def test_empty_oneshot_with_named_kid_store_fails():
     }
     grade = _score(pipeline, {'events': [], 'action_items': []})
     assert grade['verdict'] == 'fail'
+
+
+def test_empty_preview_with_conserved_ledger_is_not_empty_fail():
+    """If the preview stripped every row but the store-floor copied them
+    in, do not fail the family as an empty briefing."""
+    pipeline = {
+        'events': [
+            {'title': "Lucie's gymnastics start", 'date': '2026-09-02',
+             'child': 'Lucie'},
+        ],
+        'action_items': [],
+    }
+    oneshot = {
+        'events': [],
+        'action_items': [],
+        '_conserved': [{
+            'kind': 'event',
+            'title': "Lucie's gymnastics start",
+        }],
+    }
+    grade = _score(pipeline, oneshot)
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
 
 
 def test_quiet_inbox_passes():

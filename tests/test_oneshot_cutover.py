@@ -929,22 +929,25 @@ def test_optional_if_interested_is_not_a_todo():
     assert not any('if interested' in t.lower() for t in tasks)
 
 
-def test_cap_action_items_keeps_model_rows_then_conserved():
+def test_cap_action_items_never_drops_conserved_homework():
+    """Josh 2026-08-21 retry: conserved Friday therapy to-dos must not
+    lose to a pile of model undated rows."""
     parsed = {
         'action_items': [
             {'task': f'Model task {i}', 'parent_actionable': 1}
-            for i in range(4)
+            for i in range(8)
         ] + [
-            {'task': f'Conserved {i}', 'parent_actionable': 1,
-             '_conserved': True}
-            for i in range(5)
+            {'task': "Reply to Erica with preferred start time for Friday",
+             'deadline': '2026-08-21', '_conserved': True},
+            {'task': 'Conserved undated leftover', '_conserved': True},
         ],
     }
-    out = oneshot_digest._cap_action_items(parsed, cap=6)
+    out = oneshot_digest._cap_action_items(parsed, cap=5)
     tasks = [a['task'] for a in out['action_items']]
-    assert len(tasks) == 6
-    assert tasks[:4] == [f'Model task {i}' for i in range(4)]
-    assert tasks[4:] == ['Conserved 0', 'Conserved 1']
+    assert "Reply to Erica with preferred start time for Friday" in tasks
+    assert 'Conserved undated leftover' in tasks
+    model = [t for t in tasks if t.startswith('Model task')]
+    assert len(model) == 5
 
 
 def test_short_model_line_does_not_block_specific_stored_homework():
@@ -1091,3 +1094,75 @@ def test_check_cannot_hide_conserved_homework():
         row, 'action',
         [{'action': 'hide', 'title': 'Reply to Erica about Friday'}]
     ) is False
+
+
+def test_preview_strip_then_conserve_keeps_josh_homework():
+    """Wave grades persist=False. Covering line is hidden and stripped;
+    the saved wording has to come back or the grader calls a miss."""
+    long_task = (
+        "Reply to Erica with preferred start time for Friday "
+        "8/21 session (she's available 10:30AM–1:15PM as start times)"
+    )
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+        'coming_up': [],
+    }
+    flags = [{'action': 'hide', 'title': long_task, 'kind': 'action'}]
+    parsed['action_items'] = [
+        a for a in parsed['action_items']
+        if not oneshot_digest._row_is_hidden(a, 'action', flags)]
+    parsed = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child_name': 'Benji',
+        }],
+        open_events=[],
+        as_of='2026-08-21',
+        flags=flags,
+    )
+    parsed = oneshot_digest._cap_action_items(parsed)
+    tasks = [a['task'] for a in parsed['action_items']]
+    assert any('preferred start time' in t for t in tasks)
+
+
+def test_seed_family_pill_when_title_names_kid():
+    """Neha 2026-08-21: Enroll Lyla sat on Family and never made Coming Up."""
+    title = (
+        'Enroll Lyla for Summer 2027 at Camp Walden (half session) '
+        'as soon as possible to guarantee her spot'
+    )
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-01',
+            'child_name': 'Family',
+        }],
+        children=[{'name': 'Lyla'}, {'name': 'Bodie'}],
+        as_of='2026-08-21',
+    )
+    assert title in [e['title'] for e in out['coming_up']]
+
+
+def test_undate_skips_store_floor():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Reply to Erica about Friday',
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+            '_conserved': True,
+        }],
+    }
+    oneshot_digest.apply_check_actions(parsed, [{
+        'action': 'undate', 'kind': 'action', 'idx': 0,
+        'title': 'Reply to Erica about Friday',
+    }])
+    assert parsed['action_items'][0].get('deadline') == '2026-08-21'
