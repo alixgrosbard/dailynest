@@ -53,15 +53,6 @@ _WATCH_RE = re.compile(
     r'(?i)^(watch for|look for|look out|keep an eye)\b'
 )
 
-# Verb-led to-dos beat a noun label ("Confirm camp is open" beats
-# "Camp Ramapo: Last Day of Summer Session").
-_DO_RE = re.compile(
-    r'(?i)^(please\s+)?('
-    r'confirm|sign|submit|rsvp|complete|pack|bring|pay|'
-    r'cancel|return|register|reply|fill'
-    r')\b'
-)
-
 # Newsletter wrappers are not a thing to do. Anchor: Alix 2026-08-21
 # "If you only do one thing today: Your Day Ahead 08/21/2026."
 _SHELL_RE = re.compile(
@@ -77,6 +68,18 @@ _DATE_TOKEN_RE = re.compile(
     r'(?i)\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b'
     r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
     r'\d{1,2}(?:,?\s+\d{4})?\b'
+)
+
+# The letter arguing with itself is not a parent to-do. Anchor: Alix
+# 2026-08-21 — "why would I need to confirm camp is in session on
+# the last day of camp?"
+_CONFUSED_RE = re.compile(
+    r'(?i)('
+    r'confirm whether|'
+    r'\bis in session\b|'
+    r'session[\s-]+vs[\s-]+closed|'
+    r'given conflicting'
+    r')'
 )
 
 _URGENCY_RANK = {'high': 0, 'medium': 1, 'low': 2}
@@ -140,6 +143,12 @@ def is_shell_title(title):
     return len(leftover) < 6
 
 
+def is_confused_title(title):
+    """True when the row is the model settling its own conflict."""
+    t = re.sub(r'\s+', ' ', (title or '').strip())
+    return bool(t) and bool(_CONFUSED_RE.search(t))
+
+
 def item_title(item):
     for key in ('task', 'title', 'change'):
         val = (item.get(key) or '').strip()
@@ -175,7 +184,6 @@ def _action_sort_key(item):
     urg = (item.get('urgency') or '').strip().lower()
     return (
         1 if _is_watch(title) else 0,
-        0 if _DO_RE.match(title) else 1,
         _URGENCY_RANK.get(urg, 3),
         len(title),
     )
@@ -222,7 +230,8 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
         out = []
         for it in items or []:
             title = item_title(it)
-            if not title or is_shell_title(title):
+            if (not title or is_shell_title(title)
+                    or is_confused_title(title)):
                 continue
             if date_fn:
                 date = date_fn(it)
