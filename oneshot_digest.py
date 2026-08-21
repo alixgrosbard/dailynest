@@ -1803,8 +1803,7 @@ def apply_check_actions(parsed, flags):
             row['_check_relabelled'] = flag.get('reason') or 'wrong kid'
         elif action == 'undate':
             if _is_store_floor(row):
-                print('[check-rubric] undate skipped — store floor '
-                      f'{_item_title(row, "event") or _item_title(row, "action")!r}')
+                print('[check-rubric] undate skipped — store floor')
                 continue
             for key in ('date', 'deadline'):
                 if row.get(key):
@@ -1812,8 +1811,7 @@ def apply_check_actions(parsed, flags):
             row['_check_undated'] = flag.get('reason') or 'date not supported'
         elif action == 'fold':
             if _is_store_floor(row):
-                print('[check-rubric] fold skipped — store floor '
-                      f'{_item_title(row, "event") or _item_title(row, "action")!r}')
+                print('[check-rubric] fold skipped — store floor')
                 continue
             # The flagged row is the TWIN; `keep` names the survivor. The
             # twin routes to the Hidden footer through the normal hide
@@ -1826,8 +1824,7 @@ def apply_check_actions(parsed, flags):
             flag['_resolved'] = True
         elif action == 'hide':
             if _is_store_floor(row):
-                print('[check-rubric] hide skipped — store floor '
-                      f'{_item_title(row, "event") or _item_title(row, "action")!r}')
+                print('[check-rubric] hide skipped — store floor')
                 flag['_resolved'] = True
                 continue
             # Resolved onto this exact row so a same-title sibling is not
