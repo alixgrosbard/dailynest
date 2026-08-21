@@ -101,7 +101,7 @@ def test_betty_money_due_today_is_the_one_thing():
         actions=[BETTY_CANCEL],
         this_week=[{'title': 'Soccer practice', 'date': TODAY, 'child': 'Mary'}],
         today_iso=TODAY)
-    assert sentence.startswith('If you only do one thing today:')
+    assert sentence.startswith('One thing today:')
     assert 'Cancel KSD' in sentence
     _assert_not_lame(sentence)
 
@@ -124,7 +124,7 @@ def test_quiet_day_is_still_the_one_thing():
         actions=[{'task': 'Submit physical', 'deadline': '2026-08-20'}],
         this_week=[{'title': 'Chess lessons begin', 'date': '2026-09-10'}],
         today_iso=TODAY)
-    assert sentence == "Thursday's one thing: Submit physical."
+    assert sentence == 'One thing Thursday: Submit physical.'
     _assert_not_lame(sentence)
 
 
@@ -132,7 +132,7 @@ def test_tomorrow_is_named_tomorrow():
     sentence = dw.one_thing_sentence(
         actions=[{'task': 'Pack the green shirt', 'deadline': '2026-08-16'}],
         today_iso=TODAY)
-    assert sentence == "Tomorrow's one thing: Pack the green shirt."
+    assert sentence == 'One thing tomorrow: Pack the green shirt.'
     _assert_not_lame(sentence)
 
 
@@ -140,7 +140,7 @@ def test_far_date_uses_the_month_not_a_weekday():
     sentence = dw.one_thing_sentence(
         this_week=[{'title': 'Chess lessons begin', 'date': '2026-09-10'}],
         today_iso=TODAY)
-    assert sentence == 'The one thing coming: Chess lessons begin, Sep 10.'
+    assert sentence == 'One thing coming Sep 10: Chess lessons begin.'
     _assert_not_lame(sentence)
 
 
@@ -150,7 +150,7 @@ def test_same_weekday_next_week_is_the_date():
     sentence = dw.one_thing_sentence(
         this_week=[{'title': 'Soccer', 'date': '2026-08-22'}],
         today_iso=TODAY)
-    assert sentence == 'The one thing coming: Soccer, Aug 22.'
+    assert sentence == 'One thing coming Aug 22: Soccer.'
     _assert_not_lame(sentence)
 
 
@@ -165,7 +165,7 @@ def test_today_schedule_change_beats_a_later_to_do():
         actions=[{'task': 'Pay camp', 'deadline': '2026-08-22'}],
         schedule_changes=[{'change': 'Early dismissal at 1pm', 'date': TODAY}],
         today_iso=TODAY)
-    assert sentence.startswith('If you only do one thing today:')
+    assert sentence.startswith('One thing today:')
     assert 'Early dismissal' in sentence
 
 
@@ -199,7 +199,7 @@ def test_day_ahead_wrapper_is_not_the_one_thing():
             'child': 'Jack, Lucie',
         }],
         today_iso=friday)
-    assert sentence == 'If you only do one thing today: Tip camp staff.'
+    assert sentence == 'One thing today: Tip camp staff.'
     assert 'Day Ahead' not in sentence
     assert 'in session' not in sentence
     _assert_not_lame(sentence)
@@ -227,7 +227,7 @@ def test_alix_real_friday_rows_pick_the_tip():
              'date': friday, 'child': 'Lucie'},
         ],
         today_iso=friday)
-    assert sentence == 'If you only do one thing today: Tip camp staff.'
+    assert sentence == 'One thing today: Tip camp staff.'
 
 
 def test_green_out_morning_still_says_wear_green():
@@ -243,7 +243,7 @@ def test_green_out_morning_still_says_wear_green():
                     'date': thursday, 'child': 'Jack'}],
         today_iso=thursday)
     assert 'Green Out' in sentence
-    assert sentence.startswith('If you only do one thing today:')
+    assert sentence.startswith('One thing today:')
 
 
 def test_salvage_keeps_the_tip_and_drops_the_confirm():
@@ -364,7 +364,7 @@ def test_one_thing_renders_under_static_hero(tmp_path, monkeypatch):
         {'summary': 'Today looks like a quiet one. Enjoy the downtime!'},
         [], [BETTY_CANCEL], [], [])
     text = _strip(html)
-    assert text.startswith('If you only do one thing today:')
+    assert text.startswith('One thing today:')
     assert 'Cancel KSD' in text
     assert 'quiet' not in text.lower()
     assert 'Fraunces' in html
@@ -410,7 +410,7 @@ def test_full_2_0_letter_flag_off_has_no_new_copy(tmp_path):
         '_email_count': 47,
     }
     html = s._generate_html_v2(parsed, 47)
-    assert 'If you only do one thing today' not in html
+    assert 'One thing today' not in html
     assert 'We read 47 emails. ' not in html
     assert 'Your daily briefing' in html
 
@@ -428,7 +428,7 @@ def test_full_2_0_letter_flag_on_has_both(tmp_path, monkeypatch):
         '_email_count': 47,
     }
     html = s._generate_html_v2(parsed, 47)
-    assert 'If you only do one thing today' in html
+    assert 'One thing today' in html
     assert 'Cancel KSD' in html
     assert 'We read 47 emails. 1 needs you.' in html
     assert 'Your daily briefing' in html
@@ -454,6 +454,6 @@ def test_full_quiet_letter_still_names_the_one_thing(tmp_path, monkeypatch):
     opener = s._v2_narrative_html(
         parsed, [], parsed['action_items'], parsed['events'], [])
     text = html.unescape(_strip(opener))
-    assert text == "Thursday's one thing: Submit physical."
+    assert text == 'One thing Thursday: Submit physical.'
     _assert_not_lame(text)
     assert 'Nothing needs you' not in letter

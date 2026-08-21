@@ -365,7 +365,13 @@ def one_thing_sentence(actions=None, this_week=None, schedule_changes=None,
     """Plain customer sentence, or None. No em-dashes. No quiet claim
     over a today row (by construction: today rows use the first template).
     A morning with nothing due still gets THE one thing, pointed at the
-    next real day. We never pad with 'nothing needs you'."""
+    next real day. We never pad with 'nothing needs you'.
+
+    Founder 2026-08-21: 'why do we have to start with one thing to do
+    today' — we don't. The old 35-char preamble ('If you only do one
+    thing today:') buried the part she cares about. Lead with the
+    thing; keep just enough frame ('One thing') to carry the claim
+    that we prioritized for her."""
     pick = pick_one_thing(
         actions=actions, this_week=this_week,
         schedule_changes=schedule_changes, coming_up=coming_up,
@@ -376,15 +382,15 @@ def one_thing_sentence(actions=None, this_week=None, schedule_changes=None,
     if not title:
         return None
     if pick.get('today'):
-        return f'If you only do one thing today: {title}.'
+        return f'One thing today: {title}.'
     when = coming_when(today_iso, pick.get('date'))
     if when == 'tomorrow':
-        return f"Tomorrow's one thing: {title}."
+        return f'One thing tomorrow: {title}.'
     if when in _WEEKDAYS:
-        return f"{when}'s one thing: {title}."
+        return f'One thing {when}: {title}.'
     if when:
-        return f'The one thing coming: {title}, {when}.'
-    return f'The one thing coming: {title}.'
+        return f'One thing coming {when}: {title}.'
+    return f'One thing coming: {title}.'
 
 
 def receipt_sentence(email_count, need_you_count):
