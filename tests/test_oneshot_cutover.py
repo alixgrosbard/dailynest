@@ -1006,6 +1006,71 @@ def test_hidden_model_event_does_not_block_coming_up_seed():
     assert any('Thursdays' in t for t in titles)
 
 
+def test_title_flagged_cover_does_not_block_saved_homework():
+    """Josh retry 2026-08-21: 2.0 wrote the saved line, the check hid it
+    by title (no _check_hidden stamp), conserve skipped, preview strip
+    dropped it. Flags have to un-cover so the saved wording rides."""
+    long_task = (
+        "Reply to Erica with preferred start time for Friday "
+        "8/21 session (she's available 10:30AM–1:15PM as start times)"
+    )
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+    }
+    flags = [{'action': 'hide', 'title': long_task, 'kind': 'action'}]
+    out = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[{
+            'task': long_task,
+            'deadline': '2026-08-21',
+            'child_name': 'Benji',
+        }],
+        open_events=[],
+        as_of='2026-08-21',
+        flags=flags,
+    )
+    kept = [a for a in out['action_items']
+            if a.get('_conserved') and 'preferred start time' in a['task']]
+    assert kept
+    assert oneshot_digest._row_is_hidden(kept[0], 'action', flags) is False
+
+
+def test_title_flagged_cover_does_not_block_coming_up_seed():
+    """Grace 2026-08-21: a covering Coming Up / event line hid by title
+    must not block seeding the saved summer-camp end date."""
+    title = 'Summer Camps run through September 4'
+    parsed = {
+        'events': [{
+            'title': title,
+            'date': '2026-09-04',
+            'child': 'Riley',
+        }],
+        'coming_up': [],
+        'action_items': [],
+    }
+    flags = [{'action': 'hide', 'title': title, 'kind': 'event'}]
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed,
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-04',
+            'child_name': 'Riley',
+        }],
+        children=[{'name': 'Riley'}],
+        as_of='2026-08-21',
+        flags=flags,
+    )
+    titles = [e['title'] for e in out['coming_up']]
+    assert title in titles
+    seeded = [e for e in out['coming_up'] if e['title'] == title][0]
+    assert seeded.get('_from_store') is True
+
+
 def test_check_cannot_hide_conserved_homework():
     parsed = {
         'events': [],

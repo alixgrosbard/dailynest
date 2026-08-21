@@ -1211,11 +1211,21 @@ def _store_already_covers(stored, existing_titles):
     return False
 
 
-def _visible_titles(items, kind):
-    """Titles the letter will still show — hidden model rows do not count."""
+def _visible_titles(items, kind, flags=None):
+    """Titles the letter will still show — hidden model rows do not count.
+
+    Pass the check flags so a title-matched hide (no `_check_hidden`
+    stamp) does not count as coverage. That is how Josh's saved
+    Friday start-time to-do vanished on the 2026-08-21 retry: 2.0
+    wrote the same line, the check hid it, conserve skipped, the
+    preview strip dropped it.
+    """
     out = []
     for item in items or []:
-        if _row_marked_hidden(item):
+        if flags is not None:
+            if _row_is_hidden(item, kind, flags):
+                continue
+        elif _row_marked_hidden(item):
             continue
         title = _item_title(item, kind)
         if title:
@@ -1924,7 +1934,8 @@ def _conserve_is_catalog_noise(task):
     return False
 
 
-def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None):
+def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
+                             flags=None):
     """Carry still-true named-kid dates from the store into Coming Up.
 
     2.0 looks at two days of inbox. A form due that arrived last month
@@ -1943,7 +1954,11 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None):
     existing = []
     for item in list(parsed.get('events') or []) + list(
             parsed.get('coming_up') or []):
-        if _row_marked_hidden(item):
+        kind = 'event'
+        if flags is not None:
+            if _row_is_hidden(item, kind, flags):
+                continue
+        elif _row_marked_hidden(item):
             continue
         title = (item.get('title') or '').strip()
         if title:
@@ -2073,7 +2088,7 @@ def apply_congregation_adult(parsed):
 def conserve_open_items(parsed, open_actions=None, open_events=None,
                        as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
-                       children=None):
+                       children=None, flags=None):
     """Dumb net for homework. Open to-dos with a deadline in the next
     14 days (or no deadline) cannot vanish because today's call forgot
     them. Stored events are Remember candidates the model already
@@ -2087,8 +2102,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     conserved = list(parsed.get('_conserved') or [])
     as_of = as_of or datetime.now().strftime('%Y-%m-%d')
 
-    existing_event_titles = _visible_titles(events, 'event')
-    existing_action_titles = _visible_titles(actions, 'action')
+    existing_event_titles = _visible_titles(events, 'event', flags=flags)
+    existing_action_titles = _visible_titles(actions, 'action', flags=flags)
     registered = {(c.get('name') or '').strip().lower()
                   for c in (children or []) if c.get('name')}
 
@@ -2143,7 +2158,10 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         if phase_in:
             if any(_titles_match(title, _item_title(e, 'event'))
                    and (e.get('date') or '')[:10] == (date or '')[:10]
-                   for e in events if not _row_marked_hidden(e)):
+                   for e in events
+                   if not (
+                       _row_is_hidden(e, 'event', flags)
+                       if flags is not None else _row_marked_hidden(e))):
                 continue
         elif _store_already_covers(title, existing_event_titles):
             continue
@@ -2700,13 +2718,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
-        # The check may have hidden a short model line that blocked the
-        # saved homework. Copy the saved dated kid items back in now.
+        # The check may have hidden a covering model line that blocked
+        # the saved homework. Copy the saved dated kid items back in,
+        # ignoring rows the letter will not show.
         parsed = conserve_open_items(
             parsed, open_actions, open_events, as_of=today_iso,
-            children=children)
+            children=children, flags=hide_flags)
         parsed = seed_coming_up_from_store(
-            parsed, open_events, children=children, as_of=today_iso)
+            parsed, open_events, children=children, as_of=today_iso,
+            flags=hide_flags)
         parsed = _cap_action_items(parsed)
         # Same janitor as 1.0 look-and-fix, no second AI: strip a calm
         # opening over due-today money. Never parks a 2.0 send.
