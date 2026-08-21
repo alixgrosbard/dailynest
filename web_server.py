@@ -22189,11 +22189,16 @@ def admin_oneshot_preview():
                                   extraction run; labeled in the output)
                      &memory=1    run the Digest 2.0 engine (Remember + check
                                   + conserve). Still no DB writes, no send.
+                     &assurance=1 school-calendar intro preview. Never stamps.
+                                  No Claude / Gmail unless &memory=1.
+                                  Optional &today=YYYY-MM-DD (defaults today).
+                                  &render=1 with this flag returns the School
+                                  calendar HTML block only.
 
     Side effects: one Anthropic API call (real cost; FAILS while the API
-    spend cap is in place), one Gmail read of the window. No DB writes, no
-    email sent, no customer-facing surface. See
-    docs/ONESHOT_DIGEST_EXPERIMENT.md.
+    spend cap is in place), one Gmail read of the window — skipped on the
+    cheap &assurance=1 path. No DB writes, no email sent, no customer-facing
+    surface. See docs/ONESHOT_DIGEST_EXPERIMENT.md.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -22216,7 +22221,67 @@ def admin_oneshot_preview():
     user_id = user['id']
 
     import oneshot_digest
+    want_assurance = request.args.get('assurance', '') == '1'
+    want_render = request.args.get('render', '') == '1'
+    want_compare = request.args.get('compare', '') == '1'
     want_memory = request.args.get('memory', '') == '1'
+
+    # Cheap school-calendar preview: no Claude, no Gmail, never stamps.
+    # Preview ignores SCHOOL_CALENDAR_ASSURANCE and the school-has-started
+    # live gate so we can show Alix the sentence before first day.
+    if want_assurance and not want_memory and not want_compare:
+        import school_calendar as _sc
+        today_iso = (request.args.get('today') or '').strip()[:10]
+        if len(today_iso) != 10:
+            today_iso = datetime.now().strftime('%Y-%m-%d')
+        lines = _sc.assurance_lines(
+            db, user_id, today_iso, stamp=False, preview=True) or []
+        started_rows = []
+        try:
+            cals = db.list_school_calendars_for_user(user_id) or []
+        except Exception:
+            cals = []
+        for cal in cals:
+            started_rows.append({
+                'school': (cal.get('school_name')
+                           or cal.get('school_key') or ''),
+                'started': bool(_sc.school_has_started(
+                    db, cal.get('id'), today_iso)),
+            })
+        payload = {
+            'preview': True,
+            'stamped': False,
+            'user': target_email,
+            'today': today_iso,
+            'lines': lines,
+            'school_started': started_rows,
+            'assurance_flag': _sc.school_calendar_assurance_enabled(),
+        }
+        if want_render:
+            if not lines:
+                return (
+                    '<p style="font-family:Nunito,sans-serif;color:#1A1A1F;">'
+                    'No school-calendar sentence for this user on '
+                    + html.escape(today_iso) + '.</p>'
+                ), 200
+            body = ''.join(
+                '<p style="font-family:Nunito,sans-serif;font-weight:400;'
+                'font-size:15px;line-height:1.5;color:#1A1A1F;'
+                'margin:0 0 %spx 0;">%s</p>' % (
+                    8 if i < len(lines) - 1 else 0, html.escape(line))
+                for i, line in enumerate(lines)
+            )
+            return (
+                '<div style="margin:24px;max-width:560px;'
+                'background:#FDF8F3;padding:24px;border-radius:12px;">'
+                '<div style="font-family:Nunito,sans-serif;font-size:11px;'
+                'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+                'text-transform:uppercase;margin:0 0 8px 0;">'
+                'School calendar</div>'
+                f'{body}</div>'
+            ), 200
+        return jsonify(payload)
+
     if want_memory:
         result = oneshot_digest.run_oneshot_digest(
             db, user_id, days=days, persist=False)
@@ -22225,9 +22290,6 @@ def admin_oneshot_preview():
     if result.get('error'):
         return {'error': result['error'], 'user': target_email,
                 'days': days}, 502
-
-    want_render = request.args.get('render', '') == '1'
-    want_compare = request.args.get('compare', '') == '1'
 
     comparison = None
     if want_compare:
@@ -41708,11 +41770,13 @@ _KNOWN_FLAGS = (
     #     coverage ledger is green; flag retires when calendar setup
     #     is a real onboarding surface.
     #   SCHOOL_CALENDAR_ASSURANCE — the Gap D intro sentence itself
-    #     ("We've got X's calendar. N days off…"). Default OFF, not
-    #     chained to SPINE: dates can flow while this stays out of
-    #     mail and does not stamp school_calendar_announcements.
-    #     SUNSET: flip ON when the founder wants the intro; delete
-    #     the flag once that is the default.
+    #     ("We've got X's calendar…"). Default OFF, not chained to
+    #     SPINE. Dates still flow in Remember / Coming Up. Intro is
+    #     skipped and NOT stamped while held. Preview:
+    #     /admin/oneshot-preview&assurance=1 never stamps. Live also
+    #     waits until a stored first-day date is today or past
+    #     (NOW-only). SUNSET: flip ON when the founder wants the
+    #     intro in mail; delete once that is the default.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
