@@ -5,6 +5,8 @@
 > **Talk to Alix ELI5, and keep it short.** Lead with the answer. Plain words. No jargon unless she used it first. Also enforced by `.cursor/rules/voice.mdc`.
 >
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
+>
+> **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
 
 ## What DailyNest is
 
@@ -376,14 +378,14 @@ first.
 
 None of these is optional and none waits for a prompt. If a change touches the product, Cursor Tasks + Production Log are part of shipping it. Roadmap is part of closing the loop.
 
-Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`). Keep those two copies in sync.
+Also enforced for Cursor sessions by `.cursor/rules/notion-boards.mdc` (`alwaysApply: true`) and `AGENTS.md`. Keep those copies in sync.
 
 ### Cursor Tasks
 
 Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f2f9-9ec5-80d9-aa98-e9b886d68761`). Title property is `Name`. Search before creating — update the existing row.
 
 **When to write / flip:**
-- Start of work → Column `In progress`, Status `In progress`, PR in `Link` once it exists.
+- Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, PR in `Link` once it exists. Name it in words Alix would say.
 - Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship please`, Please do `Ship it`.
 - Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`, Please do `Nothing yet`.
 
@@ -405,17 +407,19 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 **What does NOT need an entry:**
 - Pure docs commits (CLAUDE.md edits, README tweaks)
 - Whitespace / formatting / rename-only changes
-- WIP commits on a feature branch that aren't yet merged to `main`
+- A feature-branch draft that has **not** merged and is **not** live
 - Memory file updates in `~/.claude/.../memory/`
 
+WIP on a branch is not a skip once it merges or goes live. Write the row that same day. That is how PRs 42 and 43 shipped with no row.
+
 **Required fields per row:**
-- `What` — concise descriptive title (the user reads these in a table view, so lead with the noun)
+- `What` — title Alix can read in the table. Words you’d say to a friend. No flag names. No file paths.
 - `date:Date:start` — today (ISO `YYYY-MM-DD`)
 - `Type` — per above
 - `Status` — `Shipped` (deployed + working) / `Verifying` (deployed, watching) / `Verified` (confirmed in prod) / `Reverted` / `Insight`
 - `Commit` — git SHA(s); concat with ` + ` if multiple
 - `Theme` — JSON array, one or more of `["Discovery mechanism", "Classification", "Routing", "Data model", "Scheduler", "Onboarding", "Admin tools", "Methodology", "Dedup"]`
-- `AI Summary` — 1-2 sentences on WHY + WHAT (not how)
+- `AI Summary` — 1-2 sentences, plain English: why it matters, what a parent would notice, what is still not done. Not how. No flag names.
 - `Needs verification` — `__YES__` if you want to come back to this, otherwise `__NO__`
 
 **Optional but encouraged: `Recurrence check`**
