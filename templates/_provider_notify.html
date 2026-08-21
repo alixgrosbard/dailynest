@@ -66,7 +66,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="source" value="provider_notify">
         <div class="dn-provider-notify-row">
-            <input type="email" name="email" required maxlength="254"
+            <input type="email" name="notify_email" required maxlength="254"
                    placeholder="you@example.com" aria-label="Your email">
             <button type="submit">Notify me</button>
         </div>
@@ -82,7 +82,7 @@
         var form = e.target;
         if (!form || !form.classList || !form.classList.contains('dn-provider-notify-form')) return;
         e.preventDefault();
-        var emailInput = form.querySelector('input[name="email"]');
+        var emailInput = form.querySelector('input[name="notify_email"]');
         var csrfInput = form.querySelector('input[name="csrf_token"]');
         var ok = form.querySelector('.dn-provider-notify-ok');
         var err = form.querySelector('.dn-provider-notify-err');

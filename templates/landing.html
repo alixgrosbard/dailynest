@@ -1703,10 +1703,9 @@
     function priceFor(tier, cadence) {
         // Household branches removed 2026-07-29 with the tier itself.
         if (PROMO_ACTIVE) {
-            // Annual is $119/yr ($9.99/mo billed annually). Monthly is $14.
-            // Savings copy is vs the other plan ($14 x 12 = $168 vs $119
-            // = $49), Annual tab only. Struck list prices ($20/$24) are
-            // not the real alternative.
+            // Annual is $119/yr billed annually. Monthly is $14.
+            // Savings copy is vs the other plan, Annual tab only.
+            // Struck list prices are not the real alternative.
             if (cadence === 'monthly') {
                 return {amt: '$14', was: '', cad: 'Billed monthly. Cancel anytime.',
                        save: ''};

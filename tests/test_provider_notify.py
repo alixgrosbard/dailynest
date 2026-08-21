@@ -7,11 +7,18 @@ pre-launch waitlist confirmation ("as soon as DailyNest is ready").
 """
 import re
 
+import pytest
+
 from database import Database
 
 
 NOTIFY_LEAD = "Not on Gmail? Get notified when we support your provider."
 THANKS = "We'll email you when we support other inboxes."
+
+
+@pytest.fixture(autouse=True)
+def _session_cookie_on_localhost(app, monkeypatch):
+    monkeypatch.setitem(app.config, 'SESSION_COOKIE_DOMAIN', None)
 
 
 def _csrf_from(html):

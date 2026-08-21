@@ -2630,7 +2630,7 @@ def waitlist_signup():
         if not _csrf_token_valid(submitted_token):
             flash('Your session expired. Please try again.', 'error')
             return redirect(url_for('index'))
-        email = (request.form.get('email') or '').strip().lower()
+        email = (request.form.get('email') or request.form.get('notify_email') or '').strip().lower()
         source = (request.form.get('source') or 'main_site').strip()
 
     source = (source or 'unknown')[:80]
