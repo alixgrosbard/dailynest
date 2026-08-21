@@ -41801,7 +41801,7 @@ _KNOWN_FLAGS = (
     ('ADAPTIVE_COMING_UP_ENABLED', 'bool', None),
     #   ONE_THING_ENABLED / RECEIPT_LINE_ENABLED (2026-08-21) — worth-$240
     #     bets 1 and 2. Digest 2.0 only. Default OFF. Allowlist is Alix +
-    #     Jordan + Becky; env ONE_THING_ACCOUNTS / RECEIPT_LINE_ACCOUNTS
+    #     Jordan + Becky + Lauren; env ONE_THING_ACCOUNTS / RECEIPT_LINE_ACCOUNTS
     #     may only narrow. Hero stays "Your daily briefing." The one
     #     thing is a grounded sentence from rows that will render (today
     #     action wins; Betty floor: never a quiet line over a today

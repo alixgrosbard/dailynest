@@ -9,7 +9,7 @@ that will actually render — never from a model guess.
                          quiet days (the quiet-only proof line already
                          exists; this is the busy-day version).
 
-Allowlist is Alix + two friendlies (Jordan, Becky). Env
+Allowlist is Alix + three friendlies (Jordan, Becky, Lauren). Env
 ONE_THING_ACCOUNTS / RECEIPT_LINE_ACCOUNTS may only NARROW.
 
 Sunset: retire once ON two clean test weeks on the allowlist with no
@@ -35,6 +35,7 @@ TEST_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
     'jpkafenbaum@gmail.com',
     'beckykatzdavis@gmail.com',
+    'lcfreeman@gmail.com',
 })
 
 TITLE_CAP = 90

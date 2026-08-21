@@ -68,6 +68,7 @@ def test_flag_on_allowlist_only(monkeypatch):
     assert dw.one_thing_enabled_for(FOUNDER) is True
     assert dw.one_thing_enabled_for(JORDAN) is True
     assert dw.one_thing_enabled_for('beckykatzdavis@gmail.com') is True
+    assert dw.one_thing_enabled_for('lcfreeman@gmail.com') is True
     assert dw.one_thing_enabled_for(STRANGER) is False
     assert dw.receipt_line_enabled_for(STRANGER) is False
 
