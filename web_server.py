@@ -41832,6 +41832,22 @@ _KNOWN_FLAGS = (
     #     founder weeks with no "where did soccer go" reports, then widen
     #     off the founder frozenset, then make this the only 2.0 path.
     ('ADAPTIVE_COMING_UP_ENABLED', 'bool', None),
+    #   ONE_THING_ENABLED / RECEIPT_LINE_ENABLED (2026-08-21) — worth-$240
+    #     bets 1 and 2. Digest 2.0 only. Default OFF. Allowlist is Alix +
+    #     Jordan + Becky + Lauren; env ONE_THING_ACCOUNTS / RECEIPT_LINE_ACCOUNTS
+    #     may only narrow. Hero stays "Your daily briefing." The one
+    #     thing is a grounded sentence from rows that will render (today
+    #     action wins; Betty floor: never a quiet line over a today
+    #     deadline). A morning with nothing due still gets the one thing
+    #     pointed at the next real day (Thursday's / Tomorrow's / coming
+    #     Sep 10). Never "nothing needs you." Receipt is "We read N
+    #     emails. M need you." on busy AND quiet days (the quiet-only
+    #     proof line is unchanged when this is off). OFF = byte-identical. SUNSET: retire once ON two
+    #     clean test weeks with no wrong one-thing, then widen off the
+    #     frozenset. Flags stay independent so the receipt can go wider
+    #     while the one thing stays on the test list.
+    ('ONE_THING_ENABLED', 'bool', None),
+    ('RECEIPT_LINE_ENABLED', 'bool', None),
     #   RETRO_CLEANUP_ON_BOOT — one-shot boot task (web_server._start_scheduler
     #     daemon thread): recoverably hides the junk minted during the
     #     2026-08-12 spend-cap outage (retro_cleanup.run, hidden_reason
