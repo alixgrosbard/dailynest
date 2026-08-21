@@ -1200,7 +1200,9 @@ def _visible_floor_has_store(items, kind, stored, flags=None):
 
     Conserved undated to-dos and enrolled events display a shortened
     title. A later conserve pass that only compared the full store
-    wording would miss that shortening and paste a twin.
+    wording would miss that shortening and paste a twin. When the row
+    has `_store_title`, that stamp is identity — two long lines can
+    share a shorten prefix and both still have to ride.
     """
     want = (stored or '').strip().lower()
     if not want:
@@ -1215,8 +1217,12 @@ def _visible_floor_has_store(items, kind, stored, flags=None):
         elif _row_marked_hidden(item):
             continue
         stamped = (item.get('_store_title') or '').strip().lower()
-        if stamped == want:
-            return True
+        if stamped:
+            # The shortened display is not identity: two long saved
+            # lines can share a natural-break prefix.
+            if stamped == want:
+                return True
+            continue
         shown = (_item_title(item, kind) or '').strip().lower()
         if shown == want or (short and shown == short):
             return True

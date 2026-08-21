@@ -1203,6 +1203,37 @@ def test_second_conserve_does_not_duplicate_shortened_undated():
     assert len(parsed['action_items']) == n1
 
 
+def test_shared_shorten_prefix_does_not_drop_second_homework():
+    """Two long saved to-dos can cut at the same comma. The stamp is
+    the original wording, so the second one still rides."""
+    prefix = 'Please reply to Erica this Friday morning'
+    a = (prefix + ", then upload Benji's immunization card from "
+         "Tuesday's visit at the pediatrician office downtown")
+    b = (prefix + ", then confirm the bus waiver with the front office "
+         "and send a signed copy home today")
+    assert oneshot_digest._shorten_oneshot_line(a) == prefix
+    assert oneshot_digest._shorten_oneshot_line(b) == prefix
+    parsed = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': a, 'deadline': None, 'child_name': 'Benji'},
+            {'task': b, 'deadline': None, 'child_name': 'Benji'},
+        ],
+        open_events=[], as_of='2026-08-21')
+    stamps = {row.get('_store_title') for row in parsed['action_items']}
+    assert a in stamps and b in stamps
+    parsed = oneshot_digest.conserve_open_items(
+        parsed,
+        open_actions=[
+            {'task': a, 'deadline': None, 'child_name': 'Benji'},
+            {'task': b, 'deadline': None, 'child_name': 'Benji'},
+        ],
+        open_events=[], as_of='2026-08-21')
+    stamps = {row.get('_store_title') for row in parsed['action_items']}
+    assert a in stamps and b in stamps
+    assert len(parsed['action_items']) == 2
+
+
 def test_second_conserve_does_not_duplicate_enrolled_event():
     title = (
         "Mason's after-school multi-sport program at the gym every "
