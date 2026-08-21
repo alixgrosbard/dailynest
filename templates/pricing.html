@@ -152,7 +152,9 @@
         <li>Sitters and grandparents included at no extra cost</li>
     </ul>
     <a href="{{ signup_cta_url }}" id="lp-card-cta" class="cta">Start your 30-day free trial</a>
-    <div class="micro">{% if card_free_on %}30 days free. Cancel anytime.{% else %}30 days free. Card required. You won't be charged until the trial ends.{% endif %}</div>
+    {# trial_card_experiment_on: "Card required" comes off during the
+       trial_card_required 50/50 test so both arms see the same promise. #}
+    <div class="micro">{% if trial_card_experiment_on or card_free_on %}30 days free. Cancel anytime.{% else %}30 days free. Card required. You won't be charged until the trial ends.{% endif %}</div>
 </div>
 
 <p style="text-align: center; font-size: 14px; color: var(--text-mute); margin: 8px 0 40px;">

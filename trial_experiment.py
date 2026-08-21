@@ -1,0 +1,184 @@
+"""trial_card_required — the card-before-trial 50/50 experiment (2026-08-21).
+
+WHY (founder, paid search): Google Search sends ~50 clicks/day and almost no
+trials. Hypothesis: asking for a credit card on top of Gmail OAuth kills cold
+traffic. The card stays IF it produces more paid subscribers — that is the
+question this experiment answers. Site-side split, never two ad campaigns.
+
+THE SPLIT. After Google auth succeeds (or after the in-app magic-link Gmail
+connect), a NEW account is assigned one of two arms by a stable hash of its
+user id, so the same human always lands in the same arm:
+
+  card    — today's flow, unchanged. Card collected at Stripe Checkout /
+            /billing/setup-required before the trial is active. No charge
+            until day 30.
+  no_card — payment collection is skipped. The 30-day trial runs on
+            users.trial_ends_at alone (stamped at signup, same as the
+            card-free trial). The card is asked for on day 30, when the
+            billing gate + entitlement gate wall an expired no-card trial.
+            Nobody is charged early: the add-card checkout pins Stripe's
+            trial_end to the existing clock (billing._trial_end_timestamp).
+
+The arm persists on users.trial_card_arm and, once a Stripe customer exists,
+as customer metadata trial_card_required=card|no_card. Funnel timestamps
+(assigned / gmail_connected / trial_started / card_collected / canceled /
+paid) live in trial_experiment_log; /admin/trial-experiment counts them by
+arm. NO auto-winner — the founder reads the numbers and decides.
+
+KILL SWITCH: TRIAL_CARD_EXPERIMENT_ENABLED (default OFF, read at call time).
+OFF = nobody is assigned, every stored no_card arm stops being honored, and
+every new user is on today's card-first flow — a Render env flip, no deploy.
+Stored arms and the log survive the flip so the data is not lost.
+
+FLIP PRECONDITION (same as CARD_FREE_TRIAL_ENABLED, enforced softly at the
+onboarding call site): ENTITLEMENT_ENFORCEMENT_ENABLED must be ON, or a
+no_card trial that lapses keeps receiving digests forever, free.
+
+SUNSET: this is an experiment, not a feature. Retire when the founder picks
+a winner: either delete the flag and the no_card branch (card wins) or make
+no-card-first the only signup path (no_card wins). Either way the log table
+stays as the record of the test.
+"""
+
+import hashlib
+import os
+
+EXPERIMENT_NAME = 'trial_card_required'
+ARM_CARD = 'card'
+ARM_NO_CARD = 'no_card'
+
+
+def experiment_enabled() -> bool:
+    """TRIAL_CARD_EXPERIMENT_ENABLED — default OFF, read at call time.
+
+    This is both the launch flag and the kill switch: unset/0 forces every
+    new signup onto today's card-first flow and stops honoring stored
+    no_card arms, without a deploy.
+    """
+    return (os.environ.get('TRIAL_CARD_EXPERIMENT_ENABLED') or '') \
+        .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def arm_for_user_id(user_id) -> str:
+    """Deterministic 50/50: stable hash of the user id, salted with the
+    experiment name so a future experiment on the same ids reshuffles.
+    The same human (same account) always gets the same arm."""
+    digest = hashlib.sha256(
+        f'{EXPERIMENT_NAME}:{user_id}'.encode('utf-8')).hexdigest()
+    return ARM_NO_CARD if int(digest, 16) % 2 else ARM_CARD
+
+
+def stored_arm(user):
+    """The persisted arm on the user row, or None."""
+    if not user:
+        return None
+    arm = (user.get('trial_card_arm') or '').strip().lower()
+    return arm if arm in (ARM_CARD, ARM_NO_CARD) else None
+
+
+def in_experiment(user) -> bool:
+    """True once an arm is persisted. Deliberately NOT gated on the kill
+    switch: a subject stays a subject for MEASUREMENT (their funnel rows
+    keep filling in) even if the switch is flipped mid-test. Only
+    BEHAVIOR (user_skips_card) obeys the switch."""
+    return stored_arm(user) is not None
+
+
+def user_skips_card(user) -> bool:
+    """Does this user take the no-card path right now?
+
+    Kill switch wins: with TRIAL_CARD_EXPERIMENT_ENABLED off this returns
+    False for everyone — including already-assigned no_card users, who then
+    hit today's card wall (that IS "force everyone back to card")."""
+    return experiment_enabled() and stored_arm(user) == ARM_NO_CARD
+
+
+def assign_on_gmail_connect(db, user_id):
+    """Assign an arm at the Gmail-connect moment. Returns the arm or None.
+
+    Called right after tokens are stored, from:
+      - auth.handle_oauth_callback (new + adopted accounts), and
+      - auth._handle_connect_callback (the in-app magic-link connect).
+
+    Eligibility is the guard, not the call site: an existing arm is sticky
+    (never reshuffled), a Stripe customer or grandfathered account is a
+    customer not a subject, and while the kill switch is off nobody new
+    enters. gmail_connected_at is stamped either way for subjects, because
+    a no_card user can reconnect Gmail later without re-entering.
+
+    Never raises — assignment must not be able to break a login.
+    """
+    try:
+        user = db.get_user(user_id)
+        if not user:
+            return None
+        existing = stored_arm(user)
+        if existing:
+            # Sticky. Just make sure the connect moment is on the log.
+            db.mark_trial_experiment_event(user_id, 'gmail_connected_at')
+            return existing
+        if not experiment_enabled():
+            return None
+        if user.get('grandfathered') or user.get('stripe_customer_id'):
+            return None
+        arm = arm_for_user_id(user_id)
+        db.set_trial_card_arm(user_id, arm)
+        print(f"[TrialExperiment] assigned user={user_id} arm={arm}")
+        return arm
+    except Exception as e:                            # noqa: BLE001
+        print(f"[TrialExperiment] assignment failed (non-fatal) "
+              f"user={user_id}: {e}")
+        return None
+
+
+def stamp_stripe_customer(customer_id, arm) -> bool:
+    """Write trial_card_required=<arm> onto the Stripe customer's metadata.
+
+    Called wherever a Stripe customer first gets linked to a user (the
+    /billing/success sync link and the checkout.session.completed webhook).
+    Idempotent — Customer.modify merges the one key. Best-effort: a Stripe
+    hiccup must never break the checkout return or the webhook."""
+    if not customer_id or arm not in (ARM_CARD, ARM_NO_CARD):
+        return False
+    try:
+        import stripe
+        stripe.Customer.modify(
+            customer_id, metadata={EXPERIMENT_NAME: arm})
+        print(f"[TrialExperiment] stamped customer={customer_id} "
+              f"{EXPERIMENT_NAME}={arm}")
+        return True
+    except Exception as e:                            # noqa: BLE001
+        print(f"[TrialExperiment] customer metadata stamp failed "
+              f"(non-fatal) customer={customer_id}: {e}")
+        return False
+
+
+def record_trial_started(db, user) -> bool:
+    """Stamp trial_started_at once. Returns True only on the FIRST stamp.
+
+    That once-only return is what keeps the Google Ads trial-start
+    conversion at exactly one per subject: the card arm stamps at
+    /billing/success, the no_card arm stamps at the no-card finalize (or
+    the post-onboarding magic-link connect), and a no_card user adding a
+    card on day 28 gets False here so /billing/success cannot re-fire."""
+    try:
+        if not in_experiment(user):
+            return False
+        return bool(db.mark_trial_experiment_event(
+            user['id'], 'trial_started_at'))
+    except Exception as e:                            # noqa: BLE001
+        print(f"[TrialExperiment] trial_started stamp failed (non-fatal): {e}")
+        return False
+
+
+def record_event(db, user, field) -> bool:
+    """Stamp one funnel timestamp (card_collected_at / canceled_at /
+    paid_at / gmail_connected_at) for an experiment subject. Idempotent,
+    never raises."""
+    try:
+        if not in_experiment(user):
+            return False
+        return bool(db.mark_trial_experiment_event(user['id'], field))
+    except Exception as e:                            # noqa: BLE001
+        print(f"[TrialExperiment] {field} stamp failed (non-fatal): {e}")
+        return False

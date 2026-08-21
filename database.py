@@ -1659,6 +1659,30 @@ class Database:
                 )
             """)
 
+            # trial_card_required experiment (2026-08-21). The arm rides the
+            # user row (spec: "persist the arm on the user record"); the
+            # funnel timestamps ride their own one-row-per-subject log so
+            # the admin readout is one GROUP BY, not six user-table scans.
+            # See trial_experiment.py.
+            try:
+                cursor.execute(
+                    "ALTER TABLE users ADD COLUMN trial_card_arm TEXT")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS trial_experiment_log (
+                    user_id TEXT PRIMARY KEY,
+                    experiment TEXT NOT NULL DEFAULT 'trial_card_required',
+                    arm TEXT NOT NULL,
+                    assigned_at TIMESTAMP,
+                    gmail_connected_at TIMESTAMP,
+                    trial_started_at TIMESTAMP,
+                    card_collected_at TIMESTAMP,
+                    canceled_at TIMESTAMP,
+                    paid_at TIMESTAMP
+                )
+            """)
+
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
             # require a credit card at signup; everyone who signed up under
@@ -5815,6 +5839,99 @@ class Database:
             cursor.execute("SELECT * FROM users WHERE stripe_customer_id = ?", (stripe_customer_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    # ============ TRIAL CARD EXPERIMENT (trial_card_required) ============
+
+    # The one-row-per-subject funnel log. Every write below is idempotent
+    # and once-only on purpose: mark_trial_experiment_event's "did this
+    # write actually land" return is what keeps the Google Ads trial-start
+    # conversion at exactly one per subject. See trial_experiment.py.
+
+    _TRIAL_EXPERIMENT_FIELDS = (
+        'gmail_connected_at', 'trial_started_at', 'card_collected_at',
+        'canceled_at', 'paid_at',
+    )
+
+    def set_trial_card_arm(self, user_id: str, arm: str) -> bool:
+        """Persist the arm on the user row + open the funnel log row.
+
+        Sticky by construction: the UPDATE only lands on a NULL/empty
+        trial_card_arm, and the log INSERT is OR IGNORE, so a re-assign
+        attempt (double callback, replayed OAuth) can never flip anyone.
+        assigned_at and gmail_connected_at are the same moment — the arm is
+        assigned right after Google auth / the magic-link connect succeeds.
+        """
+        if arm not in ('card', 'no_card'):
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET trial_card_arm = ? WHERE id = ? "
+                "AND (trial_card_arm IS NULL OR trial_card_arm = '')",
+                (arm, user_id),
+            )
+            stuck = cursor.rowcount > 0
+            if stuck:
+                cursor.execute(
+                    """INSERT OR IGNORE INTO trial_experiment_log
+                       (user_id, experiment, arm, assigned_at,
+                        gmail_connected_at)
+                       VALUES (?, 'trial_card_required', ?,
+                               CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                    (user_id, arm),
+                )
+            return stuck
+
+    def mark_trial_experiment_event(self, user_id: str, field: str) -> bool:
+        """Stamp one funnel timestamp, once. True only when THIS call set it.
+
+        The WHERE field IS NULL guard is the atomic once-only claim; a
+        second stamp (webhook retry, page refresh, day-28 card add after
+        the trial already started) returns False and changes nothing.
+        """
+        if field not in self._TRIAL_EXPERIMENT_FIELDS:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE trial_experiment_log SET {field} = CURRENT_TIMESTAMP "
+                f"WHERE user_id = ? AND {field} IS NULL",
+                (user_id,),
+            )
+            return cursor.rowcount > 0
+
+    def get_trial_experiment_log(self, user_id: str) -> Optional[Dict]:
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM trial_experiment_log WHERE user_id = ?",
+                (user_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_trial_experiment_funnel(self) -> List[Dict]:
+        """Counts by arm for the admin readout: assigned, gmail_connected,
+        trial_started, card_collected, paid, canceled. Read-only; no
+        auto-winner logic lives anywhere."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT arm,
+                       COUNT(*) AS assigned,
+                       COUNT(gmail_connected_at) AS gmail_connected,
+                       COUNT(trial_started_at) AS trial_started,
+                       COUNT(card_collected_at) AS card_collected,
+                       COUNT(paid_at) AS paid,
+                       COUNT(canceled_at) AS canceled
+                FROM trial_experiment_log
+                WHERE experiment = 'trial_card_required'
+                GROUP BY arm
+                ORDER BY arm
+            """)
+            return [dict(r) for r in cursor.fetchall()]
 
     # ============ TOKEN MANAGEMENT ============
 

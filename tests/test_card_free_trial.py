@@ -38,16 +38,18 @@ class TestFlagDefaultsOff:
 # also read by the _inject_card_free context processor (which sits earlier in
 # the file and drives the customer-facing copy), so `.index('card_free_trial_
 # enabled()')` silently slid onto that instead and these tests started asserting
-# about the wrong function. `if card_free_trial_enabled():` is unique to the
-# onboarding route.
-_ROUTE_ANCHOR = 'if card_free_trial_enabled():'
+# about the wrong function. The `if card_free_trial_enabled()` condition is
+# unique to the onboarding route (since 2026-08-21 the same branch also serves
+# the trial_card_required no_card arm, so the condition continues `or trial_
+# experiment.user_skips_card(user)` — anchor on the stable prefix).
+_ROUTE_ANCHOR = 'if card_free_trial_enabled()'
 
 
 class TestOnboardingBranch:
     def test_no_card_branch_exists_and_skips_stripe(self):
         src = _read('web_server.py')
         i = src.index(_ROUTE_ANCHOR)
-        window = src[i:i + 1800]
+        window = src[i:i + 2600]
         assert '_fire_first_digest_async' in window, \
             'the no-card path must still fire the first digest'
         assert "redirect(url_for('dashboard', first_digest='1'))" in window, \
@@ -55,13 +57,22 @@ class TestOnboardingBranch:
         # The Stripe call must come AFTER the branch, not inside it.
         assert 'create_checkout_session' not in window.split('return redirect')[0]
 
+    def test_the_branch_also_serves_the_experiment_no_card_arm(self):
+        """trial_card_required (2026-08-21): the no_card arm IS the card-free
+        trial, scoped to half of new signups. One branch, not a second copy
+        of the finalize that could drift."""
+        src = _read('web_server.py')
+        i = src.index(_ROUTE_ANCHOR)
+        head = src[i:i + 120]
+        assert 'trial_experiment.user_skips_card(user)' in head
+
     def test_the_branch_checks_the_entitlement_precondition(self):
-        """With CARD_FREE_TRIAL on and the entitlement gate off, every no-card
+        """With a no-card path on and the entitlement gate off, every no-card
         signup receives digests forever, free. The route must at least warn
         loudly per signup rather than leak silently."""
         src = _read('web_server.py')
         i = src.index(_ROUTE_ANCHOR)
-        window = src[i:i + 1800]
+        window = src[i:i + 2600]
         assert 'enforcement_enabled()' in window
         assert 'WARNING' in window
 

@@ -175,20 +175,26 @@ class TestPricingPage:
 
 
 class TestAdsConversionsStayOnSuccess:
-    def test_purchase_is_still_only_queued_from_billing_success(self):
+    def test_purchase_fires_on_trial_start_never_on_gmail_connect(self):
+        """trial_card_required experiment (2026-08-21): purchase = "a trial
+        actually started", both arms, once per subject (atomic
+        trial_started_at claim). The line that must never move: a bare
+        Gmail connect is a LEAD, not a purchase — optimizing Search on
+        "she connected Gmail" would train ads on people who never started
+        a trial."""
         root = os.path.join(os.path.dirname(__file__), '..')
         with open(os.path.join(root, 'web_server.py'), encoding='utf-8') as fh:
             src = fh.read()
-        assert src.count("_queue_gads_event('purchase')") == 1
         assert "_queue_gads_event('purchase')" in src.split(
-            "def billing_success")[1].split("def billing_setup_required")[0]
-        # Gmail connect is a lead, not a purchase. Optimizing Search on
-        # "she connected Gmail" would train ads on people who never put
-        # a card down.
+            "def billing_success")[1].split("def billing_index")[0]
+        # The new-user OAuth landing (Gmail just connected, no trial yet)
+        # still fires lead only.
         oauth = src.split("elif result['is_new_user']:")[1].split(
             "elif not result['onboarding_complete']:")[0]
         assert "_queue_gads_event('lead')" in oauth
         assert "_queue_gads_event('purchase')" not in oauth
+        # Per-site claim gating is pinned in
+        # test_google_ads_tag.py::TestCallSites.
 
 
 class TestAdLandings:

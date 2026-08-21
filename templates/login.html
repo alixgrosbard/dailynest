@@ -177,8 +177,11 @@
            The July 30 "never mention card status on this screen" rule is
            lifted here on purpose. Gate on card_free_on so a card-free
            flip cannot lie. #}
+        {# trial_card_experiment_on: during the trial_card_required 50/50
+           test the card line comes off — half of new signups never meet a
+           card form, so promising one here would poison the no_card arm. #}
         <div style="font-size: 13px; color: var(--text-secondary); margin-top: 20px; line-height: 1.5;">
-            {% if card_free_on %}
+            {% if trial_card_experiment_on or card_free_on %}
             30 days free.
             {% else %}
             30 days free. Card required. You won't be charged until the trial ends.

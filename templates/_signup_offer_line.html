@@ -9,8 +9,16 @@
    does not think $9.99 is the monthly price. Those numbers are the
    back-to-school sale, not the regular price ($20/mo billed annually
    or $24/mo), so the sale line has to say until Sept 15. After the
-   cutoff this include already falls back to the regular line. #}
-{%- if card_free_on -%}
+   cutoff this include already falls back to the regular line.
+
+   trial_card_experiment_on (trial_card_required 50/50 test, 2026-08-21):
+   while the test runs, "Card required" comes off so both arms see the
+   same promise — the card arm still meets the card form after Gmail.
+   Sentence is the founder's, verbatim. Falls back to the regular
+   no-card-mention line if the test outlives the promo. #}
+{%- if trial_card_experiment_on -%}
+{%- if back_to_school_promo_on -%}30 days free. Then $9.99/mo or $119/year.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
+{%- elif card_free_on -%}
 {%- if back_to_school_promo_on -%}30 days free. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
 {%- else -%}
 {%- if back_to_school_promo_on -%}30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Card required. Then $20/mo billed annually.{%- endif -%}

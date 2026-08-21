@@ -206,17 +206,21 @@ class TestScheduleScreenAgreesWithItsOwnHandler:
         """The template's two branches are only correct because the route has
         two exits. If one ever goes, this file should fail."""
         src = _read('web_server.py')
-        i = src.index('if card_free_trial_enabled():')
-        window = src[i:i + 1800]
+        # Anchor prefix only: since 2026-08-21 the condition continues with
+        # `or trial_experiment.user_skips_card(user)` (the trial_card_required
+        # no_card arm shares this branch), and the branch grew a conversion
+        # stamp, so the windows widened with it.
+        i = src.index('if card_free_trial_enabled()')
+        window = src[i:i + 2600]
         assert "redirect(url_for('dashboard', first_digest='1'))" in window
-        assert 'create_checkout_session' in src[i + 1800:i + 4000]
+        assert 'create_checkout_session' in src[i + 2600:i + 5000]
 
     def test_the_first_digest_fires_before_stripe_either_way(self):
         """The fact that makes "Your first briefing is already on its way"
         true on /billing/setup-required. It is called unconditionally, outside
         both the card-free branch and the grandfathered branch."""
         src = _read('web_server.py')
-        i = src.index('if card_free_trial_enabled():')
+        i = src.index('if card_free_trial_enabled()')
         before = src[:i]
         j = before.rindex('_fire_first_digest_async(user_id)')
         between = before[j:]

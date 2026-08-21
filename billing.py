@@ -626,6 +626,24 @@ def _on_checkout_completed(session):
         print(f"[Billing] Linked customer {customer_id} to user {user_id}")
         _maybe_grant_referral_reward(db, user_id, subscription_id)
 
+        # trial_card_required experiment: the webhook is the reliable place
+        # to stamp the arm onto the Stripe customer (the browser may never
+        # come back to /billing/success). card_collected_at too — a card
+        # exists the moment checkout completes. Deliberately NOT
+        # trial_started_at: that claim must stay with the browser-return
+        # path, where the Google Ads conversion can actually fire; a webhook
+        # racing ahead of the redirect would eat the conversion.
+        try:
+            import trial_experiment
+            _exp_user = db.get_user(user_id)
+            if trial_experiment.in_experiment(_exp_user):
+                trial_experiment.record_event(db, _exp_user,
+                                              'card_collected_at')
+                trial_experiment.stamp_stripe_customer(
+                    customer_id, trial_experiment.stored_arm(_exp_user))
+        except Exception as e:
+            print(f"[Billing] experiment checkout stamp skipped: {e}")
+
         # Meta CAPI: server-side StartTrial, deduped against the browser
         # pixel via the shared checkout session id as event_id. Dark unless
         # META_CAPI_ACCESS_TOKEN is set; never raises into the webhook.
@@ -712,6 +730,16 @@ def _on_subscription_updated(subscription, previous_attributes=None):
         except Exception as e:
             print(f"[Billing] CAPI Subscribe skipped: {e}")
 
+        # trial_card_required experiment: trialing -> active is the moment
+        # money actually moves, i.e. paid_at — the number the whole test is
+        # judged on. Once-only via the atomic claim; never raises.
+        try:
+            import trial_experiment
+            if user:
+                trial_experiment.record_event(db, user, 'paid_at')
+        except Exception as e:
+            print(f"[Billing] experiment paid_at stamp skipped: {e}")
+
     print(f'[Billing] Subscription updated: customer={customer_id}, status={status}')
 
 
@@ -740,6 +768,13 @@ def _on_subscription_cancelled(subscription):
         on_subscription_cancelled(db, user, subscription)
     except Exception as e:
         print(f'[Billing] lifecycle cancel email failed (non-fatal): {e}')
+
+    # trial_card_required experiment: canceled_at, once. Never raises.
+    try:
+        import trial_experiment
+        trial_experiment.record_event(db, user, 'canceled_at')
+    except Exception as e:
+        print(f'[Billing] experiment canceled_at stamp skipped: {e}')
 
     # Existing per-user cleanup
     db.update_user_billing(user['id'], stripe_subscription_id=None)
