@@ -166,7 +166,7 @@ The pipeline cap is 20 pieces. Add new entries directly to the `Blog posts` Noti
 
 **Columns (left to right):** Ideas → Draft this → Needs my look → Publish this → Live → Parked.
 
-- **Ideas** — sitting. We add timely ones here when a season opens or a competitor moves. Drag one to Draft this to write it.
+- **Ideas** — sitting. We add timely ones here when a season opens or a competitor moves. Only the screenshot-worthy lines (a sister would send it in the group text). Quiet logistics stay off this column; Sunday can still use them in a dead week. Drag one to Draft this to write it.
 - **Draft this** — we write that row (does not wait for Sunday).
 - **Needs my look** — draft is waiting for you.
 - **Publish this** — we commit it to main. Not on the site until the next batched ship. Leave at least 3 days between publishes.

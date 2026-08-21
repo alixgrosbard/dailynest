@@ -152,12 +152,12 @@ def test_aug_19_does_not_serve_the_bts_apps_pile():
     assert pick.moment_id != "back_to_school_apps"
 
 
-def test_aug_19_picks_supply_list_and_includes_instagram():
+def test_aug_19_picks_the_unpaid_admin_not_a_supply_list():
     pick = ce.choose_pick([], [], TODAY, live_titles=LIVE)
     assert pick.action == "draft"
-    assert pick.moment_id == "supply_list_buried"
+    assert pick.moment_id == "unpaid_admin"
     assert pick.ig_hook
-    assert "email 23" in pick.ig_hook.lower()
+    assert "unpaid admin" in pick.ig_hook.lower()
     assert pick.ig_slides
     assert pick.ig_caption
     assert "no pricing" in ce.IG_HOUSE_RULES.lower() or "No pricing" in ce.IG_HOUSE_RULES
@@ -192,7 +192,7 @@ def test_choose_pick_ignores_approved_growth_scout_from_july():
     assert pick.action == "draft"
     assert pick.source == "calendar"
     assert pick.growth_page_id is None
-    assert pick.moment_id == "supply_list_buried"
+    assert pick.moment_id == "unpaid_admin"
 
 
 def test_fresh_competitor_signal_can_win_in_a_quiet_week():
@@ -222,11 +222,11 @@ def test_stale_competitor_cannot_beat_september():
             lane="Competitor",
             status="New",
             id="g-sense",
-            surfaced="2026-08-10",  # 9 days old → signal score 50, supply list ~70
+            surfaced="2026-08-10",  # 9 days old → signal score 50, unpaid admin ~83
         ),
     ]
     pick = ce.choose_pick([], growth_rows, TODAY, live_titles=LIVE)
-    assert pick.moment_id == "supply_list_buried"
+    assert pick.moment_id == "unpaid_admin"
     assert pick.source == "calendar"
 
 
@@ -250,10 +250,10 @@ def test_killed_signal_is_ignored():
 def test_reuse_this_weeks_engine_row_instead_of_redrafting():
     pile = [
         row(
-            "22. The supply list was email 23",
+            "22. I did not apply to be the school's unpaid admin",
             "Ready for Review",
             id="engine-1",
-            notes="Created by the weekly content engine (supply_list_buried). picked=2026-08-16",
+            notes="Created by the weekly content engine (unpaid_admin). picked=2026-08-16",
         ),
     ]
     pick = ce.choose_pick(pile, [], TODAY, live_titles=LIVE)
@@ -291,8 +291,7 @@ def test_july_falls_back_to_forwarded_thread_not_the_trust_pile():
 def test_picture_day_wins_in_mid_september():
     pick = ce.choose_pick([], [], date(2026, 9, 16), live_titles=LIVE)
     assert pick.action == "draft"
-    # form_pile still in season (ends 9/20, peak 9/4) vs picture_day peak 9/18
-    assert pick.moment_id in {"picture_day", "form_pile"}
+    assert pick.moment_id == "picture_day"
     assert pick.ig_slides
 
 
@@ -333,17 +332,17 @@ def test_weekly_engine_drafts_fresh_and_does_not_stage_the_pile():
     assert result["applied"] == "drafted"
     assert len(drafted) == 1
     titles = [c["properties"]["Title"] for c in notion.created]
-    assert any("supply list" in t.lower() for t in titles)
+    assert any("unpaid admin" in t.lower() for t in titles)
     assert all("Back-to-School Apps" not in t for t in titles)
     drafted_id = drafted[0]["id"]
     drafted_row = next(r for r in notion.blog if r["id"] == drafted_id)
     assert drafted_row["properties"]["Column"] == "Needs my look"
-    assert "supply_list_buried" in drafted_row["properties"]["Notes"]
+    assert "unpaid_admin" in drafted_row["properties"]["Notes"]
     idea_md = next(
         c["markdown"] for c in notion.created if c["row"]["id"] == drafted_id
     )
     assert "Instagram" in idea_md
-    assert "email 23" in idea_md.lower()
+    assert "unpaid admin" in idea_md.lower()
     assert mailed[0].ig_hook
     assert result["action"] == "review"
 
@@ -351,10 +350,10 @@ def test_weekly_engine_drafts_fresh_and_does_not_stage_the_pile():
 def test_weekly_engine_reuses_this_weeks_row_without_calling_claude():
     pile = [
         row(
-            "22. The supply list was email 23",
+            "22. I did not apply to be the school's unpaid admin",
             "Ready for Review",
             id="engine-1",
-            notes="Created by the weekly content engine (supply_list_buried). picked=2026-08-16",
+            notes="Created by the weekly content engine (unpaid_admin). picked=2026-08-16",
         ),
     ]
     notion = FakeNotion(blog=pile)
@@ -370,7 +369,7 @@ def test_weekly_engine_reuses_this_weeks_row_without_calling_claude():
     assert result["applied"] is None
     assert result["action"] == "review"
     assert result["page_id"] == "engine-1"
-    assert not any("supply list" in (c["properties"]["Title"] or "").lower()
+    assert not any("unpaid admin" in (c["properties"]["Title"] or "").lower()
                    for c in notion.created)
 
 
@@ -400,10 +399,10 @@ def test_midweek_nudge_does_not_draft():
 def test_midweek_nudge_resends_this_weeks_engine_row():
     pile = [
         row(
-            "22. The supply list was email 23",
+            "22. I did not apply to be the school's unpaid admin",
             "Ready for Review",
             id="engine-1",
-            notes="Created by the weekly content engine (supply_list_buried). picked=2026-08-16",
+            notes="Created by the weekly content engine (unpaid_admin). picked=2026-08-16",
         ),
     ]
     mailed = []
@@ -448,7 +447,7 @@ def test_this_weeks_email_includes_instagram(monkeypatch):
     assert sent[0]["subject"].startswith("This week's post:")
     assert "do not need to go looking" in sent[0]["text"]
     assert "Instagram for this week" in sent[0]["text"]
-    assert "email 23" in sent[0]["text"].lower()
+    assert "unpaid admin" in sent[0]["text"].lower()
 
 
 def test_dashboard_pick_is_the_growth_play_not_the_pile():
@@ -480,7 +479,7 @@ def test_how_this_board_works_is_never_drafted():
     pick = ce.choose_pick(pile, [], TODAY, live_titles=LIVE)
     assert pick.page_id is None
     assert pick.source != "board"
-    assert pick.moment_id == "supply_list_buried"
+    assert pick.moment_id == "unpaid_admin"
 
 
 def test_publish_this_beats_seasonal_on_the_dashboard():
@@ -697,8 +696,12 @@ def test_seed_puts_timely_ideas_on_the_board_without_writing():
         notion, [], [], TODAY, live_titles=LIVE,
     )
     titles = [r["title"] for r in added]
-    assert any("supply list" in t.lower() for t in titles)
+    assert any("unpaid" in t.lower() for t in titles)
+    assert any("other mom" in t.lower() for t in titles)
     assert any("six forms" in t.lower() for t in titles)
+    assert not any("supply list" in t.lower() for t in titles), (
+        "quiet logistics stay off the idea column"
+    )
     assert all(r["properties"]["Column"] == "Ideas" for r in added)
     assert all(r["properties"]["Status"] == "Queued" for r in added)
     assert not any("forwarded you 12" in t.lower() for t in titles)
@@ -706,6 +709,18 @@ def test_seed_puts_timely_ideas_on_the_board_without_writing():
         notion, list(notion.blog), [], TODAY, live_titles=LIVE,
     )
     assert again == []
+
+
+def test_quiet_logistics_stay_off_ideas_but_sunday_can_still_use_them():
+    supply = next(m for m in ce.SEASONAL_MOMENTS if m.id == "supply_list_buried")
+    assert supply.ig_share < ce.MIN_IDEA_IG_SHARE
+    due = ce.topical_moments_to_seed(TODAY, [], [], LIVE)
+    assert due
+    assert all(m.ig_share >= ce.MIN_IDEA_IG_SHARE for m in due)
+    assert not any(m.id == "supply_list_buried" for m in due)
+    assert not any(m.id == "forwarded_thread" for m in due)
+    pick = ce.choose_pick([], [], date(2026, 7, 20), live_titles=LIVE)
+    assert pick.moment_id == "forwarded_thread"
 
 
 def test_seed_skips_live_and_parked():
