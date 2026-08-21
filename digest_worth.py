@@ -53,6 +53,32 @@ _WATCH_RE = re.compile(
     r'(?i)^(watch for|look for|look out|keep an eye)\b'
 )
 
+# Verb-led to-dos beat a noun label ("Confirm camp is open" beats
+# "Camp Ramapo: Last Day of Summer Session").
+_DO_RE = re.compile(
+    r'(?i)^(please\s+)?('
+    r'confirm|sign|submit|rsvp|complete|pack|bring|pay|'
+    r'cancel|return|register|reply|fill'
+    r')\b'
+)
+
+# Newsletter wrappers are not a thing to do. Anchor: Alix 2026-08-21
+# "If you only do one thing today: Your Day Ahead 08/21/2026."
+_SHELL_RE = re.compile(
+    r'(?i)('
+    r'\byour day ahead\b|'
+    r'^day ahead\b|'
+    r'\bdaily briefing\b|'
+    r"^this week'?s\b|"
+    r'^weekly (update|news|newsletter|roundup|digest)\b'
+    r')'
+)
+_DATE_TOKEN_RE = re.compile(
+    r'(?i)\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b'
+    r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
+    r'\d{1,2}(?:,?\s+\d{4})?\b'
+)
+
 _URGENCY_RANK = {'high': 0, 'medium': 1, 'low': 2}
 
 
@@ -98,6 +124,22 @@ def _item_date(item, key):
     return (item.get(key) or '')[:10]
 
 
+def _action_date(item):
+    """2.0 to-dos use deadline; some rows only stamp date."""
+    return _item_date(item, 'deadline') or _item_date(item, 'date')
+
+
+def is_shell_title(title):
+    """True when the title is a newsletter wrapper, not a thing to do."""
+    t = re.sub(r'\s+', ' ', (title or '').strip())
+    if not t:
+        return True
+    if _SHELL_RE.search(t):
+        return True
+    leftover = _DATE_TOKEN_RE.sub('', t).strip(' ·.-–,')
+    return len(leftover) < 6
+
+
 def item_title(item):
     for key in ('task', 'title', 'change'):
         val = (item.get(key) or '').strip()
@@ -133,9 +175,33 @@ def _action_sort_key(item):
     urg = (item.get('urgency') or '').strip().lower()
     return (
         1 if _is_watch(title) else 0,
+        0 if _DO_RE.match(title) else 1,
         _URGENCY_RANK.get(urg, 3),
         len(title),
     )
+
+
+def _actions_pool(actions, events):
+    """Visible to-dos, including ones already nested under an event."""
+    pool = []
+    seen = set()
+    for a in list(actions or []):
+        if not a:
+            continue
+        pool.append(a)
+        seen.add(id(a))
+    for e in events or []:
+        for a in (e.get('_attached_actions') or []):
+            if not a or id(a) in seen:
+                continue
+            seen.add(id(a))
+            if _action_date(a):
+                pool.append(a)
+            else:
+                copied = dict(a)
+                copied['deadline'] = _item_date(e, 'date')
+                pool.append(copied)
+    return pool
 
 
 def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
@@ -144,26 +210,33 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
 
     Never invents a row. Prefers a today action (Betty: money due today
     always wins). Quiet days name the next real dated thing.
+    Newsletter wrappers (Your Day Ahead) are not a thing to do.
     """
     today = (today_iso or '')[:10]
     if not today:
         return None
 
-    def titled(items, date_key):
+    actions = _actions_pool(actions, this_week)
+
+    def titled(items, date_key, date_fn=None):
         out = []
         for it in items or []:
             title = item_title(it)
-            if not title:
+            if not title or is_shell_title(title):
                 continue
+            if date_fn:
+                date = date_fn(it)
+            else:
+                date = _item_date(it, date_key)
             out.append({
                 'title': title,
-                'date': _item_date(it, date_key),
+                'date': date,
                 'urgency': it.get('urgency'),
                 '_raw': it,
             })
         return out
 
-    today_actions = [a for a in titled(actions, 'deadline')
+    today_actions = [a for a in titled(actions, 'deadline', _action_date)
                      if a['date'] == today]
     if today_actions:
         today_actions.sort(key=_action_sort_key)
@@ -183,8 +256,18 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
     if today_events:
         return {'title': today_events[0]['title'], 'date': today, 'today': True}
 
+    # Undated Need-you rows. They lost to Your Day Ahead on Alix's
+    # 2026-08-21 letter because the picker only looked at deadline.
+    # They must not beat a real today event (soccer still wins).
+    undated_actions = [a for a in titled(actions, 'deadline', _action_date)
+                       if not a['date']]
+    if undated_actions:
+        undated_actions.sort(key=_action_sort_key)
+        pick = undated_actions[0]
+        return {'title': pick['title'], 'date': today, 'today': True}
+
     tomorrow_actions = []
-    for a in titled(actions, 'deadline'):
+    for a in titled(actions, 'deadline', _action_date):
         if a['date'] > today:
             tomorrow_actions.append(a)
     tomorrow_actions.sort(key=lambda a: (a['date'], _action_sort_key(a)))

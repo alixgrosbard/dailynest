@@ -179,6 +179,74 @@ def test_prep_event_beats_a_plain_today_event():
     assert 'Theme Day' in sentence
 
 
+def test_day_ahead_wrapper_is_not_the_one_thing():
+    """Alix 2026-08-21: opener named the newsletter, not the camp question.
+
+    The two Need-you rows had no deadline, so the picker fell through
+    to the today event titled Your Day Ahead 08/21/2026.
+    """
+    friday = '2026-08-21'
+    sentence = dw.one_thing_sentence(
+        actions=[
+            {'task': 'Camp Ramapo: Last Day of Summer Session',
+             'deadline': None},
+            {'task': 'Confirm Camp Ramapo is in session today and tip camp staff',
+             'deadline': None},
+        ],
+        this_week=[{
+            'title': 'Your Day Ahead 08/21/2026',
+            'date': friday,
+            'child': 'Jack, Lucie',
+        }],
+        today_iso=friday)
+    assert sentence.startswith('If you only do one thing today:')
+    assert 'Confirm Camp Ramapo' in sentence
+    assert 'Day Ahead' not in sentence
+    _assert_not_lame(sentence)
+
+
+def test_nested_todo_under_day_ahead_still_wins():
+    friday = '2026-08-21'
+    sentence = dw.one_thing_sentence(
+        actions=[],
+        this_week=[{
+            'title': 'Your Day Ahead 08/21/2026',
+            'date': friday,
+            '_attached_actions': [{
+                'task': 'Confirm Camp Ramapo is in session today',
+            }],
+        }],
+        today_iso=friday)
+    assert 'Confirm Camp Ramapo' in sentence
+    assert 'Day Ahead' not in sentence
+
+
+def test_soccer_today_beats_an_undated_errand():
+    sentence = dw.one_thing_sentence(
+        actions=[{'task': 'Buy sunscreen', 'deadline': None}],
+        this_week=[{'title': 'Soccer practice', 'date': TODAY}],
+        today_iso=TODAY)
+    assert 'Soccer practice' in sentence
+    assert 'sunscreen' not in sentence
+
+
+def test_action_date_field_counts_as_today():
+    sentence = dw.one_thing_sentence(
+        actions=[{'task': 'Sign the field-trip form', 'date': TODAY}],
+        this_week=[{'title': 'Your Day Ahead 08/15/2026', 'date': TODAY}],
+        today_iso=TODAY)
+    assert 'field-trip form' in sentence
+    assert 'Day Ahead' not in sentence
+
+
+def test_shell_title_helper():
+    assert dw.is_shell_title('Your Day Ahead 08/21/2026') is True
+    assert dw.is_shell_title('Day Ahead') is True
+    assert dw.is_shell_title('08/21/2026') is True
+    assert dw.is_shell_title('Camp Ramapo: Last Day of Summer Session') is False
+    assert dw.is_shell_title("Sign Lucie's field-trip form") is False
+
+
 def test_title_cut_looks_cut():
     long_title = 'Complete the very long annual health enrollment packet ' * 3
     out = dw.shorten_title(long_title, cap=40)
