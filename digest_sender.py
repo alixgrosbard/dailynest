@@ -1333,6 +1333,34 @@ def apply_recipient_unsubscribe_footer(html: str, text: str, base_url: str,
         return html, text
 
 
+def cancel_anytime_footer_html(base_url: str) -> str:
+    """Mute sibling of the in-body Unsubscribe link.
+
+    Anne DiPiro (2026-08-20) replied to a briefing to ask how to cancel.
+    The briefing said Unsubscribe, which stops emails and does not stop
+    billing. This points at /settings/account, where Cancel my subscription
+    actually lives. Recipients must not receive it — see
+    strip_holder_cancel_footer.
+    """
+    base = (base_url or 'https://dailynest.io').rstrip('/')
+    return (
+        '<span style="color:#8a8a94;font-weight:400;">'
+        '&nbsp;&middot;&nbsp;</span>'
+        f'<a href="{base}/settings/account" '
+        'style="color:#8a8a94;text-decoration:none;">Cancel anytime</a>'
+    )
+
+
+def strip_holder_cancel_footer(html: str, base_url: str) -> str:
+    """A co-parent's copy must not offer to cancel the holder's plan."""
+    if not html:
+        return html
+    try:
+        return html.replace(cancel_anytime_footer_html(base_url), '')
+    except Exception:
+        return html
+
+
 def apply_holder_unsubscribe_footer(html: str, text: str, base_url: str,
                                     unsub_url: str):
     """Tokenize the in-body Unsubscribe footer in the ACCOUNT HOLDER's copy.
@@ -1362,9 +1390,9 @@ def apply_holder_unsubscribe_footer(html: str, text: str, base_url: str,
         out_html = html
         if isinstance(out_html, str) and out_html:
             # v2 footer (every live digest): the quiet standalone line. Only
-            # the href changes; the label stays "Unsubscribe" so the reader's
-            # expectation is unchanged and the destination page does the
-            # explaining.
+            # the Unsubscribe href changes. "Cancel anytime" sits next to it
+            # and is a different URL (/settings/account), so this swap
+            # leaves it alone.
             out_html = out_html.replace(
                 f'<a href="{base}/unsubscribe" '
                 'style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>',
@@ -4578,6 +4606,10 @@ class DigestSender:
                                 apply_recipient_unsubscribe_footer(
                                     html_to_send, text_to_send,
                                     self.base_url, _ru))
+                        # Always, even when the unsub-footer flag is off:
+                        # a co-parent must not get the holder's Cancel link.
+                        html_to_send = strip_holder_cancel_footer(
+                            html_to_send, self.base_url)
                 elif _is_holder:
                     # ---- ACCOUNT HOLDER's own copy (HOLDER_UNSUBSCRIBE_FIX).
                     # Their footer link ships UNTOKENIZED today, so clicking
@@ -5816,6 +5848,8 @@ class DigestSender:
                                 apply_recipient_unsubscribe_footer(
                                     _html_out, _text_out,
                                     self.base_url, _ru))
+                        _html_out = strip_holder_cancel_footer(
+                            _html_out, self.base_url)
                 sendgrid_send(
                     to=recipient_email,
                     subject=subject,
@@ -25080,8 +25114,11 @@ class DigestSender:
             # mobile. (List-Unsubscribe header still works for Gmail's
             # native unsubscribe button; this link is the in-body
             # backup for clients that don't surface the header button.)
+            # Cancel anytime sits next to it (Anne DiPiro 2026-08-20):
+            # Unsubscribe is not cancel, and she had to email to ask.
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:11px;font-weight:600;color:#8a8a94;padding-top:14px;letter-spacing:0.3px;">\n'
-            f'    <a href="{self.base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a></td></tr>\n'
+            f'    <a href="{self.base_url}/unsubscribe" style="color:#8a8a94;text-decoration:none;">Unsubscribe</a>'
+            f'{cancel_anytime_footer_html(self.base_url)}</td></tr>\n'
             '  <tr><td style="font-family:Nunito,sans-serif;font-size:12px;color:#8a8a94;padding-top:10px;">\n'
             '    <a href="https://dailynest.io" style="color:#8a8a94;text-decoration:none;">dailynest.io</a></td></tr>\n'
             '</table>\n'
