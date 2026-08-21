@@ -366,6 +366,10 @@ def publish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
 
     try:
         notion.set_db_property(page_id, 'Status', 'Published', 'select')
+        try:
+            notion.set_db_property(page_id, 'Column', 'Live', 'select')
+        except Exception:
+            pass
         notion.set_db_property(page_id, 'Live URL', f"https://dailynest.io/blog/{entry['slug']}", 'url')
     except Exception as e:
         print(f"[blog_publisher] Notion status update failed after successful commit: {e}")

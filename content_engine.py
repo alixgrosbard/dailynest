@@ -14,7 +14,14 @@ Each Sunday:
 Growth Decisions is a FRESH signal (last 14 days, Competitor or Press).
 We never paste an old scout body.
 
-Never publishes. Kill switch CONTENT_ENGINE_ENABLED (unset = on).
+Alix's Blog board is the decision, same handshake as Cursor Tasks.
+Drag to Draft this → we write that row. Drag to Publish this → we
+commit it to main (still not on the site until the next batched ship).
+Sunday still picks a seasonal play only if she has not dragged Draft this
+and we have not already handed her a post this week.
+
+Never publishes unless she dragged Publish this (or taps Publish on
+/admin). Kill switch CONTENT_ENGINE_ENABLED (unset = on).
 Sunset: delete the legacy draft-next Sunday path once this has run two
 clean weeks, or keep as a never-send kill switch.
 """
@@ -66,6 +73,23 @@ ENGINE_NOTE_RE = re.compile(
 
 EVENT_THIS_WEEKS_PICK = "this_weeks_pick"
 MIDWEEK_NUDGE_DAYS = 3
+
+# Alix's drag board (same idea as Cursor Tasks). Her Column is the decision.
+COL_IDEAS = "Ideas"
+COL_DRAFT = "Draft this"
+COL_REVIEW = "Needs my look"
+COL_PUBLISH = "Publish this"
+COL_LIVE = "Live"
+COL_PARKED = "Parked"
+BOARD_SKIP_TITLES = frozenset({
+    "how this board works",
+    "drop a card here",
+})
+PUBLISHABLE_STATUSES = frozenset({"Ready for Review", "Approved"})
+BLOG_BOARD_URL = (
+    "https://www.notion.so/524287e64eca44aea3e08dbc0ac2b3fd"
+    "?v=3c34f2f99ec5818abd76000c81a359f7"
+)
 THIS_WEEK_DAYS = 6
 COOLDOWN_DAYS = 20
 FRESH_SIGNAL_DAYS = 14
@@ -800,7 +824,7 @@ class Pick:
     page_url: Optional[str] = None
     status: Optional[str] = None
     moment_id: Optional[str] = None
-    source: str = "calendar"  # calendar | signal | engine | none
+    source: str = "calendar"  # calendar | signal | engine | board | none
     growth_page_id: Optional[str] = None
     guidance: Optional[str] = None
     layer: Optional[str] = None
@@ -924,6 +948,69 @@ def is_founder_hands_on(row: Dict) -> bool:
 
 def pipeline_status(row: Dict) -> str:
     return _normalize_status((row.get("properties") or {}).get("Status"))
+
+
+def column_from_status(status: str) -> str:
+    """Fallback when Column is blank. Never infers Draft this or Publish this."""
+    s = _normalize_status(status)
+    if s == "Published":
+        return COL_LIVE
+    if s == "Blocked":
+        return COL_PARKED
+    if s in ("Ready for Review", "Approved", "Scheduled"):
+        return COL_REVIEW
+    return COL_IDEAS
+
+
+def is_board_skip_row(row: Dict) -> bool:
+    title = (row.get("title") or "").strip().lower()
+    return title in BOARD_SKIP_TITLES
+
+
+def board_column(row: Dict) -> str:
+    raw = ((row.get("properties") or {}).get("Column") or "").strip()
+    if raw:
+        return raw
+    return column_from_status(pipeline_status(row))
+
+
+def board_rows_in(blog_rows: Sequence[Dict], column: str) -> List[Dict]:
+    out: List[Dict] = []
+    for row in _sorted_by_number(list(blog_rows)):
+        if is_board_skip_row(row):
+            continue
+        if pipeline_status(row) in SKIP_STATUSES:
+            continue
+        if board_column(row) == column:
+            out.append(row)
+    return out
+
+
+def board_draft_row(blog_rows: Sequence[Dict]) -> Optional[Dict]:
+    rows = board_rows_in(blog_rows, COL_DRAFT)
+    return rows[0] if rows else None
+
+
+def board_publish_rows(blog_rows: Sequence[Dict]) -> List[Dict]:
+    return board_rows_in(blog_rows, COL_PUBLISH)
+
+
+def pick_from_board_row(row: Dict, action: str) -> Pick:
+    if action == "draft":
+        why = "You dragged this to Draft this."
+    elif action == "publish":
+        why = "You dragged this to Publish this."
+    else:
+        why = f"This one is in {board_column(row)}."
+    return Pick(
+        action=action,
+        title=row.get("title") or "",
+        why=why,
+        page_id=row.get("id"),
+        page_url=row.get("url"),
+        status=pipeline_status(row),
+        source="board",
+    )
 
 
 def next_title_number(rows: Sequence[Dict]) -> int:
@@ -1197,6 +1284,14 @@ def choose_pick(
     moments: Sequence[Moment] = SEASONAL_MOMENTS,
 ) -> Pick:
     """Pure decision. No I/O. The weekly run applies this pick."""
+    dragged = board_draft_row(blog_rows)
+    if dragged:
+        return pick_from_board_row(dragged, "draft")
+
+    to_ship = board_publish_rows(blog_rows)
+    if to_ship:
+        return pick_from_board_row(to_ship[0], "publish")
+
     live = list(live_titles) if live_titles is not None else _live_titles()
     play = best_growth_play(today, blog_rows, growth_rows, live, moments)
     if not play:
@@ -1226,6 +1321,180 @@ def choose_pick(
 # ---------------------------------------------------------------------------
 # Apply (I/O)
 # ---------------------------------------------------------------------------
+
+def _set_column(notion, page_id: str, column: str) -> None:
+    try:
+        notion.set_db_property(page_id, "Column", column, "select")
+    except Exception as e:
+        print(f"[content_engine] Column update failed: {e}")
+
+
+def already_handed_a_post_this_week(db) -> bool:
+    if db is None:
+        return False
+    try:
+        return bool(db.has_recent_draft_event(EVENT_THIS_WEEKS_PICK, days=THIS_WEEK_DAYS))
+    except Exception as e:
+        print(f"[content_engine] already_handed_a_post_this_week failed: {e}")
+        return False
+
+
+def draft_existing_row(notion, row: Dict, drafter: Optional[Callable] = None) -> Dict:
+    """Write the draft onto an existing Blog posts row, then park it in Needs my look."""
+    drafter = drafter or _default_drafter()
+    result = drafter(
+        {
+            "id": row["id"],
+            "title": row.get("title") or "",
+            "url": row.get("url") or "",
+        },
+        notion=notion,
+    )
+    _set_column(notion, row["id"], COL_REVIEW)
+    return result
+
+
+def _default_publisher():
+    from blog_publisher import publish_post
+    return publish_post
+
+
+def _default_alerter(subject: str, body: str) -> None:
+    from notifications import send_alert_email
+    send_alert_email(subject, body)
+
+
+def _notify(alerter, subject: str, body: str) -> None:
+    if not alerter:
+        return
+    try:
+        alerter(subject, body)
+    except Exception as e:
+        print(f"[content_engine] Alert email failed: {e}")
+
+
+def process_blog_board(
+    notion=None,
+    db=None,
+    today: Optional[date] = None,
+    drafter: Optional[Callable] = None,
+    publisher: Optional[Callable] = None,
+    mailer=None,
+    alerter: Optional[Callable] = None,
+) -> Dict:
+    """
+    Daily job. Her drag is the decision.
+
+    Publish this first (one card), then Draft this (one card). Does not
+    wait for Sunday. Does not mint a seasonal post.
+    """
+    today = today or _today()
+    if notion is None:
+        from notion_api import NotionClient
+        notion = NotionClient()
+    alerter = alerter or _default_alerter
+    mailer = mailer or _default_mailer
+    publisher = publisher or _default_publisher()
+
+    out: Dict = {
+        "status": "ok",
+        "published": None,
+        "drafted": None,
+        "errors": [],
+    }
+
+    blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+    pubs = board_publish_rows(blog_rows)
+    if pubs:
+        row = pubs[0]
+        status = pipeline_status(row)
+        title = row.get("title") or "(untitled)"
+        if status not in PUBLISHABLE_STATUSES:
+            msg = (
+                f"\"{title}\" is in Publish this but is not a finished draft "
+                f"(status is {status}). Drag it to Draft this first."
+            )
+            out["errors"].append({"title": title, "error": msg})
+            _notify(alerter, "Couldn't publish that post yet", msg)
+        else:
+            if status == "Ready for Review":
+                try:
+                    notion.set_db_property(row["id"], "Status", "Approved", "select")
+                except Exception as e:
+                    print(f"[content_engine] Approve-before-publish failed: {e}")
+            try:
+                result = publisher(row["id"], notion=notion, db=db)
+            except Exception as e:
+                result = {"status": "error", "error": str(e)}
+            if result.get("status") == "published":
+                out["published"] = {
+                    "title": result.get("title") or title,
+                    "page_id": row["id"],
+                    "commit_sha": result.get("commit_sha"),
+                    "note": result.get("note"),
+                }
+                live = result.get("live_url_after_deploy") or ""
+                commit = result.get("commit_url") or ""
+                _notify(
+                    alerter,
+                    f"Published: \"{out['published']['title']}\"",
+                    (
+                        f"\"{out['published']['title']}\" is on main now. "
+                        f"It is not on the site until we ship. "
+                        f"The card moved to Live.\n\n{live}\n{commit}"
+                    ),
+                )
+            else:
+                err = (
+                    result.get("error")
+                    or result.get("message")
+                    or str(result)
+                )
+                out["errors"].append({
+                    "title": title,
+                    "error": err,
+                    "result": result.get("status"),
+                })
+                _notify(
+                    alerter,
+                    f"Couldn't publish \"{title}\"",
+                    (
+                        f"Couldn't put \"{title}\" on the site. "
+                        f"I left the card in Publish this.\n\n{err}"
+                    ),
+                )
+
+    blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+    dragged = board_draft_row(blog_rows)
+    if dragged:
+        title = dragged.get("title") or "(untitled)"
+        try:
+            result = draft_existing_row(notion, dragged, drafter=drafter)
+        except Exception as e:
+            result = {"status": "error", "error": str(e)}
+        if result.get("status") == "drafted":
+            pick = pick_from_board_row(dragged, "review")
+            pick.status = "Ready for Review"
+            pick.why = (
+                "You dragged this to Draft this. The draft is ready for your look."
+            )
+            out["drafted"] = {"title": title, "page_id": dragged["id"]}
+            try:
+                mailer(pick)
+            except Exception as e:
+                print(f"[content_engine] Board draft email failed: {e}")
+            _log_pick(db, pick, "board_draft applied=drafted")
+        else:
+            err = result.get("error") or result.get("detail") or str(result)
+            out["errors"].append({"title": title, "error": err})
+            _notify(
+                alerter,
+                f"Couldn't draft \"{title}\"",
+                f"I left the card in Draft this.\n\n{err}",
+            )
+
+    return out
+
 
 def _today(now: Optional[datetime] = None) -> date:
     now = now or datetime.now(DASHBOARD_TZ)
@@ -1277,6 +1546,7 @@ def draft_fresh_row(notion, pick: Pick, blog_rows: Sequence[Dict],
                 f"Created by the weekly content engine ({pick.moment_id}). "
                 f"picked={picked}"
             ),
+            "Column": COL_REVIEW,
         },
         markdown=markdown,
     )
@@ -1353,20 +1623,38 @@ def run_weekly_engine(
 
     pick = choose_pick(blog_rows, growth_rows, today, live_titles)
     applied = None
+    skip_email = False
 
     if allow_write and pick.action == "draft":
-        created = draft_fresh_row(
-            notion, pick, blog_rows, today, drafter=drafter,
-        )
-        pick.page_id = created["id"]
-        pick.page_url = created.get("url")
-        pick.title = created.get("title") or pick.title
-        pick.status = "Ready for Review"
-        pick.action = "review"
-        applied = "drafted"
+        if pick.source == "board" and pick.page_id:
+            row = next((r for r in blog_rows if r.get("id") == pick.page_id), None)
+            if row:
+                result = draft_existing_row(notion, row, drafter=drafter)
+                pick.status = "Ready for Review"
+                pick.action = "review"
+                pick.why = (
+                    "You dragged this to Draft this. The draft is ready for your look."
+                )
+                applied = (
+                    "drafted" if result.get("status") == "drafted"
+                    else result.get("status")
+                )
+        elif already_handed_a_post_this_week(db):
+            applied = "skipped_already_picked"
+            skip_email = True
+        else:
+            created = draft_fresh_row(
+                notion, pick, blog_rows, today, drafter=drafter,
+            )
+            pick.page_id = created["id"]
+            pick.page_url = created.get("url")
+            pick.title = created.get("title") or pick.title
+            pick.status = "Ready for Review"
+            pick.action = "review"
+            applied = "drafted"
 
     email_status = "skipped"
-    if allow_write:
+    if allow_write and not skip_email:
         email_status = _send_pick_email(pick, mailer=mailer)
         _log_pick(db, pick, f"action={pick.action} applied={applied} email={email_status}")
 
@@ -1434,11 +1722,15 @@ def maybe_midweek_nudge(
 
 
 def pick_for_dashboard(blog_rows: Sequence[Dict], today: Optional[date] = None) -> Optional[Dict]:
-    """What the growth engine would ship this week. Not the old Ready pile."""
+    """What to show on /admin. Her drag beats the growth play."""
     today = today or _today()
-    pick = choose_pick(blog_rows, [], today)
-    if not pick or pick.action == "none":
-        return None
+    to_ship = board_publish_rows(blog_rows)
+    if to_ship:
+        pick = pick_from_board_row(to_ship[0], "publish")
+    else:
+        pick = choose_pick(blog_rows, [], today)
+        if not pick or pick.action == "none":
+            return None
     return {
         "action": pick.action,
         "title": pick.title,

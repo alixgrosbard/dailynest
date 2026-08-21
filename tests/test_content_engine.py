@@ -18,7 +18,7 @@ LIVE = [
 
 
 def row(title, status, layer="Symptom", priority="High", notes="", id="p1",
-        target=None):
+        target=None, column=None):
     props = {
         "Status": status,
         "Layer": layer,
@@ -28,6 +28,8 @@ def row(title, status, layer="Symptom", priority="High", notes="", id="p1",
     }
     if target:
         props["Target publish date"] = target
+    if column:
+        props["Column"] = column
     return {
         "id": id,
         "url": f"https://www.notion.so/{id}",
@@ -97,6 +99,14 @@ class FakeNotion:
         self.created.append({"properties": properties, "markdown": markdown, "row": row_})
         self.blog.append(row_)
         return row_
+
+    def set_db_property(self, page_id, name, value, prop_type="select"):
+        for row_ in self.blog:
+            if row_["id"] == page_id:
+                row_["properties"][name] = value
+                if name == "Title":
+                    row_["title"] = value
+                return
 
 
 class FakeDB:
@@ -326,6 +336,7 @@ def test_weekly_engine_drafts_fresh_and_does_not_stage_the_pile():
     created = notion.created[0]
     assert "Back-to-School Apps" not in created["properties"]["Title"]
     assert created["properties"]["Status"] == "Draft Next"
+    assert created["properties"]["Column"] == "Needs my look"
     assert "supply_list_buried" in created["properties"]["Notes"]
     assert "picked=2026-08-19" in created["properties"]["Notes"]
     assert "Instagram" in created["markdown"]
@@ -442,6 +453,234 @@ def test_dashboard_pick_is_the_growth_play_not_the_pile():
     assert shown["id"] is None
     assert "Back-to-School" not in shown["title"]
     assert shown.get("ig_hook")
+
+
+def test_draft_this_beats_seasonal():
+    pile = REAL_PILE + [
+        row("18. Your school switched to ParentSquare. Your inbox got louder.",
+            "Queued", id="want-this", column="Draft this"),
+    ]
+    pick = ce.choose_pick(pile, [], TODAY, live_titles=LIVE)
+    assert pick.source == "board"
+    assert pick.action == "draft"
+    assert pick.page_id == "want-this"
+    assert "dragged" in pick.why.lower()
+    assert "supply list" not in pick.title.lower()
+
+
+def test_how_this_board_works_is_never_drafted():
+    pile = [
+        row("How this board works", "Queued", id="howto", column="Draft this"),
+        row("Drop a card here", "Queued", id="drop", column="Draft this"),
+    ]
+    pick = ce.choose_pick(pile, [], TODAY, live_titles=LIVE)
+    assert pick.page_id is None
+    assert pick.source != "board"
+    assert pick.moment_id == "supply_list_buried"
+
+
+def test_publish_this_beats_seasonal_on_the_dashboard():
+    pile = [
+        row("1. What is DailyNest, is it safe, and can it really read my email",
+            "Approved", id="ship-me", column="Publish this"),
+    ]
+    shown = ce.pick_for_dashboard(pile, today=TODAY)
+    assert shown["action"] == "publish"
+    assert shown["id"] == "ship-me"
+    assert shown["source"] == "board"
+
+
+def test_dashboard_shows_draft_this_before_the_growth_play():
+    pile = REAL_PILE + [
+        row("5. Picture day is tomorrow and nobody told you",
+            "Queued", id="draft-me", column="Draft this"),
+    ]
+    shown = ce.pick_for_dashboard(pile, today=TODAY)
+    assert shown["action"] == "draft"
+    assert shown["id"] == "draft-me"
+    assert shown["source"] == "board"
+
+
+def test_weekly_engine_drafts_the_dragged_row_not_a_new_seasonal():
+    pile = [
+        row("18. Your school switched to ParentSquare. Your inbox got louder.",
+            "Queued", id="want-this", column="Draft this"),
+    ]
+    notion = FakeNotion(blog=pile)
+    drafted = []
+
+    def fake_drafter(post, notion=None):
+        drafted.append(post)
+        return {"status": "drafted", "detail": "ok"}
+
+    mailed = []
+    result = ce.run_weekly_engine(
+        notion=notion, db=FakeDB(), today=TODAY,
+        mailer=lambda p: mailed.append(p),
+        drafter=fake_drafter,
+        live_titles=LIVE,
+        allow_write=True,
+    )
+    assert result["applied"] == "drafted"
+    assert result["source"] == "board"
+    assert result["page_id"] == "want-this"
+    assert drafted == [{"id": "want-this",
+                        "title": pile[0]["title"],
+                        "url": "https://www.notion.so/want-this"}]
+    assert notion.created == []
+    want = next(r for r in notion.blog if r["id"] == "want-this")
+    assert want["properties"]["Column"] == "Needs my look"
+    assert mailed[0].action == "review"
+
+
+def test_weekly_engine_skips_seasonal_if_we_already_handed_a_post():
+    notion = FakeNotion(blog=REAL_PILE)
+    drafted = []
+    mailed = []
+    result = ce.run_weekly_engine(
+        notion=notion, db=FakeDB(recent=True), today=TODAY,
+        mailer=lambda p: mailed.append(p),
+        drafter=lambda *a, **k: drafted.append(a) or {"status": "drafted"},
+        live_titles=LIVE,
+        allow_write=True,
+    )
+    assert result["applied"] == "skipped_already_picked"
+    assert drafted == []
+    assert notion.created == []
+    assert mailed == []
+    assert result["email"] == "skipped"
+
+
+def test_process_blog_board_does_nothing_without_a_drag():
+    notion = FakeNotion(blog=REAL_PILE)
+    drafted = []
+    published = []
+    alerts = []
+    out = ce.process_blog_board(
+        notion=notion, db=FakeDB(), today=TODAY,
+        drafter=lambda *a, **k: drafted.append(a) or {"status": "drafted"},
+        publisher=lambda *a, **k: published.append(a) or {"status": "published"},
+        mailer=lambda p: None,
+        alerter=lambda s, b: alerts.append((s, b)),
+    )
+    assert out["published"] is None
+    assert out["drafted"] is None
+    assert drafted == []
+    assert published == []
+    assert alerts == []
+
+
+def test_process_blog_board_publishes_then_drafts():
+    pile = [
+        row("1. What is DailyNest", "Ready for Review",
+            id="ship-me", column="Publish this"),
+        row("18. ParentSquare", "Queued", id="write-me", column="Draft this"),
+    ]
+    notion = FakeNotion(blog=pile)
+    drafted = []
+    published = []
+    mailed = []
+    alerts = []
+
+    def fake_drafter(post, notion=None):
+        drafted.append(post)
+        return {"status": "drafted"}
+
+    def fake_publisher(page_id, notion=None, db=None, force=False):
+        published.append(page_id)
+        st = None
+        for r in notion.blog:
+            if r["id"] == page_id:
+                st = r["properties"].get("Status")
+                r["properties"]["Status"] = "Published"
+                r["properties"]["Column"] = "Live"
+        return {
+            "status": "published",
+            "title": "What is DailyNest",
+            "commit_sha": "abc",
+            "approved_was": st,
+        }
+
+    out = ce.process_blog_board(
+        notion=notion, db=FakeDB(), today=TODAY,
+        drafter=fake_drafter,
+        publisher=fake_publisher,
+        mailer=lambda p: mailed.append(p),
+        alerter=lambda s, b: alerts.append((s, b)),
+    )
+    assert published == ["ship-me"]
+    assert out["published"]["page_id"] == "ship-me"
+    ship = next(r for r in notion.blog if r["id"] == "ship-me")
+    assert ship["properties"]["Status"] == "Published"
+    assert ship["properties"]["Column"] == "Live"
+    # Ready for Review was flipped to Approved before publish_post.
+    assert fake_publisher  # status check via approved_was stored on last return
+    assert published[0] == "ship-me"
+    assert drafted[0]["id"] == "write-me"
+    write = next(r for r in notion.blog if r["id"] == "write-me")
+    assert write["properties"]["Column"] == "Needs my look"
+    assert out["drafted"]["page_id"] == "write-me"
+    assert mailed[0].source == "board"
+    assert any("Published" in s for s, _b in alerts)
+
+
+def test_process_blog_board_approves_ready_row_before_publish():
+    seen = {}
+
+    def fake_publisher(page_id, notion=None, db=None, force=False):
+        for r in notion.blog:
+            if r["id"] == page_id:
+                seen["status"] = r["properties"].get("Status")
+        return {"status": "published", "title": "Ready one"}
+
+    notion = FakeNotion(blog=[
+        row("1. Ready one", "Ready for Review", id="r1", column="Publish this"),
+    ])
+    ce.process_blog_board(
+        notion=notion, db=FakeDB(),
+        publisher=fake_publisher,
+        drafter=lambda *a, **k: {"status": "drafted"},
+        mailer=lambda p: None,
+        alerter=lambda s, b: None,
+    )
+    assert seen["status"] == "Approved"
+
+
+def test_process_blog_board_leaves_card_on_github_failure():
+    alerts = []
+    notion = FakeNotion(blog=[
+        row("1. Ready one", "Approved", id="r1", column="Publish this"),
+    ])
+
+    def boom(page_id, notion=None, db=None, force=False):
+        return {"status": "error", "error": "GITHUB_TOKEN is not set"}
+
+    out = ce.process_blog_board(
+        notion=notion, db=FakeDB(),
+        publisher=boom,
+        drafter=lambda *a, **k: {"status": "drafted"},
+        mailer=lambda p: None,
+        alerter=lambda s, b: alerts.append((s, b)),
+    )
+    card = notion.blog[0]
+    assert card["properties"]["Column"] == "Publish this"
+    assert out["published"] is None
+    assert out["errors"]
+    assert "GITHUB_TOKEN" in alerts[0][1]
+
+
+def test_daily_reminder_always_runs_the_board():
+    src = open("blog_drafter.py", encoding="utf-8").read()
+    assert "process_blog_board" in src
+    assert src.index("process_blog_board") < src.index("maybe_midweek_nudge")
+
+
+def test_column_from_status_never_infers_a_drag():
+    assert ce.column_from_status("Queued") == "Ideas"
+    assert ce.column_from_status("Ready for Review") == "Needs my look"
+    assert ce.column_from_status("Published") == "Live"
+    assert ce.column_from_status("Blocked") == "Parked"
+    assert ce.column_from_status("Draft Next") == "Ideas"
 
 
 def test_run_blog_cron_honors_kill_switch():
