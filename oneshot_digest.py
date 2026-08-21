@@ -1195,6 +1195,50 @@ def _is_store_floor(row):
         row.get('_from_store') or row.get('_conserved')))
 
 
+def _visible_floor_has_store(items, kind, stored, flags=None):
+    """True when a still-shown copied-in row is this saved line.
+
+    Conserved undated to-dos and enrolled events display a shortened
+    title. A later conserve pass that only compared the full store
+    wording would miss that shortening and paste a twin.
+    """
+    want = (stored or '').strip().lower()
+    if not want:
+        return False
+    short = (_shorten_oneshot_line(stored) or '').strip().lower()
+    for item in items or []:
+        if not isinstance(item, dict) or not _is_store_floor(item):
+            continue
+        if flags is not None:
+            if _row_is_hidden(item, kind, flags):
+                continue
+        elif _row_marked_hidden(item):
+            continue
+        stamped = (item.get('_store_title') or '').strip().lower()
+        if stamped == want:
+            return True
+        shown = (_item_title(item, kind) or '').strip().lower()
+        if shown == want or (short and shown == short):
+            return True
+    return False
+
+
+def _title_names_roster_kid(title, children):
+    """True when the headline names a registered kid as a person.
+
+    Reuses the shared name matcher so ordinary English words that are
+    also first names (Will, May, Grace in "grace period") do not count.
+    """
+    try:
+        from attribution_rules import (
+            _registered_first_names, _registered_names_in_text,
+        )
+        first_names = _registered_first_names(children)
+        return bool(_registered_names_in_text(title, first_names))
+    except Exception:
+        return False
+
+
 def _store_already_covers(stored, existing_titles):
     """Skip a saved row only when 2.0 already has that homework.
 
@@ -1981,11 +2025,11 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
             'family', 'unknown', 'both', 'all', '', 'none'))
-        title_tokens = set(re.findall(r'[a-z][a-z]+', title.lower()))
         if generic:
             # Family pill still seeds when the headline names a roster
-            # kid (Neha: "Enroll Lyla … Camp Walden").
-            if not firsts or not (title_tokens & firsts):
+            # kid as a person (Neha: "Enroll Lyla … Camp Walden"). A
+            # token overlap is too loose: "grace period" is not Grace.
+            if not _title_names_roster_kid(title, children):
                 continue
         elif firsts and not any(
                 n == kid or n in kid.split(',') or n in kid.split()
@@ -2132,6 +2176,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             continue
         if _store_already_covers(task, existing_action_titles):
             continue
+        if _visible_floor_has_store(actions, 'action', task, flags):
+            continue
         if _conserve_is_catalog_noise(task):
             continue
         pa = row.get('parent_actionable')
@@ -2151,6 +2197,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                          or '').strip(),
             'parent_actionable': int(str(pa).strip()),
             '_conserved': True,
+            '_store_title': task,
         })
         existing_action_titles.append(task)
         conserved.append({'kind': 'action', 'title': task})
@@ -2181,6 +2228,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 continue
         elif _store_already_covers(title, existing_event_titles):
             continue
+        if _visible_floor_has_store(events, 'event', title, flags):
+            continue
         if _is_congregation_adult(title):
             continue
         events.append({
@@ -2198,6 +2247,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
                          or '').strip(),
             '_conserved': True,
+            '_store_title': title,
         })
         existing_event_titles.append(title)
         conserved.append({'kind': 'event', 'title': title})

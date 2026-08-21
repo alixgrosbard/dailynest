@@ -1151,6 +1151,82 @@ def test_seed_family_pill_when_title_names_kid():
     assert title in [e['title'] for e in out['coming_up']]
 
 
+def test_family_pill_does_not_seed_common_word_name():
+    """A kid named Grace must not pull 'grace period' onto Coming Up."""
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': 'Payment grace period ends September 4',
+            'start_time': '2026-09-04',
+            'child_name': 'Family',
+        }],
+        children=[{'name': 'Grace'}, {'name': 'Will'}],
+        as_of='2026-08-21',
+    )
+    assert out['coming_up'] == []
+
+
+def test_family_pill_seeds_possessive_common_word_name():
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': "Grace's dental checkup",
+            'start_time': '2026-08-24',
+            'child_name': 'Family',
+        }],
+        children=[{'name': 'Grace'}],
+        as_of='2026-08-21',
+    )
+    assert "Grace's dental checkup" in [e['title'] for e in out['coming_up']]
+
+
+def test_second_conserve_does_not_duplicate_shortened_undated():
+    """Preview re-conserve used to paste a twin because the first pass
+    stored a shortened line and the second compared the full wording."""
+    long_task = (
+        "Once Benji's back-to-school schedule is known, coordinate a "
+        "recurring therapy timeslot with Erica and send the intake packet"
+    )
+    assert len(long_task) > oneshot_digest.ONESHOT_TITLE_CHARS
+    open_actions = [{
+        'task': long_task,
+        'deadline': None,
+        'child_name': 'Benji',
+    }]
+    parsed = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=open_actions, open_events=[], as_of='2026-08-21')
+    n1 = len(parsed['action_items'])
+    assert n1 == 1
+    parsed = oneshot_digest.conserve_open_items(
+        parsed, open_actions=open_actions, open_events=[], as_of='2026-08-21')
+    assert len(parsed['action_items']) == n1
+
+
+def test_second_conserve_does_not_duplicate_enrolled_event():
+    title = (
+        "Mason's after-school multi-sport program at the gym every "
+        "Tuesday through Friday with pickup at the side door"
+    )
+    assert len(title) > oneshot_digest.ONESHOT_TITLE_CHARS
+    open_events = [{
+        'title': title,
+        'start_time': '2026-09-14',
+        'child_name': 'Mason',
+    }]
+    children = [{'name': 'Mason'}]
+    parsed = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[], open_events=open_events, as_of='2026-08-21',
+        children=children)
+    n1 = len(parsed['events'])
+    assert n1 == 1
+    parsed = oneshot_digest.conserve_open_items(
+        parsed, open_actions=[], open_events=open_events, as_of='2026-08-21',
+        children=children)
+    assert len(parsed['events']) == n1
+
+
 def test_undate_skips_store_floor():
     parsed = {
         'events': [],
