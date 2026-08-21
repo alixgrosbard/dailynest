@@ -107,9 +107,14 @@
         <div class="login-headline">Welcome back</div>
 
         <div class="login-permissions">
+            {% if hide_google_button|default(false) %}
+            <p>You've been signed out. Email yourself a link or open this page in your browser to pick up where you left off. Your account, recipients, and digest schedule are unchanged.</p>
+            {% else %}
             <p>You've been signed out. Sign back in with Google to pick up where you left off. Your account, recipients, and digest schedule are unchanged.</p>
+            {% endif %}
         </div>
 
+        {% if not hide_google_button|default(false) %}
         <a href="{{ url_for('auth_google') }}" class="google-btn{% if inapp %} google-btn-quiet{% endif %}">
             <svg width="20" height="20" viewBox="0 0 48 48">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
@@ -120,6 +125,13 @@
             </svg>
             Continue with Google
         </a>
+        {% endif %}
+        {% if meta_email_signup|default(false) %}
+        <p class="login-privacy-link" style="margin-top: 16px; line-height: 1.5;">
+            Google sign-in often fails inside Instagram and Facebook.
+            <a href="{{ url_for('signup_start') }}">Email me a link instead</a>
+        </p>
+        {% endif %}
 
         <div class="login-privacy-link">
             <a href="{{ url_for('privacy') }}">Privacy Policy</a>
@@ -141,6 +153,7 @@
             <div class="privacy-note">We never store your email content. We scan, extract what matters, and discard the rest.</div>
         </div>
 
+        {% if not hide_google_button|default(false) %}
         <a href="{{ url_for('auth_google') }}" class="google-btn{% if inapp %} google-btn-quiet{% endif %}">
             <svg width="20" height="20" viewBox="0 0 48 48">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
@@ -151,6 +164,7 @@
             </svg>
             Continue with Google
         </a>
+        {% endif %}
 
         <div class="login-privacy-link">
             <a href="{{ url_for('privacy') }}">Privacy Policy</a>
@@ -170,7 +184,14 @@
             30 days free. Card required. You won't be charged until the trial ends.
             {% endif %}
         </div>
+        {% if meta_email_signup|default(false) %}
+        <p class="login-privacy-link" style="margin-top: 16px; line-height: 1.5;">
+            Google sign-in often fails inside Instagram and Facebook.
+            <a href="{{ url_for('signup_start') }}">Email me a link instead</a>
+        </p>
         {% endif %}
+        {% endif %}
+        {% include "_provider_notify.html" %}
     </div>
 </div>
 {% endblock %}

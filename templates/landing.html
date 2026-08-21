@@ -69,6 +69,10 @@
         font-family: 'Nunito', sans-serif; font-size: 16px; font-weight: 800;
         color: var(--ink); letter-spacing: 0.1px; margin: -10px 0 24px 0;
     }
+    .lp-hero-offer {
+        font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
+        color: var(--ink); line-height: 1.45; margin: 0 0 18px; max-width: 460px;
+    }
     .lp-cta-btn {
         display: inline-block; background: var(--blue); color: white !important;
         font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
@@ -585,6 +589,7 @@
         color: var(--coral-deep, #D55A53); font-size: 12.5px; font-weight: 800;
         padding: 4px 10px; border-radius: 100px; margin-left: 4px;
     }
+    .lp-save-pill:empty { display: none; }
     .lp-toggle {
         display: inline-flex; background: #F4EFE7; border-radius: 100px; padding: 4px; gap: 4px; margin-bottom: 6px;
     }
@@ -747,7 +752,7 @@
         <a href="{{ url_for('faq') }}">FAQ</a>
         <a href="{{ url_for('blog_index') }}">Blog</a>
         <a href="{{ url_for('auth_login') }}">Sign in</a>
-        {# signup_cta_url is /auth/login on Chrome/Search and /start inside
+        {# signup_cta_url is /auth/google on Chrome/Search and /start inside
            Instagram/Facebook. "Sign in" above keeps pointing at auth_login
            either way: returning customers must never be routed into the
            new-signup entrance. #}
@@ -797,6 +802,9 @@
         {% endif %}
         {%- if landing_v3 %}
         <div class="lp-hero-kicker">{% if preview_r2 %}No new app. No manual event entry. Never forward another email.{% else %}No new app. No new device. No extra work.{% endif %}</div>
+        {%- endif %}
+        {%- if hero_variant != 'mothers-day' %}
+        <p class="lp-hero-offer">{% include "_signup_offer_line.html" %}</p>
         {%- endif %}
         {#- Secondary CTA added 2026-07-29 (founder). Every path off this page
             used to end at the Google consent screen, so a visitor who was not
@@ -1475,13 +1483,13 @@
             skim of this file would hit the same wall. -#}
         {%- if show_promo %}
         <div class="lp-price-row">
-            <span class="lp-price-was" id="lp-price-was">$20</span>
             <span class="lp-price" id="lp-price-amount">$9.99</span><span class="lp-per" id="lp-price-per">/month</span>
         </div>
         {#- Must match priceFor()'s annual string exactly: renderPrice()
             runs on load and would otherwise rewrite this a beat after the
-            page paints. -#}
-        <div class="lp-cadence"><span id="lp-price-cadence">$119 billed annually.</span> <span class="lp-save-pill" id="lp-price-save">Save $121 a year</span></div>
+            page paints. Save is vs monthly ($14 x 12 = $168 vs $119 = $49),
+            not vs the retired list price. Hide the pill on Monthly. -#}
+        <div class="lp-cadence"><span id="lp-price-cadence">$119 billed annually.</span> <span class="lp-save-pill" id="lp-price-save">Save $49 a year vs monthly</span></div>
         {%- else %}
         <div class="lp-price-row">
             <span class="lp-price" id="lp-price-amount">$20</span><span class="lp-per" id="lp-price-per">/month</span>
@@ -1538,7 +1546,7 @@
         </ul>
         {%- endif %}
         <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
-        <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}30 days free. Cancel anytime.{% endif %}</div>
+        <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}{% include "_signup_offer_line.html" %}{% endif %}</div>
         {%- if preview_r2 and hero_variant != 'mothers-day' %}
         {#- PRESS (2026-08-01, founder mockup "dailynest-nypost-placements",
             Placement D "The Share Card"). Two references, both pointing at
@@ -1695,16 +1703,15 @@
     function priceFor(tier, cadence) {
         // Household branches removed 2026-07-29 with the tier itself.
         if (PROMO_ACTIVE) {
-            // Annual list price drops to $119/yr ($121 off); monthly
-            // $14 (not $12) is deliberate: annual must keep saving MORE
-            // per year than monthly, or the promo points people at the
-            // cadence we don't want them to pick.
+            // Annual is $119/yr billed annually. Monthly is $14.
+            // Savings copy is vs the other plan, Annual tab only.
+            // Struck list prices are not the real alternative.
             if (cadence === 'monthly') {
-                return {amt: '$14', was: '$24', cad: 'Billed monthly. Cancel anytime.',
-                       save: 'Save $120 a year'};
+                return {amt: '$14', was: '', cad: 'Billed monthly. Cancel anytime.',
+                       save: ''};
             }
-            return {amt: '$9.99', was: '$20', cad: '$119 billed annually.',
-                   save: 'Save $121 a year'};
+            return {amt: '$9.99', was: '', cad: '$119 billed annually.',
+                   save: 'Save $49 a year vs monthly'};
         }
         if (cadence === 'monthly') return {amt: '$24', was: '', cad: 'Billed monthly. Cancel anytime.', save: ''};
         // default: individual annual
@@ -1716,8 +1723,14 @@
         if (amt) amt.textContent = p.amt;
         if (per) per.textContent = '/month';
         if (cad) cad.textContent = p.cad;
-        if (was) was.textContent = p.was;
-        if (save) save.textContent = p.save;
+        if (was) {
+            was.textContent = p.was;
+            was.style.display = p.was ? '' : 'none';
+        }
+        if (save) {
+            save.textContent = p.save;
+            save.style.display = p.save ? '' : 'none';
+        }
 
         // Show household-only features when household tier is selected
         var hhFeatures = document.querySelectorAll('.lp-feature-household');

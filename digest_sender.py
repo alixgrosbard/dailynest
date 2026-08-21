@@ -7977,7 +7977,8 @@ class DigestSender:
             parts.append(self._v2_overflow_link(undated_overflow))
         return parts
 
-    def _v2_proof_line_html(self, email_count: int, has_items: bool) -> str:
+    def _v2_proof_line_html(self, email_count: int, has_items: bool,
+                            need_you_count: int = 0) -> str:
         """The 'quantify the silence' proof-of-work line (brief item 6), new
         variant only. Renders under the hero on empty/quiet states — the days
         a $240/yr product most looks like it did nothing.
@@ -7995,8 +7996,28 @@ class DigestSender:
         makes the quiet claim; every later surface may only ADD something.
         A count of emails read is an addition. A restatement is not.
 
+        RECEIPT_LINE_ENABLED (2026-08-21): the busy-day version of this
+        line, allowlisted. "We read N emails. M need you." ON this
+        user = that copy on busy AND quiet days. OFF = this quiet-only
+        line, byte-identical.
+
         Returns '' when the digest has real dated items (the line is for quiet
         states only) or when not the new variant. Nunito 13px text-dim."""
+        try:
+            import digest_worth as _ow
+            if (self._is_oneshot_render()
+                    and _ow.receipt_line_enabled_for(
+                        self._cached_user_email or '')):
+                copy = _ow.receipt_sentence(email_count, need_you_count)
+                if not copy:
+                    return ''
+                return (
+                    f'<p style="font-family:Nunito,sans-serif;font-size:13px;'
+                    f'font-weight:600;color:#8a8a94;line-height:1.5;'
+                    f'margin:0 0 6px 0;">{_esc(copy)}</p>'
+                )
+        except Exception as _rl_e:
+            print(f'[receipt-line] skipped (non-fatal): {_rl_e}')
         if not self._is_new_variant() or has_items:
             return ''
         n = int(email_count or 0)
@@ -20333,6 +20354,34 @@ class DigestSender:
         coral = f"Good {tod}, {first_name}" if first_name else f"Good {tod}"
         return (coral, "")
 
+    def _one_thing_narrative_html(self, actions, this_week, schedule_changes,
+                                  coming_up) -> str:
+        """Worth-$240 bet 1. One grounded sentence under 'Your daily
+        briefing.' 2.0 + allowlist + ONE_THING_ENABLED. Fail-open to
+        the empty 2.0 narrative (today's bytes) on any error."""
+        if not self._is_oneshot_render():
+            return ''
+        try:
+            import digest_worth as _ow
+            if not _ow.one_thing_enabled_for(self._cached_user_email or ''):
+                return ''
+            today = self._v2_now_local().strftime('%Y-%m-%d')
+            text = _ow.one_thing_sentence(
+                actions=actions, this_week=this_week,
+                schedule_changes=schedule_changes, coming_up=coming_up,
+                today_iso=today)
+            if not text:
+                return ''
+            text = _soften_dashes(text)
+            return (
+                f'<p style="font-family:\'Fraunces\',Georgia,serif;font-weight:400;'
+                f'font-size:17px;line-height:1.55;color:#4a4a52;margin:0 0 10px 0;">'
+                f'{_esc(text)}</p>'
+            )
+        except Exception as e:
+            print(f'[one-thing] skipped (non-fatal): {e}')
+            return ''
+
     def _v2_narrative_html(self, parsed_data: Dict, schedule_changes: list,
                            actions: list, this_week: list, coming_up: list,
                            state: str = None) -> str:
@@ -20368,7 +20417,9 @@ class DigestSender:
         and recap-branch paths already do today).
         """
         if self._use_static_digest_body():
-            return ''
+            return self._one_thing_narrative_html(
+                actions, this_week, schedule_changes, coming_up)
+
         # State-driven empty branches override parser summary entirely.
         # Empty digests should read with calm static copy, not LLM
         # variations.
@@ -21138,10 +21189,12 @@ class DigestSender:
         if not _sc.enabled_for(email) or not self.db or not self.user_id:
             self._cached_school_cal_assurance = []
             return []
+        preview = bool(getattr(self, '_force_assurance_preview', False))
         stamp = bool(
             stamp_if_live
             and getattr(self, '_oneshot_path', False)
-            and not getattr(self, '_oneshot_read_only', False))
+            and not getattr(self, '_oneshot_read_only', False)
+            and not preview)
         try:
             today_iso = self._v2_now_local().strftime('%Y-%m-%d')
         except Exception:
@@ -21149,7 +21202,8 @@ class DigestSender:
             today_iso = _dt_a.now().strftime('%Y-%m-%d')
         try:
             lines = _sc.assurance_lines(
-                self.db, self.user_id, today_iso, stamp=stamp) or []
+                self.db, self.user_id, today_iso, stamp=stamp,
+                preview=preview) or []
         except Exception as e:
             print('[school-calendar] assurance skipped (non-fatal): %s' % e)
             lines = []
@@ -24829,7 +24883,8 @@ class DigestSender:
             _has_items = bool(schedule_changes or actions or this_week
                               or coming_up)
             proof_line_html = self._v2_proof_line_html(
-                email_count, has_items=_has_items)
+                email_count, has_items=_has_items,
+                need_you_count=len(actions or []))
         except Exception as _pl_e:
             print(f"[new variant] proof line skipped (non-fatal): {_pl_e}")
 

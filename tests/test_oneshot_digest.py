@@ -415,6 +415,45 @@ def test_endpoint_error_result_returns_502(client, temp_db, monkeypatch):
     assert 'spend cap' in r.get_json()['error']
 
 
+def test_endpoint_assurance_preview_never_stamps_no_claude(
+        client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.delenv('SCHOOL_CALENDAR_ASSURANCE', raising=False)
+    uid = temp_db.create_user('alixgrosbard@gmail.com', 'g-prev-ep', 'Alix')
+    temp_db.add_child(uid, 'Jack', school='ECFS')
+    import school_calendar as sc
+    cal = sc.apply_dates(
+        temp_db, 'ecfs.org', 'Ethical Culture Fieldston School',
+        list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+
+    def boom(*a, **kw):
+        raise AssertionError('oneshot must not run on cheap assurance preview')
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot', boom)
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', boom)
+
+    r = client.get(
+        '/admin/oneshot-preview?key=test-admin-key-only'
+        '&user=alixgrosbard@gmail.com&assurance=1&today=2026-08-16')
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d['preview'] is True
+    assert d['stamped'] is False
+    assert d['lines'] == [
+        "We've got Ethical Culture Fieldston's calendar. "
+        "No days off in the next 30 days, but one date to know is below."
+    ]
+    assert d['school_started'][0]['started'] is False
+    assert temp_db.school_calendar_announced(uid, cal['id']) is False
+
+    html = client.get(
+        '/admin/oneshot-preview?key=test-admin-key-only'
+        '&user=alixgrosbard@gmail.com&assurance=1&render=1&today=2026-08-16')
+    assert html.status_code == 200
+    assert b'got Ethical Culture Fieldston' in html.data
+    assert b'date to know' in html.data
+    assert temp_db.school_calendar_announced(uid, cal['id']) is False
+
+
 def test_preview_memory_1_uses_engine_not_hour0(client, temp_db, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     temp_db.create_user('one@example.com', 'g-one-1', 'One Shot')

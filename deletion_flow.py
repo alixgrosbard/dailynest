@@ -31,6 +31,18 @@ DELETION_REASONS = (
     'other',
 )
 
+# Same labels the /account/delete-flow template shows. The emailed
+# unsubscribe cancel ladder uses this dict so the two surveys cannot drift.
+DELETION_REASON_LABELS = {
+    'too_expensive': 'Too expensive',
+    'missing_feature': 'Missing something I need',
+    'not_using_enough': "Wasn't using it enough",
+    'found_alternative': 'Found something that works better',
+    'kids_dont_need': "My kids don't need this anymore",
+    'something_broke': "Something didn't work right",
+    'other': 'Other',
+}
+
 # Reasons that skip Step 2 (the retention offer) and go straight to Step 3.
 _SKIP_OFFER_REASONS = frozenset({'kids_dont_need'})
 
@@ -66,6 +78,36 @@ def offer_step_applies(reason: str, was_skipped: bool, is_partner: bool) -> bool
     return True
 
 
+def retention_already_granted(db, user_id: str) -> bool:
+    """True once a free year actually landed for this user.
+
+    A failed attempt (coupon_applied false) does not count — we still owe
+    them the year, so a retry should run. Lookup failures fail open to
+    False so a logging hiccup cannot swallow the grant.
+    """
+    if db is None or not user_id:
+        return False
+    try:
+        import json as _json
+        with db._connection() as conn:
+            rows = conn.execute(
+                "SELECT detail FROM digest_quality_events "
+                "WHERE user_id = ? AND kind = 'retention_offer_accepted'",
+                (user_id,),
+            ).fetchall()
+        for row in rows:
+            raw = row[0]
+            try:
+                detail = _json.loads(raw or '{}')
+            except (TypeError, ValueError):
+                continue
+            if detail.get('coupon_applied') is True:
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def apply_retention_coupon(user_id: str, db=None) -> None:
     """Keep the customer: grant a real free year, never delete the account.
 
@@ -90,12 +132,19 @@ def apply_retention_coupon(user_id: str, db=None) -> None:
     The outcome (which path, sub id or new trial date, coupon_applied) is logged
     to digest_quality_events kind='retention_offer_accepted'.
 
+    Replay-safe: a second call for a user who already has a successful grant
+    is a no-op. A refresh of the stay page must not stack another 365 days
+    onto a trial, and must not re-apply the Stripe coupon.
+
     Fail-soft is the whole point: the customer was already promised a free year
     on screen. On ANY Stripe/DB error we do NOT delete the account, still let the
     caller flash success, and fire a founder alert so Alix can apply the free
     year manually the same day. The promise is kept either by the API or by hand.
     """
     if db is None:
+        return
+    if retention_already_granted(db, user_id):
+        print(f'[deletion-flow] retention already granted u={user_id}; skip')
         return
 
     import json as _json

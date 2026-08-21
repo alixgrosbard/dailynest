@@ -47,16 +47,20 @@ def _capture_sends(monkeypatch):
 
 
 def _parsed():
+    from datetime import datetime, timedelta
+    today = datetime.now().date()
+    concert = (today + timedelta(days=5)).strftime('%Y-%m-%d')
+    slip = (today + timedelta(days=2)).strftime('%Y-%m-%d')
     return {
         'summary': 'Two events and one action item this week.',
         'events': [{
-            'title': 'Spring Concert', 'date': '2026-08-15', 'child': 'Jack',
+            'title': 'Spring Concert', 'date': concert, 'child': 'Jack',
             'location': 'School Auditorium', 'all_day': False,
             'source_subject': 'Spring Concert Reminder',
         }],
         'action_items': [{
             'task': 'Sign permission slip', 'child': 'Jack',
-            'deadline': '2026-08-10', 'urgency': 'high',
+            'deadline': slip, 'urgency': 'high',
             'source_subject': 'Field Trip Permission',
         }],
         'schedule_changes': [],
@@ -271,19 +275,30 @@ class TestGetNeverMutates:
         assert after['is_active'] == before['is_active'] == 1
         assert after.get('email_unsubscribed_at') is None
         assert temp_db.get_pause_until(uid) is None
-        assert 'What would you like to do?' in page
+        assert 'Taking a break?' in page
 
-    def test_get_offers_exactly_the_two_founder_choices(
+    def test_get_offers_pause_first_and_cancel_last(
             self, app, temp_db, monkeypatch):
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
         from web_server import unsubscribe
         uid = temp_db.create_user('get2@example.com', 'g-g2', 'Get')
         with app.test_request_context(self._url(uid), method='GET'):
             page = unsubscribe()
-        assert 'Stop daily digests and cancel my account' in page
-        assert 'Pause digests' in page
-        assert 'value="stop_digest"' in page
+        assert 'Taking a break?' in page
+        assert 'Pause for a vacation' in page
+        assert 'Pause for summer (1 to 3 months)' in page
+        assert 'Cancel my account' in page
         assert 'value="pause_menu"' in page
+        assert 'value="summer_menu"' in page
+        assert 'value="cancel_menu"' in page
+        # Cancel is last, not the first blue button. Stop is no longer
+        # on the front door (it lives behind the survey).
+        assert 'value="stop_digest"' not in page
+        assert 'Stop daily digests and cancel my account' not in page
+        pause_at = page.find('value="pause_menu"')
+        summer_at = page.find('value="summer_menu"')
+        cancel_at = page.find('value="cancel_menu"')
+        assert 0 < pause_at < summer_at < cancel_at
         # The undo button only appears once digests are actually stopped.
         assert 'value="start_digest"' not in page
         # "Announcement emails" was rejected as internal jargon and the
@@ -302,7 +317,7 @@ class TestGetNeverMutates:
         with app.test_request_context(self._url(uid), method='POST',
                                       data={'action': 'pause_menu'}):
             page = unsubscribe()
-        assert 'How long?' in page
+        assert 'How long for vacation?' in page
         assert 'value="pause_1week"' in page
         assert 'value="pause_2weeks"' in page
         assert 'value="pause_until"' in page
@@ -416,6 +431,7 @@ class TestPostActions:
 
     @pytest.mark.parametrize('action,days', [
         ('pause_1week', 7), ('pause_2weeks', 14),
+        ('pause_1month', 30), ('pause_2months', 60), ('pause_3months', 90),
     ])
     def test_fixed_pause_options_set_pause_until_only(self, app, temp_db,
                                                      monkeypatch, action,
@@ -459,7 +475,7 @@ class TestPostActions:
         page = self._post(app, uid, 'pause_until',
                           until=bad.strftime('%Y-%m-%d'))
         assert temp_db.get_pause_until(uid) is None
-        assert 'How long?' in page            # back to the menu, no write
+        assert 'How long for vacation?' in page            # back to the menu, no write
 
     @pytest.mark.parametrize('junk', ['', 'not-a-date', '2026-13-45', 'x' * 40])
     def test_pick_dates_rejects_junk_and_writes_nothing(self, app, temp_db,
@@ -469,7 +485,7 @@ class TestPostActions:
                                   f'g-j{len(junk)}', 'J')
         page = self._post(app, uid, 'pause_until', until=junk)
         assert temp_db.get_pause_until(uid) is None
-        assert 'How long?' in page
+        assert 'How long for vacation?' in page
 
     def test_unknown_action_writes_nothing(self, app, temp_db, monkeypatch):
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
@@ -479,7 +495,7 @@ class TestPostActions:
         assert row['is_active'] == 1
         assert row.get('email_unsubscribed_at') is None
         assert temp_db.get_pause_until(uid) is None
-        assert 'What would you like to do?' in page
+        assert 'Taking a break?' in page
 
     def test_invalid_token_post_writes_nothing(self, app, temp_db,
                                                monkeypatch):
@@ -547,6 +563,8 @@ class TestPostActions:
         assert 'value="start_digest"' in page
         assert 'value="stop_digest"' not in page
         assert 'value="pause_menu"' in page            # pause still offered
+        assert 'value="summer_menu"' in page
+        assert 'value="cancel_menu"' in page
         # GET wrote nothing: still stopped until they press the button.
         assert temp_db.digests_stopped(uid) is True
 
@@ -577,6 +595,151 @@ class TestPostActions:
         self._post(app, partner, 'pause_2weeks')
         assert temp_db.get_pause_until(primary) is not None
         assert temp_db.get_pause_until(partner) is None
+
+
+class TestUnsubscribeRetentionLadder:
+    """Unsubscribe is a fork: vacation, summer, then cancel with a why-survey
+    and a stay-free offer. Cancel last. Founder 2026-08-21."""
+
+    def _ctx(self, uid):
+        from email_service import signed_unsubscribe_url
+        return signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
+
+    def _post(self, app, uid, action, **fields):
+        from web_server import unsubscribe
+        data = {'action': action}
+        data.update(fields)
+        with app.test_request_context(self._ctx(uid), method='POST',
+                                      data=data):
+            return unsubscribe()
+
+    def test_summer_menu_is_read_only(self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('summer@example.com', 'g-sum', 'S')
+        page = self._post(app, uid, 'summer_menu')
+        assert 'Pause for summer' in page
+        assert 'value="pause_1month"' in page
+        assert 'value="pause_2months"' in page
+        assert 'value="pause_3months"' in page
+        assert temp_db.get_pause_until(uid) is None
+        assert temp_db.get_user(uid)['is_active'] == 1
+        assert '—' not in page and '&mdash;' not in page
+
+    def test_cancel_menu_is_read_only_and_asks_why(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('why@example.com', 'g-why', 'W')
+        page = self._post(app, uid, 'cancel_menu')
+        assert 'Mind telling us why?' in page
+        assert 'value="too_expensive"' in page
+        assert 'value="cancel_reason"' in page
+        assert temp_db.digests_stopped(uid) is False
+        assert temp_db.get_user(uid)['is_active'] == 1
+        assert '—' not in page and '&mdash;' not in page
+
+    def test_cancel_reason_logs_and_offers_a_free_year(
+            self, app, temp_db, monkeypatch):
+        import json
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('offer@example.com', 'g-off', 'O')
+        page = self._post(app, uid, 'cancel_reason', reason='too_expensive')
+        assert 'Want to stay?' in page
+        assert 'A year is on us' in page
+        assert 'value="cancel_stay"' in page
+        assert 'value="cancel_finish"' in page
+        # Survey logged, digest still running, billing untouched.
+        assert temp_db.digests_stopped(uid) is False
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT detail FROM digest_quality_events "
+                        "WHERE user_id = ? AND kind = 'deletion_reason'",
+                        (uid,))
+            rows = [json.loads(r[0]) for r in cur.fetchall()]
+        assert rows == [{'reason': 'too_expensive', 'note': '',
+                         'source': 'unsubscribe'}]
+
+    def test_kids_dont_need_skips_the_offer_and_stops_mail(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('aged@example.com', 'g-age', 'A')
+        page = self._post(app, uid, 'cancel_reason', reason='kids_dont_need')
+        assert 'Want to stay?' not in page
+        assert 'Your daily digests have stopped' in page
+        assert temp_db.digests_stopped(uid) is True
+        assert '/account/delete-flow' in page
+
+    def test_skip_survey_still_offers_the_free_year(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('skip@example.com', 'g-sk', 'K')
+        page = self._post(app, uid, 'cancel_reason', skip='1')
+        assert 'Want to stay?' in page
+        assert temp_db.digests_stopped(uid) is False
+
+    def test_cancel_stay_grants_the_year_and_keeps_the_digest(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('stay@example.com', 'g-stay', 'Stay')
+        billing_before = _billing_snapshot(temp_db, uid)
+        resp = self._post(app, uid, 'cancel_stay')
+        assert getattr(resp, 'status_code', None) == 303
+        loc = resp.headers['Location']
+        assert 'stayed=1' in loc
+        from urllib.parse import urlparse
+        parsed = urlparse(loc)
+        path = parsed.path + ('?' + parsed.query if parsed.query else '')
+        from web_server import unsubscribe
+        with app.test_request_context(path, method='GET'):
+            page = unsubscribe()
+        assert "You're staying" in page
+        assert temp_db.digests_stopped(uid) is False
+        assert temp_db.get_pause_until(uid) is None
+        after = _billing_snapshot(temp_db, uid)
+        assert after['stripe_subscription_id'] == billing_before['stripe_subscription_id']
+        assert after['stripe_customer_id'] == billing_before['stripe_customer_id']
+        # The stay grant is the one billing write: a year of trial.
+        assert after['trial_ends_at'] != billing_before['trial_ends_at']
+        assert '—' not in page and '&mdash;' not in page
+
+    def test_cancel_stay_turns_mail_back_on(self, app, temp_db, monkeypatch):
+        """Bugbot: cancel_stay said mail keeps coming but left
+        digests_stopped_at set if they had already stopped."""
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('stay2@example.com', 'g-st2', 'Stay')
+        temp_db.set_digests_stopped(uid, True)
+        self._post(app, uid, 'cancel_stay')
+        assert temp_db.digests_stopped(uid) is False
+
+    def test_cancel_stay_refresh_does_not_stack_the_year(
+            self, app, temp_db, monkeypatch):
+        """Bugbot: a second POST (double-click / refresh) must not add
+        another 365 days."""
+        from datetime import datetime, timedelta
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('stay3@example.com', 'g-st3', 'Stay')
+        base = datetime.now().replace(microsecond=0) + timedelta(days=10)
+        temp_db.update_user_billing(uid, trial_ends_at=base.isoformat())
+        self._post(app, uid, 'cancel_stay')
+        first = temp_db.get_user(uid)['trial_ends_at']
+        resp2 = self._post(app, uid, 'cancel_stay')
+        assert getattr(resp2, 'status_code', None) == 303
+        assert temp_db.get_user(uid)['trial_ends_at'] == first
+        with temp_db._connection() as conn:
+            n = conn.execute(
+                "SELECT COUNT(*) FROM digest_quality_events "
+                "WHERE user_id = ? AND kind = 'retention_offer_accepted'",
+                (uid,)).fetchone()[0]
+        assert n == 1
+
+    def test_cancel_finish_stops_mail_and_points_at_delete_flow(
+            self, app, temp_db, monkeypatch):
+        monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
+        uid = temp_db.create_user('fin@example.com', 'g-fin', 'F')
+        page = self._post(app, uid, 'cancel_finish')
+        assert temp_db.digests_stopped(uid) is True
+        assert temp_db.get_user(uid)['is_active'] == 1
+        assert '/account/delete-flow' in page
+        assert 'Cancel my account' in page
 
 
 # ------------------------------------------------------ RFC 8058 one-click ---
@@ -718,19 +881,21 @@ class TestClickLoopStopsTheDigest:
                 html.split('/unsubscribe?u=')[1].split('"')[0])
         assert verify_unsubscribe_token(uid, link.split('&t=')[1]) is True
 
-        # 2. He clicks it. GET writes nothing.
+        # 2. He clicks it. GET writes nothing. Pause is first, cancel is last.
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
         path = link.replace('https://dailynest.io', '')
         with app.test_request_context(path, method='GET'):
             page = unsubscribe()
-        assert 'Stop daily digests and cancel my account' in page
+        assert 'Taking a break?' in page
+        assert 'Pause for a vacation' in page
+        assert 'Cancel my account' in page
         assert temp_db.get_user(uid)['is_active'] == 1
 
-        # 3. He presses the button. POST writes digests_stopped_at — NOT
-        #    is_active, so his login (remember cookie included) still works
-        #    and the undo stays reachable.
+        # 3. He goes through cancel and finishes. POST writes
+        #    digests_stopped_at — NOT is_active, so his login (remember
+        #    cookie included) still works and the undo stays reachable.
         with app.test_request_context(path, method='POST',
-                                      data={'action': 'stop_digest'}):
+                                      data={'action': 'cancel_finish'}):
             unsubscribe()
         assert temp_db.digests_stopped(uid) is True
         assert temp_db.get_user(uid)['is_active'] == 1
@@ -764,7 +929,9 @@ class TestClickLoopStopsTheDigest:
                                     stripe_subscription_id='sub_123')
         url = signed_unsubscribe_url(uid).replace('https://dailynest.io', '')
         for action in ('stop_digest', 'start_digest', 'pause_menu',
-                       'pause_1week', 'pause_2weeks', 'pause_until'):
+                       'pause_1week', 'pause_2weeks', 'pause_until',
+                       'summer_menu', 'pause_1month', 'pause_3months',
+                       'cancel_menu', 'cancel_finish'):
             with app.test_request_context(url, method='POST',
                                           data={'action': action}):
                 unsubscribe()

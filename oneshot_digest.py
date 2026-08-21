@@ -307,6 +307,20 @@ def _oneshot_create_kwargs(model, prompt, max_tokens=MAX_OUTPUT_TOKENS):
     return kw
 
 
+def _messages_create(client, **kw):
+    """Call messages.create. If this SDK build does not take
+    temperature, drop it and retry. 1am ET 2026-08-21 died on that."""
+    try:
+        return client.messages.create(**kw)
+    except TypeError as e:
+        if 'temperature' in str(e) and 'temperature' in kw:
+            kw = dict(kw)
+            kw.pop('temperature', None)
+            print('[oneshot] SDK rejected temperature; retrying without it')
+            return client.messages.create(**kw)
+        raise
+
+
 def _response_text(resp):
     """Sonnet 5 returns a thinking block, then text. 4.6 is text only.
     Never read content[0].text — that AttributeError is what killed the
@@ -804,18 +818,24 @@ def _is_weak_todo(task):
 def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
     """Keep the undated To do list short (7am: 5 open). Dated homework
     stays on the calendar, so it is not counted against this cap.
-    Model rows first, then conserved homework."""
+
+    Saved 1.0 lines (`_conserved` / `_from_store`) always stay. The
+    2026-08-21 Josh retry copied Friday's therapy to-dos in, then this
+    cap dropped them behind a pile of model undated rows, and the
+    grader called that a miss.
+    """
     parsed = parsed or {}
     actions = [a for a in (parsed.get('action_items') or [])
                if isinstance(a, dict) and (a.get('task') or '').strip()]
-    dated = [a for a in actions if a.get('deadline')]
-    undated = [a for a in actions if not a.get('deadline')
+    floor = [a for a in actions if _is_store_floor(a)]
+    floor_ids = {id(a) for a in floor}
+    rest = [a for a in actions if id(a) not in floor_ids]
+    dated = [a for a in rest if a.get('deadline')]
+    undated = [a for a in rest if not a.get('deadline')
                and not _is_weak_todo(a.get('task'))]
     if len(undated) > int(cap):
-        model = [a for a in undated if not a.get('_conserved')]
-        conserved = [a for a in undated if a.get('_conserved')]
-        undated = (model + conserved)[:int(cap)]
-    parsed['action_items'] = dated + undated
+        undated = undated[:int(cap)]
+    parsed['action_items'] = floor + dated + undated
     return parsed
 
 
@@ -1127,8 +1147,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             client = anthropic.Anthropic(
                 timeout=300.0 if _model_rejects_temperature(model) else 180.0)
 
-        resp = client.messages.create(
-            **_oneshot_create_kwargs(model, prompt),
+        resp = _messages_create(
+            client, **_oneshot_create_kwargs(model, prompt),
         )
         text = _response_text(resp)
         data = _extract_json(text)
@@ -1167,6 +1187,106 @@ def _titles_match(a, b, threshold=0.6):
     if not ta or not tb:
         return False
     return len(ta & tb) / min(len(ta), len(tb)) >= threshold
+
+
+def _is_store_floor(row):
+    """Copied from the family's saved 1.0 list. The check may not hide it."""
+    return bool(isinstance(row, dict) and (
+        row.get('_from_store') or row.get('_conserved')))
+
+
+def _visible_floor_has_store(items, kind, stored, flags=None):
+    """True when a still-shown copied-in row is this saved line.
+
+    Conserved undated to-dos and enrolled events display a shortened
+    title. A later conserve pass that only compared the full store
+    wording would miss that shortening and paste a twin. When the row
+    has `_store_title`, that stamp is identity — two long lines can
+    share a shorten prefix and both still have to ride.
+    """
+    want = (stored or '').strip().lower()
+    if not want:
+        return False
+    short = (_shorten_oneshot_line(stored) or '').strip().lower()
+    for item in items or []:
+        if not isinstance(item, dict) or not _is_store_floor(item):
+            continue
+        if flags is not None:
+            if _row_is_hidden(item, kind, flags):
+                continue
+        elif _row_marked_hidden(item):
+            continue
+        stamped = (item.get('_store_title') or '').strip().lower()
+        if stamped:
+            # The shortened display is not identity: two long saved
+            # lines can share a natural-break prefix.
+            if stamped == want:
+                return True
+            continue
+        shown = (_item_title(item, kind) or '').strip().lower()
+        if shown == want or (short and shown == short):
+            return True
+    return False
+
+
+def _title_names_roster_kid(title, children):
+    """True when the headline names a registered kid as a person.
+
+    Reuses the shared name matcher so ordinary English words that are
+    also first names (Will, May, Grace in "grace period") do not count.
+    """
+    try:
+        from attribution_rules import (
+            _registered_first_names, _registered_names_in_text,
+        )
+        first_names = _registered_first_names(children)
+        return bool(_registered_names_in_text(title, first_names))
+    except Exception:
+        return False
+
+
+def _store_already_covers(stored, existing_titles):
+    """Skip a saved row only when 2.0 already has that homework.
+
+    Overlap-over-the-smaller-set is too greedy: "Reply to Erica" would
+    block "Reply to Erica with preferred start time for Friday 8/21",
+    then the short line gets hidden and the real to-do vanishes.
+    """
+    stored_tok = _tokens(stored)
+    if not stored_tok:
+        return True
+    stored_low = (stored or '').strip().lower()
+    for t in existing_titles:
+        if (t or '').strip().lower() == stored_low:
+            return True
+        exist = _tokens(t)
+        if not exist:
+            continue
+        if len(stored_tok & exist) / len(stored_tok) >= 0.8:
+            return True
+    return False
+
+
+def _visible_titles(items, kind, flags=None):
+    """Titles the letter will still show — hidden model rows do not count.
+
+    Pass the check flags so a title-matched hide (no `_check_hidden`
+    stamp) does not count as coverage. That is how Josh's saved
+    Friday start-time to-do vanished on the 2026-08-21 retry: 2.0
+    wrote the same line, the check hid it, conserve skipped, the
+    preview strip dropped it.
+    """
+    out = []
+    for item in items or []:
+        if flags is not None:
+            if _row_is_hidden(item, kind, flags):
+                continue
+        elif _row_marked_hidden(item):
+            continue
+        title = _item_title(item, kind)
+        if title:
+            out.append(title)
+    return out
 
 
 def _match_lists(oneshot_titles, pipeline_titles):
@@ -1572,8 +1692,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "Empty flag list if clean.\n\n"
                 f"{json.dumps(payload)}"
             )
-        resp = client.messages.create(
-            **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
+        resp = _messages_create(
+            client, **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
         )
         _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
         data = _extract_json(_response_text(resp))
@@ -1688,11 +1808,17 @@ def apply_check_actions(parsed, flags):
             row['child'] = ''
             row['_check_relabelled'] = flag.get('reason') or 'wrong kid'
         elif action == 'undate':
+            if _is_store_floor(row):
+                print('[check-rubric] undate skipped — store floor')
+                continue
             for key in ('date', 'deadline'):
                 if row.get(key):
                     row[key] = None
             row['_check_undated'] = flag.get('reason') or 'date not supported'
         elif action == 'fold':
+            if _is_store_floor(row):
+                print('[check-rubric] fold skipped — store floor')
+                continue
             # The flagged row is the TWIN; `keep` names the survivor. The
             # twin routes to the Hidden footer through the normal hide
             # path, so a fold is recoverable, never a silent drop.
@@ -1703,6 +1829,10 @@ def apply_check_actions(parsed, flags):
             row['_check_hidden'] = flag.get('reason') or 'duplicate'
             flag['_resolved'] = True
         elif action == 'hide':
+            if _is_store_floor(row):
+                print('[check-rubric] hide skipped — store floor')
+                flag['_resolved'] = True
+                continue
             # Resolved onto this exact row so a same-title sibling is not
             # hidden with it. A second hide of the same title in this
             # run is refused — never let two hide findings delete the
@@ -1799,6 +1929,48 @@ def _action_in_conserve_horizon(deadline, as_of, days):
     return start <= day <= start + timedelta(days=int(days))
 
 
+_LEFTOVER_CATALOG_RE = re.compile(
+    r'(?:'
+    r'view and reply to the message|'
+    r'open paperless post|'
+    r'paperless post message|'
+    r'(?:\$50|50 dollar).{0,40}(?:fee|cancel)|'
+    r'24 business hours|'
+    r'failure to do so results|'
+    r'download the healow|'
+    r'connect to the practice using code|'
+    r'make a payment for |'
+    r'try a free |'
+    r'filling up fast|'
+    r'camp is filling up|'
+    r'watch for the \d{4}|'
+    r'schedule a call with camp|'
+    r'explore (?:and register|jcc)|'
+    r'summer of light|'
+    r'session\s+\d+\s+end|'
+    r'monitor how |'
+    r'keep the option open|'
+    r'if cancelling|'
+    r'check appointment details'
+    r')',
+    re.IGNORECASE,
+)
+
+
+def _is_leftover_catalog_title(task):
+    """1.0 leftover that 2.0 is allowed to drop: open-the-invite,
+    cancel-fee boilerplate, portal login, camp-tour marketing."""
+    t = (task or '').strip().lower()
+    if not t:
+        return True
+    if _LEFTOVER_CATALOG_RE.search(t):
+        return True
+    if 'patient portal' in t and any(
+            w in t for w in ('set up', 'login', 'log in', 'check appointment')):
+        return True
+    return False
+
+
 def _conserve_is_catalog_noise(task):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
@@ -1814,7 +1986,79 @@ def _conserve_is_catalog_noise(task):
         return True
     if t.startswith('if interested') or 'if interested,' in t:
         return True
+    if _is_leftover_catalog_title(t):
+        return True
     return False
+
+
+def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
+                             flags=None):
+    """Carry still-true named-kid dates from the store into Coming Up.
+
+    2.0 looks at two days of inbox. A form due that arrived last month
+    is not in that window. If we do not put it on Coming Up, switching
+    a family off 1.0 drops their calendar. Junk leftover titles stay
+    out. Does not paste into `events` — that list stays the model's.
+    """
+    parsed = parsed or {}
+    as_of = as_of or datetime.now().strftime('%Y-%m-%d')
+    firsts = set()
+    for child in children or []:
+        raw = (child.get('name') or '').strip().lower()
+        first = raw.split()[0] if raw else ''
+        if first and len(first) >= 2:
+            firsts.add(first)
+    existing = []
+    for item in list(parsed.get('events') or []) + list(
+            parsed.get('coming_up') or []):
+        kind = 'event'
+        if flags is not None:
+            if _row_is_hidden(item, kind, flags):
+                continue
+        elif _row_marked_hidden(item):
+            continue
+        title = (item.get('title') or '').strip()
+        if title:
+            existing.append(title)
+    coming = list(parsed.get('coming_up') or [])
+    for row in open_events or []:
+        title = (row.get('title') or '').strip()
+        if not title or _is_leftover_catalog_title(title):
+            continue
+        kid = (row.get('child_name') or row.get('child') or '').strip().lower()
+        generic = (not kid or kid in (
+            'family', 'unknown', 'both', 'all', '', 'none'))
+        if generic:
+            # Family pill still seeds when the headline names a roster
+            # kid as a person (Neha: "Enroll Lyla … Camp Walden"). A
+            # token overlap is too loose: "grace period" is not Grace.
+            if not _title_names_roster_kid(title, children):
+                continue
+        elif firsts and not any(
+                n == kid or n in kid.split(',') or n in kid.split()
+                for n in firsts):
+            continue
+        day = _normalize_date(
+            (row.get('start_time') or row.get('date') or '')[:10])
+        if not _date_within_horizon(day, as_of, REMEMBER_EVENT_HORIZON_DAYS):
+            continue
+        if _store_already_covers(title, existing):
+            continue
+        coming.append({
+            'title': title,
+            'date': day,
+            'start_time': day,
+            'child': row.get('child_name') or row.get('child') or '',
+            'child_name': row.get('child_name') or row.get('child') or '',
+            'location': (row.get('location') or '').strip(),
+            'description': (row.get('description') or '').strip(),
+            'source_subject': (row.get('source_subject') or '').strip(),
+            'source_email_id': (row.get('source_email_id') or '').strip(),
+            '_from_store': True,
+        })
+        existing.append(title)
+    parsed['coming_up'] = coming
+    return parsed
 
 
 # Adult congregation worship. A kid's nursery sitting at that building
@@ -1907,7 +2151,7 @@ def apply_congregation_adult(parsed):
 def conserve_open_items(parsed, open_actions=None, open_events=None,
                        as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
-                       children=None):
+                       children=None, flags=None):
     """Dumb net for homework. Open to-dos with a deadline in the next
     14 days (or no deadline) cannot vanish because today's call forgot
     them. Stored events are Remember candidates the model already
@@ -1918,11 +2162,11 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     parsed = parsed or {}
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
-    conserved = []
+    conserved = list(parsed.get('_conserved') or [])
     as_of = as_of or datetime.now().strftime('%Y-%m-%d')
 
-    existing_event_titles = [_item_title(e, 'event') for e in events]
-    existing_action_titles = [_item_title(a, 'action') for a in actions]
+    existing_event_titles = _visible_titles(events, 'event', flags=flags)
+    existing_action_titles = _visible_titles(actions, 'action', flags=flags)
     registered = {(c.get('name') or '').strip().lower()
                   for c in (children or []) if c.get('name')}
 
@@ -1933,15 +2177,20 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         deadline = _normalize_date(row.get('deadline'))
         if not _action_in_conserve_horizon(deadline, as_of, action_horizon_days):
             continue
-        if any(_titles_match(task, t) for t in existing_action_titles):
+        if _store_already_covers(task, existing_action_titles):
+            continue
+        if _visible_floor_has_store(actions, 'action', task, flags):
             continue
         if _conserve_is_catalog_noise(task):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
             pa = 1
+        # Dated homework keeps the saved wording so the cutover check
+        # can still see it. Undated to-dos stay short for the 7am list.
+        shown = task if deadline else _shorten_oneshot_line(task)
         actions.append({
-            'task': _shorten_oneshot_line(task),
+            'task': shown,
             'deadline': deadline,
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
             'urgency': 'medium',
@@ -1951,6 +2200,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                          or '').strip(),
             'parent_actionable': int(str(pa).strip()),
             '_conserved': True,
+            '_store_title': task,
         })
         existing_action_titles.append(task)
         conserved.append({'kind': 'action', 'title': task})
@@ -1974,9 +2224,14 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         if phase_in:
             if any(_titles_match(title, _item_title(e, 'event'))
                    and (e.get('date') or '')[:10] == (date or '')[:10]
-                   for e in events):
+                   for e in events
+                   if not (
+                       _row_is_hidden(e, 'event', flags)
+                       if flags is not None else _row_marked_hidden(e))):
                 continue
-        elif any(_titles_match(title, t) for t in existing_event_titles):
+        elif _store_already_covers(title, existing_event_titles):
+            continue
+        if _visible_floor_has_store(events, 'event', title, flags):
             continue
         if _is_congregation_adult(title):
             continue
@@ -1995,6 +2250,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             'gmail_id': (row.get('source_email_id') or row.get('gmail_id')
                          or '').strip(),
             '_conserved': True,
+            '_store_title': title,
         })
         existing_event_titles.append(title)
         conserved.append({'kind': 'event', 'title': title})
@@ -2198,7 +2454,14 @@ def _title_is_flagged(title, flags):
 
 def _row_is_hidden(row, kind, flags):
     """Single hide predicate for render + persist: row-level first, then
-    the legacy title match for flags that never resolved to a row."""
+    the legacy title match for flags that never resolved to a row.
+
+    Saved 1.0 homework the letter copied in (`_conserved` / `_from_store`)
+    is the floor. Hiding it is how a short model line plus a check flag
+    made a real dated kid item vanish, and froze the family on 1.0.
+    """
+    if _is_store_floor(row):
+        return False
     if _row_marked_hidden(row):
         return True
     return _title_is_flagged(_item_title(row, kind), flags)
@@ -2437,8 +2700,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 import anthropic
                 client = anthropic.Anthropic(
                     timeout=300.0 if _model_rejects_temperature(model) else 180.0)
-            resp = client.messages.create(
-                **_oneshot_create_kwargs(model, prompt),
+            resp = _messages_create(
+                client, **_oneshot_create_kwargs(model, prompt),
             )
             _log_oneshot_call(resp, f'{caller_prefix}.brief', model, user_id)
             text = _response_text(resp)
@@ -2486,6 +2749,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = conserve_open_items(
             parsed, open_actions, open_events, as_of=today_iso,
             children=children)
+        parsed = seed_coming_up_from_store(
+            parsed, open_events, children=children, as_of=today_iso)
         parsed = apply_congregation_adult(parsed)
         parsed = _cap_action_items(parsed)
         n_cons = len(parsed.get('_conserved') or [])
@@ -2522,6 +2787,16 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
+        # The check may have hidden a covering model line that blocked
+        # the saved homework. Copy the saved dated kid items back in,
+        # ignoring rows the letter will not show.
+        parsed = conserve_open_items(
+            parsed, open_actions, open_events, as_of=today_iso,
+            children=children, flags=hide_flags)
+        parsed = seed_coming_up_from_store(
+            parsed, open_events, children=children, as_of=today_iso,
+            flags=hide_flags)
+        parsed = _cap_action_items(parsed)
         # Same janitor as 1.0 look-and-fix, no second AI: strip a calm
         # opening over due-today money. Never parks a 2.0 send.
         try:
@@ -2529,7 +2804,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception as _lede_e:
             print(f'[oneshot] lede strip skipped (non-fatal): {_lede_e}')
 
+        def _copy_back_saved_kid_lines(parsed_in):
+            """If conserve/seed still missed a dated kid line, copy it
+            into this letter. Same copy the overnight check uses, so
+            we never move a family on a patched preview we then throw
+            away. Lazy import: oneshot_cutover already imports us."""
+            try:
+                import oneshot_cutover as _co
+                return _co.copy_back_store_misses(
+                    parsed_in, open_events=open_events,
+                    open_actions=open_actions, children=children,
+                    as_of=today_iso, flags=hide_flags)
+            except Exception as _cb_e:
+                print(f'[oneshot] miss-repair skipped (non-fatal): {_cb_e}')
+                return parsed_in
+
         if persist:
+            parsed = _copy_back_saved_kid_lines(parsed)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
         else:
@@ -2543,6 +2834,16 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed['action_items'] = [
                     a for a in (parsed.get('action_items') or [])
                     if not _row_is_hidden(a, 'action', hide_flags)]
+            # The strip above can drop a covering model line after
+            # conserve already ran. Copy the saved dated kid items back.
+            parsed = conserve_open_items(
+                parsed, open_actions, open_events, as_of=today_iso,
+                children=children, flags=hide_flags)
+            parsed = seed_coming_up_from_store(
+                parsed, open_events, children=children, as_of=today_iso,
+                flags=hide_flags)
+            parsed = _cap_action_items(parsed)
+            parsed = _copy_back_saved_kid_lines(parsed)
             parsed = _stub_render_urls(parsed)
 
         # After persist so conserved rows keep their stored IDs (a title
@@ -3004,7 +3305,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
                  caller='oneshot_digest.deep'):
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso, remember_block=_LOOKBACK_REMEMBER)
-    resp = client.messages.create(**_oneshot_create_kwargs(model, prompt))
+    resp = _messages_create(client, **_oneshot_create_kwargs(model, prompt))
     _log_oneshot_call(resp, caller, model, user_id)
     data = _extract_json(_response_text(resp))
     if not isinstance(data, dict):

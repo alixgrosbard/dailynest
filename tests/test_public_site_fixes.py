@@ -39,6 +39,7 @@ class TestRobotsAndSitemap:
         assert 'https://dailynest.io/pricing' in body
         assert 'https://dailynest.io/family-calendar' in body
         assert 'https://dailynest.io/kids-schedule' in body
+        assert 'https://dailynest.io/skylight' in body
 
     def test_sitemap_includes_blog_posts(self, client, app):
         resp = client.get('/sitemap.xml')

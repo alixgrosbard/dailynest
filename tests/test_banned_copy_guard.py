@@ -34,6 +34,7 @@ _SURFACES = [
     'templates/faq.html',
     'templates/for_parents.html',
     'templates/family_calendar.html',
+    'templates/skylight.html',
     'templates/kids_schedule.html',
     'templates/mothers_day.html',
     'templates/mothers_day_v2.html',

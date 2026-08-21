@@ -671,6 +671,7 @@ class TestFlagOffIsTheStatusQuo:
         monkeypatch.setenv('SIGNUP_LINK_CONNECT', '1')
         body = client.get('/').get_data(as_text=True)
         assert 'href="/start"' not in body
+        assert '/auth/google' in body
         assert '/auth/login' in body
 
     def test_cta_points_at_start_inside_instagram(self, client, monkeypatch):
@@ -697,7 +698,7 @@ class TestFlagOffIsTheStatusQuo:
         monkeypatch.delenv('SIGNUP_LINK_CONNECT', raising=False)
         chrome = client.get('/start')
         assert chrome.status_code == 302
-        assert '/auth/login' in chrome.headers['Location']
+        assert '/auth/google' in chrome.headers['Location']
         ua = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) '
               'AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21F90 '
               'Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5; en_US)')

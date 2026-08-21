@@ -1,26 +1,26 @@
 {% extends "base.html" %}
 
-{% block title %}The $299 family calendar still needs you to type | DailyNest{% endblock %}
+{% block title %}The shared family calendar still needs you to type | DailyNest{% endblock %}
 
-{% block meta_description %}Skylight is a $299 wall calendar. You still type every school event onto it. DailyNest connects Gmail in about 3 minutes, pulls the dates out, and emails one briefing. No device. 30 days free.{% endblock %}
+{% block meta_description %}Cozi and a shared Google Calendar only show what someone typed. DailyNest reads school and camp email, finds the dates, and sends one briefing. About 3 minutes. 30 days free.{% endblock %}
 
 {% block canonical_url %}https://dailynest.io/family-calendar{% endblock %}
 
-{% block og_title %}The $299 family calendar still needs you to type.{% endblock %}
-{% block og_description %}DailyNest reads school and activity email and sends one briefing. No wall screen. No typing. 30 days free.{% endblock %}
+{% block og_title %}The shared family calendar still needs you to type.{% endblock %}
+{% block og_description %}Cozi, Google Calendar, a shared list: someone still types every school event. DailyNest reads the emails and sends one briefing. 30 days free.{% endblock %}
 {% block og_url %}https://dailynest.io/family-calendar{% endblock %}
 
-{% block twitter_title %}The $299 family calendar still needs you to type.{% endblock %}
-{% block twitter_description %}DailyNest reads school and activity email and sends one briefing. No wall screen. No typing.{% endblock %}
+{% block twitter_title %}The shared family calendar still needs you to type.{% endblock %}
+{% block twitter_description %}Cozi and a shared Google Calendar wait on typing. DailyNest reads school email and sends one briefing.{% endblock %}
 
 {% block structured_data %}
 <script type="application/ld+json">
 {
     "@context": "https://schema.org",
     "@type": "WebPage",
-    "name": "Family calendar without the typing",
+    "name": "Shared family calendar without the typing",
     "url": "https://dailynest.io/family-calendar",
-    "description": "DailyNest reads school, camp, and activity emails and sends one daily briefing. An alternative to typing events into a wall calendar.",
+    "description": "DailyNest reads school, camp, and activity emails and sends one daily briefing. An alternative to typing events into Cozi or a shared Google Calendar.",
     "isPartOf": {
         "@type": "WebSite",
         "name": "DailyNest",
@@ -49,24 +49,25 @@
 <div class="adlp-wrap">
     <section class="adlp-hero">
         <div class="adlp-eyebrow">Family calendar</div>
-        <h1>The $299 wall calendar. <em>You're still the one typing.</em></h1>
-        <p class="lede">Skylight looks great in the kitchen. It cannot open the school newsletter. DailyNest connects Gmail in about 3 minutes, finds the dates, and emails you one briefing. No device. No typing.</p>
+        <h1>The shared family calendar. <em>You're still typing every event.</em></h1>
+        <p class="lede">Cozi and a shared Google Calendar only show what someone typed in. DailyNest reads school and camp email, finds the dates, and emails you one briefing. About 3 minutes. No typing.</p>
+        <p class="adlp-offer">{% include "_signup_offer_line.html" %}</p>
     </section>
 
     <section class="adlp-section">
-        <h2>A screen shows the week. <em>It does not build it.</em></h2>
-        <p>Before picture day, early dismissal, or soccer can appear on the wall, someone has to find them in email and tap them in. That someone is usually one parent. Skylight, Cozi, and a shared Google Calendar all wait on that typing.</p>
-        <p>DailyNest does the inbox job first. Connect Gmail once, read-only. We pull the dates out of school, camp, and activity emails and send one short briefing every morning. Add a date to the calendar you already use, including a Skylight if you have one.</p>
+        <h2>A calendar shows the week. <em>It does not build it.</em></h2>
+        <p>Picture day. Early dismissal. Soccer. Before those land on Cozi or a shared Google Calendar, one parent copies them out of email. A wall screen like Skylight is the same job with a nicer display.</p>
+        <p>DailyNest does the inbox job first. Connect Gmail once, read-only. We pull the dates out of school, camp, and activity emails and send one short briefing every morning. Add a date to the calendar you already use.</p>
     </section>
 
     <div class="adlp-grid">
         <div class="adlp-card">
             <h3>About 3 minutes</h3>
-            <p>Connect Gmail. Tell us the kids' names. Pick a time. No hardware to mount, no events to type.</p>
+            <p>Connect Gmail. Tell us the kids' names. Pick a time. No events to type, no new calendar to learn.</p>
         </div>
         <div class="adlp-card">
-            <h3>No $299 screen</h3>
-            <p>Nothing to hang on the wall. If you already have a Skylight, keep it. DailyNest fills it. If you don't, skip the gadget.</p>
+            <h3>Use the calendar you have</h3>
+            <p>Cozi, Google Calendar, Apple. If you already have a Skylight, keep it. DailyNest fills it.</p>
         </div>
         <div class="adlp-card">
             <h3>Both parents see it</h3>
@@ -80,9 +81,9 @@
 
     <section class="adlp-cta">
         <h2>Start in <em>about 3 minutes.</em></h2>
-        <p>30 days free. Then one plan covers every kid and both parents.</p>
+        <p>Read-only Gmail. We never send from your account.</p>
         <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day trial</a>
-        <p class="micro">{% if card_free_on %}30 days free. Cancel anytime.{% else %}30 days free. Card required. You won't be charged until the trial ends.{% endif %} <a href="{{ url_for('pricing') }}">See pricing</a></p>
+        <p class="micro"><a href="{{ url_for('pricing') }}">See pricing</a></p>
     </section>
 
     <p class="adlp-foot">

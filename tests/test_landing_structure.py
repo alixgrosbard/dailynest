@@ -25,6 +25,7 @@ _TEMPLATES = [
     'templates/login.html',
     'templates/pricing.html',
     'templates/family_calendar.html',
+    'templates/skylight.html',
     'templates/kids_schedule.html',
     'templates/home_v4.html',
 ]

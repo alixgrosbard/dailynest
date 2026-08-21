@@ -77,7 +77,9 @@ def test_offer_step_skips_for_partner():
     assert deletion_flow.offer_step_applies('missing_feature', False, True) is False
 
 
-def test_offer_step_applies_for_normal_reason():
+def test_reason_labels_cover_every_reason():
+    assert set(deletion_flow.DELETION_REASON_LABELS) == set(
+        deletion_flow.DELETION_REASONS)
     assert deletion_flow.offer_step_applies('missing_feature', False, False) is True
 
 
@@ -412,6 +414,20 @@ def test_retention_trial_user_extends_trial_365d(temp_db, monkeypatch):
     detail = json.loads(_accept_rows(temp_db, uid)[0][0])
     assert detail['coupon_applied'] is True
     assert detail['path'] == 'trial_extension'
+
+
+def test_retention_second_call_does_not_stack_another_year(temp_db):
+    """A refresh / double-click must not add a second 365 days."""
+    from datetime import datetime, timedelta
+    uid = _make_user(temp_db, email='twice@example.com', gid='g-df-twice')
+    base = datetime.now().replace(microsecond=0) + timedelta(days=10)
+    temp_db.update_user_billing(uid, trial_ends_at=base.isoformat())
+    deletion_flow.apply_retention_coupon(uid, db=temp_db)
+    first = temp_db.get_user(uid)['trial_ends_at']
+    deletion_flow.apply_retention_coupon(uid, db=temp_db)
+    assert temp_db.get_user(uid)['trial_ends_at'] == first
+    assert len(_accept_rows(temp_db, uid)) == 1
+    assert deletion_flow.retention_already_granted(temp_db, uid) is True
 
 
 def test_retention_already_exists_coupon_falls_through(monkeypatch):

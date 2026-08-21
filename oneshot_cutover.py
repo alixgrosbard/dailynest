@@ -10,7 +10,8 @@ How it works, in plain words:
 3. Every day at 05:00 UTC we grade the next group against their real
    kid items. 2.0 must be at least as good as 1.0 or they stay put.
 4. Pace is set to finish by 2 September 2026 unless a quality halt fires
-   (too many real misses in one day). Halt stays until you unhalt.
+   (the engine crashed or wrote empty letters). Leftover 1.0 to-dos do
+   not freeze the line. A stale halt from an older grader clears itself.
 5. New families get both briefings in the background on their first
    letter. They start on 2.0 unless 1.0 is clearly better. The letter
    that ships is the 2.0 we already graded.
@@ -31,7 +32,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import threading
 from datetime import date, datetime, timezone
 
@@ -45,6 +45,12 @@ HALT_FAIL_RATE = 0.40
 HALT_MIN_N = 3
 HOLD_RETRY_DAYS = 2
 FLEET_DEADLINE = date(2026, 9, 2)
+# Bump when the grader's miss rules change so last night's freeze and
+# 2-day skip do not keep using the old score. v3 = 1am ET 2026-08-21
+# died on a temperature TypeError; that halt must not stick.
+# v4 = Family-pill "grace period" is not a kid named Grace.
+# Sunset: delete the stale-halt clear once v1/v2 rows are gone.
+GRADER_VERSION = 4
 _OFFISH = ('0', 'false', 'no', 'off')
 
 GENERIC_LABELS = frozenset({
@@ -142,19 +148,22 @@ def _item_date(item):
     return str(raw)[:10]
 
 
-def is_named_kid_item(item, roster_names):
-    """True when this row is about a real registered kid, not Family."""
+def is_named_kid_item(item, roster_names, children=None):
+    """True when this row is about a real registered kid, not Family.
+
+    A Family pill only counts when the headline names a roster kid as a
+    person. Token overlap is too loose: "grace period" is not Grace.
+    """
     label = _item_child(item).lower()
-    title = _item_title(item).lower()
+    title = _item_title(item)
     if label and label not in GENERIC_LABELS:
         if not roster_names:
             return True
         return any(n == label or n in label.split(',') or n in label.split()
                    for n in roster_names)
-    if not roster_names:
-        return False
-    title_tokens = set(re.findall(r'[a-z][a-z]+', title))
-    return bool(title_tokens & roster_names)
+    kids = children if children is not None else [
+        {'name': n} for n in (roster_names or [])]
+    return oneshot_digest._title_names_roster_kid(title, kids)
 
 
 def _is_skippable_title(title):
@@ -167,6 +176,18 @@ def _is_skippable_title(title):
     except Exception:
         pass
     return False
+
+
+def _collapse_duplicate_misses(missed):
+    """1.0 often stored the same homework three times. One miss is enough."""
+    kept = []
+    for row in missed or []:
+        title = row.get('title') or ''
+        if any(oneshot_digest._titles_match(title, k.get('title') or '')
+               for k in kept):
+            continue
+        kept.append(row)
+    return kept
 
 
 def _in_event_horizon(day, as_of):
@@ -213,6 +234,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         'check_classes': {},
         'error': None,
         'as_of': as_of,
+        'grader_version': GRADER_VERSION,
     }
 
     if not oneshot_result or oneshot_result.get('error'):
@@ -244,6 +266,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         return result
 
     oneshot_events = list(oneshot_result.get('events') or [])
+    oneshot_coming = list(oneshot_result.get('coming_up') or [])
     oneshot_actions = list(oneshot_result.get('action_items') or [])
     pipe_events = list(pipeline_parsed.get('events') or [])
     pipe_actions = list(pipeline_parsed.get('action_items') or [])
@@ -253,7 +276,8 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
     result['oneshot_actions'] = len(oneshot_actions)
 
     compared = oneshot_digest.compare(
-        {'events': oneshot_events, 'action_items': oneshot_actions},
+        {'events': oneshot_events + oneshot_coming,
+         'action_items': oneshot_actions},
         {'events': pipe_events, 'action_items': pipe_actions},
     )
 
@@ -270,13 +294,23 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         for title in (compared.get(kind) or {}).get('only_in_pipeline') or []:
             if _is_skippable_title(title):
                 continue
+            conserved_kind = 'action' if kind == 'action_items' else 'event'
+            if any(
+                    oneshot_digest._titles_match(title, c.get('title') or '')
+                    for c in (oneshot_result.get('_conserved') or [])
+                    if (c.get('kind') or 'event') == conserved_kind):
+                continue
             item = _pipeline_item_for_title(kind, title)
-            if not is_named_kid_item(item, roster):
+            if not is_named_kid_item(item, roster, children=children):
                 continue
             day = _item_date(item)
             if kind == 'events' and not horizon_fn(day, as_of):
                 continue
             if kind == 'action_items' and not horizon_fn(day, as_of):
+                continue
+            # 2.0's 7am to-do list is capped at 5. Extra undated 1.0
+            # leftovers are not a lost kid item.
+            if kind == 'action_items' and not day:
                 continue
             missed.append({
                 'kind': 'event' if kind == 'events' else 'action',
@@ -296,7 +330,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         hide_n = sum(1 for f in flags if not f.get('cls'))
 
     def _oneshot_item_for_title(kind, title):
-        rows = oneshot_events if kind == 'events' else oneshot_actions
+        rows = (oneshot_events + oneshot_coming) if kind == 'events' else oneshot_actions
         for row in rows:
             if oneshot_digest._titles_match(_item_title(row), title):
                 return row
@@ -310,7 +344,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             if _is_skippable_title(title):
                 continue
             item = _oneshot_item_for_title(kind, title)
-            if not is_named_kid_item(item, roster):
+            if not is_named_kid_item(item, roster, children=children):
                 continue
             day = _item_date(item)
             if kind == 'events' and not horizon_fn(day, as_of):
@@ -329,14 +363,20 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('events', pipe_events, _in_event_horizon),
             ('action_items', pipe_actions, _in_action_horizon)):
         for item in rows:
-            if not is_named_kid_item(item, roster):
+            if not is_named_kid_item(item, roster, children=children):
                 continue
             if _is_skippable_title(_item_title(item)):
                 continue
             if not horizon_fn(_item_date(item), as_of):
                 continue
+            if kind == 'action_items' and not _item_date(item):
+                continue
             named_pipeline.append(item)
-    oneshot_empty = (not oneshot_events) and (not oneshot_actions)
+    oneshot_empty = (
+        (not oneshot_events) and (not oneshot_actions) and (not oneshot_coming)
+        and not any((c.get('title') or '').strip()
+                    for c in (oneshot_result.get('_conserved') or [])))
+    missed = _collapse_duplicate_misses(missed)
 
     if class_counts.get('systemic'):
         result['verdict'] = 'fail'
@@ -490,11 +530,23 @@ def live_emails(db=None):
     return sorted(e for e in out if e not in blocked)
 
 
-def _recently_failed_grade(user, today=None):
-    """A hold/fail in the last HOLD_RETRY_DAYS must not eat the daily slot."""
+def _recently_failed_grade(user, today=None, db=None):
+    """A hold/fail in the last HOLD_RETRY_DAYS must not eat the daily slot.
+
+    An older grader's fail does not skip — we re-check with the new rules
+    so last night's leftover-todo freeze cannot park a family for 2 days.
+    """
     grade = (user.get('oneshot_grade') or '').strip().lower()
     if grade not in ('hold', 'fail'):
         return False
+    if db is not None and hasattr(db, 'get_latest_oneshot_grade'):
+        try:
+            row = db.get_latest_oneshot_grade(user.get('id')) or {}
+            detail = json.loads(row.get('detail') or '{}')
+            if int(detail.get('grader_version') or 0) != GRADER_VERSION:
+                return False
+        except Exception:
+            return False
     raw = str(user.get('oneshot_graded_at') or '')[:10]
     today = today or date.today()
     if not raw:
@@ -550,7 +602,7 @@ def plan_wave(db, limit=None, today=None, skip_recent=True):
             continue
         if not _has_sent_digest(db, user):
             continue
-        if skip_recent and _recently_failed_grade(user, today=today):
+        if skip_recent and _recently_failed_grade(user, today=today, db=db):
             continue
         planned.append({
             'email': email,
@@ -563,6 +615,72 @@ def plan_wave(db, limit=None, today=None, skip_recent=True):
         if len(planned) >= limit:
             break
     return planned
+
+
+def plan_recovery_wave(db, limit=None, today=None):
+    """Families who failed because 2.0 missed a real kid item.
+
+    The daily wave skips them for 2 days so they cannot eat the next
+    group's slot. This queue re-checks them the same day, once the
+    letter actually keeps those saved items.
+    """
+    limit = int(limit or MAX_DAILY_QUOTA)
+    today = today or date.today()
+    users = []
+    try:
+        users = db.get_active_users() or []
+    except Exception:
+        users = []
+    planned = []
+    for user in sorted(users, key=lambda u: (
+            u.get('oneshot_graded_at') or '', u.get('email') or '')):
+        email = oneshot_digest._norm_email(user.get('email'))
+        if not email or not _gradeable(user, today=today):
+            continue
+        if cutover_live_for(email, user=user, db=db):
+            continue
+        if not _has_sent_digest(db, user):
+            continue
+        if (user.get('oneshot_grade') or '').strip().lower() != 'fail':
+            continue
+        missed = []
+        if db is not None and hasattr(db, 'get_latest_oneshot_grade'):
+            try:
+                row = db.get_latest_oneshot_grade(user.get('id')) or {}
+                detail = json.loads(row.get('detail') or '{}')
+                missed = list(detail.get('missed') or [])
+            except Exception:
+                missed = []
+        if not missed:
+            continue
+        planned.append({
+            'email': email,
+            'user_id': user.get('id'),
+            'name': (user.get('display_name') or '').strip()
+                    or email.split('@')[0],
+            'grade': 'fail',
+            'graded_at': user.get('oneshot_graded_at'),
+        })
+        if len(planned) >= limit:
+            break
+    return planned
+
+
+def _merge_wave_summaries(first, second):
+    """One founder letter for the daily group plus the same-day retry."""
+    if not second or not int(second.get('n') or 0):
+        return first
+    if not first or not int(first.get('n') or 0):
+        return second
+    out = dict(first)
+    for key in (
+            'n', 'passed', 'held', 'failed', 'promoted', 'oneshot_better',
+            'tied', 'pipeline_better', 'pipeline_significantly_better',
+            'inconclusive'):
+        out[key] = int(first.get(key) or 0) + int(second.get(key) or 0)
+    out['results'] = list(first.get('results') or []) + list(
+        second.get('results') or [])
+    return out
 
 
 def pipeline_window_parsed(db, user_id, as_of=None, days=14):
@@ -615,6 +733,157 @@ def pipeline_window_parsed(db, user_id, as_of=None, days=14):
     return out
 
 
+def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
+                          children=None):
+    """If 2.0 dropped a still-true saved kid line, copy it back in.
+
+    One pass. Does not invent. Does not touch a crashed letter.
+    A Family pill only copies when the headline names a roster kid
+    as a person — "grace period" is not Grace.
+    """
+    parsed = oneshot_result or {}
+    if parsed.get('error') or not missed:
+        return parsed, []
+    events = list(parsed.get('events') or [])
+    coming = list(parsed.get('coming_up') or [])
+    actions = list(parsed.get('action_items') or [])
+    conserved = list(parsed.get('_conserved') or [])
+    existing_e = [
+        oneshot_digest._item_title(row, 'event')
+        for row in events + coming]
+    existing_a = [
+        oneshot_digest._item_title(row, 'action') for row in actions]
+    pipe_events = list((pipeline_parsed or {}).get('events') or [])
+    pipe_actions = list((pipeline_parsed or {}).get('action_items') or [])
+    added = []
+
+    def _find(rows, title):
+        for row in rows:
+            if oneshot_digest._titles_match(_item_title(row), title):
+                return row
+        return None
+
+    def _family_pill_without_named_kid(row):
+        kid = _item_child(row).lower()
+        if kid and kid not in GENERIC_LABELS:
+            return False
+        return not oneshot_digest._title_names_roster_kid(
+            _item_title(row), children)
+
+    for miss in missed:
+        title = (miss.get('title') or '').strip()
+        if not title or _is_skippable_title(title):
+            continue
+        kind = (miss.get('kind') or 'event').strip().lower()
+        if kind == 'action':
+            if oneshot_digest._store_already_covers(title, existing_a):
+                continue
+            row = _find(pipe_actions, title)
+            if row is None:
+                continue
+            if _family_pill_without_named_kid(row):
+                continue
+            shown = _item_title(row)
+            actions.append({
+                'task': shown,
+                'deadline': _item_date(row) or None,
+                'child': _item_child(row) or '',
+                '_conserved': True,
+                '_store_title': shown,
+            })
+            existing_a.append(shown)
+            conserved.append({'kind': 'action', 'title': shown})
+            added.append(shown)
+            continue
+        if oneshot_digest._store_already_covers(title, existing_e):
+            continue
+        row = _find(pipe_events, title)
+        if row is None:
+            continue
+        if _family_pill_without_named_kid(row):
+            continue
+        shown = _item_title(row)
+        coming.append({
+            'title': shown,
+            'date': _item_date(row) or None,
+            'start_time': _item_date(row) or None,
+            'child': _item_child(row) or '',
+            'child_name': _item_child(row) or '',
+            '_from_store': True,
+            '_store_title': shown,
+        })
+        existing_e.append(shown)
+        conserved.append({'kind': 'event', 'title': shown})
+        added.append(shown)
+    if not added:
+        return parsed, []
+    capped = oneshot_digest._cap_action_items({'action_items': actions})
+    parsed = dict(parsed)
+    parsed['events'] = events
+    parsed['coming_up'] = coming
+    parsed['action_items'] = capped.get('action_items') or actions
+    parsed['_conserved'] = conserved
+    parsed['_repaired'] = added
+    return parsed, added
+
+
+def _pipeline_from_open_store(open_events, open_actions):
+    """Shape the live store the same way the grader reads 1.0."""
+    events = []
+    for ev in open_events or []:
+        title = (ev.get('title') or '').strip()
+        if not title:
+            continue
+        events.append({
+            'title': title,
+            'date': (ev.get('start_time') or ev.get('date') or '')[:10] or None,
+            'child': ev.get('child_name') or ev.get('child') or '',
+        })
+    actions = []
+    for act in open_actions or []:
+        task = (act.get('task') or '').strip()
+        if not task:
+            continue
+        actions.append({
+            'task': task,
+            'deadline': (act.get('deadline') or '')[:10] or None,
+            'child': act.get('child_name') or act.get('child') or '',
+        })
+    return {'events': events, 'action_items': actions}
+
+
+def copy_back_store_misses(parsed, open_events=None, open_actions=None,
+                           children=None, as_of=None, flags=None):
+    """Copy a still-true saved kid line into the letter we send.
+
+    The overnight check used to patch a preview, then throw that
+    preview away. Next morning's real letter missed the same line.
+    This is that copy, on the live path. Does not invent. HOLD
+    stays HOLD. Crashed letters stay crashed.
+    """
+    parsed = parsed or {}
+    if parsed.get('error'):
+        return parsed
+    pipe = _pipeline_from_open_store(open_events, open_actions)
+    if not pipe['events'] and not pipe['action_items']:
+        return parsed
+    if flags is not None and parsed.get('_check_flags') is None:
+        parsed = dict(parsed)
+        parsed['_check_flags'] = flags
+    grade = score_cutover(
+        pipe, parsed, children=children, flags=flags, as_of=as_of)
+    missed = grade.get('missed') or []
+    if not missed:
+        return parsed
+    repaired, added = repair_cutover_misses(
+        parsed, pipe, missed, children=children)
+    if not added:
+        return parsed
+    print('[oneshot] copied %d saved kid item%s back into the letter' % (
+        len(added), '' if len(added) == 1 else 's'))
+    return repaired
+
+
 def grade_user(db, user, client=None, emails=None, persist_grade=True,
                as_of=None, oneshot_result=None, pipeline_parsed=None):
     """Grade one family. Inject oneshot_result to stay offline in tests."""
@@ -635,6 +904,26 @@ def grade_user(db, user, client=None, emails=None, persist_grade=True,
     grade = score_cutover(
         pipeline_parsed, oneshot_result, children=children,
         flags=(oneshot_result or {}).get('_check_flags'), as_of=as_of)
+    if (grade.get('verdict') == 'fail'
+            and grade.get('missed')
+            and not (oneshot_result or {}).get('error')):
+        oneshot_result, added = repair_cutover_misses(
+            oneshot_result, pipeline_parsed, grade['missed'],
+            children=children)
+        if added:
+            grade = score_cutover(
+                pipeline_parsed, oneshot_result, children=children,
+                flags=(oneshot_result or {}).get('_check_flags'),
+                as_of=as_of)
+            grade['repaired'] = added
+            if grade.get('verdict') == 'pass':
+                reasons = list(grade.get('reasons') or [])
+                reasons.append(
+                    'I copied %d saved kid item%s back in, then it kept them.'
+                    % (len(added), '' if len(added) == 1 else 's'))
+                grade['reasons'] = reasons
+            print('[cutover] repaired %s n=%d verdict=%s' % (
+                email, len(added), grade.get('verdict')))
     grade['email'] = email
     grade['user_id'] = uid
     if persist_grade and hasattr(db, 'record_oneshot_grade'):
@@ -682,9 +971,16 @@ def unpark_user(db, user):
 
 
 def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
-                 notify=False, spawn_scan=True, today=None):
-    """Grade the next cohort. Promote only PASSes unless promote_passes=False."""
-    planned = plan_wave(db, limit=limit, today=today)
+                 notify=False, spawn_scan=True, today=None, planned=None,
+                 skip_recent=True, promote_reason='wave'):
+    """Grade a cohort. Promote only PASSes unless promote_passes=False.
+
+    Pass `planned` to grade a specific list (the miss-fail recovery
+    queue) instead of the next never-tried families.
+    """
+    planned = (list(planned) if planned is not None
+               else plan_wave(db, limit=limit, today=today,
+                              skip_recent=skip_recent))
     results = []
     grader = grade_fn or (lambda user: grade_user(db, user))
     for row in planned:
@@ -710,7 +1006,7 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
         if (promote_passes and grade.get('verdict') == 'pass'
                 and winner != '1.0_significantly_better'
                 and hasattr(db, 'set_oneshot_live')):
-            promote_user(db, user, reason='wave', spawn_scan=spawn_scan)
+            promote_user(db, user, reason=promote_reason, spawn_scan=spawn_scan)
             promoted = True
             if hasattr(db, 'mark_oneshot_grade_promoted'):
                 try:
@@ -724,6 +1020,7 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
             'winner': winner,
             'reasons': grade.get('reasons') or [],
             'missed': grade.get('missed') or [],
+            'repaired': grade.get('repaired') or [],
             'promoted': promoted,
             'error': grade.get('error'),
         })
@@ -755,7 +1052,8 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
     return summary
 
 
-def spawn_wave(db, limit=None, promote_passes=True):
+def spawn_wave(db, limit=None, promote_passes=True, planned=None,
+               promote_reason='wave'):
     """Background so the admin click does not hold the one web worker."""
     if not _WAVE_LOCK.acquire(blocking=False):
         return {'ok': False, 'error': 'a wave is already running'}
@@ -764,7 +1062,8 @@ def spawn_wave(db, limit=None, promote_passes=True):
     def _run():
         try:
             execute_wave(
-                db, limit=limit, promote_passes=promote_passes, notify=True)
+                db, limit=limit, promote_passes=promote_passes, notify=True,
+                planned=planned, promote_reason=promote_reason)
         except Exception as e:
             print(f'[cutover] wave thread failed: {e}')
             _WAVE_STATUS['last'] = {'at': _now_iso(), 'error': str(e)}
@@ -774,7 +1073,11 @@ def spawn_wave(db, limit=None, promote_passes=True):
 
     threading.Thread(
         target=_run, name='oneshot-cutover-wave', daemon=True).start()
-    return {'ok': True, 'running': True, 'limit': int(limit or wave_size())}
+    return {
+        'ok': True, 'running': True,
+        'limit': int(limit or (len(planned) if planned is not None
+                               else wave_size())),
+    }
 
 
 def wave_status():
@@ -816,7 +1119,18 @@ def cutover_halted(db):
         state = db.get_oneshot_cutover_state() or {}
     except Exception:
         return False
-    return bool(state.get('halted_at'))
+    if not state.get('halted_at'):
+        return False
+    reason = (state.get('halt_reason') or '')
+    if ('grader_v%d' % GRADER_VERSION) not in reason:
+        try:
+            if hasattr(db, 'clear_oneshot_cutover_halt'):
+                db.clear_oneshot_cutover_halt()
+                print('[cutover] cleared stale halt from an older grader')
+        except Exception as e:
+            print(f'[cutover] stale-halt clear failed: {e}')
+        return False
+    return True
 
 
 def halt_reason(db):
@@ -829,23 +1143,35 @@ def halt_reason(db):
     return (state.get('halt_reason') or '').strip()
 
 
+def _row_is_engine_broken(row):
+    """True when 2.0 itself failed, not when it dropped 1.0 leftover to-dos."""
+    if row.get('error'):
+        return True
+    reasons = ' '.join(row.get('reasons') or []).lower()
+    return (
+        'did not finish' in reasons
+        or 'empty briefing' in reasons
+        or 'whole briefing looked wrong' in reasons
+        or 'grader crashed' in reasons
+    )
+
+
 def should_halt_wave(summary):
-    """Stop auto-move when 2.0 is losing on real mail today."""
+    """Stop auto-move when 2.0 is broken on real mail today.
+
+    Per-family leftover-todo misses stay on 1.0. They do not freeze
+    everyone else.
+    """
     n = int(summary.get('n') or 0)
     if n < HALT_MIN_N:
         return False, ''
-    failed = int(summary.get('failed') or 0)
-    sig = int(summary.get('pipeline_significantly_better') or failed)
-    if failed / float(n) >= HALT_FAIL_RATE:
+    results = summary.get('results') or []
+    broken = sum(1 for r in results if _row_is_engine_broken(r))
+    if broken / float(n) >= HALT_FAIL_RATE:
         return True, (
-            'Too many families failed the check today (%d of %d). '
-            'I stopped moving people so we can look.'
-            % (failed, n))
-    if sig >= 2 and sig / float(n) >= 0.30:
-        return True, (
-            'The old briefing was clearly better for %d of %d families '
-            'today. I stopped moving people so we can look.'
-            % (sig, n))
+            'grader_v%d: Too many families had a broken 2.0 letter today '
+            '(%d of %d). I stopped moving people so we can look.'
+            % (GRADER_VERSION, broken, n))
     return False, ''
 
 
@@ -879,9 +1205,20 @@ def process_cutover_waves(db=None, today=None, notify=True, spawn_scan=True,
         summary['skipped'] = 'caught_up'
     else:
         try:
+            recovery_planned = plan_recovery_wave(
+                db, limit=MAX_DAILY_QUOTA, today=today)
             summary = execute_wave(
                 db, limit=quota, promote_passes=True, grade_fn=grade_fn,
                 notify=False, spawn_scan=spawn_scan, today=today)
+            recovery = execute_wave(
+                db, planned=recovery_planned,
+                promote_passes=True, grade_fn=grade_fn,
+                notify=False, spawn_scan=spawn_scan, today=today,
+                promote_reason='recovery')
+            if int(recovery.get('n') or 0):
+                print('[cutover] recovery wave n=%s promoted=%s' % (
+                    recovery.get('n'), recovery.get('promoted')))
+            summary = _merge_wave_summaries(summary, recovery)
             halt, why = should_halt_wave(summary)
             if halt and hasattr(db, 'set_oneshot_cutover_halt'):
                 persisted = False
