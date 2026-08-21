@@ -1275,6 +1275,28 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 cutover wave started "
               "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
 
+        # Founder 2026-08-21: 1am ET already ran on the old grader and
+        # froze. Run today's wave at 2am ET (06:00 UTC). If this deploy
+        # lands after 2am, fire once on boot. Delete after 2026-08-22.
+        from apscheduler.triggers.date import DateTrigger
+        _catchup_2am = datetime(2026, 8, 21, 6, 0, tzinfo=pytz.utc)
+        _now_utc = datetime.now(pytz.utc)
+        if _now_utc < datetime(2026, 8, 22, tzinfo=pytz.utc):
+            _run_at = (
+                _catchup_2am if _now_utc < _catchup_2am
+                else _now_utc + timedelta(seconds=20))
+            scheduler.scheduler.add_job(
+                func=_threaded(
+                    _oneshot_cutover_wave_tick,
+                    'oneshot_cutover_wave_2am'),
+                trigger=DateTrigger(run_date=_run_at),
+                id='oneshot_cutover_wave_2026_08_21_2am',
+                misfire_grace_time=6 * 3600,
+                replace_existing=True,
+            )
+            print("[Scheduler] Digest 2.0 2am ET catch-up "
+                  f"fires {_run_at.isoformat()}")
+
         # Off-site encrypted DB backup (backup_service.py). Runs INSIDE the web
         # service because it's the only place with disk access to the SQLite
         # file (cron services have no disk). Daily at 07:30 UTC (3:30am ET —
