@@ -31,7 +31,7 @@ CHROME = (
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
 CARD_LINE = "30 days free. Card required. You won't be charged until the trial ends."
-HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually, or $14/mo."
+HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15."
 
 
 @pytest.fixture(autouse=True)

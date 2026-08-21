@@ -255,6 +255,9 @@ def test_homepage_shows_the_promo_when_active(app, monkeypatch):
     assert 'id="lp-price-amount">$9.99<' in body
     assert '$119 billed annually.' in body
     assert 'Save $49 a year vs monthly' in body
+    # Sale numbers in the hero must carry the end date. Regular is
+    # $20/mo billed annually / $24 monthly; these are the campaign.
+    assert 'Then $9.99/mo billed annually, or $14/mo, until Sept 15.' in body
     # List-price strikethrough and list-price "savings" were a lie:
     # $9.99 vs $20 is not a plan she can pick, and Monthly is $14.
     assert 'id="lp-price-was"' not in body
@@ -266,6 +269,7 @@ def test_homepage_hides_the_promo_when_inactive(app, monkeypatch):
     monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
     body = app.test_client().get('/').get_data(as_text=True)
     assert 'Back to school pricing' not in body
+    assert 'until Sept 15' not in body
     # The CSS rule always exists; only the MARKUP (an id'd element) is
     # conditional, so check for the actual struck-price span.
     assert 'id="lp-price-was"' not in body
