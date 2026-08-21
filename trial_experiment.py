@@ -93,6 +93,33 @@ def user_skips_card(user) -> bool:
     return experiment_enabled() and stored_arm(user) == ARM_NO_CARD
 
 
+def will_skip_card(user) -> bool:
+    """user_skips_card, extended to a user who is not ASSIGNED yet.
+
+    The email-first funnel renders /onboard/plan BEFORE Gmail connect, so a
+    future no_card subject has no stored arm at that render and would read
+    card-required copy ("your card isn't charged until day 30") about a card
+    form she will never meet. The hash is deterministic on the user id, so
+    the arm she WILL get at connect is already knowable — predict it, do not
+    persist it (assignment stays at the Gmail-connect moment, where
+    gmail_connected_at belongs). Copy-only helper: every behavioral branch
+    (skip Stripe, pass the billing gate) keys on user_skips_card and a
+    PERSISTED arm."""
+    if not experiment_enabled() or not user:
+        return False
+    arm = stored_arm(user)
+    if arm:
+        return arm == ARM_NO_CARD
+    # Mirror assign_on_gmail_connect's eligibility: a customer or a
+    # grandfathered account will never be assigned, so predict nothing.
+    if user.get('grandfathered') or user.get('stripe_customer_id'):
+        return False
+    try:
+        return arm_for_user_id(user['id']) == ARM_NO_CARD
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
 def assign_on_gmail_connect(db, user_id):
     """Assign an arm at the Gmail-connect moment. Returns the arm or None.
 

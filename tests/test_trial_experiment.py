@@ -121,6 +121,42 @@ class TestArmHash:
                    for i in range(50)) <= {'card', 'no_card'}
 
 
+class TestWillSkipCard:
+    """The copy-only predictor for a user not yet assigned (the email-first
+    funnel renders /onboard/plan before Gmail connect / assignment)."""
+
+    def test_prediction_matches_the_later_assignment(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db)
+        predicted = trial_experiment.will_skip_card(db.get_user(uid))
+        arm = trial_experiment.assign_on_gmail_connect(db, uid)
+        assert predicted == (arm == 'no_card')
+
+    def test_follows_the_stored_arm_when_present(self):
+        os.environ[FLAG] = '1'
+        assert trial_experiment.will_skip_card(
+            {'id': 'u', 'trial_card_arm': 'no_card'}) is True
+        assert trial_experiment.will_skip_card(
+            {'id': 'u', 'trial_card_arm': 'card'}) is False
+
+    def test_never_predicts_for_ineligible_users(self):
+        os.environ[FLAG] = '1'
+        # Find an id whose hash says no_card, then show customer status
+        # still wins over the prediction.
+        uid = next(f'u{i}' for i in range(100)
+                   if trial_experiment.arm_for_user_id(f'u{i}') == 'no_card')
+        assert trial_experiment.will_skip_card(
+            {'id': uid, 'stripe_customer_id': 'cus_1'}) is False
+        assert trial_experiment.will_skip_card(
+            {'id': uid, 'grandfathered': 1}) is False
+
+    def test_kill_switch_wins(self):
+        os.environ[FLAG] = '0'
+        assert trial_experiment.will_skip_card(
+            {'id': 'u', 'trial_card_arm': 'no_card'}) is False
+
+
 class TestStoredArm:
     def test_none_for_missing_or_garbage(self):
         assert trial_experiment.stored_arm(None) is None
@@ -375,6 +411,43 @@ class TestWiring:
                 assert 'trial_card_experiment_on' in src, (
                     f'{path} still shows "Card required" without an '
                     f'experiment branch')
+
+    def test_day30_wall_copy_is_arm_aware(self):
+        """A no_card subject at /billing/setup-required is a customer whose
+        trial is running (or just ended), not a signup who bailed at Stripe.
+        The route must pass an arm-aware card_free_on so the template's
+        honest trial-running / trial-expired copy renders instead of
+        "you won't be charged for 30 days"."""
+        src = _read('web_server.py')
+        start = src.index('def billing_setup_required')
+        route = src[start:start + 3000]
+        assert 'user_skips_card' in route
+        assert "card_free_on=" in route
+
+    def test_abandoned_billing_rescue_skips_no_card_subjects(self):
+        """The 24h "finish checkout" email matches no_card subjects by
+        design (onboarding complete, no Stripe customer) while their trial
+        runs. The processor must skip them — without stamping sent_at, so
+        a killed experiment re-walls them and the email can become true."""
+        src = _read('drip_scheduler.py')
+        start = src.index('def process_abandoned_billing_emails')
+        body = src[start:start + 6000]
+        skip_at = body.index('user_skips_card')
+        assert 'for user in eligible_users' in body[:skip_at], (
+            'the arm check must be per-user, inside the send loop')
+        window = body[skip_at:skip_at + 600]
+        assert 'continue' in window
+        assert 'mark' not in window.split('continue')[0], (
+            'skip must NOT stamp abandoned_billing_email_sent_at')
+
+    def test_plan_render_predicts_the_arm_for_email_first(self):
+        """/onboard/plan renders before Gmail connect on the email-first
+        path, so the copy branch must use will_skip_card (predicted arm),
+        not user_skips_card (persisted only)."""
+        src = _read('web_server.py')
+        start = src.index("render_template(\n        'onboard/plan.html'")
+        window = src[max(0, start - 1500):start]
+        assert 'will_skip_card' in window
 
     def test_postgres_mirror_exists(self):
         sql = _read('migrations/sql/0037_trial_card_experiment.sql')

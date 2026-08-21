@@ -4831,9 +4831,13 @@ def onboard_plan():
     # card_free_on; passing it explicitly wins over the context processor
     # (Flask keeps caller-supplied values), so this ONE render is arm-aware
     # while every other surface keeps reading the global flag.
+    # will_skip_card, not user_skips_card: the email-first funnel renders
+    # this screen BEFORE Gmail connect (no arm persisted yet), and the
+    # deterministic hash already knows which arm the connect will assign.
+    # Copy only — every behavioral branch still keys on the persisted arm.
     from billing import card_free_trial_enabled as _cfe
     import trial_experiment as _texp
-    _no_card_render = _cfe() or _texp.user_skips_card(user)
+    _no_card_render = _cfe() or _texp.will_skip_card(user)
     return render_template(
         'onboard/plan.html', user=user,
         card_free_on=_no_card_render,
@@ -9741,7 +9745,19 @@ def billing_setup_required():
     if user.get('grandfathered') or user.get('stripe_customer_id'):
         return redirect(url_for('dashboard'))
 
+    # trial_card_required experiment: a no_card subject lands here MID-TRIAL
+    # (day-28 dashboard banner) or at the day-30 wall — she is a customer
+    # whose trial is running or just ended, not a signup who bailed at
+    # Stripe. The template already carries the honest copy for both of
+    # those states behind card_free_on (built for CARD_FREE_TRIAL_ENABLED);
+    # without this override she'd read "add a card to start your trial /
+    # you won't be charged for 30 days" AFTER her trial already ran.
+    # Caller-supplied kwarg wins over the context processor, so only this
+    # render is arm-aware. Kill switch off = today's copy for everyone.
+    from billing import card_free_trial_enabled as _cfe
+    import trial_experiment as _texp
     return render_template('billing/setup_required.html', user=user,
+                           card_free_on=_cfe() or _texp.user_skips_card(user),
                            trial_view=_setup_required_trial_view(user))
 
 
