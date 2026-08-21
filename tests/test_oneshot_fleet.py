@@ -87,6 +87,72 @@ def test_conserved_ledger_covers_a_stripped_preview_miss():
     assert grade['missed'] == []
 
 
+def test_repair_copies_saved_miss_and_passes():
+    """Josh 2026-08-21: don't leave him on 1.0. Copy the saved to-do
+    back in and check again."""
+    pipeline = {
+        'events': [],
+        'action_items': [{
+            'task': "Reply to Erica with preferred start time for Friday "
+                    "8/21 session",
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+    }
+    oneshot = {'events': [], 'action_items': []}
+    missed = [{
+        'kind': 'action',
+        'title': "Reply to Erica with preferred start time for Friday "
+                 "8/21 session",
+        'child': 'Benji',
+        'date': '2026-08-21',
+    }]
+    first = _score(pipeline, oneshot, children=[{'name': 'Benji'}])
+    assert first['verdict'] == 'fail'
+    repaired, added = oneshot_cutover.repair_cutover_misses(
+        oneshot, pipeline, missed)
+    assert added
+    grade = _score(pipeline, repaired, children=[{'name': 'Benji'}])
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
+
+
+def test_repair_does_not_invent_a_line_that_is_not_saved():
+    pipeline = {'events': [], 'action_items': []}
+    oneshot = {'events': [], 'action_items': []}
+    repaired, added = oneshot_cutover.repair_cutover_misses(
+        oneshot, pipeline, [{
+            'kind': 'event',
+            'title': 'Made-up soccer game',
+            'child': 'Lucie',
+            'date': '2026-09-02',
+        }])
+    assert added == []
+    assert repaired.get('coming_up') in (None, [])
+
+
+def test_grade_user_repairs_a_store_miss(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    uid = temp_db.create_user('joshgold@gmail.com', 'g-j', 'Josh Gold')
+    temp_db.add_child(uid, 'Benji')
+    user = temp_db.get_user(uid)
+    pipeline = {
+        'events': [],
+        'action_items': [{
+            'task': "Reply to Erica with preferred start time for Friday "
+                    "8/21 session",
+            'deadline': '2026-08-21',
+            'child': 'Benji',
+        }],
+    }
+    empty = {'events': [], 'action_items': []}
+    grade = oneshot_cutover.grade_user(
+        temp_db, user, persist_grade=False, as_of='2026-08-21',
+        oneshot_result=empty, pipeline_parsed=pipeline)
+    assert grade['verdict'] == 'pass'
+    assert grade.get('repaired')
+
+
 def test_photo_catalog_is_not_a_miss():
     pipeline = {
         'events': [],

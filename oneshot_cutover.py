@@ -730,6 +730,86 @@ def pipeline_window_parsed(db, user_id, as_of=None, days=14):
     return out
 
 
+def repair_cutover_misses(oneshot_result, pipeline_parsed, missed):
+    """If 2.0 dropped a still-true saved kid line, copy it back in.
+
+    One pass. Does not invent. Does not touch a crashed letter.
+    """
+    parsed = oneshot_result or {}
+    if parsed.get('error') or not missed:
+        return parsed, []
+    events = list(parsed.get('events') or [])
+    coming = list(parsed.get('coming_up') or [])
+    actions = list(parsed.get('action_items') or [])
+    conserved = list(parsed.get('_conserved') or [])
+    existing_e = [
+        oneshot_digest._item_title(row, 'event')
+        for row in events + coming]
+    existing_a = [
+        oneshot_digest._item_title(row, 'action') for row in actions]
+    pipe_events = list((pipeline_parsed or {}).get('events') or [])
+    pipe_actions = list((pipeline_parsed or {}).get('action_items') or [])
+    added = []
+
+    def _find(rows, title):
+        for row in rows:
+            if oneshot_digest._titles_match(_item_title(row), title):
+                return row
+        return None
+
+    for miss in missed:
+        title = (miss.get('title') or '').strip()
+        if not title or _is_skippable_title(title):
+            continue
+        kind = (miss.get('kind') or 'event').strip().lower()
+        if kind == 'action':
+            if oneshot_digest._store_already_covers(title, existing_a):
+                continue
+            row = _find(pipe_actions, title)
+            if row is None:
+                continue
+            shown = _item_title(row)
+            actions.append({
+                'task': shown,
+                'deadline': _item_date(row) or None,
+                'child': _item_child(row) or '',
+                '_conserved': True,
+                '_store_title': shown,
+            })
+            existing_a.append(shown)
+            conserved.append({'kind': 'action', 'title': shown})
+            added.append(shown)
+            continue
+        if oneshot_digest._store_already_covers(title, existing_e):
+            continue
+        row = _find(pipe_events, title)
+        if row is None:
+            continue
+        shown = _item_title(row)
+        coming.append({
+            'title': shown,
+            'date': _item_date(row) or None,
+            'start_time': _item_date(row) or None,
+            'child': _item_child(row) or '',
+            'child_name': _item_child(row) or '',
+            '_from_store': True,
+            '_store_title': shown,
+        })
+        existing_e.append(shown)
+        conserved.append({'kind': 'event', 'title': shown})
+        added.append(shown)
+    if not added:
+        return parsed, []
+    capped = oneshot_digest._cap_action_items({'action_items': actions})
+    parsed = dict(parsed)
+    parsed['events'] = events
+    parsed['coming_up'] = coming
+    parsed['action_items'] = capped.get('action_items') or actions
+    parsed['_conserved'] = conserved
+    parsed['_repaired'] = added
+    return parsed, added
+
+
 def grade_user(db, user, client=None, emails=None, persist_grade=True,
                as_of=None, oneshot_result=None, pipeline_parsed=None):
     """Grade one family. Inject oneshot_result to stay offline in tests."""
@@ -750,6 +830,25 @@ def grade_user(db, user, client=None, emails=None, persist_grade=True,
     grade = score_cutover(
         pipeline_parsed, oneshot_result, children=children,
         flags=(oneshot_result or {}).get('_check_flags'), as_of=as_of)
+    if (grade.get('verdict') == 'fail'
+            and grade.get('missed')
+            and not (oneshot_result or {}).get('error')):
+        oneshot_result, added = repair_cutover_misses(
+            oneshot_result, pipeline_parsed, grade['missed'])
+        if added:
+            grade = score_cutover(
+                pipeline_parsed, oneshot_result, children=children,
+                flags=(oneshot_result or {}).get('_check_flags'),
+                as_of=as_of)
+            grade['repaired'] = added
+            if grade.get('verdict') == 'pass':
+                reasons = list(grade.get('reasons') or [])
+                reasons.append(
+                    'I copied %d saved kid item%s back in, then it kept them.'
+                    % (len(added), '' if len(added) == 1 else 's'))
+                grade['reasons'] = reasons
+            print('[cutover] repaired %s n=%d verdict=%s' % (
+                email, len(added), grade.get('verdict')))
     grade['email'] = email
     grade['user_id'] = uid
     if persist_grade and hasattr(db, 'record_oneshot_grade'):
@@ -846,6 +945,7 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
             'winner': winner,
             'reasons': grade.get('reasons') or [],
             'missed': grade.get('missed') or [],
+            'repaired': grade.get('repaired') or [],
             'promoted': promoted,
             'error': grade.get('error'),
         })
