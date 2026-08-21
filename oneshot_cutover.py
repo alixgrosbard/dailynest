@@ -32,7 +32,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import threading
 from datetime import date, datetime, timezone
 
@@ -49,8 +48,9 @@ FLEET_DEADLINE = date(2026, 9, 2)
 # Bump when the grader's miss rules change so last night's freeze and
 # 2-day skip do not keep using the old score. v3 = 1am ET 2026-08-21
 # died on a temperature TypeError; that halt must not stick.
+# v4 = Family-pill "grace period" is not a kid named Grace.
 # Sunset: delete the stale-halt clear once v1/v2 rows are gone.
-GRADER_VERSION = 3
+GRADER_VERSION = 4
 _OFFISH = ('0', 'false', 'no', 'off')
 
 GENERIC_LABELS = frozenset({
@@ -148,19 +148,22 @@ def _item_date(item):
     return str(raw)[:10]
 
 
-def is_named_kid_item(item, roster_names):
-    """True when this row is about a real registered kid, not Family."""
+def is_named_kid_item(item, roster_names, children=None):
+    """True when this row is about a real registered kid, not Family.
+
+    A Family pill only counts when the headline names a roster kid as a
+    person. Token overlap is too loose: "grace period" is not Grace.
+    """
     label = _item_child(item).lower()
-    title = _item_title(item).lower()
+    title = _item_title(item)
     if label and label not in GENERIC_LABELS:
         if not roster_names:
             return True
         return any(n == label or n in label.split(',') or n in label.split()
                    for n in roster_names)
-    if not roster_names:
-        return False
-    title_tokens = set(re.findall(r'[a-z][a-z]+', title))
-    return bool(title_tokens & roster_names)
+    kids = children if children is not None else [
+        {'name': n} for n in (roster_names or [])]
+    return oneshot_digest._title_names_roster_kid(title, kids)
 
 
 def _is_skippable_title(title):
@@ -298,7 +301,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                     if (c.get('kind') or 'event') == conserved_kind):
                 continue
             item = _pipeline_item_for_title(kind, title)
-            if not is_named_kid_item(item, roster):
+            if not is_named_kid_item(item, roster, children=children):
                 continue
             day = _item_date(item)
             if kind == 'events' and not horizon_fn(day, as_of):
@@ -341,7 +344,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             if _is_skippable_title(title):
                 continue
             item = _oneshot_item_for_title(kind, title)
-            if not is_named_kid_item(item, roster):
+            if not is_named_kid_item(item, roster, children=children):
                 continue
             day = _item_date(item)
             if kind == 'events' and not horizon_fn(day, as_of):
@@ -360,7 +363,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('events', pipe_events, _in_event_horizon),
             ('action_items', pipe_actions, _in_action_horizon)):
         for item in rows:
-            if not is_named_kid_item(item, roster):
+            if not is_named_kid_item(item, roster, children=children):
                 continue
             if _is_skippable_title(_item_title(item)):
                 continue
@@ -730,10 +733,13 @@ def pipeline_window_parsed(db, user_id, as_of=None, days=14):
     return out
 
 
-def repair_cutover_misses(oneshot_result, pipeline_parsed, missed):
+def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
+                          children=None):
     """If 2.0 dropped a still-true saved kid line, copy it back in.
 
     One pass. Does not invent. Does not touch a crashed letter.
+    A Family pill only copies when the headline names a roster kid
+    as a person — "grace period" is not Grace.
     """
     parsed = oneshot_result or {}
     if parsed.get('error') or not missed:
@@ -757,6 +763,13 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed):
                 return row
         return None
 
+    def _family_pill_without_named_kid(row):
+        kid = _item_child(row).lower()
+        if kid and kid not in GENERIC_LABELS:
+            return False
+        return not oneshot_digest._title_names_roster_kid(
+            _item_title(row), children)
+
     for miss in missed:
         title = (miss.get('title') or '').strip()
         if not title or _is_skippable_title(title):
@@ -767,6 +780,8 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed):
                 continue
             row = _find(pipe_actions, title)
             if row is None:
+                continue
+            if _family_pill_without_named_kid(row):
                 continue
             shown = _item_title(row)
             actions.append({
@@ -784,6 +799,8 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed):
             continue
         row = _find(pipe_events, title)
         if row is None:
+            continue
+        if _family_pill_without_named_kid(row):
             continue
         shown = _item_title(row)
         coming.append({
@@ -858,7 +875,8 @@ def copy_back_store_misses(parsed, open_events=None, open_actions=None,
     missed = grade.get('missed') or []
     if not missed:
         return parsed
-    repaired, added = repair_cutover_misses(parsed, pipe, missed)
+    repaired, added = repair_cutover_misses(
+        parsed, pipe, missed, children=children)
     if not added:
         return parsed
     print('[oneshot] copied %d saved kid item%s back into the letter' % (
@@ -890,7 +908,8 @@ def grade_user(db, user, client=None, emails=None, persist_grade=True,
             and grade.get('missed')
             and not (oneshot_result or {}).get('error')):
         oneshot_result, added = repair_cutover_misses(
-            oneshot_result, pipeline_parsed, grade['missed'])
+            oneshot_result, pipeline_parsed, grade['missed'],
+            children=children)
         if added:
             grade = score_cutover(
                 pipeline_parsed, oneshot_result, children=children,

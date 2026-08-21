@@ -316,6 +316,82 @@ def test_family_only_miss_is_not_a_fail():
     assert grade['verdict'] == 'pass'
 
 
+def test_grace_period_family_pill_is_not_a_miss():
+    """A kid named Grace must not make 'grace period' a failed check."""
+    pipeline = {
+        'events': [
+            {'title': 'Payment grace period ends September 4',
+             'date': '2026-09-04', 'child': 'Family'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Grace'}, {'name': 'Will'}])
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
+
+
+def test_family_pill_that_names_a_kid_is_still_a_miss():
+    """Neha: Enroll Lyla on Family is a real kid line."""
+    pipeline = {
+        'events': [
+            {'title': 'Enroll Lyla for Summer 2027 at Camp Walden',
+             'date': '2026-09-01', 'child': 'Family'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Lyla'}, {'name': 'Bodie'}])
+    assert grade['verdict'] == 'fail'
+    assert any('lyla' in (m['title'] or '').lower() for m in grade['missed'])
+
+
+def test_grace_possessive_family_pill_is_a_miss():
+    pipeline = {
+        'events': [
+            {'title': "Grace's dental checkup", 'date': '2026-08-24',
+             'child': 'Family'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Grace'}])
+    assert grade['verdict'] == 'fail'
+
+
+def test_copy_back_does_not_invent_grace_period():
+    out = oneshot_cutover.copy_back_store_misses(
+        {'events': [], 'action_items': [], 'coming_up': []},
+        open_events=[{
+            'title': 'Payment grace period ends September 4',
+            'start_time': '2026-09-04',
+            'child_name': 'Family',
+        }],
+        open_actions=[],
+        children=[{'name': 'Grace'}, {'name': 'Will'}],
+        as_of='2026-08-21',
+    )
+    assert not out.get('_repaired')
+    assert not (out.get('coming_up') or [])
+
+
+def test_copy_back_family_pill_when_title_names_kid():
+    out = oneshot_cutover.copy_back_store_misses(
+        {'events': [], 'action_items': [], 'coming_up': []},
+        open_events=[{
+            'title': 'Enroll Lyla for Summer 2027 at Camp Walden',
+            'start_time': '2026-09-01',
+            'child_name': 'Family',
+        }],
+        open_actions=[],
+        children=[{'name': 'Lyla'}, {'name': 'Bodie'}],
+        as_of='2026-08-21',
+    )
+    titles = [e.get('title') for e in (out.get('coming_up') or [])]
+    assert any('Lyla' in (t or '') for t in titles)
+    assert out.get('_repaired')
+
+
 def test_wrong_kid_holds():
     pipeline = {'events': [], 'action_items': []}
     oneshot = {
