@@ -89,6 +89,10 @@ BOARD_SKIP_TITLES = frozenset({
     "how this board works",
     "drop a card here",
 })
+# A short list she can drag, not 18 of the same joke. Quiet logistics
+# still stay off Ideas; this only caps how many screenshot-worthy
+# cards sit there at once. Park one and a new one can fill the slot.
+MAX_OPEN_IDEA_CARDS = 4
 PUBLISHABLE_STATUSES = frozenset({"Ready for Review", "Approved"})
 BLOG_BOARD_URL = (
     "https://www.notion.so/524287e64eca44aea3e08dbc0ac2b3fd"
@@ -1699,9 +1703,26 @@ def draft_existing_row(notion, row: Dict, drafter: Optional[Callable] = None) ->
             "url": row.get("url") or "",
         },
         notion=notion,
-    )
-    _set_column(notion, row["id"], COL_REVIEW)
+    ) or {}
+    if result.get("status") == "drafted":
+        _set_column(notion, row["id"], COL_REVIEW)
     return result
+
+
+def _note_draft_result(pick: Pick, result: Optional[Dict], *,
+                       from_board: bool) -> str:
+    """Stamp a successful draft onto the pick. A miss keeps action=draft
+    so we never email 'the draft is ready'."""
+    status = (result or {}).get("status") or "error"
+    if status == "drafted":
+        pick.status = "Ready for Review"
+        pick.action = "review"
+        if from_board:
+            pick.why = (
+                "You dragged this to Draft this. "
+                "The draft is ready for your look."
+            )
+    return status
 
 
 def _default_publisher():
@@ -1881,6 +1902,11 @@ IDEA_SKIP_IDS = frozenset({"forwarded_thread"})
 MIN_IDEA_IG_SHARE = 8
 
 
+def open_idea_count(blog_rows: Sequence[Dict]) -> int:
+    """Real idea cards only. Placeholders do not fill a slot."""
+    return len(board_rows_in(blog_rows, COL_IDEAS))
+
+
 def moment_page_markdown(moment: Moment) -> str:
     seo_line = ", ".join(moment.seo) if moment.seo else ""
     markdown = moment.guidance or ""
@@ -1959,13 +1985,18 @@ def seed_topical_ideas(
     live_titles: Optional[Sequence[str]] = None,
     moments: Sequence[Moment] = SEASONAL_MOMENTS,
 ) -> List[Dict]:
-    """Drop new timely cards into Ideas. Does not call Claude. Idempotent."""
+    """Drop new timely cards into Ideas. Does not call Claude. Idempotent.
+
+    Caps the Ideas column at MAX_OPEN_IDEA_CARDS so the board stays a
+    short list, nearest-to-peak first. Park one and a new one can fill.
+    """
     live = list(live_titles) if live_titles is not None else _live_titles()
     working = list(blog_rows)
     created: List[Dict] = []
+    room = max(0, MAX_OPEN_IDEA_CARDS - open_idea_count(working))
     for moment in topical_moments_to_seed(
         today, working, growth_rows, live, moments,
-    ):
+    )[:room]:
         row = create_idea_row(notion, moment, working, today)
         working.append(row)
         created.append(row)
@@ -2115,30 +2146,28 @@ def run_weekly_engine(
         if pick.source == "board" and pick.page_id:
             row = next((r for r in blog_rows if r.get("id") == pick.page_id), None)
             if row:
-                result = draft_existing_row(notion, row, drafter=drafter)
-                pick.status = "Ready for Review"
-                pick.action = "review"
-                pick.why = (
-                    "You dragged this to Draft this. "
-                    "The draft is ready for your look."
-                )
-                applied = (
-                    "drafted" if result.get("status") == "drafted"
-                    else result.get("status")
-                )
+                try:
+                    result = draft_existing_row(notion, row, drafter=drafter)
+                except Exception as e:
+                    print(f"[content_engine] Board draft failed: {e}")
+                    result = {"status": "error", "error": str(e)}
+                applied = _note_draft_result(pick, result, from_board=True)
+                if applied != "drafted":
+                    skip_email = True
         elif already_handed_a_post_this_week(db):
             applied = "skipped_already_picked"
             skip_email = True
         elif pick.page_id:
             row = next((r for r in blog_rows if r.get("id") == pick.page_id), None)
             if row:
-                result = draft_existing_row(notion, row, drafter=drafter)
-                pick.status = "Ready for Review"
-                pick.action = "review"
-                applied = (
-                    "drafted" if result.get("status") == "drafted"
-                    else result.get("status")
-                )
+                try:
+                    result = draft_existing_row(notion, row, drafter=drafter)
+                except Exception as e:
+                    print(f"[content_engine] Sitting draft failed: {e}")
+                    result = {"status": "error", "error": str(e)}
+                applied = _note_draft_result(pick, result, from_board=False)
+                if applied != "drafted":
+                    skip_email = True
         else:
             created = draft_fresh_row(
                 notion, pick, blog_rows, today, drafter=drafter,
@@ -2146,9 +2175,11 @@ def run_weekly_engine(
             pick.page_id = created["id"]
             pick.page_url = created.get("url")
             pick.title = created.get("title") or pick.title
-            pick.status = "Ready for Review"
-            pick.action = "review"
-            applied = "drafted"
+            applied = _note_draft_result(
+                pick, created.get("draft_result"), from_board=False,
+            )
+            if applied != "drafted":
+                skip_email = True
 
     email_status = "skipped"
     if allow_write and not skip_email:

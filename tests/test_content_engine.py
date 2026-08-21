@@ -537,6 +537,31 @@ def test_weekly_engine_drafts_the_dragged_row_not_a_new_seasonal():
     assert mailed[0].action == "review"
 
 
+def test_weekly_engine_failed_draft_does_not_email_ready():
+    pile = [
+        row("22. I did not apply to be the school's unpaid admin",
+            "Queued", id="want-this", column="Draft this",
+            notes="Created by the weekly content engine (unpaid_admin). idea=2026-08-21"),
+    ]
+    notion = FakeNotion(blog=pile)
+    mailed = []
+    result = ce.run_weekly_engine(
+        notion=notion, db=FakeDB(), today=TODAY,
+        mailer=lambda p: mailed.append(p),
+        drafter=lambda *a, **k: {"status": "error", "error": "claude down"},
+        live_titles=LIVE,
+        allow_write=True,
+        moments=(),
+    )
+    assert result["applied"] == "error"
+    assert result["action"] == "draft"
+    assert result["email"] == "skipped"
+    assert mailed == []
+    want = next(r for r in notion.blog if r["id"] == "want-this")
+    assert want["properties"]["Column"] == "Draft this"
+    assert "ready" not in (result["why"] or "").lower()
+
+
 def test_weekly_engine_skips_seasonal_if_we_already_handed_a_post():
     notion = FakeNotion(blog=REAL_PILE)
     drafted = []
@@ -676,6 +701,48 @@ def test_process_blog_board_leaves_card_on_github_failure():
     assert "GITHUB_TOKEN" in alerts[0][1]
 
 
+def test_process_blog_board_failed_draft_stays_in_draft_this():
+    mailed = []
+    alerts = []
+    notion = FakeNotion(blog=[
+        row("22. I did not apply to be the school's unpaid admin",
+            "Queued", id="d1", column="Draft this"),
+    ])
+    out = ce.process_blog_board(
+        notion=notion, db=FakeDB(), today=TODAY,
+        drafter=lambda *a, **k: {"status": "error", "detail": "claude down"},
+        publisher=lambda *a, **k: {"status": "published"},
+        mailer=lambda p: mailed.append(p),
+        alerter=lambda s, b: alerts.append((s, b)),
+        moments=(),
+    )
+    card = next(r for r in notion.blog if r["id"] == "d1")
+    assert card["properties"]["Column"] == "Draft this"
+    assert out["drafted"] is None
+    assert mailed == []
+    assert any("Couldn't draft" in s for s, _b in alerts)
+
+
+def test_weekly_engine_failed_sitting_draft_does_not_email_ready():
+    pile = [
+        row("22. I did not apply to be the school's unpaid admin",
+            "Queued", id="sit", column="Ideas",
+            notes="Created by the weekly content engine (unpaid_admin). idea=2026-08-12"),
+    ]
+    mailed = []
+    result = ce.run_weekly_engine(
+        notion=FakeNotion(blog=pile), db=FakeDB(), today=TODAY,
+        mailer=lambda p: mailed.append(p),
+        drafter=lambda *a, **k: {"status": "error", "error": "claude down"},
+        live_titles=LIVE,
+        allow_write=True,
+    )
+    assert result["applied"] == "error"
+    assert result["action"] == "draft"
+    assert result["email"] == "skipped"
+    assert mailed == []
+
+
 def test_daily_reminder_always_runs_the_board():
     src = open("blog_drafter.py", encoding="utf-8").read()
     assert "process_blog_board" in src
@@ -696,19 +763,44 @@ def test_seed_puts_timely_ideas_on_the_board_without_writing():
         notion, [], [], TODAY, live_titles=LIVE,
     )
     titles = [r["title"] for r in added]
+    assert len(added) == ce.MAX_OPEN_IDEA_CARDS
     assert any("unpaid" in t.lower() for t in titles)
-    assert any("other mom" in t.lower() for t in titles)
-    assert any("six forms" in t.lower() for t in titles)
+    assert any("default parent" in t.lower() for t in titles)
     assert not any("supply list" in t.lower() for t in titles), (
         "quiet logistics stay off the idea column"
     )
     assert all(r["properties"]["Column"] == "Ideas" for r in added)
     assert all(r["properties"]["Status"] == "Queued" for r in added)
     assert not any("forwarded you 12" in t.lower() for t in titles)
+    due = ce.topical_moments_to_seed(TODAY, [], [], LIVE)
+    due_ids = {m.id for m in due}
+    assert "other_mom" in due_ids
+    assert "form_pile" in due_ids
     again = ce.seed_topical_ideas(
         notion, list(notion.blog), [], TODAY, live_titles=LIVE,
     )
     assert again == []
+
+
+def test_ideas_column_stays_a_short_list():
+    sitting = [
+        row(f"{n}. Already sitting {n}", "Queued", id=f"sit-{n}",
+            column="Ideas",
+            notes=f"Created by the weekly content engine (sit_{n}). idea=2026-08-12")
+        for n in range(1, ce.MAX_OPEN_IDEA_CARDS + 1)
+    ]
+    notion = FakeNotion(blog=sitting)
+    added = ce.seed_topical_ideas(
+        notion, sitting, [], TODAY, live_titles=LIVE,
+    )
+    assert added == []
+    howto = row("How this board works", "Queued", id="howto", column="Ideas")
+    notion = FakeNotion(blog=[howto])
+    added = ce.seed_topical_ideas(
+        notion, [howto], [], TODAY, live_titles=LIVE,
+    )
+    assert len(added) == ce.MAX_OPEN_IDEA_CARDS
+    assert all(r["properties"]["Column"] == "Ideas" for r in added)
 
 
 def test_quiet_logistics_stay_off_ideas_but_sunday_can_still_use_them():
