@@ -117,6 +117,21 @@ def test_repair_copies_saved_miss_and_passes():
     assert grade['missed'] == []
 
 
+def test_copy_back_does_not_invent_catalog_noise():
+    out = oneshot_cutover.copy_back_store_misses(
+        {'events': [], 'action_items': []},
+        open_events=[],
+        open_actions=[{
+            'task': "View Millie's 14 new camp photos",
+            'child_name': 'Millie',
+        }],
+        children=[{'name': 'Millie'}],
+        as_of='2026-08-21',
+    )
+    assert not out.get('_repaired')
+    assert not (out.get('action_items') or [])
+
+
 def test_repair_does_not_invent_a_line_that_is_not_saved():
     pipeline = {'events': [], 'action_items': []}
     oneshot = {'events': [], 'action_items': []}
@@ -151,6 +166,44 @@ def test_grade_user_repairs_a_store_miss(temp_db, monkeypatch):
         oneshot_result=empty, pipeline_parsed=pipeline)
     assert grade['verdict'] == 'pass'
     assert grade.get('repaired')
+
+
+def test_copy_back_puts_saved_action_on_empty_letter():
+    """Josh 2026-08-21: the send path, not just the overnight check."""
+    empty = {'events': [], 'action_items': []}
+    out = oneshot_cutover.copy_back_store_misses(
+        empty,
+        open_events=[],
+        open_actions=[{
+            'task': "Reply to Erica with preferred start time for Friday "
+                    "8/21 session",
+            'deadline': '2026-08-21',
+            'child_name': 'Benji',
+        }],
+        children=[{'name': 'Benji'}],
+        as_of='2026-08-21',
+    )
+    tasks = [a.get('task') for a in (out.get('action_items') or [])]
+    assert any('Erica' in (t or '') for t in tasks)
+    assert out.get('_repaired')
+
+
+def test_copy_back_puts_saved_event_on_coming_up():
+    empty = {'events': [], 'action_items': [], 'coming_up': []}
+    out = oneshot_cutover.copy_back_store_misses(
+        empty,
+        open_events=[{
+            'title': 'Little Stars Season End',
+            'start_time': '2026-08-28',
+            'child_name': 'Sam',
+        }],
+        open_actions=[],
+        children=[{'name': 'Sam'}],
+        as_of='2026-08-21',
+    )
+    titles = [e.get('title') for e in (out.get('coming_up') or [])]
+    assert 'Little Stars Season End' in titles
+    assert out.get('_repaired')
 
 
 def test_photo_catalog_is_not_a_miss():

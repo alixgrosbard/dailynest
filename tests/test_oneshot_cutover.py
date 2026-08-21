@@ -610,6 +610,71 @@ def test_run_oneshot_digest_shadow_does_not_persist():
     assert result.get('_conserved')
 
 
+def test_run_oneshot_digest_copies_saved_line_when_conserve_skips(monkeypatch):
+    """Bugbot: a patched overnight preview is not the letter. The send
+    path has to copy the saved line in too, even when conserve no-ops."""
+    db = _cutover_db(email='joshgold@gmail.com')
+    db.get_user_children.return_value = [{'name': 'Benji'}]
+    db.get_open_action_items.return_value = [{
+        'task': "Reply to Erica with preferred start time for Friday "
+                "8/21 session",
+        'deadline': '2026-08-21',
+        'child_name': 'Benji',
+        'source_subject': 'Therapy',
+    }]
+    db.get_week_ahead_events.return_value = []
+    empty = json.dumps({
+        'summary': '', 'events': [], 'action_items': [], 'coming_up': [],
+    })
+    client = _mock_client(empty)
+    monkeypatch.setattr(
+        oneshot_digest, 'conserve_open_items',
+        lambda parsed, *a, **k: parsed)
+    monkeypatch.setattr(
+        oneshot_digest, 'seed_coming_up_from_store',
+        lambda parsed, *a, **k: parsed)
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', days=2, client=client, emails=EMAILS, persist=True,
+        check=False, as_of='2026-08-21')
+    assert 'error' not in out
+    tasks = [a.get('task') for a in (out.get('action_items') or [])]
+    assert any('Erica' in (t or '') for t in tasks)
+    assert out.get('_repaired')
+    db.add_action_item.assert_called()
+
+
+def test_run_oneshot_digest_copies_saved_event_when_seed_skips(monkeypatch):
+    db = _cutover_db(email='heather@example.com')
+    db.get_user_children.return_value = [{'name': 'Sam'}]
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = [{
+        'title': 'Little Stars Season End',
+        'start_time': '2026-08-28',
+        'child_name': 'Sam',
+        'description': '',
+        'location': '',
+        'source_subject': 'Camp',
+    }]
+    empty = json.dumps({
+        'summary': '', 'events': [], 'action_items': [], 'coming_up': [],
+    })
+    client = _mock_client(empty)
+    monkeypatch.setattr(
+        oneshot_digest, 'conserve_open_items',
+        lambda parsed, *a, **k: parsed)
+    monkeypatch.setattr(
+        oneshot_digest, 'seed_coming_up_from_store',
+        lambda parsed, *a, **k: parsed)
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', days=2, client=client, emails=EMAILS, persist=False,
+        check=False, as_of='2026-08-21')
+    assert 'error' not in out
+    titles = [e.get('title') for e in (out.get('coming_up') or [])]
+    assert 'Little Stars Season End' in titles
+    assert out.get('_repaired')
+    db.add_pending_event.assert_not_called()
+
+
 def test_send_shadow_goes_only_to_founder_and_does_not_persist(tmp_path, monkeypatch):
     monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
     db = _cutover_db(email='beckykatzdavis@gmail.com')

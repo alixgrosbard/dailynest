@@ -810,6 +810,62 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed):
     return parsed, added
 
 
+def _pipeline_from_open_store(open_events, open_actions):
+    """Shape the live store the same way the grader reads 1.0."""
+    events = []
+    for ev in open_events or []:
+        title = (ev.get('title') or '').strip()
+        if not title:
+            continue
+        events.append({
+            'title': title,
+            'date': (ev.get('start_time') or ev.get('date') or '')[:10] or None,
+            'child': ev.get('child_name') or ev.get('child') or '',
+        })
+    actions = []
+    for act in open_actions or []:
+        task = (act.get('task') or '').strip()
+        if not task:
+            continue
+        actions.append({
+            'task': task,
+            'deadline': (act.get('deadline') or '')[:10] or None,
+            'child': act.get('child_name') or act.get('child') or '',
+        })
+    return {'events': events, 'action_items': actions}
+
+
+def copy_back_store_misses(parsed, open_events=None, open_actions=None,
+                           children=None, as_of=None, flags=None):
+    """Copy a still-true saved kid line into the letter we send.
+
+    The overnight check used to patch a preview, then throw that
+    preview away. Next morning's real letter missed the same line.
+    This is that copy, on the live path. Does not invent. HOLD
+    stays HOLD. Crashed letters stay crashed.
+    """
+    parsed = parsed or {}
+    if parsed.get('error'):
+        return parsed
+    pipe = _pipeline_from_open_store(open_events, open_actions)
+    if not pipe['events'] and not pipe['action_items']:
+        return parsed
+    if flags is not None and parsed.get('_check_flags') is None:
+        parsed = dict(parsed)
+        parsed['_check_flags'] = flags
+    grade = score_cutover(
+        pipe, parsed, children=children, flags=flags, as_of=as_of)
+    missed = grade.get('missed') or []
+    if not missed:
+        return parsed
+    repaired, added = repair_cutover_misses(parsed, pipe, missed)
+    if not added:
+        return parsed
+    print('[oneshot] copied %d saved kid item%s back into the letter' % (
+        len(added), '' if len(added) == 1 else 's'))
+    return repaired
+
+
 def grade_user(db, user, client=None, emails=None, persist_grade=True,
                as_of=None, oneshot_result=None, pipeline_parsed=None):
     """Grade one family. Inject oneshot_result to stay offline in tests."""

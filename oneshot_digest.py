@@ -2804,7 +2804,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception as _lede_e:
             print(f'[oneshot] lede strip skipped (non-fatal): {_lede_e}')
 
+        def _copy_back_saved_kid_lines(parsed_in):
+            """If conserve/seed still missed a dated kid line, copy it
+            into this letter. Same copy the overnight check uses, so
+            we never move a family on a patched preview we then throw
+            away. Lazy import: oneshot_cutover already imports us."""
+            try:
+                import oneshot_cutover as _co
+                return _co.copy_back_store_misses(
+                    parsed_in, open_events=open_events,
+                    open_actions=open_actions, children=children,
+                    as_of=today_iso, flags=hide_flags)
+            except Exception as _cb_e:
+                print(f'[oneshot] miss-repair skipped (non-fatal): {_cb_e}')
+                return parsed_in
+
         if persist:
+            parsed = _copy_back_saved_kid_lines(parsed)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
         else:
@@ -2827,6 +2843,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, open_events, children=children, as_of=today_iso,
                 flags=hide_flags)
             parsed = _cap_action_items(parsed)
+            parsed = _copy_back_saved_kid_lines(parsed)
             parsed = _stub_render_urls(parsed)
 
         # After persist so conserved rows keep their stored IDs (a title
