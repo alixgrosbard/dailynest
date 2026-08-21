@@ -31,7 +31,7 @@ CHROME = (
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 )
 CARD_LINE = "30 days free. Card required. You won't be charged until the trial ends."
-HERO_OFFER = "30 days free. Card required. Then $9.99/mo or $119/year."
+HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually, or $14/mo."
 
 
 @pytest.fixture(autouse=True)
@@ -153,6 +153,16 @@ class TestPricingPage:
                        'when billed annually'):
             if needle in home:
                 assert needle in pricing, needle
+
+    def test_pricing_annual_save_is_vs_monthly_not_list(self, client):
+        html = _body(client.get('/pricing'))
+        assert 'Save $49 a year vs monthly' in html
+        assert 'Save $121' not in html
+        assert 'Save $120' not in html
+        # Monthly JS must not advertise a savings pill.
+        monthly = html.split("if (cadence === 'monthly')")[1].split('return')[1].split('};')[0]
+        assert "save: ''" in monthly
+        assert 'Save $49' not in monthly
 
     def test_pricing_cta_is_the_same_door_as_the_homepage(self, client):
         html = _body(client.get('/pricing', headers={'User-Agent': CHROME}))

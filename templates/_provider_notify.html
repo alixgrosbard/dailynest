@@ -1,0 +1,123 @@
+{# Single-field capture for visitors who are not on Gmail. FAQ already
+   says we are Gmail-only; this is the next step, not a claim that other
+   inboxes work. Posts to /waitlist with source=provider_notify. That
+   source skips the pre-launch "we'll email you when DailyNest is ready"
+   confirmation. #}
+<style>
+    .dn-provider-notify {
+        margin-top: 28px;
+        padding-top: 22px;
+        border-top: 1px solid var(--line, #E4DCD0);
+        text-align: left;
+    }
+    .dn-provider-notify-lead {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text, #4A4A52);
+        margin: 0 0 10px;
+        line-height: 1.5;
+    }
+    .dn-provider-notify-row {
+        display: flex;
+        gap: 8px;
+        align-items: stretch;
+    }
+    .dn-provider-notify input[type="email"] {
+        flex: 1;
+        min-width: 0;
+        padding: 10px 12px;
+        border: 1px solid var(--line, #E4DCD0);
+        border-radius: 10px;
+        background: #fff;
+        font-family: Nunito, sans-serif;
+        font-size: 14px;
+        color: var(--ink, #1A1A1F);
+    }
+    .dn-provider-notify button {
+        flex-shrink: 0;
+        background: var(--blue);
+        color: #fff;
+        border: none;
+        border-radius: 999px;
+        padding: 10px 16px;
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+    }
+    .dn-provider-notify button:hover {
+        background: var(--blue-deep, #3A5FBE);
+    }
+    .dn-provider-notify-ok,
+    .dn-provider-notify-err {
+        font-size: 14px;
+        line-height: 1.5;
+        margin: 10px 0 0;
+    }
+    .dn-provider-notify-ok { color: var(--text, #4A4A52); }
+    .dn-provider-notify-err { color: var(--danger, #C0392B); }
+    @media (max-width: 420px) {
+        .dn-provider-notify-row { flex-direction: column; }
+    }
+</style>
+<div class="dn-provider-notify">
+    <p class="dn-provider-notify-lead">Not on Gmail? Get notified when we support your provider.</p>
+    <form class="dn-provider-notify-form" action="/waitlist" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="source" value="provider_notify">
+        <div class="dn-provider-notify-row">
+            <input type="email" name="email" required maxlength="254"
+                   placeholder="you@example.com" aria-label="Your email">
+            <button type="submit">Notify me</button>
+        </div>
+        <p class="dn-provider-notify-ok" hidden>We'll email you when we support other inboxes.</p>
+        <p class="dn-provider-notify-err" hidden>Please enter a valid email address.</p>
+    </form>
+</div>
+<script>
+(function () {
+    if (window.__dnProviderNotifyBound) return;
+    window.__dnProviderNotifyBound = true;
+    document.addEventListener('submit', function (e) {
+        var form = e.target;
+        if (!form || !form.classList || !form.classList.contains('dn-provider-notify-form')) return;
+        e.preventDefault();
+        var emailInput = form.querySelector('input[name="email"]');
+        var csrfInput = form.querySelector('input[name="csrf_token"]');
+        var ok = form.querySelector('.dn-provider-notify-ok');
+        var err = form.querySelector('.dn-provider-notify-err');
+        if (ok) ok.hidden = true;
+        if (err) err.hidden = true;
+        var email = emailInput ? String(emailInput.value || '').trim() : '';
+        fetch('/waitlist', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify({
+                email: email,
+                source: 'provider_notify',
+                csrf_token: csrfInput ? csrfInput.value : ''
+            })
+        }).then(function (resp) {
+            return resp.json().then(function (data) {
+                return { ok: resp.ok && data && data.ok, data: data };
+            });
+        }).then(function (result) {
+            if (result.ok) {
+                if (ok) {
+                    ok.textContent = (result.data && result.data.message)
+                        || "We'll email you when we support other inboxes.";
+                    ok.hidden = false;
+                }
+                form.querySelector('.dn-provider-notify-row').hidden = true;
+            } else if (err) {
+                err.hidden = false;
+            }
+        }).catch(function () {
+            if (err) err.hidden = false;
+        });
+    });
+})();
+</script>

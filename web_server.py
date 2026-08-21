@@ -2623,13 +2623,18 @@ def waitlist_signup():
             return jsonify({'ok': False, 'error': 'Forbidden'}), 403, _waitlist_cors_headers()
         email = (data.get('email') or '').strip().lower()
         source = data.get('source', 'unknown')
+        if not isinstance(source, str):
+            source = 'unknown'
     else:
         submitted_token = request.form.get('csrf_token', '')
         if not _csrf_token_valid(submitted_token):
             flash('Your session expired. Please try again.', 'error')
             return redirect(url_for('index'))
         email = (request.form.get('email') or '').strip().lower()
-        source = 'main_site'
+        source = (request.form.get('source') or 'main_site').strip()
+
+    source = (source or 'unknown')[:80]
+    provider_notify = (source == 'provider_notify')
 
     if not _is_valid_email(email):
         if is_json:
@@ -2641,25 +2646,28 @@ def waitlist_signup():
     is_new = db.add_to_waitlist(email, source=source)
 
     if is_new:
-        # Send confirmation email (designed template in templates/emails/)
-        try:
-            from email_service import send_email
-            from urllib.parse import quote
-            unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
-            html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
-            text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
-            send_email(
-                to=email,
-                subject="You're on the DailyNest waitlist!",
-                html_body=html_body,
-                text_body=text_body,
-                extra_headers={
-                    'List-Unsubscribe': f'<{unsubscribe_url}>',
-                    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-                },
-            )
-        except Exception as e:
-            print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
+        from email_service import send_email
+        # provider_notify is "tell me when Outlook works," not the
+        # pre-launch waitlist. That confirmation email says DailyNest
+        # isn't ready yet, which is a lie now. Still ping the founder.
+        if not provider_notify:
+            try:
+                from urllib.parse import quote
+                unsubscribe_url = f"mailto:unsubscribe@dailynest.io?subject={quote('Unsubscribe ' + email)}"
+                html_body = render_template('emails/waitlist-confirmation.html', unsubscribe_url=unsubscribe_url)
+                text_body = render_template('emails/waitlist-confirmation.txt', unsubscribe_url=unsubscribe_url)
+                send_email(
+                    to=email,
+                    subject="You're on the DailyNest waitlist!",
+                    html_body=html_body,
+                    text_body=text_body,
+                    extra_headers={
+                        'List-Unsubscribe': f'<{unsubscribe_url}>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    },
+                )
+            except Exception as e:
+                print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
         # Notify Alix
         try:
@@ -2673,10 +2681,13 @@ def waitlist_signup():
         except Exception as e:
             print(f"[Waitlist] Failed to send admin notification: {e}")
 
+    thanks = ("We'll email you when we support other inboxes."
+              if provider_notify
+              else "You're on the list! We'll be in touch soon.")
     if is_json:
-        return jsonify({'ok': True, 'new': is_new}), 200, _waitlist_cors_headers()
+        return jsonify({'ok': True, 'new': is_new, 'message': thanks}), 200, _waitlist_cors_headers()
 
-    flash("You're on the list! We'll be in touch soon.", 'success')
+    flash(thanks, 'success')
     return redirect(url_for('index'))
 
 
