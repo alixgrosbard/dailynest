@@ -1799,6 +1799,48 @@ def _action_in_conserve_horizon(deadline, as_of, days):
     return start <= day <= start + timedelta(days=int(days))
 
 
+_LEFTOVER_CATALOG_RE = re.compile(
+    r'(?:'
+    r'view and reply to the message|'
+    r'open paperless post|'
+    r'paperless post message|'
+    r'(?:\$50|50 dollar).{0,40}(?:fee|cancel)|'
+    r'24 business hours|'
+    r'failure to do so results|'
+    r'download the healow|'
+    r'connect to the practice using code|'
+    r'make a payment for |'
+    r'try a free |'
+    r'filling up fast|'
+    r'camp is filling up|'
+    r'watch for the \d{4}|'
+    r'schedule a call with camp|'
+    r'explore (?:and register|jcc)|'
+    r'summer of light|'
+    r'session\s+\d+\s+end|'
+    r'monitor how |'
+    r'keep the option open|'
+    r'if cancelling|'
+    r'check appointment details'
+    r')',
+    re.IGNORECASE,
+)
+
+
+def _is_leftover_catalog_title(task):
+    """1.0 leftover that 2.0 is allowed to drop: open-the-invite,
+    cancel-fee boilerplate, portal login, camp-tour marketing."""
+    t = (task or '').strip().lower()
+    if not t:
+        return True
+    if _LEFTOVER_CATALOG_RE.search(t):
+        return True
+    if 'patient portal' in t and any(
+            w in t for w in ('set up', 'login', 'log in', 'check appointment')):
+        return True
+    return False
+
+
 def _conserve_is_catalog_noise(task):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
@@ -1814,7 +1856,66 @@ def _conserve_is_catalog_noise(task):
         return True
     if t.startswith('if interested') or 'if interested,' in t:
         return True
+    if _is_leftover_catalog_title(t):
+        return True
     return False
+
+
+def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None):
+    """Carry still-true named-kid dates from the store into Coming Up.
+
+    2.0 looks at two days of inbox. A form due that arrived last month
+    is not in that window. If we do not put it on Coming Up, switching
+    a family off 1.0 drops their calendar. Junk leftover titles stay
+    out. Does not paste into `events` — that list stays the model's.
+    """
+    parsed = parsed or {}
+    as_of = as_of or datetime.now().strftime('%Y-%m-%d')
+    firsts = set()
+    for child in children or []:
+        raw = (child.get('name') or '').strip().lower()
+        first = raw.split()[0] if raw else ''
+        if first and len(first) >= 2:
+            firsts.add(first)
+    existing = []
+    for item in list(parsed.get('events') or []) + list(
+            parsed.get('coming_up') or []):
+        title = (item.get('title') or '').strip()
+        if title:
+            existing.append(title)
+    coming = list(parsed.get('coming_up') or [])
+    for row in open_events or []:
+        title = (row.get('title') or '').strip()
+        if not title or _is_leftover_catalog_title(title):
+            continue
+        kid = (row.get('child_name') or row.get('child') or '').strip().lower()
+        if not kid or kid in ('family', 'unknown', 'both', 'all', '', 'none'):
+            continue
+        if firsts and not any(
+                n == kid or n in kid.split(',') or n in kid.split()
+                for n in firsts):
+            continue
+        day = _normalize_date(
+            (row.get('start_time') or row.get('date') or '')[:10])
+        if not _date_within_horizon(day, as_of, REMEMBER_EVENT_HORIZON_DAYS):
+            continue
+        if any(_titles_match(title, t) for t in existing):
+            continue
+        coming.append({
+            'title': title,
+            'date': day,
+            'start_time': day,
+            'child': row.get('child_name') or row.get('child') or '',
+            'child_name': row.get('child_name') or row.get('child') or '',
+            'location': (row.get('location') or '').strip(),
+            'description': (row.get('description') or '').strip(),
+            'source_subject': (row.get('source_subject') or '').strip(),
+            'source_email_id': (row.get('source_email_id') or '').strip(),
+            '_from_store': True,
+        })
+        existing.append(title)
+    parsed['coming_up'] = coming
+    return parsed
 
 
 # Adult congregation worship. A kid's nursery sitting at that building
@@ -2486,6 +2587,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = conserve_open_items(
             parsed, open_actions, open_events, as_of=today_iso,
             children=children)
+        parsed = seed_coming_up_from_store(
+            parsed, open_events, children=children, as_of=today_iso)
         parsed = apply_congregation_adult(parsed)
         parsed = _cap_action_items(parsed)
         n_cons = len(parsed.get('_conserved') or [])
