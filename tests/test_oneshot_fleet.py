@@ -81,6 +81,82 @@ def test_photo_catalog_is_not_a_miss():
     assert grade['missed'] == []
 
 
+def test_paperless_open_invite_is_not_a_miss():
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'View and reply to the message (and party invitation) '
+                     'sent by Caroline & Nino on Paperless Post',
+             'child': 'Caroline'},
+            {'task': 'Open Paperless Post message from Caroline & Nino',
+             'child': 'Caroline'},
+            {'task': 'Cancel or reschedule appointment at least 24 business '
+                     'hours in advance if needed — failure to do so results '
+                     'in a $50 fee',
+             'child': 'Caroline'},
+            {'task': "Set up Caroline's ENT and Allergy Associates Patient "
+                     'Portal account',
+             'child': 'Caroline'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Caroline'}])
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
+
+
+def test_undated_leftover_todos_are_not_a_miss():
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': "Share Benji's back-to-school schedule with Erica",
+             'child': 'Benji'},
+            {'task': "Once Benji's back-to-school schedule is known, "
+                     'coordinate a recurring therapy timeslot with Erica',
+             'child': 'Benji'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Benji'}])
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
+
+
+def test_dated_named_kid_action_still_fails():
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Reply to Erica confirming Friday 8/21',
+             'deadline': '2026-08-21', 'child': 'Benji'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Benji'}])
+    assert grade['verdict'] == 'fail'
+    assert any('erica' in (m['title'] or '').lower() for m in grade['missed'])
+
+
+def test_coming_up_covers_a_stored_named_kid_event():
+    pipeline = {
+        'events': [
+            {'title': 'Medical Forms Due to The Brownstone School',
+             'date': '2026-08-31', 'child': 'Daniel'},
+        ],
+        'action_items': [],
+    }
+    oneshot = {
+        'events': [],
+        'coming_up': [
+            {'title': 'Medical Forms Due to The Brownstone School',
+             'start_time': '2026-08-31', 'child_name': 'Daniel'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, oneshot, children=[{'name': 'Daniel'}])
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
+
+
 def test_family_only_miss_is_not_a_fail():
     pipeline = {
         'events': [
@@ -447,12 +523,38 @@ def test_halt_on_high_fail_rate():
     summary = {
         'n': 5, 'failed': 3, 'pipeline_significantly_better': 3,
         'passed': 2, 'held': 0, 'promoted': 2,
+        'results': [
+            {'reasons': ['2.0 did not finish: spend cap'], 'error': 'spend cap'},
+            {'reasons': ['2.0 did not finish: spend cap'], 'error': 'spend cap'},
+            {'reasons': ['2.0 did not finish: spend cap'], 'error': 'spend cap'},
+            {'reasons': ['Safe to move.'], 'error': None},
+            {'reasons': ['Safe to move.'], 'error': None},
+        ],
     }
     halt, why = oneshot_cutover.should_halt_wave(summary)
     assert halt is True
     assert 'stopped' in why.lower() or 'look' in why.lower()
-    small = {'n': 2, 'failed': 2, 'pipeline_significantly_better': 2}
+    assert 'grader_v%d' % oneshot_cutover.GRADER_VERSION in why
+    small = {
+        'n': 2, 'failed': 2, 'pipeline_significantly_better': 2,
+        'results': [
+            {'reasons': ['2.0 did not finish: spend cap'], 'error': 'spend cap'},
+            {'reasons': ['2.0 did not finish: spend cap'], 'error': 'spend cap'},
+        ],
+    }
     halt, _ = oneshot_cutover.should_halt_wave(small)
+    assert halt is False
+
+
+def test_leftover_todo_fails_do_not_halt_the_fleet():
+    summary = {
+        'n': 5, 'failed': 5, 'pipeline_significantly_better': 5,
+        'results': [
+            {'reasons': ['2.0 dropped 10 real kid items the old briefing had.'],
+             'missed': [{'title': 'Open Paperless Post'}], 'error': None},
+        ] * 5,
+    }
+    halt, _ = oneshot_cutover.should_halt_wave(summary)
     assert halt is False
 
 
@@ -470,8 +572,9 @@ def test_process_halts_and_stays_halted(temp_db, monkeypatch):
             'email': user['email'],
             'user_id': user['id'],
             'winner': '1.0_significantly_better',
-            'reasons': ['2.0 dropped a real kid item.'],
-            'missed': [{'title': "Lucie's gymnastics", 'child': 'Lucie'}],
+            'reasons': ['2.0 did not finish: spend cap'],
+            'missed': [],
+            'error': 'spend cap',
         }
 
     summary = oneshot_cutover.process_cutover_waves(
@@ -486,6 +589,31 @@ def test_process_halts_and_stays_halted(temp_db, monkeypatch):
     assert again.get('skipped') == 'halted'
     temp_db.clear_oneshot_cutover_halt()
     assert oneshot_cutover.cutover_halted(temp_db) is False
+
+
+def test_stale_halt_from_old_grader_clears(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    uid = temp_db.create_user('ann@example.com', 'g-ann', 'Ann')
+    _mark_sent(temp_db, uid)
+    temp_db.set_oneshot_cutover_halt(
+        'Too many families failed the check today (5 of 5). '
+        'I stopped moving people so we can look.')
+    assert oneshot_cutover.cutover_halted(temp_db) is False
+    def pass_grade(user):
+        return {
+            'verdict': 'pass',
+            'email': user['email'],
+            'user_id': user['id'],
+            'winner': 'tie',
+            'reasons': ['Safe to move. Same kid items on both briefings.'],
+            'missed': [],
+            'grader_version': oneshot_cutover.GRADER_VERSION,
+        }
+    summary = oneshot_cutover.process_cutover_waves(
+        db=temp_db, today=oneshot_cutover.date(2026, 8, 21),
+        notify=False, spawn_scan=False, grade_fn=pass_grade)
+    assert summary.get('skipped') != 'halted'
+    assert summary.get('promoted') >= 1
 
 
 def test_daily_email_is_plain_language():
@@ -606,6 +734,7 @@ def test_recent_hold_does_not_eat_tomorrows_slot(temp_db, monkeypatch):
     _mark_sent(temp_db, b)
     temp_db.record_oneshot_grade(a, 'stuck@example.com', 'hold', {
         'verdict': 'hold', 'winner': '1.0_better', 'missed': [],
+        'grader_version': oneshot_cutover.GRADER_VERSION,
     })
     with temp_db._connection() as conn:
         conn.execute(

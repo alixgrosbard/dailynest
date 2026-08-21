@@ -243,6 +243,32 @@ def test_conservation_keeps_forgotten_open_todo_not_stored_events():
     assert all(a.get('parent_actionable') == 1 for a in out['action_items'])
 
 
+def test_seed_coming_up_keeps_named_kid_date_not_junk():
+    parsed = {
+        'events': [{'title': 'Picture day', 'date': '2026-08-21',
+                    'child': 'Jack'}],
+        'coming_up': [],
+    }
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed,
+        open_events=[
+            {'title': "Lucie's gymnastics start", 'start_time': '2026-09-02',
+             'child_name': 'Lucie'},
+            {'title': 'Session 12 End – Lacrosse Camp / Little Stars',
+             'start_time': '2026-08-21', 'child_name': 'Jack'},
+            {'title': 'All-school picnic', 'start_time': '2026-09-10',
+             'child_name': 'Family'},
+        ],
+        children=[{'name': 'Lucie'}, {'name': 'Jack'}],
+        as_of='2026-08-14',
+    )
+    titles = [e['title'] for e in out['coming_up']]
+    assert "Lucie's gymnastics start" in titles
+    assert 'Session 12 End' not in ' '.join(titles)
+    assert 'picnic' not in ' '.join(titles).lower()
+    assert [e['title'] for e in out['events']] == ['Picture day']
+
+
 def test_stub_render_urls_strips_live_ids():
     parsed = {
         'events': [{'title': 'Picture day', 'id': 'real-event-id'}],
