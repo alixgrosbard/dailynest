@@ -1679,9 +1679,15 @@ class Database:
                     trial_started_at TIMESTAMP,
                     card_collected_at TIMESTAMP,
                     canceled_at TIMESTAMP,
-                    paid_at TIMESTAMP
+                    paid_at TIMESTAMP,
+                    expired_at TIMESTAMP
                 )
             """)
+            try:
+                cursor.execute(
+                    "ALTER TABLE trial_experiment_log ADD COLUMN expired_at TIMESTAMP")
+            except sqlite3.OperationalError:
+                pass
 
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
@@ -5849,7 +5855,7 @@ class Database:
 
     _TRIAL_EXPERIMENT_FIELDS = (
         'gmail_connected_at', 'trial_started_at', 'card_collected_at',
-        'canceled_at', 'paid_at',
+        'canceled_at', 'paid_at', 'expired_at',
     )
 
     def set_trial_card_arm(self, user_id: str, arm: str) -> bool:
@@ -5912,9 +5918,7 @@ class Database:
             return dict(row) if row else None
 
     def get_trial_experiment_funnel(self) -> List[Dict]:
-        """Counts by arm for the admin readout: assigned, gmail_connected,
-        trial_started, card_collected, paid, canceled. Read-only; no
-        auto-winner logic lives anywhere."""
+        """Counts by arm for the admin readout. Read-only; no auto-winner."""
         with self._connection() as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
@@ -5925,13 +5929,97 @@ class Database:
                        COUNT(trial_started_at) AS trial_started,
                        COUNT(card_collected_at) AS card_collected,
                        COUNT(paid_at) AS paid,
-                       COUNT(canceled_at) AS canceled
+                       COUNT(canceled_at) AS canceled,
+                       COUNT(expired_at) AS expired
                 FROM trial_experiment_log
                 WHERE experiment = 'trial_card_required'
                 GROUP BY arm
                 ORDER BY arm
             """)
             return [dict(r) for r in cursor.fetchall()]
+
+    def list_trial_experiment_open_trials(self) -> List[Dict]:
+        """Subjects who started a trial and have no paid / canceled / expired
+        stamp yet — the hourly sweep's input."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT user_id, arm, trial_started_at
+                FROM trial_experiment_log
+                WHERE experiment = 'trial_card_required'
+                  AND trial_started_at IS NOT NULL
+                  AND paid_at IS NULL
+                  AND canceled_at IS NULL
+                  AND expired_at IS NULL
+            """)
+            return [dict(r) for r in cursor.fetchall()]
+
+    def get_trial_experiment_retention(self) -> List[Dict]:
+        """Stay-rate after the free month, by arm.
+
+        Denominator is people who started a trial AND whose month is over
+        (paid, canceled, expired stamp, or trial_ends_at in the past).
+        Paid wins: a late card after expiry still counts as stayed.
+        No auto-winner — these are counts the founder reads."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT l.arm, l.trial_started_at, l.paid_at, l.canceled_at,
+                       l.expired_at, u.trial_ends_at
+                FROM trial_experiment_log l
+                JOIN users u ON u.id = l.user_id
+                WHERE l.experiment = 'trial_card_required'
+            """)
+            rows = [dict(r) for r in cursor.fetchall()]
+        now = datetime.now()
+        by_arm = {}
+        for r in rows:
+            arm = r.get('arm') or ''
+            bucket = by_arm.setdefault(arm, {
+                'arm': arm, 'started': 0, 'still_in_trial': 0,
+                'ended': 0, 'paid': 0, 'canceled': 0, 'expired': 0,
+            })
+            if not r.get('trial_started_at'):
+                continue
+            bucket['started'] += 1
+            clock_over = False
+            raw = r.get('trial_ends_at')
+            if raw:
+                try:
+                    s = raw if isinstance(raw, datetime) else str(raw)
+                    if isinstance(s, str):
+                        s = s.strip().replace('Z', '+00:00')
+                        end = datetime.fromisoformat(s)
+                    else:
+                        end = s
+                    if getattr(end, 'tzinfo', None) is not None:
+                        end = end.replace(tzinfo=None)
+                    clock_over = now >= end
+                except Exception:
+                    clock_over = False
+            ended = bool(
+                r.get('paid_at') or r.get('canceled_at')
+                or r.get('expired_at') or clock_over)
+            if not ended:
+                bucket['still_in_trial'] += 1
+                continue
+            bucket['ended'] += 1
+            if r.get('paid_at'):
+                bucket['paid'] += 1
+            elif r.get('canceled_at'):
+                bucket['canceled'] += 1
+            else:
+                bucket['expired'] += 1
+        out = []
+        for arm in sorted(by_arm):
+            b = by_arm[arm]
+            ended = b['ended']
+            b['stay_rate_pct'] = (
+                round(100.0 * b['paid'] / ended, 1) if ended else None)
+            out.append(b)
+        return out
 
     # ============ TOKEN MANAGEMENT ============
 

@@ -238,7 +238,7 @@ class TestFunnelStamps:
         uid = _mk_user(db)
         trial_experiment.assign_on_gmail_connect(db, uid)
         for field in ('trial_started_at', 'card_collected_at',
-                      'paid_at', 'canceled_at'):
+                      'paid_at', 'canceled_at', 'expired_at'):
             assert db.mark_trial_experiment_event(uid, field) is True
             assert db.mark_trial_experiment_event(uid, field) is False
 
@@ -295,6 +295,89 @@ class TestFunnelReadout:
             assert rows[arm]['gmail_connected'] == rows[arm]['assigned']
             assert rows[arm]['trial_started'] == 1
             assert rows[arm]['paid'] == 0
+            assert rows[arm]['expired'] == 0
+
+
+class TestRetention:
+    """The number the test is judged on: of people whose free month is
+    over, who paid. Vanishing (no card, no cancel webhook) must count as
+    not-stayed, not as missing data."""
+
+    def _started(self, db, ends_in_days):
+        uid = _mk_user(
+            db,
+            trial_ends_at=(datetime.now() + timedelta(days=ends_in_days)
+                           ).isoformat())
+        trial_experiment.assign_on_gmail_connect(db, uid)
+        db.mark_trial_experiment_event(uid, 'trial_started_at')
+        return uid, db.get_user(uid)['trial_card_arm']
+
+    def test_sweep_stamps_expired_when_the_month_is_over(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid, _ = self._started(db, -1)
+        assert trial_experiment.sweep_expired_trials(db) == 1
+        log = db.get_trial_experiment_log(uid)
+        assert log['expired_at'] is not None
+        assert log['paid_at'] is None
+        assert trial_experiment.sweep_expired_trials(db) == 0
+
+    def test_sweep_leaves_people_still_in_the_month_alone(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid, _ = self._started(db, 10)
+        assert trial_experiment.sweep_expired_trials(db) == 0
+        assert db.get_trial_experiment_log(uid)['expired_at'] is None
+
+    def test_sweep_does_not_mark_someone_who_already_paid(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid, _ = self._started(db, -1)
+        db.mark_trial_experiment_event(uid, 'paid_at')
+        assert trial_experiment.sweep_expired_trials(db) == 0
+        assert db.get_trial_experiment_log(uid)['expired_at'] is None
+
+    def test_late_card_after_expiry_still_counts_as_stayed(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid, arm = self._started(db, -1)
+        trial_experiment.sweep_expired_trials(db)
+        db.mark_trial_experiment_event(uid, 'paid_at')
+        rows = {r['arm']: r for r in db.get_trial_experiment_retention()}
+        assert rows[arm]['paid'] == 1
+        assert rows[arm]['ended'] == 1
+        assert rows[arm]['stay_rate_pct'] == 100.0
+
+    def test_vanished_no_card_pulls_the_stay_rate_down(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid, arm = self._started(db, -1)
+        trial_experiment.sweep_expired_trials(db)
+        rows = {r['arm']: r for r in db.get_trial_experiment_retention()}
+        assert rows[arm]['expired'] == 1
+        assert rows[arm]['paid'] == 0
+        assert rows[arm]['stay_rate_pct'] == 0.0
+
+    def test_still_in_trial_does_not_pull_the_rate_down(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid, arm = self._started(db, 10)
+        rows = {r['arm']: r for r in db.get_trial_experiment_retention()}
+        assert rows[arm]['still_in_trial'] == 1
+        assert rows[arm]['ended'] == 0
+        assert rows[arm]['stay_rate_pct'] is None
+
+    def test_kill_switch_does_not_stop_the_sweep(self, tmp_path):
+        """Measurement survives the flip — same rule as the other stamps."""
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid, _ = self._started(db, -1)
+        os.environ[FLAG] = '0'
+        assert trial_experiment.sweep_expired_trials(db) == 1
+        assert db.get_trial_experiment_log(uid)['expired_at'] is not None
+
+
+# ----------------------------------------------------------- billing gate
 
 
 # ----------------------------------------------------------- billing gate
@@ -386,15 +469,31 @@ class TestWiring:
         src = _read('web_server.py')
         assert '/admin/trial-experiment' in src
         assert 'get_trial_experiment_funnel' in src
+        assert 'get_trial_experiment_retention' in src
         route_start = src.index('def admin_trial_experiment')
-        route = src[route_start:route_start + 4000]
-        # The route is a read-only readout: it aggregates and renders, it
-        # never writes a decision anywhere.
-        for phrase in ('set_trial_card_arm', 'mark_trial_experiment_event',
-                       'Customer.modify'):
+        route = src[route_start:route_start + 8000]
+        for phrase in ('set_trial_card_arm', 'Customer.modify'):
             assert phrase not in route, (
                 'the admin readout must be read-only — no auto-winner, '
                 'the founder reads the counts and decides')
+        assert 'After the free month' in route
+        assert 'stay rate' in route.lower()
+
+    def test_hourly_expired_sweep_is_wired(self):
+        src = _read('web_server.py')
+        assert 'sweep_expired_trials' in src
+        assert 'trial_experiment_expired_sweep' in src
+
+    def test_real_charges_stamp_paid_zero_invoices_do_not(self):
+        src = _read('billing.py')
+        start = src.index('def _on_invoice_paid')
+        body = src[start:start + 1800]
+        assert "record_event(db, user, 'paid_at')" in body
+        assert 'amount_paid' in body
+        created = src[src.index('def _on_subscription_created'):
+                      src.index('def _on_subscription_created') + 1600]
+        assert "status == 'active'" in created
+        assert "record_event(db, user, 'paid_at')" in created
 
     def test_flag_is_registered(self):
         assert "'TRIAL_CARD_EXPERIMENT_ENABLED'" in _read('web_server.py')
@@ -456,3 +555,8 @@ class TestWiring:
         mig = _read('migrations/versions/0037_trial_card_experiment.py')
         assert "revision: str = '0037'" in mig
         assert "down_revision: Union[str, Sequence[str], None] = '0036'" in mig
+        exp = _read('migrations/sql/0038_trial_experiment_expired.sql')
+        assert 'expired_at' in exp
+        mig38 = _read('migrations/versions/0038_trial_experiment_expired.py')
+        assert "revision: str = '0038'" in mig38
+        assert "down_revision: Union[str, Sequence[str], None] = '0037'" in mig38

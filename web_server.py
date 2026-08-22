@@ -817,6 +817,7 @@ def _start_scheduler():
             process_trial_ending_emails,
         )
         from lifecycle import process_money_protection, process_onboarding_lifecycle
+        import trial_experiment as _trial_exp
         from apscheduler.triggers.interval import IntervalTrigger
 
         # Wrap interval-job functions so APScheduler dispatches each
@@ -904,6 +905,25 @@ def _start_scheduler():
             replace_existing=True
         )
         print("[Scheduler] Trial-ending notice processor started (every 1 hour; dark until enabled)")
+
+        # trial_card_required stay-rate: stamp expired_at on subjects whose
+        # free month ended with no payment and no cancel. Measurement-only;
+        # runs even if the experiment kill switch is off so a mid-test flip
+        # does not lose the number. Cheap (one SELECT of open trials).
+        def _sweep_trial_expired():
+            try:
+                _trial_exp.sweep_expired_trials(Database())
+            except Exception as e:
+                print(f"[TrialExperiment] hourly sweep wrapper failed: {e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_sweep_trial_expired, 'trial_expired_sweep'),
+            trigger=IntervalTrigger(hours=1),
+            id='trial_experiment_expired_sweep',
+            name='Trial-experiment expired sweep',
+            replace_existing=True
+        )
+        print("[Scheduler] Trial-experiment expired sweep started (every 1 hour)")
 
         # Money-protection CRM (Emails 7–9, 14–15, 21–24). Deploys DARK —
         # no-ops until CRM_MONEY_PROTECTION_ENABLED is set. Reconnect 2/3 and
@@ -8969,14 +8989,16 @@ def admin_trial_experiment():
     import trial_experiment
     db = Database()
     rows = db.get_trial_experiment_funnel()
+    retention = db.get_trial_experiment_retention()
     enabled = trial_experiment.experiment_enabled()
 
     if request.args.get('json'):
         return {'experiment': trial_experiment.EXPERIMENT_NAME,
-                'enabled': enabled, 'arms': rows}, 200
+                'enabled': enabled, 'arms': rows,
+                'retention': retention}, 200
 
     cols = ('assigned', 'gmail_connected', 'trial_started',
-            'card_collected', 'paid', 'canceled')
+            'card_collected', 'paid', 'canceled', 'expired')
     head = ''.join(f'<th style="text-align:right;padding:6px 14px">{c}</th>'
                    for c in cols)
     body = ''
@@ -8986,23 +9008,63 @@ def admin_trial_experiment():
             for c in cols)
         body += f'<tr><td style="padding:6px 14px"><b>{r.get("arm")}</b></td>{cells}</tr>'
     if not rows:
-        body = ('<tr><td colspan="7" style="padding:14px">No subjects yet. '
+        body = ('<tr><td colspan="8" style="padding:14px">No subjects yet. '
                 'Assignment happens when a new user connects Gmail while '
                 'the experiment flag is on.</td></tr>')
+
+    ret_cols = ('started', 'still_in_trial', 'ended', 'paid',
+                'canceled', 'expired', 'stay_rate_pct')
+    ret_labels = {
+        'started': 'started a trial',
+        'still_in_trial': 'still in the free month',
+        'ended': 'free month over',
+        'paid': 'stayed (paid)',
+        'canceled': 'quit during the month',
+        'expired': 'month ended, never paid',
+        'stay_rate_pct': 'stay rate %',
+    }
+    ret_head = ''.join(
+        f'<th style="text-align:right;padding:6px 14px">{ret_labels[c]}</th>'
+        for c in ret_cols)
+    ret_body = ''
+    for r in retention or []:
+        cells = []
+        for c in ret_cols:
+            val = r.get(c)
+            if c == 'stay_rate_pct':
+                val = '—' if val is None else f'{val}'
+            cells.append(
+                f'<td style="text-align:right;padding:6px 14px">{val}</td>')
+        ret_body += (
+            f'<tr><td style="padding:6px 14px"><b>{r.get("arm")}</b></td>'
+            f'{"".join(cells)}</tr>')
+    if not retention:
+        ret_body = ('<tr><td colspan="8" style="padding:14px">'
+                    'No trials started yet. Stay rate appears once a '
+                    'subject\'s free month is over.</td></tr>')
+
     state = 'ON' if enabled else \
         'OFF — kill switch engaged, every new signup is on the card flow'
     return (
         '<html><head><title>trial_card_required</title></head>'
-        '<body style="font-family:sans-serif;max-width:860px;margin:40px auto">'
-        f'<h2>trial_card_required — card-before-trial 50/50</h2>'
-        f'<p>Flag TRIAL_CARD_EXPERIMENT_ENABLED: <b>{state}</b>.</p>'
-        '<p>Counts of subjects with each timestamp set. card_collected is '
-        'NULL by design for no_card subjects until they add a card (day-30 '
-        'wall or the dashboard banner). No auto-winner: these are counts, '
-        'nothing in code acts on them.</p>'
+        '<body style="font-family:sans-serif;max-width:980px;margin:40px auto">'
+        f'<h2>Card-before-trial test</h2>'
+        f'<p>Switch: <b>{state}</b>.</p>'
+        '<h3>Signups</h3>'
+        '<p>Counts of people with each timestamp. Card collected stays '
+        'empty on the no-card side until they add a card. No auto-winner.</p>'
         '<table style="border-collapse:collapse;border:1px solid #ccc">'
-        f'<tr><th style="padding:6px 14px;text-align:left">arm</th>{head}</tr>'
-        f'{body}</table></body></html>'), 200
+        f'<tr><th style="padding:6px 14px;text-align:left">group</th>{head}</tr>'
+        f'{body}</table>'
+        '<h3 style="margin-top:36px">After the free month</h3>'
+        '<p>This is the number the test is judged on: of people whose free '
+        'month is over, who actually paid. Stay rate = stayed / free month '
+        'over. People still inside the 30 days sit in "still in the free '
+        'month" and do not pull the rate down. A late card after expiry '
+        'still counts as stayed.</p>'
+        '<table style="border-collapse:collapse;border:1px solid #ccc">'
+        f'<tr><th style="padding:6px 14px;text-align:left">group</th>{ret_head}</tr>'
+        f'{ret_body}</table></body></html>'), 200
 
 
 @app.route('/admin/stripe-subscription-lookup')
@@ -9744,6 +9806,16 @@ def billing_setup_required():
     # If they're already paid up or grandfathered, send them to the dashboard.
     if user.get('grandfathered') or user.get('stripe_customer_id'):
         return redirect(url_for('dashboard'))
+
+    # trial_card_required: if she came back after the free month with no
+    # card, this visit is the moment we know she did not stay. Stamp
+    # expired_at so the stay-rate does not wait on the hourly sweep.
+    # Paid / canceled subjects are skipped inside. Never raises.
+    try:
+        import trial_experiment
+        trial_experiment.record_expired_if_due(db, user)
+    except Exception as _exp_err:
+        print(f"[Billing] expired stamp skipped: {_exp_err}")
 
     # trial_card_required experiment: a no_card subject lands here MID-TRIAL
     # (day-28 dashboard banner) or at the day-30 wall — she is a customer
