@@ -118,3 +118,21 @@ def test_no_card_url_leaves_body():
         ocr=lambda b: CARD_TEXT,
     )
     assert out == VIVI_BODY
+
+
+def test_ocr_reads_text_after_a_thinking_block():
+    """Grok leads with a thinking block. content[0].text is not a thing."""
+    import types
+    import sms_media
+
+    thinking = types.SimpleNamespace(type='thinking', text=None)
+    text_block = types.SimpleNamespace(type='text', text=CARD_TEXT)
+    resp = types.SimpleNamespace(content=[thinking, text_block])
+
+    class _Msg:
+        def create(self, **kw):
+            return resp
+
+    client = types.SimpleNamespace(messages=_Msg())
+    out = sms_media.ocr_image(b'\xff\xd8\xff', 'image/jpeg', client=client)
+    assert 'SEPTEMBER 12' in out
