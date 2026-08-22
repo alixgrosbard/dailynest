@@ -4857,7 +4857,7 @@ def onboard_plan():
     # Copy only — every behavioral branch still keys on the persisted arm.
     from billing import card_free_trial_enabled as _cfe
     import trial_experiment as _texp
-    _no_card_render = _cfe() or _texp.will_skip_card(user)
+    _no_card_render = _cfe() or _texp.will_skip_card(user, db)
     return render_template(
         'onboard/plan.html', user=user,
         card_free_on=_no_card_render,
@@ -8991,11 +8991,15 @@ def admin_trial_experiment():
     rows = db.get_trial_experiment_funnel()
     retention = db.get_trial_experiment_retention()
     enabled = trial_experiment.experiment_enabled()
+    trial_experiment.sync_force_quota(db)
+    force = db.get_trial_force_state()
+    force['env'] = trial_experiment.force_next_token()
+    force['env_n'] = trial_experiment.force_next_n()
 
     if request.args.get('json'):
         return {'experiment': trial_experiment.EXPERIMENT_NAME,
                 'enabled': enabled, 'arms': rows,
-                'retention': retention}, 200
+                'retention': retention, 'force_next': force}, 200
 
     cols = ('assigned', 'gmail_connected', 'trial_started',
             'card_collected', 'paid', 'canceled', 'expired')
@@ -9045,11 +9049,25 @@ def admin_trial_experiment():
 
     state = 'ON' if enabled else \
         'OFF — kill switch engaged, every new signup is on the card flow'
+    remaining = force.get('remaining') or 0
+    env_n = force.get('env_n') or 0
+    if remaining:
+        noun = 'signup' if remaining == 1 else 'signups'
+        force_line = (
+            f'<p>Next <b>{remaining}</b> new {noun} skip the card, then '
+            f'the coin flip comes back.</p>')
+    elif env_n:
+        force_line = (
+            '<p>The skip-the-card burst is used up. New signups are back '
+            'on the coin flip.</p>')
+    else:
+        force_line = ''
     return (
         '<html><head><title>trial_card_required</title></head>'
         '<body style="font-family:sans-serif;max-width:980px;margin:40px auto">'
         f'<h2>Card-before-trial test</h2>'
         f'<p>Switch: <b>{state}</b>.</p>'
+        f'{force_line}'
         '<h3>Signups</h3>'
         '<p>Counts of people with each timestamp. Card collected stays '
         'empty on the no-card side until they add a card. No auto-winner.</p>'
@@ -41786,6 +41804,12 @@ _KNOWN_FLAGS = (
     # when the founder picks a winner — delete the flag and the losing arm's
     # branch; the trial_experiment_log table stays as the record.
     ('TRIAL_CARD_EXPERIMENT_ENABLED', 'bool', None),
+    # Burst knob on the same test (2026-08-22): next N new subjects skip
+    # the card, then the 50/50 hash resumes. Remaining count is in SQLite
+    # so a restart does not refill. Same env string = no refill; unset/0
+    # cancels leftover slots. Cap 20 in trial_experiment.force_next_n.
+    # SUNSET: delete after this burst (or keep as the "next N" knob).
+    ('TRIAL_NO_CARD_NEXT', 'int', None),
     ('MISSED_DIGEST_ALERT_ENABLED', 'bool', None),
     # KILL SWITCH, and an INVERTED-SENSE one: on/unset means CRM email is
     # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it

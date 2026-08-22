@@ -30,6 +30,14 @@ OFF = nobody is assigned, every stored no_card arm stops being honored, and
 every new user is on today's card-first flow — a Render env flip, no deploy.
 Stored arms and the log survive the flip so the data is not lost.
 
+FORCE-NEXT: TRIAL_NO_CARD_NEXT (int, default 0, cap 20). When set to N, the
+next N *new* eligible subjects skip the card, then the hash resumes. The
+remaining count lives in SQLite so gunicorn workers and restarts share it.
+Changing the env string ("" → "5") loads a fresh N; the same string on
+restart does not refill. Unset/0 cancels leftover slots. Kill switch off
+does not spend a slot. SUNSET: delete after the burst (or keep as the
+knob for a later "next N").
+
 FLIP PRECONDITION (same as CARD_FREE_TRIAL_ENABLED, enforced softly at the
 onboarding call site): ENTITLEMENT_ENFORCEMENT_ENABLED must be ON, or a
 no_card trial that lapses keeps receiving digests forever, free.
@@ -58,6 +66,35 @@ def experiment_enabled() -> bool:
     """
     return (os.environ.get('TRIAL_CARD_EXPERIMENT_ENABLED') or '') \
         .strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+NEXT_FLAG = 'TRIAL_NO_CARD_NEXT'
+NEXT_CAP = 20
+
+
+def force_next_token() -> str:
+    """Raw TRIAL_NO_CARD_NEXT env string. Same string on restart = no refill."""
+    return (os.environ.get(NEXT_FLAG) or '').strip()
+
+
+def force_next_n() -> int:
+    """How many new subjects should skip the card in the current burst."""
+    raw = force_next_token()
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    if n < 0:
+        return 0
+    return min(n, NEXT_CAP)
+
+
+def sync_force_quota(db) -> None:
+    """Apply TRIAL_NO_CARD_NEXT once per distinct env string. Never raises."""
+    try:
+        db.sync_trial_force_quota(force_next_token(), force_next_n())
+    except Exception as e:                             # noqa: BLE001
+        print(f"[TrialExperiment] force-quota sync failed (non-fatal): {e}")
 
 
 def arm_for_user_id(user_id) -> str:
@@ -94,7 +131,7 @@ def user_skips_card(user) -> bool:
     return experiment_enabled() and stored_arm(user) == ARM_NO_CARD
 
 
-def will_skip_card(user) -> bool:
+def will_skip_card(user, db=None) -> bool:
     """user_skips_card, extended to a user who is not ASSIGNED yet.
 
     The email-first funnel renders /onboard/plan BEFORE Gmail connect, so a
@@ -103,9 +140,9 @@ def will_skip_card(user) -> bool:
     form she will never meet. The hash is deterministic on the user id, so
     the arm she WILL get at connect is already knowable — predict it, do not
     persist it (assignment stays at the Gmail-connect moment, where
-    gmail_connected_at belongs). Copy-only helper: every behavioral branch
-    (skip Stripe, pass the billing gate) keys on user_skips_card and a
-    PERSISTED arm."""
+    gmail_connected_at belongs). When a force-next burst still has slots,
+    predict no-card (the next connects spend those slots). Copy-only:
+    every behavioral branch keys on user_skips_card and a PERSISTED arm."""
     if not experiment_enabled() or not user:
         return False
     arm = stored_arm(user)
@@ -116,6 +153,10 @@ def will_skip_card(user) -> bool:
     if user.get('grandfathered') or user.get('stripe_customer_id'):
         return False
     try:
+        if db is not None:
+            sync_force_quota(db)
+            if db.get_trial_force_remaining() > 0:
+                return True
         return arm_for_user_id(user['id']) == ARM_NO_CARD
     except Exception:                                  # noqa: BLE001
         return False
@@ -149,9 +190,13 @@ def assign_on_gmail_connect(db, user_id):
             return None
         if user.get('grandfathered') or user.get('stripe_customer_id'):
             return None
-        arm = arm_for_user_id(user_id)
-        db.set_trial_card_arm(user_id, arm)
-        print(f"[TrialExperiment] assigned user={user_id} arm={arm}")
+        sync_force_quota(db)
+        hashed = arm_for_user_id(user_id)
+        arm, forced = db.assign_trial_card_arm(user_id, hashed)
+        if not arm:
+            return None
+        extra = ' forced_no_card' if forced else ''
+        print(f"[TrialExperiment] assigned user={user_id} arm={arm}{extra}")
         return arm
     except Exception as e:                            # noqa: BLE001
         print(f"[TrialExperiment] assignment failed (non-fatal) "
