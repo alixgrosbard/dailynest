@@ -444,6 +444,13 @@ def test_prompt_includes_kid_profiles_and_digest_text():
     assert FIRST_DIGEST_RUBRIC in prompt
 
 
+def test_rubric_keeps_lookback_dates_and_school_forms():
+    assert 'last 30 days' in FIRST_DIGEST_RUBRIC
+    assert 'sports physical' in FIRST_DIGEST_RUBRIC
+    assert 'attendance policy' in FIRST_DIGEST_RUBRIC
+    assert 'dates rendered in the past' not in FIRST_DIGEST_RUBRIC
+
+
 def test_prompt_includes_item_inventory_with_sources():
     client = _FakeClient('{"findings": []}')
     parsed = {
@@ -1156,3 +1163,109 @@ def test_unmatched_title_becomes_leftover_finding(tmp, monkeypatch):
         db, uid, [f], [v], parsed, children=[])
     assert applied == []
     assert leftover == [f]
+
+
+def _hide_finding(title, kind='action'):
+    from digest_qa_checks import Finding
+    f = Finding(check_id='first_digest_ai_review', layer='pre_send',
+                severity='major', message='m', can_pre_send=True)
+    v = {'message': 'm', 'action': 'hide', 'to': '', 'evidence': '',
+         'kind': kind, 'title': title, 'kid': ''}
+    return f, v
+
+
+def test_school_initials_gray_middle_is_gms():
+    assert gate._fd_school_initials('Gray Middle School') == 'GMS'
+    assert gate._fd_school_initials('Johnson Elementary School') == 'JES'
+    assert gate._fd_school_initials('The School') == ''
+
+
+def test_hide_of_sports_physical_is_skipped(tmp):
+    s, db, uid = _sender_with_db(tmp)
+    db.add_child(uid, 'Oscar', school='Gray Middle School')
+    parsed = _parsed(s)
+    parsed['events'] = []
+    near = (s._v2_now_local() + timedelta(days=2)).strftime('%Y-%m-%d')
+    aid, item = _persist_action(
+        db, uid, parsed,
+        'Submit sports physical to Gray Middle School', 'Oscar', near)
+    f, v = _hide_finding('Submit sports physical to Gray Middle School')
+    applied, leftover = gate.apply_first_digest_fixes(
+        db, uid, [f], [v], parsed,
+        children=db.get_user_children(uid))
+    assert applied == []
+    assert leftover == []
+    assert item in parsed['action_items']
+    row = _action_row(db, aid)
+    assert row[1] is None, 'school form must stay visible'
+
+
+def test_duplicate_sports_physical_hide_keeps_one(tmp):
+    s, db, uid = _sender_with_db(tmp)
+    db.add_child(uid, 'Oscar', school='Gray Middle School')
+    parsed = _parsed(s)
+    parsed['events'] = []
+    near = (s._v2_now_local() + timedelta(days=2)).strftime('%Y-%m-%d')
+    later = (s._v2_now_local() + timedelta(days=5)).strftime('%Y-%m-%d')
+    aid1, item1 = _persist_action(
+        db, uid, parsed,
+        'Submit sports physical to Gray Middle School', 'Oscar', near)
+    aid2, item2 = _persist_action(
+        db, uid, parsed,
+        'Submit KHSAA sports physical to GMS', 'Oscar', later)
+    assert aid1 != aid2, 'two forms must be two rows, not a fuzzy fold'
+    children = db.get_user_children(uid)
+    f1, v1 = _hide_finding('Submit sports physical to Gray Middle School')
+    f2, v2 = _hide_finding('Submit KHSAA sports physical to GMS')
+    applied, leftover = gate.apply_first_digest_fixes(
+        db, uid, [f1, f2], [v1, v2], parsed, children=children)
+    assert leftover == []
+    assert item1 in parsed['action_items']
+    assert item2 not in parsed['action_items']
+    assert _action_row(db, aid1)[1] is None
+    assert _action_row(db, aid2)[1] is not None
+    assert len(applied) == 1
+    assert applied[0]['action'] == 'hide'
+
+
+def test_hide_of_measles_and_first_day_of_art_is_skipped(tmp):
+    s, db, uid = _sender_with_db(tmp)
+    parsed = _parsed(s)
+    parsed['events'] = []
+    past = (s._v2_now_local() - timedelta(days=10)).strftime('%Y-%m-%d')
+    e1, ev1 = _persist_event(
+        db, uid, parsed, 'Measles Exposure Alert – OC Sites', 'Oscar', past)
+    e2, ev2 = _persist_event(
+        db, uid, parsed, 'First day of art', 'Oscar', past)
+    f1, v1 = _hide_finding('Measles Exposure Alert – OC Sites', kind='event')
+    f2, v2 = _hide_finding('First day of art', kind='event')
+    applied, leftover = gate.apply_first_digest_fixes(
+        db, uid, [f1, f2], [v1, v2], parsed, children=[])
+    assert applied == []
+    assert leftover == []
+    assert ev1 in parsed['events']
+    assert ev2 in parsed['events']
+
+
+def test_marketing_hide_still_applies_with_school_on_file(tmp):
+    s, db, uid = _sender_with_db(tmp)
+    db.add_child(uid, 'Oscar', school='Gray Middle School')
+    parsed = _parsed(s)
+    parsed['events'] = []
+    near = (s._v2_now_local() + timedelta(days=2)).strftime('%Y-%m-%d')
+    eid, ev = _persist_event(
+        db, uid, parsed,
+        'We took our house manager with us on vac', 'Oscar', near)
+    f, v = _hide_finding('We took our house manager with us on vac',
+                         kind='event')
+    applied, leftover = gate.apply_first_digest_fixes(
+        db, uid, [f], [v], parsed,
+        children=db.get_user_children(uid))
+    assert leftover == []
+    assert len(applied) == 1
+    assert ev not in parsed['events']
+    with db._connection() as conn:
+        row = conn.execute(
+            'SELECT hidden_at FROM pending_events WHERE event_id = ?',
+            (eid,)).fetchone()
+    assert row[0] is not None

@@ -22,6 +22,9 @@ def _sender_with_db(tmp):
     from database import Database
     db = Database(db_path=os.path.join(tmp, 't.db'))
     uid = db.create_user('parent@example.com', 'g-1', 'Test Parent')
+    # Daily contract: this file is not the first-briefing lookback.
+    # Stamp a prior send so yesterday stays out of This Week / Coming Up.
+    db.log_digest(1, 1, 'prior', user_id=uid)
     return DigestSender(gmail_client=None, base_url='https://dailynest.io',
                         database=db, user_id=uid)
 
