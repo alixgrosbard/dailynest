@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Get Started - DailyNest{% endblock %}
+{% block title %}{% if kids_waiting|default(false) %}Connect Gmail - DailyNest{% else %}Get Started - DailyNest{% endif %}{% endblock %}
 
 {% block content %}
 <style>

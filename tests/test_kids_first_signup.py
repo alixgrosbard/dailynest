@@ -86,6 +86,27 @@ class TestKidsFirstDoor:
         assert '/onboard/kids' in resp.headers['Location']
         assert '/auth/login' not in resp.headers['Location']
 
+    def test_added_flash_is_success_not_error(self, client):
+        resp = _add_emma(client)
+        assert resp.status_code == 302
+        html = _body(client.get('/onboard/kids'))
+        assert 'Added Emma.' in html
+        assert 'alert alert-success' in html
+        assert 'alert alert-error' not in html
+
+    def test_success_flash_css_is_not_pink(self):
+        import os
+        path = os.path.join(os.path.dirname(__file__), '..',
+                            'templates', 'base.html')
+        src = open(path, encoding='utf-8').read()
+        start = src.index('.alert-success {')
+        end = src.index('}', start)
+        block = src[start:end]
+        assert '--good-bg' in block
+        assert '--good' in block
+        assert '--coral' not in block
+        assert '--danger' not in block
+
 
 class TestKidsStayInSession:
     def test_add_then_done_keeps_kids_on_the_gmail_screen(self, client):
@@ -94,8 +115,9 @@ class TestKidsStayInSession:
             'name': '', 'school': '', 'grade': '', 'action': 'done',
         })
         assert resp.status_code == 302
-        assert '/auth/login' in resp.headers['Location']
-        html = _body(client.get('/auth/login'))
+        assert '/onboard/connect' in resp.headers['Location']
+        assert '/auth/login' not in resp.headers['Location']
+        html = _body(client.get('/onboard/connect'))
         assert 'Emma' in html
         assert 'PS 234' in html
         assert 'Continue with Google' in html
@@ -115,9 +137,10 @@ class TestKidsStayInSession:
         resp = client.get('/auth/callback?error=access_denied')
         assert resp.status_code == 302
         loc = resp.headers['Location']
-        assert '/auth/login' in loc
+        assert '/onboard/connect' in loc
+        assert '/auth/login' not in loc
         assert 'gmail_retry=1' in loc
-        html = _body(client.get('/auth/login?show_login=1&gmail_retry=1'))
+        html = _body(client.get('/onboard/connect?show_login=1&gmail_retry=1'))
         assert 'Emma' in html
         assert 'PS 234' in html
         assert 'Continue with Google' in html
@@ -136,6 +159,8 @@ class TestKidsStayInSession:
         monkeypatch.setattr('web_server.handle_oauth_callback', _boom)
         resp = client.get('/auth/callback?code=x&state=y')
         assert resp.status_code == 302
+        assert '/onboard/connect' in resp.headers['Location']
+        assert '/auth/login' not in resp.headers['Location']
         assert 'gmail_retry=1' in resp.headers['Location']
         html = _body(client.get(resp.headers['Location']))
         assert 'Emma' in html
@@ -144,9 +169,31 @@ class TestKidsStayInSession:
     def test_skip_goes_to_gmail_without_losing_the_shelf(self, client):
         resp = client.get('/onboard/kids?skip=1')
         assert resp.status_code == 302
-        assert '/auth/login' in resp.headers['Location']
+        assert '/onboard/connect' in resp.headers['Location']
+        assert '/auth/login' not in resp.headers['Location']
         with client.session_transaction() as sess:
             assert kids_first.kids_step_done(sess)
+
+    def test_connect_url_is_the_gmail_step(self, client):
+        _add_emma(client)
+        client.post('/onboard/kids', data={'action': 'done'})
+        resp = client.get('/onboard/connect')
+        assert resp.status_code == 200
+        html = _body(resp)
+        assert 'Connect Gmail' in html
+        assert 'Emma' in html
+        assert 'Continue with Google' in html
+
+    def test_connect_without_kids_sends_back_to_the_kid_form(self, client):
+        resp = client.get('/onboard/connect')
+        assert resp.status_code == 302
+        assert '/onboard/kids' in resp.headers['Location']
+
+    def test_sign_in_stays_on_auth_login(self, client):
+        resp = client.get('/auth/login')
+        assert resp.status_code == 200
+        html = _body(resp)
+        assert 'Connect your Gmail to get started' in html
 
 
 class TestCommitAfterOauth:
@@ -212,9 +259,22 @@ class TestInAppKeepsKidsThenGmail:
         _add_emma(client)
         client.post('/onboard/kids', data={'action': 'done'})
         html = _body(client.get(
-            '/auth/login', headers={'User-Agent': INSTAGRAM_IOS}))
+            '/onboard/connect', headers={'User-Agent': INSTAGRAM_IOS}))
         assert 'Emma' in html
         assert 'Continue with Google' in html
+        login = client.get('/auth/login', headers={'User-Agent': INSTAGRAM_IOS})
+        assert login.status_code == 302
+        assert '/onboard/connect' in login.headers['Location']
+
+    def test_instagram_connect_escape_reopens_connect(self, client, monkeypatch):
+        monkeypatch.setenv('INAPP_BROWSER_HANDOFF', '1')
+        _add_emma(client)
+        client.post('/onboard/kids', data={'action': 'done'})
+        html = _body(client.get(
+            '/onboard/connect', headers={'User-Agent': INSTAGRAM_ANDROID}))
+        assert 'id="inapp-escape-btn"' in html
+        assert '/onboard/connect' in html
+        assert 'intent://' in html
 
     def test_handoff_token_restores_kids(self, client):
         import inapp_browser

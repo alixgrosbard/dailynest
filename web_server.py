@@ -2527,8 +2527,9 @@ def _inject_signup_cta_url():
     """Where "Get started" goes.
 
     Kids first, then Gmail. Chrome / Safari / Search / Instagram /
-    Facebook all land on /onboard/kids. Google OAuth is the next
-    screen, after she tells us school and grade.
+    Facebook all land on /onboard/kids. Connect Gmail
+    (/onboard/connect) is the next screen, after she tells us school
+    and grade. /auth/login is Sign in for returning customers.
 
     Why this is not /auth/google: PR 77 (2026-08-20) sent Search
     straight to Google so ads would not wait on an email. That also
@@ -2854,6 +2855,7 @@ def _inapp_handoff_url(app_name, is_returning, endpoint='auth_login'):
     From /auth/login this is /auth/login. From the kids form this is
     /onboard/kids — they were already telling us about their kids, so
     Android "Open in external browser" must not dump them on Google.
+    From the post-kids Connect Gmail screen this is /onboard/connect.
     From the Instagram/Facebook /start email form this is /start.
 
     When she has already typed kids, the URL carries an opaque token
@@ -3219,6 +3221,16 @@ def auth_login():
         '1', 'true', 'yes')
     pending_kids = kids_first.get_pending_kids(session)
     kids_waiting = kids_first.kids_ready_for_gmail(session)
+    # Post-kids Connect Gmail lives at /onboard/connect. /auth/login
+    # is Sign in for returning customers. A leftover kids shelf in
+    # this browser during signup should not paint the login URL.
+    if kids_waiting and not is_returning:
+        kw = {}
+        if gmail_retry:
+            kw['gmail_retry'] = '1'
+        if show_login:
+            kw['show_login'] = '1'
+        return redirect(url_for('onboard_connect', **kw))
     hide_google_button = (
         (_wants_email_first_signup() or bool(inapp))
         and not kids_waiting
@@ -3296,7 +3308,7 @@ def auth_google():
             and not _verify_remember_token(
                 request.cookies.get(REMEMBER_COOKIE_NAME))):
         if kids_first.kids_ready_for_gmail(session):
-            return redirect(url_for('auth_login', show_login='1',
+            return redirect(url_for('onboard_connect', show_login='1',
                                     gmail_retry='1'))
         return redirect(url_for('onboard_kids', **_signup_carry_args()))
     authorization_url, state = get_authorization_url(
@@ -3648,7 +3660,7 @@ def auth_callback():
                 "Your kids are saved.",
                 'error',
             )
-            return redirect(url_for('auth_login', show_login='1',
+            return redirect(url_for('onboard_connect', show_login='1',
                                     gmail_retry='1'))
         return redirect(url_for('auth_login', show_login='1'))
     try:
@@ -3839,7 +3851,7 @@ def auth_callback():
                 "Your kids are saved.",
                 'error',
             )
-            return redirect(url_for('auth_login', show_login='1',
+            return redirect(url_for('onboard_connect', show_login='1',
                                     gmail_retry='1'))
         # Same Meta in-app fallback as the front door: a failed Google
         # hop in Instagram should not bounce her back onto the button
@@ -4083,7 +4095,7 @@ def onboard_kids():
     if request.method == 'GET':
         if (request.args.get('skip') or '').strip() == '1':
             kids_first.mark_kids_done(session)
-            return redirect(url_for('auth_login'))
+            return redirect(url_for('onboard_connect'))
         return _render_onboard_kids(inapp_cookies=inapp_cookies)
 
     action = (request.form.get('action') or '').strip()
@@ -4093,7 +4105,7 @@ def onboard_kids():
 
     if action == 'skip':
         kids_first.mark_kids_done(session)
-        return redirect(url_for('auth_login'))
+        return redirect(url_for('onboard_connect'))
 
     kid = _kid_from_onboard_form(request.form)
     missing = _pending_kid_missing_fields(kid)
@@ -4114,9 +4126,52 @@ def onboard_kids():
 
     if action == 'done':
         kids_first.mark_kids_done(session)
-        return redirect(url_for('auth_login'))
+        return redirect(url_for('onboard_connect'))
 
     return redirect(url_for('onboard_kids'))
+
+
+@app.route('/onboard/connect')
+def onboard_connect():
+    """Post-kids Connect Gmail. The signup URL, not /auth/login.
+
+    Same copy and Google button as the old login-page hop. Kids stay
+    in the session. Deny / missing gmail.readonly returns here with
+    gmail_retry=1. /auth/login remains Sign in for returning users.
+    """
+    _capture_signup_plan_params()
+    inapp_cookies = []
+    if (request.args.get(inapp_browser.MARKER) or '') == '1':
+        _inapp_arrival(inapp_cookies)
+
+    if session.get('user_id') and not _signup_session_active():
+        return redirect(url_for('dashboard'))
+
+    if not kids_first.kids_ready_for_gmail(session):
+        return redirect(url_for('onboard_kids', **_signup_carry_args()))
+
+    gmail_retry = (request.args.get('gmail_retry') or '').strip() in (
+        '1', 'true', 'yes')
+    inapp = _inapp_login_treatment(False, escape_endpoint='onboard_connect')
+    meta_email_signup = _wants_email_first_signup() or bool(inapp)
+    login_kw = dict(
+        is_returning=False,
+        meta_email_signup=meta_email_signup,
+        hide_google_button=False,
+        gmail_retry=gmail_retry,
+        pending_kids=kids_first.get_pending_kids(session),
+        grade_label_by_int=GRADE_LABEL_BY_INT,
+        kids_waiting=True,
+    )
+    if inapp is None and not inapp_cookies:
+        return render_template('login.html', **login_kw)
+    resp = make_response(
+        render_template('login.html', inapp=inapp, **login_kw))
+    for name, value in inapp_cookies:
+        resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
+                        httponly=True, secure=True, samesite='Lax',
+                        domain='.dailynest.io')
+    return resp
 
 
 @app.route('/onboard/children', methods=['GET', 'POST'])
@@ -8112,7 +8167,7 @@ _SIGNUP_ALLOWED_ENDPOINTS = frozenset({
     # schedule step now redirects there for every signup, and its own POST is
     # what redirects an email-first session on to signup_connect_choice.
     'onboard_children', 'onboard_children_continue', 'onboard_schedule',
-    'onboard_plan', 'onboard_kids',
+    'onboard_plan', 'onboard_kids', 'onboard_connect',
     # The mailed link and the OAuth hop it hands off to. Reachable in the
     # same-browser case (she signed up and read her mail in one browser).
     'connect_landing', 'connect_start', 'connect_resend',
