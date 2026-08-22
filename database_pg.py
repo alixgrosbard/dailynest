@@ -524,8 +524,9 @@ class PostgresDatabase:
             cursor.execute(
                 "INSERT INTO oneshot_cutover_grades "
                 "(user_id, email, verdict, pipeline_events, oneshot_events, "
-                " missed_kid_titles, check_classes, error, detail, promoted) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0) "
+                " missed_kid_titles, check_classes, error, detail, promoted, "
+                " grader_version) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s) "
                 "RETURNING id",
                 (
                     user_id, email, verdict,
@@ -535,6 +536,7 @@ class PostgresDatabase:
                     _json.dumps(classes)[:1000],
                     (grade.get('error') or '')[:500] or None,
                     _json.dumps(grade, default=str)[:8000],
+                    int(grade.get('grader_version') or 0),
                 ),
             )
             row = cursor.fetchone()
@@ -572,6 +574,23 @@ class PostgresDatabase:
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def get_oneshot_grades(self, user_id: str, limit: int = 2):
+        if not user_id:
+            return []
+        try:
+            limit = max(1, min(int(limit or 2), 20))
+        except (TypeError, ValueError):
+            limit = 2
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_grades "
+                "WHERE user_id = %s ORDER BY graded_at DESC, id DESC "
+                "LIMIT %s",
+                (user_id, limit),
+            )
+            return [dict(r) for r in cursor.fetchall()]
 
     def get_oneshot_cutover_state(self) -> Optional[Dict]:
         with self._connection() as conn:

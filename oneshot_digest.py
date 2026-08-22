@@ -595,6 +595,33 @@ def _extra_prompt_rules(email):
     return '\n' + '\n'.join(bits) + '\n'
 
 
+def _calendar_context(today_iso):
+    """Weekday-anchored date context for the brief and the check.
+
+    The model was told only "Today is 2026-08-21" — a bare ISO date, no
+    weekday — and the top live 2.0 defect was weekday-vs-date
+    contradictions (a Tuesday class dated to a Monday; "tomorrow" for an
+    event happening today). Give it the weekday and a 14-day strip so it
+    reads weekdays off data instead of computing them. Fail-open: an
+    unparseable date keeps the old bare-ISO line and no strip.
+    """
+    day = _parse_iso_day(today_iso)
+    if day is None:
+        return f'Today is {today_iso}.', ''
+    today_line = 'Today is %s, %s %d, %d (%s).' % (
+        day.strftime('%A'), day.strftime('%B'), day.day, day.year,
+        day.isoformat())
+    cells = []
+    for i in range(14):
+        d = day + timedelta(days=i)
+        cells.append('%s %s %d=%s' % (
+            d.strftime('%a'), d.strftime('%b'), d.day, d.isoformat()))
+    strip = ('CALENDAR (weekday=date) — read every weekday off this '
+             'strip, never compute one:\n'
+             + ' | '.join(cells[:7]) + '\n' + ' | '.join(cells[7:]) + '\n')
+    return today_line, strip
+
+
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
@@ -641,10 +668,12 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     except Exception:
         pass
 
-    return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
-Today is {today_iso}. You work for {parent_first}. Kids on file:
-{kids_block}
+    today_line, calendar_block = _calendar_context(today_iso)
 
+    return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
+{today_line} You work for {parent_first}. Kids on file:
+{kids_block}
+{calendar_block}
 Read every email below and produce the daily briefing a capable human \
 assistant would hand this parent: what is coming up for the kids, and what \
 the parent needs to do. Every registered kid belongs, including a baby \
@@ -675,7 +704,8 @@ Rules:
    donate, photos. Never nest a to-do under an event. Dated events: today,
    tomorrow, the next few weeks, and enrolled programs already on the
    calendar. A signup that opens in six weeks with nothing to do today
-   waits, unless it is already on OPEN TO-DOS. A weekday briefing is
+   waits, unless it is already on OPEN TO-DOS or carries a stated
+   deadline or booking cutoff. A weekday briefing is
    usually under 15 rows; cut newsletter events, never a real to-do. One
    registration = one row, not one row per handbook bullet ("ensure each
    add-on is selected once" is not an event). Skip a program whose stated
@@ -685,11 +715,15 @@ Rules:
    books, and High Holiday admin are not the digest unless they name a
    kid program (preschool, tot shabbat, religious school). A school
    sitting AT that building is not enough. Enrolled after-school and
-   baby/toddler classes on the roster or in FUTURE STORED ITEMS stay.
+   baby/toddler classes on the roster or in FUTURE STORED ITEMS stay,
+   as do an enrolled program's FIRST day and LAST day. Medical, dental
+   and therapy for a registered kid always stay; never put a diagnosis,
+   medication, or mental-health detail in the letter.
    A child's phase-in / staggered-start / Pre-K transition days are
    one calendar row per day. Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
+   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
 3. "child" must be one of the registered names ({child_values}),
    'Family' (applies to the whole household), or 'Unknown'. A school- or
    synagogue-wide event, and a task the parent does (volunteer shift,
@@ -734,7 +768,8 @@ Rules:
 8. Past events (before {today_iso}) only matter if there is still something
    to do; otherwise leave them out. A stored camp-handbook row is not
    "coming up" just because it still has a date. A summer-camp signup
-   read in August is out of season.
+   read in August is out of season — but an enrolled camp's end date, a
+   first day, or a signup with a stated deadline is not; those stay.
 9. "source_email_num" is the EMAIL number (1, 2, 3...) that item came \
 from. "source_subject" is that email's subject line.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
@@ -1576,6 +1611,7 @@ CHECK_ACTIONS = {
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
+    'sensitive_detail': 'report',  # keep the appointment; do not rewrite
     'systemic': 'report',          # whole briefing looks off — send, log
 }
 # Severity ladder the send-hold gate reads. 'severe' is the only verdict
@@ -1608,9 +1644,122 @@ _CHECK_RUBRIC = (
     "  date_suspect — a REAL event or task whose date looks invented or\n"
     "                 contradicts the source.\n"
     "  dismissed_returning — parent already dismissed this.\n"
+    "  sensitive_detail — the row itself belongs but its text carries a\n"
+    "                 diagnosis, medication, or mental-health specifics\n"
+    "                 that a briefing (often read by a co-parent or\n"
+    "                 nanny) should not repeat. The appointment line\n"
+    "                 alone is enough.\n"
     "  systemic     — the briefing as a whole looks wrong (mass wrong-kid,\n"
     "                 mostly junk, empty when mail existed). Use sparingly.\n"
 )
+
+
+_WEEKDAY_ORDER = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+                  'saturday', 'sunday')
+_WEEKDAY_WORD_RE = re.compile(
+    r'\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)s?\b',
+    re.IGNORECASE)
+
+
+def weekday_mismatch_findings(parsed, today_iso=None):
+    """Deterministic, REPORT-ONLY: a row whose own text states a weekday
+    that contradicts its assigned date ("Tuesday 1:30 PM" dated to a
+    Monday — 43 of these in one day on live 2.0 families, 2026-08-21).
+
+    Telemetry to prove the calendar-strip prompt fix lands; per the 2.0
+    doctrine, code never edits content it disagrees with, so these
+    findings change nothing: action/severity 'report' keeps them out of
+    _hides_only, apply_check_actions, and every hold path. Store-floor
+    rows are skipped — their dates came from 1.0's store, not the model.
+    Rows stating zero or 2+ distinct weekdays are skipped (recurring
+    "Tuesdays and Thursdays" schedules are not a contradiction).
+    """
+    findings = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            day = _parse_iso_day(row.get(date_key) or row.get('start_time'))
+            if day is None:
+                continue
+            text = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'time'))
+            stated = {m.lower() for m in _WEEKDAY_WORD_RE.findall(text)}
+            if len(stated) != 1:
+                continue
+            word = next(iter(stated))
+            actual = _WEEKDAY_ORDER[day.weekday()]
+            if word == actual:
+                continue
+            findings.append({
+                'kind': kind,
+                'idx': idx,
+                'title': (row.get(title_key) or '').strip(),
+                'cls': 'weekday_mismatch',
+                'action': 'report',
+                'severity': 'report',
+                'reason': 'row says %s but %s is a %s' % (
+                    word.capitalize(), day.isoformat(),
+                    actual.capitalize()),
+                'keep': None,
+            })
+    return findings
+
+
+_GHOST_GENERIC = frozenset({
+    '', 'family', 'unknown', 'both', 'all', 'none', 'n/a', 'na',
+})
+
+
+def ghost_name_findings(parsed, children, emails=None):
+    """Deterministic, REPORT-ONLY: a kid pill naming someone who is not
+    on the roster AND does not appear anywhere in today's source emails
+    ("Spencer" surfacing in another family's to-dos, 2026-08-21). A name
+    that IS in the mail (a classmate, a teacher's kid) is not a ghost —
+    the model read it somewhere; that is a wrong_kid question for the
+    checker, not a hallucination. Same non-acting contract as
+    weekday_mismatch_findings."""
+    roster = set()
+    for c in children or []:
+        nm = (c.get('name') or '').strip().lower()
+        if nm:
+            roster.add(nm.split()[0])
+    corpus = ' '.join(
+        (str(em.get('subject') or '') + ' ' + str(em.get('body') or ''))
+        for em in (emails or [])).lower()
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            label = (row.get('child') or '').strip()
+            if not label:
+                continue
+            for piece in re.split(r'[,&/]|\band\b', label):
+                first = (piece.strip().lower().split() or [''])[0]
+                if not first or first in _GHOST_GENERIC or len(first) < 2:
+                    continue
+                if first in roster:
+                    continue
+                if corpus and first in corpus:
+                    continue
+                findings.append({
+                    'kind': kind,
+                    'idx': idx,
+                    'title': (row.get(title_key) or '').strip(),
+                    'cls': 'ghost_kid',
+                    'action': 'report',
+                    'severity': 'report',
+                    'reason': "'%s' is not a registered kid and is not "
+                              "in today's emails" % piece.strip(),
+                    'keep': None,
+                })
+    return findings
 
 
 def run_check(parsed, children, today_iso, client, model, user_id=None,
@@ -1660,8 +1809,9 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                     if val:
                         bits.append(f'{label} {val}')
                 roster.append(' — '.join(bits))
+            _today_line, _cal_strip = _calendar_context(today_iso)
             prompt = (
-                f"Today is {today_iso}.\n"
+                f"{_today_line}\n{_cal_strip}"
                 f"Registered kids:\n" +
                 ('\n'.join(f'  - {r}' for r in roster) or '  (none)') + "\n\n"
                 "You are checking one family's daily kid briefing before it "
@@ -1680,8 +1830,9 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 f"{json.dumps(payload)}"
             )
         else:
+            _today_line, _ = _calendar_context(today_iso)
             prompt = (
-                f"Today is {today_iso}. Kids: "
+                f"{_today_line} Kids: "
                 f"{', '.join(kid_names) or '(none)'}.\n"
                 "Flag any line a parent of THESE kids would object to seeing "
                 "in their daily kid briefing: wrong kid, adult/nanny/staffing, "
@@ -2787,6 +2938,21 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
+        # Deterministic report-only detectors: weekday-vs-date
+        # contradictions and ghost kid names. They ride _check_flags
+        # (same list object) into telemetry and the grader's class
+        # counts, and can never hide, hold, or relabel a row.
+        try:
+            _detected = weekday_mismatch_findings(parsed, today_iso)
+            _detected += ghost_name_findings(parsed, children, emails)
+            if _detected:
+                _dcounts = {}
+                for _f in _detected:
+                    _dcounts[_f['cls']] = _dcounts.get(_f['cls'], 0) + 1
+                print(f'[oneshot-detect] uid={user_id} findings={_dcounts}')
+                hide_flags.extend(_detected)
+        except Exception as _det_e:
+            print(f'[oneshot-detect] skipped (non-fatal): {_det_e}')
         # The check may have hidden a covering model line that blocked
         # the saved homework. Copy the saved dated kid items back in,
         # ignoring rows the letter will not show.

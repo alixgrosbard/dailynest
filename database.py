@@ -1648,6 +1648,12 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_oneshot_cutover_user "
                 "ON oneshot_cutover_grades(user_id, graded_at DESC)"
             )
+            try:
+                cursor.execute(
+                    "ALTER TABLE oneshot_cutover_grades "
+                    "ADD COLUMN grader_version INTEGER")
+            except sqlite3.OperationalError:
+                pass
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS oneshot_cutover_state (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -4907,8 +4913,9 @@ class Database:
             cursor.execute(
                 "INSERT INTO oneshot_cutover_grades "
                 "(user_id, email, verdict, pipeline_events, oneshot_events, "
-                " missed_kid_titles, check_classes, error, detail, promoted) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                " missed_kid_titles, check_classes, error, detail, promoted, "
+                " grader_version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
                 (
                     user_id, email, verdict,
                     int(grade.get('pipeline_events') or 0),
@@ -4917,6 +4924,7 @@ class Database:
                     json.dumps(classes)[:1000],
                     (grade.get('error') or '')[:500] or None,
                     json.dumps(grade, default=str)[:8000],
+                    int(grade.get('grader_version') or 0),
                 ),
             )
             row_id = cursor.lastrowid
@@ -4955,6 +4963,26 @@ class Database:
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def get_oneshot_grades(self, user_id: str, limit: int = 2) -> list:
+        """Newest-first grade rows. Used by the sticky-miss guard so we
+        never re-roll the same fail twice under this grader."""
+        if not user_id:
+            return []
+        try:
+            limit = max(1, min(int(limit or 2), 20))
+        except (TypeError, ValueError):
+            limit = 2
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM oneshot_cutover_grades "
+                "WHERE user_id = ? ORDER BY graded_at DESC, id DESC "
+                "LIMIT ?",
+                (user_id, limit),
+            )
+            return [dict(r) for r in cursor.fetchall()]
 
     def get_oneshot_cutover_state(self) -> Optional[Dict]:
         with self._connection() as conn:
@@ -5273,6 +5301,10 @@ class Database:
         'census_bodies',
         # --- added 2026-08-13 CRM money-protection send log ---
         'lifecycle_sends',
+        # Digest 2.0 cutover grades (0036). Grade rows name the family.
+        'oneshot_cutover_grades',
+        # Card-before-trial experiment funnel (0037).
+        'trial_experiment_log',
     ]
 
     def delete_user(self, user_id: str) -> bool:

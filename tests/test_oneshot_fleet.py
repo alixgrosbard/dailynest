@@ -1151,3 +1151,189 @@ def test_recovery_skips_engine_crash_without_missed_items(
     recovery = oneshot_cutover.plan_recovery_wave(
         temp_db, today=oneshot_cutover.date(2026, 8, 21))
     assert recovery == []
+
+
+def test_checker_hides_are_a_tie_not_a_2_0_win():
+    flags = [
+        {'cls': 'marketing', 'action': 'hide', 'title': 'Ad 1'},
+        {'cls': 'newsletter_prose', 'action': 'hide', 'title': 'Recap'},
+    ]
+    grade = _score(
+        {'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ], 'action_items': []},
+        {'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ], 'action_items': []},
+        flags=flags)
+    assert grade['verdict'] == 'pass'
+    assert grade['winner'] == 'tie'
+    assert grade['hide_n'] == 2
+    assert 'hid 2 junk' in ' '.join(grade['reasons'])
+    assert grade['oneshot_better'] is False
+
+
+def test_extras_still_win_even_with_hides():
+    flags = [{'cls': 'marketing', 'action': 'hide', 'title': 'Ad 1'}]
+    grade = _score(
+        {'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+        ], 'action_items': []},
+        {'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack'},
+            {'title': "Lucie's gymnastics start", 'date': '2026-09-02',
+             'child': 'Lucie'},
+        ], 'action_items': []},
+        flags=flags)
+    assert grade['verdict'] == 'pass'
+    assert grade['winner'] == '2.0_better'
+
+
+def test_weekday_mismatch_findings_do_not_inflate_hide_n():
+    flags = [{
+        'cls': 'weekday_mismatch', 'action': 'report', 'severity': 'report',
+        'title': 'Soccer',
+    }]
+    grade = _score(
+        {'events': [], 'action_items': []},
+        {'events': [], 'action_items': []},
+        flags=flags)
+    assert grade['verdict'] == 'pass'
+    assert grade['winner'] == 'tie'
+    assert grade['hide_n'] == 0
+    assert grade['check_classes'].get('weekday_mismatch') == 1
+
+
+def test_covered_twin_is_not_a_miss():
+    """Julie's camp-end loop: 1.0 stored (start) and (end); 2.0 wrote
+    one camp row. Greedy compare leftover the (end) twin as a miss;
+    repair refused because 2.0 already covered it."""
+    pipeline = {
+        'events': [
+            {'title': "Explorer Camp: Astronaut's Space Mission (start)",
+             'date': '2026-08-18', 'child': 'Julie'},
+            {'title': "Explorer Camp: Astronaut's Space Mission (end)",
+             'date': '2026-08-22', 'child': 'Julie'},
+        ],
+        'action_items': [],
+    }
+    oneshot = {
+        'events': [
+            {'title': "Explorer Camp: Astronaut's Space Mission",
+             'date': '2026-08-22', 'child': 'Julie'},
+        ],
+        'action_items': [],
+    }
+    children = [{'name': 'Julie'}]
+    grade = _score(pipeline, oneshot, children=children)
+    assert grade['verdict'] == 'pass'
+    assert grade['missed'] == []
+
+
+def test_distinct_second_item_is_still_a_miss():
+    pipeline = {
+        'events': [
+            {'title': 'Soccer practice Tuesday',
+             'date': '2026-08-18', 'child': 'Jack'},
+            {'title': 'Soccer game Saturday',
+             'date': '2026-08-22', 'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    oneshot = {
+        'events': [
+            {'title': 'Soccer practice Tuesday',
+             'date': '2026-08-18', 'child': 'Jack'},
+        ],
+        'action_items': [],
+    }
+    grade = _score(pipeline, oneshot)
+    assert grade['verdict'] == 'fail'
+    assert any('game' in (m.get('title') or '').lower()
+               for m in grade['missed'])
+
+
+def test_sticky_miss_skips_recovery_and_lands_on_the_letter(
+        temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    uid = temp_db.create_user('julie@example.com', 'g-j', 'Julie')
+    _mark_sent(temp_db, uid)
+    miss = [{
+        'kind': 'event',
+        'title': "Explorer Camp: Astronaut's Space Mission (end)",
+        'child': 'Julie',
+        'date': '2026-08-22',
+    }]
+    payload = {
+        'verdict': 'fail',
+        'winner': '1.0_significantly_better',
+        'missed': miss,
+        'grader_version': oneshot_cutover.GRADER_VERSION,
+    }
+    temp_db.record_oneshot_grade(uid, 'julie@example.com', 'fail', payload)
+    temp_db.record_oneshot_grade(uid, 'julie@example.com', 'fail', payload)
+    sticky = []
+    recovery = oneshot_cutover.plan_recovery_wave(
+        temp_db, today=oneshot_cutover.date(2026, 8, 22), sticky_out=sticky)
+    assert recovery == []
+    assert len(sticky) == 1
+    assert sticky[0]['email'] == 'julie@example.com'
+    subject, body = oneshot_cutover.compose_daily_report(
+        {'n': 0, 'promoted': 0, 'passed': 0, 'held': 0, 'failed': 0,
+         'oneshot_better': 0, 'tied': 0, 'pipeline_better': 0,
+         'pipeline_significantly_better': 0, 'quota': 0, 'remaining': 1,
+         'days_left': 11, 'halted': False, 'results': [],
+         'sticky_misses': sticky},
+        today=oneshot_cutover.date(2026, 8, 22))
+    assert 'needs your call' in body
+    assert 'Julie' in body
+    assert 'Explorer Camp' in body
+
+
+def test_execute_wave_skips_already_live_and_dedupes_planned(
+        temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    a = temp_db.create_user('grace@example.com', 'g-g', 'Grace')
+    _mark_sent(temp_db, a)
+    temp_db.set_oneshot_live(a)
+    planned = [
+        {'email': 'grace@example.com', 'name': 'Grace', 'user_id': a},
+        {'email': 'grace@example.com', 'name': 'Grace', 'user_id': a},
+    ]
+    graded = []
+
+    def grade_fn(user):
+        graded.append(user.get('email'))
+        return {
+            'verdict': 'pass', 'email': user['email'], 'user_id': user['id'],
+            'winner': 'tie', 'reasons': ['Safe to move.'], 'missed': [],
+        }
+
+    summary = oneshot_cutover.execute_wave(
+        temp_db, planned=planned, promote_passes=True,
+        grade_fn=grade_fn, notify=False, spawn_scan=False)
+    assert graded == []
+    assert summary['n'] == 0
+    assert summary['promoted'] == 0
+
+
+def test_daily_email_says_hides_are_not_a_win():
+    summary = {
+        'n': 1, 'promoted': 1, 'passed': 1, 'held': 0, 'failed': 0,
+        'oneshot_better': 0, 'tied': 1, 'pipeline_better': 0,
+        'pipeline_significantly_better': 0, 'quota': 1, 'remaining': 30,
+        'days_left': 11, 'halted': False,
+        'results': [{
+            'email': 'ann@example.com', 'name': 'Ann',
+            'promoted': True, 'verdict': 'pass', 'winner': 'tie',
+            'reasons': [
+                'Safe to move. 2.0 kept every kid item; its own checker '
+                'hid 2 junk rows it wrote before send.'],
+            'missed': [],
+        }],
+    }
+    _subject, body = oneshot_cutover.compose_daily_report(
+        summary, today=oneshot_cutover.date(2026, 8, 22))
+    assert 'Hides 2.0 itself wrote are not a win' in body
+    assert 'tied 1' in body
+

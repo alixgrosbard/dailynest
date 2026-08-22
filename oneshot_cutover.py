@@ -49,8 +49,13 @@ FLEET_DEADLINE = date(2026, 9, 2)
 # 2-day skip do not keep using the old score. v3 = 1am ET 2026-08-21
 # died on a temperature TypeError; that halt must not stick.
 # v4 = Family-pill "grace period" is not a kid named Grace.
+# v5 = honest scoring (checker hides are not wins over 1.0; a stored
+# twin a visible 2.0 row already covers is not a miss) + wave hygiene
+# (no double-grading, sticky misses stop re-rolling). Bumping is also
+# the retro fix: every v4 fail/hold re-grades at the next wave under
+# the corrected rules instead of sitting parked.
 # Sunset: delete the stale-halt clear once v1/v2 rows are gone.
-GRADER_VERSION = 4
+GRADER_VERSION = 5
 _OFFISH = ('0', 'false', 'no', 'off')
 
 GENERIC_LABELS = frozenset({
@@ -288,6 +293,22 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                 return row
         return {'title': title, 'task': title}
 
+    # 1.0 often stored near-duplicate twins ("(start)"/"(end)" series
+    # rows, triple-stored homework). compare() matches greedily one-to-
+    # one, so a single 2.0 row consumes one twin and the leftover twin
+    # reads as a "miss" no letter can ever satisfy — Julie was graded
+    # fail 4x in one day (2026-08-21) on a camp row 2.0 actually had,
+    # and repair refused to copy it for the same coverage reason. A
+    # stored title a visible 2.0 row already covers is not a miss.
+    # Visible only: a check-hidden junk row must not "cover" a real
+    # stored item (that is how Josh's Friday to-do vanished once).
+    visible_titles = {
+        'events': oneshot_digest._visible_titles(
+            oneshot_events + oneshot_coming, 'event', flags),
+        'action_items': oneshot_digest._visible_titles(
+            oneshot_actions, 'action', flags),
+    }
+
     for kind, horizon_fn in (
             ('events', _in_event_horizon),
             ('action_items', _in_action_horizon)):
@@ -299,6 +320,9 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                     oneshot_digest._titles_match(title, c.get('title') or '')
                     for c in (oneshot_result.get('_conserved') or [])
                     if (c.get('kind') or 'event') == conserved_kind):
+                continue
+            if oneshot_digest._store_already_covers(
+                    title, visible_titles[kind]):
                 continue
             item = _pipeline_item_for_title(kind, title)
             if not is_named_kid_item(item, roster, children=children):
@@ -407,15 +431,22 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         winner = '1.0_significantly_better'
     elif result['verdict'] == 'hold':
         winner = '1.0_better'
-    elif extras or hide_n > 0:
+    elif extras:
         winner = '2.0_better'
-        if extras:
-            reasons.append(
-                'Safe to move. 2.0 kept every kid item and found %d '
-                'the old briefing did not.' % len(extras))
-        else:
-            reasons.append(
-                'Safe to move. 2.0 kept every kid item and dropped junk.')
+        reasons.append(
+            'Safe to move. 2.0 kept every kid item and found %d '
+            'the old briefing did not.' % len(extras))
+    elif hide_n > 0:
+        # A hide is junk 2.0 itself wrote and its own checker caught.
+        # That is the safety net working, not a win over 1.0 — scoring
+        # it "2.0_better" flattered the daily scoreboard the founder
+        # decides from. Still safe to move: the letter that sends is
+        # clean either way.
+        winner = 'tie'
+        reasons.append(
+            'Safe to move. 2.0 kept every kid item; its own checker '
+            'hid %d junk row%s it wrote before send.'
+            % (hide_n, '' if hide_n == 1 else 's'))
     else:
         winner = 'tie'
         reasons.append('Safe to move. Same kid items on both briefings.')
@@ -530,6 +561,64 @@ def live_emails(db=None):
     return sorted(e for e in out if e not in blocked)
 
 
+def _grade_row_version(row):
+    """Grader version off a stored grade row. Dedicated column first;
+    the detail JSON is truncated at 8,000 chars, so a big grade used to
+    make json.loads throw and the caller's fail-open re-graded that
+    family every single day."""
+    row = row or {}
+    version = row.get('grader_version')
+    if version is not None:
+        try:
+            return int(version)
+        except (TypeError, ValueError):
+            pass
+    try:
+        detail = json.loads(row.get('detail') or '{}')
+        return int(detail.get('grader_version') or 0)
+    except Exception:
+        return 0
+
+
+def _grade_row_missed_titles(row):
+    """Normalized missed-title set from a stored grade row, or None when
+    unreadable. Reads the dedicated 4,000-char column, never the
+    truncatable detail blob."""
+    try:
+        titles = json.loads((row or {}).get('missed_kid_titles') or '[]')
+    except Exception:
+        return None
+    out = frozenset(
+        (t or '').strip().lower() for t in titles if (t or '').strip())
+    return out or None
+
+
+def _sticky_missed(db, user):
+    """Last two grades: same grader, both fails, identical missed titles.
+
+    Re-grading cannot change that outcome — Julie was graded 4x in one
+    day (2026-08-21) on the same camp row, a fresh model run each time.
+    Sticky families come out of the same-day recovery queue and go on
+    the founder letter as "needs your call" instead."""
+    if db is None or not hasattr(db, 'get_oneshot_grades'):
+        return False
+    try:
+        rows = db.get_oneshot_grades(user.get('id'), limit=2) or []
+    except Exception:
+        return False
+    if len(rows) < 2:
+        return False
+    latest, prior = rows[0], rows[1]
+    for row in (latest, prior):
+        if (row.get('verdict') or '').strip().lower() != 'fail':
+            return False
+        if _grade_row_version(row) != GRADER_VERSION:
+            return False
+    t_latest = _grade_row_missed_titles(latest)
+    t_prior = _grade_row_missed_titles(prior)
+    return bool(t_latest) and t_latest == t_prior
+
+
 def _recently_failed_grade(user, today=None, db=None):
     """A hold/fail in the last HOLD_RETRY_DAYS must not eat the daily slot.
 
@@ -542,8 +631,7 @@ def _recently_failed_grade(user, today=None, db=None):
     if db is not None and hasattr(db, 'get_latest_oneshot_grade'):
         try:
             row = db.get_latest_oneshot_grade(user.get('id')) or {}
-            detail = json.loads(row.get('detail') or '{}')
-            if int(detail.get('grader_version') or 0) != GRADER_VERSION:
+            if int(_grade_row_version(row) or 0) != GRADER_VERSION:
                 return False
         except Exception:
             return False
@@ -617,12 +705,17 @@ def plan_wave(db, limit=None, today=None, skip_recent=True):
     return planned
 
 
-def plan_recovery_wave(db, limit=None, today=None):
+def plan_recovery_wave(db, limit=None, today=None, sticky_out=None):
     """Families who failed because 2.0 missed a real kid item.
 
     The daily wave skips them for 2 days so they cannot eat the next
     group's slot. This queue re-checks them the same day, once the
     letter actually keeps those saved items.
+
+    A family whose last two grades under THIS grader fail on the
+    identical missed titles is sticky: re-rolling the same dice cannot
+    fix them. They are left out of the queue and appended to
+    `sticky_out` (when given) so the founder letter can ask for a call.
     """
     limit = int(limit or MAX_DAILY_QUOTA)
     today = today or date.today()
@@ -644,14 +737,27 @@ def plan_recovery_wave(db, limit=None, today=None):
         if (user.get('oneshot_grade') or '').strip().lower() != 'fail':
             continue
         missed = []
+        missed_titles = []
         if db is not None and hasattr(db, 'get_latest_oneshot_grade'):
             try:
                 row = db.get_latest_oneshot_grade(user.get('id')) or {}
                 detail = json.loads(row.get('detail') or '{}')
                 missed = list(detail.get('missed') or [])
+                missed_titles = [
+                    (m.get('title') or '').strip() for m in missed
+                    if isinstance(m, dict) and (m.get('title') or '').strip()]
             except Exception:
                 missed = []
         if not missed:
+            continue
+        if _sticky_missed(db, user):
+            if sticky_out is not None:
+                sticky_out.append({
+                    'email': email,
+                    'name': (user.get('display_name') or '').strip()
+                            or email.split('@')[0],
+                    'missed': missed_titles,
+                })
             continue
         planned.append({
             'email': email,
@@ -983,8 +1089,21 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
                               skip_recent=skip_recent))
     results = []
     grader = grade_fn or (lambda user: grade_user(db, user))
+    seen_emails = set()
     for row in planned:
+        # One grade per family per wave. Grace Ormond was promoted twice
+        # in one merged report (2026-08-21) because the daily and
+        # recovery queues overlapped; Julie failed twice the same way.
+        addr = oneshot_digest._norm_email(row.get('email'))
+        if addr in seen_emails:
+            continue
+        seen_emails.add(addr)
         user = db.get_user_by_email(row['email']) or {}
+        if user.get('id') and cutover_live_for(
+                row['email'], user=user, db=db):
+            # Already on 2.0 (promoted earlier this run, or by hand).
+            # A second grade would double-promote and double-count.
+            continue
         if not user.get('id'):
             user = dict(row)
             user['id'] = row.get('user_id') or row.get('id')
@@ -1205,11 +1324,28 @@ def process_cutover_waves(db=None, today=None, notify=True, spawn_scan=True,
         summary['skipped'] = 'caught_up'
     else:
         try:
+            # Plan both queues before either runs. Recovery used to
+            # snapshot before the daily wave, then re-grade the same
+            # family after they had already moved (Grace twice in one
+            # letter, Julie failed twice, 2026-08-21). Filter recovery
+            # against the daily list so the overlap cannot fire; the
+            # live re-check inside execute_wave is the backstop.
+            daily_planned = plan_wave(db, limit=quota, today=today)
+            sticky_out = []
             recovery_planned = plan_recovery_wave(
-                db, limit=MAX_DAILY_QUOTA, today=today)
+                db, limit=MAX_DAILY_QUOTA, today=today,
+                sticky_out=sticky_out)
+            daily_emails = {
+                oneshot_digest._norm_email(p.get('email'))
+                for p in daily_planned}
+            recovery_planned = [
+                p for p in recovery_planned
+                if oneshot_digest._norm_email(p.get('email'))
+                not in daily_emails]
             summary = execute_wave(
-                db, limit=quota, promote_passes=True, grade_fn=grade_fn,
-                notify=False, spawn_scan=spawn_scan, today=today)
+                db, planned=daily_planned, promote_passes=True,
+                grade_fn=grade_fn, notify=False, spawn_scan=spawn_scan,
+                today=today)
             recovery = execute_wave(
                 db, planned=recovery_planned,
                 promote_passes=True, grade_fn=grade_fn,
@@ -1219,6 +1355,7 @@ def process_cutover_waves(db=None, today=None, notify=True, spawn_scan=True,
                 print('[cutover] recovery wave n=%s promoted=%s' % (
                     recovery.get('n'), recovery.get('promoted')))
             summary = _merge_wave_summaries(summary, recovery)
+            summary['sticky_misses'] = sticky_out
             halt, why = should_halt_wave(summary)
             if halt and hasattr(db, 'set_oneshot_cutover_halt'):
                 persisted = False
@@ -1352,6 +1489,24 @@ def compose_daily_report(summary, today=None, remaining=None, days_left=None,
             lines.append('- %s — %s' % (name, _plain_why(row)))
         lines.append('')
 
+    sticky = list(summary.get('sticky_misses') or [])
+    if sticky:
+        if len(sticky) > 5:
+            lines.append(
+                'Same miss twice — %d families stuck on the same kind of '
+                'miss. That is a rule problem, not %d separate calls.'
+                % (len(sticky), len(sticky)))
+        else:
+            lines.append('Same miss twice — needs your call')
+        for row in sticky[:5]:
+            name = row.get('name') or row.get('email') or 'a family'
+            titles = ', '.join(
+                '"%s"' % t for t in (row.get('missed') or [])[:2] if t)
+            lines.append('- %s — %s' % (name, titles or 'the same item'))
+        if len(sticky) > 5:
+            lines.append('- and %d more' % (len(sticky) - 5))
+        lines.append('')
+
     ob = int(summary.get('oneshot_better') or 0)
     tie = int(summary.get('tied') or 0)
     pb = int(summary.get('pipeline_better') or 0)
@@ -1371,7 +1526,8 @@ def compose_daily_report(summary, today=None, remaining=None, days_left=None,
         'The new briefing is one look at the inbox. The old one is a pile '
         'of filters stacked over years. That is cleaner code.',
         score_line,
-        'I only move a family when 2.0 is at least as good.',
+        'Hides 2.0 itself wrote are not a win over 1.0. Same kid items '
+        'is a tie. I only move a family when 2.0 is at least as good.',
         '',
         'Pace: %d families still on the old briefing. %s until September 2. '
         'Today\'s target was %d. I checked %d.'
