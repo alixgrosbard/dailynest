@@ -7,7 +7,7 @@
 --   trial_experiment_log.forced_no_card
 -- Dual-write is still dark; SQLite stays authoritative.
 
-CREATE TABLE IF NOT EXISTS trial_experiment_meta (
+CREATE TABLE trial_experiment_meta (
     experiment TEXT PRIMARY KEY,
     force_remaining INTEGER NOT NULL DEFAULT 0,
     force_applied_value TEXT NOT NULL DEFAULT ''
