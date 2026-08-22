@@ -32,6 +32,7 @@
 {% block title %}Your family - DailyNest{% endblock %}
 
 {% block content %}
+{% if inapp %}{% include "_inapp_escape.html" %}{% endif %}
 <div class="page-header" style="padding-top: 20px;">
     {% with step = 1 %}{% include 'onboard/_progress.html' %}{% endwith %}
     {#- Founder, 2026-08-01: "Tell us about your kids." became "Your family."
@@ -48,9 +49,17 @@
         <span class="kid-chip-text">
             <strong>{{ child.name }}</strong>{% if child.grade is not none and child.grade in grade_label_by_int %}<span class="kid-chip-sep">&middot;</span>{{ grade_label_by_int[child.grade] }}{% endif %}{% if child.school %}<span class="kid-chip-sep">&middot;</span>{{ child.school }}{% endif %}
         </span>
+        {% if pre_auth %}
+        <form action="{{ form_action }}" method="POST">
+            <input type="hidden" name="action" value="remove">
+            <input type="hidden" name="kid_id" value="{{ child.id }}">
+            <button type="submit" class="kid-chip-remove">Remove</button>
+        </form>
+        {% else %}
         <form action="{{ url_for('delete_child', child_id=child.id) }}" method="POST">
             <button type="submit" class="kid-chip-remove">Remove</button>
         </form>
+        {% endif %}
     </div>
     {% endfor %}
 </div>
@@ -67,7 +76,7 @@
         type an event, a deadline, or a permission slip again.
     </p>
 
-    <form action="{{ url_for('onboard_children') }}" method="POST">
+    <form action="{{ form_action or url_for('onboard_children') }}" method="POST">
         {#- "Your kid's first name", not "First name": the founder watched a
             live signup where the bare label read as asking for the PARENT's
             name (2026-08-03). This is the first field on the first screen,
@@ -76,13 +85,6 @@
             <label for="name">Your kid's first name</label>
             <input type="text" id="name" name="name" required placeholder="e.g., Emma"
                    value="{{ form_values.name or '' }}" autofocus>
-        </div>
-
-        <div class="form-group">
-            <label for="nicknames">Also goes by</label>
-            <input type="text" id="nicknames" name="nicknames"
-                   value="{{ form_values.nicknames or '' }}">
-            <small class="text-muted">Nicknames that show up in emails. Skip if there aren't any.</small>
         </div>
 
         <div class="form-group">
@@ -105,19 +107,31 @@
             <small class="text-muted">Lets us drop other grades' noise.</small>
         </div>
 
-        {#- Founder 2026-08-03: camp/program registration runs outside the
-            May-Aug window too (year-round programs, fall registration), and
-            missing it causes real digest gaps. Was wrapped in
-            {% if summer_camp_nudge %}; now always renders. Stays optional --
-            "It can be optional. School / grade can't be." #}
-        <div class="form-group">
-            <label for="program_name_0">Camp or program <span class="opt-chip">optional</span></label>
-            <input type="text" id="program_name_0" name="program_name_0" placeholder="e.g., Camp Vega"
-                   value="{{ form_values.program_name_0 or '' }}">
-            {# Typed as a camp so _derive_camp_from_programs keeps children.camp
-               populated and camp->kid attribution is unchanged. #}
-            <input type="hidden" name="program_type_0" value="day_camp">
-        </div>
+        {#- Nickname and camp stay collapsed. School and grade cannot be
+            optional; these can. Founder 2026-08-22: anything beyond school
+            and grade stays folded. -#}
+        <details class="kid-extras">
+            <summary>Optional: nickname, camp or program</summary>
+            <div class="form-group">
+                <label for="nicknames">Also goes by</label>
+                <input type="text" id="nicknames" name="nicknames"
+                       value="{{ form_values.nicknames or '' }}">
+                <small class="text-muted">Nicknames that show up in emails. Skip if there aren't any.</small>
+            </div>
+            {#- Founder 2026-08-03: camp/program registration runs outside the
+                May-Aug window too (year-round programs, fall registration), and
+                missing it causes real digest gaps. Was wrapped in
+                {% if summer_camp_nudge %}; now always renders. Stays optional --
+                "It can be optional. School / grade can't be." #}
+            <div class="form-group">
+                <label for="program_name_0">Camp or program <span class="opt-chip">optional</span></label>
+                <input type="text" id="program_name_0" name="program_name_0" placeholder="e.g., Camp Vega"
+                       value="{{ form_values.program_name_0 or '' }}">
+                {# Typed as a camp so _derive_camp_from_programs keeps children.camp
+                   populated and camp->kid attribution is unchanged. #}
+                <input type="hidden" name="program_type_0" value="day_camp">
+            </div>
+        </details>
 
         {#- Add-another-kid sits on its own full-width row ABOVE the primary,
             as a coral outline rather than the near-invisible white-on-cream
@@ -145,7 +159,7 @@
 </div>
 
 <div class="skip-link-row">
-    <a href="{{ url_for('onboard_schedule') }}" class="skip-link">I'll add my kids later</a>
+    <a href="{{ skip_url or url_for('onboard_schedule') }}" class="skip-link">I'll add my kids later</a>
 </div>
 
 <style>
@@ -192,6 +206,25 @@
     cursor: pointer;
 }
 .kid-chip-remove:hover { color: var(--coral-deep, #C25750); }
+
+.kid-extras {
+    margin: 4px 0 16px;
+    border: 1px solid var(--line, #E4DCD0);
+    border-radius: 12px;
+    padding: 10px 14px;
+    background: var(--paper, #FFFFFF);
+}
+.kid-extras summary {
+    font-family: Nunito, sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-dim, #4A4A52);
+    cursor: pointer;
+    list-style: none;
+}
+.kid-extras summary::-webkit-details-marker { display: none; }
+.kid-extras[open] summary { margin-bottom: 12px; }
+.kid-extras .form-group:last-child { margin-bottom: 0; }
 
 .opt-chip {
     font-size: 10.5px;

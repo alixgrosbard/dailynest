@@ -665,22 +665,23 @@ class TestAfterTheAttach:
 # --------------------------------------------------------- the flag is off
 
 class TestFlagOffIsTheStatusQuo:
-    def test_cta_points_at_google_on_chrome(self, client, monkeypatch):
+    def test_cta_points_at_kids_on_chrome(self, client, monkeypatch):
         """Search/web never wait on an inbox, even if the old email-first
-        flag is still on in Render."""
+        flag is still on in Render. Kids, then Gmail."""
         monkeypatch.setenv('SIGNUP_LINK_CONNECT', '1')
         body = client.get('/').get_data(as_text=True)
         assert 'href="/start"' not in body
-        assert '/auth/google' in body
+        assert '/onboard/kids' in body
         assert '/auth/login' in body
 
-    def test_cta_points_at_start_inside_instagram(self, client, monkeypatch):
+    def test_cta_points_at_kids_inside_instagram(self, client, monkeypatch):
         monkeypatch.setenv('SIGNUP_LINK_CONNECT', '1')
         ua = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) '
               'AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21F90 '
               'Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5; en_US)')
         body = client.get('/', headers={'User-Agent': ua}).get_data(as_text=True)
-        assert 'href="/start"' in body
+        assert 'href="/onboard/kids"' in body
+        assert 'href="/start"' not in body
 
     def test_sign_in_never_moves(self, client, monkeypatch):
         """Returning customers keep /auth/login in both flag states."""
@@ -692,13 +693,13 @@ class TestFlagOffIsTheStatusQuo:
         """Same rule as /connect: gate the entrance, never the completion. A
         link or a bookmark cannot be broken by flipping the flag back.
 
-        Chrome GET /start hops to Google. Instagram GET /start still
+        Chrome GET /start hops to the kid form. Instagram GET /start still
         renders the email form. Neither 404s.
         """
         monkeypatch.delenv('SIGNUP_LINK_CONNECT', raising=False)
         chrome = client.get('/start')
         assert chrome.status_code == 302
-        assert '/auth/google' in chrome.headers['Location']
+        assert '/onboard/kids' in chrome.headers['Location']
         ua = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) '
               'AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21F90 '
               'Instagram 334.0.0.32.98 (iPhone14,3; iOS 17_5; en_US)')
