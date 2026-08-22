@@ -5,10 +5,10 @@ JSON cannot make the 2-day skip fail open and re-grade a family every
 day. Landed in database.py's SQLite _init_db in the same change; this
 migration mirrors it into Postgres so schema-drift stays green.
 
-See migrations/sql/0037_oneshot_grade_version.sql for the DDL.
+See migrations/sql/0038_oneshot_grade_version.sql for the DDL.
 
-Revision ID: 0037
-Revises: 0036
+Revision ID: 0038
+Revises: 0037
 Create Date: 2026-08-22 00:00:00.000000
 
 """
@@ -18,13 +18,13 @@ from typing import Sequence, Union
 from alembic import op
 
 
-revision: str = '0037'
-down_revision: Union[str, Sequence[str], None] = '0036'
+revision: str = '0038'
+down_revision: Union[str, Sequence[str], None] = '0037'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
-                         '0037_oneshot_grade_version.sql')
+                         '0038_oneshot_grade_version.sql')
 
 
 def _statements():

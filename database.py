@@ -5301,6 +5301,10 @@ class Database:
         'census_bodies',
         # --- added 2026-08-13 CRM money-protection send log ---
         'lifecycle_sends',
+        # Digest 2.0 cutover grades (0036). Grade rows name the family.
+        'oneshot_cutover_grades',
+        # Card-before-trial experiment funnel (0037).
+        'trial_experiment_log',
     ]
 
     def delete_user(self, user_id: str) -> bool:
