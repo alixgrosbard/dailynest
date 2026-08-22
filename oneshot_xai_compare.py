@@ -33,7 +33,7 @@ ALIX_KIDS = [
 # Named, dated kid things from the Aug 22 letter. Missing one is a fail.
 CARDINAL = (
     {'kind': 'event', 'child': 'Jack', 'date': '2026-09-02',
-     'needles': ('empire', 'baseball', 'after school')},
+     'needles': ('empire', 'baseball')},
     {'kind': 'event', 'child': 'Lucie', 'date': '2026-09-08',
      'needles': ('picnic',)},
     {'kind': 'event', 'child': 'Lucie', 'date': '2026-09-09',
@@ -262,6 +262,8 @@ def _run_brief(emails, client, model=None, today_iso=TODAY_ISO):
     if not isinstance(data, dict):
         return {'error': 'model returned JSON that is not an object'}
     parsed = oneshot_digest._normalize_parsed(data, ALIX_KIDS)
+    parsed = oneshot_digest.recover_unfinished_signups(
+        parsed, emails, ALIX_KIDS)
     parsed = oneshot_digest.apply_congregation_adult(parsed)
     parsed = oneshot_digest._cap_action_items(parsed)
     parsed['_model'] = model

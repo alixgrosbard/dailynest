@@ -1076,6 +1076,75 @@ def _stamp_implied_action_deadlines(parsed):
     return parsed
 
 
+_UNFINISHED_SIGNUP_RE = re.compile(
+    r'(?:register|sign[- ]up)\s[^.]{0,120}?\bif you have not\b'
+    r'|\bif you have not\b[^.]{0,80}?(?:register|signed up|signed)',
+    re.I,
+)
+
+
+def _roster_names_in_text(text, children):
+    found = []
+    seen = set()
+    blob = (text or '').lower()
+    for c in children or []:
+        name = (c.get('name') or '').strip()
+        first = name.split()[0] if name else ''
+        if not first or len(first) < 2:
+            continue
+        if first.lower() in blob and first.lower() not in seen:
+            seen.add(first.lower())
+            found.append(name)
+    return found
+
+
+def recover_unfinished_signups(parsed, emails, children):
+    """Keep a trailing 'register if you have not' line the brief skipped.
+
+    Only the unfinished-homework shape (not 'if interested'). Never
+    invents a program name — the task text is the email's own sentence.
+    """
+    parsed = parsed or {}
+    actions = list(parsed.get('action_items') or [])
+    existing = [_significant_tokens(a.get('task')) for a in actions
+                if isinstance(a, dict)]
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        blob = '%s %s' % (em.get('subject') or '', em.get('body') or '')
+        for m in _UNFINISHED_SIGNUP_RE.finditer(blob):
+            sentence = ' '.join(m.group(0).split()).rstrip(' .')
+            if not sentence:
+                continue
+            toks = _significant_tokens(sentence)
+            if not toks:
+                continue
+            if any(len(toks & et) >= 2 for et in existing if et):
+                continue
+            sent_kids = _roster_names_in_text(sentence, children)
+            mail_kids = _roster_names_in_text(blob, children)
+            if len(sent_kids) == 1:
+                child = sent_kids[0]
+            elif len(mail_kids) == 1:
+                child = mail_kids[0]
+            else:
+                child = 'Unknown'
+            actions.append({
+                'task': _shorten_oneshot_line(sentence),
+                'deadline': None,
+                'child': child,
+                'urgency': 'medium',
+                'source_subject': (em.get('subject') or '').strip(),
+                'source_email_num': None,
+                'gmail_id': '',
+                'description': '',
+                'parent_actionable': 1,
+            })
+            existing.append(toks)
+    parsed['action_items'] = actions
+    return parsed
+
+
 def _normalize_child(value, children):
     """Clamp the model's child value to a registered name, 'Family', or
     'Unknown'. Nickname matches resolve to the registered name."""
@@ -1334,6 +1403,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children)
+        parsed = recover_unfinished_signups(parsed, emails, children)
         parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
@@ -3022,6 +3092,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if not isinstance(data, dict):
                 return {'error': 'model returned JSON that is not an object'}
             parsed = _normalize_parsed(data, children)
+            parsed = recover_unfinished_signups(parsed, emails, children)
             try:
                 import conflict_heads_up as _ch
                 if _ch.enabled_for(user_email):
@@ -3639,6 +3710,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children)
+    parsed = recover_unfinished_signups(parsed, emails, children)
     parsed = attach_source_from_emails(parsed, emails)
     return parsed
 

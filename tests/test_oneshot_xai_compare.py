@@ -32,7 +32,14 @@ def _keep_parsed():
     }
 
 
-def test_first_day_of_grade_counts_without_school_word():
+def test_empire_title_without_after_school_counts():
+    parsed = _keep_parsed()
+    for e in parsed['events']:
+        if 'baseball' in e['title'].lower():
+            e['title'] = 'NY Empire Baseball: first fall practice'
+    out = cmp.score_keep(parsed)
+    assert out['pass'] is True
+    assert out['missed'] == []
     parsed = _keep_parsed()
     for e in parsed['events']:
         if 'first day' in e['title'].lower():

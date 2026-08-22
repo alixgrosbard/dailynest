@@ -88,7 +88,44 @@ def test_named_kid_not_overwritten():
     assert out['events'][0]['child'] == 'Jack'
 
 
-def test_register_if_you_have_not_is_not_weak():
+def test_recover_soccer_stars_from_trailing_if_you_have_not():
+    data = {
+        'events': [{
+            'title': 'NY Empire Baseball: first practice',
+            'date': '2026-09-02', 'child': 'Jack',
+        }],
+        'action_items': [],
+    }
+    parsed = oneshot_digest._normalize_parsed(data, cmp.ALIX_KIDS)
+    parsed = oneshot_digest.recover_unfinished_signups(
+        parsed, cmp.KEEP_EMAILS, cmp.ALIX_KIDS)
+    blob = ' '.join(a['task'].lower() for a in parsed['action_items'])
+    assert 'soccer' in blob and 'stars' in blob
+    assert parsed['action_items'][0]['child'] == 'Jack'
+
+
+def test_recover_does_not_duplicate_existing_soccer_todo():
+    data = {
+        'events': [],
+        'action_items': [{
+            'task': 'Register Jack for Soccer Stars fall league',
+            'child': 'Jack',
+        }],
+    }
+    parsed = oneshot_digest._normalize_parsed(data, cmp.ALIX_KIDS)
+    parsed = oneshot_digest.recover_unfinished_signups(
+        parsed, cmp.KEEP_EMAILS, cmp.ALIX_KIDS)
+    soccer = [a for a in parsed['action_items']
+              if 'soccer' in (a.get('task') or '').lower()]
+    assert len(soccer) == 1
+
+
+def test_recover_skips_if_interested_civic():
+    data = {'events': [], 'action_items': []}
+    parsed = oneshot_digest._normalize_parsed(data, cmp.ALIX_KIDS)
+    parsed = oneshot_digest.recover_unfinished_signups(
+        parsed, cmp.JUNK_EMAILS, cmp.ALIX_KIDS)
+    assert parsed['action_items'] == []
     assert oneshot_digest._is_weak_todo(
         'Register Jack for Soccer Stars if you have not') is False
     assert oneshot_digest._is_weak_todo(
