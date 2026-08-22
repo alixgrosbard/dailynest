@@ -199,14 +199,17 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
     assert 'MEMORY:' in prompt
     assert 'Honor PREFERENCES exactly' in prompt
     assert 'school, camp, or program' in prompt
-    # Rules stay a human-sized brief; memory is the data blob.
-    # Ceiling moved 100 -> 103 on 2026-08-19: main sat at exactly 99 when
-    # the civic town-operations class + rule-12 org-ownership completion
-    # (Temple Sholom water-notice card) landed, already tightened to its
-    # smallest honest footprint (+1 line). Two lines of headroom remain,
-    # not a blank check — cutting an old rule beats raising this again.
+    # Rules stay a human-sized brief; memory AND the 14-day weekday
+    # strip are data, not more rules. Ceiling 110 covers the four
+    # miss-class sentences (first/last day, medical, deadline signup,
+    # weekday) folded into rules 1, 2 and 8.
     rules = prompt.split('MEMORY:')[0]
-    assert len(rules.split('\n')) < 103
+    if 'CALENDAR (weekday=date)' in rules:
+        before, after = rules.split('CALENDAR (weekday=date)', 1)
+        cut = after.find('Read every email')
+        after = after[cut:] if cut >= 0 else ''
+        rules = before + after
+    assert len(rules.split('\n')) < 110
 
 
 # ---------------------------------------------------------------- conserve

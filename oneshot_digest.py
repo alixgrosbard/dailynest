@@ -705,8 +705,7 @@ Rules:
    tomorrow, the next few weeks, and enrolled programs already on the
    calendar. A signup that opens in six weeks with nothing to do today
    waits, unless it is already on OPEN TO-DOS or carries a stated
-   deadline or booking cutoff — enrolling for a future season by a real
-   date is an act-now to-do, whatever year the program runs. A weekday briefing is
+   deadline or booking cutoff. A weekday briefing is
    usually under 15 rows; cut newsletter events, never a real to-do. One
    registration = one row, not one row per handbook bullet ("ensure each
    add-on is selected once" is not an event). Skip a program whose stated
@@ -716,20 +715,15 @@ Rules:
    books, and High Holiday admin are not the digest unless they name a
    kid program (preschool, tot shabbat, religious school). A school
    sitting AT that building is not enough. Enrolled after-school and
-   baby/toddler classes on the roster or in FUTURE STORED ITEMS stay.
-   An enrolled program's FIRST day and LAST day (camp end, season end,
-   first day of school) are childcare-planning rows — never trim them.
-   Medical, dental and therapy appointments or forms for a registered
-   kid always stay — but never carry a diagnosis, medication or
-   mental-health specifics into the letter; the appointment line alone
-   is enough.
+   baby/toddler classes on the roster or in FUTURE STORED ITEMS stay,
+   as do an enrolled program's FIRST day and LAST day. Medical, dental
+   and therapy for a registered kid always stay; never put a diagnosis,
+   medication, or mental-health detail in the letter.
    A child's phase-in / staggered-start / Pre-K transition days are
    one calendar row per day. Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
-   Weekday words obey the CALENDAR strip: a date you assign must land on
-   the weekday the email states (a Tuesday class is never dated to a
-   Monday), and "today"/"tomorrow" mean the strip's first two dates.
+   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
 3. "child" must be one of the registered names ({child_values}),
    'Family' (applies to the whole household), or 'Unknown'. A school- or
    synagogue-wide event, and a task the parent does (volunteer shift,
