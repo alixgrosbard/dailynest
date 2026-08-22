@@ -76,11 +76,23 @@ def test_two_grade_title_does_not_guess():
     assert out['events'][0]['child'] == 'Family'
 
 
-def test_named_kid_not_overwritten():
+def test_wrong_sibling_on_unique_grade_relabels_to_lucie():
     data = {
         'events': [{
             'title': 'Pre-K Orientation',
             'date': '2026-09-09', 'child': 'Jack',
+        }],
+        'action_items': [],
+    }
+    out = oneshot_digest._normalize_parsed(data, cmp.ALIX_KIDS)
+    assert out['events'][0]['child'] == 'Lucie'
+
+
+def test_named_kid_on_ungraded_title_stays():
+    data = {
+        'events': [{
+            'title': 'NY Empire Baseball: first practice',
+            'date': '2026-09-02', 'child': 'Jack',
         }],
         'action_items': [],
     }
@@ -137,3 +149,30 @@ def test_prompt_keeps_unfinished_registration():
         cmp.ALIX_USER, cmp.ALIX_KIDS, cmp.KEEP_EMAILS, cmp.TODAY_ISO)
     assert 'if you have not already' in p
     assert 'names one kid' in p and 'grade belongs to THAT kid' in p
+
+
+def test_other_family_naming_drops_classmate_bar_mitzvah_stays():
+    parsed = {
+        'events': [
+            {'title': 'Abigail Brooke Silverstone Naming Ceremony',
+             'date': '2026-09-18', 'child': 'Family'},
+            {'title': "Oliver's Bar Mitzvah",
+             'date': '2026-10-10', 'child': 'Mason'},
+        ],
+        'action_items': [
+            {'task': "RSVP to Oliver's Bar Mitzvah", 'child': 'Mason'},
+        ],
+    }
+    out = oneshot_digest.apply_other_family_ceremonies(
+        parsed, cmp.JORDAN_KIDS)
+    titles = ' '.join(e['title'] for e in out['events'])
+    assert 'Naming Ceremony' not in titles
+    assert 'Bar Mitzvah' in titles
+    assert out['action_items'][0]['task'].lower().startswith('rsvp')
+
+
+def test_model_check_off_when_grok_on(monkeypatch):
+    monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
+    assert oneshot_digest.model_check_enabled() is True
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    assert oneshot_digest.model_check_enabled() is False

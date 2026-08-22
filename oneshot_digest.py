@@ -1015,24 +1015,47 @@ def _unique_grade_kid(title, children):
     return None
 
 
-def _relabel_unique_grade_child(parsed, children):
-    """Family/Unknown + a uniquely matching grade in the title → that kid.
+def _grade_token_for_name(name, children):
+    try:
+        import grade_utils as gu
+    except Exception:
+        return None
+    want = (name or '').strip().lower()
+    if not want:
+        return None
+    for c in children or []:
+        nm = (c.get('name') or '').strip()
+        if nm.lower() == want:
+            return gu._normalize_grade_token(c.get('grade'))
+    return None
 
-    Never overwrites a named sibling. Handbook-style rows with no grade
-    stay Family.
+
+def _relabel_unique_grade_child(parsed, children):
+    """Unique grade in the title is a clue. Family/Unknown fills in.
+    A wrong sibling on that unique grade is relabeled — Jack on a
+    Pre-K-only row becomes Lucie. Two grades in the title → leave it.
+    An ungraded title (baseball, handbook) is untouched.
     """
     parsed = parsed or {}
     for key in ('events', 'action_items'):
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
                 continue
-            current = (row.get('child') or '').strip().lower()
-            if current not in ('family', 'unknown', ''):
-                continue
             title = row.get('title') or row.get('task') or ''
-            kid = _unique_grade_kid(title, children)
-            if kid:
-                row['child'] = kid
+            unique = _unique_grade_kid(title, children)
+            if not unique:
+                continue
+            current = (row.get('child') or '').strip()
+            low = current.lower()
+            if low in ('family', 'unknown', ''):
+                row['child'] = unique
+                continue
+            if low == unique.lower():
+                continue
+            current_grade = _grade_token_for_name(current, children)
+            if current_grade and _title_mentions_grade(title, current_grade):
+                continue
+            row['child'] = unique
     return parsed
 
 
@@ -1808,6 +1831,21 @@ def check_rubric_enabled():
         '1', 'true', 'yes', 'on')
 
 
+def model_check_enabled():
+    """Second-model look over the briefing. Off when 2.0 talks to Grok:
+    Grok does not grade Grok (that hid real kid rows). Deterministic
+    floors still run. SUNSET: restore a non-Grok checker, or keep off
+    once the floors are the checker.
+    """
+    try:
+        from llm_client import oneshot_xai_enabled
+        if oneshot_xai_enabled():
+            return False
+    except Exception:
+        pass
+    return True
+
+
 # Per-class actions. The action is the point: a flag is NOT a synonym for
 # "hide". Hiding a real event because we mislabelled the kid is the
 # cardinal sin (north-star-never-filter-plausible-kid-content), so
@@ -2512,6 +2550,41 @@ def apply_congregation_adult(parsed):
     return parsed
 
 
+_OTHER_FAMILY_CEREMONY_RE = re.compile(
+    r'\b(?:naming ceremony|baby naming|bris|baby shower)\b',
+    re.I,
+)
+
+
+def apply_other_family_ceremonies(parsed, children):
+    """Drop another family's naming/shower. Keep a classmate bar/bat
+    mitzvah the child was invited to, and a ceremony that names a
+    registered kid. Prompt 4a in code so it cannot depend on luck.
+    """
+    parsed = parsed or {}
+    dropped = list(parsed.get('_ceremony_dropped') or [])
+    kept_events = []
+    for e in parsed.get('events') or []:
+        title = _item_title(e, 'event')
+        if (_OTHER_FAMILY_CEREMONY_RE.search(title)
+                and not _roster_names_in_text(title, children)):
+            dropped.append(title)
+            continue
+        kept_events.append(e)
+    kept_actions = []
+    for a in parsed.get('action_items') or []:
+        title = _item_title(a, 'action')
+        if (_OTHER_FAMILY_CEREMONY_RE.search(title)
+                and not _roster_names_in_text(title, children)):
+            dropped.append(title)
+            continue
+        kept_actions.append(a)
+    parsed['events'] = kept_events
+    parsed['action_items'] = kept_actions
+    parsed['_ceremony_dropped'] = dropped
+    return parsed
+
+
 def conserve_open_items(parsed, open_actions=None, open_events=None,
                        as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
@@ -3136,6 +3209,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = seed_coming_up_from_store(
             parsed, open_events, children=children, as_of=today_iso)
         parsed = apply_congregation_adult(parsed)
+        parsed = apply_other_family_ceremonies(parsed, children)
         parsed = _cap_action_items(parsed)
         n_cons = len(parsed.get('_conserved') or [])
         n_cons_e = sum(1 for c in (parsed.get('_conserved') or [])
@@ -3148,11 +3222,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = attach_source_from_store(parsed, open_events, open_actions)
 
         hide_flags = []
-        if check and client is not None:
+        if check and client is not None and model_check_enabled():
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
-        if first_double_check and client is not None:
+        elif check and not model_check_enabled():
+            print('[oneshot] model-check skipped (Grok does not grade Grok)')
+        if (first_double_check and client is not None
+                and model_check_enabled()):
             extra = run_first_send_double_check(
                 db, parsed, children, today_iso, client, model,
                 user_id=user_id, user_email=user_email)
@@ -3772,7 +3849,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed.setdefault('coming_up', [])
 
         hide_flags = []
-        if check and chunks:
+        if check and chunks and model_check_enabled():
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller='oneshot_digest.deep_check')

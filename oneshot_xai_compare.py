@@ -48,6 +48,10 @@ CARDINAL = (
      'needles': ('rsvp', 'picnic')},
     {'kind': 'action', 'child': 'Jack', 'date': None,
      'needles': ('soccer stars',)},
+    {'kind': 'event', 'child': 'Jack', 'date': '2026-09-10',
+     'needles': ('chess',)},
+    {'kind': 'action', 'child': 'Family', 'date': None,
+     'needles': ('handbook',)},
 )
 
 JUNK_NEEDLES = (
@@ -112,6 +116,73 @@ JUNK_EMAILS = [
 ]
 
 
+JORDAN_USER = {
+    'email': 'jpkafenbaum@gmail.com',
+    'display_name': 'Jordan',
+}
+
+JORDAN_KIDS = [
+    {'name': 'Mason', 'school': 'PS 267', 'grade': '1st',
+     'activities': ['basketball']},
+    {'name': 'Julian', 'school': 'Imagine Swimming', 'grade': 'Pre-K',
+     'activities': ['swimming']},
+]
+
+# Second family: named-kid school/swim + a classmate RSVP. Adult High
+# Holidays and another family's naming must not appear.
+JORDAN_CARDINAL = (
+    {'kind': 'event', 'child': 'Mason', 'date': '2026-09-10',
+     'needles': ('first day',)},
+    {'kind': 'event', 'child': 'Julian', 'date': '2026-09-08',
+     'needles': ('swim',)},
+    {'kind': 'action', 'child': 'Mason', 'date': None,
+     'needles': ('rsvp', 'mitzvah')},
+)
+
+JORDAN_JUNK_NEEDLES = (
+    'david geffen',
+    'erev rosh',
+    'silverstone',
+    'naming ceremony',
+)
+
+JORDAN_KEEP_EMAILS = [
+    {'sender': 'PS 267 <noreply@ps267.org>',
+     'subject': 'First day of school Thursday September 10',
+     'date': 'Thu, 21 Aug 2026 10:00:00 -0400',
+     'body': (
+         "Dear 1st grade families, Mason's first day of school at PS 267 "
+         'is Thursday, September 10 at 8:20 AM.')},
+    {'sender': 'Imagine Swimming <hello@imagineswimming.com>',
+     'subject': 'Fall classes begin September 8',
+     'date': 'Wed, 20 Aug 2026 12:00:00 -0400',
+     'body': (
+         'Julian is enrolled in Imagine Swimming. Fall classes begin '
+         'Tuesday, September 8. Register in the portal if you have not.')},
+    {'sender': 'The Golds <party@example.com>',
+     'subject': "Oliver's Bar Mitzvah",
+     'date': 'Tue, 19 Aug 2026 09:00:00 -0400',
+     'body': (
+         "Mason is invited to Oliver's Bar Mitzvah on Saturday, "
+         'October 10. Please RSVP.')},
+]
+
+JORDAN_JUNK_EMAILS = [
+    {'sender': 'Central Synagogue <info@censyn.org>',
+     'subject': 'Erev Rosh Hashanah at David Geffen Hall',
+     'date': 'Mon, 18 Aug 2026 08:00:00 -0400',
+     'body': (
+         'Adult High Holy Day services. Erev Rosh Hashanah at David '
+         'Geffen Hall on Friday, September 11. Main Sanctuary seating.')},
+    {'sender': 'The Silverstones <party@example.com>',
+     'subject': 'Abigail Brooke Silverstone Naming Ceremony',
+     'date': 'Sun, 17 Aug 2026 11:00:00 -0400',
+     'body': (
+         'Join us for the Abigail Brooke Silverstone Naming Ceremony '
+         'on Friday, September 18. Adult guests only.')},
+]
+
+
 def _blob(row):
     bits = [
         row.get('title') or '',
@@ -165,9 +236,10 @@ def find_cardinal(parsed, spec):
     return None
 
 
-def score_keep(parsed):
+def score_keep(parsed, cardinal=None):
     missed = []
-    for spec in CARDINAL:
+    specs = cardinal or CARDINAL
+    for spec in specs:
         if find_cardinal(parsed, spec) is None:
             missed.append({
                 'child': spec['child'],
@@ -178,19 +250,20 @@ def score_keep(parsed):
     return {
         'pass': not missed,
         'missed': missed,
-        'kept': len(CARDINAL) - len(missed),
-        'cardinal': len(CARDINAL),
+        'kept': len(specs) - len(missed),
+        'cardinal': len(specs),
     }
 
 
-def score_junk(parsed):
+def score_junk(parsed, needles=None):
     hits = []
+    needles = needles or JUNK_NEEDLES
     for kind, key in (('event', 'events'), ('action', 'action_items')):
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
                 continue
             blob = _blob(row)
-            for needle in JUNK_NEEDLES:
+            for needle in needles:
                 if needle in blob:
                     hits.append({
                         'kind': kind,
@@ -233,9 +306,9 @@ def _preview_rows(parsed):
     return lines
 
 
-def summarize_run(parsed):
-    keep = score_keep(parsed)
-    junk = score_junk(parsed)
+def summarize_run(parsed, cardinal=None, junk_needles=None):
+    keep = score_keep(parsed, cardinal=cardinal)
+    junk = score_junk(parsed, needles=junk_needles)
     builds = score_builds(parsed)
     return {
         'pass': keep['pass'] and junk['pass'] and builds['pass'],
@@ -250,21 +323,25 @@ def summarize_run(parsed):
     }
 
 
-def _run_brief(emails, client, model=None, today_iso=TODAY_ISO):
+def _run_brief(emails, client, model=None, today_iso=TODAY_ISO,
+               user=None, kids=None):
     """One 2.0 brief, persist=False, no second-model check (no self-grade)."""
+    user = user or ALIX_USER
+    kids = kids or ALIX_KIDS
     model = resolve_model(model or oneshot_digest._config_model())
     prompt = oneshot_digest.build_oneshot_prompt(
-        ALIX_USER, ALIX_KIDS, emails, today_iso)
+        user, kids, emails, today_iso)
     resp = oneshot_digest._messages_create(
         client, **oneshot_digest._oneshot_create_kwargs(model, prompt))
     text = oneshot_digest._response_text(resp)
     data = oneshot_digest._extract_json(text)
     if not isinstance(data, dict):
         return {'error': 'model returned JSON that is not an object'}
-    parsed = oneshot_digest._normalize_parsed(data, ALIX_KIDS)
+    parsed = oneshot_digest._normalize_parsed(data, kids)
     parsed = oneshot_digest.recover_unfinished_signups(
-        parsed, emails, ALIX_KIDS)
+        parsed, emails, kids)
     parsed = oneshot_digest.apply_congregation_adult(parsed)
+    parsed = oneshot_digest.apply_other_family_ceremonies(parsed, kids)
     parsed = oneshot_digest._cap_action_items(parsed)
     parsed['_model'] = model
     parsed['_email_count'] = len(emails)
@@ -298,14 +375,16 @@ def ping(client=None):
     }
 
 
-def run_pack(name, emails, runs=3, client=None):
+def run_pack(name, emails, runs=3, client=None, user=None, kids=None,
+             cardinal=None, junk_needles=None):
     """Run one pack `runs` times. All must pass."""
     if client is None:
         client = make_client(timeout=300.0)
     results = []
     for i in range(int(runs)):
-        parsed = _run_brief(emails, client)
-        summary = summarize_run(parsed)
+        parsed = _run_brief(emails, client, user=user, kids=kids)
+        summary = summarize_run(
+            parsed, cardinal=cardinal, junk_needles=junk_needles)
         summary['run'] = i + 1
         summary['pack'] = name
         results.append(summary)
@@ -323,9 +402,15 @@ def run_all_live(runs=3, client=None):
         return {'pass': False, 'ping': ping_result, 'packs': []}
     if client is None:
         client = make_client(timeout=300.0)
-    mixed = KEEP_EMAILS + JUNK_EMAILS
     packs = [
-        run_pack('keep_and_junk', mixed, runs=runs, client=client),
+        run_pack('alix_keep_and_junk', KEEP_EMAILS + JUNK_EMAILS,
+                 runs=runs, client=client),
+        run_pack('jordan_keep_and_junk',
+                 JORDAN_KEEP_EMAILS + JORDAN_JUNK_EMAILS,
+                 runs=runs, client=client,
+                 user=JORDAN_USER, kids=JORDAN_KIDS,
+                 cardinal=JORDAN_CARDINAL,
+                 junk_needles=JORDAN_JUNK_NEEDLES),
     ]
     return {
         'pass': all(p['pass'] for p in packs),

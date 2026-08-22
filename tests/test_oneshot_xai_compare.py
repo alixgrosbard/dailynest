@@ -18,6 +18,8 @@ def _keep_parsed():
              'date': '2026-09-09 09:00', 'child': 'Lucie'},
             {'title': 'ECFS First Day of School',
              'date': '2026-09-10 08:45', 'child': 'Jack'},
+            {'title': 'ECFS Chess: first lesson',
+             'date': '2026-09-10', 'child': 'Jack'},
         ],
         'action_items': [
             {'task': "Upload Jack's OTC Medication Form to Magnus Health",
@@ -28,6 +30,8 @@ def _keep_parsed():
              'child': 'Lucie', 'deadline': '2026-09-08'},
             {'task': 'Register Jack for Soccer Stars fall league',
              'child': 'Jack', 'deadline': None},
+            {'task': 'Sign the ECFS Handbook Attestation',
+             'child': 'Family', 'deadline': None},
         ],
     }
 
@@ -53,7 +57,7 @@ def test_keep_pack_passes_on_gold_shape():
     out = cmp.score_keep(_keep_parsed())
     assert out['pass'] is True
     assert out['missed'] == []
-    assert out['kept'] == out['cardinal'] == 8
+    assert out['kept'] == out['cardinal'] == 10
 
 
 def test_missing_picnic_fails():
@@ -135,6 +139,39 @@ def test_keep_emails_cover_cardinal_facts():
     assert 'otc' in blob and 'magnus' in blob
     assert 'immunization' in blob
     assert 'soccer stars' in blob
+    assert 'chess' in blob
+    assert 'handbook' in blob
+
+
+def test_jordan_gold_shape_passes():
+    parsed = {
+        'events': [
+            {'title': 'PS 267 first day of 1st grade',
+             'date': '2026-09-10', 'child': 'Mason'},
+            {'title': 'Imagine Swimming: fall classes begin',
+             'date': '2026-09-08', 'child': 'Julian'},
+        ],
+        'action_items': [
+            {'task': "RSVP to Oliver's Bar Mitzvah",
+             'child': 'Mason', 'deadline': None},
+        ],
+    }
+    keep = cmp.score_keep(parsed, cardinal=cmp.JORDAN_CARDINAL)
+    junk = cmp.score_junk(parsed, needles=cmp.JORDAN_JUNK_NEEDLES)
+    assert keep['pass'] is True
+    assert junk['pass'] is True
+    blob = ' '.join(
+        (e['sender'] + ' ' + e['subject'] + ' ' + e['body']).lower()
+        for e in cmp.JORDAN_KEEP_EMAILS)
+    assert 'mason' in blob and 'first day' in blob and 'september 10' in blob
+    assert 'julian' in blob and 'swim' in blob and 'september 8' in blob
+    assert 'mitzvah' in blob and 'rsvp' in blob
+    junk = ' '.join(
+        (e['subject'] + ' ' + e['body']).lower()
+        for e in cmp.JORDAN_JUNK_EMAILS)
+    assert 'david geffen' in junk
+    assert 'naming ceremony' in junk
+    assert 'silverstone' in junk
 
 
 def test_junk_emails_contain_traps():
