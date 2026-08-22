@@ -37,14 +37,22 @@ import trial_experiment
 FLAG = 'TRIAL_CARD_EXPERIMENT_ENABLED'
 
 
+NEXT = 'TRIAL_NO_CARD_NEXT'
+
+
 @pytest.fixture(autouse=True)
 def _clean_flag():
     old = os.environ.pop(FLAG, None)
+    old_next = os.environ.pop(NEXT, None)
     yield
     if old is None:
         os.environ.pop(FLAG, None)
     else:
         os.environ[FLAG] = old
+    if old_next is None:
+        os.environ.pop(NEXT, None)
+    else:
+        os.environ[NEXT] = old_next
 
 
 def _fresh_db(tmp_path):
@@ -54,8 +62,8 @@ def _fresh_db(tmp_path):
 
 
 def _mk_user(db, email=None, grandfathered=0, stripe_customer_id=None,
-             trial_ends_at=None):
-    uid = str(uuid.uuid4())
+             trial_ends_at=None, user_id=None):
+    uid = user_id or str(uuid.uuid4())
     email = email or f'{uid[:8]}@example.com'
     with db._connection() as conn:
         conn.execute(
@@ -269,6 +277,104 @@ class TestFunnelStamps:
             db, user, 'card_collected_at') is False
 
 
+def _ids_for_arm(arm, n):
+    found = []
+    i = 0
+    while len(found) < n:
+        uid = f'force-id-{i}'
+        if trial_experiment.arm_for_user_id(uid) == arm:
+            found.append(uid)
+        i += 1
+        if i > 5000:
+            raise AssertionError(f'could not find {n} ids hashing to {arm}')
+    return found
+
+
+class TestForceNext:
+    """Founder 2026-08-22: the next N new signups skip the card, then
+    the coin flip comes back. Remaining is SQLite — a restart does not
+    refill, and the kill switch does not spend a slot."""
+
+    def test_next_five_skip_the_card_even_when_hash_says_card(self, tmp_path):
+        os.environ[FLAG] = '1'
+        os.environ[NEXT] = '5'
+        db = _fresh_db(tmp_path)
+        card_ids = _ids_for_arm('card', 6)
+        arms = []
+        for uid in card_ids:
+            _mk_user(db, user_id=uid, email=f'{uid}@example.com')
+            arms.append(trial_experiment.assign_on_gmail_connect(db, uid))
+        assert arms[:5] == ['no_card'] * 5
+        assert arms[5] == 'card'
+        assert db.get_trial_force_remaining() == 0
+        for uid in card_ids[:5]:
+            assert db.get_trial_experiment_log(uid)['forced_no_card'] == 1
+        assert db.get_trial_experiment_log(card_ids[5])['forced_no_card'] == 0
+
+    def test_same_env_on_restart_does_not_refill(self, tmp_path):
+        os.environ[FLAG] = '1'
+        os.environ[NEXT] = '5'
+        db = _fresh_db(tmp_path)
+        uid = _ids_for_arm('card', 1)[0]
+        _mk_user(db, user_id=uid, email=f'{uid}@example.com')
+        assert trial_experiment.assign_on_gmail_connect(db, uid) == 'no_card'
+        assert db.get_trial_force_remaining() == 4
+        trial_experiment.sync_force_quota(db)
+        assert db.get_trial_force_remaining() == 4
+
+    def test_unset_cancels_leftover_slots(self, tmp_path):
+        os.environ[FLAG] = '1'
+        os.environ[NEXT] = '3'
+        db = _fresh_db(tmp_path)
+        uid = _ids_for_arm('card', 1)[0]
+        _mk_user(db, user_id=uid, email=f'{uid}@example.com')
+        trial_experiment.assign_on_gmail_connect(db, uid)
+        assert db.get_trial_force_remaining() == 2
+        os.environ.pop(NEXT, None)
+        trial_experiment.sync_force_quota(db)
+        assert db.get_trial_force_remaining() == 0
+
+    def test_kill_switch_does_not_spend_a_slot(self, tmp_path):
+        os.environ[FLAG] = '0'
+        os.environ[NEXT] = '5'
+        db = _fresh_db(tmp_path)
+        trial_experiment.sync_force_quota(db)
+        assert db.get_trial_force_remaining() == 5
+        uid = _mk_user(db)
+        assert trial_experiment.assign_on_gmail_connect(db, uid) is None
+        assert db.get_trial_force_remaining() == 5
+
+    def test_ineligible_users_do_not_spend_a_slot(self, tmp_path):
+        os.environ[FLAG] = '1'
+        os.environ[NEXT] = '5'
+        db = _fresh_db(tmp_path)
+        trial_experiment.sync_force_quota(db)
+        gf = _mk_user(db, grandfathered=1)
+        cust = _mk_user(db, stripe_customer_id='cus_1')
+        assert trial_experiment.assign_on_gmail_connect(db, gf) is None
+        assert trial_experiment.assign_on_gmail_connect(db, cust) is None
+        assert db.get_trial_force_remaining() == 5
+
+    def test_copy_predictor_sees_remaining_slots(self, tmp_path):
+        os.environ[FLAG] = '1'
+        os.environ[NEXT] = '5'
+        db = _fresh_db(tmp_path)
+        uid = _ids_for_arm('card', 1)[0]
+        _mk_user(db, user_id=uid, email=f'{uid}@example.com')
+        user = db.get_user(uid)
+        assert trial_experiment.will_skip_card(user) is False
+        assert trial_experiment.will_skip_card(user, db) is True
+        assert trial_experiment.assign_on_gmail_connect(db, uid) == 'no_card'
+
+    def test_cap_is_twenty(self):
+        os.environ[NEXT] = '999'
+        assert trial_experiment.force_next_n() == 20
+        os.environ[NEXT] = '-3'
+        assert trial_experiment.force_next_n() == 0
+        os.environ.pop(NEXT, None)
+        assert trial_experiment.force_next_n() == 0
+
+
 class TestFunnelReadout:
     def test_counts_by_arm(self, tmp_path):
         os.environ[FLAG] = '1'
@@ -478,6 +584,8 @@ class TestWiring:
                 'the founder reads the counts and decides')
         assert 'After the free month' in route
         assert 'stay rate' in route.lower()
+        assert 'skip the card' in route
+        assert 'sync_force_quota' in route
 
     def test_hourly_expired_sweep_is_wired(self):
         src = _read('web_server.py')
@@ -496,7 +604,9 @@ class TestWiring:
         assert "record_event(db, user, 'paid_at')" in created
 
     def test_flag_is_registered(self):
-        assert "'TRIAL_CARD_EXPERIMENT_ENABLED'" in _read('web_server.py')
+        src = _read('web_server.py')
+        assert "'TRIAL_CARD_EXPERIMENT_ENABLED'" in src
+        assert "'TRIAL_NO_CARD_NEXT'" in src
 
     def test_heroes_drop_card_required_during_the_test(self):
         """Every public template that says "Card required" must branch on
@@ -547,6 +657,7 @@ class TestWiring:
         start = src.index("render_template(\n        'onboard/plan.html'")
         window = src[max(0, start - 1500):start]
         assert 'will_skip_card' in window
+        assert 'will_skip_card(user, db)' in window
 
     def test_postgres_mirror_exists(self):
         sql = _read('migrations/sql/0037_trial_card_experiment.sql')
@@ -560,3 +671,9 @@ class TestWiring:
         mig39 = _read('migrations/versions/0039_trial_experiment_expired.py')
         assert "revision: str = '0039'" in mig39
         assert "down_revision: Union[str, Sequence[str], None] = '0038'" in mig39
+        nxt = _read('migrations/sql/0040_trial_experiment_force_next.sql')
+        assert 'trial_experiment_meta' in nxt
+        assert 'forced_no_card' in nxt
+        mig40 = _read('migrations/versions/0040_trial_experiment_force_next.py')
+        assert "revision: str = '0040'" in mig40
+        assert "down_revision: Union[str, Sequence[str], None] = '0039'" in mig40

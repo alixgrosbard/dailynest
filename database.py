@@ -1694,6 +1694,23 @@ class Database:
                     "ALTER TABLE trial_experiment_log ADD COLUMN expired_at TIMESTAMP")
             except sqlite3.OperationalError:
                 pass
+            try:
+                cursor.execute(
+                    "ALTER TABLE trial_experiment_log "
+                    "ADD COLUMN forced_no_card INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS trial_experiment_meta (
+                    experiment TEXT PRIMARY KEY,
+                    force_remaining INTEGER NOT NULL DEFAULT 0,
+                    force_applied_value TEXT NOT NULL DEFAULT ''
+                )
+            """)
+            cursor.execute(
+                "INSERT OR IGNORE INTO trial_experiment_meta "
+                "(experiment, force_remaining, force_applied_value) "
+                "VALUES ('trial_card_required', 0, '')")
 
             # Grandfather all users who signed up before April 28, 2026.
             # Bumped from April 17 -> April 28 when the policy changed to
@@ -5920,6 +5937,119 @@ class Database:
                 )
             return stuck
 
+    def sync_trial_force_quota(self, applied_value: str, n: int) -> None:
+        """Load a force-no-card burst once per distinct applied_value.
+
+        Same env string on restart is a no-op (remaining is not refilled).
+        A new string (including '' / 0) replaces remaining with n.
+        """
+        try:
+            n = max(0, int(n))
+        except (TypeError, ValueError):
+            n = 0
+        applied_value = applied_value or ''
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT OR IGNORE INTO trial_experiment_meta "
+                "(experiment, force_remaining, force_applied_value) "
+                "VALUES ('trial_card_required', 0, '')")
+            cursor.execute(
+                "SELECT force_applied_value FROM trial_experiment_meta "
+                "WHERE experiment = 'trial_card_required'")
+            row = cursor.fetchone()
+            current = row[0] if row else ''
+            if current == applied_value:
+                return
+            cursor.execute(
+                "UPDATE trial_experiment_meta "
+                "SET force_remaining = ?, force_applied_value = ? "
+                "WHERE experiment = 'trial_card_required' "
+                "AND force_applied_value = ?",
+                (n, applied_value, current),
+            )
+
+    def get_trial_force_remaining(self) -> int:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT force_remaining FROM trial_experiment_meta "
+                "WHERE experiment = 'trial_card_required'")
+            row = cursor.fetchone()
+            try:
+                return max(0, int(row[0])) if row else 0
+            except (TypeError, ValueError):
+                return 0
+
+    def get_trial_force_state(self) -> Dict:
+        """Admin readout: remaining slots + the env string last applied."""
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT force_remaining, force_applied_value "
+                "FROM trial_experiment_meta "
+                "WHERE experiment = 'trial_card_required'")
+            row = cursor.fetchone()
+        if not row:
+            return {'remaining': 0, 'applied_value': ''}
+        try:
+            remaining = max(0, int(row['force_remaining']))
+        except (TypeError, ValueError):
+            remaining = 0
+        return {
+            'remaining': remaining,
+            'applied_value': row['force_applied_value'] or '',
+        }
+
+    def assign_trial_card_arm(self, user_id: str, hashed_arm: str):
+        """Persist hashed_arm, or no_card if a force slot is claimed.
+
+        Returns (arm, forced). Sticky existing arms are returned as
+        (existing, False) without spending a slot. (None, False) if the
+        user row is missing or hashed_arm is garbage.
+        """
+        if hashed_arm not in ('card', 'no_card'):
+            return None, False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT trial_card_arm FROM users WHERE id = ?", (user_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None, False
+            existing = (row[0] or '').strip().lower()
+            if existing in ('card', 'no_card'):
+                return existing, False
+            cursor.execute(
+                "UPDATE trial_experiment_meta "
+                "SET force_remaining = force_remaining - 1 "
+                "WHERE experiment = 'trial_card_required' "
+                "AND force_remaining > 0")
+            forced = cursor.rowcount > 0
+            arm = 'no_card' if forced else hashed_arm
+            cursor.execute(
+                "UPDATE users SET trial_card_arm = ? WHERE id = ? "
+                "AND (trial_card_arm IS NULL OR trial_card_arm = '')",
+                (arm, user_id),
+            )
+            if cursor.rowcount <= 0:
+                if forced:
+                    cursor.execute(
+                        "UPDATE trial_experiment_meta "
+                        "SET force_remaining = force_remaining + 1 "
+                        "WHERE experiment = 'trial_card_required'")
+                return None, False
+            cursor.execute(
+                """INSERT OR IGNORE INTO trial_experiment_log
+                   (user_id, experiment, arm, assigned_at,
+                    gmail_connected_at, forced_no_card)
+                   VALUES (?, 'trial_card_required', ?,
+                           CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)""",
+                (user_id, arm, 1 if forced else 0),
+            )
+            return arm, forced
+
     def mark_trial_experiment_event(self, user_id: str, field: str) -> bool:
         """Stamp one funnel timestamp, once. True only when THIS call set it.
 
@@ -5962,7 +6092,8 @@ class Database:
                        COUNT(card_collected_at) AS card_collected,
                        COUNT(paid_at) AS paid,
                        COUNT(canceled_at) AS canceled,
-                       COUNT(expired_at) AS expired
+                       COUNT(expired_at) AS expired,
+                       COALESCE(SUM(forced_no_card), 0) AS forced_no_card
                 FROM trial_experiment_log
                 WHERE experiment = 'trial_card_required'
                 GROUP BY arm

@@ -97,7 +97,9 @@ def _alembic_migration_tables():
             idx = line.find('--')
             stripped.append(line[:idx] + '\n' if idx != -1 else line)
         sql = ''.join(stripped)
-        for m in re.finditer(r'CREATE TABLE\s+(\w+)', sql, re.IGNORECASE):
+        for m in re.finditer(
+                r'CREATE TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)',
+                sql, re.IGNORECASE):
             tables.add(m.group(1))
     return tables - _POSTGRES_ONLY_INTERNAL
 
@@ -193,7 +195,7 @@ def _alembic_migration_columns():
         with open(path) as f:
             sql = _strip_sql_comments(f.read())
         for m in re.finditer(
-                r'CREATE TABLE\s+(\w+)\s*\((.*?)\)\s*;', sql,
+                r'CREATE TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s*\((.*?)\)\s*;', sql,
                 re.IGNORECASE | re.DOTALL):
             name = m.group(1)
             tables.setdefault(name, set()).update(
