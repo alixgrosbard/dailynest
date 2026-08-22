@@ -32,6 +32,16 @@ def _keep_parsed():
     }
 
 
+def test_first_day_of_grade_counts_without_school_word():
+    parsed = _keep_parsed()
+    for e in parsed['events']:
+        if 'first day' in e['title'].lower():
+            e['title'] = 'ECFS: first day of 1st grade'
+    out = cmp.score_keep(parsed)
+    assert out['pass'] is True
+    assert out['missed'] == []
+
+
 def test_keep_pack_passes_on_gold_shape():
     out = cmp.score_keep(_keep_parsed())
     assert out['pass'] is True

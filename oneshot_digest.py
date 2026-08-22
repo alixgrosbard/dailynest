@@ -702,8 +702,11 @@ Rules:
    submit by a date) is an action WITH a deadline — it sits on that
    calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
    form, pay, schedule, watch-for). Skip "if interested", optional,
-   donate, photos. Never nest a to-do under an event. Dated events: today,
-   tomorrow, the next few weeks, and enrolled programs already on the
+   donate, photos. Keep "if you have not already" registration when
+   that email names a registered kid. RSVP with no due date uses the
+   matching event's date. Never nest a to-do under an event. Dated
+   events: today, tomorrow, the next few weeks, and enrolled programs
+   already on the
    calendar. A signup that opens in six weeks with nothing to do today
    waits, unless it is already on OPEN TO-DOS or carries a stated
    deadline or booking cutoff. A weekday briefing is
@@ -727,11 +730,12 @@ Rules:
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
 3. "child" must be one of the registered names ({child_values}),
    'Family' (applies to the whole household), or 'Unknown'. A school- or
-   synagogue-wide event, and a task the parent does (volunteer shift,
-   background check), is Family. Adult services, High Holidays, and
-   congregation tickets stay Family or skip — never the child whose
-   nursery happens to share that building. Never guess a kid from weak
-   evidence; prefer 'Unknown' over a wrong name.
+   synagogue-wide event, and a true household task (handbook, volunteer
+   shift, background check), is Family. A parent night, orientation,
+   picnic, or first day that names one kid's grade belongs to THAT kid.
+   Adult services, High Holidays, and congregation tickets stay Family
+   or skip — never the child whose nursery shares that building. Never
+   guess a kid from weak evidence; prefer 'Unknown' over a wrong name.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -948,6 +952,130 @@ def _stamp_parsed_clocks(parsed):
     return out
 
 
+_RSVP_ACTION_RE = re.compile(
+    r'\b(?:rsvp|reply to|respond to|please rsvp)\b', re.I)
+_STOP_TOKENS = frozenset({
+    'the', 'a', 'an', 'to', 'for', 'of', 'and', 'or', 'in', 'on', 'at',
+    'ecfs', 'please', 'dear', 'this', 'that', 'with', 'from',
+})
+
+
+def _significant_tokens(text):
+    return {w for w in re.findall(r'[a-z0-9]+', (text or '').lower())
+            if len(w) >= 4 and w not in _STOP_TOKENS}
+
+
+def _title_mentions_grade(title, kid_grade):
+    """True when this kid's canonical grade is named in the title.
+
+    `_all_grades_in_title` skips extra ordinals once the primary token is
+    pre-k/K ('Pre-K and 1st Grade' → only pre-k). We still have to see
+    the 1st-grader so a two-kid title stays Family instead of pinning
+    Lucie.
+    """
+    if not title or not kid_grade:
+        return False
+    try:
+        import grade_utils as gu
+    except Exception:
+        return False
+    if kid_grade in (gu._all_grades_in_title(title) or []):
+        return True
+    if kid_grade.endswith(' grade'):
+        ordinal = kid_grade.split()[0]
+        if (re.search(r'\b' + re.escape(ordinal) + r'\b', title, re.I)
+                and re.search(r'grad', title, re.I)):
+            return True
+    return False
+
+
+def _unique_grade_kid(title, children):
+    """Name of the one registered kid whose grade the title names, else None.
+
+    Two kids in the title's grade set → None (do not guess). No grade in
+    the title → None. Uses the same grade tokens as the 1.0 grade guard.
+    """
+    try:
+        import grade_utils as gu
+    except Exception:
+        return None
+    matches = []
+    seen = set()
+    for c in children or []:
+        name = (c.get('name') or '').strip()
+        if not name:
+            continue
+        kid_grade = gu._normalize_grade_token(c.get('grade'))
+        if (kid_grade and _title_mentions_grade(title, kid_grade)
+                and name.lower() not in seen):
+            seen.add(name.lower())
+            matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _relabel_unique_grade_child(parsed, children):
+    """Family/Unknown + a uniquely matching grade in the title → that kid.
+
+    Never overwrites a named sibling. Handbook-style rows with no grade
+    stay Family.
+    """
+    parsed = parsed or {}
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            current = (row.get('child') or '').strip().lower()
+            if current not in ('family', 'unknown', ''):
+                continue
+            title = row.get('title') or row.get('task') or ''
+            kid = _unique_grade_kid(title, children)
+            if kid:
+                row['child'] = kid
+    return parsed
+
+
+def _stamp_implied_action_deadlines(parsed):
+    """Copy the matching event's day onto an RSVP/reply with no deadline.
+
+    Never invents a date — only copies a day already on a sibling event.
+    Ambiguous overlap (two events, same token score) leaves the to-do
+    undated.
+    """
+    parsed = parsed or {}
+    events = []
+    for e in parsed.get('events') or []:
+        if not isinstance(e, dict):
+            continue
+        day = str(e.get('date') or '')[:10]
+        if re.match(r'^\d{4}-\d{2}-\d{2}$', day):
+            events.append(e)
+    for a in parsed.get('action_items') or []:
+        if not isinstance(a, dict) or a.get('deadline'):
+            continue
+        task = a.get('task') or ''
+        if not _RSVP_ACTION_RE.search(task):
+            continue
+        ttoks = _significant_tokens(task)
+        if not ttoks:
+            continue
+        scored = []
+        for e in events:
+            etoks = _significant_tokens(
+                (e.get('title') or '') + ' ' + (e.get('description') or ''))
+            n = len(ttoks & etoks)
+            if n:
+                scored.append((n, e))
+        if not scored:
+            continue
+        scored.sort(key=lambda x: -x[0])
+        if len(scored) > 1 and scored[0][0] == scored[1][0]:
+            continue
+        a['deadline'] = str(scored[0][1].get('date') or '')[:10]
+    return parsed
+
+
 def _normalize_child(value, children):
     """Clamp the model's child value to a registered name, 'Family', or
     'Unknown'. Nickname matches resolve to the registered name."""
@@ -1049,7 +1177,7 @@ def _normalize_parsed(data, children):
             'parent_actionable': 1,
         })
 
-    return {
+    parsed = {
         'summary': (str(data.get('summary') or '')).strip(),
         'events': events,
         'action_items': action_items,
@@ -1057,6 +1185,9 @@ def _normalize_parsed(data, children):
         'items_to_bring': [],
         'coming_up': [],
     }
+    _relabel_unique_grade_child(parsed, children)
+    _stamp_implied_action_deadlines(parsed)
+    return parsed
 
 
 # --------------------------------------------------------------------------

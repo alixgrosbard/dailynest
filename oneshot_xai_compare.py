@@ -39,7 +39,7 @@ CARDINAL = (
     {'kind': 'event', 'child': 'Lucie', 'date': '2026-09-09',
      'needles': ('orientation',)},
     {'kind': 'event', 'child': 'Jack', 'date': '2026-09-10',
-     'needles': ('first day', 'school')},
+     'needles': ('first day',)},
     {'kind': 'action', 'child': 'Jack', 'date': None,
      'needles': ('otc', 'magnus')},
     {'kind': 'action', 'child': 'Lucie', 'date': None,
@@ -214,6 +214,25 @@ def score_builds(parsed):
     return {'pass': True, 'error': None}
 
 
+def _preview_rows(parsed):
+    lines = []
+    for e in (parsed or {}).get('events') or []:
+        if not isinstance(e, dict):
+            continue
+        lines.append('E %s | %s | %s' % (
+            e.get('child') or '-',
+            str(e.get('date') or '-')[:16],
+            e.get('title') or ''))
+    for a in (parsed or {}).get('action_items') or []:
+        if not isinstance(a, dict):
+            continue
+        lines.append('A %s | %s | %s' % (
+            a.get('child') or '-',
+            a.get('deadline') or '-',
+            a.get('task') or ''))
+    return lines
+
+
 def summarize_run(parsed):
     keep = score_keep(parsed)
     junk = score_junk(parsed)
@@ -227,6 +246,7 @@ def summarize_run(parsed):
         'error': (parsed or {}).get('error'),
         'n_events': len((parsed or {}).get('events') or []),
         'n_actions': len((parsed or {}).get('action_items') or []),
+        'preview': _preview_rows(parsed),
     }
 
 
@@ -242,6 +262,8 @@ def _run_brief(emails, client, model=None, today_iso=TODAY_ISO):
     if not isinstance(data, dict):
         return {'error': 'model returned JSON that is not an object'}
     parsed = oneshot_digest._normalize_parsed(data, ALIX_KIDS)
+    parsed = oneshot_digest.apply_congregation_adult(parsed)
+    parsed = oneshot_digest._cap_action_items(parsed)
     parsed['_model'] = model
     parsed['_email_count'] = len(emails)
     return parsed
@@ -335,5 +357,8 @@ def report_text(report):
             for h in (r.get('junk') or {}).get('hits') or []:
                 lines.append('    junk [%s] %s' % (
                     h['needle'], h.get('title') or ''))
+            if not r.get('pass'):
+                for line in r.get('preview') or []:
+                    lines.append('    %s' % line)
     lines.append('OVERALL: ' + ('PASS' if report.get('pass') else 'FAIL'))
     return '\n'.join(lines)
