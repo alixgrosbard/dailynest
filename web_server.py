@@ -9686,6 +9686,12 @@ def billing_success():
                     stripe_subscription_id=subscription_id,
                 )
                 print(f"[Billing] Linked customer {customer_id} to user {user_id} (sync via success URL)")
+            # Stay-rate paid_at: same race as the webhook. Card-arm
+            # checkouts are trialing and no-op; a billed-now sub is active.
+            if subscription_id:
+                from billing import stamp_trial_paid_if_active
+                stamp_trial_paid_if_active(
+                    db, db.get_user(user_id), subscription_id)
         except Exception as e:
             print(f"[Billing] Could not link customer via success URL: {e}")
             # Webhook will pick this up. User can still proceed.

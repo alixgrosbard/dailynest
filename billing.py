@@ -613,6 +613,106 @@ def handle_webhook(payload: str, sig_header: str) -> tuple:
     return {'status': 'ok'}, 200
 
 
+def _stripe_get(obj, key, default=None):
+    """Dict or StripeObject attribute access."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _retrieve_subscription(subscription_or_id):
+    """Stripe subscription dict, or None. Never raises."""
+    if not subscription_or_id:
+        return None
+    if isinstance(subscription_or_id, str):
+        sub_id = subscription_or_id
+    elif isinstance(subscription_or_id, dict):
+        if subscription_or_id.get('status'):
+            return subscription_or_id
+        sub_id = subscription_or_id.get('id')
+    else:
+        status = getattr(subscription_or_id, 'status', None)
+        if status:
+            return subscription_or_id
+        sub_id = getattr(subscription_or_id, 'id', None)
+    if not sub_id:
+        return None
+    try:
+        return stripe.Subscription.retrieve(sub_id)
+    except Exception as e:                            # noqa: BLE001
+        print(f"[Billing] could not retrieve subscription {sub_id}: {e}")
+        return None
+
+
+def stamp_trial_paid_if_active(db, user, subscription_or_id) -> bool:
+    """Stay-rate paid_at when the Stripe sub is already active.
+
+    Card-arm checkouts create as trialing and must not stamp here. Called
+    from checkout.session.completed and /billing/success AFTER the customer
+    is linked, so a subscription.created / invoice.paid that arrived first
+    (lookup miss, event marked processed) still records the stay.
+    """
+    try:
+        sub = _retrieve_subscription(subscription_or_id)
+        if not sub or (_stripe_get(sub, 'status') or '') != 'active':
+            return False
+        import trial_experiment
+        return bool(trial_experiment.record_event(db, user, 'paid_at'))
+    except Exception as e:                            # noqa: BLE001
+        print(f"[Billing] experiment paid_at (active-sub) skipped: {e}")
+        return False
+
+
+def _user_for_stripe_customer(db, customer_id, subscription_id=None):
+    """Find the DailyNest user for a Stripe customer.
+
+    Primary lookup is users.stripe_customer_id, written by
+    checkout.session.completed and /billing/success. Those can lose a race
+    to subscription.created or invoice.paid. Recover via Checkout Session
+    client_reference_id (our user id) and link so later events hit the
+    primary path.
+    """
+    if not customer_id:
+        return None
+    user = db.get_user_by_stripe_customer(customer_id)
+    if user:
+        return user
+    try:
+        listed = stripe.checkout.Session.list(customer=customer_id, limit=10)
+        data = _stripe_get(listed, 'data') or []
+        best = None
+        for s in data:
+            ref = _stripe_get(s, 'client_reference_id')
+            if not ref:
+                continue
+            sub = _stripe_get(s, 'subscription')
+            if subscription_id and sub and str(sub) == str(subscription_id):
+                best = s
+                break
+            if best is None:
+                best = s
+        if not best:
+            return None
+        user = db.get_user(_stripe_get(best, 'client_reference_id'))
+        if user:
+            db.update_user_billing(
+                user['id'],
+                stripe_customer_id=customer_id,
+                stripe_subscription_id=(
+                    subscription_id or _stripe_get(best, 'subscription')),
+            )
+            print(f"[Billing] Linked customer {customer_id} to user "
+                  f"{user['id']} (recovered from checkout session after "
+                  f"webhook race)")
+            user = db.get_user(user['id']) or user
+        return user
+    except Exception as e:                            # noqa: BLE001
+        print(f"[Billing] customer lookup miss, checkout recover failed: {e}")
+        return None
+
+
 def _on_checkout_completed(session):
     """Handle completed checkout. Link Stripe customer to DailyNest user."""
     user_id = session.get('client_reference_id')
@@ -641,6 +741,11 @@ def _on_checkout_completed(session):
                                               'card_collected_at')
                 trial_experiment.stamp_stripe_customer(
                     customer_id, trial_experiment.stored_arm(_exp_user))
+                # paid_at lives here too: card-arm checkouts are trialing
+                # and no-op; a no_card subject billed now (trial already
+                # over) is already active, and this event always has the
+                # user id even if subscription.created raced us.
+                stamp_trial_paid_if_active(db, _exp_user, subscription_id)
         except Exception as e:
             print(f"[Billing] experiment checkout stamp skipped: {e}")
 
@@ -700,11 +805,14 @@ def _on_subscription_created(subscription):
     # is told trial_end=0). That is money moving, and it never passes
     # through trialing → active, so the conversion stamp below would miss
     # them. Card-arm checkouts create as 'trialing' and do not stamp here.
+    # Recover the user via checkout client_reference_id if this event
+    # beat checkout.session.completed to stripe_customer_id linking.
     if status == 'active':
         try:
             import trial_experiment
             db = Database()
-            user = db.get_user_by_stripe_customer(customer_id)
+            user = _user_for_stripe_customer(
+                db, customer_id, subscription.get('id'))
             if user:
                 trial_experiment.record_event(db, user, 'paid_at')
         except Exception as e:
@@ -823,7 +931,8 @@ def _on_invoice_paid(invoice):
     the card recovered. Safe when the flag is off (clears a stamp only)."""
     customer_id = invoice.get('customer')
     db = Database()
-    user = db.get_user_by_stripe_customer(customer_id) if customer_id else None
+    user = _user_for_stripe_customer(
+        db, customer_id, invoice.get('subscription')) if customer_id else None
     if not user:
         return
     try:
