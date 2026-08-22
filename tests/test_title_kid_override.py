@@ -297,17 +297,24 @@ def _household(db):
 
 
 def test_entry_point_off_is_byte_identical(db, monkeypatch):
+    # Title-override OFF: that pass does not move the label. The
+    # always-on audience-fit floor still takes Luca off — the source
+    # names Charles only, so Luca on Charles's form is unevidenced.
+    # We do not guess Charles here; that is title-override's job.
     monkeypatch.delenv(FLAG, raising=False)
     uid = _household(db)
     p = _parser(db, uid, db.get_user_children(uid), monkeypatch)
     out = p.parse_emails([dict(MAGNUS_EMAIL)])
     acts = out['action_items']
     assert len(acts) == 1
-    assert acts[0]['child'] == 'Luca'          # today's wrong label, pinned
+    assert acts[0]['child'] == ''
+    assert acts[0].get('_routing_source') == 'audience_fit_blank'
     assert 'kid_resolution_source' not in acts[0]
 
 
 def test_entry_point_on_corrects_to_the_title_kid(db, monkeypatch):
+    # Audience-fit blanks the unevidenced Luca first; title-override is
+    # the last word and fills Charles from the title's ownership frame.
     monkeypatch.setenv(FLAG, '1')
     uid = _household(db)
     p = _parser(db, uid, db.get_user_children(uid), monkeypatch)
@@ -316,4 +323,4 @@ def test_entry_point_on_corrects_to_the_title_kid(db, monkeypatch):
     assert len(acts) == 1
     assert acts[0]['child'] == 'Charles'
     assert acts[0]['kid_resolution_source'] == 'title_explicit'
-    assert acts[0]['kid_resolution_detail'] == 'old=Luca new=Charles'
+    assert acts[0]['kid_resolution_detail'] == 'old=blank new=Charles'
