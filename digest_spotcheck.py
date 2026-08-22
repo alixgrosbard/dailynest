@@ -29,6 +29,24 @@ REVIEW_MODEL = "claude-sonnet-4-6"
 REVIEW_TEMPERATURE = 0.0
 _VALID_SEVERITY = {"low", "medium", "high", "catastrophic"}
 
+
+def _create_dropping_rejected_temperature(client, create_kwargs):
+    """messages.create, retrying WITHOUT `temperature` when this SDK build
+    rejects the kwarg with a TypeError. Prod logs (2026-08-21/22) show the
+    nightly spot-check dying every night on 'Messages.create() got an
+    unexpected keyword argument temperature' — the same failure the 2.0
+    engine already guards (oneshot_digest._messages_create). The model-side
+    guard (_model_accepts_temperature) cannot catch an SDK-side rejection."""
+    try:
+        return client.messages.create(**create_kwargs)
+    except TypeError as e:
+        if 'temperature' in str(e) and 'temperature' in create_kwargs:
+            kw = dict(create_kwargs)
+            kw.pop('temperature', None)
+            print('[spotcheck] SDK rejected temperature; retrying without it')
+            return client.messages.create(**kw)
+        raise
+
 # The rubric. Plain-English findings, JSON out. Covers wrong-kid, wrong-section,
 # and wrong-balance (added per senior review) plus the unpredictable long tail.
 RUBRIC = """You are QA-reading ONE real DailyNest daily digest before the founder sees it.
@@ -344,7 +362,7 @@ def review_first_digest(client, digest_text, children, parsed_data=None,
         # rule as the nightly review. Opus-class models reject the kwarg.
         if _model_accepts_temperature(model):
             create_kwargs["temperature"] = REVIEW_TEMPERATURE
-        resp = client.messages.create(**create_kwargs)
+        resp = _create_dropping_rejected_temperature(client, create_kwargs)
     except Exception as e:
         print(f"[first-digest-review] call failed open for {user or '?'}: {e}")
         # BROWNOUT MARKER (2026-08-14 spend-cap incident): callers must be
@@ -539,7 +557,7 @@ def review_digest(client, digest_text, user="", model=REVIEW_MODEL, today=None):
         # REVIEW_TEMPERATURE). Opus-class models reject the kwarg — omit it.
         if _model_accepts_temperature(model):
             create_kwargs["temperature"] = REVIEW_TEMPERATURE
-        resp = client.messages.create(**create_kwargs)
+        resp = _create_dropping_rejected_temperature(client, create_kwargs)
     except Exception as e:
         print(f"[spotcheck] review call failed for {user or '?'}: {e}")
         return [], zero
