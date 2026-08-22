@@ -483,7 +483,173 @@ class TestRetention:
         assert db.get_trial_experiment_log(uid)['expired_at'] is not None
 
 
-# ----------------------------------------------------------- billing gate
+# ---------------------------------------------- paid_at webhook race
+
+
+class TestPaidStampRace:
+    """Stripe can say someone paid before we have saved their customer
+    id. Stay-rate must still record the stay — checkout.session.completed
+    and /billing/success stamp paid_at once the user id is known, and
+    the other two handlers recover via the checkout session if they
+    arrived first."""
+
+    def _subject(self, tmp_path, arm='no_card'):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db)
+        assert db.set_trial_card_arm(uid, arm)
+        return db, uid
+
+    def test_helper_stamps_only_when_sub_is_already_active(self, tmp_path):
+        db, uid = self._subject(tmp_path)
+        import billing
+        user = db.get_user(uid)
+        assert billing.stamp_trial_paid_if_active(
+            db, user, {'id': 'sub_1', 'status': 'trialing'}) is False
+        assert db.get_trial_experiment_log(uid)['paid_at'] is None
+        assert billing.stamp_trial_paid_if_active(
+            db, user, {'id': 'sub_1', 'status': 'active'}) is True
+        assert db.get_trial_experiment_log(uid)['paid_at'] is not None
+        # once-only
+        assert billing.stamp_trial_paid_if_active(
+            db, user, {'id': 'sub_1', 'status': 'active'}) is False
+
+    def test_checkout_completed_stamps_paid_when_sub_is_active(
+            self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path)
+        import billing
+        monkeypatch.setattr(billing.referral_codes, 'referral_flow_enabled',
+                            lambda: False)
+        monkeypatch.setattr(
+            billing.stripe.Subscription, 'retrieve',
+            lambda *a, **k: {'id': 'sub_new', 'status': 'active'})
+        monkeypatch.setattr(
+            billing.stripe.Customer, 'modify', lambda *a, **k: None)
+        monkeypatch.setattr(
+            billing.meta_capi, 'send_event', lambda *a, **k: True)
+
+        billing._on_checkout_completed({
+            'id': 'cs_1',
+            'client_reference_id': uid,
+            'customer': 'cus_new',
+            'subscription': 'sub_new',
+        })
+        log = db.get_trial_experiment_log(uid)
+        assert log['paid_at'] is not None
+        assert log['card_collected_at'] is not None
+        assert db.get_user(uid)['stripe_customer_id'] == 'cus_new'
+
+    def test_checkout_completed_does_not_stamp_paid_on_trialing(
+            self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path)
+        import billing
+        monkeypatch.setattr(billing.referral_codes, 'referral_flow_enabled',
+                            lambda: False)
+        monkeypatch.setattr(
+            billing.stripe.Subscription, 'retrieve',
+            lambda *a, **k: {'id': 'sub_new', 'status': 'trialing'})
+        monkeypatch.setattr(
+            billing.stripe.Customer, 'modify', lambda *a, **k: None)
+        monkeypatch.setattr(
+            billing.meta_capi, 'send_event', lambda *a, **k: True)
+
+        billing._on_checkout_completed({
+            'id': 'cs_1',
+            'client_reference_id': uid,
+            'customer': 'cus_new',
+            'subscription': 'sub_new',
+        })
+        log = db.get_trial_experiment_log(uid)
+        assert log['paid_at'] is None
+        assert log['card_collected_at'] is not None
+
+    def test_subscription_created_recovers_user_before_customer_is_linked(
+            self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path)
+        import billing
+        listed = MagicMock()
+        listed.data = [{
+            'client_reference_id': uid,
+            'subscription': 'sub_new',
+            'customer': 'cus_new',
+        }]
+        monkeypatch.setattr(
+            billing.stripe.checkout.Session, 'list',
+            lambda *a, **k: listed)
+
+        billing._on_subscription_created({
+            'id': 'sub_new',
+            'customer': 'cus_new',
+            'status': 'active',
+        })
+        assert db.get_trial_experiment_log(uid)['paid_at'] is not None
+        assert db.get_user(uid)['stripe_customer_id'] == 'cus_new'
+
+    def test_invoice_paid_recovers_user_before_customer_is_linked(
+            self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path)
+        import billing
+        listed = MagicMock()
+        listed.data = [{
+            'client_reference_id': uid,
+            'subscription': 'sub_new',
+            'customer': 'cus_new',
+        }]
+        monkeypatch.setattr(
+            billing.stripe.checkout.Session, 'list',
+            lambda *a, **k: listed)
+
+        billing._on_invoice_paid({
+            'customer': 'cus_new',
+            'subscription': 'sub_new',
+            'amount_paid': 999,
+        })
+        assert db.get_trial_experiment_log(uid)['paid_at'] is not None
+        assert db.get_user(uid)['stripe_customer_id'] == 'cus_new'
+
+    def test_zero_dollar_invoice_still_does_not_count_as_paid(
+            self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path)
+        import billing
+        listed = MagicMock()
+        listed.data = [{
+            'client_reference_id': uid,
+            'subscription': 'sub_new',
+            'customer': 'cus_new',
+        }]
+        monkeypatch.setattr(
+            billing.stripe.checkout.Session, 'list',
+            lambda *a, **k: listed)
+
+        billing._on_invoice_paid({
+            'customer': 'cus_new',
+            'subscription': 'sub_new',
+            'amount_paid': 0,
+        })
+        assert db.get_trial_experiment_log(uid)['paid_at'] is None
+
+    def test_trialing_create_does_not_stamp_even_after_recover(
+            self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path)
+        import billing
+        listed = MagicMock()
+        listed.data = [{
+            'client_reference_id': uid,
+            'subscription': 'sub_new',
+            'customer': 'cus_new',
+        }]
+        monkeypatch.setattr(
+            billing.stripe.checkout.Session, 'list',
+            lambda *a, **k: listed)
+
+        billing._on_subscription_created({
+            'id': 'sub_new',
+            'customer': 'cus_new',
+            'status': 'trialing',
+        })
+        assert db.get_trial_experiment_log(uid)['paid_at'] is None
+        # Did not even need to recover — trialing short-circuits first.
+        assert db.get_user(uid)['stripe_customer_id'] is None
 
 
 # ----------------------------------------------------------- billing gate
@@ -598,10 +764,19 @@ class TestWiring:
         body = src[start:start + 1800]
         assert "record_event(db, user, 'paid_at')" in body
         assert 'amount_paid' in body
+        assert '_user_for_stripe_customer' in body
         created = src[src.index('def _on_subscription_created'):
                       src.index('def _on_subscription_created') + 1600]
         assert "status == 'active'" in created
         assert "record_event(db, user, 'paid_at')" in created
+        assert '_user_for_stripe_customer' in created
+        checkout = src[src.index('def _on_checkout_completed'):
+                       src.index('def _on_checkout_completed') + 4500]
+        assert 'stamp_trial_paid_if_active' in checkout
+        success = _read('web_server.py')
+        route = success[success.index('def billing_success'):
+                        success.index('def billing_success') + 6000]
+        assert 'stamp_trial_paid_if_active' in route
 
     def test_flag_is_registered(self):
         src = _read('web_server.py')
