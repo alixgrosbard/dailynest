@@ -456,3 +456,130 @@ class TestWiring:
         mig = _read('migrations/versions/0037_trial_card_experiment.py')
         assert "revision: str = '0037'" in mig
         assert "down_revision: Union[str, Sequence[str], None] = '0036'" in mig
+
+
+# ----------------------------------------------------- stripe webhooks
+
+
+class TestWebhookStamps:
+    """The experiment's paid / canceled / card numbers are stamped in the
+    Stripe webhook handlers, not the module helpers. A regression here
+    makes the 50/50 readout lie and Alix picks the wrong signup path.
+
+    The checkout handler must NOT stamp trial_started_at: that claim
+    belongs to the browser-return path, where the Google Ads conversion
+    can actually fire. A webhook racing the redirect would eat it.
+    """
+
+    def _subject(self, tmp_path, stripe_customer_id=None):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db)
+        arm = trial_experiment.assign_on_gmail_connect(db, uid)
+        assert arm in ('card', 'no_card')
+        if stripe_customer_id:
+            db.update_user_billing(uid, stripe_customer_id=stripe_customer_id)
+        return db, uid, arm
+
+    def _use_db(self, monkeypatch, db):
+        import billing
+        monkeypatch.setattr(billing, 'Database', lambda: db)
+        monkeypatch.setattr(billing.referral_codes, 'referral_flow_enabled',
+                            lambda: False)
+        return billing
+
+    def test_checkout_stamps_card_not_trial_started(self, tmp_path, monkeypatch):
+        db, uid, arm = self._subject(tmp_path)
+        billing = self._use_db(monkeypatch, db)
+        stamped = []
+        monkeypatch.setattr(
+            trial_experiment, 'stamp_stripe_customer',
+            lambda customer_id, a: stamped.append((customer_id, a)) or True)
+
+        billing._on_checkout_completed({
+            'id': 'cs_test_1',
+            'client_reference_id': uid,
+            'customer': 'cus_exp_1',
+            'subscription': 'sub_exp_1',
+        })
+
+        log = db.get_trial_experiment_log(uid)
+        assert log['card_collected_at'] is not None
+        assert log['trial_started_at'] is None
+        assert log['paid_at'] is None
+        assert stamped == [('cus_exp_1', arm)]
+        # Billing link still lands — experiment stamps must not break checkout.
+        assert db.get_user(uid)['stripe_customer_id'] == 'cus_exp_1'
+
+    def test_checkout_does_not_stamp_a_non_subject(self, tmp_path, monkeypatch):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db)
+        billing = self._use_db(monkeypatch, db)
+        stamped = []
+        monkeypatch.setattr(
+            trial_experiment, 'stamp_stripe_customer',
+            lambda *a, **k: stamped.append(a) or True)
+
+        billing._on_checkout_completed({
+            'id': 'cs_test_2',
+            'client_reference_id': uid,
+            'customer': 'cus_plain',
+            'subscription': 'sub_plain',
+        })
+
+        assert db.get_trial_experiment_log(uid) is None
+        assert stamped == []
+
+    def test_paid_at_only_on_trialing_to_active(self, tmp_path, monkeypatch):
+        db, uid, _arm = self._subject(tmp_path, stripe_customer_id='cus_pay')
+        billing = self._use_db(monkeypatch, db)
+
+        billing._on_subscription_updated(
+            {'id': 'sub_pay', 'customer': 'cus_pay', 'status': 'active'},
+            previous_attributes={'default_payment_method': 'pm_new'})
+        assert db.get_trial_experiment_log(uid)['paid_at'] is None
+
+        billing._on_subscription_updated(
+            {'id': 'sub_pay', 'customer': 'cus_pay', 'status': 'active'})
+        assert db.get_trial_experiment_log(uid)['paid_at'] is None
+
+        billing._on_subscription_updated(
+            {'id': 'sub_pay', 'customer': 'cus_pay', 'status': 'active'},
+            previous_attributes={'status': 'trialing'})
+        assert db.get_trial_experiment_log(uid)['paid_at'] is not None
+
+        # Once-only: a later conversion-shaped event cannot rewrite the clock.
+        first = db.get_trial_experiment_log(uid)['paid_at']
+        billing._on_subscription_updated(
+            {'id': 'sub_pay', 'customer': 'cus_pay', 'status': 'active'},
+            previous_attributes={'status': 'trialing'})
+        assert db.get_trial_experiment_log(uid)['paid_at'] == first
+
+    def test_cancel_stamps_canceled_at(self, tmp_path, monkeypatch):
+        db, uid, _arm = self._subject(tmp_path, stripe_customer_id='cus_cx')
+        billing = self._use_db(monkeypatch, db)
+        monkeypatch.setattr(billing, '_deactivate_household', lambda *a, **k: None)
+
+        billing._on_subscription_cancelled(
+            {'id': 'sub_cx', 'customer': 'cus_cx'})
+
+        assert db.get_trial_experiment_log(uid)['canceled_at'] is not None
+
+    def test_checkout_stamp_failure_does_not_break_the_link(
+            self, tmp_path, monkeypatch):
+        """A Stripe metadata hiccup must never undo the checkout link."""
+        db, uid, _arm = self._subject(tmp_path)
+        billing = self._use_db(monkeypatch, db)
+        monkeypatch.setattr(
+            trial_experiment, 'stamp_stripe_customer',
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError('stripe down')))
+
+        billing._on_checkout_completed({
+            'id': 'cs_test_3',
+            'client_reference_id': uid,
+            'customer': 'cus_ok',
+            'subscription': 'sub_ok',
+        })
+
+        assert db.get_user(uid)['stripe_customer_id'] == 'cus_ok'
