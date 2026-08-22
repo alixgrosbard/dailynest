@@ -4,10 +4,10 @@ Subjects who start a trial and then vanish (no card, no cancel webhook)
 were invisible. expired_at is that stamp. Landed in database.py's SQLite
 _init_db in the same change; this migration mirrors it into Postgres.
 
-See migrations/sql/0038_trial_experiment_expired.sql for the DDL.
+See migrations/sql/0039_trial_experiment_expired.sql for the DDL.
 
-Revision ID: 0038
-Revises: 0037
+Revision ID: 0039
+Revises: 0038
 Create Date: 2026-08-22 00:00:00.000000
 
 """
@@ -17,13 +17,13 @@ from typing import Sequence, Union
 from alembic import op
 
 
-revision: str = '0038'
-down_revision: Union[str, Sequence[str], None] = '0037'
+revision: str = '0039'
+down_revision: Union[str, Sequence[str], None] = '0038'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 _SQL_PATH = os.path.join(os.path.dirname(__file__), '..', 'sql',
-                         '0038_trial_experiment_expired.sql')
+                         '0039_trial_experiment_expired.sql')
 
 
 def _statements():

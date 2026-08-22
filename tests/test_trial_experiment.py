@@ -555,8 +555,8 @@ class TestWiring:
         mig = _read('migrations/versions/0037_trial_card_experiment.py')
         assert "revision: str = '0037'" in mig
         assert "down_revision: Union[str, Sequence[str], None] = '0036'" in mig
-        exp = _read('migrations/sql/0038_trial_experiment_expired.sql')
+        exp = _read('migrations/sql/0039_trial_experiment_expired.sql')
         assert 'expired_at' in exp
-        mig38 = _read('migrations/versions/0038_trial_experiment_expired.py')
-        assert "revision: str = '0038'" in mig38
-        assert "down_revision: Union[str, Sequence[str], None] = '0037'" in mig38
+        mig39 = _read('migrations/versions/0039_trial_experiment_expired.py')
+        assert "revision: str = '0039'" in mig39
+        assert "down_revision: Union[str, Sequence[str], None] = '0038'" in mig39
