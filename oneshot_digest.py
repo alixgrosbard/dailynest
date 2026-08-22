@@ -695,8 +695,7 @@ Rules:
    synagogue-wide event, and a task the parent does (volunteer shift,
    background check), is Family. Adult services, High Holidays, and
    congregation tickets stay Family or skip — never the child whose
-   nursery happens to share that building. Never guess a kid from weak
-   evidence; prefer 'Unknown' over a wrong name.
+   nursery happens to share that building. Never guess a kid from weak evidence; prefer 'Unknown' over a wrong name. A stated audience the kid does not fit (an age band like U18 or "10 & Under", a grade, a gender like "register your daughter") is never that kid, even if they do that sport: use 'Unknown' or 'Family'.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -1588,7 +1587,11 @@ CHECK_SEVERITY = {
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
     "                 including a grade or school that fits a different\n"
-    "                 registered kid, or a sibling swap.\n"
+    "                 registered kid, a sibling swap, an age band the kid\n"
+    "                 does not fit (a U18 team game on an elementary\n"
+    "                 schooler, '10 & Under' on a teen), or a gendered\n"
+    "                 program on the wrong child (a girls-only clinic /\n"
+    "                 'register your daughter' labelled with a boy).\n"
     "  duplicate    — two rows are the same real-world event or task.\n"
     "                 Name the one that should survive in `keep`.\n"
     "  marketing    — a retailer/promotion, not the family's own activity.\n"
@@ -1637,6 +1640,25 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                               'deadline': a.get('deadline')}
                              for i, a in enumerate(actions)],
         }
+        if rubric:
+            # The evidence for a wrong-kid call often lives OUTSIDE the
+            # title ("register your daughter" in the bullet; the age band
+            # in the source subject). Rubric mode carries both, truncated;
+            # the legacy payload stays byte-identical.
+            for row, src in zip(payload['events'], events):
+                desc = (src.get('description') or '').strip()
+                subj = (src.get('source_subject') or '').strip()
+                if desc:
+                    row['description'] = desc[:120]
+                if subj:
+                    row['source_subject'] = subj[:80]
+            for row, src in zip(payload['action_items'], actions):
+                desc = (src.get('description') or '').strip()
+                subj = (src.get('source_subject') or '').strip()
+                if desc:
+                    row['description'] = desc[:120]
+                if subj:
+                    row['source_subject'] = subj[:80]
         if not rubric:
             payload['events'] = [
                 {k: v for k, v in e.items() if k != 'idx'}
@@ -2505,6 +2527,28 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
                       f'title={c.get("title")!r}')
     except Exception as e:
         print(f'[oneshot] grade-level veto skipped (non-fatal): {e}')
+    try:
+        from claude_parser import _audience_fit_veto_enabled
+        if _audience_fit_veto_enabled():
+            from attribution_rules import apply_audience_fit_veto
+            lookup = {}
+            for em in emails or []:
+                if not isinstance(em, dict):
+                    continue
+                gid = str(em.get('gmail_id') or em.get('id') or '')
+                if gid:
+                    lookup[gid] = {
+                        'subject': em.get('subject') or '',
+                        'body': (em.get('body') or em.get('snippet') or ''),
+                    }
+            blanked, _details = apply_audience_fit_veto(
+                parsed, kids, source_lookup=lookup or None,
+                user_label=user_email)
+            if blanked:
+                print(f'[oneshot] audience-fit veto: {blanked} unevidenced '
+                      f'kid pill(s) blanked')
+    except Exception as e:
+        print(f'[oneshot] audience-fit veto skipped (non-fatal): {e}')
     try:
         from attribution_rules import route_early_childhood
         route_early_childhood(parsed.get('events') or [], kids, item_kind='event')

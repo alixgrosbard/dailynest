@@ -1072,6 +1072,63 @@ def _fd_verify_kid_evidence(item, children, evidence, to):
         return None
 
 
+def _fd_relabel_twin_copies(db, user_id, parsed_data, kind, src_item, src_pid,
+                            to):
+    """Propagate a verified reattribution to every OTHER in-memory copy of
+    the same claim: same normalized title AND same current kid label as the
+    matched row (a same-titled row with a DIFFERENT kid is a different claim
+    and is never touched). Also updates each copy's own persisted row when it
+    carries an id, so the DB agrees with the letter. Never raises."""
+    try:
+        want_title = _fd_norm_title(_fd_row_title(src_item, kind))
+        if not want_title:
+            return 0
+        want_kid = ((src_item or {}).get('child')
+                    or (src_item or {}).get('child_name') or '').strip().lower()
+        if kind == 'event':
+            pools = (('events', 'event_id', 'pending_events', 'event_id'),
+                     ('coming_up', 'event_id', 'pending_events', 'event_id'))
+        else:
+            pools = (('action_items', '_action_id', 'action_items', 'item_id'),
+                     ('items_to_bring', '_action_id', 'action_items',
+                      'item_id'))
+        changed = 0
+        for key, idfield, table, idcol in pools:
+            for it in ((parsed_data or {}).get(key) or []):
+                if not isinstance(it, dict) or it is src_item:
+                    continue
+                if _fd_norm_title(_fd_row_title(it, kind)) != want_title:
+                    continue
+                have_kid = (it.get('child') or it.get('child_name')
+                            or '').strip().lower()
+                if have_kid != want_kid:
+                    continue
+                it['child'] = to
+                if 'child_name' in it:
+                    it['child_name'] = to
+                twin_pid = (it.get(idfield) or '').strip() if isinstance(
+                    it.get(idfield), str) else (it.get(idfield) or '')
+                if twin_pid and twin_pid != src_pid:
+                    try:
+                        with db._connection() as conn:
+                            conn.execute(
+                                f'UPDATE {table} SET child_name = ? '
+                                f'WHERE {idcol} = ? AND user_id = ?',
+                                (to, twin_pid, user_id))
+                            conn.commit()
+                    except Exception as _tw_e:
+                        print(f'[first-digest-ai] twin DB relabel failed '
+                              f'(non-fatal): {_tw_e}')
+                changed += 1
+        if changed:
+            print(f'[first-digest-ai] relabel propagated to {changed} '
+                  f'same-title twin copy(ies) of {want_title[:40]!r}')
+        return changed
+    except Exception as e:
+        print(f'[first-digest-ai] twin relabel skipped (non-fatal): {e}')
+        return 0
+
+
 def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                              children=None, user_email=''):
     """Apply the ALLOWED dispositions from a first-digest review to the
@@ -1175,6 +1232,17 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                         f'WHERE {idcol} = ? AND user_id = ?',
                         (to, pid, user_id))
                     conn.commit()
+                # A FIX MUST STICK (Sat 2026-08-22 QA): the same real-world
+                # row can sit in TWO in-memory pools (a model 'events' copy
+                # and a store-loaded 'coming_up' copy). Relabeling only the
+                # matched copy let the render's dedup pick the UNFIXED twin
+                # as survivor, and the letter shipped with the exact wrong
+                # kids the review had already corrected. Land the relabel on
+                # every same-title copy that carries the SAME kid label (the
+                # same claim) — a same-titled row with a different kid is a
+                # different claim and is never touched.
+                _fd_relabel_twin_copies(db, user_id, parsed_data, kind,
+                                        lst[idx], pid, to)
                 lst[idx]['child'] = to
             applied.append({
                 'action': (action if action == 'hide'

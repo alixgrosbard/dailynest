@@ -2998,6 +2998,340 @@ def count_invented_name_attributions(parsed_data, known_children,
         return 0
 
 
+# ================== AUDIENCE-FIT veto (2026-08-22) ============================
+# Anchor cases (Sat 2026-08-22 QA sample, four households, two engines):
+#   - a U18 club-soccer game tagged on a 3rd grader (age band vs grade),
+#   - a kindergartner's take-home folder tagged on his middle-school brothers
+#     (source email personalized to a DIFFERENT registered kid),
+#   - a girls-only "register your daughter" hockey clinic tagged on a boy
+#     (gender-scoped recruitment with no evidence for the tagged kid).
+# All three are one class: a SPECIFIC-kid pill whose kid the source email never
+# named, on an item whose own text carries audience evidence AGAINST that kid.
+# The grade-level veto (above) covers school program levels; this covers the
+# rest of the audience vocabulary (U-ages, "N & Under", birth years, age
+# ranges, gendered recruitment) plus the sibling-personalization contradiction.
+#
+# THE ACTION IS BLANK, NEVER A GUESS (founder: "Kid name only if we are sure —
+# otherwise blank"; same landing as the clue-attribution door-blank and the
+# check rubric's wrong_kid relabel). The row ALWAYS survives — this pass can
+# never hide content, only remove an unevidenced name from its pill. A kid who
+# IS named in the source is never touched (faithful extraction wins, same
+# gate as the grade-level veto's invented-personalization check).
+#
+# Pure/deterministic — reads NO env (callers own the AUDIENCE_FIT_VETO flag).
+# Fail-open: any exception leaves parsed_data untouched.
+
+# U-ages: "U18", "U-12", "U9". Word-bounded so "U18" in a team name matches
+# but "U1855" or a course code "MUS-U182" does not.
+_AUD_U_AGE_RE = re.compile(r'\bU-?(\d{1,2})\b')
+# "10 & Under", "12 and under".
+_AUD_N_UNDER_RE = re.compile(r'\b(\d{1,2})\s*(?:&|and)\s*under\b', re.IGNORECASE)
+# Explicit age ranges: "Ages 6-10", "ages 15 to 18", "6-10 yrs" / "6-10 years".
+_AUD_AGES_RANGE_RE = re.compile(
+    r'\bages?\s*:?\s*(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\b'
+    r'|\b(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*(?:yrs?|years?)\b',
+    re.IGNORECASE)
+# FOUR-DIGIT birth-year pairs / singles in a team-code frame: "2008/2009 Boys",
+# "born 2016". Two-digit codes like "17/18B" are deliberately NOT parsed —
+# "17/18" is ambiguous between birth years 2017/18 (a 8-9yo team) and ages
+# 17/18 (a U18 team), and a wrong read here would CREATE the wrong-kid class
+# this pass exists to remove.
+_AUD_BIRTHYEAR_RE = re.compile(
+    r'\b(20[0-3]\d)\s*/\s*(20[0-3]\d)\b|\bborn\s+(20[0-3]\d)\b')
+
+# Gender-scoped RECRUITMENT: a second-person gendered ask, or a gender word
+# next to a recruitment cue. Deliberately NOT a bare \bgirls?\b match — an
+# enrolled Girl Scouts / girls-team newsletter for a correctly-bound kid must
+# not lose its pill. Recruitment is the tell: "register", "sign up", "try",
+# "tryout", "clinic", "learn to play", "free".
+_AUD_GENDER_ASK_RE = re.compile(
+    r'\byour\s+(?:daughter|son)s?\b', re.IGNORECASE)
+_AUD_GENDER_WORD_RE = re.compile(
+    r'\b(?:girls?|boys?|all-girls|all-boys|girls?-only|boys?-only)\b',
+    re.IGNORECASE)
+_AUD_RECRUIT_CUE_RE = re.compile(
+    r'\b(?:register|registration|sign\s*-?\s*up|signup|try\s*-?\s*outs?|'
+    r'tryouts?|clinic|learn\s+to\s+play|try\s+.{0,24}\bfor\s+free)\b',
+    re.IGNORECASE)
+
+
+def _audience_age_band(text):
+    """(lo, hi) approximate PLAYER-AGE band the text states, or None.
+
+    Conservative by design: only unambiguous vocabulary parses. U<N> reads as
+    roughly the two years under the cap (N-2..N) — that is how club sports
+    actually roster a U-team; reading it as 0..N would make U18 'fit' a
+    kindergartner and the veto could never fire on the anchor case."""
+    t = text or ''
+    m = _AUD_U_AGE_RE.search(t)
+    if m:
+        n = int(m.group(1))
+        if 4 <= n <= 19:
+            return (max(n - 2, 3), n)
+    m = _AUD_N_UNDER_RE.search(t)
+    if m:
+        n = int(m.group(1))
+        if 4 <= n <= 19:
+            return (3, n)
+    m = _AUD_AGES_RANGE_RE.search(t)
+    if m:
+        lo, hi = (m.group(1), m.group(2)) if m.group(1) else (m.group(3),
+                                                              m.group(4))
+        lo, hi = int(lo), int(hi)
+        if lo > hi:
+            lo, hi = hi, lo
+        if 0 <= lo <= 19 and 0 <= hi <= 19:
+            return (lo, hi)
+    m = _AUD_BIRTHYEAR_RE.search(t)
+    if m:
+        years = [int(y) for y in m.groups() if y]
+        try:
+            from datetime import datetime as _dt
+            now_year = _dt.now().year
+        except Exception:
+            return None
+        ages = [now_year - y for y in years]
+        lo, hi = min(ages) - 1, max(ages)
+        if 0 <= lo <= 19 and 0 <= hi <= 19:
+            return (lo, hi)
+    return None
+
+
+def _kid_age_window(rank):
+    """Approximate US age window for a grade rank (kid_grade_rank scale).
+    Generous on purpose: K (0) -> 4..7, grade 3 -> 7..10, grade 12 -> 16..19.
+    The veto fires only when the stated band and this window are DISJOINT
+    with daylight between them, so an off-by-one grade can never blank."""
+    if not isinstance(rank, int):
+        return None
+    return (rank + 4, rank + 7)
+
+
+def _band_contradicts_rank(band, rank):
+    """True when the stated audience band and the kid's grade-age window are
+    disjoint by MORE than one year on either side. A one-year gap is treated
+    as compatible (redshirted kids, season-age cutoffs, rising grades)."""
+    win = _kid_age_window(rank)
+    if band is None or win is None:
+        return False
+    return (band[0] > win[1] + 1) or (band[1] < win[0] - 1)
+
+
+def _gendered_recruitment(text):
+    """True when the item's own text is a gender-scoped recruitment ask."""
+    t = text or ''
+    if _AUD_GENDER_ASK_RE.search(t):
+        return True
+    return bool(_AUD_GENDER_WORD_RE.search(t)
+                and _AUD_RECRUIT_CUE_RE.search(t))
+
+
+def strip_invented_name_to_neutral(title, from_first):
+    """Neutral-strip an INVENTED kid name from a composed title when the pill
+    is being BLANKED (no to-kid exists to swap in): "Joshua's Thunder United
+    U18 Game" -> "Thunder United U18 Game"; "Joshua -- U18 Game" -> "U18
+    Game". Same honorific guard as swap_invented_name_in_title (St. John is a
+    place). Caller guarantees the name was proven absent from the source.
+    Returns the original on any error or no occurrence."""
+    try:
+        if not title or not from_first:
+            return title
+        ff = re.escape(from_first.lower())
+        out = title
+        # Leading "Kid -- " / "Kid: " / "Kid, " render-noise prefix.
+        out = re.sub(r'^\s*' + ff + r'\s*(?:--|—|–|:|,)\s+', '', out,
+                     flags=re.IGNORECASE)
+        # Possessive "Kid's X" -> "X" (drop a following "the" duplication).
+        def _poss(m):
+            if _honorific_framed(m.string, m.start()):
+                return m.group(0)
+            return ''
+        out = re.sub(r'\b' + ff + r"(?:'s|’s)\s+", _poss, out,
+                     flags=re.IGNORECASE)
+        # Bare "Kid, " / ", Kid" list mentions.
+        def _bare(m):
+            if _honorific_framed(m.string, m.start()):
+                return m.group(0)
+            return ''
+        out = re.sub(r'\b' + ff + r'\s*,\s*|,\s*\b' + ff + r'\b', _bare, out,
+                     flags=re.IGNORECASE)
+        out = re.sub(r'\s{2,}', ' ', out).strip(' ,;-')
+        # Never return an empty or fragmentary title.
+        if len(out) >= 4:
+            return out
+        return title
+    except Exception:
+        return title
+
+
+def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
+                            user_label=''):
+    """AUDIENCE-FIT veto (default-OFF; callers own the AUDIENCE_FIT_VETO
+    flag). See the section comment above for the class and anchors.
+
+    For each item tagged to REGISTERED kid(s) (single or comma-joined), where
+    NONE of the tagged kids' first names appear in the item's source email
+    (subject+body — the invented-personalization gate every veto here uses),
+    BLANK the pill when any of:
+
+      (1) AGE BAND: the item's own text or the source SUBJECT states an age
+          band (U18, "10 & Under", "Ages 6-10", 4-digit birth years) that
+          contradicts EVERY tagged kid's grade-age window by more than a
+          year. Two-digit team codes ("17/18B") are deliberately unparsed —
+          ambiguous between birth years and ages.
+      (2) GENDERED RECRUITMENT: the item's own text is a gender-scoped ask
+          ("register your daughter", girls-only clinic sign-up). The roster
+          has no gender field, so a pill on gendered recruitment is only ever
+          evidence-backed when the source names the kid — which gate (0)
+          already checked.
+      (3) SIBLING PERSONALIZATION: the source email names EXACTLY ONE
+          registered kid and it is not a tagged kid — the email was
+          personalized to a different child, so the tag was a guess.
+
+    Rows a human wrote (kid_write_source='user'), conserved/store-floor rows
+    (`_conserved` / `_from_store`), and generic tags (Family/Unknown/blank)
+    are never touched. On a blank, an invented name embedded in the title is
+    neutral-stripped so the text agrees with the missing pill.
+
+    Returns (blanked, details) where details is a list of
+    {title, tagged, reason} for logging/QA. Pure/deterministic — reads NO
+    env. Fail-open: any exception leaves parsed_data untouched."""
+    details = []
+    try:
+        first_names = _registered_first_names(known_children)
+        if not first_names:
+            return 0, details
+        reg_lowers = {lf for lf, _ in first_names
+                      if not isinstance(lf, _NickAlias)}
+
+        # rank per registered first name (for the age-band contradiction).
+        rank_by_first = {}
+        try:
+            from grade_utils import kid_grade_rank
+            for c in (known_children or []):
+                full = str((c.get('name') if isinstance(c, dict) else c)
+                           or '').strip()
+                if not full:
+                    continue
+                low = full.split()[0].lower()
+                raw = None
+                if isinstance(c, dict):
+                    raw = c.get('current_grade')
+                    if raw in (None, ''):
+                        raw = c.get('grade')
+                if low not in rank_by_first:
+                    rank_by_first[low] = kid_grade_rank(raw)
+        except Exception:
+            rank_by_first = {}
+
+        def _src_text(it):
+            gid = (it.get('gmail_id') or it.get('source_email_id')
+                   or '').strip()
+            rec = None
+            if source_lookup and gid:
+                rec = (source_lookup(gid) if callable(source_lookup)
+                       else source_lookup.get(gid))
+            if rec:
+                return (str(rec.get('subject') or ''),
+                        str(rec.get('body') or ''))
+            subj = (it.get('source_subject_full')
+                    or it.get('source_subject') or '')
+            return (str(subj), '')
+
+        blanked = 0
+        for key in ('events', 'action_items', 'items_to_bring',
+                    'schedule_changes', 'coming_up'):
+            items = (parsed_data.get(key)
+                     if isinstance(parsed_data, dict) else None)
+            if not items:
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                # A human's own label and saved store rows are off-limits.
+                if (it.get('kid_write_source') == 'user'
+                        or it.get('_conserved') or it.get('_from_store')):
+                    continue
+                field = ('child' if ('child' in it
+                                     and 'child_name' not in it)
+                         else 'child_name')
+                cur = (it.get(field) or '').strip()
+                cur_kids = [k.strip() for k in cur.split(',') if k.strip()]
+                if not cur_kids:
+                    continue
+                low_kids = [k.lower().split()[0] for k in cur_kids]
+                if any(lk in ('family', 'unknown', 'both', 'all',
+                              'everyone', 'household') for lk in low_kids):
+                    continue  # generic tags are out of scope
+                if not all(lk in reg_lowers for lk in low_kids):
+                    continue  # unregistered tag -> other passes own it
+
+                # GATE 0 — invented personalization: every tagged kid must be
+                # ABSENT from the source. A named kid is faithful extraction.
+                subject, body = _src_text(it)
+                src_blob = f"{subject} {body}"
+                tagged_regs = [(l, d) for l, d in first_names
+                               if not isinstance(l, _NickAlias)
+                               and l in low_kids]
+                if _registered_names_in_text(src_blob, tagged_regs):
+                    continue
+
+                item_text = ' '.join(
+                    str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
+
+                reason = None
+                # (1) age band vs every tagged kid's grade-age window.
+                band = _audience_age_band(f"{item_text} {subject}")
+                if band is not None:
+                    ranks = [rank_by_first.get(lk) for lk in low_kids]
+                    if ranks and all(isinstance(r, int) for r in ranks) and \
+                            all(_band_contradicts_rank(band, r)
+                                for r in ranks):
+                        reason = f'age_band_{band[0]}_{band[1]}'
+                # (2) gender-scoped recruitment in the item's own text.
+                if reason is None and _gendered_recruitment(item_text):
+                    reason = 'gendered_recruitment'
+                # (3) the source is personalized to exactly one OTHER kid.
+                if reason is None:
+                    named = _registered_names_in_text(src_blob, [
+                        (l, d) for l, d in first_names
+                        if not isinstance(l, _NickAlias)])
+                    if len(named) == 1 and \
+                            named[0].lower() not in low_kids:
+                        reason = f'sibling_personalization:{named[0]}'
+                if reason is None:
+                    continue
+
+                # BLANK the pill; neutral-strip invented names in the title.
+                title_field = ('title' if 'title' in it else
+                               'task' if 'task' in it else
+                               'change' if 'change' in it else
+                               'item' if 'item' in it else None)
+                if title_field:
+                    new_title = it.get(title_field) or ''
+                    for k in cur_kids:
+                        new_title = strip_invented_name_to_neutral(
+                            new_title, k.split()[0])
+                    if new_title and new_title != it.get(title_field):
+                        it[title_field] = new_title
+                it[field] = ''
+                if field == 'child_name' and 'child' in it:
+                    it['child'] = ''
+                it['_routing_source'] = 'audience_fit_blank'
+                it['_audience_fit_reason'] = reason
+                blanked += 1
+                title40 = (it.get('title') or it.get('task')
+                           or it.get('change') or it.get('item') or '')[:40]
+                details.append({'title': title40, 'tagged': cur,
+                                'reason': reason})
+                print(f"[audience-fit] user={user_label} BLANK "
+                      f"tagged={cur!r} reason={reason} title40={title40!r}")
+        return blanked, details
+    except Exception as _e:
+        print(f"[audience-fit] veto skipped (non-fatal): {_e}")
+        return 0, details
+
+
 # ============= PILL_EVIDENCE_BAR — attribution evidence stamping ==============
 # Founder policy (2026-07-08): "A pill is a claim requiring evidence. A mom
 # knows which kids go to Riverdale school. We don't need to guess if not totally

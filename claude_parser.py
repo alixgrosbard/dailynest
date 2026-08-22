@@ -1310,6 +1310,23 @@ def _grade_level_attribution_veto_enabled() -> bool:
     return env_flag('GRADE_LEVEL_ATTRIBUTION_VETO', default_on=False)
 
 
+def _audience_fit_veto_enabled() -> bool:
+    """Default-OFF flag (AUDIENCE_FIT_VETO). On = a post-extraction pass
+    BLANKS a specific-kid pill when the tagged kid is absent from the source
+    email AND the item carries audience evidence against the tag: an age band
+    (U18 / "10 & Under" / birth years) that contradicts the kid's grade-age,
+    gender-scoped recruitment ("register your daughter"), or a source
+    personalized to exactly one DIFFERENT registered kid. Blank, never a
+    guess — the row always survives. Anchors: the Sat 2026-08-22 QA sample
+    (a U18 game on a 3rd grader; a kindergartner's take-home folder on his
+    brothers; a girls-only clinic on a boy). Same shape as the grade-level
+    veto above; shared with the Digest 2.0 engine. Read at call time. OFF =
+    byte-identical. Sunset: retire (make unconditional) once ON two clean
+    weeks with no correct-pill loss reported."""
+    from user_config import env_flag
+    return env_flag('AUDIENCE_FIT_VETO', default_on=False)
+
+
 _STOPWORDS_TWIN = frozenset(
     'a an the for to of in on at with and or your our my his her their child '
     'kid please bring send pack wear dress remember camp school'.split())
@@ -6428,6 +6445,36 @@ class ClaudeParser:
                               f"word(s) rewritten to absolute dates")
             except Exception as _rd_e:
                 print(f"[parser] relative-day skipped (non-fatal): {_rd_e}")
+
+            # AUDIENCE-FIT VETO (default-OFF, AUDIENCE_FIT_VETO). Blank a
+            # specific-kid pill the source never named when the item's own
+            # audience evidence contradicts it: an age band (U18 / "10 &
+            # Under" / birth years) off the kid's grade-age, gender-scoped
+            # recruitment ("register your daughter"), or a source
+            # personalized to exactly one different registered kid. Blank,
+            # never a guess — the row always survives. Runs BEFORE the
+            # invented-name counter so a corrected row isn't counted.
+            # Fail-open.
+            try:
+                if _audience_fit_veto_enabled():
+                    from attribution_rules import apply_audience_fit_veto
+                    _af_lookup = {}
+                    for _e in (emails or []):
+                        _gid = str(_e.get('id') or '')
+                        if _gid:
+                            _af_lookup[_gid] = {
+                                'subject': _e.get('subject') or '',
+                                'body': (_e.get('body') or _e.get('snippet') or ''),
+                            }
+                    _af_blanked, _af_details = apply_audience_fit_veto(
+                        all_results, self.known_children or [],
+                        source_lookup=_af_lookup,
+                        user_label=(self.user_email or self.user_id or ''))
+                    if _af_blanked:
+                        print(f"[audience-fit] {_af_blanked} unevidenced kid "
+                              f"pill(s) blanked (audience contradiction)")
+            except Exception as _af_e:
+                print(f"[audience-fit] veto skipped (non-fatal): {_af_e}")
 
             # SHADOW telemetry (log-only, NO flag, NO render effect): count items
             # whose attributed kid's first name appears NOWHERE in the source

@@ -339,7 +339,12 @@ _APPT_LABELS = [
                 re.I), "doctor's appointment"),
     (re.compile(r'\beye exam|vision (?:screening|exam)\b', re.I), 'eye exam'),
     (re.compile(r'\bcheck-?up|checkup\b', re.I), 'checkup'),
-    (re.compile(r'\b(evaluation|assessment)\b', re.I), 'evaluation'),
+    # Echo the row's OWN word (Sat 2026-08-22 QA): a "letter study
+    # assessment" row worded as "evaluation" in the subject made the parent
+    # search the body for an evaluation that is not there. The subject must
+    # use a word findable in the row it names.
+    (re.compile(r'\bevaluation\b', re.I), 'evaluation'),
+    (re.compile(r'\bassessment\b', re.I), 'assessment'),
 ]
 
 
