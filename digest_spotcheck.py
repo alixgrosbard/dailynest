@@ -110,7 +110,7 @@ Catch everything in this list - every one of these is a real error that reached 
 5. Marketing leaks - retail promotions (the Sunglass Hut / Five Below class), store sales, anything commercial presented as a kid item. Hide.
 6. Adult-only events - galas, parents' nights out, PTA socials, fundraiser dinners with no kid involvement. Hide.
 7. Duplicates - the same event or task appearing twice, even with slightly different wording. Hide the redundant copy, keep the more complete one.
-8. Anything else embarrassing or confusing as a first impression - garbled or truncated rows, a digest that says the day is clear when the profiles promise real activity, dates rendered in the past.
+8. Anything else embarrassing or confusing as a first impression - garbled or truncated rows, a digest that says the day is clear when the profiles promise real activity. Dates from the last 30 days on a FIRST digest are intended (the letter looks back); do not hide an item only because its date has passed. Do not hide a sports physical, attendance policy, permission slip, measles/exposure alert, or a form from a school on file. Duplicate copies: hide extras, keep one.
 
 For each problem, return a finding with a proposed disposition:
 - action "hide": the item should not appear at all (marketing, adult-only, wrong-campus with no matching kid, the redundant copy of a duplicate). Hidden items are recoverable, never deleted.
@@ -161,6 +161,7 @@ _LOOK_AND_FIX_ADDENDUM = """
 LOOK AND FIX. Change the email. Do not just write a note.
 Each inventory line has a number like #7. To take a row out, set action "hide" and "line": 7. That is how you remove a duplicate newsletter or a paragraph that is not a real task. Hidden rows are recoverable, never deleted.
 - newsletter prose (guidance, not something to do or attend) → hide that line
+- a sports physical, attendance policy, permission slip, measles/exposure alert, or a form from a school on file is a real to-do even if it arrived in a weekly update — do not hide it. Duplicate copies: hide extras, keep one
 - the same real-world item twice → hide the extra line (cite its #). Never hide every copy of the same real event — leave one.
 The opening is not a row. If it says relax / quiet / enjoy the downtime over money due today, do NOT hold. Code will take that sentence out and send.
 action "hold": ONLY for a serious problem you cannot fix by hiding a line — something that would be wrong to send even after hides (the briefing is for the wrong family). Nobody is waiting to release a parked email. A hold just waits and sends the same letter.

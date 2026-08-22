@@ -15761,6 +15761,68 @@ class DigestSender:
         e = (ev.get('end_date') or '')[:10]
         return not (e and e >= today_str)
 
+    def _v2_first_lookback_floor(self, today_str):
+        """First-briefing lookback starts this many days before today.
+        Same 30-day window the banner already promises. None on a bad
+        date so the caller keeps nothing extra (fail-closed)."""
+        try:
+            d = datetime.strptime((today_str or '')[:10], '%Y-%m-%d')
+            return (d - timedelta(days=DIGEST_RENDER_HORIZON_DAYS)
+                    ).strftime('%Y-%m-%d')
+        except Exception:
+            return None
+
+    def _v2_in_first_lookback_window(self, date_str, today_str):
+        """True when date is before today and inside the last 30 days."""
+        d = (date_str or '')[:10]
+        t = (today_str or '')[:10]
+        if not d or not t or d >= t:
+            return False
+        floor = self._v2_first_lookback_floor(t)
+        if not floor:
+            return False
+        return d >= floor
+
+    def _v2_keep_first_lookback(self, date_str, today_str):
+        """First digest is the exception to 'never recap the past'.
+        Daily letters still drop yesterday. Fail-closed on any error."""
+        try:
+            if not self._is_first_ever_digest():
+                return False
+            return self._v2_in_first_lookback_window(date_str, today_str)
+        except Exception as e:
+            print(f"[first-briefing] lookback gate skipped (non-fatal): {e}")
+            return False
+
+    def _v2_first_lookback_section_html(self) -> str:
+        """Eyebrow 'Recently' + last-30-day past rows. Empty on later
+        digests, on a true empty first day, and on any render error.
+        Does not revive the retired 'Earlier today' recap."""
+        try:
+            if not self._is_first_ever_digest():
+                return ''
+            events = list(getattr(self, '_v2_first_lookback_events', None) or [])
+            actions = list(getattr(self, '_v2_first_lookback_actions', None) or [])
+            if not events and not actions:
+                return ''
+            prev = getattr(self, '_v2_active_section_label', None)
+            self._v2_active_section_label = None
+            try:
+                rows = self._v2_render_sorted_rows(actions, events)
+            finally:
+                self._v2_active_section_label = prev
+            if not rows:
+                return ''
+            return (
+                self._v2_eyebrow('Recently')
+                + '<table role="presentation" cellpadding="0" cellspacing="0" '
+                + 'border="0" style="width:100%;border-collapse:collapse;">'
+                + f'{rows}</table>'
+            )
+        except Exception as e:
+            print(f"[first-briefing] lookback section skipped (non-fatal): {e}")
+            return ''
+
     @staticmethod
     def _v2_compute_week_boundary(today, is_sunday_week_ahead):
         """Return (start_of_week, end_of_week) for the section split.
@@ -15891,6 +15953,10 @@ class DigestSender:
         # server "today" was already tomorrow in user terms).
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
+        # First-digest 30-day lookback. Reset here so a standalone bucket
+        # call (admin preview, tests) cannot leak yesterday's rows into
+        # a later render. Actions are filled later in _generate_html_v2.
+        self._v2_first_lookback_events = []
 
         def _has_passed_today(date_field: str) -> bool:
             """True if the item is dated today AND has a specific time
@@ -16516,6 +16582,11 @@ class DigestSender:
         for ev in events_for_render:
             ev_date = (ev.get('date') or '')[:10]
             if self._event_is_fully_past(ev, today_str):
+                # Daily letters drop the past. The first briefing promised
+                # a 30-day lookback; park those rows for the Recently
+                # section instead of swallowing them (jmorrow 2026-08-22).
+                if self._v2_keep_first_lookback(ev_date, today_str):
+                    self._v2_first_lookback_events.append(ev)
                 continue
             if ev_date and ev_date > _horizon_30:
                 continue
@@ -23228,6 +23299,8 @@ class DigestSender:
         # True only after the count is computed, so a subject built without a
         # prior HTML render falls back to DROPPING the count (never guessing).
         self._v2_rendered_op_rows = []
+        self._v2_first_lookback_events = []
+        self._v2_first_lookback_actions = []
         # Parallel to _v2_rendered_op_rows: the (kind, item_dict) of every
         # operational row emitted this render. Feeds the HIDE_AUTHORITY_ENABLED
         # preheader + subject-lead survivor screens (read only when that flag is
@@ -23503,8 +23576,15 @@ class DigestSender:
         if _past_a:
             _past_ids = {id(a) for a in _past_a}
             rest_actions = [a for a in rest_actions if id(a) not in _past_ids]
+            lookback_a = [
+                a for a in _past_a
+                if self._v2_keep_first_lookback(
+                    (a.get('deadline') or '')[:10], today_str)
+            ]
+            self._v2_first_lookback_actions = lookback_a
             print(f"[v2 past-filter] excluded {len(_past_a)} past-dated "
-                  f"to-do(s) from render (today={today_str})")
+                  f"to-do(s) from render (today={today_str}"
+                  f"{', lookback=' + str(len(lookback_a)) if lookback_a else ''})")
         # An IN-PROGRESS multi-day range (start < today <= end_date) survived
         # _v2_bucket_items by design, but matched none of the v3 sub-buckets
         # (not today / not tomorrow / not after-tomorrow) and rendered
@@ -23690,14 +23770,20 @@ class DigestSender:
         # Defect 5 belt (2026-06-11): whatever path injected it, a fully-past
         # event never renders under Coming Up. Reads date OR the store's
         # start_time; in-progress ranges (end >= today) keep rendering.
-        # Render filter only — never destructive.
-        coming_up_capped = [
-            e for e in coming_up_capped
-            if not self._event_is_fully_past(
-                {'date': (e.get('date') or e.get('start_time') or ''),
-                 'end_date': (e.get('end_date') or e.get('end_time') or '')},
-                today_str)
-        ]
+        # Render filter only — never destructive. First digest: last-30-day
+        # past rows move to Recently instead of vanishing.
+        _cu_kept = []
+        for e in coming_up_capped:
+            _cu_date = (e.get('date') or e.get('start_time') or '')
+            if self._event_is_fully_past(
+                    {'date': _cu_date,
+                     'end_date': (e.get('end_date') or e.get('end_time') or '')},
+                    today_str):
+                if self._v2_keep_first_lookback(_cu_date, today_str):
+                    self._v2_first_lookback_events.append(e)
+                continue
+            _cu_kept.append(e)
+        coming_up_capped = _cu_kept
 
         # Retired 2026-06-05 (founder: "No one will click on that"). The "+N more
         # on your family timeline" overflow link is gone; items are either shown or
@@ -24141,6 +24227,10 @@ class DigestSender:
             and v3_state not in (None, DIGEST_STATE_LEGACY)
         )
 
+        # First-briefing lookback: render once so v3 and the legacy
+        # fallback share the same HTML and we don't double-count rows.
+        lookback_html = self._v2_first_lookback_section_html()
+
         # Snapshot the section list so we can restore it cleanly if the
         # v3 branch raises mid-render (avoids double-rendering when the
         # legacy fallback runs after a partial v3 attempt).
@@ -24328,6 +24418,8 @@ class DigestSender:
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{v3_tomorrow_rows}</table>'
                 )
+            if lookback_html:
+                sections.append(lookback_html)
 
             # Coming up this week — ALWAYS means day-after-tomorrow
             # through end of week. No more triple meaning. Per-row
@@ -24428,6 +24520,8 @@ class DigestSender:
                     f'<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
                     f'style="width:100%;border-collapse:collapse;">{today_rows_html}</table>'
                 )
+            if lookback_html:
+                sections.append(lookback_html)
             if rest_html:
                 # Re-render with the tier-3 sink so the budget pass holds the
                 # EXACT row strings that ship (a failed v3 attempt may have
@@ -24915,7 +25009,9 @@ class DigestSender:
         proof_line_html = ''
         try:
             _has_items = bool(schedule_changes or actions or this_week
-                              or coming_up)
+                              or coming_up
+                              or getattr(self, '_v2_first_lookback_events', None)
+                              or getattr(self, '_v2_first_lookback_actions', None))
             proof_line_html = self._v2_proof_line_html(
                 email_count, has_items=_has_items,
                 need_you_count=len(actions or []))

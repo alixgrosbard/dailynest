@@ -807,6 +807,57 @@ def _fd_row_title(it, kind):
     return (it.get('title') or it.get('task') or '')
 
 
+_FD_SCHOOL_INITIAL_STOP = frozenset({
+    'of', 'the', 'and', 'at', 'for', 'in', 'a', 'an', 'de', 'la',
+})
+
+
+def _fd_school_initials(school):
+    """Gray Middle School -> GMS. Empty when there aren't two real words."""
+    words = re.findall(r'[A-Za-z]+', school or '')
+    parts = [w[0] for w in words if w.lower() not in _FD_SCHOOL_INITIAL_STOP]
+    if len(parts) < 2:
+        return ''
+    return ''.join(parts).upper()
+
+
+def _fd_school_logistics_class(item, children, kind='action'):
+    """Keep-class for a first-digest school form, or None.
+
+    Returns (key, dedupe). dedupe True means keep the first copy of this
+    class and allow later hides (sports physical / attendance). dedupe
+    False means skip every hide (measles, first day of art, a form that
+    names a school on file). Marketing never matches."""
+    title = _fd_row_title(item, kind)
+    text = (title or '').lower()
+    if not text.strip():
+        return None
+    if 'sports physical' in text or re.search(r'\bphysical to\b', text):
+        return ('sports_physical', True)
+    if 'attendance policy' in text:
+        return ('attendance_policy', True)
+    if 'permission slip' in text:
+        return ('permission_slip', True)
+    if 'measles' in text or 'exposure alert' in text:
+        return ('measles', False)
+    if (re.search(r'\bfirst day of\b', text)
+            and re.search(r'\b(art|school|camp|class|pre-?k|kindergarten)\b',
+                          text)):
+        return ('first_day', False)
+    for c in children or []:
+        try:
+            school = ((c or {}).get('school') or '').strip()
+        except Exception:
+            continue
+        if len(school) >= 3 and school.lower() in text:
+            return ('school_named', False)
+        initials = _fd_school_initials(school)
+        if len(initials) >= 2 and re.search(
+                r'\b' + re.escape(initials) + r'\b', title or '', re.I):
+            return ('school_named', False)
+    return None
+
+
 def _fd_find_by_line(parsed_data, line):
     """Locate the in-memory item stamped `_fd_line=N` during the
     numbered inventory. Returns (list, index, persisted_id, kind) or
@@ -1102,6 +1153,7 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
     applied, leftover = [], []
     look = ai_review_replaces_hold_enabled()
     hidden_titles = set()
+    kept_logistics = set()
     for f, v in zip(findings or [], verdicts or []):
         try:
             action = (v or {}).get('action')
@@ -1153,6 +1205,16 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
                     print(f'[first-digest-ai] hide skipped — would remove '
                           f'the last copy of {row_title!r}')
                     continue
+                klass = _fd_school_logistics_class(
+                    lst[idx], children, kind=kind)
+                if klass:
+                    key, dedupe = klass
+                    if (not dedupe) or (key not in kept_logistics):
+                        if dedupe:
+                            kept_logistics.add(key)
+                        print('[first-digest-ai] hide skipped — school '
+                              f'logistics keep ({key})')
+                        continue
                 ok = (db.mark_event_hidden(user_id, pid,
                                            FIRST_DIGEST_HIDE_REASON)
                       if kind == 'event'
