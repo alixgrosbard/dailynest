@@ -3018,8 +3018,9 @@ def count_invented_name_attributions(parsed_data, known_children,
 # IS named in the source is never touched (faithful extraction wins, same
 # gate as the grade-level veto's invented-personalization check).
 #
-# Pure/deterministic — reads NO env (callers own the AUDIENCE_FIT_VETO flag).
-# Fail-open: any exception leaves parsed_data untouched.
+# Pure/deterministic — reads NO env. Callers always run it (correctness
+# floor, not a dark flag). Fail-open: any exception leaves parsed_data
+# untouched.
 
 # U-ages: "U18", "U-12", "U9". Word-bounded so "U18" in a team name matches
 # but "U1855" or a course code "MUS-U182" does not.
@@ -3166,8 +3167,8 @@ def strip_invented_name_to_neutral(title, from_first):
 
 def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
                             user_label=''):
-    """AUDIENCE-FIT veto (default-OFF; callers own the AUDIENCE_FIT_VETO
-    flag). See the section comment above for the class and anchors.
+    """AUDIENCE-FIT veto. Always-on correctness floor (callers do not
+    hide it behind a flag). See the section comment above for the class.
 
     For each item tagged to REGISTERED kid(s) (single or comma-joined), where
     NONE of the tagged kids' first names appear in the item's source email
@@ -3288,8 +3289,14 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
                             all(_band_contradicts_rank(band, r)
                                 for r in ranks):
                         reason = f'age_band_{band[0]}_{band[1]}'
-                # (2) gender-scoped recruitment in the item's own text.
-                if reason is None and _gendered_recruitment(item_text):
+                # (2) gender-scoped recruitment. The high-precision
+                # second-person ask ("your daughter" / "your son") is
+                # allowed to fire from the source email; the noisier
+                # gender-word + recruit-cue pair stays on the row's own
+                # text so a footer CTA cannot blank an unrelated row.
+                if reason is None and (
+                        _AUD_GENDER_ASK_RE.search(src_blob)
+                        or _gendered_recruitment(item_text)):
                     reason = 'gendered_recruitment'
                 # (3) the source is personalized to exactly one OTHER kid.
                 if reason is None:

@@ -1,18 +1,10 @@
-"""AUDIENCE-FIT veto (default-OFF, AUDIENCE_FIT_VETO).
+"""AUDIENCE-FIT veto — always-on correctness floor.
 
-The Sat 2026-08-22 QA classes, one deterministic pass shared by the 1.0
-parser and the Digest 2.0 engine:
-
-  * a U18 club-team game tagged on a 3rd grader (age band vs grade-age),
-  * a kindergartner's take-home folder tagged on his older brothers
-    (source personalized to a DIFFERENT registered kid),
-  * a girls-only "register your daughter" clinic tagged on a boy
-    (gender-scoped recruitment with no evidence for the tagged kid).
-
-The action is BLANK, never a guess: the row always survives, only the
-unevidenced name comes off the pill. A kid who IS named in the source is
-never touched. Names/titles here are synthetic on purpose — the rule is
-the class, not the households that reported it.
+A specific-kid pill whose kid the source email never named, on a row
+whose audience evidence contradicts that kid, loses the name. Blank,
+never a guess. The row always survives. Shared by the 1.0 parser and
+the Digest 2.0 engine. Names/titles here are synthetic on purpose —
+the rule is the class, not the households that reported it.
 """
 import copy
 
@@ -416,11 +408,48 @@ def test_strip_never_returns_empty():
     assert ar.strip_invented_name_to_neutral("Marcus", "Marcus") == "Marcus"
 
 
-# ------------------------------------------------------------- flag default
+# ------------------------------------------------------------- always-on floor
 
-def test_flag_is_default_off(monkeypatch):
-    monkeypatch.delenv("AUDIENCE_FIT_VETO", raising=False)
-    from claude_parser import _audience_fit_veto_enabled
-    assert _audience_fit_veto_enabled() is False
-    monkeypatch.setenv("AUDIENCE_FIT_VETO", "1")
-    assert _audience_fit_veto_enabled() is True
+def test_no_kill_switch():
+    import claude_parser
+    assert not hasattr(claude_parser, '_audience_fit_veto_enabled')
+
+
+def test_oneshot_engine_blanks_without_any_flag(monkeypatch):
+    # The rule is a floor, not a dark switch: even with every related
+    # env var unset, Digest 2.0's post-brief pass takes the name off.
+    for key in ('AUDIENCE_FIT_VETO', 'GRADE_LEVEL_ATTRIBUTION_VETO'):
+        monkeypatch.delenv(key, raising=False)
+    import oneshot_digest
+    parsed = {"events": [{
+        "title": "Marcus -- Rapids United U18 Game",
+        "child": "Marcus",
+        "gmail_id": "g1",
+    }]}
+    children = [
+        {"name": "Marcus", "grade": 3},
+        {"name": "Dana", "grade": 8},
+    ]
+    emails = [{"id": "g1", "subject": "This weekend's U18 Premier fixtures",
+               "body": "Arrive 45 minutes before kickoff."}]
+    oneshot_digest._apply_oneshot_attribution_fixes(parsed, children, emails)
+    assert parsed["events"][0]["child"] == ""
+    assert "Marcus" not in parsed["events"][0]["title"]
+
+
+def test_register_your_daughter_in_the_email_body_blanks():
+    # The ask often lives in the greeting, not the extracted title.
+    data = {"action_items": [{
+        "task": "Hockey clinic at the ice arena",
+        "child": "Marcus",
+        "gmail_id": "g1",
+    }]}
+    src = {"g1": {
+        "subject": "Try Hockey for Free",
+        "body": "Parents: register your daughter this Saturday at the rink.",
+    }}
+    blanked, details = ar.apply_audience_fit_veto(
+        data, _roster(), source_lookup=src)
+    assert blanked == 1
+    assert data["action_items"][0]["child"] == ""
+    assert details[0]["reason"] == "gendered_recruitment"
