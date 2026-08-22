@@ -342,6 +342,51 @@ def test_broken_titles_never_reach_the_sentence():
     assert sentence == "One thing today: Sign Lucie's field-trip form."
 
 
+def test_clearly_unimportant_never_beats_a_real_action():
+    """Founder 2026-08-21: never crown something clearly unimportant.
+
+    Money / health / overdue beats generic firm actions beats
+    everything; ambient rows (monitor, playdates) come last even
+    when the model marked them urgent.
+    """
+    sentence = dw.one_thing_sentence(
+        actions=[
+            {'task': "Monitor Lucie's waitlist status for NYC Elite "
+                     'Gymnastics Shining Starz',
+             'deadline': None, 'urgency': 'high'},
+            {'task': 'Schedule playdate or phone chat with Shana Feibus',
+             'deadline': None, 'urgency': 'high'},
+            {'task': "Upload Lucie's immunization records to Magnus Health",
+             'deadline': None, 'urgency': 'high'},
+        ],
+        today_iso=TODAY)
+    assert 'immunization' in sentence
+    assert 'playdate' not in sentence.lower()
+    assert 'waitlist' not in sentence.lower()
+
+
+def test_ambient_row_never_beats_a_today_event():
+    """An urgent-marked 'monitor' row must not eclipse Family Funday."""
+    sentence = dw.one_thing_sentence(
+        actions=[{'task': "Monitor Lucie's waitlist status",
+                  'deadline': None, 'urgency': 'high'}],
+        this_week=[{'title': "Family Funday at Dan & Neha's", 'date': TODAY}],
+        today_iso=TODAY)
+    assert 'Family Funday' in sentence
+
+
+def test_importance_tiers():
+    assert dw.importance_tier('Pay the camp balance due Friday') == 0
+    assert dw.importance_tier("Upload Lucie's immunization records") == 0
+    assert dw.importance_tier('Submit overdue ECFS forms') == 0
+    assert dw.importance_tier('Tip camp staff') == 0
+    assert dw.importance_tier('RSVP to ECFS Welcome Picnic') == 1
+    assert dw.importance_tier('Sign the field-trip form') == 1
+    assert dw.importance_tier('New backpack ideas for fall') == 2
+    assert dw.importance_tier("Monitor Lucie's waitlist status") == 3
+    assert dw.importance_tier('Schedule playdate with Shana') == 3
+
+
 def test_shell_title_helper():
     assert dw.is_shell_title('Your Day Ahead 08/21/2026') is True
     assert dw.is_shell_title('Day Ahead') is True

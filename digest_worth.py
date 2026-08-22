@@ -84,6 +84,48 @@ _CONFUSED_RE = re.compile(
 
 _URGENCY_RANK = {'high': 0, 'medium': 1, 'low': 2}
 
+# What actually matters (founder 2026-08-21: never crown something
+# clearly unimportant). Money, health, and overdue/deadline rows
+# outrank generic firm actions, which outrank everything else.
+# Ambient rows (monitor / consider / playdates) rank last and are
+# picked only when nothing firmer exists anywhere.
+_MONEY_HEALTH_DUE_RE = re.compile(
+    r'(?i)\b('
+    r'pay|fee|fees|tip|refund|invoice|balance|deposit|'
+    r'medication|immunization|immunisation|vaccine|health form|'
+    r'physical(?:s)?|allergy|epipen|medical|'
+    r'overdue|due|deadline|expires?|closes?|last (?:chance|day to)|'
+    r'cancel (?:before|by)'
+    r')\b|\$\d'
+)
+_FIRM_VERB_RE = re.compile(
+    r'(?i)^(please\s+)?('
+    r'sign|submit|upload|rsvp|register|return|complete|reply|'
+    r'send|confirm|book|order|buy|pack|bring|pay|tip|schedule|'
+    r'cancel|renew|fill'
+    r')\b'
+)
+_AMBIENT_RE = re.compile(
+    r'(?i)(^(monitor|consider|explore|look into|research|review|'
+    r'think about|browse|keep an eye|check out)\b'
+    r'|\bplaydate\b)'
+)
+
+
+def importance_tier(title):
+    """0 = money/health/overdue, 1 = firm action, 2 = other,
+    3 = ambient (never the one thing while anything firmer exists)."""
+    t = (title or '').strip()
+    if not t:
+        return 3
+    if _AMBIENT_RE.search(t):
+        return 3
+    if _MONEY_HEALTH_DUE_RE.search(t):
+        return 0
+    if _FIRM_VERB_RE.match(t):
+        return 1
+    return 2
+
 
 def _truthy(val):
     return (str(val or '').strip().lower() in ('1', 'true', 'yes', 'on'))
@@ -238,6 +280,7 @@ def _action_sort_key(item):
     urg = (item.get('urgency') or '').strip().lower()
     return (
         1 if _is_watch(title) else 0,
+        importance_tier(title),
         _URGENCY_RANK.get(urg, 3),
         len(title),
     )
@@ -332,6 +375,7 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
         a for a in undated_actions
         if (a.get('urgency') or '').strip().lower() == 'high'
         and not _is_watch(a['title'])
+        and importance_tier(a['title']) < 3
     ]
     if urgent_undated:
         pick = urgent_undated[0]
