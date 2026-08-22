@@ -102,6 +102,37 @@ def _stash_post_for_replay():
         print(f"[Auth] _stash_post_for_replay failed (non-fatal): {e}")
 
 
+def _no_card_trial_open(user) -> bool:
+    """True while this user's trial may run WITHOUT a card on file.
+
+    Two doors into the no-card state, one predicate: the fleet-wide
+    CARD_FREE_TRIAL_ENABLED flag (founder 2026-07-30, still dark) and the
+    trial_card_required experiment's no_card arm (2026-08-21). Both read at
+    call time, so a Render flip changes the answer on the next request.
+
+    False the second trial_ends_at passes — an expired no-card trial hits
+    the billing gate and lands on /billing/setup-required, which is the
+    day-30 card ask. Fails CLOSED (to the card wall) on any error, which is
+    today's behavior for everyone.
+    """
+    try:
+        from billing import card_free_trial_enabled
+        import trial_experiment
+        if not (card_free_trial_enabled()
+                or trial_experiment.user_skips_card(user)):
+            return False
+        raw = user.get('trial_ends_at')
+        if not raw:
+            return False
+        end = datetime.fromisoformat(raw) if isinstance(raw, str) else raw
+        if not isinstance(end, datetime):
+            return False
+        return datetime.now() < end
+    except Exception as e:
+        print(f"[Auth] _no_card_trial_open failed (fail-closed): {e}")
+        return False
+
+
 def login_required(f):
     """Decorator to require login for a route."""
     @wraps(f)
@@ -150,6 +181,16 @@ def onboarding_required(f):
                 and not user.get('stripe_customer_id')
                 and not request.path.startswith('/billing/')
             )
+            # A no-card trial that is still RUNNING is entitled to the
+            # dashboard — that is the whole point of the trial_card_required
+            # no_card arm (and of CARD_FREE_TRIAL_ENABLED). The moment
+            # trial_ends_at passes, this exemption stops applying and the
+            # gate walls them at /billing/setup-required: that IS the
+            # "day 30, now the card" ask. Kill switch honored inside
+            # _no_card_trial_open — flipping the experiment off re-walls
+            # every no_card user with no deploy.
+            if needs_billing and _no_card_trial_open(user):
+                needs_billing = False
             if needs_billing:
                 return redirect(url_for('billing_setup_required'))
         except Exception:
@@ -480,6 +521,15 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     print("[Auth] Storing OAuth tokens...")
     token_manager.store_tokens(user_id, credentials)
     print("[Auth] Tokens stored")
+
+    # trial_card_required experiment: Google auth just succeeded, which is
+    # the assignment moment. New + adopted accounts only — a returning
+    # customer re-logging-in is not a fresh subject. Eligibility (kill
+    # switch, existing arm, Stripe customer, grandfathered) is enforced
+    # inside; the call never raises into the login.
+    if not existing_user:
+        import trial_experiment
+        trial_experiment.assign_on_gmail_connect(db, user_id)
 
     # RE-AUTH RESCUE resume (2026-07-06): a returning user who was PAUSED for
     # dead Google tokens just reconnected. Clear BOTH reauth columns (so a
@@ -841,6 +891,14 @@ def _handle_connect_callback(account_id: str, connect_token: str,
     print(f"[Connect] tokens stored for account={account_id}")
 
     # PAST THIS LINE SHE IS CONNECTED. Nothing below may raise.
+
+    # trial_card_required experiment: the magic-link connect is the
+    # email-first funnel's "Google auth succeeded" moment, so assignment
+    # happens here for /start signups. Old customers reconnecting are
+    # excluded inside (they have a Stripe customer or an arm already).
+    # Never raises.
+    import trial_experiment
+    trial_experiment.assign_on_gmail_connect(db, account_id)
     display_name = account.get('display_name') or user_info.get('name') \
         or google_email.split('@')[0]
     try:

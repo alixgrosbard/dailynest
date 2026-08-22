@@ -7,8 +7,14 @@ tag, so paid traffic had no conversion signal.
   purchase        /billing/success, fired on the dashboard that loads after
                   the Stripe redirect (not the checkout button)
   lead            Mother's Day thank-you, new Gmail connect, new /start
-                  account. Returning logins and card-free trial do not
-                  fire purchase. Unknown queue names are ignored.
+                  account. Returning logins do not fire purchase. Unknown
+                  queue names are ignored.
+
+trial_card_required experiment (2026-08-21): purchase now means "a trial
+actually started" and fires once per subject in BOTH arms (card arm at
+/billing/success, no_card arm at the no-card finalize), deduped by the
+atomic trial_started_at claim. Non-subjects keep the old shape: purchase
+only on /billing/success, and a fleet-wide card-free flip fires nothing.
 """
 import os
 
@@ -101,13 +107,41 @@ class TestQueuedConversionsFireOnce:
 
 
 class TestCallSites:
-    def test_purchase_is_queued_only_from_billing_success(self):
+    def test_purchase_fires_at_trial_start_only_and_never_on_a_click(self):
+        """trial_card_required experiment (2026-08-21): the purchase label
+        now means "a trial actually started", BOTH arms, once per subject.
+        Four queue sites, and every one is either the billing_success
+        return or gated on record_trial_started — the atomic once-only
+        trial_started_at claim — so a refresh, a webhook retry, or a
+        no_card user adding a card on day 28 cannot re-fire. Still never
+        on a CTA click: every site runs server-side after the fact and
+        drains through the session queue."""
         src = _read('web_server.py')
-        assert src.count("_queue_gads_event('purchase')") == 1
-        # Card-free trial ends on the dashboard with no Stripe page. That
-        # is not a paid subscription, so it must not share this call.
-        card_free = src.split("if card_free_trial_enabled():", 1)[1][:2500]
-        assert "_queue_gads_event('purchase')" not in card_free
+        assert src.count("_queue_gads_event('purchase')") == 4
+        # billing_success keeps the unconditional fire for NON-subjects
+        # (today's behavior) and the claim-gated fire for subjects.
+        success = src.split('def billing_success')[1].split(
+            'def billing_index')[0]
+        assert success.count("_queue_gads_event('purchase')") == 2
+        assert 'record_trial_started' in success
+        # The two no-card trial-start sites (onboarding finalize + the
+        # post-onboarding magic-link connect) fire ONLY when the atomic
+        # claim grants.
+        for site_anchor in ("if card_free_trial_enabled()",
+                            "elif result.get('is_connect_attach')"):
+            window = src.split(site_anchor, 1)[1][:2600]
+            if "_queue_gads_event('purchase')" in window:
+                before = window.split("_queue_gads_event('purchase')")[0]
+                assert 'record_trial_started' in before[-400:], site_anchor
+
+    def test_card_free_non_subjects_still_do_not_fire_purchase(self):
+        """A fleet-wide CARD_FREE_TRIAL flip (no experiment arm) keeps the
+        old behavior: no purchase conversion at the no-card finalize.
+        record_trial_started returns False for anyone without an arm, so
+        the gate above is also this guarantee — pin the helper's contract."""
+        import trial_experiment
+        assert trial_experiment.in_experiment({'trial_card_arm': None}) is False
+        assert trial_experiment.in_experiment({}) is False
 
     def test_lead_is_queued_from_the_three_signup_success_doors(self):
         src = _read('web_server.py')

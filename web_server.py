@@ -2443,6 +2443,23 @@ def _inject_card_free():
         return {'card_free_on': False}
 
 
+@app.context_processor
+def _inject_trial_card_experiment():
+    """Expose trial_card_experiment_on so public copy can drop "Card
+    required" while the trial_card_required 50/50 test runs.
+
+    Both arms must see the SAME promise on the landing heroes — if the page
+    says "Card required," the no_card arm never gets a fair test (founder,
+    2026-08-21). The card arm still meets the card form after Gmail, where
+    the full card copy lives. Same idiom as _inject_card_free: read at call
+    time, fail-open to today's card-required wording."""
+    try:
+        import trial_experiment
+        return {'trial_card_experiment_on': trial_experiment.experiment_enabled()}
+    except Exception:
+        return {'trial_card_experiment_on': False}
+
+
 # Query keys a signup hop may carry so a ?plan=monthly click on the
 # homepage still lands on the same cadence after a /start ↔ /auth/google
 # bounce. Attribution keys are already captured into the session on the
@@ -3640,7 +3657,30 @@ def auth_callback():
                 flash('You\'re connected. Let\'s finish setting up.', 'success')
                 resp = redirect(url_for('onboard'))
             else:
-                resp = redirect(url_for('billing_setup_required'))
+                # trial_card_required experiment: for a no_card-arm account
+                # that already finished onboarding (email-first flow: kids +
+                # time came before the mailbox), this connect is the moment
+                # the trial actually starts. No card page — straight to the
+                # dashboard, with the trial-start conversion fired once via
+                # the same atomic claim every other start point uses. The
+                # card arm (and everyone outside the experiment) still gets
+                # the card page, unchanged.
+                import trial_experiment
+                _exp_db = Database()
+                _exp_user = _exp_db.get_user(_uid)
+                if trial_experiment.user_skips_card(_exp_user):
+                    if trial_experiment.record_trial_started(
+                            _exp_db, _exp_user):
+                        _queue_gads_event('purchase')
+                    # Same confirmation the onboarding no-card end fires;
+                    # the atomic send-once claim makes the pair safe.
+                    _send_signup_confirmation_async(
+                        _uid, source='onboarding_no_card')
+                    flash('You\'re in. Your first digest is on its way.',
+                          'success')
+                    resp = redirect(url_for('dashboard', first_digest='1'))
+                else:
+                    resp = redirect(url_for('billing_setup_required'))
         elif result['is_new_user']:
             # 2026-07-30 (founder: "remove the preview digest builder which is
             # the current first step in the flow. That's critical."). New users
@@ -4697,17 +4737,26 @@ def onboard_plan():
             # first digest fires now, and the entitlement gate stops sends
             # when the trial lapses without a subscription. The chosen cadence
             # is remembered so the later add-card flow can honor it.
+            #
+            # trial_card_required experiment (2026-08-21): the no_card ARM
+            # takes this same branch — it IS the card-free trial, scoped to
+            # half of new signups instead of the fleet. The card arm falls
+            # through to Stripe Checkout below, unchanged. Kill switch off =
+            # user_skips_card is False for everyone = today's flow.
             from billing import card_free_trial_enabled
-            if card_free_trial_enabled():
+            import trial_experiment
+            if card_free_trial_enabled() \
+                    or trial_experiment.user_skips_card(user):
                 import entitlement as _ent
                 if not _ent.enforcement_enabled():
                     # Loud, per-signup, and deliberately not fatal: blocking
                     # the signup would punish the customer for our config.
-                    print("[Onboarding] WARNING: CARD_FREE_TRIAL_ENABLED is on "
-                          "but ENTITLEMENT_ENFORCEMENT_ENABLED is off — "
-                          f"no-card signup {user_id} will never stop receiving "
-                          "digests when the trial ends. Flip the entitlement "
-                          "gate.")
+                    print("[Onboarding] WARNING: a no-card trial path "
+                          "(CARD_FREE_TRIAL_ENABLED or the trial_card_required "
+                          "no_card arm) is on but ENTITLEMENT_ENFORCEMENT_ENABLED "
+                          f"is off — no-card signup {user_id} will never stop "
+                          "receiving digests when the trial ends. Flip the "
+                          "entitlement gate.")
                 session['signup_cadence'] = _form_cadence
                 _fire_first_digest_async(user_id, source='onboarding_no_card')
                 try:
@@ -4723,6 +4772,14 @@ def onboard_plan():
                 # claim makes the pair safe.
                 _send_signup_confirmation_async(
                     user_id, source='onboarding_no_card')
+                # Experiment subjects: the trial ACTUALLY starts here (no
+                # Stripe page follows), so the Google Ads trial-start
+                # conversion fires now — on the dashboard that loads next,
+                # not on any click, and once ever per subject via the
+                # atomic trial_started_at claim. Non-subjects (a fleet-wide
+                # CARD_FREE_TRIAL flip) keep the old no-conversion behavior.
+                if trial_experiment.record_trial_started(db, user):
+                    _queue_gads_event('purchase')
                 flash('You\'re in. Your first digest is on its way.', 'success')
                 return redirect(url_for('dashboard', first_digest='1'))
 
@@ -4767,8 +4824,23 @@ def onboard_plan():
     if 'InitiateCheckout' not in _q:
         _q.append('InitiateCheckout')
     session['fb_events'] = _q
+    # trial_card_required experiment: a no_card-arm user finishes signup on
+    # this screen with no Stripe page after it, so the card-required copy
+    # ("your card isn't charged until day 30") would promise a step that
+    # never comes. The template already carries accurate no-card copy behind
+    # card_free_on; passing it explicitly wins over the context processor
+    # (Flask keeps caller-supplied values), so this ONE render is arm-aware
+    # while every other surface keeps reading the global flag.
+    # will_skip_card, not user_skips_card: the email-first funnel renders
+    # this screen BEFORE Gmail connect (no arm persisted yet), and the
+    # deterministic hash already knows which arm the connect will assign.
+    # Copy only — every behavioral branch still keys on the persisted arm.
+    from billing import card_free_trial_enabled as _cfe
+    import trial_experiment as _texp
+    _no_card_render = _cfe() or _texp.will_skip_card(user)
     return render_template(
         'onboard/plan.html', user=user,
+        card_free_on=_no_card_render,
         trial_days=trial_days, charge_day=trial_days + 1,
         default_cadence=(session.get('signup_cadence') or 'annual'),
         is_household_plan=_is_household,
@@ -8879,6 +8951,60 @@ def admin_stripe_status():
     return result, 200
 
 
+@app.route('/admin/trial-experiment')
+def admin_trial_experiment():
+    """trial_card_required funnel, counts by arm. READ-ONLY, no auto-winner.
+
+    The founder reads gmail_connected -> trial_started -> card_collected ->
+    paid per arm and decides herself. Usage:
+
+      /admin/trial-experiment?key=...            (HTML table)
+      /admin/trial-experiment?key=...&json=1     (raw counts)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import trial_experiment
+    db = Database()
+    rows = db.get_trial_experiment_funnel()
+    enabled = trial_experiment.experiment_enabled()
+
+    if request.args.get('json'):
+        return {'experiment': trial_experiment.EXPERIMENT_NAME,
+                'enabled': enabled, 'arms': rows}, 200
+
+    cols = ('assigned', 'gmail_connected', 'trial_started',
+            'card_collected', 'paid', 'canceled')
+    head = ''.join(f'<th style="text-align:right;padding:6px 14px">{c}</th>'
+                   for c in cols)
+    body = ''
+    for r in rows or []:
+        cells = ''.join(
+            f'<td style="text-align:right;padding:6px 14px">{r.get(c, 0)}</td>'
+            for c in cols)
+        body += f'<tr><td style="padding:6px 14px"><b>{r.get("arm")}</b></td>{cells}</tr>'
+    if not rows:
+        body = ('<tr><td colspan="7" style="padding:14px">No subjects yet. '
+                'Assignment happens when a new user connects Gmail while '
+                'the experiment flag is on.</td></tr>')
+    state = 'ON' if enabled else \
+        'OFF — kill switch engaged, every new signup is on the card flow'
+    return (
+        '<html><head><title>trial_card_required</title></head>'
+        '<body style="font-family:sans-serif;max-width:860px;margin:40px auto">'
+        f'<h2>trial_card_required — card-before-trial 50/50</h2>'
+        f'<p>Flag TRIAL_CARD_EXPERIMENT_ENABLED: <b>{state}</b>.</p>'
+        '<p>Counts of subjects with each timestamp set. card_collected is '
+        'NULL by design for no_card subjects until they add a card (day-30 '
+        'wall or the dashboard banner). No auto-winner: these are counts, '
+        'nothing in code acts on them.</p>'
+        '<table style="border-collapse:collapse;border:1px solid #ccc">'
+        f'<tr><th style="padding:6px 14px;text-align:left">arm</th>{head}</tr>'
+        f'{body}</table></body></html>'), 200
+
+
 @app.route('/admin/stripe-subscription-lookup')
 def admin_stripe_subscription_lookup():
     """READ-ONLY: look up who a Stripe subscription ID belongs to and whether
@@ -9564,7 +9690,28 @@ def billing_success():
     # on the checkout button click, and not on refresh (session queue is
     # popped once). Label: AW-17802871319/YTIxCLPox58cEJeEialC
     # (templates/base.html send_to, ev == 'purchase').
-    _queue_gads_event('purchase')
+    #
+    # trial_card_required experiment: for a SUBJECT this label now means
+    # "trial actually started", both arms, once per subject. Card arm: the
+    # trial starts here, so the atomic trial_started_at claim grants and the
+    # conversion fires. A no_card subject adding a card later (day 28 banner,
+    # or the day-30 wall) already fired it at their real trial start, the
+    # claim refuses, and this visit fires nothing. Their card moment is
+    # still recorded (card_collected_at above). Non-subjects keep today's
+    # unconditional fire.
+    import trial_experiment
+    _exp_user = db.get_user(user_id)
+    if trial_experiment.in_experiment(_exp_user):
+        trial_experiment.record_event(db, _exp_user, 'card_collected_at')
+        if trial_experiment.record_trial_started(db, _exp_user):
+            _queue_gads_event('purchase')
+        # Spec: the arm must ride the Stripe customer as metadata. This is
+        # the first moment a customer id reliably exists for this user.
+        trial_experiment.stamp_stripe_customer(
+            (_exp_user or {}).get('stripe_customer_id'),
+            trial_experiment.stored_arm(_exp_user))
+    else:
+        _queue_gads_event('purchase')
     return redirect(url_for('dashboard', first_digest='1'))
 
 
@@ -9598,7 +9745,19 @@ def billing_setup_required():
     if user.get('grandfathered') or user.get('stripe_customer_id'):
         return redirect(url_for('dashboard'))
 
+    # trial_card_required experiment: a no_card subject lands here MID-TRIAL
+    # (day-28 dashboard banner) or at the day-30 wall — she is a customer
+    # whose trial is running or just ended, not a signup who bailed at
+    # Stripe. The template already carries the honest copy for both of
+    # those states behind card_free_on (built for CARD_FREE_TRIAL_ENABLED);
+    # without this override she'd read "add a card to start your trial /
+    # you won't be charged for 30 days" AFTER her trial already ran.
+    # Caller-supplied kwarg wins over the context processor, so only this
+    # render is arm-aware. Kill switch off = today's copy for everyone.
+    from billing import card_free_trial_enabled as _cfe
+    import trial_experiment as _texp
     return render_template('billing/setup_required.html', user=user,
+                           card_free_on=_cfe() or _texp.user_skips_card(user),
                            trial_view=_setup_required_trial_view(user))
 
 
@@ -41544,6 +41703,17 @@ _KNOWN_FLAGS = (
     ('DIGEST_GATE_STRICT', 'bool', None),
     ('ENTITLEMENT_ENFORCEMENT_ENABLED', 'bool', None),
     ('CARD_FREE_TRIAL_ENABLED', 'bool', None),
+    # trial_card_required 50/50 (2026-08-21): half of new signups skip the
+    # card before the trial; card asked on day 30. Master switch AND kill
+    # switch — OFF forces every signup (including already-assigned no_card
+    # subjects) back onto the card-first flow, no deploy. Same flip
+    # precondition as CARD_FREE_TRIAL_ENABLED: ENTITLEMENT_ENFORCEMENT_ENABLED
+    # must be ON or lapsed no-card trials keep receiving digests free.
+    # Deliberately NOT chained to it in the registry (chain means "parent
+    # truthy = enabled" and the two are independent reads). SUNSET: retire
+    # when the founder picks a winner — delete the flag and the losing arm's
+    # branch; the trial_experiment_log table stays as the record.
+    ('TRIAL_CARD_EXPERIMENT_ENABLED', 'bool', None),
     ('MISSED_DIGEST_ALERT_ENABLED', 'bool', None),
     # KILL SWITCH, and an INVERTED-SENSE one: on/unset means CRM email is
     # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it

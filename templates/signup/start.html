@@ -37,8 +37,10 @@
     </button>
   </form>
 
+  {# trial_card_experiment_on: same-promise rule as the heroes; during the
+     trial_card_required test, half of these signups never meet a card. #}
   <p style="font-size:13px;line-height:1.5;color:var(--text-mute);margin:20px 0 0;">
-    {% if card_free_on %}
+    {% if trial_card_experiment_on or card_free_on %}
     30 days free.
     {% else %}
     30 days free. Card required. You won't be charged until the trial ends.

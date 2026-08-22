@@ -359,6 +359,28 @@ def process_abandoned_billing_emails(db: Database = None, now_utc: datetime = No
     gate_on = _rescue_email_time_gate_enabled()
 
     for user in eligible_users:
+        # trial_card_required experiment: a no_card-arm subject matches the
+        # eligibility query by DESIGN (onboarding complete, no Stripe
+        # customer) while her trial is actively running — she did not bail
+        # at a checkout, she was never shown one. Telling her to "finish
+        # signing up" mid-trial is false and demands a card we deliberately
+        # did not ask for. Skip WITHOUT stamping sent_at: if the kill
+        # switch flips and she is re-walled at the card form, the email
+        # becomes true again and can still fire. Fail CLOSED on a read
+        # error, same rule as the global card-free guard above — when we
+        # cannot tell, don't send a card-demanding email.
+        try:
+            import trial_experiment
+            if trial_experiment.user_skips_card(db.get_user(user['id'])):
+                print(f"[AbandonedBilling] Skipped {user['email']}: no_card "
+                      "arm of trial_card_required — trial running with no "
+                      "card by design, not an abandoned checkout")
+                continue
+        except Exception as e:
+            print(f"[AbandonedBilling] arm check failed for {user['email']}, "
+                  f"skipping this run: {e}")
+            continue
+
         # NO MAILBOX -> WRONG LETTER (2026-08-17, linzkgeorge / kevin.p.king /
         # kalyanivasan). The eligibility query is "onboarding complete, 24h
         # old, no stripe_customer_id" — but on the email-first signup path the
