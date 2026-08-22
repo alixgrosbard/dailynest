@@ -118,13 +118,23 @@ def test_releaser_sends_expired_only(monkeypatch):
         (r for r in rows if r['id'] == hid), None)
     sent = []
     alerts = []
-    with mock.patch.object(ws, 'Database', return_value=dbm), \
-         mock.patch.object(ws, '_send_held_digest_snapshot',
-                           side_effect=lambda h, r: (sent.append(h['id'])
-                                                     or (r, []))), \
-         mock.patch('notifications.send_alert_email',
-                    side_effect=lambda s, b: alerts.append(s)):
-        ws._release_expired_review_holds()
+    # Importing web_server starts the 1-min send-hold interval job. Pause
+    # it so a tick during this patch cannot append extra ids (same leak
+    # class as test_first_digest_needs_onboarding on main).
+    inner = getattr(getattr(ws.app, '_scheduler', None), 'scheduler', None)
+    try:
+        if inner is not None:
+            inner.pause()
+        with mock.patch.object(ws, 'Database', return_value=dbm), \
+             mock.patch.object(ws, '_send_held_digest_snapshot',
+                               side_effect=lambda h, r: (sent.append(h['id'])
+                                                         or (r, []))), \
+             mock.patch('notifications.send_alert_email',
+                        side_effect=lambda s, b: alerts.append(s)):
+            ws._release_expired_review_holds()
+    finally:
+        if inner is not None:
+            inner.resume()
     assert sent == [1, 3]
     released = [c.args for c in dbm.update_held_digest_status.call_args_list]
     assert (1, 'released') in released and (3, 'released') in released
