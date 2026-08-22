@@ -286,6 +286,7 @@ def _model_rejects_temperature(model):
         'sonnet-5' in name
         or name.startswith('claude-opus-4-8')
         or 'fable-5' in name
+        or name.startswith('grok-')
     )
 
 
@@ -1074,6 +1075,19 @@ def _config_model():
         return 'claude-sonnet-4-6'
 
 
+def _oneshot_model(model=None):
+    """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on."""
+    from llm_client import resolve_model
+    return resolve_model(model or _config_model())
+
+
+def _oneshot_client(model):
+    """2.0's only Anthropic/xAI construction. 1.0 callers stay untouched."""
+    from llm_client import make_client
+    timeout = 300.0 if _model_rejects_temperature(model) else 180.0
+    return make_client(timeout=timeout)
+
+
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
                          before_days=None):
     """Fetch the raw email window the way the pipeline does (token_manager
@@ -1175,12 +1189,10 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
 
         today_iso = datetime.now().strftime('%Y-%m-%d')
         prompt = build_oneshot_prompt(user, children, emails, today_iso)
-        model = model or _config_model()
+        model = _oneshot_model(model)
 
         if client is None:
-            import anthropic
-            client = anthropic.Anthropic(
-                timeout=300.0 if _model_rejects_temperature(model) else 180.0)
+            client = _oneshot_client(model)
 
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt),
@@ -2857,7 +2869,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception:
             pass
 
-        model = model or _config_model()
+        model = _oneshot_model(model)
         if not emails and not open_actions and not open_events:
             parsed = {
                 'summary': '', 'events': [], 'action_items': [],
@@ -2869,9 +2881,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 user, children, emails or [], today_iso,
                 remember_block=remember)
             if client is None:
-                import anthropic
-                client = anthropic.Anthropic(
-                    timeout=300.0 if _model_rejects_temperature(model) else 180.0)
+                client = _oneshot_client(model)
             resp = _messages_create(
                 client, **_oneshot_create_kwargs(model, prompt),
             )
@@ -3526,7 +3536,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
-        model = model or _config_model()
+        model = _oneshot_model(model)
 
         if not gathered:
             parsed = _empty_parsed(model)
@@ -3535,9 +3545,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             return parsed
 
         if client is None:
-            import anthropic
-            client = anthropic.Anthropic(
-                timeout=300.0 if _model_rejects_temperature(model) else 180.0)
+            client = _oneshot_client(model)
 
         chunks = []
         n = max(1, int(DEEP_SCAN_CHUNK))
