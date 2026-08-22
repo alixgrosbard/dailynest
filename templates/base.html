@@ -157,11 +157,9 @@
             /* Functional tokens */
             --danger: #dc2626;
             --danger-bg: #fef2f2;
-            /* 2026-08-02: added for the kids-first dashboard layout
-               (DASHBOARD_KIDS_LAYOUT_ENABLED, templates/home_v4_kids.html) —
-               a calm status-pill green + amber, warm-toned to sit next to
-               --cream rather than a cool traffic-light green/yellow. Not
-               used by any other template today. */
+            /* 2026-08-02: kids-first dashboard status pill.
+               2026-08-22: also the success flash ("Added Emma.") so
+               a confirmation is not painted coral/pink like an error. */
             --good: #2F7D57;
             --good-bg: #E4F1E9;
             --warn: #92600A;
@@ -473,10 +471,13 @@
             margin-bottom: 20px;
             font-size: 14px;
         }
+        {# Success used coral (pink), so "Added Emma." on the kid form
+           looked like an error. --good / --good-bg are the confirmation
+           tokens. Error stays danger-red. #}
         .alert-success {
-            background: var(--coral-light);
-            color: var(--blue);
-            border: 1px solid var(--coral);
+            background: var(--good-bg);
+            color: var(--good);
+            border: 1px solid var(--good);
         }
         .alert-error {
             background: var(--danger-bg);
