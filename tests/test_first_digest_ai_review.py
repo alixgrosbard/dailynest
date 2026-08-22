@@ -1206,12 +1206,14 @@ def test_duplicate_sports_physical_hide_keeps_one(tmp):
     parsed = _parsed(s)
     parsed['events'] = []
     near = (s._v2_now_local() + timedelta(days=2)).strftime('%Y-%m-%d')
+    later = (s._v2_now_local() + timedelta(days=5)).strftime('%Y-%m-%d')
     aid1, item1 = _persist_action(
         db, uid, parsed,
         'Submit sports physical to Gray Middle School', 'Oscar', near)
     aid2, item2 = _persist_action(
         db, uid, parsed,
-        'Submit KHSAA sports physical to GMS', 'Oscar', near)
+        'Submit KHSAA sports physical to GMS', 'Oscar', later)
+    assert aid1 != aid2, 'two forms must be two rows, not a fuzzy fold'
     children = db.get_user_children(uid)
     f1, v1 = _hide_finding('Submit sports physical to Gray Middle School')
     f2, v2 = _hide_finding('Submit KHSAA sports physical to GMS')
