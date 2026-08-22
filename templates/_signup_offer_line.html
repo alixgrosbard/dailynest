@@ -16,10 +16,8 @@
    same promise — the card arm still meets the card form after Gmail.
    Sentence is the founder's, verbatim. Falls back to the regular
    no-card-mention line if the test outlives the promo. #}
-{%- if trial_card_experiment_on -%}
-{%- if back_to_school_promo_on -%}30 days free. Then $9.99/mo or $119/year.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
-{%- elif card_free_on -%}
-{%- if back_to_school_promo_on -%}30 days free. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
+{%- if trial_card_experiment_on or card_free_on -%}
+{%- if trial_card_experiment_on and back_to_school_promo_on -%}30 days free. Then $9.99/mo or $119/year.{%- elif back_to_school_promo_on -%}30 days free. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Then $20/mo billed annually.{%- endif -%}
 {%- else -%}
 {%- if back_to_school_promo_on -%}30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15.{%- else -%}30 days free. Card required. Then $20/mo billed annually.{%- endif -%}
 {%- endif -%}
