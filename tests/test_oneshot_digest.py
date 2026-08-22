@@ -126,10 +126,11 @@ def test_prompt_strips_quoted_reply_tail():
 
 def test_prompt_rule_block_stays_short():
     """The brevity IS the experiment: the whole prompt (minus the emails)
-    stays a human-sized brief, not a rule swamp."""
+    stays a human-sized brief, not a rule swamp. The 14-day calendar
+    strip is data (~4 lines), not more rules."""
     prompt = oneshot_digest.build_oneshot_prompt(
         {'display_name': 'Pat'}, CHILDREN, [], '2026-08-14')
-    assert len(prompt.split('\n')) < 110
+    assert len(prompt.split('\n')) < 125
 
 
 def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
@@ -165,6 +166,72 @@ def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
     # Folded, not appended as rules 13–20.
     assert '13.' not in prompt.split('EMAILS')[0]
     assert "this week's calendar" not in prompt
+    assert 'FIRST day' in flat
+    assert 'LAST day' in flat
+    assert 'Medical, dental' in flat
+    assert 'booking cutoff' in flat
+    assert 'diagnosis' in flat
+    assert 'out of season' in flat
+
+
+def test_prompt_has_weekday_and_calendar_strip():
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat'}, CHILDREN, [], '2026-08-14')
+    assert 'Today is Friday, August 14, 2026' in prompt
+    assert '(2026-08-14)' in prompt
+    assert 'CALENDAR (weekday=date)' in prompt
+    assert 'Fri Aug 14=2026-08-14' in prompt
+    assert 'Thu Aug 27=2026-08-27' in prompt
+    assert 'never compute one' in prompt
+    assert 'Weekday words obey the CALENDAR strip' in prompt
+
+
+def test_calendar_context_fails_open_on_bad_date():
+    today_line, strip = oneshot_digest._calendar_context('not-a-date')
+    assert today_line == 'Today is not-a-date.'
+    assert strip == ''
+
+
+def test_weekday_mismatch_findings_are_report_only():
+    parsed = {
+        'events': [
+            {'title': 'Soccer', 'date': '2026-08-17',  # Monday
+             'time': 'Tuesday 1:30 PM', 'description': ''},
+            {'title': 'Piano Tuesdays', 'date': '2026-08-18',  # Tuesday
+             'time': '', 'description': ''},
+            {'title': 'Camp last day', 'date': '2026-08-21',
+             'time': '', 'description': '', '_from_store': True},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.weekday_mismatch_findings(parsed, '2026-08-14')
+    assert len(findings) == 1
+    f = findings[0]
+    assert f['cls'] == 'weekday_mismatch'
+    assert f['action'] == 'report'
+    assert f['severity'] == 'report'
+    assert f['title'] == 'Soccer'
+    assert not oneshot_digest._hides_only([f])
+    assert oneshot_digest.check_verdict([f]) == 'fixable'
+
+
+def test_ghost_name_findings_skip_roster_and_mail():
+    parsed = {
+        'events': [
+            {'title': 'Playdate', 'child': 'Spencer', 'date': '2026-08-21'},
+            {'title': 'Soccer', 'child': 'Jack', 'date': '2026-08-21'},
+            {'title': 'Class with Maya', 'child': 'Maya', 'date': '2026-08-21'},
+        ],
+        'action_items': [],
+    }
+    emails = [{'subject': 'Welcome Maya', 'body': 'Maya starts Tuesday.'}]
+    findings = oneshot_digest.ghost_name_findings(
+        parsed, CHILDREN, emails=emails)
+    assert len(findings) == 1
+    assert findings[0]['cls'] == 'ghost_kid'
+    assert findings[0]['action'] == 'report'
+    assert 'Spencer' in findings[0]['reason']
+    assert not oneshot_digest._hides_only(findings)
 
 
 def test_grade_label_does_not_drop_prek_or_kindergarten():
