@@ -42,6 +42,7 @@ stays as the record of the test.
 
 import hashlib
 import os
+from datetime import datetime
 
 EXPERIMENT_NAME = 'trial_card_required'
 ARM_CARD = 'card'
@@ -200,8 +201,8 @@ def record_trial_started(db, user) -> bool:
 
 def record_event(db, user, field) -> bool:
     """Stamp one funnel timestamp (card_collected_at / canceled_at /
-    paid_at / gmail_connected_at) for an experiment subject. Idempotent,
-    never raises."""
+    paid_at / gmail_connected_at / expired_at) for an experiment subject.
+    Idempotent, never raises."""
     try:
         if not in_experiment(user):
             return False
@@ -209,3 +210,72 @@ def record_event(db, user, field) -> bool:
     except Exception as e:                            # noqa: BLE001
         print(f"[TrialExperiment] {field} stamp failed (non-fatal): {e}")
         return False
+
+
+def _parse_trial_end(raw):
+    """users.trial_ends_at as a naive local datetime, or None."""
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        return raw.replace(tzinfo=None) if raw.tzinfo else raw
+    try:
+        s = str(raw).strip().replace('Z', '+00:00')
+        end = datetime.fromisoformat(s)
+        if end.tzinfo is not None:
+            end = end.replace(tzinfo=None)
+        return end
+    except Exception:
+        return None
+
+
+def trial_clock_passed(user, now=None) -> bool:
+    """True once this user's free month is over."""
+    now = now or datetime.now()
+    end = _parse_trial_end((user or {}).get('trial_ends_at'))
+    return bool(end and now >= end)
+
+
+def record_expired_if_due(db, user) -> bool:
+    """Stamp expired_at if the free month is over and they never paid
+    and never canceled. False if they stayed, quit, or are still in it.
+
+    A later card (and paid_at) can still land after this — paid wins in
+    the stay-rate readout."""
+    try:
+        if not in_experiment(user) or not trial_clock_passed(user):
+            return False
+        log = db.get_trial_experiment_log(user['id'])
+        if not log or not log.get('trial_started_at'):
+            return False
+        if log.get('paid_at') or log.get('canceled_at'):
+            return False
+        return bool(db.mark_trial_experiment_event(user['id'], 'expired_at'))
+    except Exception as e:                            # noqa: BLE001
+        print(f"[TrialExperiment] expired stamp failed (non-fatal): {e}")
+        return False
+
+
+def sweep_expired_trials(db, now=None) -> int:
+    """Hourly: mark every open trial whose month has ended.
+
+    Measurement-only. Runs even if the kill switch is off, so flipping
+    the test off mid-month does not lose the stay-rate. Never raises."""
+    now = now or datetime.now()
+    stamped = 0
+    try:
+        for row in db.list_trial_experiment_open_trials():
+            user = db.get_user(row['user_id'])
+            if not user:
+                continue
+            # Inject the log's user_id onto the user dict so a missing
+            # id key cannot skip a real subject.
+            if trial_clock_passed(user, now=now):
+                if db.mark_trial_experiment_event(row['user_id'], 'expired_at'):
+                    stamped += 1
+                    print(f"[TrialExperiment] expired user={row['user_id']} "
+                          f"arm={row.get('arm')}")
+        if stamped:
+            print(f"[TrialExperiment] expired sweep stamped {stamped}")
+    except Exception as e:                            # noqa: BLE001
+        print(f"[TrialExperiment] expired sweep failed (non-fatal): {e}")
+    return stamped

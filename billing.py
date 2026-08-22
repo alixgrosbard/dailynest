@@ -695,6 +695,21 @@ def _on_subscription_created(subscription):
     status = subscription.get('status')
     print(f'[Billing] Subscription created: customer={customer_id}, status={status}')
 
+    # trial_card_required: a no_card subject who adds a card AFTER the
+    # free month is over gets an immediately-active subscription (Stripe
+    # is told trial_end=0). That is money moving, and it never passes
+    # through trialing → active, so the conversion stamp below would miss
+    # them. Card-arm checkouts create as 'trialing' and do not stamp here.
+    if status == 'active':
+        try:
+            import trial_experiment
+            db = Database()
+            user = db.get_user_by_stripe_customer(customer_id)
+            if user:
+                trial_experiment.record_event(db, user, 'paid_at')
+        except Exception as e:
+            print(f'[Billing] experiment paid_at on create skipped: {e}')
+
 
 def _on_subscription_updated(subscription, previous_attributes=None):
     """Handle subscription changes.
@@ -816,6 +831,17 @@ def _on_invoice_paid(invoice):
         on_invoice_paid(db, user)
     except Exception as e:
         print(f'[Billing] lifecycle invoice.paid clear failed (non-fatal): {e}')
+
+    # trial_card_required: a real charge (amount_paid > 0) is paid_at.
+    # Stripe $0 trial-start invoices must NOT count — those fire on day
+    # one for the card arm and would fake a 100% stay rate.
+    try:
+        amount = invoice.get('amount_paid') or 0
+        if int(amount) > 0:
+            import trial_experiment
+            trial_experiment.record_event(db, user, 'paid_at')
+    except Exception as e:
+        print(f'[Billing] experiment paid_at on invoice skipped: {e}')
 
 
 def _deactivate_household(db, household_id: str):
