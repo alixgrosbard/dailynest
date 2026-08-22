@@ -53,7 +53,78 @@ _WATCH_RE = re.compile(
     r'(?i)^(watch for|look for|look out|keep an eye)\b'
 )
 
+# Newsletter wrappers are not a thing to do. Anchor: Alix 2026-08-21
+# "If you only do one thing today: Your Day Ahead 08/21/2026."
+_SHELL_RE = re.compile(
+    r'(?i)('
+    r'\byour day ahead\b|'
+    r'^day ahead\b|'
+    r'\bdaily briefing\b|'
+    r"^this week'?s\b|"
+    r'^weekly (update|news|newsletter|roundup|digest)\b'
+    r')'
+)
+_DATE_TOKEN_RE = re.compile(
+    r'(?i)\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b'
+    r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
+    r'\d{1,2}(?:,?\s+\d{4})?\b'
+)
+
+# The letter arguing with itself is not a parent to-do. Anchor: Alix
+# 2026-08-21 — "why would I need to confirm camp is in session on
+# the last day of camp?"
+_CONFUSED_RE = re.compile(
+    r'(?i)('
+    r'confirm whether|'
+    r'\bis in session\b|'
+    r'session[\s-]+vs[\s-]+closed|'
+    r'given conflicting'
+    r')'
+)
+
 _URGENCY_RANK = {'high': 0, 'medium': 1, 'low': 2}
+
+# What actually matters (founder 2026-08-21: never crown something
+# clearly unimportant). Money, health, and overdue/deadline rows
+# outrank generic firm actions, which outrank everything else.
+# Ambient rows (monitor / consider / playdates) rank last and are
+# picked only when nothing firmer exists anywhere.
+_MONEY_HEALTH_DUE_RE = re.compile(
+    r'(?i)\b('
+    r'pay|fee|fees|tip|refund|invoice|balance|deposit|'
+    r'medication|immunization|immunisation|vaccine|health form|'
+    r'physical(?:s)?|allergy|epipen|medical|'
+    r'overdue|due|deadline|expires?|closes?|last (?:chance|day to)|'
+    r'cancel (?:before|by)'
+    r')\b|\$\d'
+)
+_FIRM_VERB_RE = re.compile(
+    r'(?i)^(please\s+)?('
+    r'sign|submit|upload|rsvp|register|return|complete|reply|'
+    r'send|confirm|book|order|buy|pack|bring|pay|tip|schedule|'
+    r'cancel|renew|fill'
+    r')\b'
+)
+_AMBIENT_RE = re.compile(
+    r'(?i)(^(monitor|consider|explore|look into|research|review|'
+    r'think about|browse|keep an eye|check out)\b'
+    r'|\bplaydate\b)'
+)
+
+
+def importance_tier(title):
+    """0 = money/health/overdue, 1 = firm action, 2 = other,
+    3 = ambient (never the one thing while anything firmer exists)."""
+    t = (title or '').strip()
+    if not t:
+        return 3
+    if _AMBIENT_RE.search(t):
+        return 3
+    if _MONEY_HEALTH_DUE_RE.search(t):
+        return 0
+    if _FIRM_VERB_RE.match(t):
+        return 1
+    return 2
 
 
 def _truthy(val):
@@ -98,6 +169,82 @@ def _item_date(item, key):
     return (item.get(key) or '')[:10]
 
 
+def _action_date(item):
+    """2.0 to-dos use deadline; some rows only stamp date."""
+    return _item_date(item, 'deadline') or _item_date(item, 'date')
+
+
+def is_shell_title(title):
+    """True when the title is a newsletter wrapper, not a thing to do."""
+    t = re.sub(r'\s+', ' ', (title or '').strip())
+    if not t:
+        return True
+    if _SHELL_RE.search(t):
+        return True
+    leftover = _DATE_TOKEN_RE.sub('', t).strip(' ·.-–,')
+    return len(leftover) < 6
+
+
+def is_confused_title(title):
+    """True when the row is the model settling its own conflict."""
+    t = re.sub(r'\s+', ' ', (title or '').strip())
+    return bool(t) and bool(_CONFUSED_RE.search(t))
+
+
+def salvage_confused_title(title):
+    """Keep the real half of a partly-confused row.
+
+    Alix 2026-08-21: "Confirm Camp Ramapo is in session today and tip
+    camp staff" — the confirm half is the letter arguing with itself,
+    the tip half is a real parent action worth keeping. Returns the
+    title unchanged when nothing is confused, the surviving clause(s)
+    when some are, '' when every clause is confused (skip the row).
+    Only ever REMOVES words that were in the row — never invents."""
+    t = re.sub(r'\s+', ' ', (title or '').strip())
+    if not t:
+        return ''
+    if not _CONFUSED_RE.search(t):
+        return t
+    parts = re.split(r'(?i)\s+and\s+|,\s*', t)
+    keep = []
+    for p in parts:
+        p = p.strip(' .;:')
+        if not p or _CONFUSED_RE.search(p) or is_shell_title(p):
+            continue
+        keep.append(p)
+    if not keep:
+        return ''
+    out = ' and '.join(keep)
+    return out[0].upper() + out[1:]
+
+
+# A title that trails off mid-thought sounds silly in a headline slot.
+# Anchor: a real Friday row ended "...given conflicting". Dangling
+# connectors and half-sentences are rejected — the picker moves on to
+# the next row, and if nothing clean remains the line says nothing.
+_DANGLING_TAIL_RE = re.compile(
+    r'(?i)[,;:]$|\b('
+    r'and|or|but|the|a|an|to|for|with|of|at|by|from|about|'
+    r'given|whether|if|before|after|until|unless|because|so that'
+    r')$'
+)
+
+
+def reads_clean(title):
+    """True when a title can stand alone under the hero without
+    sounding broken. Deterministic; errs toward rejecting."""
+    t = re.sub(r'\s+', ' ', (title or '').strip()).rstrip('.')
+    if len(t) < 4:
+        return False
+    if not re.search(r'[a-zA-Z]{3}', t):
+        return False
+    if _DANGLING_TAIL_RE.search(t):
+        return False
+    if t.count('(') != t.count(')') or t.count('"') % 2:
+        return False
+    return True
+
+
 def item_title(item):
     for key in ('task', 'title', 'change'):
         val = (item.get(key) or '').strip()
@@ -133,9 +280,33 @@ def _action_sort_key(item):
     urg = (item.get('urgency') or '').strip().lower()
     return (
         1 if _is_watch(title) else 0,
+        importance_tier(title),
         _URGENCY_RANK.get(urg, 3),
         len(title),
     )
+
+
+def _actions_pool(actions, events):
+    """Visible to-dos, including ones already nested under an event."""
+    pool = []
+    seen = set()
+    for a in list(actions or []):
+        if not a:
+            continue
+        pool.append(a)
+        seen.add(id(a))
+    for e in events or []:
+        for a in (e.get('_attached_actions') or []):
+            if not a or id(a) in seen:
+                continue
+            seen.add(id(a))
+            if _action_date(a):
+                pool.append(a)
+            else:
+                copied = dict(a)
+                copied['deadline'] = _item_date(e, 'date')
+                pool.append(copied)
+    return pool
 
 
 def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
@@ -144,26 +315,36 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
 
     Never invents a row. Prefers a today action (Betty: money due today
     always wins). Quiet days name the next real dated thing.
+    Newsletter wrappers (Your Day Ahead) are not a thing to do.
     """
     today = (today_iso or '')[:10]
     if not today:
         return None
 
-    def titled(items, date_key):
+    actions = _actions_pool(actions, this_week)
+
+    def titled(items, date_key, date_fn=None):
         out = []
         for it in items or []:
             title = item_title(it)
-            if not title:
+            if not title or is_shell_title(title):
                 continue
+            title = salvage_confused_title(title)
+            if not title or not reads_clean(title):
+                continue
+            if date_fn:
+                date = date_fn(it)
+            else:
+                date = _item_date(it, date_key)
             out.append({
                 'title': title,
-                'date': _item_date(it, date_key),
+                'date': date,
                 'urgency': it.get('urgency'),
                 '_raw': it,
             })
         return out
 
-    today_actions = [a for a in titled(actions, 'deadline')
+    today_actions = [a for a in titled(actions, 'deadline', _action_date)
                      if a['date'] == today]
     if today_actions:
         today_actions.sort(key=_action_sort_key)
@@ -180,11 +361,35 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
     prep = [e for e in today_events if _is_prep(e['title'])]
     if prep:
         return {'title': prep[0]['title'], 'date': today, 'today': True}
+
+    # Undated Need-you rows. They lost to Your Day Ahead on Alix's
+    # 2026-08-21 letter because the picker only looked at deadline.
+    # An URGENT undated to-do beats a plain today event (founder:
+    # "Tip camp staff" is the one thing on last day of camp, not the
+    # last-day event itself — the event still leads the Today card).
+    # A prep event still wins (Green Out morning says wear green).
+    undated_actions = [a for a in titled(actions, 'deadline', _action_date)
+                       if not a['date']]
+    undated_actions.sort(key=_action_sort_key)
+    urgent_undated = [
+        a for a in undated_actions
+        if (a.get('urgency') or '').strip().lower() == 'high'
+        and not _is_watch(a['title'])
+        and importance_tier(a['title']) < 3
+    ]
+    if urgent_undated:
+        pick = urgent_undated[0]
+        return {'title': pick['title'], 'date': today, 'today': True}
+
     if today_events:
         return {'title': today_events[0]['title'], 'date': today, 'today': True}
 
+    if undated_actions:
+        pick = undated_actions[0]
+        return {'title': pick['title'], 'date': today, 'today': True}
+
     tomorrow_actions = []
-    for a in titled(actions, 'deadline'):
+    for a in titled(actions, 'deadline', _action_date):
         if a['date'] > today:
             tomorrow_actions.append(a)
     tomorrow_actions.sort(key=lambda a: (a['date'], _action_sort_key(a)))
@@ -231,7 +436,13 @@ def one_thing_sentence(actions=None, this_week=None, schedule_changes=None,
     """Plain customer sentence, or None. No em-dashes. No quiet claim
     over a today row (by construction: today rows use the first template).
     A morning with nothing due still gets THE one thing, pointed at the
-    next real day. We never pad with 'nothing needs you'."""
+    next real day. We never pad with 'nothing needs you'.
+
+    Founder 2026-08-21: 'why do we have to start with one thing to do
+    today' — we don't. The old 35-char preamble ('If you only do one
+    thing today:') buried the part she cares about. Lead with the
+    thing; keep just enough frame ('One thing') to carry the claim
+    that we prioritized for her."""
     pick = pick_one_thing(
         actions=actions, this_week=this_week,
         schedule_changes=schedule_changes, coming_up=coming_up,
@@ -242,15 +453,15 @@ def one_thing_sentence(actions=None, this_week=None, schedule_changes=None,
     if not title:
         return None
     if pick.get('today'):
-        return f'If you only do one thing today: {title}.'
+        return f'One thing today: {title}.'
     when = coming_when(today_iso, pick.get('date'))
     if when == 'tomorrow':
-        return f"Tomorrow's one thing: {title}."
+        return f'One thing tomorrow: {title}.'
     if when in _WEEKDAYS:
-        return f"{when}'s one thing: {title}."
+        return f'One thing {when}: {title}.'
     if when:
-        return f'The one thing coming: {title}, {when}.'
-    return f'The one thing coming: {title}.'
+        return f'One thing coming {when}: {title}.'
+    return f'One thing coming: {title}.'
 
 
 def receipt_sentence(email_count, need_you_count):
