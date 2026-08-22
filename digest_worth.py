@@ -344,8 +344,34 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
             })
         return out
 
-    today_actions = [a for a in titled(actions, 'deadline', _action_date)
-                     if a['date'] == today]
+    all_actions = titled(actions, 'deadline', _action_date)
+    today_events_all = [e for e in titled(this_week, 'date')
+                        if e['date'] == today]
+
+    # An undated urgent to-do that is ABOUT a today event is due today.
+    # Anchor (Frances 2026-08-16): "Pick up auction winnings" matched a
+    # today event whose window closed that afternoon, but as an undated
+    # row it lost to "Book hotel." Token overlap with a today event
+    # promotes it to the top rung.
+    _tok_stop = {'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to', 'of',
+                 'in', 'is', 'on', 'at', 'up', 'by', 'this', 'that'}
+
+    def _sig(text):
+        return set(re.findall(r'[a-z0-9]+', (text or '').lower())) - _tok_stop
+
+    today_event_tokens = [_sig(e['title']) for e in today_events_all]
+    for act in all_actions:
+        if act['date']:
+            continue
+        if (act.get('urgency') or '').strip().lower() != 'high':
+            continue
+        aw = _sig(act['title'])
+        for ew in today_event_tokens:
+            if len(aw & ew) >= 2:
+                act['date'] = today
+                break
+
+    today_actions = [a for a in all_actions if a['date'] == today]
     if today_actions:
         today_actions.sort(key=_action_sort_key)
         pick = today_actions[0]
@@ -357,7 +383,7 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
         pick = today_changes[0]
         return {'title': pick['title'], 'date': today, 'today': True}
 
-    today_events = [e for e in titled(this_week, 'date') if e['date'] == today]
+    today_events = today_events_all
     prep = [e for e in today_events if _is_prep(e['title'])]
     if prep:
         return {'title': prep[0]['title'], 'date': today, 'today': True}
@@ -408,6 +434,25 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
     return None
 
 
+def strip_relative_day_tail(title):
+    """A today sentence must not carry the row's own 'tomorrow or
+    Monday' scheduling tail ('One thing today: Pick up auction
+    winnings ... tomorrow (2-5 PM) or Monday'). Removal-only: drop
+    parentheticals, then cut a trailing relative-day phrase. Keeps
+    the original title whenever the trimmed version reads broken."""
+    t = re.sub(r'\s*\([^)]*\)', '', title or '').strip()
+    t = re.sub(r'\s+', ' ', t)
+    cut = re.split(
+        r'(?i)\s+(?:by\s+)?(?:tomorrow|today|tonight|this\s+\w+day|'
+        r'on\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b',
+        t, maxsplit=1)[0].strip(' ,;:-')
+    if len(cut) >= 12 and reads_clean(cut):
+        return cut
+    if len(t) >= 12 and reads_clean(t):
+        return t
+    return (title or '').strip()
+
+
 def _parse_iso(iso):
     try:
         return datetime.strptime((iso or '')[:10], '%Y-%m-%d').date()
@@ -453,6 +498,9 @@ def one_thing_sentence(actions=None, this_week=None, schedule_changes=None,
     if not title:
         return None
     if pick.get('today'):
+        title = shorten_title(strip_relative_day_tail(title))
+        if not title:
+            return None
         return f'One thing today: {title}.'
     when = coming_when(today_iso, pick.get('date'))
     if when == 'tomorrow':

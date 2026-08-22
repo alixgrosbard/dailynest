@@ -387,6 +387,41 @@ def test_importance_tiers():
     assert dw.importance_tier('Schedule playdate with Shana') == 3
 
 
+def test_six_real_households_pick_sensibly():
+    """Golden corpus: six friendlies' real letters (founder's Gmail,
+    Aug 14-16). Every pick must be the defensible one thing, and a
+    today sentence never carries the row's own 'tomorrow' tail."""
+    from tests.corpus_one_thing_week import HOUSEHOLDS
+    expected = {
+        'jordan': 'View Central Synagogue High Holy Day household tickets',
+        'becky': "Confirm Millie's health form on file is current at SMNS",
+        'lauren': 'Complete Wildwood Minimates Intake Form on CommunityPass',
+        'meg': "Complete Eddie's ECFS annual physical form in Magnus Health",
+        'frances': 'Pick up auction winnings in Florence, MA',
+        'betty': "Cancel Mary's KSD spot before August 15 if needed",
+    }
+    for name, hh in HOUSEHOLDS.items():
+        sentence = dw.one_thing_sentence(
+            actions=hh['actions'], this_week=hh['events'],
+            today_iso=hh['today'])
+        assert sentence == f'One thing today: {expected[name]}.', (
+            name, sentence)
+        low = sentence.lower()
+        assert 'tomorrow' not in low.replace('one thing tomorrow', ''), name
+        _assert_not_lame(sentence)
+
+
+def test_today_sentence_drops_the_rows_tomorrow_tail():
+    assert dw.strip_relative_day_tail(
+        'Pick up auction winnings in Florence, MA tomorrow (2-5 PM) or '
+        'Monday (10 AM-12 PM)') == 'Pick up auction winnings in Florence, MA'
+    assert dw.strip_relative_day_tail(
+        "Submit Millie's SMNS required paperwork tomorrow"
+    ) == "Submit Millie's SMNS required paperwork"
+    assert dw.strip_relative_day_tail(
+        'Tip camp staff') == 'Tip camp staff'
+
+
 def test_shell_title_helper():
     assert dw.is_shell_title('Your Day Ahead 08/21/2026') is True
     assert dw.is_shell_title('Day Ahead') is True
