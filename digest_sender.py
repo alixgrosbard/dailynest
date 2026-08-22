@@ -15823,6 +15823,13 @@ class DigestSender:
             print(f"[first-briefing] lookback section skipped (non-fatal): {e}")
             return ''
 
+    def _v2_first_lookback_busy(self) -> bool:
+        """True when the first-briefing Recently section has rows."""
+        return bool(
+            getattr(self, '_v2_first_lookback_events', None)
+            or getattr(self, '_v2_first_lookback_actions', None)
+        )
+
     @staticmethod
     def _v2_compute_week_boundary(today, is_sunday_week_ahead):
         """Return (start_of_week, end_of_week) for the section split.
@@ -20209,6 +20216,9 @@ class DigestSender:
                 this_week, actions, coming_up, today_str)
             if soonest is None:
                 # Truly empty — nothing today, tomorrow, or ahead.
+                # A first briefing with Recently rows is not empty.
+                if self._v2_first_lookback_busy():
+                    return None
                 hero = f"All quiet, {first_name}" if first_name else "All quiet"
                 return (hero,
                         "We're watching the inbox. You'll know the moment "
@@ -20346,10 +20356,15 @@ class DigestSender:
         # 'All clear' copy while a future rendered item exists — count down to it.
         # Returns None (byte-identical) for non-cohort / kill-switch / any error.
         _today_busy = today_count > 0 or bool(sc_today)
-        _hz = None if _today_busy else self._v2_hero_horizon(
+        _lookback_busy = self._v2_first_lookback_busy()
+        _hz = None if (_today_busy or _lookback_busy) else self._v2_hero_horizon(
             state, this_week, actions, coming_up, first_name, today)
         if _hz is not None:
             return (_hz[0], "")
+        if _lookback_busy and not _today_busy:
+            coral = (f"Here's what we found, {first_name}"
+                     if first_name else "Here's what we found")
+            return (coral, "")
         if not _today_busy:
             if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
                 coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
@@ -20533,14 +20548,18 @@ class DigestSender:
         _today_str_nar = _now_nar.strftime('%Y-%m-%d')
         _today_busy = _lists_have_today_items(
             actions, this_week, _today_str_nar, schedule_changes)
+        _lookback_busy = self._v2_first_lookback_busy()
         # COUNTDOWN NARRATIVE (HERO_HORIZON_ENABLED, cohort-gated, fail-open):
         # pair with the countdown hero, computed from the SAME survivor items, so
         # 'Nothing on the radar' never sits above a populated This Week list.
         # Skip when Today has rows — that copy is a lie over a Today list.
-        _hz_nar = None if _today_busy else self._v2_hero_horizon(
+        # Skip when the first briefing's Recently section has rows too.
+        _hz_nar = None if (_today_busy or _lookback_busy) else self._v2_hero_horizon(
             state, this_week, actions, coming_up,
             _cap_first_name(self._v2_first_name()), _now_nar)
-        if _hz_nar is not None:
+        if _lookback_busy and not _today_busy:
+            return ''
+        elif _hz_nar is not None:
             text = _hz_nar[1]
         elif (not _today_busy) and state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
             text = ("Here's what's coming up." if _eve

@@ -63,6 +63,15 @@ def test_first_digest_renders_last_30_days_under_recently():
         assert 'First day of art' in html
         assert 'sports physical' in html
         assert 'render_swallowed' not in _ids(gate.run_checks(html, parsed))
+        import html as _html
+        import re as _re
+        visible = _html.unescape(_re.sub(r'<[^>]+>', ' ', html))
+        low = visible.lower()
+        assert 'watching the inbox' not in low
+        assert 'all quiet' not in low
+        assert 'all clear' not in low
+        assert 'nothing on the radar' not in low
+        assert "Here's what we found" in visible
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
