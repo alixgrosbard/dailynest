@@ -2621,11 +2621,12 @@ def _row_is_hidden(row, kind, flags):
 def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
                                      user_email=''):
     """Post-brief kid-pill fixes Digest 2.0 skipped by not running the
-    parser tower. Grade-level veto (flagged) reattributes a program-level
-    item to the matching kid. Jordan's 3K items are a one-account hedge
-    onto Julian (we do not know if he is 3K or Pre-K). Early-childhood
-    routing is the same guarded pass the v2 renderer already runs.
-    Fail-open. Mutates parsed in place."""
+    parser tower. Audience-fit veto always runs (correctness floor:
+    unevidenced kid name on an audience-scoped row is blanked). Grade-level
+    veto (flagged) reattributes a program-level item to the matching kid.
+    Jordan's 3K items are a one-account hedge onto Julian (we do not know
+    if he is 3K or Pre-K). Early-childhood routing is the same guarded
+    pass the v2 renderer already runs. Fail-open. Mutates parsed in place."""
     parsed = parsed or {}
     kids = [c for c in (children or []) if isinstance(c, dict) and c.get('name')]
     if not kids:
@@ -2656,6 +2657,26 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
                       f'title={c.get("title")!r}')
     except Exception as e:
         print(f'[oneshot] grade-level veto skipped (non-fatal): {e}')
+    try:
+        from attribution_rules import apply_audience_fit_veto
+        lookup = {}
+        for em in emails or []:
+            if not isinstance(em, dict):
+                continue
+            gid = str(em.get('gmail_id') or em.get('id') or '')
+            if gid:
+                lookup[gid] = {
+                    'subject': em.get('subject') or '',
+                    'body': (em.get('body') or em.get('snippet') or ''),
+                }
+        blanked, _details = apply_audience_fit_veto(
+            parsed, kids, source_lookup=lookup or None,
+            user_label=user_email)
+        if blanked:
+            print(f'[oneshot] audience-fit veto: {blanked} unevidenced '
+                  f'kid pill(s) blanked')
+    except Exception as e:
+        print(f'[oneshot] audience-fit veto skipped (non-fatal): {e}')
     try:
         from attribution_rules import route_early_childhood
         route_early_childhood(parsed.get('events') or [], kids, item_kind='event')

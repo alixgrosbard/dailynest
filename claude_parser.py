@@ -6429,6 +6429,31 @@ class ClaudeParser:
             except Exception as _rd_e:
                 print(f"[parser] relative-day skipped (non-fatal): {_rd_e}")
 
+            # AUDIENCE-FIT VETO (always-on correctness floor). Blank a
+            # specific-kid pill the source never named when the item's own
+            # audience evidence contradicts it. Blank, never a guess — the
+            # row always survives. Runs BEFORE the invented-name counter
+            # so a corrected row isn't counted. Fail-open.
+            try:
+                from attribution_rules import apply_audience_fit_veto
+                _af_lookup = {}
+                for _e in (emails or []):
+                    _gid = str(_e.get('id') or '')
+                    if _gid:
+                        _af_lookup[_gid] = {
+                            'subject': _e.get('subject') or '',
+                            'body': (_e.get('body') or _e.get('snippet') or ''),
+                        }
+                _af_blanked, _af_details = apply_audience_fit_veto(
+                    all_results, self.known_children or [],
+                    source_lookup=_af_lookup,
+                    user_label=(self.user_email or self.user_id or ''))
+                if _af_blanked:
+                    print(f"[audience-fit] {_af_blanked} unevidenced kid "
+                          f"pill(s) blanked (audience contradiction)")
+            except Exception as _af_e:
+                print(f"[audience-fit] veto skipped (non-fatal): {_af_e}")
+
             # SHADOW telemetry (log-only, NO flag, NO render effect): count items
             # whose attributed kid's first name appears NOWHERE in the source
             # email. Measures the fleet-wide size of the invented-personalization
