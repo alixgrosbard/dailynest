@@ -228,6 +228,17 @@ class TestCampCollapsesToOneLine:
                          'action': 'add'})
         assert not temp_db.get_user_children(uid)[0]['camp']
 
+    def test_nickname_and_camp_are_collapsed(self, app, temp_db, monkeypatch):
+        _on(monkeypatch)
+        uid = temp_db.create_user('k-extras@x.com', 'kx', 'P')
+        html = _get(app, uid)
+        details_at = html.index('<details')
+        assert 'class="kid-extras"' in html
+        assert html.index('name="school"') < details_at
+        assert html.index('name="grade"') < details_at
+        assert html.index('name="nicknames"') > details_at
+        assert html.index('name="program_name_0"') > details_at
+
     def test_camp_line_renders_year_round(self, app, temp_db, monkeypatch):
         """Founder 2026-08-03: camp/program registration runs outside the
         summer window too (year-round programs, fall registration), and

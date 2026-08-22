@@ -22,6 +22,7 @@ from digest_schedule import (
 import referral_codes
 import inapp_browser
 import signup_link
+import kids_first
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
     get_authorization_url, handle_oauth_callback, logout, get_user_credentials,
@@ -2510,6 +2511,10 @@ def _wants_email_first_signup() -> bool:
     exists so a mailed /start or /connect/<token> link keeps working; it
     no longer chooses the homepage door. Detection is UA-only and does
     not need INAPP_BROWSER_HANDOFF.
+
+    Homepage Start is kids-then-Gmail for every browser (2026-08-22).
+    This helper still names Meta webviews so /start can keep the email
+    fallback and so Google is not the first hop inside Instagram.
     """
     try:
         return inapp_browser.is_meta_inapp(request.headers.get('User-Agent'))
@@ -2521,26 +2526,28 @@ def _wants_email_first_signup() -> bool:
 def _inject_signup_cta_url():
     """Where "Get started" goes.
 
-    Chrome / Safari / Google Search: /auth/google (skip the extra Get
-    Started page; card-and-price already sat in the landing hero).
-    Instagram / Facebook in-app: /start (email-link), because Google
-    OAuth cannot see her saved password in those webviews. /auth/google
-    also bounces Meta first-timers to /start, so a stray Google hop
-    still has the email door.
+    Kids first, then Gmail. Chrome / Safari / Search / Instagram /
+    Facebook all land on /onboard/kids. Google OAuth is the next
+    screen, after she tells us school and grade.
 
-    "Sign in" links keep pointing at auth_login either way: a returning
-    customer must never be routed into the new-signup entrance.
+    Why this is not /auth/google: PR 77 (2026-08-20) sent Search
+    straight to Google so ads would not wait on an email. That also
+    skipped the kid form. Alix thought kids-before-Gmail had already
+    shipped; it had not, for Search. Email-link /start is still not
+    the homepage door — that wait was the thing PR 77 correctly
+    removed.
 
-    Fail-open to /auth/google: a broken UA read must never take the
-    signup button off the homepage, and must not send Search back
-    through the inbox wait.
+    "Sign in" stays on /auth/login. A returning customer must never
+    be routed into the new-signup entrance.
+
+    Fail-open to the kids form: a broken UA read must not send a new
+    parent into Google before we know who their kids are.
     """
     try:
-        if _wants_email_first_signup():
-            return {'signup_cta_url': url_for('signup_start')}
+        return {'signup_cta_url': url_for('onboard_kids')}
     except Exception as e:
-        print(f"[Signup] CTA url fell back to /auth/google: {e!r}")
-    return {'signup_cta_url': url_for('auth_google')}
+        print(f"[Signup] CTA url fell back to /onboard/kids: {e!r}")
+        return {'signup_cta_url': '/onboard/kids'}
 
 
 def _in_summer_months(now=None) -> bool:
@@ -2806,6 +2813,7 @@ def _inapp_arrival(resp_cookies):
                 resp_cookies.append(('dn_ref', ref_id))
                 restored.append('dn_ref')
         session['inapp_handoff'] = app_name or 'unknown'
+        restored.extend(kids_first.restore_from_stash(session, args))
     except Exception as e:
         # Never fail the login page over instrumentation or attribution.
         print(f"[inapp] arrival rehydrate failed (non-fatal): {e}")
@@ -2815,7 +2823,11 @@ def _inapp_arrival(resp_cookies):
 
 
 def _inapp_carry_params(app_name, is_returning):
-    """The pre-auth session, flattened into handoff query params."""
+    """The pre-auth session, flattened into handoff query params.
+
+    URL-safe only. Kid names stay out of the query string — they ride
+    in the opaque token stash via _inapp_carry_stash.
+    """
     ref_code = None
     try:
         raw_ref = request.cookies.get('dn_ref')
@@ -2828,15 +2840,26 @@ def _inapp_carry_params(app_name, is_returning):
         referral_code=ref_code)
 
 
+def _inapp_carry_stash(app_name, is_returning):
+    """Server-side handoff payload. May include pending kids (PII)."""
+    params = _inapp_carry_params(app_name, is_returning)
+    params.update(kids_first.stash_payload(session))
+    return params
+
+
 def _inapp_handoff_url(app_name, is_returning, endpoint='auth_login'):
     """The URL the BUTTON points at in her real browser, carrying the
     pre-auth session as query params. Returns None if it can't be built.
 
-    From /auth/login this is /auth/login. From the Instagram/Facebook
-    /start email form this is /start — they were already on the email
-    door, so Android "Open in external browser" must not dump them on
-    the Google login screen. Desktop /start then 302s to Google, which
-    is the right next step once they are out of the webview.
+    From /auth/login this is /auth/login. From the kids form this is
+    /onboard/kids — they were already telling us about their kids, so
+    Android "Open in external browser" must not dump them on Google.
+    From the Instagram/Facebook /start email form this is /start.
+
+    When she has already typed kids, the URL carries an opaque token
+    (same stash as the SMS path) so names and schools do not land in
+    webserver logs. Without kids, attribution stays in the query
+    string the way it did before.
 
     NOT a credential. It bypasses nothing — she still does Google OAuth
     on arrival (or types her email on /start).
@@ -2846,6 +2869,14 @@ def _inapp_handoff_url(app_name, is_returning, endpoint='auth_login'):
     variant is read as prose by the recipient. See _inapp_sms_url.
     """
     try:
+        stash = _inapp_carry_stash(app_name, is_returning)
+        if stash.get('_pending_kids') or stash.get('_pending_kids_done'):
+            token = inapp_browser.mint_sms_token(stash)
+            if token:
+                return url_for(
+                    endpoint, _external=True, _scheme='https',
+                    **{inapp_browser.MARKER: '1',
+                       inapp_browser.SMS_TOKEN_PARAM: token})
         return url_for(endpoint, _external=True, _scheme='https',
                        **_inapp_carry_params(app_name, is_returning))
     except Exception as e:
@@ -2853,25 +2884,26 @@ def _inapp_handoff_url(app_name, is_returning, endpoint='auth_login'):
         return None
 
 
-def _inapp_sms_url(app_name, is_returning):
+def _inapp_sms_url(app_name, is_returning, endpoint='auth_login'):
     """The URL we TEXT. `?dnh=1&ht=<token>` and nothing else.
 
-    The attribution is stashed server-side under the token rather than
-    spelled out in the link, because every value in the button's query
-    string is chosen by whoever is at the keyboard and this link is read
-    by somebody else. A full round of sanitizing those values was not
-    enough (inapp_browser's SMS HANDOFF TOKEN block has the two failures).
+    The attribution (and any kids she already typed) is stashed
+    server-side under the token rather than spelled out in the link,
+    because every value in the button's query string is chosen by
+    whoever is at the keyboard and this link is read by somebody else.
+    A full round of sanitizing those values was not enough
+    (inapp_browser's SMS HANDOFF TOKEN block has the two failures).
 
     Falls back to a bare `?dnh=1` if the token map is full: an
     unattributed handoff still signs her in, which is the job.
     """
     token = inapp_browser.mint_sms_token(
-        _inapp_carry_params(app_name, is_returning))
+        _inapp_carry_stash(app_name, is_returning))
     params = {inapp_browser.MARKER: '1'}
     if token:
         params[inapp_browser.SMS_TOKEN_PARAM] = token
     try:
-        return url_for('auth_login', _external=True, _scheme='https',
+        return url_for(endpoint, _external=True, _scheme='https',
                        **params)
     except Exception as e:
         print(f"[inapp] sms handoff url build failed (non-fatal): {e}")
@@ -3177,21 +3209,35 @@ def auth_login():
         or (_inapp_args.get(inapp_browser.RETURNING_PARAM) or '') == '1'
     )
     inapp = _inapp_login_treatment(is_returning)
-    # Instagram/Facebook: Google in this webview 302s straight back to
-    # /start, which is a loop. Hide that button. The email form on
-    # /start is the path; keep "Email me a link instead." The inapp
-    # treatment also covers the ?inapp= preview so the founder sees
-    # the same screen.
-    hide_google_button = _wants_email_first_signup() or bool(inapp)
-    meta_email_signup = hide_google_button
+    # Instagram/Facebook: Google in this webview is clunky. Hide that
+    # button for a first-time Sign in with no kids on file, and keep
+    # "Email me a link instead" as the fallback. Once she already typed
+    # kids, Gmail is the next step — show the Google button AND the
+    # Open-in-Safari escape so a deny does not dead-end her into the
+    # email-link door.
+    gmail_retry = (request.args.get('gmail_retry') or '').strip() in (
+        '1', 'true', 'yes')
+    pending_kids = kids_first.get_pending_kids(session)
+    kids_waiting = kids_first.kids_ready_for_gmail(session)
+    hide_google_button = (
+        (_wants_email_first_signup() or bool(inapp))
+        and not kids_waiting
+        and not gmail_retry
+    )
+    meta_email_signup = _wants_email_first_signup() or bool(inapp)
+    login_kw = dict(
+        is_returning=is_returning,
+        meta_email_signup=meta_email_signup,
+        hide_google_button=hide_google_button,
+        gmail_retry=gmail_retry,
+        pending_kids=pending_kids,
+        grade_label_by_int=GRADE_LABEL_BY_INT,
+        kids_waiting=kids_waiting,
+    )
     if inapp is None and not _inapp_cookies:
-        return render_template('login.html', is_returning=is_returning,
-                               meta_email_signup=meta_email_signup,
-                               hide_google_button=hide_google_button)
+        return render_template('login.html', **login_kw)
     resp = make_response(
-        render_template('login.html', is_returning=is_returning, inapp=inapp,
-                        meta_email_signup=meta_email_signup,
-                        hide_google_button=hide_google_button))
+        render_template('login.html', inapp=inapp, **login_kw))
     for name, value in _inapp_cookies:
         resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
                         httponly=True, secure=True, samesite='Lax',
@@ -3236,6 +3282,11 @@ def auth_google():
     # (force_consent), silent recovery (prompt=none), and the mailed
     # connect link (connect_account_id) are existing-customer paths and
     # keep going to Google.
+    #
+    # Kids-then-Gmail (2026-08-22): a Meta first-timer with no kids yet
+    # lands on the kid form, not the email-link /start door. If she
+    # already typed kids, bounce to the Connect Gmail retry page so a
+    # deny cannot dead-end her.
     if (_wants_email_first_signup()
             and not force
             and prompt_override != 'none'
@@ -3244,7 +3295,10 @@ def auth_google():
             and request.cookies.get('dn_authed') != '1'
             and not _verify_remember_token(
                 request.cookies.get(REMEMBER_COOKIE_NAME))):
-        return redirect(url_for('signup_start', **_signup_carry_args()))
+        if kids_first.kids_ready_for_gmail(session):
+            return redirect(url_for('auth_login', show_login='1',
+                                    gmail_retry='1'))
+        return redirect(url_for('onboard_kids', **_signup_carry_args()))
     authorization_url, state = get_authorization_url(
         force_consent=force, prompt_override=prompt_override,
     )
@@ -3588,6 +3642,14 @@ def auth_callback():
     # here means the silent attempt failed, full stop.
     error = (request.args.get('error') or '').strip().lower()
     if error:
+        if kids_first.kids_ready_for_gmail(session):
+            flash(
+                "We still need Gmail to find the school emails. "
+                "Your kids are saved.",
+                'error',
+            )
+            return redirect(url_for('auth_login', show_login='1',
+                                    gmail_retry='1'))
         return redirect(url_for('auth_login', show_login='1'))
     try:
         result = handle_oauth_callback(request.args)
@@ -3655,6 +3717,16 @@ def auth_callback():
         # Pop so the token is single-use even if /_replay errors.
         pending_token = session.pop('pending_post_token', None)
 
+        kids_already_told = kids_first.kids_ready_for_gmail(session)
+        try:
+            _kid_uid = result.get('user_id') or session.get('user_id')
+            if _kid_uid and kids_already_told:
+                kids_first.commit_pending_kids(
+                    Database(), _kid_uid, session)
+        except Exception as _kid_err:
+            print(f"[kids-first] commit after OAuth failed (non-fatal): "
+                  f"{_kid_err!r}")
+
         if pending_token:
             resp = redirect(url_for('replay_pending_post', token=pending_token))
             # No flash — replay should feel seamless, not "welcome back."
@@ -3716,7 +3788,13 @@ def auth_callback():
             # Gmail and landing here is the signup-success moment. Returning
             # logins do not take this branch.
             _queue_gads_event('lead')
-            resp = redirect(url_for('onboard_children'))
+            # Kids already captured before Gmail: skip the kid form so
+            # she does not retype. Schedule is still next. Purchase
+            # conversion still waits for Stripe success — this is Lead.
+            if kids_already_told:
+                resp = redirect(url_for('onboard_schedule'))
+            else:
+                resp = redirect(url_for('onboard_children'))
         elif not result['onboarding_complete']:
             flash('Welcome back! Let\'s finish setting up your account.', 'success')
             resp = redirect(url_for('onboard'))
@@ -3753,6 +3831,16 @@ def auth_callback():
         # Store full traceback for admin debugging only (not shown to users)
         app._last_error = _tb.format_exc()
         flash('Login failed. Please try again.', 'error')
+        # Kids she already typed stay in the session. Do not dead-end
+        # into the email-link door — Connect Gmail is still the next step.
+        if kids_first.kids_ready_for_gmail(session):
+            flash(
+                "We still need Gmail to find the school emails. "
+                "Your kids are saved.",
+                'error',
+            )
+            return redirect(url_for('auth_login', show_login='1',
+                                    gmail_retry='1'))
         # Same Meta in-app fallback as the front door: a failed Google
         # hop in Instagram should not bounce her back onto the button
         # that just failed.
@@ -3843,9 +3931,14 @@ def auth_test_flash():
 
 # ============ ONBOARDING ROUTES =====
 @app.route('/onboard')
-@login_required
 def onboard():
-    """Onboarding start page."""
+    """Onboarding start page.
+
+    Logged-out visitors go to the kid form, not Google. Returning
+    incomplete accounts still pick up after Gmail.
+    """
+    if not session.get('user_id'):
+        return redirect(url_for('onboard_kids', **_signup_carry_args()))
     db = Database()
     user = db.get_user(session['user_id'])
 
@@ -3856,7 +3949,8 @@ def onboard():
     return render_template('onboard/start.html')
 
 
-def _onboard_children_v2_context(db, user_id, form=None):
+def _onboard_children_v2_context(db, user_id, form=None, children=None,
+                                 pre_auth=False, inapp=None):
     """Render context for the redesigned kids screen (children_v2.html).
 
     `form` is the submitted MultiDict when we're re-rendering after a failed
@@ -3867,12 +3961,19 @@ def _onboard_children_v2_context(db, user_id, form=None):
     School prefills from the most recently added kid (second kid, same school
     is the common case). Ordering matters here: get_user_children sorts by
     NAME, so pick by created_at rather than trusting list position.
+
+    Pre-auth (kids-then-Gmail) passes `children` from the session instead
+    of the database.
     """
-    children = db.get_user_children(user_id)
+    if children is None:
+        children = db.get_user_children(user_id) if (db and user_id) else []
     prefill_school = None
     prefill_school_from = None
     if children:
-        newest = max(children, key=lambda c: (c.get('created_at') or ''))
+        if pre_auth:
+            newest = children[-1]
+        else:
+            newest = max(children, key=lambda c: (c.get('created_at') or ''))
         prefill_school = (newest.get('school') or '').strip() or None
         prefill_school_from = newest.get('name')
     form = form if form is not None else {}
@@ -3883,6 +3984,11 @@ def _onboard_children_v2_context(db, user_id, form=None):
         prefill_school=prefill_school,
         prefill_school_from=prefill_school_from,
         summer_camp_nudge=_in_summer_months(),
+        pre_auth=pre_auth,
+        inapp=inapp,
+        form_action=url_for('onboard_kids') if pre_auth else url_for('onboard_children'),
+        skip_url=(url_for('onboard_kids', skip='1') if pre_auth
+                  else url_for('onboard_schedule')),
         form_values={
             'name': (form.get('name') or '').strip(),
             'nicknames': (form.get('nicknames') or '').strip(),
@@ -3910,10 +4016,119 @@ def _stamp_roster_confirmed(db, user_id):
         )
 
 
+def _kid_from_onboard_form(form) -> dict:
+    """One kid dict from the public / logged-in kid form POST."""
+    return {
+        'name': (form.get('name') or '').strip(),
+        'nicknames': _csv_to_list(form.get('nicknames', '')),
+        'school': (form.get('school') or '').strip(),
+        'programs': _parse_program_rows(form),
+        'grade': _parse_grade_field(form.get('grade')),
+    }
+
+
+def _pending_kid_missing_fields(kid) -> list:
+    missing = []
+    name = (kid.get('name') or '').strip()
+    school = (kid.get('school') or '').strip()
+    nicknames = kid.get('nicknames') or []
+    programs = kid.get('programs') or []
+    grade = kid.get('grade')
+    typed = bool(school or nicknames or programs or grade is not None)
+    if name:
+        if not school:
+            missing.append('school')
+        if grade is None:
+            missing.append('grade')
+    elif typed:
+        missing.append('a first name')
+    return missing
+
+
+def _render_onboard_kids(form=None, inapp_cookies=None, status=200):
+    inapp = _inapp_login_treatment(False, escape_endpoint='onboard_kids')
+    html = render_template(
+        'onboard/children_v2.html',
+        **_onboard_children_v2_context(
+            None, None, form=form,
+            children=kids_first.get_pending_kids(session),
+            pre_auth=True, inapp=inapp,
+        ),
+    )
+    resp = make_response(html, status)
+    for name, value in (inapp_cookies or []):
+        resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
+                        httponly=True, secure=True, samesite='Lax',
+                        domain='.dailynest.io')
+    return resp
+
+
+@app.route('/onboard/kids', methods=['GET', 'POST'])
+def onboard_kids():
+    """Public kid form. Start lands here before Google.
+
+    Answers sit in the session until OAuth creates the account. School
+    and grade are required (name too — Digest cannot route without it).
+    Nickname and camp stay collapsed.
+    """
+    _capture_signup_plan_params()
+    inapp_cookies = []
+    if (request.args.get(inapp_browser.MARKER) or '') == '1':
+        inapp_cookies = []
+        _inapp_arrival(inapp_cookies)
+
+    if session.get('user_id') and not _signup_session_active():
+        return redirect(url_for('onboard_children'))
+
+    if request.method == 'GET':
+        if (request.args.get('skip') or '').strip() == '1':
+            kids_first.mark_kids_done(session)
+            return redirect(url_for('auth_login'))
+        return _render_onboard_kids(inapp_cookies=inapp_cookies)
+
+    action = (request.form.get('action') or '').strip()
+    if action == 'remove':
+        kids_first.remove_pending_kid(session, request.form.get('kid_id'))
+        return redirect(url_for('onboard_kids'))
+
+    if action == 'skip':
+        kids_first.mark_kids_done(session)
+        return redirect(url_for('auth_login'))
+
+    kid = _kid_from_onboard_form(request.form)
+    missing = _pending_kid_missing_fields(kid)
+    if missing:
+        flash(
+            f"Add {' and '.join(missing)} for {kid.get('name') or 'this kid'} so "
+            "we can send their emails to the right place.",
+            'error',
+        )
+        return _render_onboard_kids(form=request.form,
+                                   inapp_cookies=inapp_cookies)
+
+    if kid.get('name'):
+        if not kids_first.add_pending_kid(session, kid):
+            flash('You can add more kids later in Settings.', 'error')
+        else:
+            flash(f"Added {kid['name']}.", 'success')
+
+    if action == 'done':
+        kids_first.mark_kids_done(session)
+        return redirect(url_for('auth_login'))
+
+    return redirect(url_for('onboard_kids'))
+
+
 @app.route('/onboard/children', methods=['GET', 'POST'])
-@login_required
 def onboard_children():
-    """Onboarding step 1: Optionally add kids' names."""
+    """Onboarding step 1: Optionally add kids' names.
+
+    Logged-out visitors get the public kids-then-Gmail form. A signup
+    session (typed email at /start) still has user_id, so it keeps using
+    this route unchanged.
+    """
+    if not session.get('user_id'):
+        return redirect(url_for('onboard_kids', **_signup_carry_args()))
     db = Database()
     user_id = session['user_id']
     # ONBOARD_REQUIRED_FIELDS. On = the redesigned four-field screen
@@ -7897,7 +8112,7 @@ _SIGNUP_ALLOWED_ENDPOINTS = frozenset({
     # schedule step now redirects there for every signup, and its own POST is
     # what redirects an email-first session on to signup_connect_choice.
     'onboard_children', 'onboard_children_continue', 'onboard_schedule',
-    'onboard_plan',
+    'onboard_plan', 'onboard_kids',
     # The mailed link and the OAuth hop it hands off to. Reachable in the
     # same-browser case (she signed up and read her mail in one browser).
     'connect_landing', 'connect_start', 'connect_resend',
@@ -8056,7 +8271,7 @@ def signup_start():
     """Email-first front door for Instagram/Facebook in-app browsers.
 
     Chrome / Safari / Google Search never wait here: GET redirects to
-    /auth/google. An active email-first session
+    /onboard/kids (kids, then Gmail). An active email-first session
     (she is mid-signup, or came back from the connect fork to fix a
     typo) still renders the form on any device.
 
@@ -8095,11 +8310,11 @@ def signup_start():
         return redirect(url_for('dashboard'))
 
     if request.method == 'GET':
-        # Search/web: one hop to Google. In-app, or a half-finished
-        # email-first session, stay on this form.
+        # Search/web: kids first, then Gmail. In-app, or a half-finished
+        # email-first session, stay on this form (the emailed-link door).
         if (not _wants_email_first_signup()
                 and not _signup_session_active()):
-            return redirect(url_for('auth_google', **_signup_carry_args()))
+            return redirect(url_for('onboard_kids', **_signup_carry_args()))
         return _render_signup_start(
             prefill=(session.get(SIGNUP_PENDING_EMAIL_KEY)
                      if _signup_session_active() else ''))
@@ -41664,10 +41879,11 @@ _KNOWN_FLAGS = (
     # its readout has to be literal.
     ('INAPP_SMS_HANDOFF_ENABLED', 'bool', None),
     # Email-first signup (2026-07-31). Default OFF. Used to gate homepage
-    # CTAs; Search leaked through that door, so CTAs now key off the
-    # Instagram/Facebook UA instead. The flag stays registered: /start and
-    # /connect/<token> remain live in both states, and /admin/flags still
-    # reports it. Do not wire it back to the homepage door.
+    # CTAs; Search leaked through that door, so CTAs keyed off the
+    # Instagram/Facebook UA (PR 77) and then off the kid form (2026-08-22).
+    # The flag stays registered: /start and /connect/<token> remain live
+    # in both states, and /admin/flags still reports it. Do not wire it
+    # back to the homepage door.
     ('SIGNUP_LINK_CONNECT', 'bool', None),
     ('FORWARD_IN_ENABLED', 'bool', None),
     ('SMS_INBOUND_ENABLED', 'bool', None),

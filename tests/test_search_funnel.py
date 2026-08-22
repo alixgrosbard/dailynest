@@ -1,9 +1,10 @@
-"""Search funnel: Google on web, email-link only inside Instagram/Facebook.
+"""Search funnel: kids first, then Gmail. Email-link is not the homepage door.
 
-Ads spent two days sending Chrome clicks into the Instagram email-first
-door. These tests pin the door that should have been open: Continue with
-Google, card-required visible before OAuth, /pricing is a real page, and
-the purchase conversion still fires only after Stripe confirms.
+PR 77 (2026-08-20) sent Search straight to Google so ads would not wait
+on an inbox. That also skipped the kid form. These tests pin the intended
+order: Start → kid info (school + grade) → Connect Gmail. Purchase still
+fires only after Stripe confirms. Instagram keeps Open in Safari; the
+email-link /start door is a fallback, not the homepage CTA.
 """
 import os
 import re
@@ -46,10 +47,11 @@ def _body(resp):
 
 
 class TestHomepageCta:
-    def test_chrome_get_started_goes_to_google(self, client, monkeypatch):
+    def test_chrome_get_started_goes_to_kids(self, client, monkeypatch):
         monkeypatch.setenv('SIGNUP_LINK_CONNECT', '1')
         html = _body(client.get('/', headers={'User-Agent': CHROME}))
-        assert 'href="/auth/google"' in html
+        assert 'href="/onboard/kids"' in html
+        assert 'href="/auth/google"' not in html
         assert 'href="/start"' not in html
         # Sign in stays on the login screen for returning customers.
         assert 'href="/auth/login"' in html
@@ -59,27 +61,30 @@ class TestHomepageCta:
         assert HERO_OFFER in html
         assert html.index(HERO_OFFER) < html.index('class="lp-cta-pair"')
 
-    def test_instagram_get_started_goes_to_email_start(self, client):
+    def test_instagram_get_started_goes_to_kids_not_email(self, client):
         html = _body(client.get('/', headers={'User-Agent': INSTAGRAM_IOS}))
-        assert 'href="/start"' in html
+        assert 'href="/onboard/kids"' in html
+        assert 'href="/start"' not in html
 
-    def test_facebook_get_started_goes_to_email_start(self, client):
+    def test_facebook_get_started_goes_to_kids_not_email(self, client):
         html = _body(client.get('/', headers={'User-Agent': FACEBOOK_IOS}))
-        assert 'href="/start"' in html
+        assert 'href="/onboard/kids"' in html
+        assert 'href="/start"' not in html
 
 
 class TestStartDoor:
-    def test_chrome_start_redirects_to_google(self, client):
+    def test_chrome_start_redirects_to_kids(self, client):
         resp = client.get('/start', headers={'User-Agent': CHROME})
         assert resp.status_code == 302
-        assert '/auth/google' in resp.headers['Location']
+        assert '/onboard/kids' in resp.headers['Location']
+        assert '/auth/google' not in resp.headers['Location']
         assert 'name="email"' not in _body(resp)
 
     def test_chrome_start_carries_plan_params(self, client):
         resp = client.get('/start?plan=monthly&cohort=backtoschool',
                           headers={'User-Agent': CHROME})
         loc = resp.headers['Location']
-        assert '/auth/google' in loc
+        assert '/onboard/kids' in loc
         assert 'plan=monthly' in loc
         assert 'cohort=backtoschool' in loc
 
@@ -101,16 +106,16 @@ class TestStartDoor:
 
 
 class TestGoogleAuthFallback:
-    def test_instagram_auth_google_falls_back_to_start(self, client):
+    def test_instagram_auth_google_falls_back_to_kids(self, client):
         resp = client.get('/auth/google', headers={'User-Agent': INSTAGRAM_IOS})
         assert resp.status_code == 302
-        assert '/start' in resp.headers['Location']
+        assert '/onboard/kids' in resp.headers['Location']
 
     def test_instagram_sign_in_still_opens_the_login_screen(self, client):
-        """Sign in must not become the email-first signup door. Returning
+        """Sign in must not become the new-signup entrance. Returning
         customers in Instagram still need /auth/login. Google in this
-        webview is a loop (/auth/google 302s back to /start), so that
-        button is hidden; the email link is the path."""
+        webview is clunky, so that button is hidden until she already
+        typed kids; the email link is the fallback."""
         resp = client.get('/auth/login', headers={'User-Agent': INSTAGRAM_IOS})
         assert resp.status_code == 200
         html = _body(resp)
@@ -166,7 +171,8 @@ class TestPricingPage:
 
     def test_pricing_cta_is_the_same_door_as_the_homepage(self, client):
         html = _body(client.get('/pricing', headers={'User-Agent': CHROME}))
-        assert 'href="/auth/google"' in html
+        assert 'href="/onboard/kids"' in html
+        assert 'href="/auth/google"' not in html
         assert 'href="/start"' not in html
 
     def test_sitemap_lists_pricing(self, client):
@@ -211,7 +217,7 @@ class TestAdLandings:
         assert 'Every school email' not in html
         assert HERO_OFFER in html
         assert html.index(HERO_OFFER) < html.index('class="adlp-cta"')
-        assert 'href="/auth/google"' in html
+        assert 'href="/onboard/kids"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
         assert 'https://dailynest.io/family-calendar' in html
@@ -226,7 +232,7 @@ class TestAdLandings:
         assert html.index(HERO_OFFER) < html.index('class="adlp-cta"')
         assert 'https://dailynest.io/skylight' in html
         assert 'https://dailynest.io/family-calendar' not in html
-        assert 'href="/auth/google"' in html
+        assert 'href="/onboard/kids"' in html
 
     def test_kids_schedule_is_not_a_calendar_app_pitch(self, client):
         html = _body(client.get('/kids-schedule', headers={'User-Agent': CHROME}))
@@ -236,14 +242,15 @@ class TestAdLandings:
         assert 'Every school email' not in html
         assert HERO_OFFER in html
         assert html.index(HERO_OFFER) < html.index('class="adlp-cta"')
-        assert 'href="/auth/google"' in html
+        assert 'href="/onboard/kids"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
 
-    def test_instagram_still_gets_the_email_door(self, client):
+    def test_instagram_still_gets_kids_then_gmail(self, client):
         for path in ('/family-calendar', '/kids-schedule', '/skylight'):
             html = _body(client.get(path, headers={'User-Agent': INSTAGRAM_IOS}))
-            assert 'href="/start"' in html, path
+            assert 'href="/onboard/kids"' in html, path
+            assert 'href="/start"' not in html, path
             assert HERO_OFFER in html, path
 
     def test_skylight_stashes_its_own_landing_path(self, client):
@@ -273,11 +280,13 @@ class TestBillingBareUrl:
 
 
 class TestWelcomeBackIsReturningOnly:
-    def test_logged_out_onboard_is_first_time_copy(self, client):
+    def test_logged_out_onboard_is_the_kid_form(self, client):
         html = _body(client.get('/onboard', follow_redirects=True))
         assert "You've been signed out" not in html
         assert 'Welcome back' not in html
-        assert 'Connect your Gmail to get started' in html
+        assert 'Your kid\'s first name' in html or "Your kid&#39;s first name" in html
+        assert 'name="school"' in html
+        assert 'name="grade"' in html
 
     def test_logged_out_dashboard_settings_and_billing_are_first_time_copy(
             self, client):

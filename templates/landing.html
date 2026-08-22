@@ -752,10 +752,10 @@
         <a href="{{ url_for('faq') }}">FAQ</a>
         <a href="{{ url_for('blog_index') }}">Blog</a>
         <a href="{{ url_for('auth_login') }}">Sign in</a>
-        {# signup_cta_url is /auth/google on Chrome/Search and /start inside
-           Instagram/Facebook. "Sign in" above keeps pointing at auth_login
-           either way: returning customers must never be routed into the
-           new-signup entrance. #}
+        {# signup_cta_url is /onboard/kids (kids, then Gmail) on every
+           browser. "Sign in" above keeps pointing at auth_login:
+           returning customers must never be routed into the new-signup
+           entrance. Instagram still has Open in Safari on the kid form. #}
         <a href="{{ signup_cta_url }}" class="lp-nav-cta">Get Started</a>
     </div>
 </div>

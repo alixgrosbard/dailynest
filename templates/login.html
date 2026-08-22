@@ -139,7 +139,13 @@
             <a href="{{ url_for('faq') }}">FAQ</a>
         </div>
         {% else %}
+        {% if gmail_retry|default(false) %}
+        <div class="login-headline">We still need Gmail</div>
+        {% elif kids_waiting|default(false) %}
+        <div class="login-headline">Connect Gmail</div>
+        {% else %}
         <div class="login-headline">Connect your Gmail to get started</div>
+        {% endif %}
 
         <div class="login-permissions">
             {# 2026-07-29: this used to also claim we ask for Google Calendar
@@ -149,7 +155,23 @@
                hand over her inbox, is the most expensive possible place to
                overstate a permission. If a Calendar scope is ever added, this
                sentence changes in the same commit. #}
+            {% if gmail_retry|default(false) %}
+            <p>Google didn't finish. Your kids are still here. Connect Gmail (read-only) so we can find their school emails. That's it. We never send email from your Gmail account.</p>
+            {% elif kids_waiting|default(false) %}
             <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
+            {% else %}
+            <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
+            {% endif %}
+            {% if pending_kids %}
+            <div class="pending-kids" style="text-align:left;margin:0 0 16px;">
+                {% for child in pending_kids %}
+                <div style="font-family:Nunito,sans-serif;font-size:14px;padding:8px 0;border-bottom:1px solid var(--line,#E4DCD0);">
+                    <strong>{{ child.name }}</strong>{% if child.grade is not none and child.grade in grade_label_by_int %} · {{ grade_label_by_int[child.grade] }}{% endif %}{% if child.school %} · {{ child.school }}{% endif %}
+                </div>
+                {% endfor %}
+                <p style="margin:10px 0 0;font-size:13px;"><a href="{{ url_for('onboard_kids') }}" style="color:var(--blue);">Edit kids</a></p>
+            </div>
+            {% endif %}
             <div class="privacy-note">We never store your email content. We scan, extract what matters, and discard the rest.</div>
         </div>
 

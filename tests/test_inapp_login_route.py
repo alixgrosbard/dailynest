@@ -111,9 +111,9 @@ def test_flag_on_instagram_ios_gets_the_escape(client, monkeypatch):
     reason = _card_text(body, 'inapp-escape-reason')
     assert reason
     assert 'Instagram' in reason
-    # The Google button is hidden in Instagram/Facebook: /auth/google
-    # immediately 302s back to /start, which is a loop. Email-link is
-    # the path.
+    # The Google button is hidden in Instagram/Facebook until she has
+    # already typed kids. Email-link is the fallback for a first-time
+    # Sign in with no kids on file.
     assert 'Continue with Google' not in body
     assert 'Email me a link instead' in body
     # The instructions carry Instagram's own menu wording, not Safari's.
@@ -212,7 +212,7 @@ def test_sms_flag_off_leaves_the_browser_button_primary(client, monkeypatch):
     # form here to send one. (Whether the promise line renders at all is
     # the separate guard below; this is about what it can't point at.)
     assert 'text' not in _card_text(body, 'inapp-escape-promise').lower()
-    # No Google button in-app (it loops back to /start). Email-link instead.
+    # No Google button in-app until she already typed kids. Email-link instead.
     assert 'Continue with Google' not in body
     assert 'Email me a link instead' in body
 
