@@ -36,9 +36,9 @@ def test_vivi_card_date_is_spliced_when_email_words_have_none():
         http_get=http_get,
         ocr=lambda b: CARD_TEXT,
     )
-    assert 'September 12' in out
+    assert 'SEPTEMBER 12' in out
     assert '10:30' in out
-    assert 'Craft Studio' in out
+    assert 'Craft Studio' in out.upper() or 'CRAFT STUDIO' in out
     assert fetched == [
         'https://assets.ppassets.com/p-BmviM1rQPNuXfCDnAiiwl/flyer/media_asset/jpeg_xLarge'
     ]
@@ -90,21 +90,22 @@ def test_oneshot_gather_runs_the_card_read():
         'raw_html': VIVI_HTML,
     }]
 
+    import invite_card as ic
+    orig = ic.augment_body_with_invite_card
+
     def fake_ocr_aug(body, sender='', raw_html='', **kw):
-        return invite_card.augment_body_with_invite_card(
+        return orig(
             body, sender=sender, raw_html=raw_html,
             http_get=lambda url: b'\xff\xd8x',
             ocr=lambda b: CARD_TEXT,
         )
 
-    import invite_card as ic
-    orig = ic.augment_body_with_invite_card
     ic.augment_body_with_invite_card = fake_ocr_aug
     try:
         out = oneshot_digest._augment_gathered_emails(emails)
     finally:
         ic.augment_body_with_invite_card = orig
-    assert 'September 12' in out[0]['body']
+    assert 'SEPTEMBER 12' in out[0]['body']
     assert out[0]['body'].startswith('--- INVITE CARD ---')
 
 
