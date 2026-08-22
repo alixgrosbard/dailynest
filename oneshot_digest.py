@@ -1375,6 +1375,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             'subject': details.get('subject', ''),
             'date': details.get('date', ''),
             'body': details.get('body', ''),
+            'raw_html': details.get('raw_html', ''),
         })
     return emails
 
@@ -1400,6 +1401,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
 
         if emails is None:
             emails = _fetch_window_emails(user_id, days)
+            emails = _augment_gathered_emails(emails, children=children)
         if len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -1809,6 +1811,13 @@ def _augment_gathered_emails(emails, children=None):
                 body, sender=sender, subject=subject)
         except Exception as e:
             print(f'[oneshot] camp-link augment skipped: {e}')
+        try:
+            import invite_card
+            body = invite_card.augment_body_with_invite_card(
+                body, sender=sender,
+                raw_html=em.get('raw_html') or em.get('html') or '')
+        except Exception as e:
+            print(f'[oneshot] invite-card augment skipped: {e}')
         em = dict(em)
         em['body'] = body
         out.append(em)
