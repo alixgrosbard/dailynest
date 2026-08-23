@@ -322,6 +322,32 @@ def test_undated_named_homework_is_a_miss():
     assert leftover_kids == {'Quinn'}
 
 
+def test_yearbook_and_school_sports_are_misses_voly_is_not():
+    """Eloise yearbook photos are still-true homework. Amy's VOLY
+    volunteer dump and a post-camp extra week are leftover."""
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Submit back-to-school photos to the Walnut Acres '
+                     'yearbook',
+             'child': 'Eloise'},
+            {'task': 'Register with VOLY for annual Hill Elementary '
+                     'volunteer registration',
+             'child': 'Ayden'},
+            {'task': 'Register for Amazing Athletes Post-Camp Week at Mohawk',
+             'child': 'Ari'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Eloise'}, {'name': 'Ayden'},
+                             {'name': 'Ari'}])
+    assert grade['verdict'] == 'fail'
+    titles = [m['title'].lower() for m in grade['missed']]
+    assert any('yearbook' in t for t in titles)
+    assert not any('voly' in t for t in titles)
+    assert not any('post-camp' in t for t in titles)
+
+
 def test_repair_puts_back_the_other_kids_same_form():
     kids = [{'name': 'Carter'}, {'name': 'Quinn'}]
     pipeline = {

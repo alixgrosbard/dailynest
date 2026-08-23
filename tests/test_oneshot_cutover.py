@@ -792,6 +792,65 @@ def test_conservation_skips_photo_and_donation_catalog():
     assert not any('donat' in t.lower() for t in tasks)
 
 
+def test_conservation_keeps_yearbook_photos_drops_camp_album():
+    """Eloise 2026-08-23: yearbook photo submit is school homework.
+    Camp tagged-photo portals stay leftover."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Submit back-to-school photos to the Walnut Acres '
+                     'yearbook',
+             'deadline': None, 'child_name': 'Eloise'},
+            {'task': "View Millie's 14 new Mohawk Day Camp photos",
+             'deadline': None, 'child_name': 'Millie'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Eloise'}, {'name': 'Millie'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('yearbook' in t.lower() for t in tasks)
+    assert 'mohawk' not in joined
+    assert 'day camp photos' not in joined
+
+
+def test_conservation_drops_voly_and_post_camp_keeps_school_sports():
+    """Amy leftover VOLY volunteer registration and Jen's post-camp
+    extra week drop. Jack's empty-pill NYO basketball stays."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register with VOLY for annual Hill Elementary '
+                     'volunteer registration',
+             'deadline': None, 'child_name': 'Ayden'},
+            {'task': 'Register for Amazing Athletes & Super Soccer Stars '
+                     'Post-Camp Week at Mohawk',
+             'deadline': None, 'child_name': 'Ari'},
+            {'task': 'Sign up to volunteer at the Walnut Acres Ice Cream '
+                     'Social',
+             'deadline': None, 'child_name': 'Eloise'},
+            {'task': "Register for NYO Fall 3x3 Basketball at Holy "
+                     "Innocents'",
+             'deadline': None, 'child_name': ''},
+            {'task': 'Respond to Whitlow PTO volunteer interest inquiry',
+             'deadline': None, 'child_name': 'Quinn'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Ayden'}, {'name': 'Ari'}, {'name': 'Eloise'},
+                  {'name': 'Jack'}, {'name': 'Quinn'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('nyo' in t.lower() and 'basketball' in t.lower()
+               for t in tasks)
+    assert any('pto' in t.lower() and 'respond' in t.lower() for t in tasks)
+    assert 'voly' not in joined
+    assert 'post-camp' not in joined
+    assert 'ice cream social' not in joined
+
+
 # ---------------------------------------------------------------- persist / shadow
 
 def test_persist_writes_events_and_actions_and_hides_flags():

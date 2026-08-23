@@ -2496,6 +2496,10 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'(?:magnus|health portal)|'
     r'update .{0,40}(?:form|record)|'
     r'register .{0,40}(?:by|before|due)|'
+    # Jack's NYO basketball had an empty pill. School sports signup
+    # is homework; leftover catalog still drops post-camp / volunteer.
+    r'register for .{0,80}(?:basketball|soccer|baseball|softball|'
+    r'football|cheer|lacrosse|volleyball|swim)|'
     r'pay .{0,40}(?:due|balance|invoice|statement)|'
     r'confirm .{0,40}(?:attend|rsvp|coming)'
     r')',
@@ -2598,7 +2602,16 @@ _LEFTOVER_CATALOG_RE = re.compile(
     r'pet business|'
     r'pva volunteer|'
     r'belt test|'
-    r'cafeteria volunteer'
+    r'cafeteria volunteer|'
+    # Amy / Eloise 1.0 leftover: school volunteer portals and
+    # ice-cream-social shifts. A PTO reply ("Respond to … volunteer
+    # interest") is homework and does not match these.
+    r'\bvoly\b|'
+    r'volunteer registration|'
+    r'sign up to volunteer|'
+    r'ice cream social|'
+    r'post-camp|'
+    r'post camp week'
     r')',
     re.IGNORECASE,
 )
@@ -2625,8 +2638,13 @@ def _conserve_is_catalog_noise(task):
     t = (task or '').strip().lower()
     if not t:
         return True
+    # Camp albums and tagged-photo portals are leftover. A yearbook
+    # or school-picture submit is homework (Eloise 2026-08-23).
     if re.search(r'\bphotos?\b|\bphoto (album|gallery)\b', t):
-        return True
+        if not re.search(
+                r'yearbook|lifetouch|school (?:picture|photo)|'
+                r'submit .{0,40}photos?', t):
+            return True
     if re.search(r'\bdonat(?:e|ion|ing)\b', t):
         return True
     if t.startswith('optional:') or t.startswith('consider '):
