@@ -328,6 +328,25 @@ def test_remember_event_without_gmail_id_still_has_see_email():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_oneshot_does_not_reprint_leftover_pile():
+    """2.0 must not reprint the last 25 hours of 1.0 leftover junk.
+    Leftover 69 on a paid letter fails the bar."""
+    d = tempfile.mkdtemp()
+    try:
+        s, _db, _uid = _sender(d)
+        s._oneshot_read_only = False
+        s._oneshot_path = True
+        s.db.get_hidden_items_for_user_since = lambda *a, **k: {
+            'events': [{'event_id': 'e1', 'title': 'Camp week 7 payment'}],
+            'actions': [{'item_id': 'a1', 'task': 'Browse and enroll'}],
+        }
+        html = s._generate_html_v2(_parsed(), 0)
+        assert 'We hid' not in html
+        assert 'Left out:' not in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_live_oneshot_path_counts_as_oneshot_render():
     d = tempfile.mkdtemp()
     try:
