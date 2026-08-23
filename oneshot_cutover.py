@@ -228,11 +228,12 @@ def _in_event_horizon(day, as_of):
         day, as_of, oneshot_digest.REMEMBER_EVENT_HORIZON_DAYS)
 
 
-def _in_action_horizon(day, as_of):
+def _in_action_horizon(day, as_of, task=None, children=None, child_name=None):
     if not day:
         return True
     return oneshot_digest._action_in_conserve_horizon(
-        day, as_of, oneshot_digest.CONSERVE_ACTION_HORIZON_DAYS)
+        day, as_of, oneshot_digest.CONSERVE_ACTION_HORIZON_DAYS,
+        task=task, children=children, child_name=child_name)
 
 
 def score_cutover(pipeline_parsed, oneshot_result, children=None,
@@ -382,7 +383,9 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             day = _item_date(item)
             if kind == 'events' and not horizon_fn(day, as_of):
                 continue
-            if kind == 'action_items' and not horizon_fn(day, as_of):
+            if kind == 'action_items' and not _in_action_horizon(
+                    day, as_of, task=title, children=children,
+                    child_name=_item_child(item)):
                 continue
             # Extra leftover dump is not a miss. Real undated homework
             # (forms, cafeteria, portraits, a school reply) is.
@@ -429,7 +432,9 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             day = _item_date(item)
             if kind == 'events' and not horizon_fn(day, as_of):
                 continue
-            if kind == 'action_items' and not horizon_fn(day, as_of):
+            if kind == 'action_items' and not _in_action_horizon(
+                    day, as_of, task=title, children=children,
+                    child_name=_item_child(item)):
                 continue
             extras.append({
                 'kind': 'event' if kind == 'events' else 'action',
@@ -447,7 +452,11 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                 continue
             if _is_skippable_title(_item_title(item)):
                 continue
-            if not horizon_fn(_item_date(item), as_of):
+            if kind == 'events' and not horizon_fn(_item_date(item), as_of):
+                continue
+            if kind == 'action_items' and not _in_action_horizon(
+                    _item_date(item), as_of, task=_item_title(item),
+                    children=children, child_name=_item_child(item)):
                 continue
             if kind == 'action_items' and not _item_date(item):
                 continue

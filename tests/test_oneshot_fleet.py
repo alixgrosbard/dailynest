@@ -31,10 +31,10 @@ def _mark_sent(db, uid):
     db.log_digest(1, 1, '<p>prior</p>', user_id=uid)
 
 
-def _score(pipeline, oneshot, children=None, flags=None):
+def _score(pipeline, oneshot, children=None, flags=None, as_of=None):
     return oneshot_cutover.score_cutover(
         pipeline, oneshot, children=children or CHILDREN,
-        flags=flags, as_of=AS_OF)
+        flags=flags, as_of=as_of or AS_OF)
 
 
 # ---------------------------------------------------------------- grade
@@ -366,6 +366,22 @@ def test_dated_named_kid_action_still_fails():
                    children=[{'name': 'Benji'}])
     assert grade['verdict'] == 'fail'
     assert any('erica' in (m['title'] or '').lower() for m in grade['missed'])
+
+
+def test_recently_late_named_form_is_a_miss():
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Print, sign, and return the RUSD Family Handbook '
+                     'Acknowledgement Form',
+             'deadline': '2026-08-20', 'child': 'Charles'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Charles'}], as_of='2026-08-23')
+    assert grade['verdict'] == 'fail'
+    assert any('handbook' in (m['title'] or '').lower()
+               for m in grade['missed'])
 
 
 def test_coming_up_covers_a_stored_named_kid_event():

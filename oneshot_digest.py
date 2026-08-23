@@ -2533,16 +2533,28 @@ def _looks_like_open_homework(task, children=None, child_name=None):
 
 def _action_in_conserve_horizon(deadline, as_of, days, task=None,
                                children=None, child_name=None):
-    """Dated to-dos only inside as_of .. as_of+days. Past deadlines
-    are out. Undated rows stay only when they look like open homework
-    (a missing RSVP is a cardinal sin; a leftover camp-week dump is
-    not)."""
+    """Dated to-dos inside as_of .. as_of+days. A still-open form a
+    few days late stays — Allison's neighbor still had a handbook
+    acknowledgment due Aug 20 on Aug 23. Older than that window is
+    out. Leftover votes stay out even with a date. Undated rows stay
+    only when they look like open homework (a missing RSVP is a
+    cardinal sin; a leftover camp-week dump is not)."""
     day = _parse_iso_day(deadline)
     if day is None:
         return _looks_like_open_homework(
             task, children=children, child_name=child_name)
     start = _parse_iso_day(as_of) or datetime.now().date()
-    return start <= day <= start + timedelta(days=int(days))
+    window = int(days)
+    if start <= day <= start + timedelta(days=window):
+        return True
+    # A few days late is still the parent's to-do if it is paperwork.
+    # A leftover vote, or a kickoff register from last month, is not.
+    if day < start and (start - day).days <= window:
+        t = (task or '').strip()
+        if not t or _conserve_is_catalog_noise(t):
+            return False
+        return bool(_OPEN_HOMEWORK_RE.search(t))
+    return False
 
 
 _LEFTOVER_CATALOG_RE = re.compile(

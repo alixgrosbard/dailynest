@@ -448,6 +448,36 @@ def test_conservation_keeps_both_siblings_same_form():
     assert 'bow wow' not in joined
 
 
+def test_conservation_keeps_recently_late_form_drops_stale_orientation():
+    """A handbook due three days ago is still sitting open. Keep it.
+    Kindergarten orientation from three weeks ago is stale. A leftover
+    vote with a date is still junk."""
+    kids = [{'name': 'Charles'}, {'name': 'John'}, {'name': 'Carter'}]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Print, sign, and return the RUSD Family Handbook '
+                     'Acknowledgement Form',
+             'deadline': '2026-08-20', 'child_name': 'Charles'},
+            {'task': 'Register for First Kids Kindergarten Parent '
+                     'Orientation at FBC Cumming',
+             'deadline': '2026-08-02', 'child_name': 'Carter'},
+            {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                     'Best of Georgia',
+             'deadline': '2026-08-22', 'child_name': 'Carter'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=kids,
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('handbook' in t.lower() for t in tasks)
+    assert 'orientation' not in joined
+    assert 'bow wow' not in joined
+    assert 'vote' not in joined
+
+
 def test_conservation_keeps_hamilton_1_0_letter_titles():
     """Allison Hamilton 2026-08-23 1.0 letter: kid is on the pill, not
     the headline. Same Awana line twice. Votes still drop."""
