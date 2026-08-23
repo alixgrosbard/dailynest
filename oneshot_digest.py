@@ -2438,6 +2438,10 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'(?:'
     r'\brsvp\b|'
     r'reply to |'
+    # Allison Hamilton 1.0 still had "Respond to Whitlow PTO volunteer
+    # interest inquiry" on On your list. That's a school reply, not a
+    # leftover vote / "sign up to volunteer" dump.
+    r'respond to |'
     # "Sign up for rafting / PVA / belt testing" is leftover, not homework.
     # Keep actual paperwork: sign the form, sign and return, permission slip.
     r'sign(?:ing)?(?: and return)? .{0,50}(?:form|permission|waiver|packet|slip)|'

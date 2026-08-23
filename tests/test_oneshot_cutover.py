@@ -417,6 +417,15 @@ def test_conservation_keeps_both_siblings_same_form():
              'deadline': None, 'child_name': 'Carter'},
             {'task': "Pick up Quinn's SC hot pink leotard from ADA office",
              'deadline': None, 'child_name': 'Quinn'},
+            {'task': "Add funds to Quinn's MySchoolBucks cafeteria account",
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': "Pre-order Quinn's school portraits online for free "
+                     'delivery to Whitlow Elementary',
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': 'Respond to Whitlow PTO volunteer interest inquiry',
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': 'Register Carter for First Kids Praise at FBC Cumming',
+             'deadline': None, 'child_name': 'Carter'},
         ],
         open_events=[],
         as_of='2026-08-23',
@@ -431,6 +440,10 @@ def test_conservation_keeps_both_siblings_same_form():
     assert any('quinn' in t.lower() and 'awana' in t.lower()
                for t in tasks)
     assert any('leotard' in t.lower() for t in tasks)
+    assert any('myschoolbucks' in t.lower() for t in tasks)
+    assert any('portrait' in t.lower() for t in tasks)
+    assert any('pto volunteer' in t.lower() for t in tasks)
+    assert any('first kids praise' in t.lower() for t in tasks)
     assert 'best of georgia' not in joined
     assert 'bow wow' not in joined
 
