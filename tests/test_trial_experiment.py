@@ -652,6 +652,105 @@ class TestPaidStampRace:
         assert db.get_user(uid)['stripe_customer_id'] is None
 
 
+class TestWebhookStamps:
+    """Paid-at races live in TestPaidStampRace. These pin the other
+    webhook stamps the 50/50 readout is judged on.
+
+    checkout.session.completed must stamp card_collected_at and must NOT
+    stamp trial_started_at: that claim belongs to the browser-return
+    path, where the Google Ads conversion can actually fire. A webhook
+    racing the redirect would eat it.
+
+    canceled_at is only written from subscription.deleted. A stamp
+    exception must never undo the checkout link.
+    """
+
+    def _subject(self, tmp_path, arm='no_card', stripe_customer_id=None):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db)
+        assert db.set_trial_card_arm(uid, arm)
+        if stripe_customer_id:
+            db.update_user_billing(uid, stripe_customer_id=stripe_customer_id)
+        return db, uid
+
+    def _quiet_checkout(self, monkeypatch, billing, sub_status='trialing'):
+        monkeypatch.setattr(billing.referral_codes, 'referral_flow_enabled',
+                            lambda: False)
+        monkeypatch.setattr(
+            billing.stripe.Subscription, 'retrieve',
+            lambda *a, **k: {'id': 'sub_exp', 'status': sub_status})
+        monkeypatch.setattr(
+            billing.stripe.Customer, 'modify', lambda *a, **k: None)
+        monkeypatch.setattr(
+            billing.meta_capi, 'send_event', lambda *a, **k: True)
+
+    def test_checkout_stamps_card_not_trial_started(self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path)
+        import billing
+        self._quiet_checkout(monkeypatch, billing)
+
+        billing._on_checkout_completed({
+            'id': 'cs_test_1',
+            'client_reference_id': uid,
+            'customer': 'cus_exp_1',
+            'subscription': 'sub_exp',
+        })
+
+        log = db.get_trial_experiment_log(uid)
+        assert log['card_collected_at'] is not None
+        assert log['trial_started_at'] is None
+        assert log['paid_at'] is None
+        assert db.get_user(uid)['stripe_customer_id'] == 'cus_exp_1'
+
+    def test_checkout_does_not_stamp_a_non_subject(self, tmp_path, monkeypatch):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(db)
+        import billing
+        self._quiet_checkout(monkeypatch, billing)
+
+        billing._on_checkout_completed({
+            'id': 'cs_test_2',
+            'client_reference_id': uid,
+            'customer': 'cus_plain',
+            'subscription': 'sub_plain',
+        })
+
+        assert db.get_trial_experiment_log(uid) is None
+
+    def test_cancel_stamps_canceled_at(self, tmp_path, monkeypatch):
+        db, uid = self._subject(tmp_path, stripe_customer_id='cus_cx')
+        import billing
+        monkeypatch.setattr(billing, '_deactivate_household', lambda *a, **k: None)
+        monkeypatch.setattr(
+            'lifecycle.on_subscription_cancelled', lambda *a, **k: None)
+
+        billing._on_subscription_cancelled(
+            {'id': 'sub_cx', 'customer': 'cus_cx'})
+
+        assert db.get_trial_experiment_log(uid)['canceled_at'] is not None
+
+    def test_checkout_stamp_failure_does_not_break_the_link(
+            self, tmp_path, monkeypatch):
+        """A Stripe metadata hiccup must never undo the checkout link."""
+        db, uid = self._subject(tmp_path)
+        import billing
+        self._quiet_checkout(monkeypatch, billing)
+        monkeypatch.setattr(
+            trial_experiment, 'stamp_stripe_customer',
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError('stripe down')))
+
+        billing._on_checkout_completed({
+            'id': 'cs_test_3',
+            'client_reference_id': uid,
+            'customer': 'cus_ok',
+            'subscription': 'sub_ok',
+        })
+
+        assert db.get_user(uid)['stripe_customer_id'] == 'cus_ok'
+
+
 # ----------------------------------------------------------- billing gate
 
 
