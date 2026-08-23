@@ -4221,6 +4221,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
 
     `force=True` skips the exactly-once claim (admin retry).
     """
+    user_email = ''
     try:
         user = db.get_user(user_id)
         if not user:
@@ -4294,16 +4295,40 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
               f'persist={persist}')
         return parsed
     except Exception as e:
-        print(f'[oneshot] may1 sweep failed uid={user_id}: '
-              f'{type(e).__name__}: {e}')
-        try:
-            from notifications import send_alert_email
-            send_alert_email(
-                f'DailyNest: May 1 deep scan failed for {user_id}',
-                f'{type(e).__name__}: {e}')
-        except Exception:
-            pass
+        _deep_scan_failure_alert(
+            db, user_id, user_email, f'{type(e).__name__}: {e}')
         return {'error': f'{type(e).__name__}: {e}'}
+
+
+def _deep_scan_failure_alert(db, user_id, user_email, error):
+    """A failed May-1 sweep used to look exactly like success: the thread
+    printed into the gunicorn log and died, and the family's letters
+    quietly went out without their spring registrations. Loud on purpose:
+    one founder email plus one digest_quality_events row per failure.
+    Unflagged — an alert cannot regress a letter."""
+    who = user_email or user_id
+    print(f'[oneshot] MAY1 SWEEP FAILED for {who}: {error}')
+    try:
+        if db is not None and hasattr(db, 'log_quality_event'):
+            db.log_quality_event(
+                user_id=user_id, user_email=user_email,
+                kind='deep_scan_failed', detail=str(error)[:4000],
+                severity='error')
+    except Exception as e:
+        print(f'[oneshot] may1 failure event skipped (non-fatal): {e}')
+    try:
+        from notifications import send_alert_email
+        send_alert_email(
+            f'May-1 mail sweep failed for {who}',
+            'The catch-up mail walk back to May 1 failed for '
+            f'{who}.\n\nError: {error}\n\n'
+            'Their daily letter still goes out, but it is missing '
+            'anything the family registered for in the spring until this '
+            'is retried:\n'
+            f'https://dailynest.io/admin/oneshot-deep-scan?key=ADMIN_KEY'
+            f'&user={user_email or "EMAIL"}&execute=1&force=1\n')
+    except Exception as e:
+        print(f'[oneshot] may1 failure alert skipped (non-fatal): {e}')
 
 
 def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
@@ -4311,13 +4336,17 @@ def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
     import threading
 
     def _run():
+        db = None
         try:
             from database import Database
             db = Database()
+            # run_oneshot_deep_scan alerts on its own failures; this
+            # except only covers what happens BEFORE it can (import /
+            # Database() itself failing), which used to be print-only.
             run_oneshot_deep_scan(
                 db, user_id, persist=persist, force=force)
         except Exception as e:
-            print(f'[oneshot] may1 thread failed for {user_email}: {e}')
+            _deep_scan_failure_alert(db, user_id, user_email, e)
 
     t = threading.Thread(
         target=_run, name=f'oneshot-may1-{user_email}', daemon=True)
