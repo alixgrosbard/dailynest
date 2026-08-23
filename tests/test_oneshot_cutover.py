@@ -337,6 +337,196 @@ def test_conservation_drops_undated_camp_week_dump():
     assert 'safesport' not in joined
 
 
+def test_conservation_drops_undated_signup_vote_junk():
+    """Allison/Tom 2026-08-23: leftover-footer is gone, but conserve
+    still pasted undated 'sign up' / vote rows into To do. Those are
+    not a missed form. Real paperwork still rides."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Vote in the Best of Georgia pet business awards',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Sign up on the interest list for the White Water '
+                     'Rafting Trip',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Sign up to be a PVA Volunteer',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': "Sign Jack's permission slip for the field trip",
+             'deadline': None, 'child_name': 'Jack'},
+            {'task': 'Reply to the teacher about conference times',
+             'deadline': None, 'child_name': 'Quinn'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('permission slip' in t.lower() for t in tasks)
+    assert any('conference' in t.lower() for t in tasks)
+    assert 'pet business' not in joined
+    assert 'white water' not in joined
+    assert 'pva volunteer' not in joined
+
+
+def test_conservation_keeps_named_kid_signup_drops_belt_testing():
+    """Courtney 2026-08-23: 'Sign Kinsley up for lessons' is a real
+    kid line. Allison's undated belt-testing / cafeteria volunteer
+    rows are leftover."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Sign Kinsley up for August private lessons at '
+                     '8 Count Dance Academy',
+             'deadline': None, 'child_name': 'Kinsley'},
+            {'task': "Sign up for your child's belt testing at the "
+                     'Front Desk',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Sign up for the 9/1 cafeteria volunteer slot',
+             'deadline': '2026-09-01', 'child_name': 'Family'},
+            {'task': "Sign Jack's permission slip for the field trip",
+             'deadline': None, 'child_name': 'Jack'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Kinsley'}, {'name': 'Jack'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('kinsley' in t.lower() and 'lesson' in t.lower()
+               for t in tasks)
+    assert any('permission slip' in t.lower() for t in tasks)
+    assert 'belt test' not in joined
+    assert 'cafeteria volunteer' not in joined
+
+
+def test_conservation_keeps_both_siblings_same_form():
+    """Allison Hamilton 2026-08-23: Carter's Awana form and Quinn's
+    Awana form shared 7 of 8 tokens, so conserve kept only Carter.
+    Two roster kids, two forms."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': "Complete Carter's Awana 2026-2027 Attendee Info "
+                     'Form online',
+             'deadline': None, 'child_name': 'Carter'},
+            {'task': "Complete Quinn's Awana 2026-2027 Attendee Info "
+                     'Form online',
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                     'Best of Georgia',
+             'deadline': None, 'child_name': 'Carter'},
+            {'task': "Pick up Quinn's SC hot pink leotard from ADA office",
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': "Add funds to Quinn's MySchoolBucks cafeteria account",
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': "Pre-order Quinn's school portraits online for free "
+                     'delivery to Whitlow Elementary',
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': 'Respond to Whitlow PTO volunteer interest inquiry',
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': 'Register Carter for First Kids Praise at FBC Cumming',
+             'deadline': None, 'child_name': 'Carter'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Carter'}, {'name': 'Quinn'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert sum('awana' in t.lower() and 'form' in t.lower()
+               for t in tasks) == 2
+    assert any('carter' in t.lower() and 'awana' in t.lower()
+               for t in tasks)
+    assert any('quinn' in t.lower() and 'awana' in t.lower()
+               for t in tasks)
+    assert any('leotard' in t.lower() for t in tasks)
+    assert any('myschoolbucks' in t.lower() for t in tasks)
+    assert any('portrait' in t.lower() for t in tasks)
+    assert any('pto volunteer' in t.lower() for t in tasks)
+    assert any('first kids praise' in t.lower() for t in tasks)
+    assert 'best of georgia' not in joined
+    assert 'bow wow' not in joined
+
+
+def test_conservation_keeps_recently_late_form_drops_stale_orientation():
+    """A handbook due three days ago is still sitting open. Keep it.
+    Kindergarten orientation from three weeks ago is stale. A leftover
+    vote with a date is still junk."""
+    kids = [{'name': 'Charles'}, {'name': 'John'}, {'name': 'Carter'}]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Print, sign, and return the RUSD Family Handbook '
+                     'Acknowledgement Form',
+             'deadline': '2026-08-20', 'child_name': 'Charles'},
+            {'task': 'Register for First Kids Kindergarten Parent '
+                     'Orientation at FBC Cumming',
+             'deadline': '2026-08-02', 'child_name': 'Carter'},
+            {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                     'Best of Georgia',
+             'deadline': '2026-08-22', 'child_name': 'Carter'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=kids,
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('handbook' in t.lower() for t in tasks)
+    assert 'orientation' not in joined
+    assert 'bow wow' not in joined
+    assert 'vote' not in joined
+
+
+def test_conservation_keeps_hamilton_1_0_letter_titles():
+    """Allison Hamilton 2026-08-23 1.0 letter: kid is on the pill, not
+    the headline. Same Awana line twice. Votes still drop."""
+    kids = [{'name': 'Carter'}, {'name': 'Quinn'}]
+    letter = [
+        {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+         'deadline': None, 'child_name': 'Carter'},
+        {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Add funds to MySchoolBucks cafeteria account',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Pre-order school portraits online for free delivery '
+                 'to Whitlow Elementary',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': "Pick up SC hot pink leotard from ADA office "
+                 "(on the table behind Ms. Arseneau's desk)",
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Respond to Whitlow PTO volunteer interest inquiry',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                 'Best of Georgia',
+         'deadline': None, 'child_name': 'Carter'},
+        {'task': 'Sign up for your child\'s belt testing at the Front Desk',
+         'deadline': None, 'child_name': 'Unknown'},
+    ]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=letter,
+        open_events=[],
+        as_of='2026-08-23',
+        children=kids,
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    awana = [a for a in out['action_items']
+             if 'awana' in (a.get('task') or '').lower()]
+    assert len(awana) == 2
+    assert { (a.get('child') or '').split(',')[0].strip()
+             for a in awana } >= {'Carter', 'Quinn'}
+    assert any('myschoolbucks' in t.lower() or 'cafeteria' in t.lower()
+               for t in tasks)
+    assert any('portrait' in t.lower() for t in tasks)
+    assert any('leotard' in t.lower() for t in tasks)
+    assert any('pto' in t.lower() and 'respond' in t.lower() for t in tasks)
+    assert 'bow wow' not in joined
+    assert 'belt test' not in joined
+    assert 'best of georgia' not in joined
+
+
 def test_conservation_does_not_duplicate_matching_title():
     parsed = {
         'events': [{'title': "Lucie's gymnastics start", 'date': '2026-09-02'}],
@@ -600,6 +790,180 @@ def test_conservation_skips_photo_and_donation_catalog():
     assert 'Submit Millie SMNS paperwork' in tasks
     assert not any('photos' in t.lower() for t in tasks)
     assert not any('donat' in t.lower() for t in tasks)
+
+
+def test_conservation_keeps_yearbook_photos_drops_camp_album():
+    """Eloise 2026-08-23: yearbook photo submit is school homework.
+    Camp tagged-photo portals stay leftover."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Submit back-to-school photos to the Walnut Acres '
+                     'yearbook',
+             'deadline': None, 'child_name': 'Eloise'},
+            {'task': "View Millie's 14 new Mohawk Day Camp photos",
+             'deadline': None, 'child_name': 'Millie'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Eloise'}, {'name': 'Millie'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('yearbook' in t.lower() for t in tasks)
+    assert 'mohawk' not in joined
+    assert 'day camp photos' not in joined
+
+
+def test_conservation_drops_voly_and_post_camp_keeps_school_sports():
+    """Amy leftover VOLY volunteer registration and Jen's post-camp
+    extra week drop. Jack's empty-pill NYO basketball stays."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register with VOLY for annual Hill Elementary '
+                     'volunteer registration',
+             'deadline': None, 'child_name': 'Ayden'},
+            {'task': 'Register for Amazing Athletes & Super Soccer Stars '
+                     'Post-Camp Week at Mohawk',
+             'deadline': None, 'child_name': 'Ari'},
+            {'task': 'Sign up to volunteer at the Walnut Acres Ice Cream '
+                     'Social',
+             'deadline': None, 'child_name': 'Eloise'},
+            {'task': "Register for NYO Fall 3x3 Basketball at Holy "
+                     "Innocents'",
+             'deadline': None, 'child_name': ''},
+            {'task': 'Respond to Whitlow PTO volunteer interest inquiry',
+             'deadline': None, 'child_name': 'Quinn'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Ayden'}, {'name': 'Ari'}, {'name': 'Eloise'},
+                  {'name': 'Jack'}, {'name': 'Quinn'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('nyo' in t.lower() and 'basketball' in t.lower()
+               for t in tasks)
+    assert any('pto' in t.lower() and 'respond' in t.lower() for t in tasks)
+    assert 'voly' not in joined
+    assert 'post-camp' not in joined
+    assert 'ice cream social' not in joined
+
+
+def test_conservation_keeps_gymnastics_homework_bag_and_overdue_bill():
+    """Jen's fall gymnastics signup, Eloise's homework-bag note, and
+    Anchor's past-due medical bill are still-true. Post-camp extra
+    week and camp photo albums still drop."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register for NYC Elite fall gymnastics classes '
+                     '(September–June season)',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Register for Amazing Athletes & Super Soccer Stars '
+                     'Post-Camp Week at Mohawk',
+             'deadline': None, 'child_name': 'Ari'},
+            {'task': 'Review homework bag instructions from Mia Carella: '
+                     'page 1 in yellow homework book, trick word sentences',
+             'deadline': None, 'child_name': 'Eloise'},
+            {'task': 'Review past-due medical bill from Pediatric Emergency '
+                     'Medical Group and resolve insurance issue',
+             'deadline': None, 'child_name': 'Anchor'},
+            {'task': 'Update Jason at Medi-Share with specific dates and '
+                     'bill numbers for flagged bills',
+             'deadline': None, 'child_name': 'Anchor'},
+            {'task': 'Check Mohawk CampSite photo platform for tagged photos',
+             'deadline': None, 'child_name': 'Ari'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Ari'}, {'name': 'Eloise'}, {'name': 'Anchor'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('gymnastics' in t.lower() for t in tasks)
+    assert any('homework bag' in t.lower() for t in tasks)
+    assert any('past-due' in t.lower() or 'past due' in t.lower()
+               for t in tasks)
+    assert any('medi-share' in t.lower() or 'bill number' in t.lower()
+               for t in tasks)
+    assert 'post-camp' not in joined
+    assert 'campsite' not in joined
+    assert 'tagged photos' not in joined
+
+
+def test_conservation_drops_spots_fill_soccer_keeps_emergency_contact():
+    """Allison leftover rec-soccer 'before spots fill' drops. Marisa's
+    school emergency-contact update stays. Dance member-portal confirm
+    is leftover login, not homework."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register for UFA Fall Recreational Soccer at '
+                     'unitedfa.org/rec-forsyth before spots fill',
+             'deadline': None, 'child_name': 'Unknown'},
+            {'task': 'Update any changed phone numbers, email addresses, '
+                     'or emergency contacts with Riverside Elementary',
+             'deadline': None, 'child_name': 'Jasper Rose'},
+            {'task': 'Log in to Shirley McPhail School of Dance member '
+                     'portal and confirm contact information is current',
+             'deadline': None, 'child_name': 'Beckett'},
+            {'task': "Register for NYO Fall 3x3 Basketball at Holy "
+                     "Innocents'",
+             'deadline': None, 'child_name': ''},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Carter'}, {'name': 'Quinn'},
+                  {'name': 'Jasper Rose'}, {'name': 'Beckett'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    stored = [(a.get('_store_title') or a.get('task') or '')
+              for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('phone numbers' in t.lower() or 'emergency contact' in t.lower()
+               for t in stored)
+    assert any('basketball' in t.lower() for t in tasks)
+    assert 'recreational soccer' not in joined
+    assert 'spots fill' not in joined
+    assert 'member portal' not in joined
+
+
+def test_conservation_keeps_named_rec_soccer_drops_spots_fill_and_vote():
+    """Lola's named LNYSA rec soccer stays (a few days late). Allison
+    leftover UFA spots-fill dump drops. Camp Bow Wow vote on Carter
+    still drops."""
+    lola = ('Register Lola Phillips for LNYSA Fall 2026 Recreational '
+            'Soccer before late fees start (Aug 19)')
+    ufa = ('Register for UFA Fall Recreational Soccer at '
+           'unitedfa.org/rec-forsyth before spots fill')
+    vote = ('Vote daily for Camp Bow Wow Alpharetta in 2026 '
+            'Best of Georgia')
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': lola, 'deadline': '2026-08-19',
+             'child_name': 'Lola'},
+            {'task': ufa, 'deadline': None, 'child_name': 'Unknown'},
+            {'task': vote, 'deadline': None, 'child_name': 'Carter'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Lola Phillips'}, {'name': 'Liliana Phillips'},
+                  {'name': 'Carter'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    stored = [(a.get('_store_title') or a.get('task') or '')
+              for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('lola' in t.lower() and 'soccer' in t.lower()
+               for t in stored)
+    assert 'spots fill' not in joined
+    assert 'bow wow' not in joined
+    assert 'best of georgia' not in joined
+    assert not any('ufa' in t.lower() or 'unitedfa' in t.lower()
+                   for t in tasks)
 
 
 # ---------------------------------------------------------------- persist / shadow

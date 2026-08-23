@@ -1558,14 +1558,16 @@ def _is_store_floor(row):
         row.get('_from_store') or row.get('_conserved')))
 
 
-def _visible_floor_has_store(items, kind, stored, flags=None):
+def _visible_floor_has_store(items, kind, stored, flags=None,
+                             stored_child=None, children=None):
     """True when a still-shown copied-in row is this saved line.
 
     Conserved undated to-dos and enrolled events display a shortened
     title. A later conserve pass that only compared the full store
     wording would miss that shortening and paste a twin. When the row
     has `_store_title`, that stamp is identity — two long lines can
-    share a shorten prefix and both still have to ride.
+    share a shorten prefix and both still have to ride. Same stamp
+    plus two roster kids is two forms, not a twin.
     """
     want = (stored or '').strip().lower()
     if not want:
@@ -1580,14 +1582,20 @@ def _visible_floor_has_store(items, kind, stored, flags=None):
         elif _row_marked_hidden(item):
             continue
         stamped = (item.get('_store_title') or '').strip().lower()
+        item_child = item.get('child') or item.get('child_name') or ''
+        stored_kids = _roster_kids_on_row(stored, stored_child, children)
+        exist_kids = _roster_kids_on_row(
+            _item_title(item, kind), item_child, children)
+        same_kid_ok = not (
+            stored_kids and exist_kids and stored_kids.isdisjoint(exist_kids))
         if stamped:
-            # The shortened display is not identity: two long saved
-            # lines can share a natural-break prefix.
-            if stamped == want:
+            # Stamp is identity. Shared shorten prefixes are not.
+            if stamped == want and same_kid_ok:
                 return True
             continue
         shown = (_item_title(item, kind) or '').strip().lower()
-        if shown == want or (short and shown == short):
+        if same_kid_ok and (
+                shown == want or (short and shown == short)):
             return True
     return False
 
@@ -1608,18 +1616,47 @@ def _title_names_roster_kid(title, children):
         return False
 
 
-def _store_already_covers(stored, existing_titles):
+def _roster_kids_on_row(title, child, children):
+    """Roster first names on the headline or the kid pill.
+
+    Allison Hamilton's 1.0 letter put Carter / Quinn on the pill and
+    used the same Awana headline twice. Title-only matching cannot
+    tell those rows apart.
+    """
+    names = set()
+    for blob in (title, child):
+        for n in _roster_names_in_text(blob, children):
+            first = (n.split() or [''])[0].lower()
+            if first:
+                names.add(first)
+    return names
+
+
+def _store_already_covers(stored, existing_titles, children=None,
+                         stored_child=None, existing_children=None):
     """Skip a saved row only when 2.0 already has that homework.
 
     Overlap-over-the-smaller-set is too greedy: "Reply to Erica" would
     block "Reply to Erica with preferred start time for Friday 8/21",
     then the short line gets hidden and the real to-do vanishes.
+
+    Two roster kids with the same form are not one to-do. Allison
+    Hamilton 2026-08-23: Carter's Awana attendee form ate Quinn's
+    because the titles shared 7 of 8 tokens. Same headline + two
+    kid pills is the same miss.
     """
     stored_tok = _tokens(stored)
     if not stored_tok:
         return True
     stored_low = (stored or '').strip().lower()
-    for t in existing_titles:
+    stored_kids = _roster_kids_on_row(stored, stored_child, children)
+    for i, t in enumerate(existing_titles):
+        exist_child = None
+        if existing_children is not None and i < len(existing_children):
+            exist_child = existing_children[i]
+        exist_kids = _roster_kids_on_row(t, exist_child, children)
+        if stored_kids and exist_kids and stored_kids.isdisjoint(exist_kids):
+            continue
         if (t or '').strip().lower() == stored_low:
             return True
         exist = _tokens(t)
@@ -1649,6 +1686,21 @@ def _visible_titles(items, kind, flags=None):
         title = _item_title(item, kind)
         if title:
             out.append(title)
+    return out
+
+
+def _visible_kids(items, kind, flags=None):
+    """Kid pills for the same rows `_visible_titles` returns, in order."""
+    out = []
+    for item in items or []:
+        if flags is not None:
+            if _row_is_hidden(item, kind, flags):
+                continue
+        elif _row_marked_hidden(item):
+            continue
+        title = _item_title(item, kind)
+        if title:
+            out.append(item.get('child') or item.get('child_name') or '')
     return out
 
 
@@ -2424,7 +2476,14 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'(?:'
     r'\brsvp\b|'
     r'reply to |'
-    r'\bsign\b|'
+    # Allison Hamilton 1.0 still had "Respond to Whitlow PTO volunteer
+    # interest inquiry" on On your list. That's a school reply, not a
+    # leftover vote / "sign up to volunteer" dump.
+    r'respond to |'
+    # "Sign up for rafting / PVA / belt testing" is leftover, not homework.
+    # Keep actual paperwork: sign the form, sign and return, permission slip.
+    r'sign(?:ing)?(?: and return)? .{0,50}(?:form|permission|waiver|packet|slip)|'
+    r'sign up .{0,40}(?:conference|form|packet)|'
     r'\bsubmit\b|'
     r'complete .{0,60}(?:form|packet|waiver)|'
     r'intake packet|'
@@ -2436,34 +2495,76 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'\btherapy\b|'
     r'(?:magnus|health portal)|'
     r'update .{0,40}(?:form|record)|'
+    r'emergency contact|'
     r'register .{0,40}(?:by|before|due)|'
+    # Jack's NYO basketball had an empty pill. "Register Lola for
+    # rec soccer" is the same homework with the kid in the middle;
+    # leftover catalog still drops unknown "spots fill" dumps.
+    r'register .{0,80}(?:basketball|soccer|baseball|softball|'
+    r'football|cheer|lacrosse|volleyball|swim|gymnastics|dance|'
+    r'chess|scout)|'
     r'pay .{0,40}(?:due|balance|invoice|statement)|'
+    r'past[- ]due .{0,50}(?:bill|invoice)|'
+    r'overdue .{0,50}(?:bill|invoice)|'
+    r'update .{0,60}(?:bill|insurance)|'
     r'confirm .{0,40}(?:attend|rsvp|coming)'
     r')',
     re.I,
 )
 
 
-def _looks_like_open_homework(task):
+# When the 1.0 letter puts the kid on the pill, not in the headline
+# (Allison Hamilton 2026-08-23: cafeteria, portraits, leotard).
+_NAMED_PILL_TODO_RE = re.compile(
+    r'(?:add funds|pre-order|pick up |complete |respond to |'
+    r'register |portrait|leotard|cafeteria|myschoolbucks|'
+    r'attendee info|\bform\b|\bhomework\b)',
+    re.I,
+)
+
+
+def _looks_like_open_homework(task, children=None, child_name=None):
     """Undated store rows we will still catch: a form, RSVP, reply,
-    medical portal, or therapy slot. Browse/enroll marketing is not
-    homework."""
+    medical portal, or therapy slot. A leftover vote / volunteer
+    dump is not homework. A still-true named-kid line (Sign Kinsley
+    up for lessons) is. A kid-pill row with real to-do wording is
+    too — 1.0 often leaves the name off the headline."""
     t = (task or '').strip()
-    if not t or _conserve_is_catalog_noise(t):
+    if not t or _conserve_is_catalog_noise(t, children=children):
         return False
-    return bool(_OPEN_HOMEWORK_RE.search(t))
+    if _OPEN_HOMEWORK_RE.search(t):
+        return True
+    if children and _title_names_roster_kid(t, children):
+        return True
+    if children and _roster_kids_on_row('', child_name, children):
+        return bool(_NAMED_PILL_TODO_RE.search(t))
+    return False
 
 
-def _action_in_conserve_horizon(deadline, as_of, days, task=None):
-    """Dated to-dos only inside as_of .. as_of+days. Past deadlines
-    are out. Undated rows stay only when they look like open homework
-    (a missing RSVP is a cardinal sin; a leftover camp-week dump is
-    not)."""
+def _action_in_conserve_horizon(deadline, as_of, days, task=None,
+                               children=None, child_name=None):
+    """Dated to-dos inside as_of .. as_of+days. A still-open form a
+    few days late stays — Allison's neighbor still had a handbook
+    acknowledgment due Aug 20 on Aug 23. Older than that window is
+    out. Leftover votes stay out even with a date. Undated rows stay
+    only when they look like open homework (a missing RSVP is a
+    cardinal sin; a leftover camp-week dump is not)."""
     day = _parse_iso_day(deadline)
     if day is None:
-        return _looks_like_open_homework(task)
+        return _looks_like_open_homework(
+            task, children=children, child_name=child_name)
     start = _parse_iso_day(as_of) or datetime.now().date()
-    return start <= day <= start + timedelta(days=int(days))
+    window = int(days)
+    if start <= day <= start + timedelta(days=window):
+        return True
+    # A few days late is still the parent's to-do if it is paperwork.
+    # A leftover vote, or a kickoff register from last month, is not.
+    if day < start and (start - day).days <= window:
+        t = (task or '').strip()
+        if not t or _conserve_is_catalog_noise(t, children=children):
+            return False
+        return bool(_OPEN_HOMEWORK_RE.search(t))
+    return False
 
 
 _LEFTOVER_CATALOG_RE = re.compile(
@@ -2498,42 +2599,84 @@ _LEFTOVER_CATALOG_RE = re.compile(
     r'cleaning service|'
     r'if interested|'
     r'\bnory\b|'
-    r'dress day'
+    r'dress day|'
+    r'\bvote\b|'
+    r'interest list|'
+    r'white water|'
+    r'rafting|'
+    r'best of georgia|'
+    r'pet business|'
+    r'pva volunteer|'
+    r'belt test|'
+    r'cafeteria volunteer|'
+    # Amy / Eloise 1.0 leftover: school volunteer portals and
+    # ice-cream-social shifts. A PTO reply ("Respond to … volunteer
+    # interest") is homework and does not match these.
+    r'\bvoly\b|'
+    r'volunteer registration|'
+    r'sign up to volunteer|'
+    r'ice cream social|'
+    r'post-camp|'
+    r'post camp week'
     r')',
     re.IGNORECASE,
 )
 
 
-def _is_leftover_catalog_title(task):
+# Soft leftover: marketing rec-soccer / "spots fill" dumps. Drop them
+# unless the headline names a roster kid — Lola's LNYSA signup is still
+# true; Allison's unknown UFA "before spots fill" row is leftover.
+_SOFT_LEFTOVER_CATALOG_RE = re.compile(
+    r'(?:spots fill|recreational soccer)',
+    re.IGNORECASE,
+)
+
+
+def _is_leftover_catalog_title(task, children=None):
     """1.0 leftover that 2.0 is allowed to drop: open-the-invite,
-    cancel-fee boilerplate, portal login, camp-tour marketing."""
+    cancel-fee boilerplate, portal login, camp-tour marketing.
+
+    Soft leftover (spots fill / rec soccer) dumps only when the
+    headline does not name a roster kid."""
     t = (task or '').strip().lower()
     if not t:
         return True
     if _LEFTOVER_CATALOG_RE.search(t):
         return True
+    if _SOFT_LEFTOVER_CATALOG_RE.search(t):
+        if children and _title_names_roster_kid(task, children):
+            return False
+        return True
     if 'patient portal' in t and any(
             w in t for w in ('set up', 'login', 'log in', 'check appointment')):
+        return True
+    if 'member portal' in t and any(
+            w in t for w in ('log in', 'login', 'confirm contact')):
         return True
     return False
 
 
-def _conserve_is_catalog_noise(task):
+def _conserve_is_catalog_noise(task, children=None):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
     to-do — the model dropped them on purpose. Oneshot-only."""
     t = (task or '').strip().lower()
     if not t:
         return True
+    # Camp albums and tagged-photo portals are leftover. A yearbook
+    # or school-picture submit is homework (Eloise 2026-08-23).
     if re.search(r'\bphotos?\b|\bphoto (album|gallery)\b', t):
-        return True
+        if not re.search(
+                r'yearbook|lifetouch|school (?:picture|photo)|'
+                r'submit .{0,40}photos?', t):
+            return True
     if re.search(r'\bdonat(?:e|ion|ing)\b', t):
         return True
     if t.startswith('optional:') or t.startswith('consider '):
         return True
     if t.startswith('if interested') or 'if interested,' in t:
         return True
-    if _is_leftover_catalog_title(t):
+    if _is_leftover_catalog_title(task, children=children):
         return True
     return False
 
@@ -2556,6 +2699,7 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if first and len(first) >= 2:
             firsts.add(first)
     existing = []
+    existing_kids = []
     for item in list(parsed.get('events') or []) + list(
             parsed.get('coming_up') or []):
         kind = 'event'
@@ -2567,10 +2711,12 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         title = (item.get('title') or '').strip()
         if title:
             existing.append(title)
+            existing_kids.append(
+                item.get('child') or item.get('child_name') or '')
     coming = list(parsed.get('coming_up') or [])
     for row in open_events or []:
         title = (row.get('title') or '').strip()
-        if not title or _is_leftover_catalog_title(title):
+        if not title or _is_leftover_catalog_title(title, children=children):
             continue
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
@@ -2589,7 +2735,9 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             (row.get('start_time') or row.get('date') or '')[:10])
         if not _date_within_horizon(day, as_of, REMEMBER_EVENT_HORIZON_DAYS):
             continue
-        if _store_already_covers(title, existing):
+        if _store_already_covers(
+                title, existing, children=children,
+                stored_child=kid, existing_children=existing_kids):
             continue
         coming.append({
             'title': title,
@@ -2604,6 +2752,7 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             '_from_store': True,
         })
         existing.append(title)
+        existing_kids.append(kid)
     parsed['coming_up'] = coming
     return parsed
 
@@ -2751,6 +2900,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
 
     existing_event_titles = _visible_titles(events, 'event', flags=flags)
     existing_action_titles = _visible_titles(actions, 'action', flags=flags)
+    existing_event_children = _visible_kids(events, 'event', flags=flags)
+    existing_action_children = _visible_kids(actions, 'action', flags=flags)
     registered = {(c.get('name') or '').strip().lower()
                   for c in (children or []) if c.get('name')}
 
@@ -2759,14 +2910,21 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         if not task:
             continue
         deadline = _normalize_date(row.get('deadline'))
+        kid = (row.get('child_name') or row.get('child') or '')
         if not _action_in_conserve_horizon(
-                deadline, as_of, action_horizon_days, task=task):
+                deadline, as_of, action_horizon_days, task=task,
+                children=children, child_name=kid):
             continue
-        if _store_already_covers(task, existing_action_titles):
+        if _store_already_covers(
+                task, existing_action_titles, children=children,
+                stored_child=kid,
+                existing_children=existing_action_children):
             continue
-        if _visible_floor_has_store(actions, 'action', task, flags):
+        if _visible_floor_has_store(
+                actions, 'action', task, flags,
+                stored_child=kid, children=children):
             continue
-        if _conserve_is_catalog_noise(task):
+        if _conserve_is_catalog_noise(task, children=children):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
@@ -2788,6 +2946,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             '_store_title': task,
         })
         existing_action_titles.append(task)
+        existing_action_children.append(kid)
         conserved.append({'kind': 'action', 'title': task})
         print(f'[oneshot-conserve] re-added action {task[:80]!r}')
 
@@ -2814,9 +2973,14 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                        _row_is_hidden(e, 'event', flags)
                        if flags is not None else _row_marked_hidden(e))):
                 continue
-        elif _store_already_covers(title, existing_event_titles):
+        elif _store_already_covers(
+                title, existing_event_titles, children=children,
+                stored_child=kid,
+                existing_children=existing_event_children):
             continue
-        if _visible_floor_has_store(events, 'event', title, flags):
+        if _visible_floor_has_store(
+                events, 'event', title, flags,
+                stored_child=kid, children=children):
             continue
         if _is_congregation_adult(title):
             continue
@@ -2838,6 +3002,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             '_store_title': title,
         })
         existing_event_titles.append(title)
+        existing_event_children.append(kid)
         conserved.append({'kind': 'event', 'title': title})
         print(f'[oneshot-conserve] re-added event {title[:80]!r}')
 

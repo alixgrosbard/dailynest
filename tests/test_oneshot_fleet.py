@@ -31,10 +31,10 @@ def _mark_sent(db, uid):
     db.log_digest(1, 1, '<p>prior</p>', user_id=uid)
 
 
-def _score(pipeline, oneshot, children=None, flags=None):
+def _score(pipeline, oneshot, children=None, flags=None, as_of=None):
     return oneshot_cutover.score_cutover(
         pipeline, oneshot, children=children or CHILDREN,
-        flags=flags, as_of=AS_OF)
+        flags=flags, as_of=as_of or AS_OF)
 
 
 # ---------------------------------------------------------------- grade
@@ -268,6 +268,147 @@ def test_undated_leftover_todos_are_not_a_miss():
     assert grade['missed'] == []
 
 
+def test_undated_named_homework_is_a_miss():
+    """Allison Hamilton 2026-08-23: her 1.0 On your list was six
+    undated homework rows. Dropping them is a fail, not leftover."""
+    kids = [{'name': 'Carter'}, {'name': 'Quinn'}]
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+             'child': 'Carter'},
+            {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+             'child': 'Quinn'},
+            {'task': 'Add funds to MySchoolBucks cafeteria account',
+             'child': 'Quinn'},
+            {'task': 'Pre-order school portraits online for free delivery '
+                     'to Whitlow Elementary',
+             'child': 'Quinn'},
+            {'task': 'Pick up SC hot pink leotard from ADA office',
+             'child': 'Quinn'},
+            {'task': 'Respond to Whitlow PTO volunteer interest inquiry',
+             'child': 'Quinn'},
+            {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                     'Best of Georgia',
+             'child': 'Carter'},
+        ],
+    }
+    empty = _score(pipeline, {'events': [], 'action_items': []},
+                   children=kids)
+    assert empty['verdict'] == 'fail'
+    titles = [m['title'].lower() for m in empty['missed']]
+    kids_missed = {(m['title'], m.get('child')) for m in empty['missed']}
+    assert sum('awana' in t for t in titles) == 2
+    assert ('Complete Awana 2026-2027 Attendee Info Form online',
+            'Carter') in kids_missed
+    assert ('Complete Awana 2026-2027 Attendee Info Form online',
+            'Quinn') in kids_missed
+    assert any('myschoolbucks' in t or 'cafeteria' in t for t in titles)
+    assert any('portrait' in t for t in titles)
+    assert any('leotard' in t for t in titles)
+    assert any('pto' in t for t in titles)
+    assert not any('bow wow' in t or 'best of georgia' in t for t in titles)
+
+    one_awana = _score(
+        pipeline,
+        {'events': [], 'action_items': [
+            {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+             'child': 'Carter'},
+        ]},
+        children=kids)
+    assert one_awana['verdict'] == 'fail'
+    leftover_kids = {m.get('child') for m in one_awana['missed']
+                     if 'awana' in (m['title'] or '').lower()}
+    assert leftover_kids == {'Quinn'}
+
+
+def test_yearbook_and_school_sports_are_misses_voly_is_not():
+    """Eloise yearbook photos are still-true homework. Amy's VOLY
+    volunteer dump and a post-camp extra week are leftover."""
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Submit back-to-school photos to the Walnut Acres '
+                     'yearbook',
+             'child': 'Eloise'},
+            {'task': 'Register with VOLY for annual Hill Elementary '
+                     'volunteer registration',
+             'child': 'Ayden'},
+            {'task': 'Register for Amazing Athletes Post-Camp Week at Mohawk',
+             'child': 'Ari'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Eloise'}, {'name': 'Ayden'},
+                             {'name': 'Ari'}])
+    assert grade['verdict'] == 'fail'
+    titles = [m['title'].lower() for m in grade['missed']]
+    assert any('yearbook' in t for t in titles)
+    assert not any('voly' in t for t in titles)
+    assert not any('post-camp' in t for t in titles)
+
+
+def test_named_rec_soccer_is_a_miss_spots_fill_and_vote_are_not():
+    """Lola's named rec-soccer signup is still-true homework. Allison
+    leftover UFA spots-fill dump and a Camp Bow Wow vote are not."""
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register Lola Phillips for LNYSA Fall 2026 '
+                     'Recreational Soccer before late fees start (Aug 19)',
+             'deadline': '2026-08-19', 'child': 'Lola'},
+            {'task': 'Register for UFA Fall Recreational Soccer at '
+                     'unitedfa.org/rec-forsyth before spots fill',
+             'child': 'Unknown'},
+            {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                     'Best of Georgia',
+             'child': 'Carter'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Lola Phillips'},
+                             {'name': 'Liliana Phillips'},
+                             {'name': 'Carter'}],
+                   as_of='2026-08-23')
+    assert grade['verdict'] == 'fail'
+    titles = [m['title'].lower() for m in grade['missed']]
+    assert any('lola' in t and 'soccer' in t for t in titles)
+    assert not any('spots fill' in t or 'unitedfa' in t for t in titles)
+    assert not any('bow wow' in t or 'best of georgia' in t for t in titles)
+
+
+def test_repair_puts_back_the_other_kids_same_form():
+    kids = [{'name': 'Carter'}, {'name': 'Quinn'}]
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+             'child': 'Carter'},
+            {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+             'child': 'Quinn'},
+        ],
+    }
+    oneshot = {
+        'events': [],
+        'action_items': [
+            {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+             'child': 'Carter'},
+        ],
+    }
+    grade = _score(pipeline, oneshot, children=kids)
+    repaired, added = oneshot_cutover.repair_cutover_misses(
+        oneshot, pipeline, grade['missed'], children=kids)
+    kids_on_letter = {
+        (a.get('child') or '')
+        for a in repaired['action_items']
+        if 'awana' in (a.get('task') or '').lower()
+    }
+    assert kids_on_letter == {'Carter', 'Quinn'}
+    again = _score(pipeline, repaired, children=kids)
+    assert not any('awana' in (m['title'] or '').lower()
+                   for m in again['missed'])
+
+
 def test_dated_named_kid_action_still_fails():
     pipeline = {
         'events': [],
@@ -280,6 +421,22 @@ def test_dated_named_kid_action_still_fails():
                    children=[{'name': 'Benji'}])
     assert grade['verdict'] == 'fail'
     assert any('erica' in (m['title'] or '').lower() for m in grade['missed'])
+
+
+def test_recently_late_named_form_is_a_miss():
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Print, sign, and return the RUSD Family Handbook '
+                     'Acknowledgement Form',
+             'deadline': '2026-08-20', 'child': 'Charles'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Charles'}], as_of='2026-08-23')
+    assert grade['verdict'] == 'fail'
+    assert any('handbook' in (m['title'] or '').lower()
+               for m in grade['missed'])
 
 
 def test_coming_up_covers_a_stored_named_kid_event():
