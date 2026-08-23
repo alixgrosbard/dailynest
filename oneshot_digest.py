@@ -1997,6 +1997,22 @@ def model_check_enabled():
     return True
 
 
+def first_letter_may1_enabled():
+    """ONESHOT_FIRST_LETTER_MAY1 (default OFF, read at call time). When ON,
+    a family's FIRST live 2.0 letter runs the May 1 / 120-day sweep
+    SYNCHRONOUSLY before the brief, so the first letter ships with the
+    spring registrations already in it instead of a 2-day slice that
+    catches up tomorrow. The sweep's exactly-once claim makes every later
+    morning an instant no-op, and a family whose sweep already ran at
+    promote time waits zero seconds. The sweep never raises, so a sweep
+    failure alerts the founder and the letter still ships. SUNSET: retire
+    once ON two clean weeks (make synchronous-first-letter the only path,
+    delete the background-spawn branch in main._run_oneshot_live_digest).
+    """
+    raw = (os.environ.get('ONESHOT_FIRST_LETTER_MAY1') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 def check_report_only_enabled():
     """ONESHOT_CHECK_REPORT_ONLY (default OFF, read at call time). When the
     acting check is off because Grok would be grading Grok, run the same

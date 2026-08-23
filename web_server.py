@@ -42511,6 +42511,16 @@ _KNOWN_FLAGS = (
     #     first-digest reviewer on that briefing (claim
     #     oneshot-first-check:<user>:v1). Admin:
     #     /admin/oneshot-deep-scan?user=EMAIL|all&execute=1
+    #   ONESHOT_FIRST_LETTER_MAY1 — a family's FIRST live 2.0 letter runs
+    #     the May 1 sweep SYNCHRONOUSLY before the brief, so the first
+    #     letter ships with the spring registrations in it instead of a
+    #     2-day slice that catches up tomorrow (founder 2026-08-23:
+    #     "Change the first 2.0 letter so it uses the May 1 gather, then
+    #     send"). Later mornings are an instant no-op via the sweep's
+    #     exactly-once claim; a sweep failure alerts and the letter still
+    #     ships. Default OFF. SUNSET: retire once ON two clean weeks —
+    #     synchronous-first-letter becomes the only path and the
+    #     background-spawn branch deletes.
     #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends (or
     #     when DIGESTS_PAUSED skips that send), generate a 2.0 copy and email
     #     it ONLY to NOTIFY_EMAIL / alixgrosbard. Their pipeline digest is
@@ -42527,6 +42537,7 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire when 2.0+Grok is the only path, or Anthropic is
     #     restored and a winner is picked.
     ('ONESHOT_XAI_ENABLED', 'bool', None),
+    ('ONESHOT_FIRST_LETTER_MAY1', 'bool', None),
     #   ONESHOT_CHECK_REPORT_ONLY — look-but-don't-touch checker
     #     (2026-08-23). While Grok writes the letters, the acting model
     #     check stays off (Grok grading Grok hid real kid rows — the harm

@@ -652,13 +652,25 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     gmail_client = _build_gmail_client_from_creds(creds)
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
 
-    # May 1 sweep is background so the 7am send is not held for a 120-day
-    # Gmail walk. First live morning still uses days=2 + Remember; the
-    # sweep persists registrations for the next briefing.
+    # May 1 sweep. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST 2.0
+    # letter WAITS for the sweep (synchronous; the exactly-once claim
+    # makes every later morning an instant no-op), so the first letter
+    # carries the spring registrations instead of shipping a 2-day slice
+    # and catching up tomorrow. OFF: background spawn, first letter
+    # unchanged. The graded new-user path keeps the background spawn
+    # either way — that letter is already built and scored, so blocking
+    # a brand-new customer's first mail buys nothing.
     try:
-        oneshot_digest.maybe_spawn_cutover_deep_scan(user_id, user_email)
+        if graded is None and oneshot_digest.first_letter_may1_enabled():
+            _sweep = oneshot_digest.run_oneshot_deep_scan(
+                db, user_id, persist=True)
+            if isinstance(_sweep, dict) and _sweep.get('skipped'):
+                print(f"[oneshot] may1 already done for {user_email}, "
+                      f"no wait")
+        else:
+            oneshot_digest.maybe_spawn_cutover_deep_scan(user_id, user_email)
     except Exception as _deep_err:
-        print(f"[oneshot] may1 spawn skipped: {_deep_err}")
+        print(f"[oneshot] may1 step skipped: {_deep_err}")
 
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
