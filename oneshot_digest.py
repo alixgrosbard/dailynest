@@ -2497,9 +2497,10 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'update .{0,40}(?:form|record)|'
     r'emergency contact|'
     r'register .{0,40}(?:by|before|due)|'
-    # Jack's NYO basketball had an empty pill. School sports signup
-    # is homework; leftover catalog still drops post-camp / volunteer.
-    r'register for .{0,80}(?:basketball|soccer|baseball|softball|'
+    # Jack's NYO basketball had an empty pill. "Register Lola for
+    # rec soccer" is the same homework with the kid in the middle;
+    # leftover catalog still drops unknown "spots fill" dumps.
+    r'register .{0,80}(?:basketball|soccer|baseball|softball|'
     r'football|cheer|lacrosse|volleyball|swim|gymnastics|dance|'
     r'chess|scout)|'
     r'pay .{0,40}(?:due|balance|invoice|statement)|'
@@ -2529,7 +2530,7 @@ def _looks_like_open_homework(task, children=None, child_name=None):
     up for lessons) is. A kid-pill row with real to-do wording is
     too — 1.0 often leaves the name off the headline."""
     t = (task or '').strip()
-    if not t or _conserve_is_catalog_noise(t):
+    if not t or _conserve_is_catalog_noise(t, children=children):
         return False
     if _OPEN_HOMEWORK_RE.search(t):
         return True
@@ -2560,7 +2561,7 @@ def _action_in_conserve_horizon(deadline, as_of, days, task=None,
     # A leftover vote, or a kickoff register from last month, is not.
     if day < start and (start - day).days <= window:
         t = (task or '').strip()
-        if not t or _conserve_is_catalog_noise(t):
+        if not t or _conserve_is_catalog_noise(t, children=children):
             return False
         return bool(_OPEN_HOMEWORK_RE.search(t))
     return False
@@ -2580,8 +2581,6 @@ _LEFTOVER_CATALOG_RE = re.compile(
     r'try a free |'
     r'filling up fast|'
     r'camp is filling up|'
-    r'spots fill|'
-    r'recreational soccer|'
     r'watch for the \d{4}|'
     r'schedule a call with camp|'
     r'explore (?:and register|jcc)|'
@@ -2624,13 +2623,29 @@ _LEFTOVER_CATALOG_RE = re.compile(
 )
 
 
-def _is_leftover_catalog_title(task):
+# Soft leftover: marketing rec-soccer / "spots fill" dumps. Drop them
+# unless the headline names a roster kid — Lola's LNYSA signup is still
+# true; Allison's unknown UFA "before spots fill" row is leftover.
+_SOFT_LEFTOVER_CATALOG_RE = re.compile(
+    r'(?:spots fill|recreational soccer)',
+    re.IGNORECASE,
+)
+
+
+def _is_leftover_catalog_title(task, children=None):
     """1.0 leftover that 2.0 is allowed to drop: open-the-invite,
-    cancel-fee boilerplate, portal login, camp-tour marketing."""
+    cancel-fee boilerplate, portal login, camp-tour marketing.
+
+    Soft leftover (spots fill / rec soccer) dumps only when the
+    headline does not name a roster kid."""
     t = (task or '').strip().lower()
     if not t:
         return True
     if _LEFTOVER_CATALOG_RE.search(t):
+        return True
+    if _SOFT_LEFTOVER_CATALOG_RE.search(t):
+        if children and _title_names_roster_kid(task, children):
+            return False
         return True
     if 'patient portal' in t and any(
             w in t for w in ('set up', 'login', 'log in', 'check appointment')):
@@ -2641,7 +2656,7 @@ def _is_leftover_catalog_title(task):
     return False
 
 
-def _conserve_is_catalog_noise(task):
+def _conserve_is_catalog_noise(task, children=None):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
     to-do — the model dropped them on purpose. Oneshot-only."""
@@ -2661,7 +2676,7 @@ def _conserve_is_catalog_noise(task):
         return True
     if t.startswith('if interested') or 'if interested,' in t:
         return True
-    if _is_leftover_catalog_title(t):
+    if _is_leftover_catalog_title(task, children=children):
         return True
     return False
 
@@ -2701,7 +2716,7 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
     coming = list(parsed.get('coming_up') or [])
     for row in open_events or []:
         title = (row.get('title') or '').strip()
-        if not title or _is_leftover_catalog_title(title):
+        if not title or _is_leftover_catalog_title(title, children=children):
             continue
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
@@ -2909,7 +2924,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 actions, 'action', task, flags,
                 stored_child=kid, children=children):
             continue
-        if _conserve_is_catalog_noise(task):
+        if _conserve_is_catalog_noise(task, children=children):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):

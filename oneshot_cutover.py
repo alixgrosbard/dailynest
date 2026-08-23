@@ -171,8 +171,8 @@ def is_named_kid_item(item, roster_names, children=None):
     return oneshot_digest._title_names_roster_kid(title, kids)
 
 
-def _is_skippable_title(title):
-    if oneshot_digest._conserve_is_catalog_noise(title):
+def _is_skippable_title(title, children=None):
+    if oneshot_digest._conserve_is_catalog_noise(title, children=children):
         return True
     try:
         if oneshot_digest._CONGREGATION_ADULT_RE.search(title or ''):
@@ -210,7 +210,7 @@ def _undated_homework_is_a_miss(task, children=None, child_name=None):
     "share the schedule / coordinate therapy" leftovers stay not-a-miss
     (Josh 2026-08-21)."""
     t = (task or '').strip()
-    if not t or oneshot_digest._conserve_is_catalog_noise(t):
+    if not t or oneshot_digest._conserve_is_catalog_noise(t, children=children):
         return False
     low = t.lower()
     if 'share ' in low or 'coordinat' in low:
@@ -349,7 +349,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('action_items', _in_action_horizon)):
         claimed_ids = set()
         for title in (compared.get(kind) or {}).get('only_in_pipeline') or []:
-            if _is_skippable_title(title):
+            if _is_skippable_title(title, children=children):
                 continue
             conserved_kind = 'action' if kind == 'action_items' else 'event'
             if any(
@@ -424,7 +424,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('events', _in_event_horizon),
             ('action_items', _in_action_horizon)):
         for title in (compared.get(kind) or {}).get('only_in_oneshot') or []:
-            if _is_skippable_title(title):
+            if _is_skippable_title(title, children=children):
                 continue
             item = _oneshot_item_for_title(kind, title)
             if not is_named_kid_item(item, roster, children=children):
@@ -450,7 +450,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         for item in rows:
             if not is_named_kid_item(item, roster, children=children):
                 continue
-            if _is_skippable_title(_item_title(item)):
+            if _is_skippable_title(_item_title(item), children=children):
                 continue
             if kind == 'events' and not horizon_fn(_item_date(item), as_of):
                 continue
@@ -997,7 +997,7 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
 
     for miss in missed:
         title = (miss.get('title') or '').strip()
-        if not title or _is_skippable_title(title):
+        if not title or _is_skippable_title(title, children=children):
             continue
         kind = (miss.get('kind') or 'event').strip().lower()
         if kind == 'action':

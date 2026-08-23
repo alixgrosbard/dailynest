@@ -930,6 +930,42 @@ def test_conservation_drops_spots_fill_soccer_keeps_emergency_contact():
     assert 'member portal' not in joined
 
 
+def test_conservation_keeps_named_rec_soccer_drops_spots_fill_and_vote():
+    """Lola's named LNYSA rec soccer stays (a few days late). Allison
+    leftover UFA spots-fill dump drops. Camp Bow Wow vote on Carter
+    still drops."""
+    lola = ('Register Lola Phillips for LNYSA Fall 2026 Recreational '
+            'Soccer before late fees start (Aug 19)')
+    ufa = ('Register for UFA Fall Recreational Soccer at '
+           'unitedfa.org/rec-forsyth before spots fill')
+    vote = ('Vote daily for Camp Bow Wow Alpharetta in 2026 '
+            'Best of Georgia')
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': lola, 'deadline': '2026-08-19',
+             'child_name': 'Lola'},
+            {'task': ufa, 'deadline': None, 'child_name': 'Unknown'},
+            {'task': vote, 'deadline': None, 'child_name': 'Carter'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Lola Phillips'}, {'name': 'Liliana Phillips'},
+                  {'name': 'Carter'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    stored = [(a.get('_store_title') or a.get('task') or '')
+              for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('lola' in t.lower() and 'soccer' in t.lower()
+               for t in stored)
+    assert 'spots fill' not in joined
+    assert 'bow wow' not in joined
+    assert 'best of georgia' not in joined
+    assert not any('ufa' in t.lower() or 'unitedfa' in t.lower()
+                   for t in tasks)
+
+
 # ---------------------------------------------------------------- persist / shadow
 
 def test_persist_writes_events_and_actions_and_hides_flags():

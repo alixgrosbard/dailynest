@@ -348,6 +348,35 @@ def test_yearbook_and_school_sports_are_misses_voly_is_not():
     assert not any('post-camp' in t for t in titles)
 
 
+def test_named_rec_soccer_is_a_miss_spots_fill_and_vote_are_not():
+    """Lola's named rec-soccer signup is still-true homework. Allison
+    leftover UFA spots-fill dump and a Camp Bow Wow vote are not."""
+    pipeline = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register Lola Phillips for LNYSA Fall 2026 '
+                     'Recreational Soccer before late fees start (Aug 19)',
+             'deadline': '2026-08-19', 'child': 'Lola'},
+            {'task': 'Register for UFA Fall Recreational Soccer at '
+                     'unitedfa.org/rec-forsyth before spots fill',
+             'child': 'Unknown'},
+            {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                     'Best of Georgia',
+             'child': 'Carter'},
+        ],
+    }
+    grade = _score(pipeline, {'events': [], 'action_items': []},
+                   children=[{'name': 'Lola Phillips'},
+                             {'name': 'Liliana Phillips'},
+                             {'name': 'Carter'}],
+                   as_of='2026-08-23')
+    assert grade['verdict'] == 'fail'
+    titles = [m['title'].lower() for m in grade['missed']]
+    assert any('lola' in t and 'soccer' in t for t in titles)
+    assert not any('spots fill' in t or 'unitedfa' in t for t in titles)
+    assert not any('bow wow' in t or 'best of georgia' in t for t in titles)
+
+
 def test_repair_puts_back_the_other_kids_same_form():
     kids = [{'name': 'Carter'}, {'name': 'Quinn'}]
     pipeline = {
