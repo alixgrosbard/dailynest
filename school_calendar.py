@@ -97,6 +97,16 @@ PRESETS = {
     },
 }
 
+# Title needles that mean "this row is already the published school day."
+# Used so First day of school (already in the brief) is not added twice.
+_STRUCTURE_DEDUP_NEEDLES = (
+    'first day', 'last day', 'school closed', 'no school', 'no classes',
+    'yom kippur', 'indigenous', 'fall recess', 'winter recess',
+    'spring recess', 'professional development', 'conference',
+    'half day', 'eid', 'passover', 'memorial day', 'presidents day',
+    "founder's day", 'founders day', 'martin luther',
+)
+
 # Known public ICS URLs (not date presets). Probe these first so the
 # automatic path can succeed against a real school, not just ECFS.
 # Concierge Google 2026-08-15: page_148.ics is the live public feed;
@@ -241,6 +251,24 @@ def enabled_for(email):
         return False
     addr = (email or '').strip().lower()
     return addr in _narrow_allowlist(FOUNDER_ALLOWLIST, 'SCHOOL_CALENDAR_ACCOUNTS')
+
+
+def preset_for_school(school_name):
+    """Published year for a roster school name, or None.
+
+    Matches ECFS / Ethical Culture Fieldston School / ecfs.org onto the
+    2026-27 short calendar. Unknown schools return None — we never invent
+    dates.
+    """
+    key = school_key(school_name)
+    if not key:
+        return None
+    for preset in PRESETS.values():
+        pk = (school_key(preset.get('school_key'))
+              or school_key(preset.get('school_name')))
+        if pk and pk == key:
+            return preset
+    return None
 
 
 def school_key(raw):
@@ -726,6 +754,165 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
         detect_removals=(not merge))
     db.touch_school_calendar(cal_id, status='active', last_error='', fetched=True)
     return db.get_school_calendar_by_key(key)
+
+
+def seed_presets_for_user(db, user_id, children):
+    """Store published dates for this family's schools if none sit yet.
+
+    Does not wipe an active calendar that already has closure rows.
+    Fills Remember when SCHOOL_CALENDAR_SPINE is on, without an admin
+    set-dates click.
+    """
+    seeded = 0
+    seen = set()
+    for child in children or []:
+        preset = preset_for_school((child or {}).get('school'))
+        if not preset:
+            continue
+        key = (school_key(preset.get('school_key'))
+               or school_key(preset.get('school_name')))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        try:
+            existing = db.get_school_calendar_by_key(key)
+        except Exception:
+            existing = None
+        if existing and (existing.get('status') or '') == 'active':
+            try:
+                rows = db.get_school_calendar_events(existing['id']) or []
+            except Exception:
+                rows = []
+            if any((r.get('kind') or '') in STRUCTURE_KINDS for r in rows):
+                continue
+        try:
+            apply_dates(
+                db, key, preset.get('school_name') or '',
+                list(preset.get('dates') or []), source='web')
+            seeded += 1
+            print('[school-calendar] seeded preset %s uid=%s' % (
+                key, user_id))
+        except Exception as e:
+            print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
+    return seeded
+
+
+def _child_for_school(children, key):
+    names = []
+    for child in children or []:
+        if school_key((child or {}).get('school')) != key:
+            continue
+        name = ((child or {}).get('name') or '').strip()
+        if name:
+            names.append(name)
+    if len(names) == 1:
+        return names[0]
+    return 'Family'
+
+
+def _structure_titles_match(existing_title, new_title):
+    et = (existing_title or '').strip().lower()
+    nt = (new_title or '').strip().lower()
+    if not et or not nt:
+        return False
+    if et in nt or nt in et:
+        return True
+    stop = {
+        'the', 'and', 'for', 'day', 'of', 'school', 'closed', 'ecfs',
+        'classes', 'no',
+    }
+    etoks = set(re.findall(r'[a-z0-9]+', et)) - stop
+    ntoks = set(re.findall(r'[a-z0-9]+', nt)) - stop
+    if len(etoks & ntoks) >= 2:
+        return True
+    for needle in _STRUCTURE_DEDUP_NEEDLES:
+        if needle in et and needle in nt:
+            return True
+    return False
+
+
+def _existing_covers_published_day(events, date_iso, title):
+    want = (date_iso or '')[:10]
+    if not want:
+        return False
+    for ev in events or []:
+        if not isinstance(ev, dict):
+            continue
+        if (ev.get('date') or '')[:10] != want:
+            continue
+        if _structure_titles_match(ev.get('title'), title):
+            return True
+    return False
+
+
+def merge_published_school_days(parsed, children, today_iso):
+    """Add published closures from the roster school name.
+
+    Does not ask the model. Only preset dates. Horizon is the same 60
+    days Remember uses. Skips a day the brief already has (first day).
+    """
+    parsed = parsed or {}
+    if parsed.get('error'):
+        return parsed
+    start = (today_iso or '')[:10]
+    if not start:
+        return parsed
+    try:
+        end = _add_days(start, REMEMBER_HORIZON_DAYS)
+    except Exception:
+        return parsed
+
+    events = list(parsed.get('events') or [])
+    added = 0
+    seen_schools = set()
+    for child in children or []:
+        school_raw = (child or {}).get('school')
+        preset = preset_for_school(school_raw)
+        if not preset:
+            continue
+        key = (school_key(preset.get('school_key'))
+               or school_key(preset.get('school_name')))
+        if not key or key in seen_schools:
+            continue
+        seen_schools.add(key)
+        kid = _child_for_school(children, key)
+        school_name = (preset.get('school_name') or '').strip()
+        for row in (preset.get('dates') or ()):
+            if not isinstance(row, dict):
+                continue
+            kind = row.get('kind') or classify(row.get('title'))
+            if kind not in STRUCTURE_KINDS:
+                continue
+            date = (row.get('date') or '')[:10]
+            title = (row.get('title') or '').strip()
+            if not date or not title:
+                continue
+            end_d = (row.get('end_date') or date)[:10]
+            if end_d < start or date > end:
+                continue
+            if _existing_covers_published_day(events, date, title):
+                continue
+            ev = {
+                'title': title,
+                'date': date,
+                'time': '',
+                'child': kid,
+                'location': school_name,
+                'description': 'Published school calendar',
+                'source_subject': 'published school calendar',
+                'source_email_num': None,
+                'gmail_id': '',
+                '_school_calendar_kind': kind,
+            }
+            if row.get('end_date') and str(row.get('end_date'))[:10] != date:
+                ev['end_date'] = str(row.get('end_date'))[:10]
+            events.append(ev)
+            added += 1
+    if added:
+        print('[school-calendar] merged %s published day(s) as_of=%s' % (
+            added, start))
+    parsed['events'] = events
+    return parsed
 
 
 def coverage_rows(db):

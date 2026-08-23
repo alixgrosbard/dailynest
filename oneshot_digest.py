@@ -286,6 +286,7 @@ def _model_rejects_temperature(model):
         'sonnet-5' in name
         or name.startswith('claude-opus-4-8')
         or 'fable-5' in name
+        or name.startswith('grok-')
     )
 
 
@@ -701,8 +702,11 @@ Rules:
    submit by a date) is an action WITH a deadline — it sits on that
    calendar. Under it, a short UNDATED to-do list (usually 4–5: open a
    form, pay, schedule, watch-for). Skip "if interested", optional,
-   donate, photos. Never nest a to-do under an event. Dated events: today,
-   tomorrow, the next few weeks, and enrolled programs already on the
+   donate, photos. Keep "if you have not already" registration when
+   that email names a registered kid. RSVP with no due date uses the
+   matching event's date. Never nest a to-do under an event. Dated
+   events: today, tomorrow, the next few weeks, and enrolled programs
+   already on the
    calendar. A signup that opens in six weeks with nothing to do today
    waits, unless it is already on OPEN TO-DOS or carries a stated
    deadline or booking cutoff. A weekday briefing is
@@ -726,11 +730,12 @@ Rules:
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
 3. "child" must be one of the registered names ({child_values}),
    'Family' (applies to the whole household), or 'Unknown'. A school- or
-   synagogue-wide event, and a task the parent does (volunteer shift,
-   background check), is Family. Adult services, High Holidays, and
-   congregation tickets stay Family or skip — never the child whose
-   nursery happens to share that building. Never guess a kid from weak
-   evidence; prefer 'Unknown' over a wrong name.
+   synagogue-wide event, and a true household task (handbook, volunteer
+   shift, background check), is Family. A parent night, orientation,
+   picnic, or first day that names one kid's grade belongs to THAT kid.
+   Adult services, High Holidays, and congregation tickets stay Family
+   or skip — never the child whose nursery shares that building. Never
+   guess a kid from weak evidence; prefer 'Unknown' over a wrong name.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -947,6 +952,307 @@ def _stamp_parsed_clocks(parsed):
     return out
 
 
+_RSVP_ACTION_RE = re.compile(
+    r'\b(?:rsvp|reply to|respond to|please rsvp)\b', re.I)
+_STOP_TOKENS = frozenset({
+    'the', 'a', 'an', 'to', 'for', 'of', 'and', 'or', 'in', 'on', 'at',
+    'ecfs', 'please', 'dear', 'this', 'that', 'with', 'from',
+})
+
+
+def _significant_tokens(text):
+    return {w for w in re.findall(r'[a-z0-9]+', (text or '').lower())
+            if len(w) >= 4 and w not in _STOP_TOKENS}
+
+
+def _title_mentions_grade(title, kid_grade):
+    """True when this kid's canonical grade is named in the title.
+
+    `_all_grades_in_title` skips extra ordinals once the primary token is
+    pre-k/K ('Pre-K and 1st Grade' → only pre-k). We still have to see
+    the 1st-grader so a two-kid title stays Family instead of pinning
+    Lucie.
+    """
+    if not title or not kid_grade:
+        return False
+    try:
+        import grade_utils as gu
+    except Exception:
+        return False
+    if kid_grade in (gu._all_grades_in_title(title) or []):
+        return True
+    if kid_grade.endswith(' grade'):
+        ordinal = kid_grade.split()[0]
+        if (re.search(r'\b' + re.escape(ordinal) + r'\b', title, re.I)
+                and re.search(r'grad', title, re.I)):
+            return True
+    return False
+
+
+def _unique_grade_kid(title, children):
+    """Name of the one registered kid whose grade the title names, else None.
+
+    Two kids in the title's grade set → None (do not guess). No grade in
+    the title → None. Uses the same grade tokens as the 1.0 grade guard.
+    """
+    try:
+        import grade_utils as gu
+    except Exception:
+        return None
+    matches = []
+    seen = set()
+    for c in children or []:
+        name = (c.get('name') or '').strip()
+        if not name:
+            continue
+        kid_grade = gu._normalize_grade_token(c.get('grade'))
+        if (kid_grade and _title_mentions_grade(title, kid_grade)
+                and name.lower() not in seen):
+            seen.add(name.lower())
+            matches.append(name)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _grade_token_for_name(name, children):
+    try:
+        import grade_utils as gu
+    except Exception:
+        return None
+    want = (name or '').strip().lower()
+    if not want:
+        return None
+    for c in children or []:
+        nm = (c.get('name') or '').strip()
+        if nm.lower() == want:
+            return gu._normalize_grade_token(c.get('grade'))
+    return None
+
+
+def _relabel_unique_grade_child(parsed, children):
+    """Unique grade in the title is a clue. Family/Unknown fills in.
+    A wrong sibling on that unique grade is relabeled — Jack on a
+    Pre-K-only row becomes Lucie. Two grades in the title → leave it.
+    An ungraded title (baseball, handbook) is untouched.
+    """
+    parsed = parsed or {}
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            title = row.get('title') or row.get('task') or ''
+            unique = _unique_grade_kid(title, children)
+            if not unique:
+                continue
+            current = (row.get('child') or '').strip()
+            low = current.lower()
+            if low in ('family', 'unknown', ''):
+                row['child'] = unique
+                continue
+            if low == unique.lower():
+                continue
+            current_grade = _grade_token_for_name(current, children)
+            if current_grade and _title_mentions_grade(title, current_grade):
+                continue
+            row['child'] = unique
+    return parsed
+
+
+def _stamp_implied_action_deadlines(parsed):
+    """Copy the matching event's day onto an RSVP/reply with no deadline.
+
+    Never invents a date — only copies a day already on a sibling event.
+    Ambiguous overlap (two events, same token score) leaves the to-do
+    undated.
+    """
+    parsed = parsed or {}
+    events = []
+    for e in parsed.get('events') or []:
+        if not isinstance(e, dict):
+            continue
+        day = str(e.get('date') or '')[:10]
+        if re.match(r'^\d{4}-\d{2}-\d{2}$', day):
+            events.append(e)
+    for a in parsed.get('action_items') or []:
+        if not isinstance(a, dict) or a.get('deadline'):
+            continue
+        task = a.get('task') or ''
+        if not _RSVP_ACTION_RE.search(task):
+            continue
+        ttoks = _significant_tokens(task)
+        if not ttoks:
+            continue
+        scored = []
+        for e in events:
+            etoks = _significant_tokens(
+                (e.get('title') or '') + ' ' + (e.get('description') or ''))
+            n = len(ttoks & etoks)
+            if n:
+                scored.append((n, e))
+        if not scored:
+            continue
+        scored.sort(key=lambda x: -x[0])
+        if len(scored) > 1 and scored[0][0] == scored[1][0]:
+            continue
+        a['deadline'] = str(scored[0][1].get('date') or '')[:10]
+    return parsed
+
+
+_UNFINISHED_SIGNUP_RE = re.compile(
+    r'(?:register|sign[- ]up)\s[^.]{0,120}?\bif you have not\b'
+    r'|\bif you have not\b[^.]{0,80}?(?:register|signed up|signed)',
+    re.I,
+)
+
+
+def _roster_names_in_text(text, children):
+    found = []
+    seen = set()
+    blob = (text or '').lower()
+    for c in children or []:
+        name = (c.get('name') or '').strip()
+        first = name.split()[0] if name else ''
+        if not first or len(first) < 2:
+            continue
+        if first.lower() in blob and first.lower() not in seen:
+            seen.add(first.lower())
+            found.append(name)
+    return found
+
+
+_STANDING_WEDNESDAY_CLASS_RE = re.compile(
+    r'\b(?:remain|staying|stay)\b.{0,120}\bwednesday\b.{0,60}\bclass\b'
+    r'|'
+    r'\bwednesday\b.{0,60}\bclass\b.{0,120}\b(?:remain|staying|stay)\b',
+    re.I | re.DOTALL,
+)
+
+
+def recover_standing_class_events(parsed, emails, children):
+    """Keep a confirmed weekly class the brief skipped. Never invents a date.
+
+    Anchor: Jack stays in Wednesday Empire baseball after school; weekends
+    canceled; pickup from Ethical Culture. The email names no first session,
+    so the row is undated (Ongoing in HTML). A last-chance signup blast is
+    not this shape.
+    """
+    parsed = parsed or {}
+    events = list(parsed.get('events') or [])
+
+    def _event_covers_class(ev, child):
+        if not isinstance(ev, dict):
+            return False
+        if _normalize_child(ev.get('child'), children) != child:
+            return False
+        toks = _significant_tokens(
+            '%s %s' % (ev.get('title') or '', ev.get('description') or ''))
+        if len(toks & {'empire', 'baseball'}) >= 2:
+            return True
+        if 'baseball' in toks and 'wednesday' in toks:
+            return True
+        return False
+
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        blob = '%s %s %s' % (
+            em.get('sender') or '', em.get('subject') or '', em.get('body') or '')
+        if not _STANDING_WEDNESDAY_CLASS_RE.search(blob):
+            continue
+        low = blob.lower()
+        if 'empire' not in low and 'baseball' not in low:
+            continue
+        kids = _roster_names_in_text(blob, children)
+        if len(kids) != 1:
+            continue
+        child = kids[0]
+        if any(_event_covers_class(ev, child) for ev in events):
+            continue
+        loc = ''
+        if re.search(r'ethical culture', blob, re.I):
+            loc = 'Ethical Culture Fieldston School'
+        title = ('NY Empire: Wednesday after-school baseball'
+                 if 'empire' in low
+                 else '%s: Wednesday after-school baseball' % child)
+        m = _STANDING_WEDNESDAY_CLASS_RE.search(blob)
+        snippet = ' '.join((m.group(0) if m else '').split())
+        events.append({
+            'title': _shorten_oneshot_line(title),
+            'date': None,
+            'time': '',
+            'child': child,
+            'location': loc,
+            'description': _shorten_oneshot_line(snippet, ONESHOT_BULLET_CHARS),
+            'source_subject': (em.get('subject') or '').strip(),
+            'source_email_num': None,
+            'gmail_id': _real_gmail_id(em.get('gmail_id')),
+        })
+    parsed['events'] = events
+    return parsed
+
+
+def recover_published_school_days(parsed, children, today_iso):
+    """Put published closed days in the letter from the school name.
+
+    The brief is bad at finding a calendar in email. The kids already
+    have the school on file. Fail-open if the lookup misses.
+    """
+    try:
+        import school_calendar as _sc
+        return _sc.merge_published_school_days(parsed, children, today_iso)
+    except Exception as e:
+        print('[oneshot] published school days skipped (non-fatal): %s' % e)
+        return parsed or {}
+
+
+def recover_unfinished_signups(parsed, emails, children):
+    """Keep a trailing 'register if you have not' line the brief skipped.
+
+    Only the unfinished-homework shape (not 'if interested'). Never
+    invents a program name — the task text is the email's own sentence.
+    """
+    parsed = parsed or {}
+    actions = list(parsed.get('action_items') or [])
+    existing = [_significant_tokens(a.get('task')) for a in actions
+                if isinstance(a, dict)]
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        blob = '%s %s' % (em.get('subject') or '', em.get('body') or '')
+        for m in _UNFINISHED_SIGNUP_RE.finditer(blob):
+            sentence = ' '.join(m.group(0).split()).rstrip(' .')
+            if not sentence:
+                continue
+            toks = _significant_tokens(sentence)
+            if not toks:
+                continue
+            if any(len(toks & et) >= 2 for et in existing if et):
+                continue
+            sent_kids = _roster_names_in_text(sentence, children)
+            mail_kids = _roster_names_in_text(blob, children)
+            if len(sent_kids) == 1:
+                child = sent_kids[0]
+            elif len(mail_kids) == 1:
+                child = mail_kids[0]
+            else:
+                child = 'Unknown'
+            actions.append({
+                'task': _shorten_oneshot_line(sentence),
+                'deadline': None,
+                'child': child,
+                'urgency': 'medium',
+                'source_subject': (em.get('subject') or '').strip(),
+                'source_email_num': None,
+                'gmail_id': '',
+                'description': '',
+                'parent_actionable': 1,
+            })
+            existing.append(toks)
+    parsed['action_items'] = actions
+    return parsed
+
+
 def _normalize_child(value, children):
     """Clamp the model's child value to a registered name, 'Family', or
     'Unknown'. Nickname matches resolve to the registered name."""
@@ -1048,7 +1354,7 @@ def _normalize_parsed(data, children):
             'parent_actionable': 1,
         })
 
-    return {
+    parsed = {
         'summary': (str(data.get('summary') or '')).strip(),
         'events': events,
         'action_items': action_items,
@@ -1056,6 +1362,9 @@ def _normalize_parsed(data, children):
         'items_to_bring': [],
         'coming_up': [],
     }
+    _relabel_unique_grade_child(parsed, children)
+    _stamp_implied_action_deadlines(parsed)
+    return parsed
 
 
 # --------------------------------------------------------------------------
@@ -1072,6 +1381,19 @@ def _config_model():
         return (cfg.get('claude') or {}).get('model') or 'claude-sonnet-4-6'
     except Exception:
         return 'claude-sonnet-4-6'
+
+
+def _oneshot_model(model=None):
+    """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on."""
+    from llm_client import resolve_model
+    return resolve_model(model or _config_model())
+
+
+def _oneshot_client(model):
+    """2.0's only Anthropic/xAI construction. 1.0 callers stay untouched."""
+    from llm_client import make_client
+    timeout = 300.0 if _model_rejects_temperature(model) else 180.0
+    return make_client(timeout=timeout)
 
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
@@ -1138,6 +1460,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             'subject': details.get('subject', ''),
             'date': details.get('date', ''),
             'body': details.get('body', ''),
+            'raw_html': details.get('raw_html', ''),
         })
     return emails
 
@@ -1163,24 +1486,26 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
 
         if emails is None:
             emails = _fetch_window_emails(user_id, days)
+            emails = _augment_gathered_emails(emails, children=children)
         if len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
         if not emails:
-            return {
+            parsed = {
                 'summary': '', 'events': [], 'action_items': [],
                 'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
                 '_email_count': 0, '_model': model or _config_model(),
             }
+            parsed = recover_published_school_days(
+                parsed, children, datetime.now().strftime('%Y-%m-%d'))
+            return parsed
 
         today_iso = datetime.now().strftime('%Y-%m-%d')
         prompt = build_oneshot_prompt(user, children, emails, today_iso)
-        model = model or _config_model()
+        model = _oneshot_model(model)
 
         if client is None:
-            import anthropic
-            client = anthropic.Anthropic(
-                timeout=300.0 if _model_rejects_temperature(model) else 180.0)
+            client = _oneshot_client(model)
 
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt),
@@ -1191,6 +1516,9 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children)
+        parsed = recover_unfinished_signups(parsed, emails, children)
+        parsed = recover_standing_class_events(parsed, emails, children)
+        parsed = recover_published_school_days(parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
@@ -1573,6 +1901,13 @@ def _augment_gathered_emails(emails, children=None):
                 body, sender=sender, subject=subject)
         except Exception as e:
             print(f'[oneshot] camp-link augment skipped: {e}')
+        try:
+            import invite_card
+            body = invite_card.augment_body_with_invite_card(
+                body, sender=sender,
+                raw_html=em.get('raw_html') or em.get('html') or '')
+        except Exception as e:
+            print(f'[oneshot] invite-card augment skipped: {e}')
         em = dict(em)
         em['body'] = body
         out.append(em)
@@ -1593,6 +1928,21 @@ def check_rubric_enabled():
     shape byte-identical. Read at call time."""
     return (os.environ.get('CHECK_RUBRIC_ENABLED') or '').strip().lower() in (
         '1', 'true', 'yes', 'on')
+
+
+def model_check_enabled():
+    """Second-model look over the briefing. Off when 2.0 talks to Grok:
+    Grok does not grade Grok (that hid real kid rows). Deterministic
+    floors still run. SUNSET: restore a non-Grok checker, or keep off
+    once the floors are the checker.
+    """
+    try:
+        from llm_client import oneshot_xai_enabled
+        if oneshot_xai_enabled():
+            return False
+    except Exception:
+        pass
+    return True
 
 
 # Per-class actions. The action is the point: a flag is NOT a synonym for
@@ -2299,6 +2649,41 @@ def apply_congregation_adult(parsed):
     return parsed
 
 
+_OTHER_FAMILY_CEREMONY_RE = re.compile(
+    r'\b(?:naming ceremony|baby naming|bris|baby shower)\b',
+    re.I,
+)
+
+
+def apply_other_family_ceremonies(parsed, children):
+    """Drop another family's naming/shower. Keep a classmate bar/bat
+    mitzvah the child was invited to, and a ceremony that names a
+    registered kid. Prompt 4a in code so it cannot depend on luck.
+    """
+    parsed = parsed or {}
+    dropped = list(parsed.get('_ceremony_dropped') or [])
+    kept_events = []
+    for e in parsed.get('events') or []:
+        title = _item_title(e, 'event')
+        if (_OTHER_FAMILY_CEREMONY_RE.search(title)
+                and not _roster_names_in_text(title, children)):
+            dropped.append(title)
+            continue
+        kept_events.append(e)
+    kept_actions = []
+    for a in parsed.get('action_items') or []:
+        title = _item_title(a, 'action')
+        if (_OTHER_FAMILY_CEREMONY_RE.search(title)
+                and not _roster_names_in_text(title, children)):
+            dropped.append(title)
+            continue
+        kept_actions.append(a)
+    parsed['events'] = kept_events
+    parsed['action_items'] = kept_actions
+    parsed['_ceremony_dropped'] = dropped
+    return parsed
+
+
 def conserve_open_items(parsed, open_actions=None, open_events=None,
                        as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
@@ -2837,6 +3222,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import school_calendar as _sc
             if _sc.enabled_for(user_email):
                 _sc.refresh_for_user(db, user_id)
+                _sc.seed_presets_for_user(db, user_id, children)
         except Exception as e:
             print(f'[oneshot] school-calendar refresh skipped (non-fatal): {e}')
 
@@ -2857,7 +3243,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception:
             pass
 
-        model = model or _config_model()
+        model = _oneshot_model(model)
         if not emails and not open_actions and not open_events:
             parsed = {
                 'summary': '', 'events': [], 'action_items': [],
@@ -2869,9 +3255,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 user, children, emails or [], today_iso,
                 remember_block=remember)
             if client is None:
-                import anthropic
-                client = anthropic.Anthropic(
-                    timeout=300.0 if _model_rejects_temperature(model) else 180.0)
+                client = _oneshot_client(model)
             resp = _messages_create(
                 client, **_oneshot_create_kwargs(model, prompt),
             )
@@ -2881,6 +3265,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if not isinstance(data, dict):
                 return {'error': 'model returned JSON that is not an object'}
             parsed = _normalize_parsed(data, children)
+            parsed = recover_unfinished_signups(parsed, emails, children)
+            parsed = recover_standing_class_events(parsed, emails, children)
             try:
                 import conflict_heads_up as _ch
                 if _ch.enabled_for(user_email):
@@ -2910,6 +3296,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             except Exception:
                 pass
 
+        parsed = recover_published_school_days(parsed, children, today_iso)
+
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
         parsed.setdefault('schedule_changes', [])
@@ -2924,6 +3312,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = seed_coming_up_from_store(
             parsed, open_events, children=children, as_of=today_iso)
         parsed = apply_congregation_adult(parsed)
+        parsed = apply_other_family_ceremonies(parsed, children)
         parsed = _cap_action_items(parsed)
         n_cons = len(parsed.get('_conserved') or [])
         n_cons_e = sum(1 for c in (parsed.get('_conserved') or [])
@@ -2936,11 +3325,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = attach_source_from_store(parsed, open_events, open_actions)
 
         hide_flags = []
-        if check and client is not None:
+        if check and client is not None and model_check_enabled():
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
-        if first_double_check and client is not None:
+        elif check and not model_check_enabled():
+            print('[oneshot] model-check skipped (Grok does not grade Grok)')
+        if (first_double_check and client is not None
+                and model_check_enabled()):
             extra = run_first_send_double_check(
                 db, parsed, children, today_iso, client, model,
                 user_id=user_id, user_email=user_email)
@@ -3498,6 +3890,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children)
+    parsed = recover_unfinished_signups(parsed, emails, children)
+    parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(parsed, emails)
     return parsed
 
@@ -3526,18 +3920,18 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
-        model = model or _config_model()
+        model = _oneshot_model(model)
 
         if not gathered:
             parsed = _empty_parsed(model)
             parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             parsed['_email_count'] = 0
+            parsed = recover_published_school_days(
+                parsed, children, today_iso)
             return parsed
 
         if client is None:
-            import anthropic
-            client = anthropic.Anthropic(
-                timeout=300.0 if _model_rejects_temperature(model) else 180.0)
+            client = _oneshot_client(model)
 
         chunks = []
         n = max(1, int(DEEP_SCAN_CHUNK))
@@ -3559,9 +3953,10 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
+        parsed = recover_published_school_days(parsed, children, today_iso)
 
         hide_flags = []
-        if check and chunks:
+        if check and chunks and model_check_enabled():
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller='oneshot_digest.deep_check')

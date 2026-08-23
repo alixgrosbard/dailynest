@@ -42456,6 +42456,13 @@ _KNOWN_FLAGS = (
     #     SUNSET: delete after friendlies cut over, or keep as a never-shadow
     #     kill switch.
     ('ONESHOT_DIGEST_ENABLED', 'bool', None),
+    #   ONESHOT_XAI_ENABLED — Digest 2.0 talks to Grok (xAI) instead of
+    #     Anthropic. Default OFF = byte-identical Claude path. 2.0 only;
+    #     parser/scanner/judge stay on Anthropic. Needs XAI_API_KEY.
+    #     Do not flip until founder has seen the 3x keep/junk comparisons.
+    #     SUNSET: retire when 2.0+Grok is the only path, or Anthropic is
+    #     restored and a winner is picked.
+    ('ONESHOT_XAI_ENABLED', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a

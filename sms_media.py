@@ -99,7 +99,17 @@ def ocr_image(image_bytes: bytes, content_type: str,
         pass
 
     try:
-        text = (response.content[0].text or '').strip()
+        # Grok (and Sonnet 5) may lead with a thinking block. content[0].text
+        # AttributeError's there — same hole that killed a 2.0 shadow.
+        parts = []
+        for block in (getattr(response, 'content', None) or []):
+            btype = getattr(block, 'type', None) or ''
+            if btype in ('thinking', 'redacted_thinking'):
+                continue
+            chunk = getattr(block, 'text', None)
+            if isinstance(chunk, str) and chunk:
+                parts.append(chunk)
+        text = ''.join(parts).strip()
     except Exception:
         return None
 

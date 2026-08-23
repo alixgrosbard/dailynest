@@ -108,6 +108,117 @@ def test_preset_has_sept10_and_sept21():
     assert by_date['2026-09-21']['kind'] == 'no_school'
 
 
+def test_preset_for_school_aliases():
+    p = sc.preset_for_school('ECFS')
+    assert p is sc.PRESETS['ecfs-2026-27']
+    assert sc.preset_for_school('Ethical Culture Fieldston School') is p
+    assert sc.preset_for_school('ecfs.org') is p
+    assert sc.preset_for_school('PS 87') is None
+    assert sc.preset_for_school('') is None
+
+
+def _ecfs_kids():
+    return [
+        {'name': 'Jack', 'school': 'ECFS', 'grade': '1st'},
+        {'name': 'Lucie', 'school': 'Ethical Culture Fieldston School',
+         'grade': 'Pre-K'},
+    ]
+
+
+def test_merge_adds_yom_kippur_skips_first_day():
+    parsed = {
+        'events': [{
+            'title': 'ECFS: first day of school',
+            'date': '2026-09-10',
+            'child': 'Family',
+        }],
+        'action_items': [],
+    }
+    out = sc.merge_published_school_days(parsed, _ecfs_kids(), '2026-08-23')
+    titles = {(e.get('date') or '')[:10]: e.get('title') for e in out['events']}
+    assert titles['2026-09-10'] == 'ECFS: first day of school'
+    assert 'Yom Kippur' in (titles.get('2026-09-21') or '')
+    assert "Indigenous Peoples" in (titles.get('2026-10-12') or '')
+    assert '2026-11-25' not in titles
+    yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
+    assert len(yom) == 1
+    assert yom[0]['child'] == 'Family'
+    firsts = [e for e in out['events']
+              if 'first day' in (e.get('title') or '').lower()]
+    assert len(firsts) == 1
+
+
+def test_merge_noop_unknown_school():
+    parsed = {'events': [], 'action_items': []}
+    kids = [{'name': 'Jack', 'school': 'PS 87'}]
+    out = sc.merge_published_school_days(parsed, kids, '2026-08-23')
+    assert out['events'] == []
+
+
+def test_merge_single_kid_gets_that_child():
+    parsed = {'events': []}
+    kids = [{'name': 'Jack', 'school': 'ECFS'}]
+    out = sc.merge_published_school_days(parsed, kids, '2026-08-23')
+    yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
+    assert yom and yom[0]['child'] == 'Jack'
+
+
+def test_merge_leaves_error_parsed_alone():
+    parsed = {'error': 'model returned JSON that is not an object'}
+    assert sc.merge_published_school_days(
+        parsed, _ecfs_kids(), '2026-08-23') is parsed
+
+
+def test_html_shows_yom_kippur_from_school_name():
+    import tempfile
+    import shutil
+    from datetime import datetime
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime(2026, 8, 23, 7, 0, tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        now = datetime(2026, 8, 23, 7, 0)
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 'cal.db'))
+        uid = db.create_user('alixgrosbard@gmail.com', 'g-cal-html', 'Alix')
+        parsed = {
+            'summary': 'First day is Thursday. Vivi is Saturday.',
+            'events': [{
+                'title': 'ECFS: first day of school',
+                'date': '2026-09-10',
+                'child': 'Family',
+            }, {
+                'title': "Vivi's 3rd Birthday Party",
+                'date': '2026-09-12 10:30',
+                'time': '10:30 AM',
+                'child': 'Lucie',
+            }, {
+                'title': 'NY Empire: Wednesday after-school baseball',
+                'date': None,
+                'child': 'Jack',
+            }],
+            'action_items': [],
+            'schedule_changes': [],
+            'items_to_bring': [],
+            'coming_up': [],
+        }
+        parsed = sc.merge_published_school_days(
+            parsed, _ecfs_kids(), '2026-08-23')
+        html, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, parsed, now=now)
+        later_at = html.lower().find('>later<')
+        assert later_at != -1
+        assert 'Yom Kippur' in html
+        assert html.lower().find('yom kippur', later_at) > later_at
+        assert 'Sep 21' in html or 'September 21' in html
+        assert '3rd birthday party' in html.lower()
+        assert 'after-school baseball' in html.lower()
+        assert 'Ongoing' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_remember_golden_flag_on(tmp_path, monkeypatch):
     monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
     db = _db(str(tmp_path))
