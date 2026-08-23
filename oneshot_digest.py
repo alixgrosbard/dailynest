@@ -2447,24 +2447,28 @@ _OPEN_HOMEWORK_RE = re.compile(
 )
 
 
-def _looks_like_open_homework(task):
+def _looks_like_open_homework(task, children=None):
     """Undated store rows we will still catch: a form, RSVP, reply,
-    medical portal, or therapy slot. Browse/enroll marketing is not
-    homework."""
+    medical portal, or therapy slot. A leftover vote / volunteer
+    dump is not homework. A still-true named-kid line (Sign Kinsley
+    up for lessons) is."""
     t = (task or '').strip()
     if not t or _conserve_is_catalog_noise(t):
         return False
-    return bool(_OPEN_HOMEWORK_RE.search(t))
+    if _OPEN_HOMEWORK_RE.search(t):
+        return True
+    return bool(children) and _title_names_roster_kid(t, children)
 
 
-def _action_in_conserve_horizon(deadline, as_of, days, task=None):
+def _action_in_conserve_horizon(deadline, as_of, days, task=None,
+                               children=None):
     """Dated to-dos only inside as_of .. as_of+days. Past deadlines
     are out. Undated rows stay only when they look like open homework
     (a missing RSVP is a cardinal sin; a leftover camp-week dump is
     not)."""
     day = _parse_iso_day(deadline)
     if day is None:
-        return _looks_like_open_homework(task)
+        return _looks_like_open_homework(task, children=children)
     start = _parse_iso_day(as_of) or datetime.now().date()
     return start <= day <= start + timedelta(days=int(days))
 
@@ -2508,7 +2512,9 @@ _LEFTOVER_CATALOG_RE = re.compile(
     r'rafting|'
     r'best of georgia|'
     r'pet business|'
-    r'pva volunteer'
+    r'pva volunteer|'
+    r'belt test|'
+    r'cafeteria volunteer'
     r')',
     re.IGNORECASE,
 )
@@ -2770,7 +2776,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             continue
         deadline = _normalize_date(row.get('deadline'))
         if not _action_in_conserve_horizon(
-                deadline, as_of, action_horizon_days, task=task):
+                deadline, as_of, action_horizon_days, task=task,
+                children=children):
             continue
         if _store_already_covers(task, existing_action_titles):
             continue

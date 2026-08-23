@@ -368,6 +368,37 @@ def test_conservation_drops_undated_signup_vote_junk():
     assert 'pva volunteer' not in joined
 
 
+def test_conservation_keeps_named_kid_signup_drops_belt_testing():
+    """Courtney 2026-08-23: 'Sign Kinsley up for lessons' is a real
+    kid line. Allison's undated belt-testing / cafeteria volunteer
+    rows are leftover."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Sign Kinsley up for August private lessons at '
+                     '8 Count Dance Academy',
+             'deadline': None, 'child_name': 'Kinsley'},
+            {'task': "Sign up for your child's belt testing at the "
+                     'Front Desk',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Sign up for the 9/1 cafeteria volunteer slot',
+             'deadline': '2026-09-01', 'child_name': 'Family'},
+            {'task': "Sign Jack's permission slip for the field trip",
+             'deadline': None, 'child_name': 'Jack'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Kinsley'}, {'name': 'Jack'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('kinsley' in t.lower() and 'lesson' in t.lower()
+               for t in tasks)
+    assert any('permission slip' in t.lower() for t in tasks)
+    assert 'belt test' not in joined
+    assert 'cafeteria volunteer' not in joined
+
+
 def test_conservation_does_not_duplicate_matching_title():
     parsed = {
         'events': [{'title': "Lucie's gymnastics start", 'date': '2026-09-02'}],
