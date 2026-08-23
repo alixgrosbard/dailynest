@@ -2499,8 +2499,12 @@ _OPEN_HOMEWORK_RE = re.compile(
     # Jack's NYO basketball had an empty pill. School sports signup
     # is homework; leftover catalog still drops post-camp / volunteer.
     r'register for .{0,80}(?:basketball|soccer|baseball|softball|'
-    r'football|cheer|lacrosse|volleyball|swim)|'
+    r'football|cheer|lacrosse|volleyball|swim|gymnastics|dance|'
+    r'chess|scout)|'
     r'pay .{0,40}(?:due|balance|invoice|statement)|'
+    r'past[- ]due .{0,50}(?:bill|invoice)|'
+    r'overdue .{0,50}(?:bill|invoice)|'
+    r'update .{0,60}(?:bill|insurance)|'
     r'confirm .{0,40}(?:attend|rsvp|coming)'
     r')',
     re.I,
@@ -2512,7 +2516,7 @@ _OPEN_HOMEWORK_RE = re.compile(
 _NAMED_PILL_TODO_RE = re.compile(
     r'(?:add funds|pre-order|pick up |complete |respond to |'
     r'register |portrait|leotard|cafeteria|myschoolbucks|'
-    r'attendee info|\bform\b)',
+    r'attendee info|\bform\b|\bhomework\b)',
     re.I,
 )
 

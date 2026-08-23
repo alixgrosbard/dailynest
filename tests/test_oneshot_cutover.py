@@ -851,6 +851,48 @@ def test_conservation_drops_voly_and_post_camp_keeps_school_sports():
     assert 'ice cream social' not in joined
 
 
+def test_conservation_keeps_gymnastics_homework_bag_and_overdue_bill():
+    """Jen's fall gymnastics signup, Eloise's homework-bag note, and
+    Anchor's past-due medical bill are still-true. Post-camp extra
+    week and camp photo albums still drop."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register for NYC Elite fall gymnastics classes '
+                     '(September–June season)',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Register for Amazing Athletes & Super Soccer Stars '
+                     'Post-Camp Week at Mohawk',
+             'deadline': None, 'child_name': 'Ari'},
+            {'task': 'Review homework bag instructions from Mia Carella: '
+                     'page 1 in yellow homework book, trick word sentences',
+             'deadline': None, 'child_name': 'Eloise'},
+            {'task': 'Review past-due medical bill from Pediatric Emergency '
+                     'Medical Group and resolve insurance issue',
+             'deadline': None, 'child_name': 'Anchor'},
+            {'task': 'Update Jason at Medi-Share with specific dates and '
+                     'bill numbers for flagged bills',
+             'deadline': None, 'child_name': 'Anchor'},
+            {'task': 'Check Mohawk CampSite photo platform for tagged photos',
+             'deadline': None, 'child_name': 'Ari'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Ari'}, {'name': 'Eloise'}, {'name': 'Anchor'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('gymnastics' in t.lower() for t in tasks)
+    assert any('homework bag' in t.lower() for t in tasks)
+    assert any('past-due' in t.lower() or 'past due' in t.lower()
+               for t in tasks)
+    assert any('medi-share' in t.lower() or 'bill number' in t.lower()
+               for t in tasks)
+    assert 'post-camp' not in joined
+    assert 'campsite' not in joined
+    assert 'tagged photos' not in joined
+
+
 # ---------------------------------------------------------------- persist / shadow
 
 def test_persist_writes_events_and_actions_and_hides_flags():
