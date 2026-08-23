@@ -322,7 +322,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                     if (c.get('kind') or 'event') == conserved_kind):
                 continue
             if oneshot_digest._store_already_covers(
-                    title, visible_titles[kind]):
+                    title, visible_titles[kind], children=children):
                 continue
             item = _pipeline_item_for_title(kind, title)
             if not is_named_kid_item(item, roster, children=children):
@@ -922,7 +922,8 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
             continue
         kind = (miss.get('kind') or 'event').strip().lower()
         if kind == 'action':
-            if oneshot_digest._store_already_covers(title, existing_a):
+            if oneshot_digest._store_already_covers(
+                    title, existing_a, children=children):
                 continue
             row = _find(pipe_actions, title)
             if row is None:
@@ -941,7 +942,8 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
             conserved.append({'kind': 'action', 'title': shown})
             added.append(shown)
             continue
-        if oneshot_digest._store_already_covers(title, existing_e):
+        if oneshot_digest._store_already_covers(
+                title, existing_e, children=children):
             continue
         row = _find(pipe_events, title)
         if row is None:

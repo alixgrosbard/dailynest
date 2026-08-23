@@ -1608,20 +1608,34 @@ def _title_names_roster_kid(title, children):
         return False
 
 
-def _store_already_covers(stored, existing_titles):
+def _store_already_covers(stored, existing_titles, children=None):
     """Skip a saved row only when 2.0 already has that homework.
 
     Overlap-over-the-smaller-set is too greedy: "Reply to Erica" would
     block "Reply to Erica with preferred start time for Friday 8/21",
     then the short line gets hidden and the real to-do vanishes.
+
+    Two roster kids with the same form are not one to-do. Allison
+    Hamilton 2026-08-23: Carter's Awana attendee form ate Quinn's
+    because the titles shared 7 of 8 tokens.
     """
     stored_tok = _tokens(stored)
     if not stored_tok:
         return True
     stored_low = (stored or '').strip().lower()
+    stored_kids = {
+        (n.split() or [''])[0].lower()
+        for n in _roster_names_in_text(stored, children)
+    }
     for t in existing_titles:
         if (t or '').strip().lower() == stored_low:
             return True
+        exist_kids = {
+            (n.split() or [''])[0].lower()
+            for n in _roster_names_in_text(t, children)
+        }
+        if stored_kids and exist_kids and stored_kids.isdisjoint(exist_kids):
+            continue
         exist = _tokens(t)
         if not exist:
             continue
@@ -2605,7 +2619,7 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             (row.get('start_time') or row.get('date') or '')[:10])
         if not _date_within_horizon(day, as_of, REMEMBER_EVENT_HORIZON_DAYS):
             continue
-        if _store_already_covers(title, existing):
+        if _store_already_covers(title, existing, children=children):
             continue
         coming.append({
             'title': title,
@@ -2779,7 +2793,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 deadline, as_of, action_horizon_days, task=task,
                 children=children):
             continue
-        if _store_already_covers(task, existing_action_titles):
+        if _store_already_covers(task, existing_action_titles,
+                                 children=children):
             continue
         if _visible_floor_has_store(actions, 'action', task, flags):
             continue
@@ -2831,7 +2846,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                        _row_is_hidden(e, 'event', flags)
                        if flags is not None else _row_marked_hidden(e))):
                 continue
-        elif _store_already_covers(title, existing_event_titles):
+        elif _store_already_covers(title, existing_event_titles,
+                                   children=children):
             continue
         if _visible_floor_has_store(events, 'event', title, flags):
             continue

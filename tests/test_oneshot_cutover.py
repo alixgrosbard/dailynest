@@ -399,6 +399,42 @@ def test_conservation_keeps_named_kid_signup_drops_belt_testing():
     assert 'cafeteria volunteer' not in joined
 
 
+def test_conservation_keeps_both_siblings_same_form():
+    """Allison Hamilton 2026-08-23: Carter's Awana form and Quinn's
+    Awana form shared 7 of 8 tokens, so conserve kept only Carter.
+    Two roster kids, two forms."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': "Complete Carter's Awana 2026-2027 Attendee Info "
+                     'Form online',
+             'deadline': None, 'child_name': 'Carter'},
+            {'task': "Complete Quinn's Awana 2026-2027 Attendee Info "
+                     'Form online',
+             'deadline': None, 'child_name': 'Quinn'},
+            {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                     'Best of Georgia',
+             'deadline': None, 'child_name': 'Carter'},
+            {'task': "Pick up Quinn's SC hot pink leotard from ADA office",
+             'deadline': None, 'child_name': 'Quinn'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Carter'}, {'name': 'Quinn'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert sum('awana' in t.lower() and 'form' in t.lower()
+               for t in tasks) == 2
+    assert any('carter' in t.lower() and 'awana' in t.lower()
+               for t in tasks)
+    assert any('quinn' in t.lower() and 'awana' in t.lower()
+               for t in tasks)
+    assert any('leotard' in t.lower() for t in tasks)
+    assert 'best of georgia' not in joined
+    assert 'bow wow' not in joined
+
+
 def test_conservation_does_not_duplicate_matching_title():
     parsed = {
         'events': [{'title': "Lucie's gymnastics start", 'date': '2026-09-02'}],
