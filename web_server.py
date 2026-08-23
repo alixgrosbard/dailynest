@@ -22918,6 +22918,11 @@ def admin_oneshot_preview():
                                   extraction run; labeled in the output)
                      &memory=1    run the Digest 2.0 engine (Remember + check
                                   + conserve). Still no DB writes, no send.
+                     &bg=1        with memory=1: start the 2.0 preview in a
+                                  background thread and return immediately.
+                                  Saves HTML under /admin/oneshot-shadows.
+                                  Needed because a live 2.0 preview can run
+                                  past gunicorn's 600s timeout.
                      &assurance=1 school-calendar intro preview. Never stamps.
                                   No Claude / Gmail unless &memory=1.
                                   Optional &today=YYYY-MM-DD (defaults today).
@@ -22954,6 +22959,25 @@ def admin_oneshot_preview():
     want_render = request.args.get('render', '') == '1'
     want_compare = request.args.get('compare', '') == '1'
     want_memory = request.args.get('memory', '') == '1'
+    want_bg = request.args.get('bg', '') == '1'
+
+    if want_bg:
+        if not want_memory:
+            return {'error': 'bg=1 needs memory=1'}, 400
+        if want_assurance:
+            return {'error': 'bg=1 does not mix with assurance=1'}, 400
+        oneshot_digest.spawn_preview(user_id, target_email, days=days)
+        return jsonify({
+            'status': 'started',
+            'user': target_email,
+            'days': days,
+            'persist': False,
+            'send': False,
+            'note': (
+                'building in the background. No send, no customer writes. '
+                'Read it at /admin/oneshot-shadows when it finishes.'
+            ),
+        })
 
     # Cheap school-calendar preview: no Claude, no Gmail, never stamps.
     # Preview ignores SCHOOL_CALENDAR_ASSURANCE and the school-has-started

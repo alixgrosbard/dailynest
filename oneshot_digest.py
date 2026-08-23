@@ -3859,6 +3859,58 @@ def spawn_shadow(user_id, user_email, model=None):
     return t
 
 
+def spawn_preview(user_id, user_email, days=7):
+    """Fire-and-forget 2.0 preview. persist=False, no send, no founder
+    email. Saves HTML under /admin/oneshot-shadows so a hand-check does
+    not hold the one web worker past gunicorn's 600s timeout."""
+    import threading
+
+    def _run():
+        local = _norm_email(user_email) or 'user'
+        try:
+            from database import Database
+            db = Database()
+            parsed = run_oneshot_digest(
+                db, user_id, days=days, persist=False,
+                caller_prefix='oneshot_digest.preview')
+            if parsed.get('error'):
+                err = str(parsed.get('error') or 'preview failed')
+                print(f'[oneshot-preview] fail-closed for {local}: {err}')
+                save_shadow_artifact(
+                    user_email,
+                    f'[2.0 preview failed — {local.split("@")[0]}]',
+                    '<pre>Preview failed: %s</pre>' % (
+                        err.replace('&', '&amp;').replace('<', '&lt;')[:4000],
+                    ),
+                )
+                return
+            html, _text, subject = render_oneshot_html(db, user_id, parsed)
+            save_shadow_artifact(
+                user_email,
+                f'[2.0 preview — {local.split("@")[0]}] {subject}',
+                html or '',
+            )
+            print(f'[oneshot-preview] saved for {local}')
+        except Exception as e:
+            print(f'[oneshot-preview] thread failed for {local}: {e}')
+            try:
+                save_shadow_artifact(
+                    user_email,
+                    f'[2.0 preview failed — {local.split("@")[0]}]',
+                    '<pre>Preview failed: %s</pre>' % (
+                        str(e).replace('&', '&amp;').replace('<', '&lt;')[:4000],
+                    ),
+                )
+            except Exception:
+                pass
+
+    t = threading.Thread(
+        target=_run, name=f'oneshot-preview-{user_email}', daemon=True)
+    t.start()
+    print(f'[oneshot-preview] spawned for {user_email} days={days}')
+    return t
+
+
 def maybe_spawn_shadow(user_id, user_email):
     """Scheduled-path helper. Honors ONESHOT_SHADOW_ENABLED + allowlist.
     Never raises. Returns True if a thread was started."""
