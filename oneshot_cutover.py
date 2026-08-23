@@ -184,15 +184,43 @@ def _is_skippable_title(title):
 
 
 def _collapse_duplicate_misses(missed):
-    """1.0 often stored the same homework three times. One miss is enough."""
+    """1.0 often stored the same homework three times. One miss is enough.
+
+    Same headline + two roster kids is two forms (Allison Hamilton
+    2026-08-23 Awana), not a duplicate.
+    """
     kept = []
     for row in missed or []:
         title = row.get('title') or ''
-        if any(oneshot_digest._titles_match(title, k.get('title') or '')
-               for k in kept):
+        child = (row.get('child') or '').strip().lower()
+        if any(
+                oneshot_digest._titles_match(title, k.get('title') or '')
+                and (k.get('child') or '').strip().lower() == child
+                for k in kept):
             continue
         kept.append(row)
     return kept
+
+
+def _undated_homework_is_a_miss(task, children=None, child_name=None):
+    """Allison Hamilton 2026-08-23: every still-true 1.0 to-do was
+    undated. Skipping all undated rows let 2.0 drop both Awana forms,
+    cafeteria, portraits, the leotard, and the PTO reply and still
+    pass. Leftover votes / belt-testing are not a miss. Open-ended
+    "share the schedule / coordinate therapy" leftovers stay not-a-miss
+    (Josh 2026-08-21)."""
+    t = (task or '').strip()
+    if not t or oneshot_digest._conserve_is_catalog_noise(t):
+        return False
+    low = t.lower()
+    if 'share ' in low or 'coordinat' in low:
+        return False
+    if oneshot_digest._NAMED_PILL_TODO_RE.search(t):
+        return True
+    if oneshot_digest._OPEN_HOMEWORK_RE.search(t):
+        return True
+    return oneshot_digest._looks_like_open_homework(
+        t, children=children, child_name=child_name)
 
 
 def _in_event_horizon(day, as_of):
@@ -308,10 +336,17 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         'action_items': oneshot_digest._visible_titles(
             oneshot_actions, 'action', flags),
     }
+    visible_kids = {
+        'events': oneshot_digest._visible_kids(
+            oneshot_events + oneshot_coming, 'event', flags),
+        'action_items': oneshot_digest._visible_kids(
+            oneshot_actions, 'action', flags),
+    }
 
     for kind, horizon_fn in (
             ('events', _in_event_horizon),
             ('action_items', _in_action_horizon)):
+        claimed_ids = set()
         for title in (compared.get(kind) or {}).get('only_in_pipeline') or []:
             if _is_skippable_title(title):
                 continue
@@ -321,10 +356,27 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                     for c in (oneshot_result.get('_conserved') or [])
                     if (c.get('kind') or 'event') == conserved_kind):
                 continue
-            if oneshot_digest._store_already_covers(
-                    title, visible_titles[kind], children=children):
+            already_kids = [
+                m.get('child') or ''
+                for m in missed
+                if oneshot_digest._titles_match(m.get('title') or '', title)
+            ]
+            item = None
+            rows = pipe_events if kind == 'events' else pipe_actions
+            for row in rows:
+                if id(row) in claimed_ids:
+                    continue
+                if not oneshot_digest._titles_match(_item_title(row), title):
+                    continue
+                if oneshot_digest._store_already_covers(
+                        title, visible_titles[kind], children=children,
+                        stored_child=_item_child(row),
+                        existing_children=(visible_kids[kind] or []) + already_kids):
+                    continue
+                item = row
+                break
+            if item is None:
                 continue
-            item = _pipeline_item_for_title(kind, title)
             if not is_named_kid_item(item, roster, children=children):
                 continue
             day = _item_date(item)
@@ -332,10 +384,14 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
                 continue
             if kind == 'action_items' and not horizon_fn(day, as_of):
                 continue
-            # 2.0's 7am to-do list is capped at 5. Extra undated 1.0
-            # leftovers are not a lost kid item.
+            # Extra leftover dump is not a miss. Real undated homework
+            # (forms, cafeteria, portraits, a school reply) is.
             if kind == 'action_items' and not day:
-                continue
+                if not _undated_homework_is_a_miss(
+                        title, children=children,
+                        child_name=_item_child(item)):
+                    continue
+            claimed_ids.add(id(item))
             missed.append({
                 'kind': 'event' if kind == 'events' else 'action',
                 'title': title,
@@ -897,17 +953,31 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
     existing_e = [
         oneshot_digest._item_title(row, 'event')
         for row in events + coming]
+    existing_e_kids = [
+        _item_child(row) for row in events + coming]
     existing_a = [
         oneshot_digest._item_title(row, 'action') for row in actions]
+    existing_a_kids = [_item_child(row) for row in actions]
     pipe_events = list((pipeline_parsed or {}).get('events') or [])
     pipe_actions = list((pipeline_parsed or {}).get('action_items') or [])
     added = []
 
-    def _find(rows, title):
+    used_ids = set()
+
+    def _find(rows, title, want_child=''):
+        want = (want_child or '').strip().lower()
+        fallback = None
         for row in rows:
-            if oneshot_digest._titles_match(_item_title(row), title):
+            if id(row) in used_ids:
+                continue
+            if not oneshot_digest._titles_match(_item_title(row), title):
+                continue
+            kid = _item_child(row).strip().lower()
+            if want and kid == want:
                 return row
-        return None
+            if fallback is None:
+                fallback = row
+        return fallback
 
     def _family_pill_without_named_kid(row):
         kid = _item_child(row).lower()
@@ -922,30 +992,39 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
             continue
         kind = (miss.get('kind') or 'event').strip().lower()
         if kind == 'action':
+            miss_child = miss.get('child') or ''
             if oneshot_digest._store_already_covers(
-                    title, existing_a, children=children):
+                    title, existing_a, children=children,
+                    stored_child=miss_child,
+                    existing_children=existing_a_kids):
                 continue
-            row = _find(pipe_actions, title)
+            row = _find(pipe_actions, title, miss_child)
             if row is None:
                 continue
             if _family_pill_without_named_kid(row):
                 continue
             shown = _item_title(row)
+            kid = _item_child(row) or miss_child or ''
             actions.append({
                 'task': shown,
                 'deadline': _item_date(row) or None,
-                'child': _item_child(row) or '',
+                'child': kid,
                 '_conserved': True,
                 '_store_title': shown,
             })
             existing_a.append(shown)
+            existing_a_kids.append(kid)
             conserved.append({'kind': 'action', 'title': shown})
             added.append(shown)
+            used_ids.add(id(row))
             continue
+        miss_child = miss.get('child') or ''
         if oneshot_digest._store_already_covers(
-                title, existing_e, children=children):
+                title, existing_e, children=children,
+                stored_child=miss_child,
+                existing_children=existing_e_kids):
             continue
-        row = _find(pipe_events, title)
+        row = _find(pipe_events, title, miss_child)
         if row is None:
             continue
         if _family_pill_without_named_kid(row):
@@ -961,8 +1040,10 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
             '_store_title': shown,
         })
         existing_e.append(shown)
+        existing_e_kids.append(_item_child(row) or miss_child or '')
         conserved.append({'kind': 'event', 'title': shown})
         added.append(shown)
+        used_ids.add(id(row))
     if not added:
         return parsed, []
     capped = oneshot_digest._cap_action_items({'action_items': actions})
