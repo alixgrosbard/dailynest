@@ -2,6 +2,8 @@
 
 Read this first. Then skim `CLAUDE.md` for product context.
 
+**Talk to Alix in kitchen-table English.** Words a five-year-old could follow. No shop talk (flags, switches, merge, deploy, SHA). Lead with the answer. Also in `.cursor/rules/voice.mdc`.
+
 ## Must-do (do not skip)
 
 1. **New work starts as a Cursor Tasks card.** Before you write code, open or create a card in the **Cursor Tasks** Notion board (`collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`). Name it in words Alix would say. Put a short plan on the card. Set Lane. If you are already building, Column `In progress`. If she has not asked you to start yet, leave it on **Waiting on you**. Put the PR link on the card when one exists. Update the card as you go (column, Please do, Where it is, Link).
