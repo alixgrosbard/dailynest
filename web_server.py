@@ -41622,6 +41622,20 @@ _KNOWN_FLAGS = (
     ('SCHOOL_MATCH_NAME_AWARE', 'bool', None),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
+    # Widens the always-on audience-fit veto's vocabulary (2026-08-23): months
+    # bands ("ages 3-12 months" no longer misreads as years 3-12), single ages
+    # ("Age 6"), high-school markers (SAT-with-test-context, internship,
+    # college essay/application) as an age band, PLUS two new actions — a
+    # multi-kid pill where the band excludes only SOME siblings is
+    # subset-stripped (fitters keep the pill), and a row whose own text names
+    # a DIFFERENT roster kid's school (with a school word attached, so "Coach
+    # Curtis" never reads as Curtis School) blanks. Blank/strip only; a row
+    # always survives. Built from five real wrong-kid rows in sent letters
+    # (Baby Buds on a 7th grader, SAT prep on a pre-K kid, Geffen Academy on
+    # the New West kid). OFF = byte-identical v1. SUNSET: retire once ON two
+    # clean weeks with no wrong blank or wrong sibling-strip reported, then
+    # v2 is the only parser and the v1 branch deletes with the flag.
+    ('AUDIENCE_FIT_V2', 'bool', None),
     # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
     # measured against 107 rows hidden as grade_mismatch over 30 days / 16
     # users). Each is its own one-flip rollback; neither is chained.

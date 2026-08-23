@@ -3127,6 +3127,150 @@ def _gendered_recruitment(text):
                 and _AUD_RECRUIT_CUE_RE.search(t))
 
 
+# ---- AUDIENCE_FIT_V2 (2026-08-23) -------------------------------------------
+# Five real wrong-kid rows from sent letters, each slipping a hole in the v1
+# vocabulary (all five reproduced against v1 before this shipped):
+#   - "Baby Buds (ages 3-12 months)" tagged a 4th and 7th grader: v1 read the
+#     MONTHS range as YEARS 3-12, which fit both kids — an actively wrong
+#     parse, not just a miss.
+#   - "River Cats Age 6" tagged Caroline (K) AND Corbett (4th): a single age
+#     never parsed, and the veto only acted when EVERY tagged kid
+#     contradicted — no way to strip just the wrong sibling.
+#   - SAT prep / an internship tagged a pre-K kid: high-school vocabulary was
+#     not an age signal at all.
+#   - "Geffen Academy: ..." tagged the sibling who attends a DIFFERENT
+#     school: the row's own school name was never compared to the roster.
+# Default OFF = byte-identical (v1 parser, v1 all-or-nothing action). Read at
+# call time. SUNSET: retire once ON two clean weeks with no wrong blank or
+# wrong sibling-strip reported, then v2 becomes the only parser and the flag
+# and the v1 band-parse branch delete together.
+
+def audience_fit_v2_enabled():
+    import os
+    raw = (os.environ.get('AUDIENCE_FIT_V2') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+# Months bands: "ages 3-12 months", "6-18 mos". Must be checked BEFORE the
+# years-range parser — v1's _AUD_AGES_RANGE_RE matches the same digits and
+# reads them as years.
+_AUD_MONTHS_RANGE_RE = re.compile(
+    r'\bages?\s*:?\s*(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*(?:months?|mos?)\b'
+    r'|\b(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*(?:months?|mos?)\b',
+    re.IGNORECASE)
+# Single stated age: "Age 6", "Age-6", "6 year olds", "6-year-old". The
+# lookahead keeps "age 6-10" for the range parser; bare digits without the
+# age frame ("Gate 6", "June 6") never parse.
+_AUD_SINGLE_AGE_RE = re.compile(
+    r'\bage[\s\-:]+(\d{1,2})\b(?!\s*(?:-|–|—|to)\s*\d)'
+    r'|\b(\d{1,2})[\s\-]?year[\s\-]?olds?\b',
+    re.IGNORECASE)
+# High-school program markers -> ages 14-19. SAT/PSAT are case-sensitive
+# ("Sat, June 7" is a weekday) AND require test-ish context in the same text
+# so an all-caps "SEE YOU SAT MORNING" subject cannot fire. The word list is
+# deliberately tiny — only vocabulary that is unambiguously high-school.
+_AUD_HS_TEST_RE = re.compile(r'\b(?:SAT|PSAT)\b')
+_AUD_HS_TEST_CONTEXT_RE = re.compile(
+    r'\b(?:prep|test|exam|score|tutor|registration|bootcamp|boot camp)\b',
+    re.IGNORECASE)
+_AUD_HS_WORD_RE = re.compile(
+    r"\binternships?\b"
+    r"|\bcollege\s+(?:essay|application|applications|counseling|counselling"
+    r"|prep|visit|tour)s?\b"
+    r"|\bdriver'?s\s+ed(?:ucation)?\b",
+    re.IGNORECASE)
+
+
+def _audience_age_band_v2(text):
+    """v2 band parser: months bands, single ages, and high-school markers on
+    top of everything v1 parses. Only called when AUDIENCE_FIT_V2 is on."""
+    t = text or ''
+    m = _AUD_MONTHS_RANGE_RE.search(t)
+    if m:
+        vals = [int(g) for g in m.groups() if g]
+        if vals:
+            hi_months = max(vals)
+            if 1 <= hi_months <= 42:
+                return (0, max(1, (hi_months + 11) // 12))
+    band = _audience_age_band(t)
+    if band is not None:
+        return band
+    m = _AUD_SINGLE_AGE_RE.search(t)
+    if m:
+        n = int(next(g for g in m.groups() if g))
+        if 1 <= n <= 19:
+            return (n, n)
+    if _AUD_HS_WORD_RE.search(t) or (
+            _AUD_HS_TEST_RE.search(t) and _AUD_HS_TEST_CONTEXT_RE.search(t)):
+        return (14, 19)
+    return None
+
+
+_AUD_SCHOOL_SUFFIXES = ('academy', 'school', 'charter', 'prep',
+                        'preparatory', 'elementary', 'middle', 'high',
+                        'montessori', 'collegiate')
+_AUD_SCHOOL_SUFFIX_RE = re.compile(
+    r'\b(?:' + '|'.join(_AUD_SCHOOL_SUFFIXES) + r')\b')
+
+
+def _school_named_with_suffix(school, text):
+    """True when the roster school is named in the row's own text WITH a
+    school word attached, so a surname collision ("Coach Curtis") cannot
+    read as the school ("Curtis School")."""
+    try:
+        import grade_utils as gu
+    except Exception:
+        return False
+    norm = gu._normalize_school_text(school)
+    if len(norm) < 6 or not gu._school_named_in_text(school, text):
+        return False
+    if _AUD_SCHOOL_SUFFIX_RE.search(norm):
+        return True  # the registered name itself carries the school word
+    norm_text = gu._normalize_school_text(text)
+    for suf in _AUD_SCHOOL_SUFFIXES:
+        if f'{norm} {suf}' in norm_text or f'{suf} {norm}' in norm_text:
+            return True
+    return False
+
+
+def _school_conflict_reason(item_text, low_kids, known_children):
+    """'school_conflict:<name>' when the row's own text names a roster
+    school that belongs only to UNTAGGED kid(s) while every tagged kid has a
+    different school on file that the text does not name. Anchor: a
+    "Geffen Academy:" to-do tagged the sibling who attends New West Charter.
+    Abstains (returns None) when any tagged kid has no school on file, or
+    when the text also names a tagged kid's own school (a two-school email
+    is not a contradiction). The action on this reason is BLANK, never a
+    retag — the text disagrees with the pill, and we do not guess which
+    side is right."""
+    try:
+        import grade_utils as gu
+    except Exception:
+        return None
+    school_by_first = {}
+    for c in (known_children or []):
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get('name') or '').strip()
+        school = str(c.get('school') or '').strip()
+        if name and name.split()[0].lower() not in school_by_first:
+            school_by_first[name.split()[0].lower()] = school
+    tagged_schools = [school_by_first.get(lk) for lk in low_kids]
+    if any(not s for s in tagged_schools):
+        return None  # a tagged kid with no school on file -> abstain
+    # The text naming a tagged kid's own school ends the question.
+    for s in tagged_schools:
+        if gu._school_named_in_text(s, item_text):
+            return None
+    named = sorted({
+        s for first, s in school_by_first.items()
+        if s and first not in low_kids
+        and _school_named_with_suffix(s, item_text)})
+    if not named:
+        return None
+    return 'school_conflict:' + named[0][:24]
+
+
 def strip_invented_name_to_neutral(title, from_first):
     """Neutral-strip an INVENTED kid name from a composed title when the pill
     is being BLANKED (no to-kid exists to swap in): "Joshua's Thunder United
@@ -3194,9 +3338,17 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
     are never touched. On a blank, an invented name embedded in the title is
     neutral-stripped so the text agrees with the missing pill.
 
+    AUDIENCE_FIT_V2 (default OFF, call-time) widens the vocabulary and adds
+    two actions: months bands / single ages / high-school markers parse into
+    the age band; a multi-kid pill where the band excludes only SOME siblings
+    is subset-stripped (fitters keep the pill); and a row whose own text
+    names a different roster kid's school (reason 4) blanks. OFF is
+    byte-identical to the pre-v2 behavior.
+
     Returns (blanked, details) where details is a list of
-    {title, tagged, reason} for logging/QA. Pure/deterministic — reads NO
-    env. Fail-open: any exception leaves parsed_data untouched."""
+    {title, tagged, reason} for logging/QA. Deterministic; the only env read
+    is the AUDIENCE_FIT_V2 flag. Fail-open: any exception leaves parsed_data
+    untouched."""
     details = []
     try:
         first_names = _registered_first_names(known_children)
@@ -3280,15 +3432,56 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
                 item_text = ' '.join(
                     str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
 
+                _v2 = audience_fit_v2_enabled()
                 reason = None
                 # (1) age band vs every tagged kid's grade-age window.
-                band = _audience_age_band(f"{item_text} {subject}")
+                _band_fn = _audience_age_band_v2 if _v2 else _audience_age_band
+                band = _band_fn(f"{item_text} {subject}")
                 if band is not None:
                     ranks = [rank_by_first.get(lk) for lk in low_kids]
-                    if ranks and all(isinstance(r, int) for r in ranks) and \
-                            all(_band_contradicts_rank(band, r)
-                                for r in ranks):
-                        reason = f'age_band_{band[0]}_{band[1]}'
+                    if ranks and all(isinstance(r, int) for r in ranks):
+                        contra = [_band_contradicts_rank(band, r)
+                                  for r in ranks]
+                        if all(contra):
+                            reason = f'age_band_{band[0]}_{band[1]}'
+                        elif _v2 and any(contra) and len(cur_kids) > 1:
+                            # SIBLING SUBSET-STRIP (v2): the band excludes
+                            # SOME tagged kids and fits others — keep the
+                            # fitters, drop the contradicted siblings
+                            # ("River Cats Age 6" keeps the kindergartner,
+                            # loses the 4th grader). Never empties the pill.
+                            keep = [k for k, c in zip(cur_kids, contra)
+                                    if not c]
+                            drop = [k for k, c in zip(cur_kids, contra) if c]
+                            it[field] = ', '.join(keep) if len(keep) > 1 \
+                                else keep[0]
+                            if field == 'child_name' and 'child' in it:
+                                it['child'] = it[field]
+                            _tf = ('title' if 'title' in it else
+                                   'task' if 'task' in it else
+                                   'change' if 'change' in it else
+                                   'item' if 'item' in it else None)
+                            if _tf:
+                                _nt = it.get(_tf) or ''
+                                for k in drop:
+                                    _nt = strip_invented_name_to_neutral(
+                                        _nt, k.split()[0])
+                                if _nt and _nt != it.get(_tf):
+                                    it[_tf] = _nt
+                            it['_routing_source'] = 'audience_fit_strip'
+                            _reason_s = (f'age_band_subset_'
+                                         f'{band[0]}_{band[1]}')
+                            it['_audience_fit_reason'] = _reason_s
+                            blanked += 1
+                            _t40 = (it.get('title') or it.get('task')
+                                    or it.get('change') or it.get('item')
+                                    or '')[:40]
+                            details.append({'title': _t40, 'tagged': cur,
+                                            'reason': _reason_s})
+                            print(f"[audience-fit] user={user_label} STRIP "
+                                  f"tagged={cur!r} kept={keep!r} "
+                                  f"reason={_reason_s} title40={_t40!r}")
+                            continue
                 # (2) gender-scoped recruitment. The high-precision
                 # second-person ask ("your daughter" / "your son") is
                 # allowed to fire from the source email; the noisier
@@ -3306,6 +3499,11 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
                     if len(named) == 1 and \
                             named[0].lower() not in low_kids:
                         reason = f'sibling_personalization:{named[0]}'
+                # (4) v2: the row's own text names a DIFFERENT roster kid's
+                # school while every tagged kid's school is absent.
+                if reason is None and _v2:
+                    reason = _school_conflict_reason(
+                        item_text, low_kids, known_children)
                 if reason is None:
                     continue
 
