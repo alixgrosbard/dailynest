@@ -2420,12 +2420,48 @@ def _date_within_horizon(value, as_of, days):
     return start <= day <= start + timedelta(days=int(days))
 
 
-def _action_in_conserve_horizon(deadline, as_of, days):
-    """Undated homework stays (cardinal sin). Dated to-dos only inside
-    as_of .. as_of+days. Past deadlines are out."""
+_OPEN_HOMEWORK_RE = re.compile(
+    r'(?:'
+    r'\brsvp\b|'
+    r'reply to |'
+    r'\bsign\b|'
+    r'\bsubmit\b|'
+    r'complete .{0,60}(?:form|packet|waiver)|'
+    r'intake packet|'
+    r'\bimmuniz|'
+    r'permission slip|'
+    r'handbook|'
+    r'\bphysical\b|'
+    r'\bwaiver\b|'
+    r'\btherapy\b|'
+    r'(?:magnus|health portal)|'
+    r'update .{0,40}(?:form|record)|'
+    r'register .{0,40}(?:by|before|due)|'
+    r'pay .{0,40}(?:due|balance|invoice|statement)|'
+    r'confirm .{0,40}(?:attend|rsvp|coming)'
+    r')',
+    re.I,
+)
+
+
+def _looks_like_open_homework(task):
+    """Undated store rows we will still catch: a form, RSVP, reply,
+    medical portal, or therapy slot. Browse/enroll marketing is not
+    homework."""
+    t = (task or '').strip()
+    if not t or _conserve_is_catalog_noise(t):
+        return False
+    return bool(_OPEN_HOMEWORK_RE.search(t))
+
+
+def _action_in_conserve_horizon(deadline, as_of, days, task=None):
+    """Dated to-dos only inside as_of .. as_of+days. Past deadlines
+    are out. Undated rows stay only when they look like open homework
+    (a missing RSVP is a cardinal sin; a leftover camp-week dump is
+    not)."""
     day = _parse_iso_day(deadline)
     if day is None:
-        return True
+        return _looks_like_open_homework(task)
     start = _parse_iso_day(as_of) or datetime.now().date()
     return start <= day <= start + timedelta(days=int(days))
 
@@ -2452,7 +2488,17 @@ _LEFTOVER_CATALOG_RE = re.compile(
     r'monitor how |'
     r'keep the option open|'
     r'if cancelling|'
-    r'check appointment details'
+    r'check appointment details|'
+    r'week\s+\d+\s+(?:balance|payment|dress)|'
+    r'safesport|'
+    r'browse .{0,60}(?:schedule|class|enroll)|'
+    r'read (?:the )?new message|'
+    r'\bduffel\b|'
+    r'laundry service|'
+    r'cleaning service|'
+    r'if interested|'
+    r'\bnory\b|'
+    r'dress day'
     r')',
     re.IGNORECASE,
 )
@@ -2689,11 +2735,13 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
                        children=None, flags=None):
     """Dumb net for homework. Open to-dos with a deadline in the next
-    14 days (or no deadline) cannot vanish because today's call forgot
-    them. Stored events are Remember candidates the model already
-    judged — not re-injected (event_horizon_days default 0), except
-    enrolled after-school / baby classes for a named kid (Jordan:
-    Mason's after-school and Spencer's classes went missing).
+    14 days cannot vanish because today's call forgot them. Undated
+    store rows only come back when they look like open homework
+    (RSVP, form, reply) — a leftover camp-week dump is not a miss.
+    Stored events are Remember candidates the model already judged —
+    not re-injected (event_horizon_days default 0), except enrolled
+    after-school / baby classes for a named kid (Jordan: Mason's
+    after-school and Spencer's classes went missing).
     Does not rewrite titles. Merges by date, never as a second sorted run."""
     parsed = parsed or {}
     events = list(parsed.get('events') or [])
@@ -2711,7 +2759,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         if not task:
             continue
         deadline = _normalize_date(row.get('deadline'))
-        if not _action_in_conserve_horizon(deadline, as_of, action_horizon_days):
+        if not _action_in_conserve_horizon(
+                deadline, as_of, action_horizon_days, task=task):
             continue
         if _store_already_covers(task, existing_action_titles):
             continue
