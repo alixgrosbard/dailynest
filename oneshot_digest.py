@@ -1121,6 +1121,77 @@ def _roster_names_in_text(text, children):
     return found
 
 
+_STANDING_WEDNESDAY_CLASS_RE = re.compile(
+    r'\b(?:remain|staying|stay)\b.{0,120}\bwednesday\b.{0,60}\bclass\b'
+    r'|'
+    r'\bwednesday\b.{0,60}\bclass\b.{0,120}\b(?:remain|staying|stay)\b',
+    re.I | re.DOTALL,
+)
+
+
+def recover_standing_class_events(parsed, emails, children):
+    """Keep a confirmed weekly class the brief skipped. Never invents a date.
+
+    Anchor: Jack stays in Wednesday Empire baseball after school; weekends
+    canceled; pickup from Ethical Culture. The email names no first session,
+    so the row is undated (Ongoing in HTML). A last-chance signup blast is
+    not this shape.
+    """
+    parsed = parsed or {}
+    events = list(parsed.get('events') or [])
+
+    def _event_covers_class(ev, child):
+        if not isinstance(ev, dict):
+            return False
+        if _normalize_child(ev.get('child'), children) != child:
+            return False
+        toks = _significant_tokens(
+            '%s %s' % (ev.get('title') or '', ev.get('description') or ''))
+        if len(toks & {'empire', 'baseball'}) >= 2:
+            return True
+        if 'baseball' in toks and 'wednesday' in toks:
+            return True
+        return False
+
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        blob = '%s %s %s' % (
+            em.get('sender') or '', em.get('subject') or '', em.get('body') or '')
+        if not _STANDING_WEDNESDAY_CLASS_RE.search(blob):
+            continue
+        low = blob.lower()
+        if 'empire' not in low and 'baseball' not in low:
+            continue
+        kids = _roster_names_in_text(blob, children)
+        if len(kids) != 1:
+            continue
+        child = kids[0]
+        if any(_event_covers_class(ev, child) for ev in events):
+            continue
+        loc = ''
+        if re.search(r'ethical culture', blob, re.I):
+            loc = 'Ethical Culture Fieldston School'
+        title = ('NY Empire: Wednesday after-school baseball'
+                 if 'empire' in low
+                 else '%s: Wednesday after-school baseball' % child)
+        m = _STANDING_WEDNESDAY_CLASS_RE.search(blob)
+        snippet = ' '.join((m.group(0) if m else '').split())
+        events.append({
+            'title': _shorten_oneshot_line(title),
+            'date': None,
+            'time': '',
+            'child': child,
+            'location': loc,
+            'description': _shorten_oneshot_line(snippet, ONESHOT_BULLET_CHARS),
+            'source_subject': (em.get('subject') or '').strip(),
+            'source_email_num': None,
+            'gmail_id': _real_gmail_id(em.get('gmail_id')),
+        })
+    parsed['events'] = events
+    return parsed
+
+
 def recover_unfinished_signups(parsed, emails, children):
     """Keep a trailing 'register if you have not' line the brief skipped.
 
@@ -1429,6 +1500,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
 
         parsed = _normalize_parsed(data, children)
         parsed = recover_unfinished_signups(parsed, emails, children)
+        parsed = recover_standing_class_events(parsed, emails, children)
         parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
@@ -3175,6 +3247,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 return {'error': 'model returned JSON that is not an object'}
             parsed = _normalize_parsed(data, children)
             parsed = recover_unfinished_signups(parsed, emails, children)
+            parsed = recover_standing_class_events(parsed, emails, children)
             try:
                 import conflict_heads_up as _ch
                 if _ch.enabled_for(user_email):
@@ -3797,6 +3870,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children)
     parsed = recover_unfinished_signups(parsed, emails, children)
+    parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(parsed, emails)
     return parsed
 

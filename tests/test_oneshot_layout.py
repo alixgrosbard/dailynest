@@ -161,6 +161,58 @@ def test_oneshot_calendar_then_short_todo_list_like_7am():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_oneshot_keeps_undated_kid_events_in_html_oneshot_only():
+    """The sketch listed Jack's baseball and Vivi's party. HTML dropped
+    anything without a date. 2.0 keeps the undated class as Ongoing;
+    1.0 still hides undated events so those letters do not move."""
+    d = tempfile.mkdtemp()
+    try:
+        s2, db, uid = _sender(d)
+        parsed = {
+            'summary': 'Jack stays in Wednesday baseball. Vivi is Saturday.',
+            'events': [{
+                'title': 'NY Empire: Wednesday after-school baseball',
+                'date': None,
+                'time': '',
+                'child': 'Jack',
+                'location': 'Ethical Culture Fieldston School',
+                'description': 'Jack stays in the Wednesday class with school pickup.',
+                'gmail_id': 'msg-empire',
+            }, {
+                'title': "Vivi's 3rd Birthday Party",
+                'date': '2026-09-12 10:30',
+                'time': '10:30 AM',
+                'child': 'Lucie',
+                'location': 'The Craft Studio Tribeca',
+                'gmail_id': 'msg-vivi',
+            }],
+            'action_items': [],
+            'schedule_changes': [],
+            'items_to_bring': [],
+            'coming_up': [],
+        }
+        html2, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, parsed, now=_pinned_now())
+        later_at = html2.lower().find('>later<')
+        ball_at = html2.lower().find('after-school baseball', later_at)
+        vivi_at = html2.lower().find('3rd birthday party', later_at)
+        assert later_at != -1 and ball_at != -1 and vivi_at != -1
+        assert 'Ongoing' in html2
+        assert ball_at > later_at
+        assert vivi_at > later_at
+
+        s1 = DigestSender(gmail_client=MagicMock(),
+                          base_url='https://dailynest.io',
+                          database=db, user_id=uid)
+        s1._use_v2_layout = True
+        s1._v2_local_now_cache = _pinned_now()
+        html1 = s1._generate_html_v2(parsed, 2)
+        assert '3rd Birthday Party' in html1 or '3rd birthday party' in html1.lower()
+        assert 'after-school baseball' not in html1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_render_oneshot_html_uses_the_live_7am_variant():
     d = tempfile.mkdtemp()
     try:

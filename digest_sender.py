@@ -16392,11 +16392,18 @@ class DigestSender:
             all_events = kept_events
 
         # STEP 1 — collect events that have a renderable date. Empty-date
-        # events can't surface anywhere, drop them now.
-        events_for_render = [
-            ev for ev in all_events
-            if (ev.get('date') or '')[:10]
-        ]
+        # events can't surface anywhere on 1.0, drop them now.
+        # 2.0: an undated kid event (Jack's Wednesday baseball, no first-
+        # session date in the email) was in the text letter and the sketch,
+        # then vanished from HTML. Keep it. STEP 3 routes empty dates to
+        # Later — never Today, because '' sorts before every ISO date.
+        if self._is_oneshot_render():
+            events_for_render = list(all_events)
+        else:
+            events_for_render = [
+                ev for ev in all_events
+                if (ev.get('date') or '')[:10]
+            ]
 
         # STEP 2 — fuzzy dedup across the FULL pool (past + present +
         # future). Same kid + similar title within ±3 days → keep the
@@ -16603,6 +16610,13 @@ class DigestSender:
             # that already happened today is not great" feedback
             # 2026-05-05.
             if _has_passed_today(ev.get('date')):
+                continue
+            if not ev_date:
+                # 1.0 never reaches here (STEP 1 dropped empty dates).
+                # 2.0: standing class with no first-session date → Later
+                # with the Ongoing eyebrow. Empty string is NOT "this week".
+                if self._is_oneshot_render():
+                    coming_up_events.append(ev)
                 continue
             if ev_date <= end_of_week:
                 this_week_events.append(ev)

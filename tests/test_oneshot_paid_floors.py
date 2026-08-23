@@ -132,6 +132,72 @@ def test_recover_does_not_duplicate_existing_soccer_todo():
     assert len(soccer) == 1
 
 
+def test_recover_empire_wednesday_class_without_inventing_a_date():
+    emails = [{
+        'gmail_id': '19fb8ea802364adf',
+        'sender': 'empire@newyorkempirebaseball.org',
+        'subject': 'Re: Jack Grosbard fall',
+        'body': (
+            "Hi Alix Thanks for reaching out - I just canceled Jack's weekend "
+            "registrations so you should see that back on your card in 2-3 "
+            "business days. He's more than welcome to remain in the Wednesday "
+            "class and we do pick up from Ethical Culture. We'll be sending "
+            "more information about school pickups in the middle of August."
+        ),
+    }]
+    parsed = oneshot_digest._normalize_parsed(
+        {'events': [], 'action_items': []}, cmp.ALIX_KIDS)
+    out = oneshot_digest.recover_standing_class_events(
+        parsed, emails, cmp.ALIX_KIDS)
+    balls = [e for e in out['events']
+             if 'baseball' in (e.get('title') or '').lower()]
+    assert len(balls) == 1
+    assert balls[0]['child'] == 'Jack'
+    assert balls[0]['date'] is None
+    assert 'empire' in (balls[0]['title'] or '').lower()
+
+
+def test_recover_empire_does_not_duplicate_existing_event():
+    emails = [{
+        'sender': 'empire@newyorkempirebaseball.org',
+        'subject': 'Re: Jack Grosbard fall',
+        'body': (
+            "He's more than welcome to remain in the Wednesday class "
+            "and we do pick up from Ethical Culture. Jack is all set."
+        ),
+    }]
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': 'NY Empire: Wednesday after-school baseball',
+            'date': None, 'child': 'Jack',
+        }],
+        'action_items': [],
+    }, cmp.ALIX_KIDS)
+    out = oneshot_digest.recover_standing_class_events(
+        parsed, emails, cmp.ALIX_KIDS)
+    balls = [e for e in out['events']
+             if 'baseball' in (e.get('title') or '').lower()
+             or 'empire' in (e.get('title') or '').lower()]
+    assert len(balls) == 1
+
+
+def test_recover_skips_empire_last_chance_blast():
+    emails = [{
+        'sender': 'newyorkempirebaseball.mailer@leagueapps.com',
+        'subject': 'New York Empire Fall Baseball - Last Chance to Signup!',
+        'body': (
+            'New York Empire Fall Baseball is nearly full - last chance to '
+            'sign up now! Fall After School Baseball: weekly training for '
+            'ages 5-12. Classes are daily from 3:30-4:30 or 4:30-5:30.'
+        ),
+    }]
+    parsed = oneshot_digest._normalize_parsed(
+        {'events': [], 'action_items': []}, cmp.ALIX_KIDS)
+    out = oneshot_digest.recover_standing_class_events(
+        parsed, emails, cmp.ALIX_KIDS)
+    assert out['events'] == []
+
+
 def test_recover_skips_if_interested_civic():
     data = {'events': [], 'action_items': []}
     parsed = oneshot_digest._normalize_parsed(data, cmp.ALIX_KIDS)
