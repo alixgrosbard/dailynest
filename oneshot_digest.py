@@ -1192,6 +1192,20 @@ def recover_standing_class_events(parsed, emails, children):
     return parsed
 
 
+def recover_published_school_days(parsed, children, today_iso):
+    """Put published closed days in the letter from the school name.
+
+    The brief is bad at finding a calendar in email. The kids already
+    have the school on file. Fail-open if the lookup misses.
+    """
+    try:
+        import school_calendar as _sc
+        return _sc.merge_published_school_days(parsed, children, today_iso)
+    except Exception as e:
+        print('[oneshot] published school days skipped (non-fatal): %s' % e)
+        return parsed or {}
+
+
 def recover_unfinished_signups(parsed, emails, children):
     """Keep a trailing 'register if you have not' line the brief skipped.
 
@@ -1477,11 +1491,14 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             emails = emails[:MAX_EMAILS]
 
         if not emails:
-            return {
+            parsed = {
                 'summary': '', 'events': [], 'action_items': [],
                 'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
                 '_email_count': 0, '_model': model or _config_model(),
             }
+            parsed = recover_published_school_days(
+                parsed, children, datetime.now().strftime('%Y-%m-%d'))
+            return parsed
 
         today_iso = datetime.now().strftime('%Y-%m-%d')
         prompt = build_oneshot_prompt(user, children, emails, today_iso)
@@ -1501,6 +1518,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
         parsed = _normalize_parsed(data, children)
         parsed = recover_unfinished_signups(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
+        parsed = recover_published_school_days(parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
@@ -3204,6 +3222,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import school_calendar as _sc
             if _sc.enabled_for(user_email):
                 _sc.refresh_for_user(db, user_id)
+                _sc.seed_presets_for_user(db, user_id, children)
         except Exception as e:
             print(f'[oneshot] school-calendar refresh skipped (non-fatal): {e}')
 
@@ -3276,6 +3295,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 }
             except Exception:
                 pass
+
+        parsed = recover_published_school_days(parsed, children, today_iso)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
@@ -3905,6 +3926,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             parsed = _empty_parsed(model)
             parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             parsed['_email_count'] = 0
+            parsed = recover_published_school_days(
+                parsed, children, today_iso)
             return parsed
 
         if client is None:
@@ -3930,6 +3953,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
+        parsed = recover_published_school_days(parsed, children, today_iso)
 
         hide_flags = []
         if check and chunks and model_check_enabled():
