@@ -2495,6 +2495,7 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'\btherapy\b|'
     r'(?:magnus|health portal)|'
     r'update .{0,40}(?:form|record)|'
+    r'emergency contact|'
     r'register .{0,40}(?:by|before|due)|'
     # Jack's NYO basketball had an empty pill. School sports signup
     # is homework; leftover catalog still drops post-camp / volunteer.
@@ -2579,6 +2580,8 @@ _LEFTOVER_CATALOG_RE = re.compile(
     r'try a free |'
     r'filling up fast|'
     r'camp is filling up|'
+    r'spots fill|'
+    r'recreational soccer|'
     r'watch for the \d{4}|'
     r'schedule a call with camp|'
     r'explore (?:and register|jcc)|'
@@ -2631,6 +2634,9 @@ def _is_leftover_catalog_title(task):
         return True
     if 'patient portal' in t and any(
             w in t for w in ('set up', 'login', 'log in', 'check appointment')):
+        return True
+    if 'member portal' in t and any(
+            w in t for w in ('log in', 'login', 'confirm contact')):
         return True
     return False
 

@@ -893,6 +893,43 @@ def test_conservation_keeps_gymnastics_homework_bag_and_overdue_bill():
     assert 'tagged photos' not in joined
 
 
+def test_conservation_drops_spots_fill_soccer_keeps_emergency_contact():
+    """Allison leftover rec-soccer 'before spots fill' drops. Marisa's
+    school emergency-contact update stays. Dance member-portal confirm
+    is leftover login, not homework."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register for UFA Fall Recreational Soccer at '
+                     'unitedfa.org/rec-forsyth before spots fill',
+             'deadline': None, 'child_name': 'Unknown'},
+            {'task': 'Update any changed phone numbers, email addresses, '
+                     'or emergency contacts with Riverside Elementary',
+             'deadline': None, 'child_name': 'Jasper Rose'},
+            {'task': 'Log in to Shirley McPhail School of Dance member '
+                     'portal and confirm contact information is current',
+             'deadline': None, 'child_name': 'Beckett'},
+            {'task': "Register for NYO Fall 3x3 Basketball at Holy "
+                     "Innocents'",
+             'deadline': None, 'child_name': ''},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Carter'}, {'name': 'Quinn'},
+                  {'name': 'Jasper Rose'}, {'name': 'Beckett'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    stored = [(a.get('_store_title') or a.get('task') or '')
+              for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('phone numbers' in t.lower() or 'emergency contact' in t.lower()
+               for t in stored)
+    assert any('basketball' in t.lower() for t in tasks)
+    assert 'recreational soccer' not in joined
+    assert 'spots fill' not in joined
+    assert 'member portal' not in joined
+
+
 # ---------------------------------------------------------------- persist / shadow
 
 def test_persist_writes_events_and_actions_and_hides_flags():
