@@ -1997,6 +1997,22 @@ def model_check_enabled():
     return True
 
 
+def check_report_only_enabled():
+    """ONESHOT_CHECK_REPORT_ONLY (default OFF, read at call time). When the
+    acting check is off because Grok would be grading Grok, run the same
+    check anyway and only RECORD what it found — a log line, a stashed
+    `_check_report_only` list, and one digest_quality_events row per letter
+    with findings. It can never hide, hold, relabel, or park anything: the
+    findings never enter `_check_flags`, so no acting path can see them.
+    The harm that got Grok-grades-Grok turned off was the ACTION (it hid
+    real kid rows); the signal was fine. SUNSET: retire when a non-Grok
+    checker is restored (the acting path takes over), or delete if two
+    weeks of reports produce nothing the deterministic floors did not
+    already catch."""
+    raw = (os.environ.get('ONESHOT_CHECK_REPORT_ONLY') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 # Per-class actions. The action is the point: a flag is NOT a synonym for
 # "hide". Hiding a real event because we mislabelled the kid is the
 # cardinal sin (north-star-never-filter-plausible-kid-content), so
@@ -3544,7 +3560,41 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
         elif check and not model_check_enabled():
-            print('[oneshot] model-check skipped (Grok does not grade Grok)')
+            if check_report_only_enabled() and client is not None:
+                # Look-but-don't-touch: same check call, findings recorded
+                # and NEVER merged into hide_flags — no acting path (hide,
+                # hold, relabel, verdict, park) can see them.
+                try:
+                    report_findings = run_check(
+                        parsed, children, today_iso, client, model,
+                        user_id=user_id,
+                        caller=f'{caller_prefix}.check_report')
+                    parsed['_check_report_only'] = report_findings
+                    if report_findings:
+                        _counts = {}
+                        for _f in report_findings:
+                            _c = (_f.get('cls') or _f.get('reason')
+                                  or 'unclassified')
+                            _counts[_c] = _counts.get(_c, 0) + 1
+                        print(f'[oneshot-check-report] uid={user_id} '
+                              f'report-only findings={_counts} (no action)')
+                        try:
+                            import json as _json
+                            db.log_quality_event(
+                                user_id=user_id, user_email=user_email,
+                                kind='check_report_only',
+                                detail=_json.dumps(
+                                    report_findings, default=str)[:4000],
+                                severity='info')
+                        except Exception as _qe:
+                            print(f'[oneshot-check-report] event log '
+                                  f'skipped (non-fatal): {_qe}')
+                except Exception as _cr_e:
+                    print(f'[oneshot-check-report] skipped (non-fatal): '
+                          f'{_cr_e}')
+            else:
+                print('[oneshot] model-check skipped '
+                      '(Grok does not grade Grok)')
         if (first_double_check and client is not None
                 and model_check_enabled()):
             extra = run_first_send_double_check(

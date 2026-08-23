@@ -42527,6 +42527,18 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire when 2.0+Grok is the only path, or Anthropic is
     #     restored and a winner is picked.
     ('ONESHOT_XAI_ENABLED', 'bool', None),
+    #   ONESHOT_CHECK_REPORT_ONLY — look-but-don't-touch checker
+    #     (2026-08-23). While Grok writes the letters, the acting model
+    #     check stays off (Grok grading Grok hid real kid rows — the harm
+    #     was the ACTION, not the signal). When ON, the same check call
+    #     runs anyway and its findings are RECORDED (log line,
+    #     parsed['_check_report_only'], one digest_quality_events row of
+    #     kind 'check_report_only') and can never hide, hold, relabel or
+    #     park anything: they never enter _check_flags, so no acting path
+    #     sees them. Default OFF. SUNSET: retire when a non-Grok checker
+    #     restores the acting path, or delete if two weeks of reports add
+    #     nothing over the deterministic floors.
+    ('ONESHOT_CHECK_REPORT_ONLY', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
