@@ -2029,6 +2029,19 @@ def check_report_only_enabled():
     return raw in ('1', 'true', 'yes', 'on')
 
 
+def check_safe_act_enabled():
+    """ONESHOT_CHECK_SAFE_ACT (default OFF, read at call time). While Grok
+    writes the letter, still run the checker and let it FIX a row: blank a
+    wrong kid pill, drop a made-up date, fold a true duplicate (the extra
+    copy goes to Hidden, recoverable). It can never HIDE a row as junk —
+    that is how Grok grading Grok deleted real kid items. Hide/hold
+    findings are recorded only. Forces the rubric so every finding has a
+    class; a classless finding is a hide. SUNSET: retire when a non-Grok
+    checker restores the full acting path."""
+    raw = (os.environ.get('ONESHOT_CHECK_SAFE_ACT') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 # Per-class actions. The action is the point: a flag is NOT a synonym for
 # "hide". Hiding a real event because we mislabelled the kid is the
 # cardinal sin (north-star-never-filter-plausible-kid-content), so
@@ -2055,6 +2068,28 @@ CHECK_SEVERITY = {
     'hold': 'severe', 'relabel': 'fixable', 'fold': 'fixable',
     'undate': 'fixable', 'hide': 'fixable', 'report': 'report',
 }
+# What Grok is allowed to do to its own letter. Relabel / undate keep
+# the row. Fold hides only the extra copy of a duplicate (survivor
+# stays, Hidden footer is recoverable). Hide/hold are the original
+# Grok-grades-Grok failure mode and stay report-only.
+CHECK_SAFE_ACTIONS = frozenset({'relabel', 'undate', 'fold'})
+
+
+def grok_safe_flags(flags):
+    """Keep only the actions Grok may take on a letter it wrote."""
+    out = []
+    for f in flags or []:
+        if not isinstance(f, dict):
+            continue
+        cls = (f.get('cls') or '').strip().lower()
+        action = f.get('action') or CHECK_ACTIONS.get(cls, 'report')
+        if action in CHECK_SAFE_ACTIONS:
+            g = dict(f)
+            g['action'] = action
+            out.append(g)
+    return out
+
+
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
     "                 including a grade or school that fits a different\n"
@@ -2197,7 +2232,7 @@ def ghost_name_findings(parsed, children, emails=None):
 
 
 def run_check(parsed, children, today_iso, client, model, user_id=None,
-              caller='oneshot_digest.check'):
+              caller='oneshot_digest.check', force_rubric=False):
     """Cheap second call over the whole briefing. Fail-open (empty flag
     list) if the call fails — the brief already exists.
 
@@ -2205,8 +2240,10 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
     so existing callers keep working; the rubric adds `cls`, `action`,
     `severity`, `kind` and `idx`. `idx` is the row's index in its list —
     title matching alone silently misses paraphrased or repeated titles.
+    `force_rubric=True` (Grok safe-act path) uses named classes even when
+    CHECK_RUBRIC_ENABLED is off — a classless finding is a hide.
     """
-    rubric = check_rubric_enabled()
+    rubric = bool(force_rubric) or check_rubric_enabled()
     try:
         events = list(parsed.get('events') or [])
         actions = list(parsed.get('action_items') or [])
@@ -3576,37 +3613,45 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
         elif check and not model_check_enabled():
-            if check_report_only_enabled() and client is not None:
-                # Look-but-don't-touch: same check call, findings recorded
-                # and NEVER merged into hide_flags — no acting path (hide,
-                # hold, relabel, verdict, park) can see them.
+            _safe = check_safe_act_enabled()
+            _report = check_report_only_enabled()
+            if (_safe or _report) and client is not None:
+                # Grok wrote this letter. Run the same check. SAFE_ACT lets
+                # it FIX (relabel / undate / fold) and never HIDE. REPORT
+                # ONLY records and changes nothing. SAFE_ACT wins if both.
                 try:
-                    report_findings = run_check(
+                    findings = run_check(
                         parsed, children, today_iso, client, model,
                         user_id=user_id,
-                        caller=f'{caller_prefix}.check_report')
-                    parsed['_check_report_only'] = report_findings
-                    if report_findings:
+                        caller=f'{caller_prefix}.check_grok',
+                        force_rubric=_safe)
+                    parsed['_check_report_only'] = findings
+                    if _safe:
+                        hide_flags = grok_safe_flags(findings)
+                    if findings:
                         _counts = {}
-                        for _f in report_findings:
+                        for _f in findings:
                             _c = (_f.get('cls') or _f.get('reason')
                                   or 'unclassified')
                             _counts[_c] = _counts.get(_c, 0) + 1
-                        print(f'[oneshot-check-report] uid={user_id} '
-                              f'report-only findings={_counts} (no action)')
+                        _mode = 'safe-act' if _safe else 'report-only'
+                        print(f'[oneshot-check-grok] uid={user_id} '
+                              f'{_mode} findings={_counts} '
+                              f'acting={len(hide_flags)}')
                         try:
                             import json as _json
                             db.log_quality_event(
                                 user_id=user_id, user_email=user_email,
-                                kind='check_report_only',
+                                kind=('check_safe_act' if _safe
+                                      else 'check_report_only'),
                                 detail=_json.dumps(
-                                    report_findings, default=str)[:4000],
+                                    findings, default=str)[:4000],
                                 severity='info')
                         except Exception as _qe:
-                            print(f'[oneshot-check-report] event log '
+                            print(f'[oneshot-check-grok] event log '
                                   f'skipped (non-fatal): {_qe}')
                 except Exception as _cr_e:
-                    print(f'[oneshot-check-report] skipped (non-fatal): '
+                    print(f'[oneshot-check-grok] skipped (non-fatal): '
                           f'{_cr_e}')
             else:
                 print('[oneshot] model-check skipped '

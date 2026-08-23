@@ -42550,6 +42550,14 @@ _KNOWN_FLAGS = (
     #     restores the acting path, or delete if two weeks of reports add
     #     nothing over the deterministic floors.
     ('ONESHOT_CHECK_REPORT_ONLY', 'bool', None),
+    #   ONESHOT_CHECK_SAFE_ACT — Grok wrote the letter; still run the
+    #     checker and let it FIX a row (blank a wrong kid pill, drop a
+    #     made-up date, fold a true duplicate into Hidden). It can never
+    #     HIDE a row as junk — that is how Grok grading Grok deleted
+    #     real kid items. Hide/hold findings are recorded only. Forces
+    #     the rubric so every finding has a class. Default OFF. SUNSET:
+    #     retire when a non-Grok checker restores the full acting path.
+    ('ONESHOT_CHECK_SAFE_ACT', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
