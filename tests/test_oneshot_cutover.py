@@ -337,6 +337,37 @@ def test_conservation_drops_undated_camp_week_dump():
     assert 'safesport' not in joined
 
 
+def test_conservation_drops_undated_signup_vote_junk():
+    """Allison/Tom 2026-08-23: leftover-footer is gone, but conserve
+    still pasted undated 'sign up' / vote rows into To do. Those are
+    not a missed form. Real paperwork still rides."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Vote in the Best of Georgia pet business awards',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Sign up on the interest list for the White Water '
+                     'Rafting Trip',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Sign up to be a PVA Volunteer',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': "Sign Jack's permission slip for the field trip",
+             'deadline': None, 'child_name': 'Jack'},
+            {'task': 'Reply to the teacher about conference times',
+             'deadline': None, 'child_name': 'Quinn'},
+        ],
+        open_events=[],
+        as_of='2026-08-23',
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    assert any('permission slip' in t.lower() for t in tasks)
+    assert any('conference' in t.lower() for t in tasks)
+    assert 'pet business' not in joined
+    assert 'white water' not in joined
+    assert 'pva volunteer' not in joined
+
+
 def test_conservation_does_not_duplicate_matching_title():
     parsed = {
         'events': [{'title': "Lucie's gymnastics start", 'date': '2026-09-02'}],

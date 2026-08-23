@@ -2424,7 +2424,10 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'(?:'
     r'\brsvp\b|'
     r'reply to |'
-    r'\bsign\b|'
+    # "Sign up for rafting / PVA / belt testing" is leftover, not homework.
+    # Keep actual paperwork: sign the form, sign and return, permission slip.
+    r'sign(?:ing)?(?: and return)? .{0,50}(?:form|permission|waiver|packet|slip)|'
+    r'sign up .{0,40}(?:conference|form|packet)|'
     r'\bsubmit\b|'
     r'complete .{0,60}(?:form|packet|waiver)|'
     r'intake packet|'
@@ -2498,7 +2501,14 @@ _LEFTOVER_CATALOG_RE = re.compile(
     r'cleaning service|'
     r'if interested|'
     r'\bnory\b|'
-    r'dress day'
+    r'dress day|'
+    r'\bvote\b|'
+    r'interest list|'
+    r'white water|'
+    r'rafting|'
+    r'best of georgia|'
+    r'pet business|'
+    r'pva volunteer'
     r')',
     re.IGNORECASE,
 )
