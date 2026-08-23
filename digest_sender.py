@@ -24626,8 +24626,13 @@ class DigestSender:
         # so genuine school-wide content is never pushed below the hidden-
         # noise summary. The block itself is now a single muted line with a
         # count + Review link (see _v2_render_hidden_items_block).
+        # 2.0 skips this footer. The last 25 hours of Hidden rows is the
+        # 1.0 leftover pile (camp weeks, browse-and-enroll). Reprinting
+        # that drawer on a paid 2.0 letter is the leftover dump. Peels
+        # from leftover-fit stay recoverable on the dashboard.
         try:
-            if self.db and self.user_id:
+            if (self.db and self.user_id
+                    and not self._is_oneshot_render()):
                 # 25-hour window covers the current digest cycle even
                 # when the cron fires a few minutes later than usual.
                 from datetime import datetime as _dt, timedelta as _td

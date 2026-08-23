@@ -303,6 +303,40 @@ def test_conservation_keeps_undated_homework_renderable():
     assert row.get('_conserved') is True
 
 
+def test_conservation_drops_undated_camp_week_dump():
+    """A leftover store of camp weeks / browse-and-enroll is not
+    homework. Dumping it into To do (Show 19 more) fails the paid bar."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Authorize Amy at Mohawk Day Camp to process the '
+                     '$500 Week 7 payment',
+             'deadline': None, 'child_name': 'Noa'},
+            {'task': 'Browse Flip-Flop Gymnastics schedule and enroll '
+                     'child in a class',
+             'deadline': None, 'child_name': 'Family'},
+            {'task': 'Read new message from Ramapo Camp in the portal',
+             'deadline': None, 'child_name': 'Reid'},
+            {'task': 'Complete SafeSport training for travel team',
+             'deadline': None, 'child_name': 'Jack'},
+            {'task': 'Reply to Shana to schedule a phone chat',
+             'deadline': None, 'child_name': 'Jack'},
+            {'task': 'Submit Jack immunization form',
+             'deadline': '2026-08-20', 'child_name': 'Jack'},
+        ],
+        open_events=[],
+        as_of='2026-08-14',
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('Reply to Shana' in t for t in tasks)
+    assert any('immunization' in t.lower() for t in tasks)
+    joined = ' '.join(tasks).lower()
+    assert 'week 7' not in joined
+    assert 'flip-flop' not in joined
+    assert 'ramapo' not in joined
+    assert 'safesport' not in joined
+
+
 def test_conservation_does_not_duplicate_matching_title():
     parsed = {
         'events': [{'title': "Lucie's gymnastics start", 'date': '2026-09-02'}],
