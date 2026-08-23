@@ -1997,6 +1997,38 @@ def model_check_enabled():
     return True
 
 
+def first_letter_may1_enabled():
+    """ONESHOT_FIRST_LETTER_MAY1 (default OFF, read at call time). When ON,
+    a family's FIRST live 2.0 letter runs the May 1 / 120-day sweep
+    SYNCHRONOUSLY before the brief, so the first letter ships with the
+    spring registrations already in it instead of a 2-day slice that
+    catches up tomorrow. The sweep's exactly-once claim makes every later
+    morning an instant no-op, and a family whose sweep already ran at
+    promote time waits zero seconds. The sweep never raises, so a sweep
+    failure alerts the founder and the letter still ships. SUNSET: retire
+    once ON two clean weeks (make synchronous-first-letter the only path,
+    delete the background-spawn branch in main._run_oneshot_live_digest).
+    """
+    raw = (os.environ.get('ONESHOT_FIRST_LETTER_MAY1') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def check_report_only_enabled():
+    """ONESHOT_CHECK_REPORT_ONLY (default OFF, read at call time). When the
+    acting check is off because Grok would be grading Grok, run the same
+    check anyway and only RECORD what it found — a log line, a stashed
+    `_check_report_only` list, and one digest_quality_events row per letter
+    with findings. It can never hide, hold, relabel, or park anything: the
+    findings never enter `_check_flags`, so no acting path can see them.
+    The harm that got Grok-grades-Grok turned off was the ACTION (it hid
+    real kid rows); the signal was fine. SUNSET: retire when a non-Grok
+    checker is restored (the acting path takes over), or delete if two
+    weeks of reports produce nothing the deterministic floors did not
+    already catch."""
+    raw = (os.environ.get('ONESHOT_CHECK_REPORT_ONLY') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
 # Per-class actions. The action is the point: a flag is NOT a synonym for
 # "hide". Hiding a real event because we mislabelled the kid is the
 # cardinal sin (north-star-never-filter-plausible-kid-content), so
@@ -3544,7 +3576,41 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
         elif check and not model_check_enabled():
-            print('[oneshot] model-check skipped (Grok does not grade Grok)')
+            if check_report_only_enabled() and client is not None:
+                # Look-but-don't-touch: same check call, findings recorded
+                # and NEVER merged into hide_flags — no acting path (hide,
+                # hold, relabel, verdict, park) can see them.
+                try:
+                    report_findings = run_check(
+                        parsed, children, today_iso, client, model,
+                        user_id=user_id,
+                        caller=f'{caller_prefix}.check_report')
+                    parsed['_check_report_only'] = report_findings
+                    if report_findings:
+                        _counts = {}
+                        for _f in report_findings:
+                            _c = (_f.get('cls') or _f.get('reason')
+                                  or 'unclassified')
+                            _counts[_c] = _counts.get(_c, 0) + 1
+                        print(f'[oneshot-check-report] uid={user_id} '
+                              f'report-only findings={_counts} (no action)')
+                        try:
+                            import json as _json
+                            db.log_quality_event(
+                                user_id=user_id, user_email=user_email,
+                                kind='check_report_only',
+                                detail=_json.dumps(
+                                    report_findings, default=str)[:4000],
+                                severity='info')
+                        except Exception as _qe:
+                            print(f'[oneshot-check-report] event log '
+                                  f'skipped (non-fatal): {_qe}')
+                except Exception as _cr_e:
+                    print(f'[oneshot-check-report] skipped (non-fatal): '
+                          f'{_cr_e}')
+            else:
+                print('[oneshot] model-check skipped '
+                      '(Grok does not grade Grok)')
         if (first_double_check and client is not None
                 and model_check_enabled()):
             extra = run_first_send_double_check(
@@ -4171,6 +4237,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
 
     `force=True` skips the exactly-once claim (admin retry).
     """
+    user_email = ''
     try:
         user = db.get_user(user_id)
         if not user:
@@ -4244,16 +4311,40 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
               f'persist={persist}')
         return parsed
     except Exception as e:
-        print(f'[oneshot] may1 sweep failed uid={user_id}: '
-              f'{type(e).__name__}: {e}')
-        try:
-            from notifications import send_alert_email
-            send_alert_email(
-                f'DailyNest: May 1 deep scan failed for {user_id}',
-                f'{type(e).__name__}: {e}')
-        except Exception:
-            pass
+        _deep_scan_failure_alert(
+            db, user_id, user_email, f'{type(e).__name__}: {e}')
         return {'error': f'{type(e).__name__}: {e}'}
+
+
+def _deep_scan_failure_alert(db, user_id, user_email, error):
+    """A failed May-1 sweep used to look exactly like success: the thread
+    printed into the gunicorn log and died, and the family's letters
+    quietly went out without their spring registrations. Loud on purpose:
+    one founder email plus one digest_quality_events row per failure.
+    Unflagged — an alert cannot regress a letter."""
+    who = user_email or user_id
+    print(f'[oneshot] MAY1 SWEEP FAILED for {who}: {error}')
+    try:
+        if db is not None and hasattr(db, 'log_quality_event'):
+            db.log_quality_event(
+                user_id=user_id, user_email=user_email,
+                kind='deep_scan_failed', detail=str(error)[:4000],
+                severity='error')
+    except Exception as e:
+        print(f'[oneshot] may1 failure event skipped (non-fatal): {e}')
+    try:
+        from notifications import send_alert_email
+        send_alert_email(
+            f'May-1 mail sweep failed for {who}',
+            'The catch-up mail walk back to May 1 failed for '
+            f'{who}.\n\nError: {error}\n\n'
+            'Their daily letter still goes out, but it is missing '
+            'anything the family registered for in the spring until this '
+            'is retried:\n'
+            f'https://dailynest.io/admin/oneshot-deep-scan?key=ADMIN_KEY'
+            f'&user={user_email or "EMAIL"}&execute=1&force=1\n')
+    except Exception as e:
+        print(f'[oneshot] may1 failure alert skipped (non-fatal): {e}')
 
 
 def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
@@ -4261,13 +4352,17 @@ def spawn_cutover_deep_scan(user_id, user_email, persist=True, force=False):
     import threading
 
     def _run():
+        db = None
         try:
             from database import Database
             db = Database()
+            # run_oneshot_deep_scan alerts on its own failures; this
+            # except only covers what happens BEFORE it can (import /
+            # Database() itself failing), which used to be print-only.
             run_oneshot_deep_scan(
                 db, user_id, persist=persist, force=force)
         except Exception as e:
-            print(f'[oneshot] may1 thread failed for {user_email}: {e}')
+            _deep_scan_failure_alert(db, user_id, user_email, e)
 
     t = threading.Thread(
         target=_run, name=f'oneshot-may1-{user_email}', daemon=True)

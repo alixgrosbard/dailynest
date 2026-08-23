@@ -41622,6 +41622,20 @@ _KNOWN_FLAGS = (
     ('SCHOOL_MATCH_NAME_AWARE', 'bool', None),
     ('SOURCE_ATTRIBUTION_COHERENCE', 'bool', None),
     ('GRADE_LEVEL_ATTRIBUTION_VETO', 'bool', None),
+    # Widens the always-on audience-fit veto's vocabulary (2026-08-23): months
+    # bands ("ages 3-12 months" no longer misreads as years 3-12), single ages
+    # ("Age 6"), high-school markers (SAT-with-test-context, internship,
+    # college essay/application) as an age band, PLUS two new actions — a
+    # multi-kid pill where the band excludes only SOME siblings is
+    # subset-stripped (fitters keep the pill), and a row whose own text names
+    # a DIFFERENT roster kid's school (with a school word attached, so "Coach
+    # Curtis" never reads as Curtis School) blanks. Blank/strip only; a row
+    # always survives. Built from five real wrong-kid rows in sent letters
+    # (Baby Buds on a 7th grader, SAT prep on a pre-K kid, Geffen Academy on
+    # the New West kid). OFF = byte-identical v1. SUNSET: retire once ON two
+    # clean weeks with no wrong blank or wrong sibling-strip reported, then
+    # v2 is the only parser and the v1 branch deletes with the flag.
+    ('AUDIENCE_FIT_V2', 'bool', None),
     # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
     # measured against 107 rows hidden as grade_mismatch over 30 days / 16
     # users). Each is its own one-flip rollback; neither is chained.
@@ -42497,6 +42511,16 @@ _KNOWN_FLAGS = (
     #     first-digest reviewer on that briefing (claim
     #     oneshot-first-check:<user>:v1). Admin:
     #     /admin/oneshot-deep-scan?user=EMAIL|all&execute=1
+    #   ONESHOT_FIRST_LETTER_MAY1 — a family's FIRST live 2.0 letter runs
+    #     the May 1 sweep SYNCHRONOUSLY before the brief, so the first
+    #     letter ships with the spring registrations in it instead of a
+    #     2-day slice that catches up tomorrow (founder 2026-08-23:
+    #     "Change the first 2.0 letter so it uses the May 1 gather, then
+    #     send"). Later mornings are an instant no-op via the sweep's
+    #     exactly-once claim; a sweep failure alerts and the letter still
+    #     ships. Default OFF. SUNSET: retire once ON two clean weeks —
+    #     synchronous-first-letter becomes the only path and the
+    #     background-spawn branch deletes.
     #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends (or
     #     when DIGESTS_PAUSED skips that send), generate a 2.0 copy and email
     #     it ONLY to NOTIFY_EMAIL / alixgrosbard. Their pipeline digest is
@@ -42513,6 +42537,19 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire when 2.0+Grok is the only path, or Anthropic is
     #     restored and a winner is picked.
     ('ONESHOT_XAI_ENABLED', 'bool', None),
+    ('ONESHOT_FIRST_LETTER_MAY1', 'bool', None),
+    #   ONESHOT_CHECK_REPORT_ONLY — look-but-don't-touch checker
+    #     (2026-08-23). While Grok writes the letters, the acting model
+    #     check stays off (Grok grading Grok hid real kid rows — the harm
+    #     was the ACTION, not the signal). When ON, the same check call
+    #     runs anyway and its findings are RECORDED (log line,
+    #     parsed['_check_report_only'], one digest_quality_events row of
+    #     kind 'check_report_only') and can never hide, hold, relabel or
+    #     park anything: they never enter _check_flags, so no acting path
+    #     sees them. Default OFF. SUNSET: retire when a non-Grok checker
+    #     restores the acting path, or delete if two weeks of reports add
+    #     nothing over the deterministic floors.
+    ('ONESHOT_CHECK_REPORT_ONLY', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
