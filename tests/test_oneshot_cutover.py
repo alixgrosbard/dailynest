@@ -448,6 +448,55 @@ def test_conservation_keeps_both_siblings_same_form():
     assert 'bow wow' not in joined
 
 
+def test_conservation_keeps_hamilton_1_0_letter_titles():
+    """Allison Hamilton 2026-08-23 1.0 letter: kid is on the pill, not
+    the headline. Same Awana line twice. Votes still drop."""
+    kids = [{'name': 'Carter'}, {'name': 'Quinn'}]
+    letter = [
+        {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+         'deadline': None, 'child_name': 'Carter'},
+        {'task': 'Complete Awana 2026-2027 Attendee Info Form online',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Add funds to MySchoolBucks cafeteria account',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Pre-order school portraits online for free delivery '
+                 'to Whitlow Elementary',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': "Pick up SC hot pink leotard from ADA office "
+                 "(on the table behind Ms. Arseneau's desk)",
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Respond to Whitlow PTO volunteer interest inquiry',
+         'deadline': None, 'child_name': 'Quinn'},
+        {'task': 'Vote daily for Camp Bow Wow Alpharetta in 2026 '
+                 'Best of Georgia',
+         'deadline': None, 'child_name': 'Carter'},
+        {'task': 'Sign up for your child\'s belt testing at the Front Desk',
+         'deadline': None, 'child_name': 'Unknown'},
+    ]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=letter,
+        open_events=[],
+        as_of='2026-08-23',
+        children=kids,
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    joined = ' '.join(tasks).lower()
+    awana = [a for a in out['action_items']
+             if 'awana' in (a.get('task') or '').lower()]
+    assert len(awana) == 2
+    assert { (a.get('child') or '').split(',')[0].strip()
+             for a in awana } >= {'Carter', 'Quinn'}
+    assert any('myschoolbucks' in t.lower() or 'cafeteria' in t.lower()
+               for t in tasks)
+    assert any('portrait' in t.lower() for t in tasks)
+    assert any('leotard' in t.lower() for t in tasks)
+    assert any('pto' in t.lower() and 'respond' in t.lower() for t in tasks)
+    assert 'bow wow' not in joined
+    assert 'belt test' not in joined
+    assert 'best of georgia' not in joined
+
+
 def test_conservation_does_not_duplicate_matching_title():
     parsed = {
         'events': [{'title': "Lucie's gymnastics start", 'date': '2026-09-02'}],
