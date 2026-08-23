@@ -667,14 +667,49 @@ def _gradeable(user, today=None):
     return True
 
 
-def plan_wave(db, limit=None, today=None, skip_recent=True):
+def local_digest_hour(user):
+    """Local send hour from digest_time. Missing/junk counts as 7 (the default)."""
+    raw = str((user or {}).get('digest_time') or '07:00')
+    first = raw.split(',')[0].strip()
+    try:
+        hour = int(first.split(':')[0])
+    except (TypeError, ValueError, IndexError):
+        return 7
+    if hour < 0 or hour > 23:
+        return 7
+    return hour
+
+
+def parse_digest_hour(raw):
+    """Admin `hour=` query. None if blank or not 0–23."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        hour = int(text)
+    except (TypeError, ValueError):
+        return None
+    if hour < 0 or hour > 23:
+        return None
+    return hour
+
+
+def plan_wave(db, limit=None, today=None, skip_recent=True, hour=None):
     """Active families not already on 2.0, not parked, oldest first.
 
     Recently held/failed families stay on the waiting list but do not
     consume today's slot, so one stuck family cannot freeze the line.
+
+    Pass hour=7 to only pick families whose local letter time is 7am.
+    A pass still has to keep every still-true named-kid item before
+    they move. Overnight auto-waves stay unfiltered; this is the
+    paid-morning cohort, on purpose, not everyone at once.
     """
     limit = int(limit or wave_size())
     today = today or date.today()
+    want_hour = parse_digest_hour(hour) if hour is not None else None
     users = []
     try:
         users = db.get_active_users() or []
@@ -692,6 +727,9 @@ def plan_wave(db, limit=None, today=None, skip_recent=True):
             continue
         if skip_recent and _recently_failed_grade(user, today=today, db=db):
             continue
+        digest_hour = local_digest_hour(user)
+        if want_hour is not None and digest_hour != want_hour:
+            continue
         planned.append({
             'email': email,
             'user_id': user.get('id'),
@@ -699,6 +737,8 @@ def plan_wave(db, limit=None, today=None, skip_recent=True):
                     or email.split('@')[0],
             'grade': (user.get('oneshot_grade') or '').strip() or None,
             'graded_at': user.get('oneshot_graded_at'),
+            'digest_hour': digest_hour,
+            'digest_time': (user.get('digest_time') or '07:00'),
         })
         if len(planned) >= limit:
             break
@@ -1078,15 +1118,16 @@ def unpark_user(db, user):
 
 def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
                  notify=False, spawn_scan=True, today=None, planned=None,
-                 skip_recent=True, promote_reason='wave'):
+                 skip_recent=True, promote_reason='wave', hour=None):
     """Grade a cohort. Promote only PASSes unless promote_passes=False.
 
     Pass `planned` to grade a specific list (the miss-fail recovery
     queue) instead of the next never-tried families.
+    Pass hour=7 to grade only the 7am local-time families.
     """
     planned = (list(planned) if planned is not None
                else plan_wave(db, limit=limit, today=today,
-                              skip_recent=skip_recent))
+                              skip_recent=skip_recent, hour=hour))
     results = []
     grader = grade_fn or (lambda user: grade_user(db, user))
     seen_emails = set()
@@ -1172,7 +1213,7 @@ def execute_wave(db, limit=None, promote_passes=True, grade_fn=None,
 
 
 def spawn_wave(db, limit=None, promote_passes=True, planned=None,
-               promote_reason='wave'):
+               promote_reason='wave', hour=None):
     """Background so the admin click does not hold the one web worker."""
     if not _WAVE_LOCK.acquire(blocking=False):
         return {'ok': False, 'error': 'a wave is already running'}
@@ -1182,7 +1223,7 @@ def spawn_wave(db, limit=None, promote_passes=True, planned=None,
         try:
             execute_wave(
                 db, limit=limit, promote_passes=promote_passes, notify=True,
-                planned=planned, promote_reason=promote_reason)
+                planned=planned, promote_reason=promote_reason, hour=hour)
         except Exception as e:
             print(f'[cutover] wave thread failed: {e}')
             _WAVE_STATUS['last'] = {'at': _now_iso(), 'error': str(e)}
@@ -1208,9 +1249,12 @@ def days_until_deadline(today=None):
     return max(0, (FLEET_DEADLINE - today).days)
 
 
-def pending_count(db):
-    """Everyone still waiting, including recently held/failed."""
-    return len(plan_wave(db, limit=10000, skip_recent=False))
+def pending_count(db, hour=None):
+    """Everyone still waiting, including recently held/failed.
+
+    Pass hour=7 for the 7am local-time cohort only.
+    """
+    return len(plan_wave(db, limit=10000, skip_recent=False, hour=hour))
 
 
 def daily_quota(db, today=None, n=None):

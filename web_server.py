@@ -23342,7 +23342,9 @@ def admin_oneshot_cutover():
       /admin/oneshot-cutover?key=...
       /admin/oneshot-cutover?key=...&json=1
       /admin/oneshot-cutover?key=...&wave=1              dry next cohort
+      /admin/oneshot-cutover?key=...&wave=1&hour=7       dry 7am local-time families
       /admin/oneshot-cutover?key=...&wave=1&execute=1    grade + promote passes
+      /admin/oneshot-cutover?key=...&wave=1&hour=7&execute=1
       /admin/oneshot-cutover?key=...&retry_fails=1       dry families who failed on a missed kid item
       /admin/oneshot-cutover?key=...&retry_fails=1&execute=1
       /admin/oneshot-cutover?key=...&grade=EMAIL&execute=1
@@ -23372,24 +23374,40 @@ def admin_oneshot_cutover():
             return None, ({'error': 'no account for %s' % em}, 404)
         return user, None
 
+    hour = oneshot_cutover.parse_digest_hour(request.args.get('hour'))
+
     if request.args.get('wave') == '1':
         limit = oneshot_cutover.clamp_admin_wave_limit(
             request.args.get('limit'))
-        planned = oneshot_cutover.plan_wave(db, limit=limit)
+        planned = oneshot_cutover.plan_wave(db, limit=limit, hour=hour)
+        hour_note = (
+            ' 7am local-time families only.' if hour == 7
+            else (' hour=%d families only.' % hour if hour is not None else ''))
         if not execute:
             action = {
                 'action': 'wave',
                 'execute': False,
+                'hour': hour,
                 'planned': planned,
-                'note': 'dry — add &execute=1 to grade this group and move the ones that pass',
+                'note': (
+                    'dry — add &execute=1 to grade this group and move '
+                    'the ones that pass.' + hour_note
+                    + ' A pass still has to keep every still-true kid item.'
+                ),
             }
         else:
             action = {
                 'action': 'wave',
                 'execute': True,
-                **oneshot_cutover.spawn_wave(db, limit=limit, promote_passes=True),
+                'hour': hour,
+                **oneshot_cutover.spawn_wave(
+                    db, limit=limit, promote_passes=True,
+                    planned=planned, hour=hour),
                 'planned': planned,
-                'note': 'grading in the background. Refresh in a few minutes.',
+                'note': (
+                    'grading in the background. Refresh in a few minutes.'
+                    + hour_note
+                ),
             }
     elif request.args.get('retry_fails') == '1':
         planned = oneshot_cutover.plan_recovery_wave(db)
@@ -23501,6 +23519,7 @@ def admin_oneshot_cutover():
         'halted': oneshot_cutover.cutover_halted(db),
         'halt_reason': oneshot_cutover.halt_reason(db),
         'remaining': oneshot_cutover.pending_count(db),
+        'remaining_7am': oneshot_cutover.pending_count(db, hour=7),
         'days_left': oneshot_cutover.days_until_deadline(),
         'quota': oneshot_cutover.daily_quota(db),
         'deadline': oneshot_cutover.FLEET_DEADLINE.isoformat(),
@@ -23601,7 +23620,14 @@ group is {payload['quota']}). You get a plain email each day.</p>
 <div><b>{counts['pending']}</b> not checked</div>
 <div><b>{counts['parked']}</b> parked</div>
 </div>
+<p class="note">{payload['remaining_7am']} families still on the old 7am letter.
+A family only moves if the new letter keeps every still-true kid item.</p>
 <p class="note">
+<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;hour=7">preview 7am families</a>
+ ·
+<a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;hour=7&amp;execute=1">
+check 7am families and move the ones that pass</a>
+ ·
 <a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1">preview next group</a>
  ·
 <a href="/admin/oneshot-cutover?key={key_q}&amp;wave=1&amp;execute=1">
