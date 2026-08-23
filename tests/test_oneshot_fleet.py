@@ -655,6 +655,39 @@ def test_wave_skips_already_live_allowlist(temp_db, monkeypatch):
     assert 'wait@example.com' in emails
 
 
+def test_local_digest_hour_defaults_and_parses():
+    assert oneshot_cutover.local_digest_hour({}) == 7
+    assert oneshot_cutover.local_digest_hour({'digest_time': '07:00'}) == 7
+    assert oneshot_cutover.local_digest_hour(
+        {'digest_time': '07:00,19:00'}) == 7
+    assert oneshot_cutover.local_digest_hour({'digest_time': '19:00'}) == 19
+    assert oneshot_cutover.local_digest_hour({'digest_time': 'nope'}) == 7
+    assert oneshot_cutover.parse_digest_hour('7') == 7
+    assert oneshot_cutover.parse_digest_hour('19') == 19
+    assert oneshot_cutover.parse_digest_hour('') is None
+    assert oneshot_cutover.parse_digest_hour('99') is None
+    assert oneshot_cutover.parse_digest_hour('am') is None
+
+
+def test_plan_wave_hour_7_skips_evening_families(temp_db, monkeypatch):
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    morning = temp_db.create_user('seven@example.com', 'g-7', 'Seven')
+    evening = temp_db.create_user('sevenpm@example.com', 'g-19', 'Eve')
+    _mark_sent(temp_db, morning)
+    _mark_sent(temp_db, evening)
+    temp_db.update_user(evening, digest_time='19:00')
+    seven = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10, hour=7)]
+    assert 'seven@example.com' in seven
+    assert 'sevenpm@example.com' not in seven
+    both = [p['email'] for p in oneshot_cutover.plan_wave(
+        temp_db, limit=10)]
+    assert 'seven@example.com' in both
+    assert 'sevenpm@example.com' in both
+    assert oneshot_cutover.pending_count(temp_db, hour=7) == 1
+    assert oneshot_cutover.pending_count(temp_db) == 2
+
+
 def test_board_counts(temp_db, monkeypatch):
     monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
     uid = temp_db.create_user('ready@example.com', 'g-r', 'Ready')
@@ -697,6 +730,8 @@ def test_admin_cutover_route_registered():
     assert 'graded=_dual.get(\'oneshot_result\')' in main_src
     assert 'clamp_admin_wave_limit' in src
     assert 'retry_fails' in src
+    assert 'hour=7' in src
+    assert 'remaining_7am' in src
 
 
 def test_named_extra_makes_2_0_better():
