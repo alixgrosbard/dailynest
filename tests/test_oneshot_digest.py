@@ -547,6 +547,88 @@ def test_preview_memory_1_uses_engine_not_hour0(client, temp_db, monkeypatch):
     assert called.get('persist') is False
 
 
+def test_preview_bg_1_needs_memory(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    temp_db.create_user('one@example.com', 'g-one-1', 'One Shot')
+    r = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                   '&user=one@example.com&bg=1')
+    assert r.status_code == 400
+    assert 'memory=1' in r.get_json()['error']
+
+
+def test_preview_bg_1_spawns_and_does_not_run_engine_on_request(
+        client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    temp_db.create_user('one@example.com', 'g-one-1', 'One Shot')
+    spawned = {}
+
+    def fake_spawn(uid, email, days=7):
+        spawned['uid'] = uid
+        spawned['email'] = email
+        spawned['days'] = days
+        return None
+
+    monkeypatch.setattr(oneshot_digest, 'spawn_preview', fake_spawn)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest',
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError('engine must not run on the request thread')))
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot',
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError('hour0 must not run')))
+    r = client.get('/admin/oneshot-preview?key=test-admin-key-only'
+                   '&user=one@example.com&memory=1&render=1&bg=1')
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d['status'] == 'started'
+    assert d['persist'] is False
+    assert d['send'] is False
+    assert spawned.get('email') == 'one@example.com'
+    assert spawned.get('days') == 7
+
+
+def test_spawn_preview_saves_html_and_does_not_email(monkeypatch, tmp_path):
+    monkeypatch.setattr(oneshot_digest, 'shadow_artifact_dir',
+                        lambda: str(tmp_path))
+    called = {}
+
+    def fake_engine(*a, **kw):
+        called['persist'] = kw.get('persist')
+        return {
+            'summary': 'x', 'events': [], 'action_items': [],
+            '_email_count': 1, '_model': 't',
+        }
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', fake_engine)
+    monkeypatch.setattr(
+        oneshot_digest, 'render_oneshot_html',
+        lambda *a, **kw: ('<p>Complete Awana form</p>', 't', 'Briefing'))
+
+    class FakeDB:
+        pass
+
+    monkeypatch.setattr('database.Database', lambda: FakeDB())
+    emailed = []
+
+    def no_send(*a, **kw):
+        emailed.append(1)
+        raise AssertionError('preview must not send mail')
+
+    monkeypatch.setattr(oneshot_digest, 'send_shadow_digest', no_send)
+    t = oneshot_digest.spawn_preview(
+        'u1', 'allison.hamilton33@gmail.com', days=7)
+    t.join(3)
+    assert t.is_alive() is False
+    assert called.get('persist') is False
+    files = list(tmp_path.glob('*.html'))
+    assert files
+    body = files[0].read_text()
+    assert 'Complete Awana form' in body
+    assert '2.0 preview' in body
+    assert emailed == []
+
+
 def test_shadow_endpoints_no_key_404(client, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'right-key')
     assert client.get('/admin/oneshot-shadows').status_code == 404

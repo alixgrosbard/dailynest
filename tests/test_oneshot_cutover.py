@@ -1261,6 +1261,11 @@ def test_admin_shadow_routes_exist():
     assert "@app.route('/admin/oneshot-shadows/view')" in src
     assert "@app.route('/admin/oneshot-shadows/run')" in src
     assert 'want_memory' in src
+    assert 'want_bg' in src
+    assert 'spawn_preview' in src
+    oneshot_src = open(os.path.join(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), 'oneshot_digest.py')).read()
+    assert 'def spawn_preview(' in oneshot_src
     main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
     assert 'maybe_spawn_shadow' in main_src
