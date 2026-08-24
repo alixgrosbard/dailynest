@@ -2472,6 +2472,26 @@ JUNK_NEEDLES = (
 )
 
 
+def _leftover_camp_dump_hit(title):
+    """Leftover camp-catalog dumps the model still prints as a to-do.
+
+    Title only. Jess 2026-08-24: weekday Mini/Family/CIT camp rolling
+    signup, and lacrosse "before divisions fill". Samantha: leftover
+    Mini/Family/CIT season-end listing. Not in JUNK_NEEDLES — that
+    list is the frozen eval set. Same kill switch as the junk floor.
+    """
+    t = (title or '').strip().lower()
+    if not t:
+        return None
+    if 'mini camp' in t and 'family camp' in t:
+        return 'mini camp / family camp dump'
+    if 'rolling registration' in t:
+        return 'rolling registration'
+    if 'before divisions fill' in t:
+        return 'before divisions fill'
+    return None
+
+
 def junk_needles_floor_enabled():
     """ONESHOT_JUNK_NEEDLES_FLOOR (unset = ON). Hide the frozen junk
     needles with code, not Grok. Set 0 to restore the previous letter.
@@ -2507,6 +2527,10 @@ def junk_needle_findings(parsed, children=None, needles=None):
                 for k in (title_key, 'description', 'title', 'task')
             ).lower()
             hit = next((n for n in needles if n in blob), None)
+            leftover = False
+            if not hit:
+                hit = _leftover_camp_dump_hit(title)
+                leftover = bool(hit)
             if not hit:
                 continue
             findings.append({
@@ -2516,7 +2540,11 @@ def junk_needle_findings(parsed, children=None, needles=None):
                 'cls': 'junk_needles_floor',
                 'action': 'hide',
                 'severity': 'fixable',
-                'reason': 'frozen junk needle: %s' % hit,
+                'reason': (
+                    'leftover camp dump: %s' % hit
+                    if leftover else
+                    'frozen junk needle: %s' % hit
+                ),
                 'keep': None,
             })
     return findings
