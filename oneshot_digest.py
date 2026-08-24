@@ -2472,6 +2472,63 @@ JUNK_NEEDLES = (
 )
 
 
+# Title-only leftover camp/tournament signup whose own close date is
+# already past. Not in JUNK_NEEDLES — that list is the frozen eval set.
+# Same kill switch as the junk floor. Samantha 2026-08-24: Family Camp
+# Week 3 before registration closes 07/10/2026. Future closes stay.
+_SIGNUP_WORD_RE = re.compile(
+    r'\b(?:register(?:ing|ed|ation)?|enroll(?:ing|ed|ment)?|'
+    r'sign[\s-]?ups?)\b',
+    re.I)
+_CAMP_KIND_RE = re.compile(r'\b(?:camp|tournament)\b', re.I)
+_CLOSES_WORD_RE = re.compile(r'\b(?:closes|closed|closing)\b', re.I)
+_TITLE_SLASH_DATE_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})/(\d{4})\b')
+_TITLE_ISO_DATE_RE = re.compile(r'\b(\d{4}-\d{2}-\d{2})\b')
+
+
+def _parse_title_day(title):
+    """First MM/DD/YYYY in the title, then YYYY-MM-DD. None otherwise."""
+    text = title or ''
+    slash = _TITLE_SLASH_DATE_RE.search(text)
+    if slash:
+        month, day, year = (int(slash.group(1)), int(slash.group(2)),
+                            int(slash.group(3)))
+        try:
+            return datetime(year, month, day).date()
+        except ValueError:
+            pass
+    iso = _TITLE_ISO_DATE_RE.search(text)
+    if iso:
+        return _parse_iso_day(iso.group(1))
+    return None
+
+
+def _leftover_past_close_hit(title, as_of):
+    """Leftover camp register whose printed close date is already past.
+
+    Title only. Needs a signup word, camp/tournament, closes-language,
+    and a parsed date strictly before as_of. No as_of → no hit
+    (fail open). Future closes stay. Past homework without this shape
+    stays.
+    """
+    as_of_day = _parse_iso_day(as_of)
+    if as_of_day is None:
+        return None
+    t = (title or '').strip()
+    if not t:
+        return None
+    if not _SIGNUP_WORD_RE.search(t):
+        return None
+    if not _CAMP_KIND_RE.search(t):
+        return None
+    if not _CLOSES_WORD_RE.search(t):
+        return None
+    close_day = _parse_title_day(t)
+    if close_day is None or close_day >= as_of_day:
+        return None
+    return 'past close %s' % close_day.isoformat()
+
+
 def junk_needles_floor_enabled():
     """ONESHOT_JUNK_NEEDLES_FLOOR (unset = ON). Hide the frozen junk
     needles with code, not Grok. Set 0 to restore the previous letter.
@@ -2481,11 +2538,14 @@ def junk_needles_floor_enabled():
     return raw not in ('0', 'false', 'no', 'off')
 
 
-def junk_needle_findings(parsed, children=None, needles=None):
+def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
     """Hide rows whose text matches a frozen junk needle.
 
     Recoverable (Hidden footer). Never hides a store-floor row. Never
     hides a row whose title names a registered kid. Off = no findings.
+    Title-only leftover camp signups whose close date is already past
+    hide here too (same kill switch). as_of is the letter day; without
+    it the past-close matcher does nothing.
     """
     if not junk_needles_floor_enabled():
         return []
@@ -2507,6 +2567,10 @@ def junk_needle_findings(parsed, children=None, needles=None):
                 for k in (title_key, 'description', 'title', 'task')
             ).lower()
             hit = next((n for n in needles if n in blob), None)
+            leftover = False
+            if not hit:
+                hit = _leftover_past_close_hit(title, as_of)
+                leftover = bool(hit)
             if not hit:
                 continue
             findings.append({
@@ -2516,7 +2580,11 @@ def junk_needle_findings(parsed, children=None, needles=None):
                 'cls': 'junk_needles_floor',
                 'action': 'hide',
                 'severity': 'fixable',
-                'reason': 'frozen junk needle: %s' % hit,
+                'reason': (
+                    'leftover past close: %s' % hit
+                    if leftover else
+                    'frozen junk needle: %s' % hit
+                ),
                 'keep': None,
             })
     return findings
@@ -4299,7 +4367,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += ghost_name_findings(parsed, children, emails)
-            _detected += junk_needle_findings(parsed, children)
+            _detected += junk_needle_findings(
+                parsed, children, as_of=today_iso)
             _detected += exact_duplicate_findings(parsed)
             if _detected:
                 _dcounts = {}
