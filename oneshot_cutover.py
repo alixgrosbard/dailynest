@@ -1779,11 +1779,15 @@ def run_new_user_dual_trial(db, user, emails=None, children=None,
             children = list(db.get_user_children(uid) or [])
         except Exception:
             children = []
-    emails = list(emails or [])
+    pipeline_emails = list(emails or [])
+    emails = pipeline_emails
     if oneshot_result is None:
+        use_may1 = oneshot_digest.first_letter_may1_enabled()
         oneshot_result = oneshot_digest.run_oneshot_digest(
-            db, uid, days=2, client=client, emails=emails,
-            persist=False, check=True, as_of=as_of)
+            db, uid, days=2, client=client,
+            emails=None if use_may1 else pipeline_emails,
+            persist=False, check=True, as_of=as_of,
+            may1_first=use_may1)
     if pipeline_parsed is None:
         try:
             pipeline_parsed = _parse_pipeline_for_trial(

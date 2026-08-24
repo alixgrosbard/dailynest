@@ -42554,16 +42554,17 @@ _KNOWN_FLAGS = (
     #     first-digest reviewer on that briefing (claim
     #     oneshot-first-check:<user>:v1). Admin:
     #     /admin/oneshot-deep-scan?user=EMAIL|all&execute=1
-    #   ONESHOT_FIRST_LETTER_MAY1 — a family's FIRST live 2.0 letter runs
-    #     the May 1 sweep SYNCHRONOUSLY before the brief, so the first
-    #     letter ships with the spring registrations in it instead of a
-    #     2-day slice that catches up tomorrow (founder 2026-08-23:
-    #     "Change the first 2.0 letter so it uses the May 1 gather, then
-    #     send"). Later mornings are an instant no-op via the sweep's
-    #     exactly-once claim; a sweep failure alerts and the letter still
-    #     ships. Default OFF. SUNSET: retire once ON two clean weeks —
-    #     synchronous-first-letter becomes the only path and the
-    #     background-spawn branch deletes.
+    #   ONESHOT_FIRST_LETTER_MAY1 — a family's FIRST live 2.0 letter
+    #     uses the May 1 / 120-day gather as its inbox (chunked brief),
+    #     not a 2-day slice plus a background job for tomorrow
+    #     (founder 2026-08-23/24: "stop using a 2-day inbox slice for
+    #     the first send. Use the May 1 gather."). Daily letters stay
+    #     2-day once the exactly-once claim has fired. If they listed a
+    #     school and that first letter still has no school item, look
+    #     back again (Sept 1, then May 1). Does not flip the fleet or
+    #     turn daily auto-move back on. Default OFF. SUNSET: retire
+    #     once ON two clean weeks — May-1-first-letter becomes the
+    #     only first-send path.
     #   ONESHOT_SHADOW_ENABLED — after a friendly's REAL digest sends (or
     #     when DIGESTS_PAUSED skips that send), generate a 2.0 copy and email
     #     it ONLY to NOTIFY_EMAIL / alixgrosbard. Their pipeline digest is
