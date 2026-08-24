@@ -6323,6 +6323,17 @@ class PostgresDatabase:
                 (send_key,))
             return cursor.fetchone() is not None
 
+    def release_code_test_send(self, send_key: str) -> bool:
+        """Drop a claim so a failed attempt can retry. True if a row went."""
+        if not send_key:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM code_test_sends WHERE send_key = %s",
+                (send_key,))
+            return cursor.rowcount > 0
+
     # ============ RADAR_RUN_SNAPSHOTS / RADAR_COMPARE_RESULTS ============
 
     def _deserialize_radar_run_snapshot(self, row: dict) -> dict:

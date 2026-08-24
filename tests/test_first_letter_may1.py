@@ -348,7 +348,7 @@ def test_lookback_peek_true_false_and_error():
     assert oneshot_digest._lookback_already_claimed(db, '') is False
 
 
-def test_failed_may1_brief_does_not_claim():
+def test_failed_may1_brief_releases_lock():
     db = _cutover_db()
     with patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT]), \
@@ -360,7 +360,10 @@ def test_failed_may1_brief_does_not_claim():
             persist=True, as_of=AS_OF, may1_first=True, check=False)
     assert parsed.get('error')
     assert fetch.called is False
-    db.claim_code_test_send.assert_not_called()
+    key = oneshot_digest.deep_scan_claim_key('u1')
+    db.claim_code_test_send.assert_called_once()
+    assert db.claim_code_test_send.call_args[0][0] == key
+    db.release_code_test_send.assert_called_once_with(key)
 
 
 def test_persist_false_does_not_claim_even_on_success():
@@ -375,9 +378,10 @@ def test_persist_false_does_not_claim_even_on_success():
     assert parsed.get('error') is None
     assert parsed.get('_may1_first') is True
     db.claim_code_test_send.assert_not_called()
+    db.release_code_test_send.assert_not_called()
 
 
-def test_persist_true_claims_after_success():
+def test_persist_true_claims_before_gather_and_keeps_lock():
     db = _cutover_db()
     with patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT, OLD_REG]) as gather, \
@@ -393,7 +397,24 @@ def test_persist_true_claims_after_success():
     db.claim_code_test_send.assert_called_once()
     key = oneshot_digest.deep_scan_claim_key('u1')
     assert db.claim_code_test_send.call_args[0][0] == key
+    db.release_code_test_send.assert_not_called()
     db.add_pending_event.assert_called()
+
+
+def test_lost_may1_lock_stays_two_day():
+    db = _cutover_db()
+    db.has_code_test_send.side_effect = [False, True]
+    db.claim_code_test_send.return_value = False
+    with patch.object(oneshot_digest, 'gather_may1_emails') as gather, \
+         patch.object(oneshot_digest, '_fetch_window_emails',
+                      return_value=[RECENT]) as fetch:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CANNED_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False)
+    assert gather.called is False
+    assert fetch.called is True
+    assert parsed.get('_may1_first') is None
+    db.release_code_test_send.assert_not_called()
 
 
 def test_graded_may1_persist_false_does_not_claim():

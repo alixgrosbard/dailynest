@@ -19065,6 +19065,17 @@ class Database:
                 (send_key,))
             return cur.fetchone() is not None
 
+    def release_code_test_send(self, send_key: str) -> bool:
+        """Drop a claim so a failed attempt can retry. True if a row went."""
+        if not send_key:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM code_test_sends WHERE send_key = ?",
+                (send_key,))
+            return cur.rowcount > 0
+
     # ---- radar_run_snapshots ----
 
     RADAR_SNAPSHOTS_KEEP_PER_USER = 30

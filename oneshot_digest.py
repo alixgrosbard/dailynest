@@ -3526,12 +3526,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
     so the letter that ships is the letter we scored.
     `may1_first=True` (ONESHOT_FIRST_LETTER_MAY1): the first 2.0 letter
     gathers mail back to May 1 (120-day floor) and briefs that, instead
-    of a 2-day slice. The exactly-once claim is written only AFTER a
-    successful persist, so a failed first letter retries May 1 tomorrow
-    instead of getting stuck on a 2-day window with no spring rows.
-    Later mornings peek that claim and stay 2-day. persist=False (shadow
-    / dual trial) never spends the claim. School retry lists are test
-    injects."""
+    of a 2-day slice. A live send (persist=True) takes the lookback lock
+    before gathering so two jobs cannot both persist spring rows, and
+    drops the lock if that letter does not save, so a failed first
+    letter retries May 1 tomorrow. persist=False (shadow / dual trial)
+    never spends the claim. Later mornings peek the claim and stay
+    2-day. School retry lists are test injects."""
+    claimed_this_run = False
+    persisted_ok = False
     try:
         user = db.get_user(user_id)
         if not user:
@@ -3569,10 +3571,25 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails_injected = emails is not None
         gathered_via_may1 = False
         if emails is None:
-            if (may1_first
-                    and not _lookback_already_claimed(db, user_id)):
-                emails = gather_may1_emails(user_id, as_of=today_iso)
-                gathered_via_may1 = True
+            if may1_first and not _lookback_already_claimed(db, user_id):
+                if persist:
+                    if _claim_once(db, deep_scan_claim_key(user_id),
+                                   user_email):
+                        claimed_this_run = True
+                        emails = gather_may1_emails(
+                            user_id, as_of=today_iso)
+                        gathered_via_may1 = True
+                    elif _lookback_already_claimed(db, user_id):
+                        emails = _fetch_window_emails(user_id, days)
+                    else:
+                        # Claim helper failed. Still gather so spring
+                        # mail is not skipped; lock after persist.
+                        emails = gather_may1_emails(
+                            user_id, as_of=today_iso)
+                        gathered_via_may1 = True
+                else:
+                    emails = gather_may1_emails(user_id, as_of=today_iso)
+                    gathered_via_may1 = True
             else:
                 emails = _fetch_window_emails(user_id, days)
             emails = _augment_gathered_emails(emails, children=children)
@@ -3828,7 +3845,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = _copy_back_saved_kid_lines(parsed)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
-            if gathered_via_may1:
+            persisted_ok = True
+            if gathered_via_may1 and not claimed_this_run:
                 _claim_may1_after_persist(db, user_id, user_email)
         else:
             # Shadow / preview: drop flagged rows from the visible lists so
@@ -3862,6 +3880,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         return parsed
     except Exception as e:
         return {'error': f'{type(e).__name__}: {e}'}
+    finally:
+        if claimed_this_run and not persisted_ok:
+            _release_may1_lookback(db, user_id)
 
 
 def _shadow_banner_html(source_email, model=None):
@@ -4431,8 +4452,22 @@ def _lookback_already_claimed(db, user_id):
 
 
 def _claim_may1_after_persist(db, user_id, user_email):
-    """Spend the May 1 lookback only after rows landed in Remember."""
+    """Spend the May 1 lookback after rows landed (fail-open gather path
+    and graded persist)."""
     _claim_once(db, deep_scan_claim_key(user_id), user_email)
+
+
+def _release_may1_lookback(db, user_id):
+    """Drop the lookback lock so a failed first letter can retry. Never raises."""
+    if db is None or not user_id:
+        return
+    try:
+        fn = getattr(db, 'release_code_test_send', None)
+        if not callable(fn):
+            return
+        fn(deep_scan_claim_key(user_id))
+    except Exception as e:
+        print(f'[oneshot] lookback release failed uid={user_id}: {e}')
 
 
 def _hide_flags_from_first_digest_review(parsed, children, today_iso, client,
