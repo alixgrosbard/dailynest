@@ -2668,9 +2668,10 @@ def _titles_near_dup(a, b):
 def exact_duplicate_findings(parsed):
     """Fold extra copies of the same title + kid + day.
 
-    One row stays. The twin goes to Hidden (one tap back). Never
-    folds a store-floor row. Never folds the last remaining copy.
-    Two roster kids with the same headline stay (Carter vs Quinn).
+    One row stays. The twin goes to Hidden (one tap back). Extra
+    stored copies of the same appointment fold too. The last
+    remaining copy never folds. Two roster kids with the same
+    headline stay (Carter vs Quinn).
     """
     findings = []
     for kind, key, title_key, date_key in (
@@ -2707,7 +2708,11 @@ def exact_duplicate_findings(parsed):
             survivor = sorted(members, key=_score, reverse=True)[0]
             keep_title = survivor[2]
             for idx, row, title in members:
-                if idx == survivor[0] or _is_store_floor(row):
+                # Extra copies fold even when they came from the saved
+                # list. Two stored "Confirm Dr. Kalnicki" lines are
+                # still one appointment. The survivor stays; hide is
+                # one tap back. Never fold the last remaining copy.
+                if idx == survivor[0]:
                     continue
                 findings.append({
                     'kind': kind,
@@ -2767,7 +2772,7 @@ def exact_duplicate_findings(parsed):
                 for j in cluster:
                     used.add(j)
                     idx, row, title = members[j]
-                    if j == survivor_j or _is_store_floor(row):
+                    if j == survivor_j:
                         continue
                     findings.append({
                         'kind': kind,
@@ -2780,6 +2785,27 @@ def exact_duplicate_findings(parsed):
                         'keep': keep_title,
                     })
     return findings
+
+
+def _fold_visible_duplicates(parsed, hide_flags, user_id=None,
+                             label='oneshot-dup'):
+    """Fold twins that appeared after the first detect pass.
+
+    Conserve / copy-back can paste a saved homework line next to the
+    model's copy of the same appointment. Run the same folder again
+    so Erica's two Dr. Kalnicki lines become one before send.
+    """
+    extra = exact_duplicate_findings(parsed)
+    if not extra:
+        return hide_flags
+    hide_flags = list(hide_flags or [])
+    hide_flags.extend(extra)
+    act = [f for f in extra if f.get('action') == 'fold']
+    if act:
+        applied = apply_check_actions(parsed, act)
+        if applied and user_id is not None:
+            print(f'[{label}] uid={user_id} applied={applied}')
+    return hide_flags
 
 
 def run_check(parsed, children, today_iso, client, model, user_id=None,
@@ -2989,9 +3015,10 @@ def apply_check_actions(parsed, flags):
                     row[key] = None
             row['_check_undated'] = flag.get('reason') or 'date not supported'
         elif action == 'fold':
-            if _is_store_floor(row):
-                print('[check-rubric] fold skipped — store floor')
-                continue
+            # Extra stored copies of the same appointment may fold.
+            # Hide still skips store-floor so a unique saved to-do
+            # cannot vanish. Fold only hides a twin while a copy
+            # remains (`_survivor_exists`).
             # The flagged row is the TWIN; `keep` names the survivor. The
             # twin routes to the Hidden footer through the normal hide
             # path, so a fold is recoverable, never a silent drop.
@@ -4351,6 +4378,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         if persist:
             parsed = _copy_back_saved_kid_lines(parsed)
+            hide_flags = _fold_visible_duplicates(
+                parsed, hide_flags, user_id=user_id,
+                label='oneshot-dup')
+            parsed['_check_flags'] = hide_flags
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
             persisted_ok = True
@@ -4377,6 +4408,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 flags=hide_flags)
             parsed = _cap_action_items(parsed)
             parsed = _copy_back_saved_kid_lines(parsed)
+            hide_flags = _fold_visible_duplicates(
+                parsed, hide_flags, user_id=user_id,
+                label='oneshot-dup')
+            parsed['_check_flags'] = hide_flags
+            if hide_flags:
+                parsed['events'] = [
+                    e for e in (parsed.get('events') or [])
+                    if not _row_is_hidden(e, 'event', hide_flags)]
+                parsed['action_items'] = [
+                    a for a in (parsed.get('action_items') or [])
+                    if not _row_is_hidden(a, 'action', hide_flags)]
             parsed = _stub_render_urls(parsed)
 
         # After persist so conserved rows keep their stored IDs (a title
