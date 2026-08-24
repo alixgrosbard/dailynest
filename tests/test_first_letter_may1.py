@@ -199,7 +199,6 @@ def test_listed_school_and_letter_has_school_item():
 
 def test_may1_first_does_not_fetch_two_day_window():
     db = _cutover_db()
-    db.claim_code_test_send.return_value = True
     with patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
          patch.object(oneshot_digest, 'gather_may1_emails',
                       return_value=[RECENT, OLD_REG]) as gather:
@@ -213,11 +212,12 @@ def test_may1_first_does_not_fetch_two_day_window():
     assert parsed.get('error') is None
     titles = [e.get('title') for e in (parsed.get('events') or [])]
     assert any('Gymnastics' in (t or '') for t in titles)
+    db.claim_code_test_send.assert_not_called()
 
 
 def test_already_claimed_stays_two_day():
     db = _cutover_db()
-    db.claim_code_test_send.return_value = False
+    db.has_code_test_send.return_value = True
     with patch.object(oneshot_digest, '_fetch_window_emails',
                       return_value=[RECENT]) as fetch, \
          patch.object(oneshot_digest, 'gather_may1_emails') as gather:
@@ -227,6 +227,7 @@ def test_already_claimed_stays_two_day():
     assert gather.called is False
     assert fetch.called is True
     assert parsed.get('_may1_first') is None
+    db.claim_code_test_send.assert_not_called()
 
 
 def test_injected_emails_skip_gmail_on_first_letter():
@@ -330,3 +331,88 @@ def test_dual_trial_uses_may1_when_flag_on(monkeypatch):
         as_of=AS_OF)
     assert captured.get('may1_first') is True
     assert captured.get('emails') is None
+    assert captured.get('persist') is False
+
+
+def test_lookback_peek_true_false_and_error():
+    db = MagicMock()
+    db.has_code_test_send.return_value = True
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is True
+    db.has_code_test_send.return_value = False
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is False
+    db.has_code_test_send.return_value = MagicMock()
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is False
+    db.has_code_test_send.side_effect = RuntimeError('db down')
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is False
+    assert oneshot_digest._lookback_already_claimed(None, 'u1') is False
+    assert oneshot_digest._lookback_already_claimed(db, '') is False
+
+
+def test_failed_may1_brief_does_not_claim():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT]), \
+         patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
+         patch.object(oneshot_digest, '_brief_gathered',
+                      return_value=None):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False)
+    assert parsed.get('error')
+    assert fetch.called is False
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_persist_false_does_not_claim_even_on_success():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT, OLD_REG]), \
+         patch.object(oneshot_digest, '_fetch_window_emails'):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=False, as_of=AS_OF, may1_first=True, check=False,
+            school_retry_emails=[], school_retry_may1_emails=[])
+    assert parsed.get('error') is None
+    assert parsed.get('_may1_first') is True
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_persist_true_claims_after_success():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT, OLD_REG]) as gather, \
+         patch.object(oneshot_digest, '_fetch_window_emails') as fetch:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False,
+            school_retry_emails=[], school_retry_may1_emails=[])
+    assert parsed.get('error') is None
+    assert parsed.get('_may1_first') is True
+    assert gather.called
+    assert fetch.called is False
+    db.claim_code_test_send.assert_called_once()
+    key = oneshot_digest.deep_scan_claim_key('u1')
+    assert db.claim_code_test_send.call_args[0][0] == key
+    db.add_pending_event.assert_called()
+
+
+def test_graded_may1_persist_false_does_not_claim():
+    db = _cutover_db()
+    graded = dict(PARSED)
+    graded['_may1_first'] = True
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=False, parsed=graded, check=False)
+    assert parsed.get('error') is None
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_graded_may1_letter_claims_after_persist():
+    db = _cutover_db()
+    graded = dict(PARSED)
+    graded['_may1_first'] = True
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, parsed=graded, check=False)
+    assert parsed.get('error') is None
+    db.claim_code_test_send.assert_called_once()
+    key = oneshot_digest.deep_scan_claim_key('u1')
+    assert db.claim_code_test_send.call_args[0][0] == key

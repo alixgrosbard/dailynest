@@ -19054,6 +19054,17 @@ class Database:
                 "VALUES (?, ?)", (send_key, email))
             return cur.rowcount == 1
 
+    def has_code_test_send(self, send_key: str) -> bool:
+        """Peek whether send_key was already claimed. Does not insert."""
+        if not send_key:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT 1 FROM code_test_sends WHERE send_key = ? LIMIT 1",
+                (send_key,))
+            return cur.fetchone() is not None
+
     # ---- radar_run_snapshots ----
 
     RADAR_SNAPSHOTS_KEEP_PER_USER = 30

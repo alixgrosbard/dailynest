@@ -3526,8 +3526,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
     so the letter that ships is the letter we scored.
     `may1_first=True` (ONESHOT_FIRST_LETTER_MAY1): the first 2.0 letter
     gathers mail back to May 1 (120-day floor) and briefs that, instead
-    of a 2-day slice. Later mornings lose the claim and stay 2-day.
-    School retry lists are test injects."""
+    of a 2-day slice. The exactly-once claim is written only AFTER a
+    successful persist, so a failed first letter retries May 1 tomorrow
+    instead of getting stuck on a 2-day window with no spring rows.
+    Later mornings peek that claim and stay 2-day. persist=False (shadow
+    / dual trial) never spends the claim. School retry lists are test
+    injects."""
     try:
         user = db.get_user(user_id)
         if not user:
@@ -3546,6 +3550,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if persist:
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
+                if parsed.get('_may1_first'):
+                    _claim_may1_after_persist(db, user_id, user_email)
             else:
                 parsed = _stub_render_urls(parsed)
             parsed = _apply_oneshot_attribution_fixes(
@@ -3563,8 +3569,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails_injected = emails is not None
         gathered_via_may1 = False
         if emails is None:
-            if may1_first and _claim_once(
-                    db, deep_scan_claim_key(user_id), user_email):
+            if (may1_first
+                    and not _lookback_already_claimed(db, user_id)):
                 emails = gather_may1_emails(user_id, as_of=today_iso)
                 gathered_via_may1 = True
             else:
@@ -3822,6 +3828,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = _copy_back_saved_kid_lines(parsed)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
+            if gathered_via_may1:
+                _claim_may1_after_persist(db, user_id, user_email)
         else:
             # Shadow / preview: drop flagged rows from the visible lists so
             # the founder sees what a live 2.0 send would have shown. No DB
@@ -4399,6 +4407,32 @@ def _claim_once(db, key, email):
     except Exception as e:
         print(f'[oneshot] claim failed (skip): {key}: {e}')
         return False
+
+
+def _lookback_already_claimed(db, user_id):
+    """Peek whether this family already spent the May 1 lookback.
+    Missing helper / error / anything other than a real True = not
+    claimed, so we retry the gather. MagicMock tests without a stub
+    must not count as claimed."""
+    if db is None or not user_id:
+        return False
+    try:
+        fn = getattr(db, 'has_code_test_send', None)
+    except Exception:
+        return False
+    if not callable(fn):
+        return False
+    try:
+        result = fn(deep_scan_claim_key(user_id))
+    except Exception as e:
+        print(f'[oneshot] lookback peek failed uid={user_id}: {e}')
+        return False
+    return result is True
+
+
+def _claim_may1_after_persist(db, user_id, user_email):
+    """Spend the May 1 lookback only after rows landed in Remember."""
+    _claim_once(db, deep_scan_claim_key(user_id), user_email)
 
 
 def _hide_flags_from_first_digest_review(parsed, children, today_iso, client,

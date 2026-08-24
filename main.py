@@ -655,11 +655,15 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     # May 1 first letter. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST
     # 2.0 letter gathers mail back to May 1 (120-day floor) and briefs
     # THAT — the lookback is in the letter, not a background job for
-    # tomorrow. The exactly-once claim makes every later morning a
-    # 2-day send (Remember already holds the spring rows). OFF: 2-day
-    # brief + background spawn, byte-identical. Graded new-user letters
-    # were already built (dual trial uses the same May 1 gather when
-    # the flag is on); do not rebuild them on a 2-day slice.
+    # tomorrow. The exactly-once claim is written AFTER that letter
+    # persists, so a failed first brief retries May 1 tomorrow instead
+    # of getting stuck on a 2-day window with no spring rows. Later
+    # mornings peek the claim and stay 2-day. OFF: 2-day brief +
+    # background spawn, byte-identical. Graded new-user letters were
+    # already built (dual trial uses the same May 1 gather when the
+    # flag is on); do not rebuild them on a 2-day slice. Dual-trial
+    # persist=False never spends the claim; the live persist of that
+    # graded letter does.
     may1_first = (
         graded is None and oneshot_digest.first_letter_may1_enabled())
     try:

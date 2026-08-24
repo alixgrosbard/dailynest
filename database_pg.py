@@ -6312,6 +6312,17 @@ class PostgresDatabase:
                 (send_key, email))
             return cursor.rowcount == 1
 
+    def has_code_test_send(self, send_key: str) -> bool:
+        """Peek whether send_key was already claimed. Does not insert."""
+        if not send_key:
+            return False
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM code_test_sends WHERE send_key = %s LIMIT 1",
+                (send_key,))
+            return cursor.fetchone() is not None
+
     # ============ RADAR_RUN_SNAPSHOTS / RADAR_COMPARE_RESULTS ============
 
     def _deserialize_radar_run_snapshot(self, row: dict) -> dict:
