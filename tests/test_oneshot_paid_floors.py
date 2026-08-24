@@ -181,6 +181,44 @@ def test_recover_empire_does_not_duplicate_existing_event():
     assert len(balls) == 1
 
 
+def test_recover_thursday_ballet_without_inventing_a_date():
+    emails = [{
+        'gmail_id': 'ballet-thursday-1',
+        'sender': 'studio@balletnyc.org',
+        'subject': 'Re: Lucie Thursday class',
+        'body': (
+            "Hi Alix, Lucie is more than welcome to remain in the Thursday "
+            "ballet class. We'll send the fall calendar next week."
+        ),
+    }]
+    parsed = oneshot_digest._normalize_parsed(
+        {'events': [], 'action_items': []}, cmp.ALIX_KIDS)
+    out = oneshot_digest.recover_standing_class_events(
+        parsed, emails, cmp.ALIX_KIDS)
+    dances = [e for e in out['events']
+              if 'ballet' in (e.get('title') or '').lower()]
+    assert len(dances) == 1
+    assert dances[0]['child'] == 'Lucie'
+    assert dances[0]['date'] is None
+    assert 'thursday' in (dances[0]['title'] or '').lower()
+
+
+def test_recover_skips_pta_wednesday_class_with_no_activity():
+    emails = [{
+        'sender': 'pta@ecfs.org',
+        'subject': 'Wednesday class parents',
+        'body': (
+            "Please remain after Wednesday class for a short PTA meeting "
+            "in the cafeteria. Jack's teacher will be there."
+        ),
+    }]
+    parsed = oneshot_digest._normalize_parsed(
+        {'events': [], 'action_items': []}, cmp.ALIX_KIDS)
+    out = oneshot_digest.recover_standing_class_events(
+        parsed, emails, cmp.ALIX_KIDS)
+    assert out['events'] == []
+
+
 def test_recover_skips_empire_last_chance_blast():
     emails = [{
         'sender': 'newyorkempirebaseball.mailer@leagueapps.com',

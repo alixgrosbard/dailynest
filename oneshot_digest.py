@@ -1223,26 +1223,68 @@ def _roster_names_in_text(text, children):
     return found
 
 
-_STANDING_WEDNESDAY_CLASS_RE = re.compile(
-    r'\b(?:remain|staying|stay)\b.{0,120}\bwednesday\b.{0,60}\bclass\b'
+_WEEKDAYS = (
+    'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+)
+_WEEKDAY_ALT = '|'.join(_WEEKDAYS)
+# Confirmed they stay in a named weekday class. Last-chance signup
+# blasts do not match this shape.
+_STANDING_CLASS_RE = re.compile(
+    r'\b(?:remain|staying|stay)\b.{0,120}\b(' + _WEEKDAY_ALT + r')\b'
+    r'.{0,80}\b(?:class|lesson|practice)\b'
     r'|'
-    r'\bwednesday\b.{0,60}\bclass\b.{0,120}\b(?:remain|staying|stay)\b',
+    r'\b(' + _WEEKDAY_ALT + r')\b.{0,80}\b(?:class|lesson|practice)\b'
+    r'.{0,120}\b(?:remain|staying|stay)\b',
     re.I | re.DOTALL,
 )
+_STANDING_WEDNESDAY_CLASS_RE = _STANDING_CLASS_RE
+_ACTIVITY_WORDS = (
+    'empire', 'baseball', 'softball', 'soccer', 'basketball', 'tennis',
+    'swimming', 'ballet', 'dance', 'piano', 'violin', 'guitar',
+    'karate', 'judo', 'taekwondo', 'gymnastics', 'hockey', 'lacrosse',
+    'football', 'cheer', 'theater', 'theatre', 'choir', 'yoga', 'coding',
+    'chess', 'music', 'voice', 'drama', 'skating',
+)
+_SIGNUP_BLAST_RE = re.compile(
+    r'last[- ]chance to (?:sign[- ]?up|register)|sign[- ]up now|register now',
+    re.I,
+)
+
+
+def _weekday_in(text):
+    low = (text or '').lower()
+    for day in _WEEKDAYS:
+        if re.search(r'\b' + day + r'\b', low):
+            return day
+    return ''
+
+
+def _activity_in(text):
+    low = (text or '').lower()
+    for word in _ACTIVITY_WORDS:
+        if re.search(r'\b' + re.escape(word) + r'\b', low):
+            return word
+    return ''
+
+
+def _weekday_label(day):
+    return (day[:1].upper() + day[1:]) if day else ''
 
 
 def recover_standing_class_events(parsed, emails, children):
     """Keep a confirmed weekly class the brief skipped. Never invents a date.
 
     Anchor: Jack stays in Wednesday Empire baseball after school; weekends
-    canceled; pickup from Ethical Culture. The email names no first session,
-    so the row is undated (Ongoing in HTML). A last-chance signup blast is
-    not this shape.
+    canceled; pickup from Ethical Culture. Same shape on any weekday
+    (Lucie remaining in Thursday ballet). The email names no first
+    session, so the row is undated (Ongoing in HTML). A last-chance
+    signup blast is not this shape. A PTA "remain after Wednesday
+    class" note with no activity is not either.
     """
     parsed = parsed or {}
     events = list(parsed.get('events') or [])
 
-    def _event_covers_class(ev, child):
+    def _event_covers_class(ev, child, weekday, activity):
         if not isinstance(ev, dict):
             return False
         if _normalize_child(ev.get('child'), children) != child:
@@ -1251,7 +1293,7 @@ def recover_standing_class_events(parsed, emails, children):
             '%s %s' % (ev.get('title') or '', ev.get('description') or ''))
         if len(toks & {'empire', 'baseball'}) >= 2:
             return True
-        if 'baseball' in toks and 'wednesday' in toks:
+        if activity and activity in toks and weekday and weekday in toks:
             return True
         return False
 
@@ -1260,25 +1302,36 @@ def recover_standing_class_events(parsed, emails, children):
             continue
         blob = '%s %s %s' % (
             em.get('sender') or '', em.get('subject') or '', em.get('body') or '')
-        if not _STANDING_WEDNESDAY_CLASS_RE.search(blob):
+        m = _STANDING_CLASS_RE.search(blob)
+        if not m:
             continue
         low = blob.lower()
-        if 'empire' not in low and 'baseball' not in low:
+        if _SIGNUP_BLAST_RE.search(blob):
+            continue
+        if any(n in low for n in JUNK_NEEDLES):
+            continue
+        weekday = _weekday_in(m.group(0)) or _weekday_in(blob)
+        activity = _activity_in(blob)
+        if not weekday or not activity:
             continue
         kids = _roster_names_in_text(blob, children)
         if len(kids) != 1:
             continue
         child = kids[0]
-        if any(_event_covers_class(ev, child) for ev in events):
+        if any(_event_covers_class(ev, child, weekday, activity)
+               for ev in events):
             continue
         loc = ''
         if re.search(r'ethical culture', blob, re.I):
             loc = 'Ethical Culture Fieldston School'
-        title = ('NY Empire: Wednesday after-school baseball'
-                 if 'empire' in low
-                 else '%s: Wednesday after-school baseball' % child)
-        m = _STANDING_WEDNESDAY_CLASS_RE.search(blob)
-        snippet = ' '.join((m.group(0) if m else '').split())
+        day_label = _weekday_label(weekday)
+        if 'empire' in low:
+            title = 'NY Empire: %s after-school baseball' % day_label
+        elif activity == 'baseball':
+            title = '%s: %s after-school baseball' % (child, day_label)
+        else:
+            title = '%s: %s %s class' % (child, day_label, activity)
+        snippet = ' '.join(m.group(0).split())
         events.append({
             'title': _shorten_oneshot_line(title),
             'date': None,
