@@ -1360,6 +1360,14 @@ def test_shorten_oneshot_line_cuts_run_on_at_a_break():
     assert 'upload the physical' not in short
 
 
+def test_shorten_oneshot_line_drops_a_dangling_and_under_the_limit():
+    title = 'Register Della for Manhasset Booster Club camp today and'
+    assert oneshot_digest._shorten_oneshot_line(title) == (
+        'Register Della for Manhasset Booster Club camp today')
+    assert oneshot_digest._shorten_oneshot_line(
+        'Hide and seek at the park') == 'Hide and seek at the park'
+
+
 def test_shorten_oneshot_line_drops_a_dangling_to():
     title = (
         'Schedule back-to-school physicals and submit any required '

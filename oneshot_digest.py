@@ -911,11 +911,31 @@ _DANGLING_ENDS = (
 )
 
 
+def _strip_dangling_end(text):
+    """Drop a leftover 'and' / 'to' / 'for' hanging off the end.
+
+    Live 2026-08-24: Jenna's letter showed 'Register Della for Manhasset
+    Booster Club camp today and'. The cut-to-90 path already stripped
+    these; a short model line never went through that cut.
+    """
+    t = ' '.join((text or '').split()).rstrip(' ,;')
+    if not t:
+        return t
+    low = t.lower()
+    for dangle in _DANGLING_ENDS:
+        if low.endswith(dangle):
+            trimmed = t[:len(t) - len(dangle)].rstrip(' ,;')
+            if trimmed:
+                return trimmed
+            break
+    return t
+
+
 def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
     t = ' '.join((text or '').split())
     if len(t) <= int(limit):
-        return t
+        return _strip_dangling_end(t)
     cut = t[:int(limit)]
     picked = None
     for sep in (', ', '; ', ' (', ' and ', ' — ', ' - ', ' '):
@@ -925,12 +945,7 @@ def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
             break
     if picked is None:
         picked = cut.rstrip()
-    low = picked.lower()
-    for dangle in _DANGLING_ENDS:
-        if low.endswith(dangle):
-            picked = picked[:len(picked) - len(dangle)].rstrip(' ,;')
-            break
-    return picked
+    return _strip_dangling_end(picked)
 
 
 def _is_weak_todo(task):
@@ -3551,7 +3566,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             pa = 1
         # Dated homework keeps the saved wording so the cutover check
         # can still see it. Undated to-dos stay short for the 7am list.
-        shown = task if deadline else _shorten_oneshot_line(task)
+        shown = _strip_dangling_end(
+            task if deadline else _shorten_oneshot_line(task))
         actions.append({
             'task': shown,
             'deadline': deadline,
