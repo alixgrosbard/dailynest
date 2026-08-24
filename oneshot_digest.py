@@ -2626,6 +2626,45 @@ def _dup_title_key(title):
     return ' '.join(t.split())
 
 
+_TITLE_CLOCK_RE = re.compile(
+    r'\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b', re.I)
+
+
+def _title_clock_key(title):
+    """'2:45 PM' → '14:45'. Empty when the title names no clock.
+
+    Near-dup fold groups on this so two therapy slots the same day
+    at different times stay two rows."""
+    m = _TITLE_CLOCK_RE.search(title or '')
+    if not m:
+        return ''
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    ap = (m.group(3) or '').lower()
+    if ap == 'pm' and hour != 12:
+        hour += 12
+    if ap == 'am' and hour == 12:
+        hour = 0
+    return '%02d:%02d' % (hour, minute)
+
+
+def _titles_near_dup(a, b):
+    """Same appointment, different wording.
+
+    Allison 2026-08-24: 'therapy sessions with Karinna, Thursdays at
+    2:45 PM (fall)' next to 'Therapy with Karinna · 2:45 pm'. Shared
+    tokens must cover most of the shorter title, and at least two
+    real words, so 'Register for camp A' does not eat 'Register for
+    camp B'."""
+    ta, tb = _significant_tokens(a), _significant_tokens(b)
+    if not ta or not tb:
+        return False
+    shared = ta & tb
+    if len(shared) < 2:
+        return False
+    return len(shared) / float(min(len(ta), len(tb))) >= 0.8
+
+
 def exact_duplicate_findings(parsed):
     """Fold extra copies of the same title + kid + day.
 
@@ -2680,6 +2719,66 @@ def exact_duplicate_findings(parsed):
                     'reason': 'same title, kid, and date as another row',
                     'keep': keep_title,
                 })
+        claimed = {f['idx'] for f in findings if f.get('kind') == kind}
+        buckets = {}
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict) or idx in claimed:
+                continue
+            if _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            if len(_dup_title_key(title)) < 6:
+                continue
+            child = (row.get('child') or '').strip().lower()
+            if child in _GHOST_GENERIC:
+                child = ''
+            else:
+                child = (child.split() or [''])[0]
+            day = str(row.get(date_key) or '')[:10]
+            clock = _title_clock_key(title)
+            buckets.setdefault((child, day, clock), []).append(
+                (idx, row, title))
+        for _ident, members in buckets.items():
+            if len(members) < 2:
+                continue
+            used = set()
+            for i, (idx, row, title) in enumerate(members):
+                if i in used:
+                    continue
+                cluster = [i]
+                for j in range(i + 1, len(members)):
+                    if j in used:
+                        continue
+                    if _titles_near_dup(title, members[j][2]):
+                        cluster.append(j)
+                if len(cluster) < 2:
+                    continue
+                scored = sorted(
+                    cluster,
+                    key=lambda j: (
+                        1 if _is_store_floor(members[j][1]) else 0,
+                        len((members[j][1].get('description') or '').strip()),
+                        len(members[j][2]),
+                    ),
+                    reverse=True,
+                )
+                survivor_j = scored[0]
+                keep_title = members[survivor_j][2]
+                for j in cluster:
+                    used.add(j)
+                    idx, row, title = members[j]
+                    if j == survivor_j or _is_store_floor(row):
+                        continue
+                    findings.append({
+                        'kind': kind,
+                        'idx': idx,
+                        'title': title,
+                        'cls': 'exact_duplicate',
+                        'action': 'fold',
+                        'severity': 'fixable',
+                        'reason': 'same kid, day, and time as another row',
+                        'keep': keep_title,
+                    })
     return findings
 
 
