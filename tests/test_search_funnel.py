@@ -254,15 +254,19 @@ class TestAdLandings:
         """
         html = _body(client.get('/class-chat', headers={'User-Agent': CHROME}))
         assert 'Capture from anywhere' in html
-        assert "Screenshot it." in html
-        assert "It lands in tomorrow's digest." in html
+        # Hero: clever snap-and-remembered, not digest jargon.
+        assert "Snap it." in html
+        assert "Consider it remembered." in html
+        assert "tomorrow's digest" not in html
         assert 'class WhatsApp' in html
         assert "flyer taped to the door" in html
         assert "another parent's text" in html
         assert 'A flyer taped to the door' in html
         assert 'The class WhatsApp' in html
-        assert 'We text you first.' in html
-        assert 'You send us the rest.' in html
+        # Night-before text is a SECONDARY feature, framed as super-important only.
+        assert "you can't miss," in html
+        assert 'super important' in html
+        assert 'one short email' in html.lower()
         assert 'Got it. Added: Return Ethan&#39;s library books Fri Aug 7.' in html \
             or "Got it. Added: Return Ethan's library books Fri Aug 7." in html
         assert 'Reminder: early pick up tomorrow for Ethan' in html
