@@ -2567,6 +2567,92 @@ def weekday_mismatch_findings(parsed, today_iso=None):
     return findings
 
 
+# Camp-week session labels at the start of a title ("Week 11 Session
+# Start, Super Robotics Carnival...", NORY style). Anchored on purpose:
+# "Register for Week 2 by Sep 9" is a registration ask, not a session
+# label, and must not participate.
+_CAMP_WEEK_LABEL_RE = re.compile(r'^\s*week\s+(\d{1,2})\b', re.IGNORECASE)
+_CAMP_WEEK_STOP_TOKENS = frozenset({
+    'week', 'session', 'start', 'starts', 'end', 'ends', 'camp',
+})
+
+
+def camp_week_stale_enabled():
+    """ONESHOT_CAMP_WEEK_STALE (unset = ON). Undate a camp-week row the
+    model dragged forward into a later week. Set 0 to restore the
+    previous letter. SUNSET: delete once a non-Grok checker may edit
+    dates, or keep as a kill switch."""
+    raw = (os.environ.get('ONESHOT_CAMP_WEEK_STALE') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def camp_week_stale_findings(parsed):
+    """Two same-program rows whose titles are camp-week session labels
+    ("Week 11 Session Start...", "Week 12 End...") dated into the SAME
+    calendar week claiming DIFFERENT camp weeks. One calendar week
+    cannot be two camp weeks, so the smaller week number is the stale
+    one the model dragged forward (Julie's live letter 2026-08-24:
+    "Week 11 Session Start" pinned to Monday while the same letter put
+    "Week 12 End" that Thursday — week 11 ended the prior Friday).
+
+    Action is UNDATE: keep the row, drop the date (renders Ongoing).
+    Both rows must share a significant program token beyond the week
+    phrase, so two different camps with independent numbering cannot
+    cross-trigger. Store-floor rows are skipped. Off = no findings.
+    """
+    if not camp_week_stale_enabled():
+        return []
+    labelled = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            m = _CAMP_WEEK_LABEL_RE.match(title)
+            if not m:
+                continue
+            day = _parse_iso_day(row.get(date_key) or row.get('start_time'))
+            if day is None:
+                continue
+            toks = {t for t in _significant_tokens(title)
+                    if t not in _CAMP_WEEK_STOP_TOKENS
+                    and not t.isdigit()}
+            labelled.append({
+                'kind': kind, 'idx': idx, 'title': title,
+                'week': int(m.group(1)), 'day': day,
+                'cal_week': day.isocalendar()[:2], 'toks': toks,
+            })
+    findings = []
+    flagged = set()
+    for a in labelled:
+        for b in labelled:
+            if a is b or (a['kind'], a['idx']) in flagged:
+                continue
+            if a['week'] >= b['week']:
+                continue
+            if a['cal_week'] != b['cal_week']:
+                continue
+            if not (a['toks'] & b['toks']):
+                continue
+            flagged.add((a['kind'], a['idx']))
+            findings.append({
+                'kind': a['kind'],
+                'idx': a['idx'],
+                'title': a['title'],
+                'cls': 'camp_week_stale',
+                'action': 'undate',
+                'severity': 'fixable',
+                'reason': 'week %d row dated into the same calendar week '
+                          'as a week %d row (%s)' % (
+                              a['week'], b['week'], b['day'].isoformat()),
+                'keep': None,
+            })
+            break
+    return findings
+
+
 _GHOST_GENERIC = frozenset({
     '', 'family', 'unknown', 'both', 'all', 'none', 'n/a', 'na',
 })
@@ -4298,6 +4384,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # keeps one copy.
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
+            _detected += camp_week_stale_findings(parsed)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
