@@ -911,9 +911,81 @@ _DANGLING_ENDS = (
 )
 
 
+_FWD_PREFIX_RE = re.compile(r'^(?:(?:fwd|fw|re)\s*:\s*)+', re.I)
+
+# Headlines that are a label, not the homework. The real sentence is
+# already in description (live 2026-08-24: eight families had "Setup
+# steps" over a real form / payment / enrollment line). Promote the
+# description. Never hide. Never invent words.
+_BLOB_TITLES = frozenset({
+    'setup steps',
+    'setup',
+    'first meeting',
+    'docusign setup',
+    'steps',
+})
+
+
+def _strip_fwd_prefix(text):
+    """Drop a leftover Fwd:/Re: on a headline. Does not invent words."""
+    return _FWD_PREFIX_RE.sub('', (text or '').strip()).strip()
+
+
+def _is_blob_title(title):
+    t = _strip_fwd_prefix(title)
+    t = re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
+    return t in _BLOB_TITLES
+
+
+def _promote_blob_title(title, description):
+    """If the headline is a blob, use the description as the headline.
+
+    Returns (title, description, changed). Description is cleared when
+    it would repeat the new headline.
+    """
+    if not _is_blob_title(title):
+        return title, description, False
+    desc = (description or '').strip()
+    if not desc or _is_blob_title(desc):
+        return title, description, False
+    if len(desc.split()) < 3:
+        return title, description, False
+    new_title = _shorten_oneshot_line(desc)
+    if not new_title or _is_blob_title(new_title):
+        return title, description, False
+    new_desc = desc
+    nt = new_title.strip().lower()
+    dl = desc.lower()
+    if dl.startswith(nt[: min(30, len(nt))]) or nt in dl:
+        new_desc = ''
+    return new_title, new_desc, True
+
+
+def _promote_blob_titles(parsed, include_store_floor=True):
+    """Swap blob headlines for the real sentence underneath.
+
+    Store-floor rows skip this until after persist, so a rewrite cannot
+    mint a second to-do (same reason attribution fixes run after persist).
+    """
+    parsed = parsed or {}
+    for key, tkey in (('events', 'title'), ('action_items', 'task')):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            if not include_store_floor and _is_store_floor(row):
+                continue
+            title = (row.get(tkey) or '').strip()
+            desc = (row.get('description') or '').strip()
+            new_t, new_d, changed = _promote_blob_title(title, desc)
+            if changed:
+                row[tkey] = new_t
+                row['description'] = new_d
+    return parsed
+
+
 def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
-    t = ' '.join((text or '').split())
+    t = _strip_fwd_prefix(' '.join((text or '').split()))
     if len(t) <= int(limit):
         return t
     cut = t[:int(limit)]
@@ -1536,7 +1608,7 @@ def _normalize_parsed(data, children):
     }
     _relabel_unique_grade_child(parsed, children)
     _stamp_implied_action_deadlines(parsed)
-    return parsed
+    return _promote_blob_titles(parsed, include_store_floor=False)
 
 
 # --------------------------------------------------------------------------
@@ -4384,6 +4456,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # a second to-do). The briefing HTML reads this mutated parsed.
         parsed = _apply_oneshot_attribution_fixes(
             parsed, children, emails, user_email=user_email)
+        # Blob headlines ("Setup steps") still sit on conserved 1.0
+        # cards. Lift the real sentence now that persist has the IDs.
+        parsed = _promote_blob_titles(parsed, include_store_floor=True)
 
         return parsed
     except Exception as e:
