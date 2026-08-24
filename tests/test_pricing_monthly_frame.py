@@ -136,6 +136,7 @@ TEMPLATE_SURFACES = [
     'templates/family_calendar.html',
     'templates/skylight.html',
     'templates/kids_schedule.html',
+    'templates/class_chat.html',
     'templates/_signup_offer_line.html',
     'templates/switch_maple.html',
     'templates/try.html',
