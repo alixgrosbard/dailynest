@@ -2472,6 +2472,21 @@ JUNK_NEEDLES = (
 )
 
 
+# Leftover optional / leftover-summer ads that the model still prints
+# as a headline. Matched on the TITLE only so a real to-do whose body
+# says "if interested" still shows. Not in JUNK_NEEDLES — that list
+# is the frozen eval set. Same kill switch as the junk floor.
+# Jess / Mary / Julie 2026-08-24: "Register for … if interested".
+# Samantha: "Our Littlest Campers Can Shine With Us All Summer Long".
+LEFTOVER_OPTIONAL_TITLE_NEEDLES = (
+    'if interested',
+    'if you are interested',
+    "if you're interested",
+    'littlest campers',
+    'can shine with us',
+)
+
+
 def junk_needles_floor_enabled():
     """ONESHOT_JUNK_NEEDLES_FLOOR (unset = ON). Hide the frozen junk
     needles with code, not Grok. Set 0 to restore the previous letter.
@@ -2507,6 +2522,15 @@ def junk_needle_findings(parsed, children=None, needles=None):
                 for k in (title_key, 'description', 'title', 'task')
             ).lower()
             hit = next((n for n in needles if n in blob), None)
+            leftover = False
+            if not hit:
+                title_low = title.lower()
+                hit = next(
+                    (n for n in LEFTOVER_OPTIONAL_TITLE_NEEDLES
+                     if n in title_low),
+                    None,
+                )
+                leftover = bool(hit)
             if not hit:
                 continue
             findings.append({
@@ -2516,7 +2540,11 @@ def junk_needle_findings(parsed, children=None, needles=None):
                 'cls': 'junk_needles_floor',
                 'action': 'hide',
                 'severity': 'fixable',
-                'reason': 'frozen junk needle: %s' % hit,
+                'reason': (
+                    'leftover optional title: %s' % hit
+                    if leftover else
+                    'frozen junk needle: %s' % hit
+                ),
                 'keep': None,
             })
     return findings

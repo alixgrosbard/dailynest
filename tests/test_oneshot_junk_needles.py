@@ -117,3 +117,98 @@ def test_hidden_junk_does_not_eat_todo_cap():
     assert "RSVP to Lucie's picnic" in [a['task'] for a in visible]
     hidden = [a for a in out['action_items'] if a.get('_check_hidden')]
     assert len(hidden) == 1
+
+
+def test_if_interested_register_is_hidden():
+    """Jess / Mary / Julie 2026-08-24: leftover camp signup as a to-do."""
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Shine Saturday Camp before Aug 29, 2026 '
+                     'if interested...',
+             'deadline': '2026-08-29'},
+            {'task': 'Register for Beach Soccer Galveston Labor Weekend '
+                     'Tournament (September 5–6) if interested',
+             'deadline': '2026-09-05'},
+            {'task': 'Review NY Rens Basketball program information and '
+                     'register if interested for Allen-Stevenson fall program',
+             'deadline': None},
+            {'task': 'Sign the field-trip form', 'deadline': '2026-08-25'},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert any('Shine Saturday Camp' in t for t in titles)
+    assert any('Beach Soccer' in t for t in titles)
+    assert any('NY Rens' in t for t in titles)
+    assert 'Sign the field-trip form' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 3
+    assert oneshot_digest._row_is_hidden(
+        parsed['action_items'][3], 'action', findings) is False
+
+
+def test_if_interested_that_names_a_kid_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register Jack for Shine Saturday Camp if interested',
+             'deadline': '2026-08-29'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_if_interested_only_in_the_body_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Reply to the soccer coach about fall placement',
+             'deadline': '2026-08-28',
+             'description': 'Email back if interested in the extra slot.'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_store_floor_if_interested_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Shine Saturday Camp if interested',
+             'deadline': '2026-08-29',
+             '_from_store': True},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_littlest_campers_summer_ad_is_hidden():
+    """Samantha 2026-08-24: leftover summer-camp marketing as a headline."""
+    parsed = {
+        'events': [
+            {'title': 'Our Littlest Campers Can Shine With Us All Summer '
+                      'Long in The...',
+             'date': '2026-08-31'},
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert any('Littlest Campers' in t for t in titles)
+    assert 'Picture day' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+
+
+def test_leftover_optional_respects_kill_switch(monkeypatch):
+    monkeypatch.setenv('ONESHOT_JUNK_NEEDLES_FLOOR', '0')
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Shine Saturday Camp if interested',
+             'deadline': '2026-08-29'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
