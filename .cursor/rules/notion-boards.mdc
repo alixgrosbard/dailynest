@@ -9,6 +9,8 @@ Alix reads these boards. If you skip them, she has to reconstruct the session fr
 
 Write the row **when the thing happens**. Do not batch to end-of-session. Do not wait for her to ask. Search first; update an existing row instead of duplicating.
 
+Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). It writes. It does not email her a list.
+
 ## 1. Cursor Tasks — what this session is doing
 
 Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`. Title property is `Name`. Plain English.
