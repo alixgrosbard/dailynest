@@ -2274,16 +2274,17 @@ def check_report_only_enabled():
 
 
 def check_safe_act_enabled():
-    """ONESHOT_CHECK_SAFE_ACT (default OFF, read at call time). While Grok
+    """ONESHOT_CHECK_SAFE_ACT (unset = ON, read at call time). While Grok
     writes the letter, still run the checker and let it FIX a row: blank a
     wrong kid pill, drop a made-up date, fold a true duplicate (the extra
     copy goes to Hidden, recoverable). It can never HIDE a row as junk —
     that is how Grok grading Grok deleted real kid items. Hide/hold
     findings are recorded only. Forces the rubric so every finding has a
-    class; a classless finding is a hide. SUNSET: retire when a non-Grok
-    checker restores the full acting path."""
+    class; a classless finding is a hide. Set 0 to skip the extra Grok
+    call. SUNSET: retire when a non-Grok checker restores the full acting
+    path, or keep as a never-check kill switch."""
     raw = (os.environ.get('ONESHOT_CHECK_SAFE_ACT') or '').strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    return raw not in ('0', 'false', 'no', 'off')
 
 
 # Per-class actions. The action is the point: a flag is NOT a synonym for

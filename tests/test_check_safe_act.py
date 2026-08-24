@@ -1,4 +1,4 @@
-"""ONESHOT_CHECK_SAFE_ACT (default OFF) — Grok's checker may FIX, never HIDE.
+"""ONESHOT_CHECK_SAFE_ACT (unset = ON) — Grok's checker may FIX, never HIDE.
 
 While Grok writes the letter, run the checker anyway. Allowed changes:
   - wrong_kid  → blank the pill (row stays)
@@ -40,11 +40,11 @@ def grok_mode(monkeypatch):
     monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
 
 
-def test_flag_default_off(monkeypatch):
+def test_flag_default_on(monkeypatch):
     monkeypatch.delenv('ONESHOT_CHECK_SAFE_ACT', raising=False)
-    assert oneshot_digest.check_safe_act_enabled() is False
-    monkeypatch.setenv('ONESHOT_CHECK_SAFE_ACT', '1')
     assert oneshot_digest.check_safe_act_enabled() is True
+    monkeypatch.setenv('ONESHOT_CHECK_SAFE_ACT', '0')
+    assert oneshot_digest.check_safe_act_enabled() is False
 
 
 def test_grok_safe_flags_keeps_fixes_drops_hides():
@@ -138,7 +138,7 @@ def test_duplicate_hides_twin_keeps_survivor(grok_mode, monkeypatch):
 
 
 def test_safe_act_off_does_not_call_check(grok_mode, monkeypatch):
-    monkeypatch.delenv('ONESHOT_CHECK_SAFE_ACT', raising=False)
+    monkeypatch.setenv('ONESHOT_CHECK_SAFE_ACT', '0')
     monkeypatch.delenv('ONESHOT_CHECK_REPORT_ONLY', raising=False)
     called = {'n': 0}
 
