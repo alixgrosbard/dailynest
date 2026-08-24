@@ -3169,15 +3169,26 @@ class PostgresDatabase:
                 )
                 if _send_admin_alert is not None:
                     try:
-                        _send_admin_alert(
-                            f"Digest timed out for {email or user_id} (retry also stuck)",
-                            (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
-                             f"and ALSO got stuck in 'running' for over {threshold} minutes. "
-                             f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
-                             f"Investigate Anthropic API hangs, Gmail auth issues, or DB locks."),
+                        from oneshot_digest import failclosed_alerts_enabled
+                        _alert_ok = failclosed_alerts_enabled()
+                    except Exception:
+                        _alert_ok = True
+                    if not _alert_ok:
+                        print(
+                            f"[Watchdog] timeout alert muted for "
+                            f"{email or user_id} (job {job_id})"
                         )
-                    except Exception as e:
-                        print(f"[Watchdog] Alert send failed: {e}")
+                    else:
+                        try:
+                            _send_admin_alert(
+                                f"Digest timed out for {email or user_id} (retry also stuck)",
+                                (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
+                                 f"and ALSO got stuck in 'running' for over {threshold} minutes. "
+                                 f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
+                                 f"Investigate a hung briefing-API call, Gmail auth issues, or DB locks."),
+                            )
+                        except Exception as e:
+                            print(f"[Watchdog] Alert send failed: {e}")
 
         return retries_to_spawn
 

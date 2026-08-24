@@ -2043,6 +2043,45 @@ def model_check_enabled():
     return True
 
 
+def failclosed_alerts_enabled():
+    """ONESHOT_FAILCLOSED_ALERTS (default OFF, read at call time).
+
+    A 2.0 letter that cannot be written still does not send to the family.
+    When this is OFF, the founder does not also get a per-failure email
+    (the Grok timeout still looks like Anthropic because we use that
+    company's library). The morning scoreboard still lists who missed.
+    Set to 1 to restore the alarm. SUNSET: keep as a never-send kill
+    switch, or delete once the scoreboard is the only alarm.
+    """
+    raw = (os.environ.get('ONESHOT_FAILCLOSED_ALERTS') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def scrub_failclosed_error(err):
+    """Drop vendor docs links so a Grok timeout does not look like Anthropic."""
+    text = str(err or '')
+    text = re.sub(r'\s*See https://docs\.anthropic\.com\S*', '', text)
+    return text.strip()
+
+
+def maybe_alert_failclosed(subject, body):
+    """Email the founder about a 2.0 fail-closed, or log-and-skip.
+
+    Default OFF. Returns True only when an email was handed to Resend.
+    """
+    body = scrub_failclosed_error(body)
+    if not failclosed_alerts_enabled():
+        print(f'[oneshot] fail-closed alert muted: {subject}')
+        return False
+    try:
+        from notifications import send_alert_email
+        send_alert_email(subject, body)
+        return True
+    except Exception as e:
+        print(f'[oneshot] founder alert failed: {e}')
+        return False
+
+
 def first_letter_may1_enabled():
     """ONESHOT_FIRST_LETTER_MAY1 (default OFF, read at call time). When ON,
     a family's FIRST live 2.0 letter uses the May 1 / 120-day gather as
@@ -4033,13 +4072,9 @@ def send_shadow_digest(db, user_id, user_email, client=None, emails=None,
         if parsed.get('error'):
             print(f'[oneshot-shadow] fail-closed for {user_email}: '
                   f'{parsed["error"]}')
-            try:
-                from notifications import send_alert_email
-                send_alert_email(
-                    f'DailyNest: 2.0 shadow failed for {user_email}',
-                    parsed['error'])
-            except Exception as e:
-                print(f'[oneshot-shadow] alert failed: {e}')
+            maybe_alert_failclosed(
+                f'DailyNest: 2.0 shadow failed for {user_email}',
+                parsed['error'])
             return parsed
 
         html, text, subject = render_oneshot_html(

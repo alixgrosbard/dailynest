@@ -420,7 +420,11 @@ def run_watchdog_sweep() -> dict:
     try:
         from database import Database
         db = Database()
-        retries = db.expire_stale_digest_jobs(max_age_minutes=10) or []
+        # 25 min: Digest 2.0 Grok letters can sit past the old 10-minute
+        # deploy-orphan cutoff. A still-running brief then got a parallel
+        # retry, both died, and the founder got a stack of timeout emails
+        # (jenna.p.wood 2026-08-24). Slow first-send triggers stay at 90.
+        retries = db.expire_stale_digest_jobs(max_age_minutes=25) or []
         for retry in retries:
             try:
                 new_job_id = db.create_digest_job(
@@ -989,7 +993,7 @@ def _start_scheduler():
             name='Stale digest job sweep',
             replace_existing=True
         )
-        print("[Scheduler] Stale digest sweep started (every 5 min, threshold 10 min)")
+        print("[Scheduler] Stale digest sweep started (every 5 min, threshold 25 min)")
 
         # ============ DEMO-FUNNEL BRIEFING DISPATCH ============
         # Briefings #2 and #3 fire at 06:47 ET on day-after-signup and
@@ -42582,6 +42586,14 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire when 2.0+Grok is the only path, or Anthropic is
     #     restored and a winner is picked.
     ('ONESHOT_XAI_ENABLED', 'bool', None),
+    #   ONESHOT_FAILCLOSED_ALERTS — per-failure founder email when a 2.0
+    #     letter cannot be written (timeout / API error). Default OFF:
+    #     the family still gets nothing that morning, but Alix is not
+    #     mailed every retry. The watchdog "retry also stuck" mail uses
+    #     the same gate. Set to 1 to restore the alarm. SUNSET: keep as
+    #     a never-send kill switch, or delete once the morning
+    #     scoreboard is the only alarm.
+    ('ONESHOT_FAILCLOSED_ALERTS', 'bool', None),
     ('ONESHOT_FIRST_LETTER_MAY1', 'bool', None),
     #   ONESHOT_CHECK_REPORT_ONLY — look-but-don't-touch checker
     #     (2026-08-23). While Grok writes the letters, the acting model
