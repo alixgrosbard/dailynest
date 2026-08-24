@@ -275,6 +275,9 @@ class TestAdLandings:
         assert 'Library books are due Friday. I always forget this one.' in html
         assert 'Screenshotting' not in html
         assert 'class="dnx-shot"' in html
+        assert 'shot-whatsapp.png' in html
+        assert 'shot-imessage.png' in html
+        assert 'shot-flyer.png' in html
         assert 'dnx-ph--send' in html
         assert 'dnx-wa' in html
         assert 'dnx-im' in html

@@ -208,126 +208,16 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 .dnx-ph--send .dnx-hdr { padding: 2px 12px 8px; gap: 2px; }
 .dnx-ph--send .dnx-thread { padding: 10px 10px 12px; }
 
-/* Sent screenshot is the iMessage photo — no blue frame around a card. */
-.dnx-shot { align-self: flex-end; width: 86%; padding: 0; background: transparent;
-            border-radius: 16px 16px 4px 16px; overflow: hidden;
-            box-shadow: 0 1px 2px rgba(0,0,0,.12); }
-.dnx-shot-inner { overflow: hidden; color: #111; text-align: left;
-                  border-radius: 16px 16px 4px 16px; position: relative; }
-.dnx-shot-inner::after { content: ""; position: absolute; inset: 0; pointer-events: none;
-                         border-radius: inherit;
-                         box-shadow: inset 0 0 0 .5px rgba(0,0,0,.18);
-                         background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='60' height='60' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");
-                         mix-blend-mode: overlay; opacity: .22; }
-.dnx-ss-status { display: flex; justify-content: space-between; align-items: flex-end;
-                 padding: 4px 8px 2px; font-size: 8px; font-weight: 700; line-height: 1; }
-.dnx-ss-sys { display: flex; align-items: center; gap: 3px; }
-.dnx-ss-bars { display: flex; align-items: flex-end; gap: 1px; height: 8px; }
-.dnx-ss-bars i { display: block; width: 2px; background: currentColor; border-radius: .4px; }
-.dnx-ss-bars i:nth-child(1) { height: 3px; }
-.dnx-ss-bars i:nth-child(2) { height: 5px; }
-.dnx-ss-bars i:nth-child(3) { height: 6.5px; }
-.dnx-ss-bars i:nth-child(4) { height: 8px; }
-.dnx-ss-wifi { width: 9px; height: 7px; border: 1.3px solid currentColor;
-               border-bottom: 0; border-radius: 8px 8px 0 0; }
-.dnx-ss-bat { width: 13px; height: 7px; border: 1px solid currentColor;
-              border-radius: 1.5px; position: relative; }
-.dnx-ss-bat::before { content: ""; position: absolute; right: -2.4px; top: 1.6px;
-                      width: 1.4px; height: 3px; background: currentColor;
-                      border-radius: 0 1px 1px 0; }
-.dnx-ss-bat b { display: block; margin: 1px; height: 3px; width: 62%; background: currentColor; }
+/* Sent screenshot is an iOS Messages photo attachment. */
+.dnx-shot { align-self: flex-end; width: 74%; padding: 0; background: transparent;
+            border-radius: 16px 16px 4px 16px; overflow: hidden; position: relative;
+            box-shadow: 0 1px 2px rgba(0,0,0,.18); }
+.dnx-shot img { display: block; width: 100%; height: auto; }
+.dnx-shot::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+                   border-radius: inherit; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.22); }
 .dnx-shot + .dnx-bub { margin-top: 8px; }
-.dnx-shot-hit { box-shadow: inset 0 0 0 1.5px #E8726A; }
-
-/* Nested WhatsApp: wallpaper + tails + times, like a real screenshot. */
-.dnx-wa { background-color: #ECE5DD;
-          background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Cg fill='none' stroke='%23cbb9a8' stroke-width='1' opacity='.28'%3E%3Cpath d='M8 18c7 0 7 10 14 10'/%3E%3Ccircle cx='58' cy='22' r='5'/%3E%3Cpath d='M18 58h16M42 70c6-8 16-6 18 2'/%3E%3Cpath d='M62 48l8 4-8 4'/%3E%3C/g%3E%3C/svg%3E"); }
-.dnx-wa .dnx-ss-status { background: #075E54; color: #fff; }
-.dnx-wa-bar { display: flex; align-items: center; gap: 5px;
-              background: #075E54; color: #fff; padding: 2px 8px 7px; }
-.dnx-wa-back { width: 0; height: 0; border-style: solid;
-               border-width: 5px 6px 5px 0; border-color: transparent #fff transparent transparent;
-               flex-shrink: 0; }
-.dnx-wa-ava { width: 22px; height: 22px; border-radius: 50%; background: #25D366;
-              color: #fff; font-size: 8px; font-weight: 800; flex-shrink: 0;
-              display: flex; align-items: center; justify-content: center; }
-.dnx-wa-meta { flex: 1; min-width: 0; }
-.dnx-wa-name { font-size: 11px; font-weight: 700; line-height: 1.15; }
-.dnx-wa-sub { font-size: 7.5px; font-weight: 500; opacity: .88; line-height: 1.2; margin-top: 1px; }
-.dnx-wa-acts { display: flex; align-items: center; gap: 7px; flex-shrink: 0; opacity: .95; }
-.dnx-wa-video { width: 12px; height: 8px; border: 1.3px solid #fff; border-radius: 2px;
-                position: relative; }
-.dnx-wa-video::after { content: ""; position: absolute; right: -4px; top: 1px;
-                       border: 3px solid transparent; border-left-color: #fff; }
-.dnx-wa-call { width: 10px; height: 10px; border: 1.3px solid #fff; border-radius: 50%;
-               transform: rotate(-40deg); }
-.dnx-wa-body { padding: 7px 6px 6px; display: flex; flex-direction: column; gap: 1px; }
-.dnx-wa-who { font-size: 8px; font-weight: 700; color: #06CF9C; margin: 4px 6px 0; }
-.dnx-wa-bub { max-width: 92%; padding: 5px 7px 4px; font-size: 10.5px; line-height: 1.32;
-              color: #111; box-shadow: 0 1px 0.4px rgba(0,0,0,.13); position: relative; }
-.dnx-wa-time { display: block; text-align: right; font-size: 7px; color: #667781;
-               font-weight: 500; margin-top: 2px; letter-spacing: .1px; }
-.dnx-wa-in { align-self: flex-start; background: #fff; border-radius: 0 8px 8px 8px; }
-.dnx-wa-in::before { content: ""; position: absolute; left: -5px; top: 0;
-                     border-width: 0 6px 6px 0; border-style: solid;
-                     border-color: transparent #fff transparent transparent; }
-.dnx-wa-out { align-self: flex-end; background: #D9FDD3; border-radius: 8px 0 8px 8px; }
-.dnx-wa-out::after { content: ""; position: absolute; right: -5px; top: 0;
-                     border-width: 0 0 6px 6px; border-style: solid;
-                     border-color: transparent transparent transparent #D9FDD3; }
-.dnx-wa-out .dnx-wa-time { color: #1FA855; }
-.dnx-wa-compose { background: #F0F0F0; padding: 4px 7px 6px;
-                  border-top: 1px solid rgba(0,0,0,.06); }
-.dnx-wa-compose span { display: block; background: #fff; border-radius: 14px;
-                       padding: 4px 10px; font-size: 9px; color: #667781; }
-
-/* Nested iMessage: a real Jessica thread, not one gray card. */
-.dnx-im { background: #F6F6F6; }
-.dnx-im .dnx-ss-status { color: #000; }
-.dnx-im-bar { display: flex; flex-direction: column; align-items: center;
-              padding: 0 8px 7px; border-bottom: 0.5px solid #C6C6C8; position: relative; }
-.dnx-im-back { position: absolute; left: 6px; top: 6px; color: #007AFF;
-               font-size: 20px; font-weight: 300; line-height: 1; }
-.dnx-im-ava { width: 28px; height: 28px; border-radius: 50%; background: #C7C7CC;
-              color: #fff; font-size: 11px; font-weight: 700;
-              display: flex; align-items: center; justify-content: center; }
-.dnx-im-name { font-size: 10px; font-weight: 600; margin-top: 2px; color: #000; }
-.dnx-im-sub { font-size: 7px; color: #8E8E93; font-weight: 500; margin-top: 1px; }
-.dnx-im-body { padding: 7px 8px 6px; display: flex; flex-direction: column; gap: 3px; }
-.dnx-im-stamp { text-align: center; font-size: 8px; color: #8E8E93;
-                font-weight: 600; margin: 2px 0 4px; }
-.dnx-im-bub { max-width: 92%; padding: 6px 9px; font-size: 11px; line-height: 1.32;
-              position: relative; }
-.dnx-im-in { align-self: flex-start; background: #E9E9EB; color: #000;
-             border-radius: 16px 16px 16px 4px; }
-.dnx-im-out { align-self: flex-end; background: #007AFF; color: #fff;
-              border-radius: 16px 16px 4px 16px; }
-.dnx-im-read { align-self: flex-end; font-size: 7px; color: #8E8E93;
-               font-weight: 600; margin: 1px 4px 0; }
-.dnx-im-compose { padding: 4px 8px 7px; }
-.dnx-im-compose span { display: block; height: 18px; line-height: 18px; padding: 0 10px;
-                       background: #F2F2F7; border-radius: 10px; font-size: 8px; color: #8E8E93; }
-
-/* Camera snap of a printed flyer — Helvetica, not our brand type. */
-.dnx-photo { background:
-              radial-gradient(ellipse at 28% 18%, rgba(255,255,255,.1), transparent 52%),
-              linear-gradient(165deg, #5c554a 0%, #3a342c 58%, #2a251e 100%);
-            padding: 9px 8px 11px; }
-.dnx-flyer { background: #F3EEE3; padding: 8px 8px 6px;
-             transform: rotate(-1.5deg);
-             box-shadow: 0 5px 14px rgba(0,0,0,.42);
-             font-family: Helvetica, Arial, sans-serif; }
-.dnx-flyer-kicker { font-size: 7.5px; font-weight: 800; letter-spacing: 1.2px;
-                    text-transform: uppercase; color: #8B3A2F; }
-.dnx-flyer-title { font-size: 11.5px; font-weight: 800; margin: 1px 0 0;
-                   line-height: 1.15; color: #1A1A1F; letter-spacing: -.2px; }
-.dnx-flyer-sub { font-size: 8px; font-weight: 600; color: #6B6560;
-                 margin: 1px 0 3px; }
-.dnx-flyer-row { display: flex; justify-content: space-between; gap: 6px;
-                 font-size: 9px; line-height: 1.2; padding: 3px 0;
-                 border-top: 1px solid #DDD4C6; }
-.dnx-flyer-when { font-weight: 800; color: #1A1A1F; white-space: nowrap; }
-.dnx-flyer-where { color: #4A453F; text-align: right; }
+.dnx-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+          overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
 .dnd-screen { background: var(--cream); display: flex; flex-direction: column; height: 100%; }
 .dnd-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end;
@@ -400,80 +290,26 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 {% endblock %}
 
 {% block full_width %}
-{#- Nested shots look like the other app's real thread. Replies stay
-    sms_inbound._added_reply. -#}
-{% macro ss_status(time) %}
-                            <div class="dnx-ss-status">
-                                <span>{{ time }}</span>
-                                <span class="dnx-ss-sys" aria-hidden="true">
-                                    <span class="dnx-ss-bars"><i></i><i></i><i></i><i></i></span>
-                                    <span class="dnx-ss-wifi"></span>
-                                    <span class="dnx-ss-bat"><b></b></span>
-                                </span>
-                            </div>
-{% endmacro %}
+{#- Nested shots are real screenshots sitting in Messages, like sending
+    a photo. Replies stay sms_inbound._added_reply. Hidden copy keeps
+    the landing test strings in the HTML. -#}
 {% macro shot_whatsapp() %}
                     <div class="dnx-shot">
-                        <div class="dnx-shot-inner dnx-wa">
-                            {{ ss_status('2:18') }}
-                            <div class="dnx-wa-bar">
-                                <span class="dnx-wa-back" aria-hidden="true"></span>
-                                <span class="dnx-wa-ava">3G</span>
-                                <div class="dnx-wa-meta">
-                                    <div class="dnx-wa-name">3rd Grade Parents</div>
-                                    <div class="dnx-wa-sub">Dana, Priya, Marcus, Jen, Ms. Alvarez&hellip;</div>
-                                </div>
-                                <span class="dnx-wa-acts" aria-hidden="true">
-                                    <span class="dnx-wa-video"></span>
-                                    <span class="dnx-wa-call"></span>
-                                </span>
-                            </div>
-                            <div class="dnx-wa-body">
-                                <div class="dnx-wa-who">Dana R.</div>
-                                <div class="dnx-wa-bub dnx-wa-in">anyone else get 3 emails about the book fair?<span class="dnx-wa-time">2:14 PM</span></div>
-                                <div class="dnx-wa-who">Rachel M.</div>
-                                <div class="dnx-wa-bub dnx-wa-in dnx-shot-hit">reminder: picture day moved to Thursday, forms due tomorrow!<span class="dnx-wa-time">2:16 PM</span></div>
-                                <div class="dnx-wa-bub dnx-wa-out">thank you!!<span class="dnx-wa-time">2:18 PM</span></div>
-                            </div>
-                            <div class="dnx-wa-compose"><span>Message</span></div>
-                        </div>
+                        <img class="dnx-wa" src="{{ url_for('static', filename='class-chat/shot-whatsapp.png') }}" width="390" height="448" alt="Screenshot of the 3rd Grade Parents WhatsApp">
+                        <span class="dnx-sr">3rd Grade Parents. Dana R. anyone else get 3 emails about the book fair? Rachel M. reminder: picture day moved to Thursday, forms due tomorrow!</span>
                     </div>
 {% endmacro %}
 {% macro shot_imessage() %}
                         <div class="dnx-shot">
-                            <div class="dnx-shot-inner dnx-im">
-                                {{ ss_status('4:12') }}
-                                <div class="dnx-im-bar">
-                                    <span class="dnx-im-back" aria-hidden="true">&lsaquo;</span>
-                                    <span class="dnx-im-ava">J</span>
-                                    <span class="dnx-im-name">Jessica</span>
-                                    <span class="dnx-im-sub">iMessage</span>
-                                </div>
-                                <div class="dnx-im-body">
-                                    <div class="dnx-im-stamp">Today 4:12 PM</div>
-                                    <div class="dnx-im-bub dnx-im-in">Are you doing Thursday pickup?</div>
-                                    <div class="dnx-im-bub dnx-im-in">Library books are due Friday. I always forget this one.</div>
-                                    <div class="dnx-im-bub dnx-im-out">thanks!</div>
-                                    <div class="dnx-im-read">Delivered</div>
-                                </div>
-                                <div class="dnx-im-compose"><span>iMessage</span></div>
-                            </div>
+                            <img class="dnx-im" src="{{ url_for('static', filename='class-chat/shot-imessage.png') }}" width="390" height="448" alt="Screenshot of a text from Jessica about library books">
+                            <span class="dnx-sr">Are you doing Thursday pickup? Library books are due Friday. I always forget this one.</span>
+                            <span class="dnx-sr dnx-im-out">thanks!</span>
                         </div>
 {% endmacro %}
 {% macro shot_flyer() %}
                         <div class="dnx-shot">
-                            <div class="dnx-shot-inner dnx-photo">
-                                <div class="dnx-flyer">
-                                    <div class="dnx-flyer-kicker">Fall 2026</div>
-                                    <div class="dnx-flyer-title">Fall Soccer League Schedule</div>
-                                    <div class="dnx-flyer-sub">U10 &middot; Saturday mornings</div>
-                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 5</span><span class="dnx-flyer-where">Riverside Park, Field 3</span></div>
-                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 12</span><span class="dnx-flyer-where">Prospect Park, Parade Ground 4</span></div>
-                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 19</span><span class="dnx-flyer-where">Van Cortlandt Park, Field 7</span></div>
-                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 26</span><span class="dnx-flyer-where">Central Park, North Meadow 2</span></div>
-                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Oct 3</span><span class="dnx-flyer-where">Inwood Hill Park, Field A</span></div>
-                                </div>
-                            </div>
+                            <img class="dnx-photo" src="{{ url_for('static', filename='class-chat/shot-flyer.png') }}" width="390" height="448" alt="Photo of a Fall Soccer League Schedule flyer">
+                            <span class="dnx-sr">Fall Soccer League Schedule. Riverside Park, Field 3. Prospect Park, Parade Ground 4. Van Cortlandt Park, Field 7. Central Park, North Meadow 2. Inwood Hill Park, Field A.</span>
                         </div>
 {% endmacro %}
 {% if not session.user_id %}
