@@ -74,11 +74,19 @@ def prompt_variant_for(email):
 
 
 def apply_variant(base_prompt, user_profile, children, emails, today_iso,
-                  remember_block='', extra_rules=None):
+                  remember_block='', extra_rules=None, variant_override=None):
     """build_oneshot_prompt's tail hook. Returns base_prompt untouched
-    unless the env variant is set AND this account is allowlisted."""
-    email = (user_profile or {}).get('email')
-    variant = prompt_variant_for(email)
+    unless the env variant is set AND this account is allowlisted.
+
+    `variant_override` is for ADMIN BENCH SURFACES ONLY (no persist, no
+    send): it applies the named variant for any account, skipping the env
+    and the allowlist, so `/admin/oneshot-preview?...&variant=slim` can
+    compare prompts on a friendly's window. Live sends never pass it."""
+    if variant_override in _VALID_VARIANTS:
+        variant = variant_override
+    else:
+        email = (user_profile or {}).get('email')
+        variant = prompt_variant_for(email)
     if not variant:
         return base_prompt
     if variant == 'slim':

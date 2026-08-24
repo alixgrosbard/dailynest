@@ -22916,6 +22916,16 @@ def admin_oneshot_preview():
                                   pending_events/action_items created in the
                                   same window (cheap comparator — not a fresh
                                   extraction run; labeled in the output)
+                     &variant=slim|rules_first
+                                  run the plain brief with a prompt variant
+                                  (oneshot_prompt_variants; admin bench only,
+                                  skips the founder allowlist because nothing
+                                  here persists or sends). Not with &memory=1.
+                     &bench=1     background prompt bench: ONE shared window,
+                                  one plain brief per variant, one JSON
+                                  artifact under /admin/oneshot-shadows.
+                                  &variants=current,slim (default) picks the
+                                  set. Keeps model calls off the web worker.
                      &memory=1    run the Digest 2.0 engine (Remember + check
                                   + conserve). Still no DB writes, no send.
                      &bg=1        with memory=1: start the 2.0 preview in a
@@ -22960,6 +22970,37 @@ def admin_oneshot_preview():
     want_compare = request.args.get('compare', '') == '1'
     want_memory = request.args.get('memory', '') == '1'
     want_bg = request.args.get('bg', '') == '1'
+
+    _VALID_PROMPT_VARIANTS = ('slim', 'rules_first')
+    variant = (request.args.get('variant') or '').strip().lower()
+    if variant and variant not in _VALID_PROMPT_VARIANTS:
+        return {'error': f'unknown variant {variant!r} '
+                         f'(use one of {_VALID_PROMPT_VARIANTS})'}, 400
+    if variant and want_memory:
+        return {'error': 'variant= is plain-brief only; drop memory=1'}, 400
+
+    if request.args.get('bench', '') == '1':
+        raw = (request.args.get('variants') or 'current,slim').strip()
+        bench_variants = [v.strip().lower() for v in raw.split(',')
+                          if v.strip()]
+        bad = [v for v in bench_variants
+               if v not in ('current',) + _VALID_PROMPT_VARIANTS]
+        if bad:
+            return {'error': f'unknown variants {bad} '
+                             f'(use current|slim|rules_first)'}, 400
+        oneshot_digest.spawn_prompt_bench(
+            user_id, target_email, days=days, variants=bench_variants)
+        return jsonify({
+            'status': 'started',
+            'user': target_email,
+            'days': days,
+            'variants': bench_variants,
+            'persist': False,
+            'send': False,
+            'note': ('prompt bench running in the background; read the '
+                     'JSON artifact at /admin/oneshot-shadows when it '
+                     'finishes.'),
+        })
 
     if want_bg:
         if not want_memory:
@@ -23039,7 +23080,8 @@ def admin_oneshot_preview():
         result = oneshot_digest.run_oneshot_digest(
             db, user_id, days=days, persist=False)
     else:
-        result = oneshot_digest.run_oneshot(db, user_id, days=days)
+        result = oneshot_digest.run_oneshot(
+            db, user_id, days=days, variant_override=variant or None)
     if result.get('error'):
         return {'error': result['error'], 'user': target_email,
                 'days': days}, 502
@@ -23099,6 +23141,7 @@ def admin_oneshot_preview():
         'user': target_email,
         'days': days,
         'model': result.get('_model'),
+        'prompt_variant': (variant or 'current') if not want_memory else None,
         'emails_in_window': result.get('_email_count'),
         'usage': result.get('_usage'),
         'parsed': {k: v for k, v in result.items()

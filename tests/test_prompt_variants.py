@@ -130,3 +130,61 @@ def test_slim_prompt_is_meaningfully_shorter(slim_on, variants_off_later=None):
     os.environ.pop('ONESHOT_PROMPT_VARIANT', None)
     current = _build()
     assert len(slim) < len(current)
+
+
+# ------------------------------------------------- admin bench override
+
+def test_override_applies_to_any_account_env_off(variants_off):
+    """The preview bench passes variant_override explicitly: it works for a
+    NON-allowlisted account with the env unset, because nothing on that
+    surface persists or sends."""
+    p = od.build_oneshot_prompt(
+        {'display_name': 'Someone', 'email': OTHER}, KIDS, EMAILS, TODAY,
+        remember_block='', extra_rules='', variant_override='slim')
+    assert 'THE TWO RULES ABOVE ALL OTHERS' in p
+    assert 'The rest of the rules:' in p
+
+
+def test_override_rules_first_for_any_account(variants_off):
+    p = od.build_oneshot_prompt(
+        {'display_name': 'Someone', 'email': OTHER}, KIDS, EMAILS, TODAY,
+        remember_block='', extra_rules='', variant_override='rules_first')
+    assert p.count('THE TWO RULES ABOVE ALL OTHERS') == 1
+    assert 'Read every email below and produce' in p
+
+
+def test_override_bogus_value_falls_back_to_env_path(variants_off):
+    p = od.build_oneshot_prompt(
+        PROFILE, KIDS, EMAILS, TODAY,
+        remember_block='', extra_rules='', variant_override='banana')
+    assert 'THE TWO RULES ABOVE ALL OTHERS' not in p
+
+
+def test_run_oneshot_stamps_variant_marker(variants_off):
+    """run_oneshot(variant_override=...) records which prompt ran so bench
+    artifacts are self-describing."""
+    class _Msg:
+        content = [type('B', (), {
+            'type': 'text',
+            'text': '{"summary": "s", "events": [], "action_items": []}',
+        })()]
+        usage = None
+
+    class _Client:
+        class messages:
+            @staticmethod
+            def create(**kw):
+                return _Msg()
+
+    class _Db:
+        def get_user(self, uid):
+            return {'id': uid, 'email': OTHER, 'display_name': 'Someone'}
+
+        def get_user_children(self, uid):
+            return KIDS
+
+    r = od.run_oneshot(_Db(), 'u1', days=2, model='test-model',
+                       client=_Client(), emails=EMAILS,
+                       variant_override='slim')
+    assert 'error' not in r
+    assert r.get('_prompt_variant') == 'slim'
