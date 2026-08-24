@@ -263,6 +263,8 @@ class TestAdLandings:
         assert "another parent's text" in html
         assert 'A flyer taped to the door' in html
         assert 'The class WhatsApp' in html
+        # First phone is the class-chat screenshot, not the flyer.
+        assert html.index('The class WhatsApp') < html.index('A flyer taped to the door')
         # Night-before text is a SECONDARY feature, framed as super-important only.
         assert "you can't miss," in html
         assert 'super important' in html
