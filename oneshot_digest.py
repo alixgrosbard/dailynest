@@ -122,6 +122,17 @@ _ENROLLMENT_MAIL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# School-item retry (founder 2026-08-23): if they listed a school and
+# the first letter still has no school row, look again with this query
+# — first back to Sept 1, then May 1 if that still found nothing.
+SCHOOL_GMAIL_QUERY = (
+    '("first day" OR "phase-in" OR "phase in" OR "no school" OR '
+    '"schools closed" OR "picture day" OR "meet the teacher" OR '
+    '"curriculum night" OR "back-to-school" OR "back to school" OR '
+    '"early dismissal" OR "half day" OR "conference" OR '
+    '"professional development" OR "supply list" OR orientation)'
+)
+
 # --------------------------------------------------------------------------
 # Cutover gates (default OFF; read at call time)
 # --------------------------------------------------------------------------
@@ -372,6 +383,22 @@ def lookback_days_to_may1(as_of=None):
 
 def lookback_hours_to_may1(as_of=None):
     return lookback_days_to_may1(as_of) * 24
+
+
+def lookback_days_to_sept1(as_of=None):
+    """Most recent Sept 1 (this school year, or last year's if it is
+    still August). The school-item retry uses this when May 1's
+    enrollment filter missed a first-day / phase-in email."""
+    if as_of is None:
+        today = datetime.now().date()
+    elif hasattr(as_of, 'year') and hasattr(as_of, 'month'):
+        today = as_of.date() if hasattr(as_of, 'hour') else as_of
+    else:
+        today = _parse_iso_day(as_of) or datetime.now().date()
+    sept1 = today.replace(month=9, day=1)
+    if today < sept1:
+        sept1 = sept1.replace(year=today.year - 1)
+    return max((today - sept1).days, 1)
 
 
 def deep_scan_claim_key(user_id):
@@ -2018,15 +2045,14 @@ def model_check_enabled():
 
 def first_letter_may1_enabled():
     """ONESHOT_FIRST_LETTER_MAY1 (default OFF, read at call time). When ON,
-    a family's FIRST live 2.0 letter runs the May 1 / 120-day sweep
-    SYNCHRONOUSLY before the brief, so the first letter ships with the
-    spring registrations already in it instead of a 2-day slice that
-    catches up tomorrow. The sweep's exactly-once claim makes every later
-    morning an instant no-op, and a family whose sweep already ran at
-    promote time waits zero seconds. The sweep never raises, so a sweep
-    failure alerts the founder and the letter still ships. SUNSET: retire
-    once ON two clean weeks (make synchronous-first-letter the only path,
-    delete the background-spawn branch in main._run_oneshot_live_digest).
+    a family's FIRST live 2.0 letter uses the May 1 / 120-day gather as
+    its inbox — the lookback is IN the letter, not a background job for
+    tomorrow. Daily letters stay 2-day once the exactly-once claim has
+    fired (Remember already holds the spring rows). If they listed a
+    school and that first letter still has no school item, look back
+    again (Sept 1, then May 1 if still nothing). Does not flip the fleet
+    or turn daily auto-move back on. SUNSET: retire once ON two clean
+    weeks (May-1-first-letter becomes the only first-send path).
     """
     raw = (os.environ.get('ONESHOT_FIRST_LETTER_MAY1') or '').strip().lower()
     return raw in ('1', 'true', 'yes', 'on')
@@ -3487,7 +3513,9 @@ def _stub_render_urls(parsed):
 def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        emails=None, persist=False, base_url='https://dailynest.io',
                        caller_prefix='oneshot_digest', check=True, as_of=None,
-                       first_double_check=False, parsed=None):
+                       first_double_check=False, parsed=None,
+                       may1_first=False, school_retry_emails=None,
+                       school_retry_may1_emails=None):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
@@ -3495,7 +3523,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
     (claim-guarded) on top of the cheap check call.
     Pass `parsed=` to persist/send a briefing we already graded — no second
     model call, no second Gmail fetch. Used by a new family's first letter
-    so the letter that ships is the letter we scored."""
+    so the letter that ships is the letter we scored.
+    `may1_first=True` (ONESHOT_FIRST_LETTER_MAY1): the first 2.0 letter
+    gathers mail back to May 1 (120-day floor) and briefs that, instead
+    of a 2-day slice. A live send (persist=True) takes the lookback lock
+    before gathering so two jobs cannot both persist spring rows, and
+    drops the lock if that letter does not save, so a failed first
+    letter retries May 1 tomorrow. persist=False (shadow / dual trial)
+    never spends the claim. Later mornings peek the claim and stay
+    2-day. School retry lists are test injects."""
+    claimed_this_run = False
+    persisted_ok = False
     try:
         user = db.get_user(user_id)
         if not user:
@@ -3514,6 +3552,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if persist:
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
+                if parsed.get('_may1_first'):
+                    _claim_may1_after_persist(db, user_id, user_email)
             else:
                 parsed = _stub_render_urls(parsed)
             parsed = _apply_oneshot_attribution_fixes(
@@ -3528,10 +3568,34 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         except Exception as e:
             print(f'[oneshot] school-calendar refresh skipped (non-fatal): {e}')
 
+        emails_injected = emails is not None
+        gathered_via_may1 = False
         if emails is None:
-            emails = _fetch_window_emails(user_id, days)
+            if may1_first and not _lookback_already_claimed(db, user_id):
+                if persist:
+                    if _claim_once(db, deep_scan_claim_key(user_id),
+                                   user_email):
+                        claimed_this_run = True
+                        emails = gather_may1_emails(
+                            user_id, as_of=today_iso)
+                        gathered_via_may1 = True
+                    elif _lookback_already_claimed(db, user_id):
+                        emails = _fetch_window_emails(user_id, days)
+                    else:
+                        # Claim helper failed. Still gather so spring
+                        # mail is not skipped; lock after persist.
+                        emails = gather_may1_emails(
+                            user_id, as_of=today_iso)
+                        gathered_via_may1 = True
+                else:
+                    emails = gather_may1_emails(user_id, as_of=today_iso)
+                    gathered_via_may1 = True
+            else:
+                emails = _fetch_window_emails(user_id, days)
             emails = _augment_gathered_emails(emails, children=children)
-        if len(emails) > MAX_EMAILS:
+        elif may1_first:
+            gathered_via_may1 = True
+        if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
         remember = build_remember_block(db, user_id, user_email, today_iso)
@@ -3552,6 +3616,25 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
                 '_email_count': 0, '_model': model,
             }
+        elif gathered_via_may1:
+            if client is None:
+                client = _oneshot_client(model)
+            if emails:
+                lookback_remember = _LOOKBACK_REMEMBER + (remember or '')
+                chunked = _brief_gathered(
+                    user, children, emails, today_iso, client, model,
+                    user_id, remember_block=lookback_remember,
+                    caller=f'{caller_prefix}.may1')
+                if chunked is None:
+                    return {'error': 'may1 first-letter brief returned nothing'}
+                parsed = chunked
+            else:
+                parsed = {
+                    'summary': '', 'events': [], 'action_items': [],
+                    'schedule_changes': [], 'items_to_bring': [],
+                    'coming_up': [],
+                    '_email_count': 0, '_model': model,
+                }
         else:
             prompt = build_oneshot_prompt(
                 user, children, emails or [], today_iso,
@@ -3599,6 +3682,22 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 pass
 
         parsed = recover_published_school_days(parsed, children, today_iso)
+
+        if gathered_via_may1:
+            parsed['_may1_first'] = True
+            parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
+            if client is None:
+                try:
+                    client = _oneshot_client(model)
+                except Exception as e:
+                    print(f'[oneshot] school-lookback client skipped: {e}')
+            parsed, emails = maybe_school_item_lookback(
+                user_id, parsed, children, emails, today_iso, client, model,
+                user=user, injected=emails_injected,
+                school_retry_emails=school_retry_emails,
+                school_retry_may1_emails=school_retry_may1_emails)
+            parsed = recover_published_school_days(
+                parsed, children, today_iso)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
@@ -3746,6 +3845,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed = _copy_back_saved_kid_lines(parsed)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
+            persisted_ok = True
+            if gathered_via_may1 and not claimed_this_run:
+                _claim_may1_after_persist(db, user_id, user_email)
         else:
             # Shadow / preview: drop flagged rows from the visible lists so
             # the founder sees what a live 2.0 send would have shown. No DB
@@ -3778,6 +3880,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         return parsed
     except Exception as e:
         return {'error': f'{type(e).__name__}: {e}'}
+    finally:
+        if claimed_this_run and not persisted_ok:
+            _release_may1_lookback(db, user_id)
 
 
 def _shadow_banner_html(source_email, model=None):
@@ -4147,6 +4252,83 @@ def _is_enrollment_mail(email):
     return bool(_ENROLLMENT_MAIL_RE.search(blob))
 
 
+def _mail_blob(email):
+    return '%s %s' % (
+        email.get('subject') or '',
+        (email.get('body') or '')[:800],
+    )
+
+
+def _is_school_mail(email):
+    """Older-mail filter for the school-item retry. Same bar as the
+    school-items report so a first-day email counts and a cafeteria
+    menu does not."""
+    try:
+        import school_items_gap as _gap
+        return bool(_gap.is_schoolish(_mail_blob(email)))
+    except Exception:
+        blob = _mail_blob(email)
+        return bool(_ENROLLMENT_MAIL_RE.search(blob) and
+                    re.search(r'\b(?:school|phase-?in|picture day)\b',
+                              blob, re.I))
+
+
+def children_have_listed_school(children):
+    """True when at least one kid has a real school name on file."""
+    try:
+        import school_items_gap as _gap
+    except Exception:
+        return any((c.get('school') or '').strip() for c in (children or []))
+    names = [(c.get('name') or '') for c in (children or [])]
+    for c in children or []:
+        raw = (c.get('school') or '').strip()
+        if raw and not _gap.is_junk_school(raw, names):
+            return True
+    return False
+
+
+def letter_has_school_item(parsed, children=None):
+    """True when this briefing already names a school item (mail row
+    or a published calendar day we recovered)."""
+    parsed = parsed or {}
+    try:
+        import school_items_gap as _gap
+    except Exception:
+        _gap = None
+    tokens = set()
+    if _gap is not None:
+        for c in children or []:
+            tokens |= set(_gap.school_tokens(c.get('school')))
+    blobs = []
+    for e in (parsed.get('events') or []) + (parsed.get('coming_up') or []):
+        if not isinstance(e, dict):
+            continue
+        if e.get('_school_calendar') or e.get('source') == 'school_calendar':
+            return True
+        blobs.append(' '.join((
+            e.get('title') or '', e.get('description') or '',
+        )))
+    for a in parsed.get('action_items') or []:
+        if isinstance(a, dict):
+            blobs.append(' '.join((
+                a.get('task') or a.get('title') or '',
+                a.get('description') or '',
+            )))
+    for sc in parsed.get('schedule_changes') or []:
+        if isinstance(sc, dict):
+            blobs.append(' '.join((
+                sc.get('title') or sc.get('change') or '',
+                sc.get('description') or '',
+            )))
+    text = ' '.join(blobs)
+    if _gap is not None:
+        return bool(_gap.is_schoolish(text, tokens))
+    return bool(re.search(
+        r'\b(?:first day|phase-?ins?|no school|picture day|'
+        r'meet the teacher|curriculum night)\b',
+        text, re.I))
+
+
 def _email_day(email, as_of=None):
     """Best-effort calendar day from an email Date header. None if unparsed."""
     raw = (email.get('date') or '').strip()
@@ -4166,10 +4348,13 @@ def _email_day(email, as_of=None):
 
 
 def select_lookback_emails(emails, as_of=None,
-                           recent_days=DEEP_SCAN_RECENT_DAYS):
-    """Keep the last `recent_days` in full; older mail only if it looks
-    like an enrollment / confirmation. Used when emails are injected
-    (tests) and as a second filter after Gmail fetch."""
+                           recent_days=DEEP_SCAN_RECENT_DAYS,
+                           matcher=None):
+    """Keep the last `recent_days` in full; older mail only if `matcher`
+    says so (enrollment by default; school-item retry passes a
+    school-mail matcher). Used when emails are injected (tests) and as
+    a second filter after Gmail fetch."""
+    keep_older = matcher or _is_enrollment_mail
     today = _parse_iso_day(as_of) or datetime.now().date()
     cutoff = today - timedelta(days=int(recent_days))
     recent, older = [], []
@@ -4177,7 +4362,7 @@ def select_lookback_emails(emails, as_of=None,
         day = _email_day(em, as_of)
         if day is None or day >= cutoff:
             recent.append(em)
-        elif _is_enrollment_mail(em):
+        elif keep_older(em):
             older.append(em)
     return recent + older
 
@@ -4243,6 +4428,46 @@ def _claim_once(db, key, email):
     except Exception as e:
         print(f'[oneshot] claim failed (skip): {key}: {e}')
         return False
+
+
+def _lookback_already_claimed(db, user_id):
+    """Peek whether this family already spent the May 1 lookback.
+    Missing helper / error / anything other than a real True = not
+    claimed, so we retry the gather. MagicMock tests without a stub
+    must not count as claimed."""
+    if db is None or not user_id:
+        return False
+    try:
+        fn = getattr(db, 'has_code_test_send', None)
+    except Exception:
+        return False
+    if not callable(fn):
+        return False
+    try:
+        result = fn(deep_scan_claim_key(user_id))
+    except Exception as e:
+        print(f'[oneshot] lookback peek failed uid={user_id}: {e}')
+        return False
+    return result is True
+
+
+def _claim_may1_after_persist(db, user_id, user_email):
+    """Spend the May 1 lookback after rows landed (fail-open gather path
+    and graded persist)."""
+    _claim_once(db, deep_scan_claim_key(user_id), user_email)
+
+
+def _release_may1_lookback(db, user_id):
+    """Drop the lookback lock so a failed first letter can retry. Never raises."""
+    if db is None or not user_id:
+        return
+    try:
+        fn = getattr(db, 'release_code_test_send', None)
+        if not callable(fn):
+            return
+        fn(deep_scan_claim_key(user_id))
+    except Exception as e:
+        print(f'[oneshot] lookback release failed uid={user_id}: {e}')
 
 
 def _hide_flags_from_first_digest_review(parsed, children, today_iso, client,
@@ -4323,18 +4548,7 @@ def run_first_send_double_check(db, parsed, children, today_iso, client,
     return flags
 
 
-def gather_may1_emails(user_id, as_of=None, emails=None):
-    """Two-tier gather: last 30 days full fidelity, older mail only if it
-    matches the enrollment query. Inject `emails` to skip Gmail (tests)."""
-    if emails is not None:
-        return select_lookback_emails(emails, as_of=as_of)
-    days = lookback_days_to_may1(as_of)
-    recent = _fetch_window_emails(
-        user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP)
-    older = _fetch_window_emails(
-        user_id, days, cap=DEEP_SCAN_OLDER_CAP,
-        extra_query=ENROLLMENT_GMAIL_QUERY,
-        before_days=DEEP_SCAN_RECENT_DAYS)
+def _merge_window_emails(recent, older):
     seen = {(e.get('gmail_id') or '') for e in recent}
     out = list(recent)
     for em in older:
@@ -4344,15 +4558,68 @@ def gather_may1_emails(user_id, as_of=None, emails=None):
         if gid:
             seen.add(gid)
         out.append(em)
-    print(f'[oneshot] may1 gather uid={user_id} days={days} '
+    return out
+
+
+def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
+                           extra_query=ENROLLMENT_GMAIL_QUERY,
+                           matcher=None, label='may1'):
+    """Two-tier gather: last 30 days full fidelity, older mail only if
+    it matches `extra_query` / `matcher`. Inject `emails` to skip Gmail."""
+    keep_older = matcher or _is_enrollment_mail
+    if emails is not None:
+        return select_lookback_emails(
+            emails, as_of=as_of, matcher=keep_older)
+    if days is None:
+        days = lookback_days_to_may1(as_of)
+    recent = _fetch_window_emails(
+        user_id, DEEP_SCAN_RECENT_DAYS, cap=DEEP_SCAN_RECENT_CAP)
+    older = _fetch_window_emails(
+        user_id, days, cap=DEEP_SCAN_OLDER_CAP,
+        extra_query=extra_query,
+        before_days=DEEP_SCAN_RECENT_DAYS)
+    out = _merge_window_emails(recent, older)
+    print(f'[oneshot] {label} gather uid={user_id} days={days} '
           f'recent={len(recent)} older={len(older)} kept={len(out)}')
     return out
 
 
+def gather_may1_emails(user_id, as_of=None, emails=None):
+    """Two-tier gather: last 30 days full fidelity, older mail only if it
+    matches the enrollment query. Inject `emails` to skip Gmail (tests)."""
+    return gather_lookback_emails(
+        user_id, as_of=as_of, emails=emails,
+        days=lookback_days_to_may1(as_of),
+        extra_query=ENROLLMENT_GMAIL_QUERY,
+        matcher=_is_enrollment_mail, label='may1')
+
+
+def gather_school_lookback_emails(user_id, as_of=None, emails=None,
+                                  until='sept1', exclude_ids=None):
+    """School-item retry gather. `until` is 'sept1' or 'may1'."""
+    if until == 'may1':
+        days = lookback_days_to_may1(as_of)
+        label = 'school-may1'
+    else:
+        days = lookback_days_to_sept1(as_of)
+        label = 'school-sept1'
+    gathered = gather_lookback_emails(
+        user_id, as_of=as_of, emails=emails, days=days,
+        extra_query=SCHOOL_GMAIL_QUERY, matcher=_is_school_mail,
+        label=label)
+    skip = {i for i in (exclude_ids or ()) if i}
+    if skip:
+        gathered = [e for e in gathered
+                    if (e.get('gmail_id') or '') not in skip]
+    return gathered
+
+
 def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
-                 caller='oneshot_digest.deep'):
+                 caller='oneshot_digest.deep', remember_block=None):
     prompt = build_oneshot_prompt(
-        user, children, emails, today_iso, remember_block=_LOOKBACK_REMEMBER)
+        user, children, emails, today_iso,
+        remember_block=remember_block if remember_block is not None
+        else _LOOKBACK_REMEMBER)
     resp = _messages_create(client, **_oneshot_create_kwargs(model, prompt))
     _log_oneshot_call(resp, caller, model, user_id)
     data = _extract_json(_response_text(resp))
@@ -4363,6 +4630,102 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(parsed, emails)
     return parsed
+
+
+def _brief_gathered(user, children, emails, today_iso, client, model,
+                    user_id, remember_block=None,
+                    caller='oneshot_digest.may1'):
+    """Chunk-and-union a long gather so the first letter can see May 1
+    mail without blowing the one-call cap."""
+    if not emails:
+        return None
+    chunks = []
+    n = max(1, int(DEEP_SCAN_CHUNK))
+    for i in range(0, len(emails), n):
+        try:
+            chunks.append(_brief_chunk(
+                user, children, emails[i:i + n], today_iso, client, model,
+                user_id, caller=caller, remember_block=remember_block))
+        except Exception as chunk_err:
+            print(f'[oneshot] {caller} chunk {i} failed (keep others): '
+                  f'{chunk_err}')
+    return _union_parsed(chunks) if chunks else None
+
+
+def _merge_school_lookback(parsed, extra_parsed):
+    """Union a school-retry chunk onto the first letter. Keep metadata."""
+    if not extra_parsed:
+        return parsed
+    merged = _union_parsed([parsed, extra_parsed])
+    for k, v in (parsed or {}).items():
+        if str(k).startswith('_'):
+            merged.setdefault(k, v)
+    return merged
+
+
+def maybe_school_item_lookback(
+        user_id, parsed, children, emails, today_iso, client, model,
+        user=None, injected=False, school_retry_emails=None,
+        school_retry_may1_emails=None):
+    """If they listed a school and this letter has no school item, look
+    back again — Sept 1 first, then May 1 if still nothing.
+
+    Inject `school_retry_emails` / `school_retry_may1_emails` to stay
+    offline in tests. When the first gather was injected and no retry
+    lists are passed, skip Gmail (fail-open to the letter we have).
+    """
+    parsed = parsed or {}
+    emails = list(emails or [])
+    if not children_have_listed_school(children):
+        parsed['_school_lookback'] = 'skip_no_school'
+        return parsed, emails
+    if letter_has_school_item(parsed, children):
+        parsed['_school_lookback'] = 'skip_has_item'
+        return parsed, emails
+
+    seen = {(e.get('gmail_id') or '') for e in emails if e.get('gmail_id')}
+
+    def _extra(source_emails, until):
+        if source_emails is not None:
+            return gather_school_lookback_emails(
+                user_id, as_of=today_iso, emails=source_emails,
+                until=until, exclude_ids=seen)
+        if injected:
+            return []
+        try:
+            return gather_school_lookback_emails(
+                user_id, as_of=today_iso, until=until, exclude_ids=seen)
+        except Exception as e:
+            print(f'[oneshot] school lookback {until} skipped: {e}')
+            return []
+
+    def _fold(current, extra, until):
+        if not extra or client is None or user is None:
+            return current, extra
+        extra_parsed = _brief_gathered(
+            user, children, extra, today_iso, client, model, user_id,
+            remember_block=_LOOKBACK_REMEMBER,
+            caller='oneshot_digest.school_%s' % until)
+        current = _merge_school_lookback(current, extra_parsed)
+        current['_email_count'] = int(current.get('_email_count') or 0) + len(extra)
+        current['_school_lookback'] = until
+        return current, extra
+
+    extra = _extra(school_retry_emails, 'sept1')
+    if extra:
+        parsed, extra = _fold(parsed, extra, 'sept1')
+        emails.extend(extra)
+        seen |= {(e.get('gmail_id') or '') for e in extra if e.get('gmail_id')}
+        if letter_has_school_item(parsed, children):
+            return parsed, emails
+
+    extra2 = _extra(school_retry_may1_emails, 'may1')
+    if extra2:
+        parsed, extra2 = _fold(parsed, extra2, 'may1')
+        emails.extend(extra2)
+    elif not extra:
+        parsed['_school_lookback'] = parsed.get('_school_lookback') or 'empty'
+    return parsed, emails
 
 
 def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,

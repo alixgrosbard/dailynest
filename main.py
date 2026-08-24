@@ -652,31 +652,32 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     gmail_client = _build_gmail_client_from_creds(creds)
     base_url = config.get('web_server', {}).get('base_url', 'https://dailynest.io')
 
-    # May 1 sweep. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST 2.0
-    # letter WAITS for the sweep (synchronous; the exactly-once claim
-    # makes every later morning an instant no-op), so the first letter
-    # carries the spring registrations instead of shipping a 2-day slice
-    # and catching up tomorrow. OFF: background spawn, first letter
-    # unchanged. The graded new-user path keeps the background spawn
-    # either way — that letter is already built and scored, so blocking
-    # a brand-new customer's first mail buys nothing.
+    # May 1 first letter. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST
+    # 2.0 letter gathers mail back to May 1 (120-day floor) and briefs
+    # THAT — the lookback is in the letter, not a background job for
+    # tomorrow. The exactly-once claim is written AFTER that letter
+    # persists, so a failed first brief retries May 1 tomorrow instead
+    # of getting stuck on a 2-day window with no spring rows. Later
+    # mornings peek the claim and stay 2-day. OFF: 2-day brief +
+    # background spawn, byte-identical. Graded new-user letters were
+    # already built (dual trial uses the same May 1 gather when the
+    # flag is on); do not rebuild them on a 2-day slice. Dual-trial
+    # persist=False never spends the claim; the live persist of that
+    # graded letter does.
+    may1_first = (
+        graded is None and oneshot_digest.first_letter_may1_enabled())
     try:
-        if graded is None and oneshot_digest.first_letter_may1_enabled():
-            _sweep = oneshot_digest.run_oneshot_deep_scan(
-                db, user_id, persist=True)
-            if isinstance(_sweep, dict) and _sweep.get('skipped'):
-                print(f"[oneshot] may1 already done for {user_email}, "
-                      f"no wait")
-        else:
+        if not may1_first:
             oneshot_digest.maybe_spawn_cutover_deep_scan(user_id, user_email)
     except Exception as _deep_err:
-        print(f"[oneshot] may1 step skipped: {_deep_err}")
+        print(f"[oneshot] may1 spawn skipped: {_deep_err}")
 
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
         caller_prefix='oneshot_digest',
         first_double_check=graded is None,
-        parsed=graded)
+        parsed=graded,
+        may1_first=may1_first)
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")

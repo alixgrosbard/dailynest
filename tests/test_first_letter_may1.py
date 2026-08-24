@@ -1,16 +1,17 @@
-"""ONESHOT_FIRST_LETTER_MAY1 (default OFF) — the first 2.0 letter builds on
-the May 1 gather.
+"""ONESHOT_FIRST_LETTER_MAY1 (default OFF) — the first 2.0 letter IS the
+May 1 gather.
 
-Founder 2026-08-23: "Change the first 2.0 letter so it uses the May 1
-gather, then send." With the flag ON, a family's first live 2.0 morning
-runs the May 1 / 120-day sweep SYNCHRONOUSLY (persisting registrations into
-the store) BEFORE the brief, so conserve/seed put the spring registrations
-into that first letter. Every later morning is an instant no-op via the
-sweep's exactly-once claim. OFF keeps today's background spawn.
+Founder 2026-08-23/24: stop using a 2-day inbox slice for the first send.
+The lookback has to be in the letter, not a background job for tomorrow.
+Daily letters stay 2-day once the claim has fired. If they listed a school
+and that first letter still has no school item, look back again (Sept 1,
+then May 1). Do not flip everyone. Do not turn daily auto-move back on.
 """
+import json
 import os
 import sys
-from unittest.mock import MagicMock
+from datetime import date
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -18,10 +19,67 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import main
 import oneshot_digest
+from tests.test_oneshot_cutover import _cutover_db
+from tests.test_oneshot_deep_scan import AS_OF, OLD_NEWS, OLD_REG, RECENT
+from tests.test_oneshot_digest import CANNED_JSON, CHILDREN, _mock_client
 
 
 PARSED = {'summary': 'ok', 'events': [], 'action_items': [],
           '_email_count': 3}
+
+
+@pytest.fixture(autouse=True)
+def _clear_first_letter_flag(monkeypatch):
+    monkeypatch.delenv('ONESHOT_FIRST_LETTER_MAY1', raising=False)
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    monkeypatch.delenv('ONESHOT_FLEET_ENABLED', raising=False)
+
+CAMP_ONLY_JSON = json.dumps({
+    'summary': 'Gymnastics starts in September.',
+    'events': [
+        {'title': 'Gymnastics start', 'date': '2026-09-02',
+         'child': 'Lucie'},
+    ],
+    'action_items': [],
+    'schedule_changes': [],
+    'items_to_bring': [],
+    'coming_up': [],
+})
+
+SCHOOL_JSON = json.dumps({
+    'summary': 'First day of school is September 8.',
+    'events': [
+        {'title': 'First day of school', 'date': '2026-09-08',
+         'child': 'Jack'},
+    ],
+    'action_items': [],
+    'schedule_changes': [],
+    'items_to_bring': [],
+    'coming_up': [],
+})
+
+FIRST_DAY = {
+    'gmail_id': 'g-first-day',
+    'sender': 'PS 87 <news@ps87.org>',
+    'subject': 'First day of school is September 8',
+    'date': 'Mon, 1 Jun 2026 08:00:00 -0400',
+    'body': 'First day of school is Tuesday September 8. Phase-in for Pre-K.',
+}
+
+
+def _client_sequence(*texts):
+    client = MagicMock()
+    resps = []
+    for t in texts:
+        block = MagicMock()
+        block.text = t
+        resp = MagicMock()
+        resp.content = [block]
+        resp.usage.input_tokens = 10
+        resp.usage.output_tokens = 10
+        resps.append(resp)
+    client.messages.create.side_effect = resps
+    return client
 
 
 @pytest.fixture
@@ -35,15 +93,14 @@ def live_path(monkeypatch):
     monkeypatch.setattr(main, '_finalize_digest_job', lambda *a, **k: None)
 
     monkeypatch.setattr(
-        oneshot_digest, 'run_oneshot_deep_scan',
-        lambda db, uid, persist=True, **k: calls.append('sync_sweep')
-        or {'events': []})
-    monkeypatch.setattr(
         oneshot_digest, 'maybe_spawn_cutover_deep_scan',
         lambda uid, em: calls.append('spawn') or True)
-    monkeypatch.setattr(
-        oneshot_digest, 'run_oneshot_digest',
-        lambda *a, **k: calls.append('brief') or dict(PARSED))
+
+    def _digest(*a, **k):
+        calls.append(('brief', dict(k)))
+        return dict(PARSED)
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', _digest)
 
     class _Sender:
         def __init__(self, *a, **k):
@@ -70,47 +127,313 @@ def _run(graded=None):
         {'web_server': {}}, graded=graded)
 
 
-def test_flag_on_runs_sweep_synchronously_before_brief(live_path, monkeypatch):
+def _brief_kwargs(calls):
+    for c in calls:
+        if isinstance(c, tuple) and c[0] == 'brief':
+            return c[1]
+    return {}
+
+
+def test_flag_on_first_letter_uses_may1_gather(live_path, monkeypatch):
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
     out = _run()
     assert out is not None
-    assert 'sync_sweep' in live_path
     assert 'spawn' not in live_path
-    assert live_path.index('sync_sweep') < live_path.index('brief')
+    kw = _brief_kwargs(live_path)
+    assert kw.get('may1_first') is True
     assert 'send' in live_path
 
 
-def test_flag_off_keeps_background_spawn(live_path, monkeypatch):
+def test_flag_off_keeps_two_day_and_background_spawn(live_path, monkeypatch):
     monkeypatch.delenv('ONESHOT_FIRST_LETTER_MAY1', raising=False)
     out = _run()
     assert out is not None
     assert 'spawn' in live_path
-    assert 'sync_sweep' not in live_path
+    kw = _brief_kwargs(live_path)
+    assert kw.get('may1_first') is False
 
 
-def test_graded_new_user_letter_never_waits(live_path, monkeypatch):
-    """The new-user first letter is already built and scored — blocking it
-    for a store sweep buys nothing. Background spawn even with the flag on."""
+def test_graded_new_user_letter_never_rebuilds(live_path, monkeypatch):
+    """The dual-trial letter is already built. Do not run May 1 again
+    on the send path — that would be a second inbox slice."""
     monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
     graded = dict(PARSED)
     out = _run(graded=graded)
     assert out is not None
     assert 'spawn' in live_path
-    assert 'sync_sweep' not in live_path
-
-
-def test_sweep_crash_never_blocks_the_letter(live_path, monkeypatch):
-    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
-
-    def _boom(*a, **k):
-        raise RuntimeError('sweep exploded')
-
-    monkeypatch.setattr(oneshot_digest, 'run_oneshot_deep_scan', _boom)
-    out = _run()
-    assert out is not None
-    assert 'send' in live_path
+    kw = _brief_kwargs(live_path)
+    assert kw.get('may1_first') is False
+    assert kw.get('parsed') is graded
 
 
 def test_flag_default_off():
     os.environ.pop('ONESHOT_FIRST_LETTER_MAY1', None)
     assert oneshot_digest.first_letter_may1_enabled() is False
+
+
+def test_lookback_sept1_in_august_uses_last_year():
+    days = oneshot_digest.lookback_days_to_sept1('2026-08-24')
+    assert days == (date(2026, 8, 24) - date(2025, 9, 1)).days
+    assert days > 120
+
+
+def test_lookback_sept1_after_labor_day_is_this_year():
+    assert oneshot_digest.lookback_days_to_sept1('2026-09-15') == 14
+
+
+def test_listed_school_and_letter_has_school_item():
+    kids = CHILDREN
+    assert oneshot_digest.children_have_listed_school(kids) is True
+    assert oneshot_digest.children_have_listed_school(
+        [{'name': 'Jack', 'school': ''}]) is False
+    assert oneshot_digest.children_have_listed_school(
+        [{'name': 'Jack', 'school': 'gmail'}]) is False
+    camp = {'events': [{'title': 'Gymnastics start', 'date': '2026-09-02'}],
+            'action_items': []}
+    school = {'events': [{'title': 'First day of school',
+                          'date': '2026-09-08'}],
+              'action_items': []}
+    assert oneshot_digest.letter_has_school_item(camp, kids) is False
+    assert oneshot_digest.letter_has_school_item(school, kids) is True
+
+
+def test_may1_first_does_not_fetch_two_day_window():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
+         patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT, OLD_REG]) as gather:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=False, as_of=AS_OF, may1_first=True, check=False,
+            school_retry_emails=[], school_retry_may1_emails=[])
+    assert gather.called
+    assert fetch.called is False
+    assert parsed.get('_may1_first') is True
+    assert parsed.get('error') is None
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert any('Gymnastics' in (t or '') for t in titles)
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_already_claimed_stays_two_day():
+    db = _cutover_db()
+    db.has_code_test_send.return_value = True
+    with patch.object(oneshot_digest, '_fetch_window_emails',
+                      return_value=[RECENT]) as fetch, \
+         patch.object(oneshot_digest, 'gather_may1_emails') as gather:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CANNED_JSON),
+            persist=False, as_of=AS_OF, may1_first=True, check=False)
+    assert gather.called is False
+    assert fetch.called is True
+    assert parsed.get('_may1_first') is None
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_injected_emails_skip_gmail_on_first_letter():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
+         patch.object(oneshot_digest, 'gather_may1_emails') as gather:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            emails=[RECENT, OLD_REG, OLD_NEWS], persist=False,
+            as_of=AS_OF, may1_first=True, check=False)
+    assert gather.called is False
+    assert fetch.called is False
+    assert parsed.get('_may1_first') is True
+
+
+def test_school_lookback_sept1_when_listed_school_and_no_item():
+    db = _cutover_db()
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON),
+        emails=[OLD_REG], persist=False, as_of=AS_OF,
+        may1_first=True, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'sept1'
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert any('First day' in (t or '') for t in titles)
+    assert any('Gymnastics' in (t or '') for t in titles)
+
+
+def test_school_lookback_may1_if_sept1_empty():
+    db = _cutover_db()
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON),
+        emails=[OLD_REG], persist=False, as_of=AS_OF,
+        may1_first=True, check=False,
+        school_retry_emails=[],
+        school_retry_may1_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'may1'
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert any('First day' in (t or '') for t in titles)
+
+
+def test_school_lookback_skips_when_letter_already_has_item():
+    db = _cutover_db()
+    client = _client_sequence(SCHOOL_JSON, CAMP_ONLY_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[RECENT], persist=False,
+        as_of=AS_OF, may1_first=True, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'skip_has_item'
+    assert client.messages.create.call_count == 1
+
+
+def test_school_lookback_skips_when_no_school_listed():
+    db = _cutover_db()
+    db.get_user_children.return_value = [
+        {'name': 'Jack', 'school': ''}, {'name': 'Lucie', 'school': ''}]
+    client = _client_sequence(CAMP_ONLY_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[OLD_REG], persist=False,
+        as_of=AS_OF, may1_first=True, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') == 'skip_no_school'
+    assert client.messages.create.call_count == 1
+
+
+def test_daily_window_default_stays_two_days():
+    from inspect import signature
+    assert signature(
+        oneshot_digest.run_oneshot_digest).parameters['days'].default == 2
+    assert signature(
+        oneshot_digest.run_oneshot_digest).parameters['may1_first'].default is False
+
+
+def test_does_not_enable_fleet_or_waves():
+    """Tonight: do not flip everyone; do not turn daily auto-move on."""
+    import oneshot_cutover
+    os.environ.pop('ONESHOT_FLEET_ENABLED', None)
+    os.environ.pop('ONESHOT_CUTOVER_WAVES_ENABLED', None)
+    assert oneshot_cutover.oneshot_fleet_enabled() is False
+    # Waves default ON as a kill switch (unset = on) once live is on —
+    # this change must not flip the live engine or the fleet switch.
+    assert oneshot_digest.oneshot_digest_enabled() is False
+
+
+def test_dual_trial_uses_may1_when_flag_on(monkeypatch):
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    import oneshot_cutover
+    captured = {}
+
+    def _digest(*a, **k):
+        captured.update(k)
+        return {'events': [], 'action_items': [], '_email_count': 4}
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', _digest)
+    db = MagicMock()
+    user = {'id': 'u1', 'email': 'x@y.com', 'display_name': 'X'}
+    oneshot_cutover.run_new_user_dual_trial(
+        db, user, emails=[{'subject': 'two-day'}], children=CHILDREN,
+        pipeline_parsed={'events': [], 'action_items': []},
+        persist_grade=False, notify=False, spawn_scan=False,
+        as_of=AS_OF)
+    assert captured.get('may1_first') is True
+    assert captured.get('emails') is None
+    assert captured.get('persist') is False
+
+
+def test_lookback_peek_true_false_and_error():
+    db = MagicMock()
+    db.has_code_test_send.return_value = True
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is True
+    db.has_code_test_send.return_value = False
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is False
+    db.has_code_test_send.return_value = MagicMock()
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is False
+    db.has_code_test_send.side_effect = RuntimeError('db down')
+    assert oneshot_digest._lookback_already_claimed(db, 'u1') is False
+    assert oneshot_digest._lookback_already_claimed(None, 'u1') is False
+    assert oneshot_digest._lookback_already_claimed(db, '') is False
+
+
+def test_failed_may1_brief_releases_lock():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT]), \
+         patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
+         patch.object(oneshot_digest, '_brief_gathered',
+                      return_value=None):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False)
+    assert parsed.get('error')
+    assert fetch.called is False
+    key = oneshot_digest.deep_scan_claim_key('u1')
+    db.claim_code_test_send.assert_called_once()
+    assert db.claim_code_test_send.call_args[0][0] == key
+    db.release_code_test_send.assert_called_once_with(key)
+
+
+def test_persist_false_does_not_claim_even_on_success():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT, OLD_REG]), \
+         patch.object(oneshot_digest, '_fetch_window_emails'):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=False, as_of=AS_OF, may1_first=True, check=False,
+            school_retry_emails=[], school_retry_may1_emails=[])
+    assert parsed.get('error') is None
+    assert parsed.get('_may1_first') is True
+    db.claim_code_test_send.assert_not_called()
+    db.release_code_test_send.assert_not_called()
+
+
+def test_persist_true_claims_before_gather_and_keeps_lock():
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT, OLD_REG]) as gather, \
+         patch.object(oneshot_digest, '_fetch_window_emails') as fetch:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False,
+            school_retry_emails=[], school_retry_may1_emails=[])
+    assert parsed.get('error') is None
+    assert parsed.get('_may1_first') is True
+    assert gather.called
+    assert fetch.called is False
+    db.claim_code_test_send.assert_called_once()
+    key = oneshot_digest.deep_scan_claim_key('u1')
+    assert db.claim_code_test_send.call_args[0][0] == key
+    db.release_code_test_send.assert_not_called()
+    db.add_pending_event.assert_called()
+
+
+def test_lost_may1_lock_stays_two_day():
+    db = _cutover_db()
+    db.has_code_test_send.side_effect = [False, True]
+    db.claim_code_test_send.return_value = False
+    with patch.object(oneshot_digest, 'gather_may1_emails') as gather, \
+         patch.object(oneshot_digest, '_fetch_window_emails',
+                      return_value=[RECENT]) as fetch:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CANNED_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False)
+    assert gather.called is False
+    assert fetch.called is True
+    assert parsed.get('_may1_first') is None
+    db.release_code_test_send.assert_not_called()
+
+
+def test_graded_may1_persist_false_does_not_claim():
+    db = _cutover_db()
+    graded = dict(PARSED)
+    graded['_may1_first'] = True
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=False, parsed=graded, check=False)
+    assert parsed.get('error') is None
+    db.claim_code_test_send.assert_not_called()
+
+
+def test_graded_may1_letter_claims_after_persist():
+    db = _cutover_db()
+    graded = dict(PARSED)
+    graded['_may1_first'] = True
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, parsed=graded, check=False)
+    assert parsed.get('error') is None
+    db.claim_code_test_send.assert_called_once()
+    key = oneshot_digest.deep_scan_claim_key('u1')
+    assert db.claim_code_test_send.call_args[0][0] == key

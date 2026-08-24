@@ -101,6 +101,7 @@ WRITE_METHODS = frozenset({
     'backfill_child_programs_from_camp', 'block_domain', 'block_sender',
     'bulk_delete_waitlist', 'bump_pdf_retry', 'camp_unhide_sweep',
     'claim_camp_backfill_batch', 'claim_code_test_send',
+    'release_code_test_send',
     'claim_first_digest', 'claim_sms_moment',
     'cleanup_expired_pending_forms', 'cleanup_old_records',
     'cleanup_scan_jobs', 'clear_marketing_sender', 'clear_preview_mode',

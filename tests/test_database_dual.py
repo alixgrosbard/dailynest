@@ -2665,6 +2665,23 @@ def test_claim_code_test_send_is_exactly_once(db):
     assert db.claim_code_test_send("key-1", "p@x.com") is False
 
 
+def test_has_code_test_send_peeks_without_inserting(db):
+    assert db.has_code_test_send("key-peek") is False
+    assert db.has_code_test_send("") is False
+    assert db.claim_code_test_send("key-peek", "p@x.com") is True
+    assert db.has_code_test_send("key-peek") is True
+    assert db.claim_code_test_send("key-peek", "p@x.com") is False
+    assert db.has_code_test_send("key-peek") is True
+
+
+def test_release_code_test_send_allows_reclaim(db):
+    assert db.claim_code_test_send("key-rel", "p@x.com") is True
+    assert db.release_code_test_send("key-rel") is True
+    assert db.has_code_test_send("key-rel") is False
+    assert db.claim_code_test_send("key-rel", "p@x.com") is True
+    assert db.release_code_test_send("") is False
+
+
 # ============ radar_run_snapshots / radar_compare_results ============
 
 def test_add_and_get_latest_radar_run_snapshot(db):
