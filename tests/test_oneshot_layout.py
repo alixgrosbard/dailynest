@@ -414,7 +414,8 @@ def test_oneshot_time_field_renders_product_dot_time():
             }],
             'action_items': [],
         }
-        html, _text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        html, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, parsed, now=_pinned_now())
         assert '5th Grade Parent Orientation' in html
         assert '6 pm' in html
     finally:
@@ -511,7 +512,8 @@ def test_short_title_keeps_inline_dot_time():
             }],
             'action_items': [],
         }
-        html, _text, _subj = oneshot_digest.render_oneshot_html(db, uid, parsed)
+        html, _text, _subj = oneshot_digest.render_oneshot_html(
+            db, uid, parsed, now=_pinned_now())
         assert '&middot; 6 pm' in html
     finally:
         shutil.rmtree(d, ignore_errors=True)
