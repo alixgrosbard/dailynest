@@ -72,6 +72,10 @@ from database import (
     KEEP_SOURCE_MACHINE,
     _keep_source,
     _keep_provenance_veto_enabled,
+    # Stale-job cutoff (2026-08-24): one default for both backends so a
+    # dashboard poll cannot expire a slow 2.0 brief at 10 minutes while
+    # the watchdog waits 25.
+    STALE_DIGEST_JOB_MINUTES,
 )
 # The entitlement predicate is dialect-parameterized in ONE place so the
 # SQLite and Postgres backends can't drift on "who is entitled".
@@ -3046,7 +3050,7 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def expire_stale_digest_jobs(self, max_age_minutes: int = 10) -> List[Dict]:
+    def expire_stale_digest_jobs(self, max_age_minutes: int = STALE_DIGEST_JOB_MINUTES) -> List[Dict]:
         """Mark digest jobs stuck in 'running' for too long — same three-step
         recovery sequence as database.py (success-check guard, auto-retry
         once, give up + alert). See the SQLite docstring for the full

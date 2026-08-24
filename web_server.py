@@ -418,13 +418,14 @@ def run_watchdog_sweep() -> dict:
     """
     out = {'retries_spawned': 0, 'errors': []}
     try:
-        from database import Database
+        from database import Database, STALE_DIGEST_JOB_MINUTES
         db = Database()
         # 25 min: Digest 2.0 Grok letters can sit past the old 10-minute
         # deploy-orphan cutoff. A still-running brief then got a parallel
         # retry, both died, and the founder got a stack of timeout emails
         # (jenna.p.wood 2026-08-24). Slow first-send triggers stay at 90.
-        retries = db.expire_stale_digest_jobs(max_age_minutes=25) or []
+        retries = db.expire_stale_digest_jobs(
+            max_age_minutes=STALE_DIGEST_JOB_MINUTES) or []
         for retry in retries:
             try:
                 new_job_id = db.create_digest_job(

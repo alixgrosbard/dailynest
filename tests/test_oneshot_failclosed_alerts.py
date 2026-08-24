@@ -136,10 +136,17 @@ def test_flag_is_registered():
 
 
 def test_watchdog_sweep_waits_25_minutes():
+    import inspect
+    from database import Database, STALE_DIGEST_JOB_MINUTES
     from pathlib import Path
+    assert STALE_DIGEST_JOB_MINUTES == 25
+    default = inspect.signature(
+        Database.expire_stale_digest_jobs
+    ).parameters['max_age_minutes'].default
+    assert default == 25
     src = Path(__file__).resolve().parents[1] / 'web_server.py'
     text = src.read_text()
-    assert 'expire_stale_digest_jobs(max_age_minutes=25)' in text
+    assert 'max_age_minutes=STALE_DIGEST_JOB_MINUTES' in text
 
 
 def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):
