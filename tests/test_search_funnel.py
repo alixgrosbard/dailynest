@@ -33,6 +33,7 @@ CHROME = (
 )
 CARD_LINE = "30 days free. Card required. You won't be charged until the trial ends."
 HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15."
+CLASS_CHAT_OFFER = "Back to school special until 9/15: 30 days free. Then $9.99/mo billed annually, or $14/mo."
 
 
 @pytest.fixture(autouse=True)
@@ -254,17 +255,16 @@ class TestAdLandings:
         """
         html = _body(client.get('/class-chat', headers={'User-Agent': CHROME}))
         assert 'Capture from anywhere' in html
-        # Hero: clever snap-and-remembered, not digest jargon.
-        assert "Snap it." in html
+        # Hero: text-it-and-it's-remembered. First visual is the class WhatsApp.
+        assert "Text it." in html
         assert "Consider it remembered." in html
-        assert "tomorrow's digest" not in html
+        assert "Screenshot it. Snap it. Text it." in html
         assert 'class WhatsApp' in html
         assert "flyer taped to the door" in html
         assert "another parent's text" in html
         assert 'A flyer taped to the door' in html
         assert 'The class WhatsApp' in html
-        # First phone is the class-chat screenshot, not the flyer.
-        assert html.index('The class WhatsApp') < html.index('A flyer taped to the door')
+        assert html.index('3rd Grade Parents') < html.index('A flyer taped to the door')
         # Night-before text is a SECONDARY feature, framed as super-important only.
         assert "you can't miss," in html
         assert 'super important' in html
@@ -277,15 +277,15 @@ class TestAdLandings:
         assert '$299' not in html
         assert 'Every school email' not in html
         assert 'CASA' not in html
-        hero_start = html.find('<section class="adlp-hero">')
+        hero_start = html.find('<section class="lp-hero">')
         hero_end = html.find('</section>', hero_start)
         hero = html[hero_start:hero_end]
         assert 'Gmail' not in hero
-        assert 'Connect Gmail' not in html.split('class="adlp-how"')[0]
+        assert 'Connect Gmail' not in html.split('class="lp-how-grid"')[0]
         assert 'googletagmanager.com/gtag/js?id=AW-17802871319' in html
         assert "fbq('init', '1418138310069619')" in html
-        assert HERO_OFFER in html
-        assert html.index(HERO_OFFER) < html.index('class="adlp-cta"')
+        assert CLASS_CHAT_OFFER in html
+        assert html.index(CLASS_CHAT_OFFER) < html.index('class="lp-closer"')
         assert 'href="/onboard/kids"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
@@ -304,7 +304,10 @@ class TestAdLandings:
             html = _body(client.get(path, headers={'User-Agent': INSTAGRAM_IOS}))
             assert 'href="/onboard/kids"' in html, path
             assert 'href="/start"' not in html, path
-            assert HERO_OFFER in html, path
+            if path == '/class-chat':
+                assert CLASS_CHAT_OFFER in html, path
+            else:
+                assert HERO_OFFER in html, path
 
     def test_skylight_stashes_its_own_landing_path(self, client):
         with client:
