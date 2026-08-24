@@ -953,6 +953,11 @@ def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
     2026-08-21 Josh retry copied Friday's therapy to-dos in, then this
     cap dropped them behind a pile of model undated rows, and the
     grader called that a miss.
+
+    Rows already marked hidden (`_check_hidden`) stay in the list so
+    persist can write them to the Hidden footer, but they do not eat
+    a visible slot. Shadow already strips them before recapping; live
+    must match that count.
     """
     parsed = parsed or {}
     actions = [a for a in (parsed.get('action_items') or [])
@@ -960,6 +965,8 @@ def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
     floor = [a for a in actions if _is_store_floor(a)]
     floor_ids = {id(a) for a in floor}
     rest = [a for a in actions if id(a) not in floor_ids]
+    hidden = [a for a in rest if _row_marked_hidden(a)]
+    rest = [a for a in rest if not _row_marked_hidden(a)]
     dated = [a for a in rest if a.get('deadline')]
     undated = [a for a in rest if not a.get('deadline')
                and not _is_weak_todo(a.get('task'))]
@@ -970,7 +977,7 @@ def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
                        else 1))
     if len(undated) > int(cap):
         undated = undated[:int(cap)]
-    parsed['action_items'] = floor + dated + undated
+    parsed['action_items'] = floor + dated + undated + hidden
     return parsed
 
 

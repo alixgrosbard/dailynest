@@ -91,3 +91,29 @@ def test_cap_keeps_undated_rsvp_ahead_of_watch_rows():
     assert tasks[0] == "RSVP to Lucie's picnic" or tasks[0].startswith('Watch')
     # RSVP is in the kept five, not dropped as the 9th undated row.
     assert any('RSVP' in t for t in tasks)
+
+
+def test_hidden_junk_does_not_eat_todo_cap():
+    """Live recap after junk hide must not count Hidden rows.
+
+    Persist still needs the hidden row so it can land in the footer.
+    Five real undated to-dos plus one hidden junk → five visible.
+    """
+    parsed = {
+        'action_items': (
+            [{'task': 'Ensure each add-on is selected once',
+              'deadline': None,
+              '_check_hidden': 'frozen junk needle: ensure each add-on'}]
+            + [{'task': f'Watch item {i}', 'deadline': None}
+               for i in range(4)]
+            + [{'task': "RSVP to Lucie's picnic", 'deadline': None}]
+        ),
+    }
+    out = oneshot_digest._cap_action_items(parsed, cap=5)
+    tasks = [a['task'] for a in out['action_items']]
+    assert 'Ensure each add-on is selected once' in tasks
+    visible = [a for a in out['action_items'] if not a.get('_check_hidden')]
+    assert len(visible) == 5
+    assert "RSVP to Lucie's picnic" in [a['task'] for a in visible]
+    hidden = [a for a in out['action_items'] if a.get('_check_hidden')]
+    assert len(hidden) == 1
