@@ -1482,19 +1482,119 @@ def _oneshot_model(model=None):
 def _oneshot_client(model):
     """2.0's only Anthropic/xAI construction. 1.0 callers stay untouched.
 
-    Grok gets 600s + max_retries=1 (was 300s + the SDK default of 2).
+    Grok gets 600s + max_retries=0 (was 300s + the SDK default of 2).
     Measured 2026-08-24: a long letter (16-19k output tokens) can run past
     300s on a slow xAI day, so every attempt burned ~15 minutes in SDK
-    timeout-retry cycles and failed closed (Allison R, nine runs). Worst
-    case is now 2 x 600s = 20 minutes, deliberately UNDER the 25-minute
-    stale-job check so a slow-but-alive run is never killed and re-spawned
-    into a duplicate send (Lauren F got two identical letters that way
-    this morning).
+    timeout-retry cycles and failed closed (Allison R, nine runs). SDK
+    retries are 0 because the app now retries SMARTER than the SDK: the
+    daily brief retries once with a LEAN window (see _lean_emails)
+    instead of re-sending the identical oversized request. Worst case is
+    600s first try + 600s lean try = 20 minutes, deliberately UNDER the
+    25-minute stale-job check so a slow-but-alive run is never killed
+    and re-spawned into a duplicate send (Lauren F got two identical
+    letters that way this morning).
     """
     from llm_client import make_client
     if _model_rejects_temperature(model):
-        return make_client(timeout=600.0, max_retries=1)
+        return make_client(timeout=600.0, max_retries=0)
     return make_client(timeout=180.0)
+
+
+# Lean-window fallback: when the provider cannot finish the full window
+# in time, a smaller ask usually can. Newest emails win; bodies get
+# shorter. Newest-first is Gmail's list order (_fetch_window_emails).
+LEAN_EMAIL_CAP = 60
+LEAN_BODY_CHARS = 1200
+
+# Exception class names (Anthropic SDK shapes, which the xAI compat
+# layer also raises) that mean "the provider is unwell", where a
+# smaller request has better odds. JSON parse errors are NOT here —
+# those go to the JSON nudge.
+_PROVIDER_UNWELL = frozenset({
+    'APITimeoutError', 'APIConnectionError', 'InternalServerError',
+    'RateLimitError', 'OverloadedError',
+})
+
+
+def lean_fallback_enabled():
+    """Kill switch (unset = ON): after a provider timeout on the full
+    window, retry the daily brief ONCE with a lean window instead of
+    failing closed. SUNSET: delete once the Grok migration settles and
+    lean retries stop appearing in the logs, or keep as a kill switch."""
+    raw = (os.environ.get('ONESHOT_LEAN_FALLBACK') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _lean_emails(emails):
+    """Newest LEAN_EMAIL_CAP emails, bodies cut to LEAN_BODY_CHARS.
+
+    Copies, never mutates: the full window may still be used by later
+    recoverers (unfinished signups, standing classes)."""
+    lean = []
+    for em in (emails or [])[:LEAN_EMAIL_CAP]:
+        em = dict(em)
+        body = em.get('body') or ''
+        if len(body) > LEAN_BODY_CHARS:
+            em['body'] = body[:LEAN_BODY_CHARS]
+        lean.append(em)
+    return lean
+
+
+def _window_is_already_lean(emails):
+    emails = emails or []
+    if len(emails) > LEAN_EMAIL_CAP:
+        return False
+    return all(len(em.get('body') or '') <= LEAN_BODY_CHARS for em in emails)
+
+
+def _provider_unwell(exc):
+    return type(exc).__name__ in _PROVIDER_UNWELL
+
+
+def _brief_daily(user, children, emails, today_iso, client, model, user_id,
+                 remember, caller):
+    """One daily-brief call. On a provider-unwell error, retry ONCE with
+    a lean window. Returns (parsed, resp, data, used_lean).
+
+    Recoverers still see the FULL email list — the lean slice is only
+    what the model is asked to read. Raises like the inner call when
+    the lean retry also fails, so fail-closed is unchanged past this
+    one extra attempt."""
+    source = emails or []
+    prompt = build_oneshot_prompt(
+        user, children, source, today_iso, remember_block=remember)
+    used_lean = False
+    try:
+        resp = _messages_create(
+            client, **_oneshot_create_kwargs(model, prompt))
+        _log_oneshot_call(resp, caller, model, user_id)
+        data, resp = _extract_json_or_nudge(
+            client, model, prompt, resp, user_id, caller)
+    except Exception as e:
+        if (not lean_fallback_enabled() or not _provider_unwell(e)
+                or _window_is_already_lean(source)):
+            raise
+        snippet = type(e).__name__
+        print(f'[oneshot] full-window brief failed ({snippet}); '
+              f'retrying once with a lean window '
+              f'(cap={LEAN_EMAIL_CAP}, body={LEAN_BODY_CHARS})')
+        used_lean = True
+        prompt = build_oneshot_prompt(
+            user, children, _lean_emails(source), today_iso,
+            remember_block=remember)
+        resp = _messages_create(
+            client, **_oneshot_create_kwargs(model, prompt))
+        _log_oneshot_call(resp, f'{caller}.lean', model, user_id)
+        data, resp = _extract_json_or_nudge(
+            client, model, prompt, resp, user_id, f'{caller}.lean')
+    if not isinstance(data, dict):
+        raise ValueError('model returned JSON that is not an object')
+    parsed = _normalize_parsed(data, children)
+    parsed = recover_unfinished_signups(parsed, source, children)
+    parsed = recover_standing_class_events(parsed, source, children)
+    if used_lean:
+        parsed['_lean_fallback'] = True
+    return parsed, resp, data, used_lean
 
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
@@ -3735,23 +3835,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     '_email_count': 0, '_model': model,
                 }
         else:
-            prompt = build_oneshot_prompt(
-                user, children, emails or [], today_iso,
-                remember_block=remember)
             if client is None:
                 client = _oneshot_client(model)
-            resp = _messages_create(
-                client, **_oneshot_create_kwargs(model, prompt),
-            )
-            _log_oneshot_call(resp, f'{caller_prefix}.brief', model, user_id)
-            data, resp = _extract_json_or_nudge(
-                client, model, prompt, resp, user_id,
-                f'{caller_prefix}.brief')
-            if not isinstance(data, dict):
-                return {'error': 'model returned JSON that is not an object'}
-            parsed = _normalize_parsed(data, children)
-            parsed = recover_unfinished_signups(parsed, emails, children)
-            parsed = recover_standing_class_events(parsed, emails, children)
+            try:
+                parsed, resp, data, _used_lean = _brief_daily(
+                    user, children, emails or [], today_iso, client, model,
+                    user_id, remember, f'{caller_prefix}.brief')
+            except ValueError as e:
+                return {'error': str(e)}
             try:
                 import conflict_heads_up as _ch
                 if _ch.enabled_for(user_email):

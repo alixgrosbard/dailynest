@@ -119,13 +119,14 @@ def _capture_make_client(monkeypatch):
     return captured
 
 
-def test_grok_client_gets_600s_and_one_retry(monkeypatch):
-    # 2 x 600s = 20 min worst case, deliberately under the 25-minute
-    # stale-job check so a slow-but-alive run is never re-spawned into a
-    # duplicate send.
+def test_grok_client_gets_600s_and_no_sdk_retry(monkeypatch):
+    # SDK retries are 0: the app retries once with a LEAN window instead
+    # of re-sending the same oversized request. 600s + 600s lean = 20 min,
+    # under the 25-minute stale-job check so a slow-but-alive run is never
+    # re-spawned into a duplicate send.
     captured = _capture_make_client(monkeypatch)
     oneshot_digest._oneshot_client('grok-4.6')
-    assert captured == {'timeout': 600.0, 'max_retries': 1}
+    assert captured == {'timeout': 600.0, 'max_retries': 0}
 
 
 def test_claude_client_timeout_unchanged(monkeypatch):
