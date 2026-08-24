@@ -342,6 +342,53 @@ def test_exact_duplicate_folds_model_twin_of_store_floor():
     assert parsed['events'][1].get('_check_hidden')
 
 
+def test_near_dup_folds_allison_therapy_wording():
+    parsed = {
+        'events': [
+            {'title': 'therapy sessions with Karinna, Thursdays at 2:45 PM (fall)',
+             'child': '', 'date': '2026-09-03'},
+            {'title': 'Therapy with Karinna · 2:45 pm',
+             'child': '', 'date': '2026-09-03'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.exact_duplicate_findings(parsed)
+    assert len(findings) == 1
+    assert findings[0]['action'] == 'fold'
+    oneshot_digest.apply_check_actions(parsed, findings)
+    visible = [e for e in parsed['events'] if not e.get('_check_hidden')]
+    hidden = [e for e in parsed['events'] if e.get('_check_hidden')]
+    assert len(visible) == 1
+    assert len(hidden) == 1
+    assert 'Karinna' in visible[0]['title']
+
+
+def test_near_dup_keeps_two_register_lines():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Imagine Swimming final camp week',
+             'deadline': None, 'child': ''},
+            {'task': 'Register for Fall 2026 Beaver Den classes',
+             'deadline': None, 'child': ''},
+        ],
+    }
+    assert oneshot_digest.exact_duplicate_findings(parsed) == []
+
+
+def test_near_dup_keeps_two_clocks_same_day():
+    parsed = {
+        'events': [
+            {'title': 'Therapy with Karinna · 2:45 pm',
+             'child': 'Jack', 'date': '2026-09-03'},
+            {'title': 'Therapy with Karinna · 3:30 pm',
+             'child': 'Jack', 'date': '2026-09-03'},
+        ],
+        'action_items': [],
+    }
+    assert oneshot_digest.exact_duplicate_findings(parsed) == []
+
+
 def test_grade_label_does_not_drop_prek_or_kindergarten():
     assert oneshot_digest._grade_label({'grade': -1}) == 'pre-k'
     assert oneshot_digest._grade_label({'grade': 0}) == 'kindergarten'
