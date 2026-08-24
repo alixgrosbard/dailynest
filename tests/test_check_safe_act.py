@@ -22,15 +22,27 @@ from tests.test_oneshot_digest import CANNED_JSON, EMAILS, _mock_client, _mock_d
 
 
 PICTURE = 'Picture day — wear uniform'
+SOCCER = 'Soccer practice (moved)'
 
 
 def _db(email='alixgrosbard@gmail.com'):
     db = _mock_db(user={'id': 'u1', 'email': email, 'display_name': 'Alix'})
-    db.add_action_item.side_effect = lambda **kw: 'a-' + kw['task'][:8]
-    db.add_pending_event.side_effect = lambda **kw: 'e-' + kw['title'][:8]
-    db.is_action_done.return_value = False
-    db.is_action_dismissed.return_value = False
-    db.is_event_dismissed.return_value = False
+    for name in ('get_dismissed_titles', 'get_dismissed_titles',
+                 'get_open_action_items', 'get_open_action_items',
+                 'get_week_ahead_events', 'get_week_ahead_events',
+                 'get_user_digest_history', 'get_user_digest_history'):
+        getattr(db, name).return_value = []
+    _eid = lambda **kw: 'e-' + (kw.get('title') or '')[:8]
+    _aid = lambda **kw: 'a-' + (kw.get('task') or '')[:8]
+    db.add_pending_event.side_effect = _eid
+    db.add_pending_event.side_effect = _eid
+    db.add_action_item.side_effect = _aid
+    db.add_action_item.side_effect = _aid
+    for name in ('is_action_done', 'is_action_done',
+                 'is_action_dismissed', 'is_action_dismissed',
+                 'is_event_dismissed', 'is_event_dismissed'):
+        getattr(db, name).return_value = False
+    db.log_quality_event = MagicMock()
     db.log_quality_event = MagicMock()
     return db
 
@@ -38,6 +50,9 @@ def _db(email='alixgrosbard@gmail.com'):
 @pytest.fixture
 def grok_mode(monkeypatch):
     monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    # Pin the kid-week editor off so these SAFE_ACT tests stay about
+    # fix-only, never hide.
+    monkeypatch.setenv('ONESHOT_KID_WEEK_EDITOR', '0')
 
 
 def test_flag_default_off(monkeypatch):
@@ -123,7 +138,7 @@ def test_suspect_date_drops_date_keeps_row(grok_mode, monkeypatch):
 
 def test_duplicate_hides_twin_keeps_survivor(grok_mode, monkeypatch):
     findings = [{
-        'title': 'Soccer practice (moved)', 'reason': 'same event twice',
+        'title': SOCCER, 'reason': 'same event twice',
         'cls': 'duplicate', 'action': 'fold', 'kind': 'event', 'idx': 1,
         'keep': PICTURE,
     }]
@@ -134,7 +149,7 @@ def test_duplicate_hides_twin_keeps_survivor(grok_mode, monkeypatch):
     # Twin routed to Hidden (mark_event_hidden), not deleted from the world.
     assert db.mark_event_hidden.called
     hidden_titles = [t for (_k, _id, t) in out.get('_hidden_by_check') or []]
-    assert 'Soccer practice (moved)' in hidden_titles
+    assert SOCCER in hidden_titles
 
 
 def test_safe_act_off_does_not_call_check(grok_mode, monkeypatch):

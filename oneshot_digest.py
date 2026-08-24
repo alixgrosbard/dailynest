@@ -1397,16 +1397,31 @@ def _config_model():
         return 'claude-sonnet-4-6'
 
 
-def _oneshot_model(model=None):
-    """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on."""
+def _oneshot_model(model=None, provider=None):
+    """Config model, remapped to Grok only when ONESHOT_XAI_ENABLED is on.
+
+    `provider='anthropic'` skips the Grok remap so an admin bench can
+    compare Claude against live Grok without flipping the live flag.
+    Live callers never pass provider.
+    """
+    name = model or _config_model()
+    if provider == 'anthropic':
+        return name
     from llm_client import resolve_model
-    return resolve_model(model or _config_model())
+    return resolve_model(name)
 
 
-def _oneshot_client(model):
-    """2.0's only Anthropic/xAI construction. 1.0 callers stay untouched."""
-    from llm_client import make_client
+def _oneshot_client(model, provider=None):
+    """2.0's only Anthropic/xAI construction. 1.0 callers stay untouched.
+
+    `provider='anthropic'` builds a stock Anthropic client even when the
+    live Grok flag is on — admin bench only. Live callers never pass it.
+    """
     timeout = 300.0 if _model_rejects_temperature(model) else 180.0
+    if provider == 'anthropic':
+        import anthropic
+        return anthropic.Anthropic(timeout=timeout)
+    from llm_client import make_client
     return make_client(timeout=timeout)
 
 
@@ -1484,14 +1499,16 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
 # --------------------------------------------------------------------------
 
 def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
-                variant_override=None):
+                variant_override=None, provider_override=None):
     """One Claude call over the user's email window -> parsed_data dict
     shaped exactly like the pipeline's, or {'error': ...} on any failure.
 
     `client` and `emails` are injectable for offline testing (the Anthropic
     API is hard-capped as of 2026-08-14); production callers pass neither.
     `variant_override` is admin-bench-only (prompt-variant comparisons on
-    preview surfaces; live sends never pass it). Never raises.
+    preview surfaces; live sends never pass it).
+    `provider_override='anthropic'` is admin-bench-only: skip the live Grok
+    remap and call Anthropic. Live sends never pass it. Never raises.
     """
     try:
         user = db.get_user(user_id)
@@ -1519,10 +1536,10 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         today_iso = datetime.now().strftime('%Y-%m-%d')
         prompt = build_oneshot_prompt(user, children, emails, today_iso,
                                       variant_override=variant_override)
-        model = _oneshot_model(model)
+        model = _oneshot_model(model, provider=provider_override)
 
         if client is None:
-            client = _oneshot_client(model)
+            client = _oneshot_client(model, provider=provider_override)
 
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt),
@@ -1541,6 +1558,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         parsed['_model'] = model
         if variant_override:
             parsed['_prompt_variant'] = variant_override
+        if provider_override:
+            parsed['_provider'] = provider_override
         try:
             usage = getattr(resp, 'usage', None)
             parsed['_usage'] = {
@@ -2061,6 +2080,29 @@ def check_safe_act_enabled():
     return raw in ('1', 'true', 'yes', 'on')
 
 
+def kid_week_editor_enabled():
+    """ONESHOT_KID_WEEK_EDITOR — a second pass that EDITS the letter
+    before it sends. Founder 2026-08-24: she does not tap items; a smart
+    AI should. Unset + Grok writing = ON (tomorrow's letters cannot wait
+    on a flag flip). Set to 0/false/off to kill. Set to 1 to force on
+    even if Claude is writing (Claude already has a full acting check).
+
+    What it may do: blank a wrong kid pill, drop a made-up date, fold a
+    true duplicate, and hide parent-life junk that does NOT name a
+    registered kid and does NOT look like school/camp/class/team/form/
+    childcare. What it may never do: hide a row that names a registered
+    kid (that's how Grok-grades-Grok deleted real items). SUNSET: retire
+    when a non-Grok checker is the acting path, or keep as the kill
+    switch for "AI, not Alix, edits the letter."
+    """
+    raw = (os.environ.get('ONESHOT_KID_WEEK_EDITOR') or '').strip().lower()
+    if raw in ('0', 'false', 'no', 'off'):
+        return False
+    if raw in ('1', 'true', 'yes', 'on'):
+        return True
+    return not model_check_enabled()
+
+
 # Per-class actions. The action is the point: a flag is NOT a synonym for
 # "hide". Hiding a real event because we mislabelled the kid is the
 # cardinal sin (north-star-never-filter-plausible-kid-content), so
@@ -2074,6 +2116,7 @@ CHECK_ACTIONS = {
                                    # never undate-and-keep a fake task
     'adult': 'hide',
     'civic': 'hide',
+    'parent_admin': 'hide',        # parent-life admin, not kid-week
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
@@ -2109,6 +2152,102 @@ def grok_safe_flags(flags):
     return out
 
 
+EDITOR_HIDE_CLASSES = frozenset({
+    'marketing', 'newsletter_prose', 'adult', 'civic', 'parent_admin',
+    'stale',
+})
+
+_KID_WEEK_KEEP_RE = re.compile(
+    r'\b(school|camp|class|lesson|practice|game|team|form|'
+    r'permission|rsvp|pickup|drop[- ]?off|field[- ]?trip|homework|'
+    r'teacher|pta|pto|after[- ]?school|childcare|nanny|babysitter|'
+    r'sports|league|roster|uniform|swim|soccer|preschool|prek|'
+    r'pre-k|kindergarten|grade)\b',
+    re.I)
+
+
+_KID_WEEK_EDITOR_ADDENDUM = (
+    "\nThis letter is only for taking care of THESE registered kids this "
+    "week (school, camp, class, team, a form for them, coverage). Flag "
+    "parent-life admin as `parent_admin`. Do NOT flag school / camp / "
+    "class / team / forms / childcare for a registered kid.\n"
+)
+
+
+def _row_blob(row):
+    if not isinstance(row, dict):
+        return ''
+    return ' '.join(str(row.get(k) or '') for k in (
+        'title', 'task', 'child', 'description', 'location', 'notes'))
+
+
+def row_names_registered_kid(row, children):
+    """True when the row's own text names a registered kid's first name."""
+    blob = _row_blob(row).lower()
+    if not blob:
+        return False
+    for c in children or []:
+        name = (c.get('name') or '').strip()
+        if not name:
+            continue
+        first = name.split()[0]
+        if len(first) < 3:
+            continue
+        if re.search(r'\b' + re.escape(first.lower()) + r'\b', blob):
+            return True
+    return False
+
+
+def looks_like_kid_week(row):
+    """School / camp / class / team / form / childcare language."""
+    return bool(_KID_WEEK_KEEP_RE.search(_row_blob(row)))
+
+
+def _flag_row(parsed, flag):
+    events = list((parsed or {}).get('events') or [])
+    actions = list((parsed or {}).get('action_items') or [])
+    idx, kind = flag.get('idx'), (flag.get('kind') or '')
+    seq = events if kind == 'event' else actions if kind == 'action' else None
+    if seq is not None and isinstance(idx, int) and 0 <= idx < len(seq):
+        return seq[idx]
+    want = (flag.get('title') or '').strip()
+    if not want:
+        return None
+    for seq2, k in ((events, 'event'), (actions, 'action')):
+        for row in seq2:
+            if _titles_match(_item_title(row, k), want):
+                return row
+    return None
+
+
+def editor_act_flags(flags, parsed, children):
+    """SAFE_ACT fixes plus hides that cannot eat a kid-week row.
+
+    Hide is refused when the row names a registered kid OR looks like
+    school/camp/class/team/form/childcare. Parent-life junk (card alerts,
+    flights, adult portals) may hide — Hidden footer, recoverable.
+    """
+    out = grok_safe_flags(flags)
+    for f in flags or []:
+        if not isinstance(f, dict):
+            continue
+        cls = (f.get('cls') or '').strip().lower()
+        action = f.get('action') or CHECK_ACTIONS.get(cls, 'report')
+        if action != 'hide' and cls not in EDITOR_HIDE_CLASSES:
+            continue
+        row = _flag_row(parsed, f)
+        if row is None or _is_store_floor(row):
+            continue
+        if row_names_registered_kid(row, children) or looks_like_kid_week(row):
+            print('[kid-week-editor] hide refused — kid-week row: %r' % (
+                f.get('title'),))
+            continue
+        g = dict(f)
+        g['action'] = 'hide'
+        out.append(g)
+    return out
+
+
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
     "                 including a grade or school that fits a different\n"
@@ -2128,6 +2267,11 @@ _CHECK_RUBRIC = (
     "                 school/camp/synagogue name it does not belong to.\n"
     "                 An outage AT these kids' own school, naming that\n"
     "                 school, IS a kid hook — keep it.\n"
+    "  parent_admin — the parent's own life admin, not taking care of\n"
+    "                 THESE kids this week: travel bookings, credit-card\n"
+    "                 alerts, adult medical portals, adult memberships.\n"
+    "                 Childcare / nanny coverage for these kids is NOT\n"
+    "                 parent_admin — keep it.\n"
     "  stale        — already happened and nothing is left to do.\n"
     "  date_suspect — a REAL event or task whose date looks invented or\n"
     "                 contradicts the source.\n"
@@ -2307,6 +2451,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "You are checking one family's daily kid briefing before it "
                 "sends. Report every row that is wrong, by CLASS:\n"
                 + _CHECK_RUBRIC +
+                (_KID_WEEK_EDITOR_ADDENDUM
+                 if kid_week_editor_enabled() else "") +
                 "\nRules: judge the WHOLE briefing at once — duplicates are "
                 "only visible that way. Do NOT report a row merely because "
                 "it is unfamiliar; report it because it is wrong. A row you "
@@ -3632,20 +3778,27 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
         elif check and not model_check_enabled():
+            _editor = kid_week_editor_enabled()
             _safe = check_safe_act_enabled()
             _report = check_report_only_enabled()
-            if (_safe or _report) and client is not None:
-                # Grok wrote this letter. Run the same check. SAFE_ACT lets
-                # it FIX (relabel / undate / fold) and never HIDE. REPORT
-                # ONLY records and changes nothing. SAFE_ACT wins if both.
+            if (_editor or _safe or _report) and client is not None:
+                # Grok wrote this letter. Run the same check.
+                # EDITOR (default on while Grok writes): fix + hide
+                # parent-life junk that is not a kid-week row.
+                # SAFE_ACT: fix only, never hide.
+                # REPORT ONLY: record, change nothing.
+                # EDITOR wins if stacked with SAFE_ACT.
                 try:
                     findings = run_check(
                         parsed, children, today_iso, client, model,
                         user_id=user_id,
                         caller=f'{caller_prefix}.check_grok',
-                        force_rubric=_safe)
+                        force_rubric=_editor or _safe)
                     parsed['_check_report_only'] = findings
-                    if _safe:
+                    if _editor:
+                        hide_flags = editor_act_flags(
+                            findings, parsed, children)
+                    elif _safe:
                         hide_flags = grok_safe_flags(findings)
                     if findings:
                         _counts = {}
@@ -3653,7 +3806,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             _c = (_f.get('cls') or _f.get('reason')
                                   or 'unclassified')
                             _counts[_c] = _counts.get(_c, 0) + 1
-                        _mode = 'safe-act' if _safe else 'report-only'
+                        _mode = ('kid-week-editor' if _editor
+                                 else 'safe-act' if _safe else 'report-only')
                         print(f'[oneshot-check-grok] uid={user_id} '
                               f'{_mode} findings={_counts} '
                               f'acting={len(hide_flags)}')
@@ -3661,7 +3815,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             import json as _json
                             db.log_quality_event(
                                 user_id=user_id, user_email=user_email,
-                                kind=('check_safe_act' if _safe
+                                kind=('check_kid_week_editor' if _editor
+                                      else 'check_safe_act' if _safe
                                       else 'check_report_only'),
                                 detail=_json.dumps(
                                     findings, default=str)[:4000],
@@ -4042,12 +4197,15 @@ def spawn_preview(user_id, user_email, days=7):
 
 
 def spawn_prompt_bench(user_id, user_email, days=2,
-                       variants=('current', 'slim')):
+                       variants=('current', 'slim'),
+                       model=None, provider=None):
     """Fire-and-forget prompt-variant bench (the 2026-08-24 'v3' test):
     fetch ONE email window, run the plain brief once per variant over that
     same window, and save one JSON artifact under /admin/oneshot-shadows.
     No persist, no send, nothing customer-facing — the artifact is the
-    whole output. Keeps the model calls off the single web worker."""
+    whole output. Keeps the model calls off the single web worker.
+    `provider='anthropic'` is bench-only (compare Claude vs live Grok).
+    Live sends never pass it."""
     import threading
 
     def _run():
@@ -4063,7 +4221,8 @@ def spawn_prompt_bench(user_id, user_email, days=2,
             for v in variants:
                 override = None if v == 'current' else v
                 r = run_oneshot(db, user_id, days=days, emails=emails,
-                                variant_override=override)
+                                variant_override=override, model=model,
+                                provider_override=provider)
                 if r.get('error'):
                     results[v] = {'error': r['error']}
                     continue
