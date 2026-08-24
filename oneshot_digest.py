@@ -624,7 +624,8 @@ def _calendar_context(today_iso):
 
 
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
-                         remember_block='', extra_rules=None) -> str:
+                         remember_block='', extra_rules=None,
+                         variant_override=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -671,7 +672,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
 
     today_line, calendar_block = _calendar_context(today_iso)
 
-    return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
+    out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
 {kids_block}
 {calendar_block}
@@ -788,6 +789,19 @@ from. "source_subject" is that email's subject line.
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
 {emails_block}"""
+
+    # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
+    # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
+    # admin-bench-only (preview surfaces, no persist). Fail-open to `out`.
+    try:
+        import oneshot_prompt_variants as _opv
+        out = _opv.apply_variant(
+            out, user_profile, children, emails, today_iso,
+            remember_block=remember_block, extra_rules=extra_rules,
+            variant_override=variant_override)
+    except Exception as _variant_err:
+        print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -1469,13 +1483,15 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
 # The one call
 # --------------------------------------------------------------------------
 
-def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
+def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
+                variant_override=None):
     """One Claude call over the user's email window -> parsed_data dict
     shaped exactly like the pipeline's, or {'error': ...} on any failure.
 
     `client` and `emails` are injectable for offline testing (the Anthropic
     API is hard-capped as of 2026-08-14); production callers pass neither.
-    Never raises.
+    `variant_override` is admin-bench-only (prompt-variant comparisons on
+    preview surfaces; live sends never pass it). Never raises.
     """
     try:
         user = db.get_user(user_id)
@@ -1501,7 +1517,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
             return parsed
 
         today_iso = datetime.now().strftime('%Y-%m-%d')
-        prompt = build_oneshot_prompt(user, children, emails, today_iso)
+        prompt = build_oneshot_prompt(user, children, emails, today_iso,
+                                      variant_override=variant_override)
         model = _oneshot_model(model)
 
         if client is None:
@@ -1522,6 +1539,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None):
         parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
+        if variant_override:
+            parsed['_prompt_variant'] = variant_override
         try:
             usage = getattr(resp, 'usage', None)
             parsed['_usage'] = {
@@ -4019,6 +4038,79 @@ def spawn_preview(user_id, user_email, days=7):
         target=_run, name=f'oneshot-preview-{user_email}', daemon=True)
     t.start()
     print(f'[oneshot-preview] spawned for {user_email} days={days}')
+    return t
+
+
+def spawn_prompt_bench(user_id, user_email, days=2,
+                       variants=('current', 'slim')):
+    """Fire-and-forget prompt-variant bench (the 2026-08-24 'v3' test):
+    fetch ONE email window, run the plain brief once per variant over that
+    same window, and save one JSON artifact under /admin/oneshot-shadows.
+    No persist, no send, nothing customer-facing — the artifact is the
+    whole output. Keeps the model calls off the single web worker."""
+    import threading
+
+    def _run():
+        local = _norm_email(user_email) or 'user'
+        try:
+            from database import Database
+            db = Database()
+            children = [c for c in (db.get_user_children(user_id) or [])
+                        if c.get('name')]
+            emails = _fetch_window_emails(user_id, days)
+            emails = _augment_gathered_emails(emails, children=children)
+            results = {}
+            for v in variants:
+                override = None if v == 'current' else v
+                r = run_oneshot(db, user_id, days=days, emails=emails,
+                                variant_override=override)
+                if r.get('error'):
+                    results[v] = {'error': r['error']}
+                    continue
+                results[v] = {
+                    'summary': r.get('summary'),
+                    'events': r.get('events'),
+                    'action_items': r.get('action_items'),
+                    'model': r.get('_model'),
+                    'usage': r.get('_usage'),
+                }
+            payload = json.dumps({
+                'bench': 'prompt_variants',
+                'user': _norm_email(user_email),
+                'days': days,
+                'emails_in_window': len(emails),
+                'children': [
+                    {'name': c.get('name'), 'grade': c.get('grade')}
+                    for c in children],
+                'results': results,
+            }, indent=1, default=str)
+            save_shadow_artifact(
+                user_email,
+                f'[prompt bench — {local.split("@")[0]}] '
+                + ', '.join(variants),
+                '<pre>%s</pre>' % (
+                    payload.replace('&', '&amp;').replace('<', '&lt;')),
+            )
+            print(f'[prompt-bench] saved for {local} '
+                  f'variants={",".join(variants)} emails={len(emails)}')
+        except Exception as e:
+            print(f'[prompt-bench] thread failed for {local}: {e}')
+            try:
+                save_shadow_artifact(
+                    user_email,
+                    f'[prompt bench failed — {local.split("@")[0]}]',
+                    '<pre>Bench failed: %s</pre>' % (
+                        str(e).replace('&', '&amp;').replace('<', '&lt;')[:4000],
+                    ),
+                )
+            except Exception:
+                pass
+
+    t = threading.Thread(
+        target=_run, name=f'prompt-bench-{user_email}', daemon=True)
+    t.start()
+    print(f'[prompt-bench] spawned for {user_email} days={days} '
+          f'variants={",".join(variants)}')
     return t
 
 
