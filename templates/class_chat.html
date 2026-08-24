@@ -1,0 +1,568 @@
+{% extends "base.html" %}
+
+{% block title %}Screenshot it. Snap it. Text it. Consider it remembered. | DailyNest{% endblock %}
+
+{% block meta_description %}Text or upload a screenshot of the class WhatsApp thread, another parent's text, a photo of a flyer, sports schedule, school calendar. The important dates and information are pulled out so you can remember the important stuff. Not the extra noise.{% endblock %}
+
+{% block canonical_url %}https://dailynest.io/class-chat{% endblock %}
+
+{% block og_title %}Screenshot it. Snap it. Text it. Consider it remembered.{% endblock %}
+{% block og_description %}Text or upload a screenshot of the class WhatsApp thread, another parent's text, a photo of a flyer, sports schedule, school calendar. The important dates are pulled out so you remember the important stuff. Not the extra noise.{% endblock %}
+{% block og_url %}https://dailynest.io/class-chat{% endblock %}
+
+{% block twitter_title %}Screenshot it. Snap it. Text it. Consider it remembered.{% endblock %}
+{% block twitter_description %}Text or upload a screenshot of the class WhatsApp, a parent's text, or a flyer. The important dates are pulled out so you remember the important stuff.{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Capture flyers, texts, and the class chat",
+    "url": "https://dailynest.io/class-chat",
+    "description": "Text or upload a screenshot of the class WhatsApp, a parent text, or a flyer. DailyNest pulls out the dates so you remember the important stuff.",
+    "isPartOf": {
+        "@type": "WebSite",
+        "name": "DailyNest",
+        "url": "https://dailynest.io"
+    }
+}
+</script>
+{% endblock %}
+
+{% block extra_head %}
+<style>
+/* Same chrome as the homepage. Not the skinny ad-landing shell. */
+body { background: var(--cream); color: var(--ink); width: 100%; overflow-x: hidden; }
+
+.lp-nav { display: flex; align-items: center; justify-content: space-between;
+           padding: 20px 56px; max-width: 1180px; margin: 0 auto; position: relative; }
+.lp-lockup { display: inline-flex; align-items: center; line-height: 1; text-decoration: none; }
+.lp-lockup img { height: 36px; width: auto; display: block; }
+.lp-nav-links { display: flex; gap: 28px; font-size: 14px; font-weight: 600; color: var(--text); align-items: center; }
+.lp-nav-links a { color: var(--text); text-decoration: none; }
+.lp-nav-links a:hover { color: var(--ink); }
+.lp-nav-cta {
+    background: var(--blue); color: white !important; padding: 11px 22px; border-radius: 100px;
+    font-size: 14px; font-weight: 700; letter-spacing: 0.2px; text-decoration: none;
+    transition: background 0.15s;
+}
+.lp-nav-cta:hover { background: var(--blue-deep); }
+.lp-hamburger { display: none; background: none; border: none; cursor: pointer; padding: 4px; flex-direction: column; gap: 5px; }
+.lp-hamburger span { display: block; width: 22px; height: 2px; background: var(--ink); border-radius: 2px; transition: transform 0.2s, opacity 0.2s; }
+.lp-hamburger.open span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+.lp-hamburger.open span:nth-child(2) { opacity: 0; }
+.lp-hamburger.open span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+
+.lp-hero {
+    max-width: 1100px; margin: 0 auto; padding: 56px 48px 72px;
+    display: grid; grid-template-columns: 1.1fr 1fr; gap: 56px; align-items: center;
+}
+.lp-hero h1 {
+    font-family: 'Fraunces', Georgia, serif;
+    font-weight: 400; font-size: 72px; line-height: 1.02; letter-spacing: -2.2px;
+    color: var(--coral); margin: 0 0 22px 0; max-width: 580px; text-wrap: balance;
+}
+.lp-hero h1 em { font-style: normal; color: var(--blue); font-weight: 400; }
+.lp-hero-eyebrow {
+    font-family: Nunito, sans-serif;
+    font-size: 13px; font-weight: 800; color: var(--coral);
+    letter-spacing: 2.2px; text-transform: uppercase;
+    margin: 0 0 18px 0;
+}
+.lp-hero p.lede {
+    font-family: 'Nunito', sans-serif; font-size: 17px; line-height: 1.55;
+    color: var(--text-dim); margin: 0 0 28px 0; max-width: 460px; font-weight: 500;
+}
+.lp-hero-offer {
+    font-family: 'Nunito', sans-serif; font-size: 15px; font-weight: 700;
+    color: var(--ink); line-height: 1.45; margin: 0 0 18px; max-width: 460px;
+}
+.lp-cta-btn {
+    display: inline-block; background: var(--blue); color: white !important;
+    font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+    padding: 14px 26px; border-radius: 12px; letter-spacing: 0.2px;
+    box-shadow: 0 6px 20px rgba(74,122,229,0.28); text-decoration: none;
+    transition: background 0.15s, transform 0.15s;
+}
+.lp-cta-btn:hover { background: var(--blue-deep); transform: translateY(-1px); }
+.lp-phone-wrap { display: flex; justify-content: center; }
+
+.lp-block { max-width: 1100px; margin: 0 auto; padding: 72px 48px; }
+.lp-block.center { text-align: center; }
+.lp-section-eyebrow {
+    font-size: 12px; font-weight: 800; color: var(--coral);
+    letter-spacing: 2.4px; text-transform: uppercase; margin-bottom: 12px;
+    font-family: Nunito, sans-serif;
+}
+.lp-section-h2 {
+    font-family: 'Fraunces', Georgia, serif;
+    font-weight: 400; font-size: 48px; line-height: 1.05; letter-spacing: -1.2px;
+    color: var(--ink); margin: 0 0 20px 0; max-width: 720px; text-wrap: balance;
+}
+.lp-section-h2 em { font-style: normal; color: var(--blue); font-weight: 400; }
+.lp-block.center .lp-section-h2 { margin-left: auto; margin-right: auto; }
+.lp-section-body {
+    font-family: 'Nunito', sans-serif; font-size: 16px; line-height: 1.65;
+    color: var(--text-dim); margin: 0 0 16px; max-width: 540px; font-weight: 500;
+}
+.lp-block.center .lp-section-body { margin-left: auto; margin-right: auto; }
+
+.lp-how-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; margin-top: 36px;
+    text-align: left;
+}
+.lp-how-step { padding: 24px 24px; }
+.lp-how-step + .lp-how-step { border-left: 1px solid var(--line); }
+.lp-how-step .num { font-family: 'Fraunces', Georgia, serif; font-style: italic;
+                    font-size: 36px; color: var(--coral); margin-bottom: 12px; line-height: 1; }
+.lp-how-step h3 { font-family: 'Fraunces', Georgia, serif; font-weight: 700; font-size: 19px;
+                  line-height: 1.2; margin: 0 0 8px; color: var(--ink); letter-spacing: -0.3px; }
+.lp-how-step p { font-family: 'Nunito', sans-serif; font-size: 14px; line-height: 1.55;
+                 color: var(--text-dim); margin: 0; font-weight: 500; }
+
+.lp-feature-split {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 64px; align-items: center;
+}
+.lp-feature-split.reversed .lp-feature-content { order: 2; }
+
+hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
+                max-width: 1200px; margin-left: auto; margin-right: auto; }
+
+.lp-closer { background: linear-gradient(160deg, var(--blue) 0%, var(--blue-deep) 100%);
+             color: white; padding: 80px 48px; text-align: center; }
+.lp-closer h2 {
+    font-family: 'Fraunces', Georgia, serif; font-weight: 400;
+    font-size: 36px; line-height: 1.1; letter-spacing: -0.8px;
+    margin: 0 0 24px; color: white;
+}
+.lp-closer h2 em { color: rgba(255,255,255,0.85); font-style: italic; font-weight: 400; }
+.lp-closer .cta {
+    display: inline-block; background: white; color: var(--blue) !important;
+    font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+    padding: 14px 28px; border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.15); text-decoration: none;
+    transition: transform 0.15s;
+}
+.lp-closer .cta:hover { transform: translateY(-1px); }
+.lp-closer .note { font-size: 13px; color: rgba(255,255,255,0.78); margin-top: 18px; font-weight: 500; }
+
+.lp-footer { padding: 28px 56px 32px; display: flex; justify-content: space-between; align-items: center;
+             background: var(--cream); border-top: 1px solid var(--line); color: var(--text-mute);
+             flex-wrap: wrap; gap: 16px; }
+.lp-footer-links { font-size: 13px; font-weight: 500; }
+.lp-footer-links a { color: var(--text-mute); text-decoration: none; }
+.lp-footer-links a:hover { color: var(--text-dim); }
+
+/* Text mocks: same as homepage Capture from anywhere. */
+.dnx-stage { display: flex; justify-content: center; align-items: flex-start;
+             gap: 56px; flex-wrap: wrap; margin-top: 40px; }
+.dnx-col { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.dnx-cap { font-size: 11px; font-weight: 800; letter-spacing: 2.2px;
+           text-transform: uppercase; color: var(--text-mute); }
+.dnx-ph { width: 300px; height: 570px; background: #1A1A1F; border-radius: 40px;
+          padding: 10px; position: relative;
+          box-shadow: 0 24px 60px rgba(28,22,14,.22), 0 4px 12px rgba(28,22,14,.08); }
+.dnx-notch { position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+             width: 82px; height: 22px; background: #1A1A1F; border-radius: 13px; z-index: 3; }
+.dnx-scr { width: 100%; height: 100%; background: var(--paper); border-radius: 31px;
+           overflow: hidden; display: flex; flex-direction: column; }
+.dnx-status { height: 36px; padding: 0 24px 8px; display: flex; align-items: flex-end;
+              justify-content: space-between; font-size: 11px; font-weight: 700;
+              color: var(--ink); flex-shrink: 0; }
+.dnx-status-r { font-size: 10px; color: var(--text-dim); }
+.dnx-hdr { padding: 4px 14px 10px; border-bottom: 1px solid var(--line);
+           display: flex; flex-direction: column; align-items: center; gap: 4px;
+           flex-shrink: 0; }
+.dnx-ava { width: 42px; height: 42px; border-radius: 50%; background: var(--paper);
+           border: 1px solid var(--line); display: flex; align-items: center;
+           justify-content: center; }
+.dnx-ava img { width: 26px; height: 26px; display: block; }
+.dnx-ava-group { background: var(--cream-deep); font-family: Nunito, sans-serif;
+                 font-size: 11px; font-weight: 800; color: var(--blue); }
+.dnx-name { font-size: 12px; font-weight: 700; color: var(--ink); }
+.dnx-thread { flex: 1; padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 4px; }
+.dnx-stamp { text-align: center; font-size: 10px; color: var(--text-mute);
+             font-weight: 600; margin: 2px 0 10px; }
+.dnx-stamp b { color: var(--ink); font-weight: 700; }
+.dnx-who { font-size: 10px; font-weight: 700; color: var(--text-mute);
+           margin: 0 4px 2px; align-self: flex-start; }
+.dnx-bub { max-width: 82%; padding: 8px 13px; font-size: 14px; line-height: 1.35; }
+.dnx-in { align-self: flex-start; background: var(--cream-deep); color: var(--ink);
+          border-radius: 17px 17px 17px 5px; }
+.dnx-out { align-self: flex-end; background: var(--blue); color: #fff;
+           border-radius: 17px 17px 5px 17px; }
+.dnx-bub + .dnx-bub { margin-top: 6px; }
+.dnx-read { align-self: flex-end; font-size: 10px; color: var(--text-mute);
+            font-weight: 600; margin: 3px 4px 0; }
+.dnx-compose { flex-shrink: 0; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+.dnx-fld { display: block; height: 30px; line-height: 30px; padding: 0 12px;
+           border: 1px solid var(--line); border-radius: 15px; font-size: 13px;
+           color: var(--text-mute); }
+.dnx-pic { align-self: flex-end; width: 62%; background: var(--cream-deep);
+           border: 1px solid var(--line); border-radius: 14px 14px 5px 14px;
+           padding: 10px 12px; color: var(--ink); }
+.dnx-pic-kicker { font-size: 9px; font-weight: 800; letter-spacing: 1.4px;
+                  text-transform: uppercase; color: var(--coral); }
+.dnx-pic-title { font-family: Fraunces, Georgia, serif; font-size: 13px;
+                 font-weight: 600; margin: 4px 0 2px; line-height: 1.2; }
+.dnx-pic-line { font-size: 11px; color: var(--text-dim); line-height: 1.35; }
+
+.dnd-screen { background: var(--cream); display: flex; flex-direction: column; height: 100%; }
+.dnd-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end;
+              justify-content: space-between; font-size: 10px; font-weight: 700;
+              color: var(--ink); flex-shrink: 0; }
+.dnd-status-r { font-size: 9px; color: var(--text-dim); }
+.dnd-mailbar { display: flex; justify-content: space-between; align-items: center;
+               padding: 3px 12px 5px; border-bottom: 1px solid var(--line);
+               flex-shrink: 0; }
+.dnd-back { font-size: 10px; color: var(--blue); font-weight: 600; }
+.dnd-email { flex: 1; overflow: hidden; padding: 9px 16px 16px; }
+.dnd-brand img { height: 14px; display: block; margin-bottom: 6px; }
+.dnd-headline { font-family: 'Fraunces', Georgia, serif; font-size: 16px; font-weight: 400;
+                line-height: 1.1; letter-spacing: -0.3px; color: var(--coral);
+                margin: 0 0 5px; }
+.dnd-divider { display: flex; gap: 6px; margin: 8px 0 0; }
+.dnd-divider i { width: 4px; height: 5px; border-radius: 50%; background: var(--line); display: block; }
+.dnd-divider i:nth-child(2) { background: var(--coral); }
+.dnd-eyebrow { font-size: 9px; font-weight: 800; letter-spacing: 1.6px;
+               text-transform: uppercase; color: var(--coral); margin: 11px 0 0; }
+.dnd-item { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.dnd-item:last-of-type { border-bottom: 0; }
+.dnd-item-top { display: flex; align-items: center; justify-content: space-between;
+                gap: 8px; margin-bottom: 2px; }
+.dnd-kid { display: inline-flex; align-items: center; padding: 1px 8px;
+           border-radius: 999px; font-size: 9px; font-weight: 700; line-height: 1.6;
+           white-space: nowrap; flex: none; }
+.dnd-kid-a { background: #E6F1ED; color: #2D6A4F; }
+.dnd-title { font-family: 'Fraunces', Georgia, serif; font-size: 13px; font-weight: 400;
+             color: var(--ink); line-height: 1.25; margin: 0; }
+.dnd-time { font-size: 0.82em; color: var(--text-mute); white-space: nowrap; }
+.dnd-meta { font-size: 10px; font-weight: 500; color: var(--text-mute);
+            line-height: 1.4; margin: 2px 0 0; }
+.dnd-acts { margin-top: 2px; }
+.dnd-cal { font-size: 11px; font-weight: 700; color: var(--blue); }
+
+@media (max-width: 960px) {
+    .lp-hero { grid-template-columns: 1fr; padding: 48px 24px 64px; gap: 48px; }
+    .lp-hero h1 { font-size: 52px; letter-spacing: -1.6px; }
+    .lp-nav { padding: 16px 24px; }
+    .lp-block { padding: 56px 24px; }
+    .lp-section-h2 { font-size: 36px; letter-spacing: -0.8px; }
+    .lp-how-grid { grid-template-columns: 1fr; }
+    .lp-how-step + .lp-how-step { border-left: none; border-top: 1px solid var(--line); }
+    .lp-feature-split { grid-template-columns: 1fr; gap: 40px; }
+    .lp-feature-split.reversed .lp-feature-content { order: 1; }
+    .lp-closer { padding: 64px 24px; }
+    .lp-closer h2 { font-size: 28px; letter-spacing: -0.5px; }
+    .lp-footer { padding: 24px; }
+    .dnx-stage { gap: 36px; }
+}
+@media (max-width: 768px) {
+    .lp-hamburger { display: flex; }
+    .lp-nav-links {
+        display: none; position: absolute; top: 100%; left: 0; right: 0;
+        background: var(--paper); flex-direction: column; align-items: stretch;
+        padding: 16px 24px; gap: 14px; border-bottom: 1px solid var(--line);
+        box-shadow: 0 4px 12px rgba(0,0,0,0.06); z-index: 100;
+    }
+    .lp-nav-links.open { display: flex; }
+    .lp-nav-links a { font-size: 15px; }
+    .lp-nav-cta { text-align: center; }
+    .lp-cta-btn { display: block; text-align: center; width: 100%; }
+}
+@media (max-width: 720px) {
+    .dnx-ph { width: 268px; height: 520px; }
+    .lp-hero-eyebrow { font-size: 11.5px; letter-spacing: 1.8px; margin-bottom: 14px; }
+}
+</style>
+{% endblock %}
+
+{% block full_width %}
+{% if not session.user_id %}
+<div class="lp-nav">
+    <a class="lp-lockup" href="/">
+        <img src="/static/brand/logo-horizontal.svg" alt="DailyNest">
+    </a>
+    <button class="lp-hamburger" id="lp-hamburger" aria-label="Menu">
+        <span></span><span></span><span></span>
+    </button>
+    <div class="lp-nav-links" id="lp-nav-menu">
+        <a href="{{ url_for('about') }}">About</a>
+        <a href="{{ url_for('pricing') }}">Pricing</a>
+        <a href="{{ url_for('faq') }}">FAQ</a>
+        <a href="{{ url_for('blog_index') }}">Blog</a>
+        <a href="{{ url_for('auth_login') }}">Sign in</a>
+        <a href="{{ signup_cta_url }}" class="lp-nav-cta">Get Started</a>
+    </div>
+</div>
+{% endif %}
+
+<section class="lp-hero">
+    <div>
+        <div class="lp-hero-eyebrow">Capture from anywhere</div>
+        <h1>Screenshot it. Snap it. Text it. <em>Consider it remembered.</em></h1>
+        <p class="lede">You're on the go and you just remembered&hellip; Text DailyNest: &ldquo;remind me to pack shin guards for Ethan tomorrow&rdquo; or a PDF of what you need for this fall's soccer league.</p>
+        <p class="lp-hero-offer">
+            {%- if back_to_school_promo_on -%}
+            Back to school special until 9/15: 30 days free. Then $9.99/mo billed annually, or $14/mo.
+            {%- else -%}
+            {% include "_signup_offer_line.html" %}
+            {%- endif -%}
+        </p>
+        <a href="{{ signup_cta_url }}" class="lp-cta-btn">Start free trial</a>
+    </div>
+    <div class="lp-phone-wrap">
+        <div class="dnx-ph">
+            <div class="dnx-notch"></div>
+            <div class="dnx-scr">
+                <div class="dnx-status"><span>2:18</span><span class="dnx-status-r">58%</span></div>
+                <div class="dnx-hdr">
+                    <span class="dnx-ava dnx-ava-group">3B</span>
+                    <span class="dnx-name">3rd Grade Parents &rsaquo;</span>
+                </div>
+                <div class="dnx-thread">
+                    <div class="dnx-stamp">Today <b>2:18 PM</b></div>
+                    <div class="dnx-who">Jen</div>
+                    <div class="dnx-bub dnx-in">Early pickup Thursday. School lets out at 1:30.</div>
+                    <div class="dnx-who">Maya's mom</div>
+                    <div class="dnx-bub dnx-in">Thanks for the heads up. I always miss this thread.</div>
+                    <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                </div>
+                <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<hr class="lp-divider">
+
+<section class="lp-block center">
+    <div class="lp-section-eyebrow">From anywhere</div>
+    <h2 class="lp-section-h2">Information comes at you from <em>everywhere.</em></h2>
+    <p class="lp-section-body" style="max-width: 640px;">Not just email. The costume she needs tomorrow. The pickup change in the class chat. The flyer on the school door. Screenshot it, text it, send the photo. DailyNest pulls out the date and remembers it for you.</p>
+
+    <div class="dnx-stage">
+        <div class="dnx-col">
+            <div class="dnx-cap">The class WhatsApp</div>
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnx-status"><span>2:18</span><span class="dnx-status-r">58%</span></div>
+                    <div class="dnx-hdr">
+                        <span class="dnx-ava dnx-ava-group">3B</span>
+                        <span class="dnx-name">3rd Grade Parents &rsaquo;</span>
+                    </div>
+                    <div class="dnx-thread">
+                        <div class="dnx-stamp">Today <b>2:18 PM</b></div>
+                        <div class="dnx-who">Jen</div>
+                        <div class="dnx-bub dnx-in">Early pickup Thursday. School lets out at 1:30.</div>
+                        <div class="dnx-who">Maya's mom</div>
+                        <div class="dnx-bub dnx-in">Thanks for the heads up. I always miss this thread.</div>
+                        <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                    </div>
+                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dnx-col">
+            <div class="dnx-cap">Another parent's text</div>
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnx-status"><span>4:12</span><span class="dnx-status-r">64%</span></div>
+                    <div class="dnx-hdr">
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
+                    </div>
+                    <div class="dnx-thread">
+                        <div class="dnx-stamp">Today <b>4:12 PM</b></div>
+                        <div class="dnx-bub dnx-out">Remind me Ethan's library books are due Friday</div>
+                        <div class="dnx-bub dnx-in">Got it. Added: Return Ethan's library books Fri Aug 7.</div>
+                        <div class="dnx-read">Delivered</div>
+                    </div>
+                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="dnx-col">
+            <div class="dnx-cap">A flyer taped to the door</div>
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnx-status"><span>3:42</span><span class="dnx-status-r">71%</span></div>
+                    <div class="dnx-hdr">
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
+                    </div>
+                    <div class="dnx-thread">
+                        <div class="dnx-stamp">Today <b>3:42 PM</b></div>
+                        <div class="dnx-pic">
+                            <div class="dnx-pic-kicker">School flyer</div>
+                            <div class="dnx-pic-title">Early dismissal</div>
+                            <div class="dnx-pic-line">Thursday &middot; 1:30 pm</div>
+                            <div class="dnx-pic-line">Bus runs early. Aftercare closed.</div>
+                        </div>
+                        <div class="dnx-bub dnx-in">Got it. Added: Early pickup tomorrow for Ethan.</div>
+                        <div class="dnx-read">Delivered</div>
+                    </div>
+                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<hr class="lp-divider">
+
+<section class="lp-block">
+    <div class="lp-feature-split">
+        <div class="lp-feature-content">
+            <div class="lp-section-eyebrow">Your morning email</div>
+            <h2 class="lp-section-h2">The next morning, it's all in one place <em>and in your calendar.</em></h2>
+            <p class="lp-section-body">One short email, every morning. The flyer, the text, and the class chat sit next to everything else coming up this week.</p>
+            <p class="lp-section-body">Tap + Calendar to put any of it on the calendar you already use.</p>
+        </div>
+        <div class="lp-phone-wrap">
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnd-screen">
+                        <div class="dnd-status">
+                            <span>7:00</span>
+                            <span class="dnd-status-r">100%</span>
+                        </div>
+                        <div class="dnd-mailbar">
+                            <span class="dnd-back">&lsaquo; Inbox</span>
+                            <span></span>
+                        </div>
+                        <div class="dnd-email">
+                            <div class="dnd-brand"><img src="/static/brand/logo-horizontal.svg" alt="DailyNest"></div>
+                            <h2 class="dnd-headline">This week ahead, Sarah.</h2>
+                            <div class="dnd-divider"><i></i><i></i><i></i></div>
+
+                            <p class="dnd-eyebrow">Today</p>
+                            <div class="dnd-item">
+                                <div class="dnd-item-top">
+                                    <p class="dnd-title">Early pickup <span class="dnd-time">&middot; 1:30 pm</span></p>
+                                    <span class="dnd-kid dnd-kid-a">Ethan</span>
+                                </div>
+                                <p class="dnd-meta">From the flyer you texted yesterday.</p>
+                                <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                            </div>
+
+                            <p class="dnd-eyebrow">Friday</p>
+                            <div class="dnd-item">
+                                <div class="dnd-item-top">
+                                    <p class="dnd-title">Return library books</p>
+                                    <span class="dnd-kid dnd-kid-a">Ethan</span>
+                                </div>
+                                <p class="dnd-meta">You asked us to remind you.</p>
+                                <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<hr class="lp-divider">
+
+<section class="lp-block">
+    <div class="lp-feature-split reversed">
+        <div class="lp-feature-content">
+            <div class="lp-section-eyebrow">When it really matters</div>
+            <h2 class="lp-section-h2">And when it's something <em>you can't miss,</em> we text you.</h2>
+            <p class="lp-section-body">Most things just live in the morning email. But the night before something super important, an early pickup, a form due tomorrow, the costume she needs at drop-off, we send one text so it can't slip.</p>
+        </div>
+        <div class="lp-phone-wrap">
+            <div class="dnx-ph">
+                <div class="dnx-notch"></div>
+                <div class="dnx-scr">
+                    <div class="dnx-status"><span>8:00</span><span class="dnx-status-r">86%</span></div>
+                    <div class="dnx-hdr">
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
+                    </div>
+                    <div class="dnx-thread">
+                        <div class="dnx-stamp">Today <b>8:00 PM</b></div>
+                        <div class="dnx-bub dnx-in">Reminder: early pick up tomorrow for Ethan. School lets out at 1:30 pm.</div>
+                        <div class="dnx-bub dnx-out">on it &#128077;</div>
+                        <div class="dnx-read">Delivered</div>
+                    </div>
+                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<hr class="lp-divider">
+
+<section class="lp-block center">
+    <div class="lp-section-eyebrow">How it works</div>
+    <h2 class="lp-section-h2">Text a screenshot. <em>It's remembered.</em></h2>
+    <div class="lp-how-grid">
+        <div class="lp-how-step">
+            <div class="num">01</div>
+            <h3>Start.</h3>
+            <p>About 2 minutes to register and sync your account.</p>
+        </div>
+        <div class="lp-how-step">
+            <div class="num">02</div>
+            <h3>Text a photo or a screenshot.</h3>
+            <p>A flyer, the class WhatsApp, another parent's text. Text it to DailyNest.</p>
+        </div>
+        <div class="lp-how-step">
+            <div class="num">03</div>
+            <h3>It's remembered.</h3>
+            <p>The date lands in your daily Digest, with one tap to put it on the calendar you already use. School email can join the same morning email when you connect Gmail.</p>
+        </div>
+    </div>
+</section>
+
+<div class="lp-closer">
+    <h2>Text the next flyer. <em>We'll take it from there.</em></h2>
+    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day trial</a>
+    <div class="note">30-day trial. One short email every morning.</div>
+</div>
+
+<div class="lp-footer">
+    <a class="lp-lockup" href="/" aria-label="DailyNest">
+        <img src="/static/logo-new.svg" alt="" style="height: 22px;">
+        <span style="font-family: Nunito, sans-serif; font-weight: 800; font-size: 16px; letter-spacing: -0.4px; margin-left: 6px;">
+            <span style="color: var(--blue);">Daily</span><span style="color: var(--coral);">Nest</span>
+        </span>
+    </a>
+    <div class="lp-footer-links">
+        <a href="{{ url_for('pricing') }}">See pricing</a> ·
+        <a href="{{ url_for('faq') }}">Read the FAQ</a> ·
+        <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
+    </div>
+</div>
+
+<script>
+(function() {
+    var hamburger = document.getElementById('lp-hamburger');
+    var menu = document.getElementById('lp-nav-menu');
+    if (hamburger && menu) {
+        hamburger.addEventListener('click', function() {
+            hamburger.classList.toggle('open');
+            menu.classList.toggle('open');
+        });
+    }
+    var trialCtas = document.querySelectorAll('a.lp-cta-btn, .lp-closer a.cta');
+    for (var i = 0; i < trialCtas.length; i++) {
+        trialCtas[i].addEventListener('click', function() {
+            if (typeof fbq === 'function') {
+                fbq('track', 'InitiateCheckout');
+            }
+        });
+    }
+})();
+</script>
+{% endblock %}

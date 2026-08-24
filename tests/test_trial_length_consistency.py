@@ -23,6 +23,7 @@ SURFACES = [
     'templates/family_calendar.html',
     'templates/skylight.html',
     'templates/kids_schedule.html',
+    'templates/class_chat.html',
     'templates/_signup_offer_line.html',
     'templates/sample_digest.html',
     'templates/terms.html',

@@ -13785,6 +13785,7 @@ _SITEMAP_STATIC_URLS = [
     ('/family-calendar', '0.8', 'monthly'),
     ('/skylight', '0.6', 'monthly'),
     ('/kids-schedule', '0.8', 'monthly'),
+    ('/class-chat', '0.8', 'monthly'),
     ('/blog', '0.8', 'weekly'),
     ('/for-busy-parents', '0.8', 'monthly'),
     ('/sample-digest', '0.7', 'monthly'),
@@ -43376,6 +43377,16 @@ def kids_schedule():
     Not a family-calendar pitch. School and camp email into one briefing.
     """
     return _paid_search_landing('/kids-schedule', 'kids_schedule.html')
+
+
+@app.route('/class-chat')
+def class_chat_landing():
+    """Paid Search: Capture from anywhere (flyer / SMS / class WhatsApp).
+
+    Own page, own canonical. Hero is photo/chat → digest, not Gmail and
+    not a calendar/Skylight conquest. Same Start path as the other LPs.
+    """
+    return _paid_search_landing('/class-chat', 'class_chat.html')
 
 
 @app.route('/v2')

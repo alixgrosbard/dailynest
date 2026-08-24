@@ -33,6 +33,7 @@ CHROME = (
 )
 CARD_LINE = "30 days free. Card required. You won't be charged until the trial ends."
 HERO_OFFER = "30 days free. Card required. Then $9.99/mo billed annually, or $14/mo, until Sept 15."
+CLASS_CHAT_OFFER = "Back to school special until 9/15: 30 days free. Then $9.99/mo billed annually, or $14/mo."
 
 
 @pytest.fixture(autouse=True)
@@ -246,12 +247,66 @@ class TestAdLandings:
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
 
+    def test_class_chat_sells_photo_to_digest_not_gmail_or_skylight(self, client):
+        """Paid Search: flyers / class WhatsApp / parent texts.
+
+        Distinct from /skylight and /family-calendar (device/calendar
+        conquest) and from the homepage (Gmail-first). Same Start path.
+        """
+        html = _body(client.get('/class-chat', headers={'User-Agent': CHROME}))
+        assert 'Capture from anywhere' in html
+        # Hero: the full snap/text line is ON the page, not only the tab title.
+        hero_start = html.find('<section class="lp-hero">')
+        hero_end = html.find('</section>', hero_start)
+        hero = html[hero_start:hero_end]
+        assert "Screenshot it. Snap it. Text it." in hero
+        assert "Consider it remembered." in hero
+        assert 'Gmail' not in hero
+        assert 'class WhatsApp' in html
+        assert "flyer taped to the door" in html
+        assert "another parent's text" in html
+        assert 'A flyer taped to the door' in html
+        assert 'The class WhatsApp' in html
+        assert html.index('3rd Grade Parents') < html.index('A flyer taped to the door')
+        # Night-before text is a SECONDARY feature, framed as super-important only.
+        assert "you can't miss," in html
+        assert 'super important' in html
+        assert 'one short email' in html.lower()
+        assert 'Got it. Added: Return Ethan&#39;s library books Fri Aug 7.' in html \
+            or "Got it. Added: Return Ethan's library books Fri Aug 7." in html
+        assert 'Reminder: early pick up tomorrow for Ethan' in html
+        assert 'Skylight' not in html
+        assert 'Cozi' not in html
+        assert '$299' not in html
+        assert 'Every school email' not in html
+        assert 'CASA' not in html
+        assert 'Connect Gmail' not in html.split('class="lp-how-grid"')[0]
+        assert 'googletagmanager.com/gtag/js?id=AW-17802871319' in html
+        assert "fbq('init', '1418138310069619')" in html
+        assert CLASS_CHAT_OFFER in html
+        assert html.index(CLASS_CHAT_OFFER) < html.index('class="lp-closer"')
+        assert 'href="/onboard/kids"' in html
+        assert 'href="/pricing"' in html
+        assert 'href="/start"' not in html
+        assert 'https://dailynest.io/class-chat' in html
+        assert 'https://dailynest.io/skylight' not in html
+        assert 'https://dailynest.io/family-calendar' not in html
+
+    def test_class_chat_stashes_its_own_landing_path(self, client):
+        with client:
+            client.get('/class-chat')
+            from flask import session
+            assert session.get('landing_path') == '/class-chat'
+
     def test_instagram_still_gets_kids_then_gmail(self, client):
-        for path in ('/family-calendar', '/kids-schedule', '/skylight'):
+        for path in ('/family-calendar', '/kids-schedule', '/skylight', '/class-chat'):
             html = _body(client.get(path, headers={'User-Agent': INSTAGRAM_IOS}))
             assert 'href="/onboard/kids"' in html, path
             assert 'href="/start"' not in html, path
-            assert HERO_OFFER in html, path
+            if path == '/class-chat':
+                assert CLASS_CHAT_OFFER in html, path
+            else:
+                assert HERO_OFFER in html, path
 
     def test_skylight_stashes_its_own_landing_path(self, client):
         with client:
@@ -264,6 +319,7 @@ class TestAdLandings:
         assert 'https://dailynest.io/family-calendar' in xml
         assert 'https://dailynest.io/kids-schedule' in xml
         assert 'https://dailynest.io/skylight' in xml
+        assert 'https://dailynest.io/class-chat' in xml
 
 
 class TestBillingBareUrl:
@@ -350,6 +406,6 @@ class TestTermsMatchAutomaticScan:
         assert 'your Google Calendar' not in html
 
     def test_landings_do_not_say_watchlist_either(self, client):
-        for path in ('/', '/family-calendar', '/kids-schedule', '/skylight'):
+        for path in ('/', '/family-calendar', '/kids-schedule', '/skylight', '/class-chat'):
             html = _body(client.get(path)).lower()
             assert 'watchlist' not in html, path
