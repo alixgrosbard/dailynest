@@ -282,6 +282,58 @@ class TestDeleteUserSweepsEveryNewTable:
         assert partner['invited_by_user_id'] is None
 
 
+class TestDeleteUserSweepsAugustTables:
+    """2026-08-22: oneshot_cutover_grades names the family; the 50/50
+    experiment log is one row per subject. Both must leave with the
+    account. The list-drift guard already requires them in
+    USER_ID_CLEANUP_TABLES — this proves the sweep actually deletes."""
+
+    def test_cutover_grades_and_experiment_log_leave_with_the_account(
+            self, temp_db):
+        uid = temp_db.create_user('gone@example.com', 'g-gone', 'Gone')
+        keep = temp_db.create_user('stay@example.com', 'g-stay', 'Stay')
+        with temp_db._connection() as conn:
+            conn.execute(
+                "INSERT INTO oneshot_cutover_grades "
+                "(user_id, email, verdict) VALUES (?, ?, ?)",
+                (uid, 'gone@example.com', 'pass'))
+            conn.execute(
+                "INSERT INTO oneshot_cutover_grades "
+                "(user_id, email, verdict) VALUES (?, ?, ?)",
+                (keep, 'stay@example.com', 'fail'))
+            conn.execute(
+                "INSERT INTO trial_experiment_log (user_id, arm) "
+                "VALUES (?, ?)",
+                (uid, 'no_card'))
+            conn.execute(
+                "INSERT INTO trial_experiment_log (user_id, arm) "
+                "VALUES (?, ?)",
+                (keep, 'card'))
+            conn.commit()
+
+        assert temp_db.delete_user(uid) is True
+
+        with temp_db._connection() as conn:
+            cur = conn.cursor()
+            gone_grades = cur.execute(
+                "SELECT COUNT(*) FROM oneshot_cutover_grades "
+                "WHERE user_id = ?", (uid,)).fetchone()[0]
+            stay_grades = cur.execute(
+                "SELECT COUNT(*) FROM oneshot_cutover_grades "
+                "WHERE user_id = ?", (keep,)).fetchone()[0]
+            gone_log = cur.execute(
+                "SELECT COUNT(*) FROM trial_experiment_log "
+                "WHERE user_id = ?", (uid,)).fetchone()[0]
+            stay_log = cur.execute(
+                "SELECT COUNT(*) FROM trial_experiment_log "
+                "WHERE user_id = ?", (keep,)).fetchone()[0]
+        assert gone_grades == 0
+        assert stay_grades == 1
+        assert gone_log == 0
+        assert stay_log == 1
+        assert temp_db.get_user(keep) is not None
+
+
 # --------------------------------------------------- household regression
 
 class TestHouseholdBehaviorUnchanged:

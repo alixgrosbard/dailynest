@@ -652,6 +652,73 @@ class TestPaidStampRace:
         assert db.get_user(uid)['stripe_customer_id'] is None
 
 
+class TestDay30WallStamp:
+    """record_expired_if_due is the per-visit stamp when she lands on
+    /billing/setup-required after the free month. The hourly sweep
+    covers people who never come back; this path must not wait on it,
+    or the stay-rate treats a vanished no-card signup as still in
+    trial until the next hour."""
+
+    def _subject(self, tmp_path, ends_in_days, started=True, arm='no_card'):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(
+            db,
+            trial_ends_at=(datetime.now() + timedelta(days=ends_in_days)
+                           ).isoformat())
+        assert db.set_trial_card_arm(uid, arm)
+        if started:
+            db.mark_trial_experiment_event(uid, 'trial_started_at')
+        return db, uid, db.get_user(uid)
+
+    def test_stamps_when_she_hits_the_wall(self, tmp_path):
+        db, uid, user = self._subject(tmp_path, -1)
+        assert trial_experiment.record_expired_if_due(db, user) is True
+        assert db.get_trial_experiment_log(uid)['expired_at'] is not None
+        assert trial_experiment.record_expired_if_due(db, user) is False
+
+    def test_still_in_the_month_does_not_stamp(self, tmp_path):
+        db, uid, user = self._subject(tmp_path, 10)
+        assert trial_experiment.record_expired_if_due(db, user) is False
+        assert db.get_trial_experiment_log(uid)['expired_at'] is None
+
+    def test_paid_does_not_stamp(self, tmp_path):
+        db, uid, user = self._subject(tmp_path, -1)
+        db.mark_trial_experiment_event(uid, 'paid_at')
+        assert trial_experiment.record_expired_if_due(db, user) is False
+        assert db.get_trial_experiment_log(uid)['expired_at'] is None
+
+    def test_canceled_does_not_stamp(self, tmp_path):
+        db, uid, user = self._subject(tmp_path, -1)
+        db.mark_trial_experiment_event(uid, 'canceled_at')
+        assert trial_experiment.record_expired_if_due(db, user) is False
+        assert db.get_trial_experiment_log(uid)['expired_at'] is None
+
+    def test_never_started_does_not_stamp(self, tmp_path):
+        db, uid, user = self._subject(tmp_path, -1, started=False)
+        assert trial_experiment.record_expired_if_due(db, user) is False
+        assert db.get_trial_experiment_log(uid)['expired_at'] is None
+
+    def test_not_a_subject_does_not_stamp(self, tmp_path):
+        os.environ[FLAG] = '1'
+        db = _fresh_db(tmp_path)
+        uid = _mk_user(
+            db,
+            trial_ends_at=(datetime.now() - timedelta(days=1)).isoformat())
+        user = db.get_user(uid)
+        assert trial_experiment.record_expired_if_due(db, user) is False
+        assert db.get_trial_experiment_log(uid) is None
+
+    def test_later_card_still_counts_as_stayed(self, tmp_path):
+        db, uid, user = self._subject(tmp_path, -1)
+        assert trial_experiment.record_expired_if_due(db, user) is True
+        db.mark_trial_experiment_event(uid, 'paid_at')
+        rows = {r['arm']: r for r in db.get_trial_experiment_retention()}
+        assert rows['no_card']['paid'] == 1
+        assert rows['no_card']['ended'] == 1
+        assert rows['no_card']['stay_rate_pct'] == 100.0
+
+
 # ----------------------------------------------------------- billing gate
 
 

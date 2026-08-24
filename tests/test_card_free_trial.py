@@ -115,3 +115,28 @@ class TestDashboardBanner:
         import web_server
         assert web_server._trial_no_card_state(
             {'trial_ends_at': '2020-01-01 00:00:00'}) is None
+
+
+class TestDay30WallCopy:
+    """/billing/setup-required is the day-30 wall. The prevention
+    banner hides an expired trial; this page must say it expired so
+    she is not told to start a free month she already used."""
+
+    def test_expired_clock_is_its_own_state(self):
+        import web_server
+        view = web_server._setup_required_trial_view(
+            {'trial_ends_at': '2020-01-01 00:00:00'})
+        assert view['state'] == 'expired'
+        assert view['days_left'] == 0
+        assert view['ends']
+
+    def test_no_stamp_keeps_todays_copy(self):
+        import web_server
+        view = web_server._setup_required_trial_view({})
+        assert view == {'state': 'none', 'days_left': 0, 'ends': ''}
+
+    def test_bad_date_fails_to_todays_copy(self):
+        import web_server
+        view = web_server._setup_required_trial_view(
+            {'trial_ends_at': 'not-a-date'})
+        assert view['state'] == 'none'
