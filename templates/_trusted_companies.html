@@ -7,18 +7,18 @@
    endorses DailyNest. #}
 <style>
     .lp-companies {
-        padding: 28px 48px 32px;
+        padding: 20px 48px 24px;
         text-align: center;
         border-top: 1px solid var(--line);
     }
     .lp-companies-label {
         font-family: Nunito, sans-serif;
-        font-size: 13px;
+        font-size: 12px;
         font-weight: 800;
         letter-spacing: 2.2px;
         text-transform: uppercase;
         color: var(--text-mute);
-        margin: 0 0 22px;
+        margin: 0 0 16px;
     }
     .lp-companies-logos {
         list-style: none;
@@ -26,35 +26,37 @@
         flex-wrap: wrap;
         align-items: center;
         justify-content: center;
-        gap: 28px 44px;
-        max-width: 1100px;
+        gap: 18px 32px;
+        max-width: 960px;
         margin: 0 auto;
         padding: 0;
     }
     .lp-companies-logos img {
         display: block;
-        height: 64px;
+        height: 28px;
         width: auto;
-        max-width: 320px;
+        max-width: 160px;
         object-fit: contain;
+        opacity: 0.82;
     }
     /* Ralph Lauren's wordmark is extremely wide (~14:1). Drop height a
        little so the letters stay readable without stretching the row. */
     .lp-companies-logos img.lp-co-wide {
-        height: 42px;
-        max-width: 480px;
+        height: 18px;
+        max-width: 220px;
     }
-    /* Thin serif. Same box as Uber still reads small, so it sits taller. */
+    /* Thin serif. Same box as Uber still reads small, so it sits a
+       hair taller — not the jumbo size that ate the hero. */
     .lp-companies-logos img.lp-co-sothebys {
-        height: 78px;
-        max-width: 360px;
+        height: 32px;
+        max-width: 180px;
     }
     @media (max-width: 960px) {
-        .lp-companies { padding: 24px 24px 28px; }
-        .lp-companies-logos { gap: 24px 36px; }
-        .lp-companies-logos img { height: 52px; max-width: 240px; }
-        .lp-companies-logos img.lp-co-wide { height: 34px; max-width: 340px; }
-        .lp-companies-logos img.lp-co-sothebys { height: 64px; max-width: 280px; }
+        .lp-companies { padding: 18px 20px 20px; }
+        .lp-companies-logos { gap: 16px 24px; }
+        .lp-companies-logos img { height: 24px; max-width: 140px; }
+        .lp-companies-logos img.lp-co-wide { height: 16px; max-width: 180px; }
+        .lp-companies-logos img.lp-co-sothebys { height: 28px; max-width: 150px; }
     }
 </style>
 <div class="lp-companies">
