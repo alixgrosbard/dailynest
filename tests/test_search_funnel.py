@@ -272,8 +272,8 @@ class TestAdLandings:
         assert "you can't miss," in html
         assert 'super important' in html
         assert 'one short email' in html.lower()
-        assert 'Got it. Added: Return Ethan&#39;s library books Fri Aug 7.' in html \
-            or "Got it. Added: Return Ethan's library books Fri Aug 7." in html
+        assert 'Library books are due Friday. I always forget this one.' in html
+        assert "Screenshotting this so I don't lose it" in html
         assert 'Reminder: early pick up tomorrow for Ethan' in html
         assert 'Skylight' not in html
         assert 'Cozi' not in html
