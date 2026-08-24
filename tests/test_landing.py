@@ -1,5 +1,7 @@
 """Tests for the landing-page tier toggle (Phase 6.1)."""
 
+import os
+
 import pytest
 
 
@@ -409,33 +411,53 @@ class TestSecurityTrustBlock:
 
 
 class TestLandingCompanyLine:
-    """Still line of real company names under the hero. Not a ticker,
-    not logos, not "trusted by Google." Founder confirmed the names
-    2026-08-24 (Sotheby's, StubHub, Barclays, UnitedHealthcare)."""
+    """Company marks under the hero. Not a ticker, not "trusted by
+    Google." Founder confirmed the names 2026-08-24 (Sotheby's,
+    StubHub, Barclays, UnitedHealthcare) and asked for logos after
+    a type-only preview read too small."""
 
     NAMES = (
         'Uber',
         'Google',
-        'Sotheby',
+        "Sotheby's",
         'StubHub',
         'Ralph Lauren',
         'Barclays',
         'UnitedHealthcare',
     )
+    LOGO_FILES = (
+        'uber.svg',
+        'google.svg',
+        'sothebys.svg',
+        'stubhub.svg',
+        'ralph-lauren.svg',
+        'barclays.svg',
+        'unitedhealthcare.svg',
+    )
 
-    def test_homepage_renders_the_working_parents_line(self, client, app):
+    def test_logo_files_are_real_svgs(self):
+        for name in self.LOGO_FILES:
+            path = os.path.join('static', 'brand', 'companies', name)
+            assert os.path.isfile(path), path
+            with open(path, encoding='utf-8') as fh:
+                body = fh.read(2000).lstrip('\ufeff').lower()
+            assert '<svg' in body, name
+
+    def test_homepage_renders_the_working_parents_logos(self, client, app):
         body = client.get('/').get_data(as_text=True)
         assert 'Working parents at' in body
-        assert 'lp-companies' in body
+        assert 'lp-companies-logos' in body
         for name in self.NAMES:
             assert name in body, name
+        for filename in self.LOGO_FILES:
+            assert '/static/brand/companies/' + filename in body, filename
         assert 'trusted by' not in body.lower()
 
-    def test_mothers_day_v2_renders_the_same_line(self, client, app):
+    def test_mothers_day_v2_renders_the_same_logos(self, client, app):
         body = client.get('/mothers-day-v2').get_data(as_text=True)
         assert 'Working parents at' in body
-        for name in self.NAMES:
-            assert name in body, name
+        for filename in self.LOGO_FILES:
+            assert '/static/brand/companies/' + filename in body, filename
         assert 'trusted by' not in body.lower()
 
     def test_line_sits_after_the_hero_not_inside_it(self):

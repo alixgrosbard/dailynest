@@ -1,34 +1,65 @@
-{# Quiet company-name line for public landing pages only.
-   Not a ticker. Not logos. Not "trusted by Google." Logged-in home
+{# Company marks for public landing pages only.
+   Not a ticker. Not "trusted by Google." Logged-in home
    (home_v4.html) must not include this.
 
    Names are real working parents Alix named or confirmed 2026-08-24.
-   Copy shape: "Working parents at …" so we never claim the company
-   itself endorses DailyNest. #}
+   "Working parents at" so we never claim the company itself
+   endorses DailyNest. #}
 <style>
     .lp-companies {
-        padding: 18px 48px 22px;
+        padding: 28px 48px 32px;
         text-align: center;
         border-top: 1px solid var(--line);
     }
-    .lp-companies p {
+    .lp-companies-label {
         font-family: Nunito, sans-serif;
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 800;
+        letter-spacing: 2.2px;
+        text-transform: uppercase;
         color: var(--text-mute);
-        line-height: 1.65;
-        letter-spacing: 0.01em;
-        margin: 0 auto;
-        max-width: 760px;
+        margin: 0 0 22px;
     }
-    .lp-companies .lp-co {
-        color: var(--ink);
-        font-weight: 700;
+    .lp-companies-logos {
+        list-style: none;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 28px 44px;
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 0;
+    }
+    .lp-companies-logos img {
+        display: block;
+        height: 44px;
+        width: auto;
+        max-width: 220px;
+        object-fit: contain;
+    }
+    /* Ralph Lauren's wordmark is very wide. Keep the letters readable
+       by dropping height a bit and letting it take more width. */
+    .lp-companies-logos img.lp-co-wide {
+        height: 28px;
+        max-width: 320px;
     }
     @media (max-width: 960px) {
-        .lp-companies { padding: 16px 24px 20px; }
+        .lp-companies { padding: 24px 24px 28px; }
+        .lp-companies-logos { gap: 22px 32px; }
+        .lp-companies-logos img { height: 36px; max-width: 180px; }
+        .lp-companies-logos img.lp-co-wide { height: 22px; max-width: 240px; }
     }
 </style>
 <div class="lp-companies">
-    <p>Working parents at <span class="lp-co">Uber</span>, <span class="lp-co">Google</span>, <span class="lp-co">Sotheby&rsquo;s</span>, <span class="lp-co">StubHub</span>, <span class="lp-co">Ralph Lauren</span>, <span class="lp-co">Barclays</span>, and <span class="lp-co">UnitedHealthcare</span>.</p>
+    <p class="lp-companies-label">Working parents at</p>
+    <ul class="lp-companies-logos">
+        <li><img src="/static/brand/companies/uber.svg" alt="Uber"></li>
+        <li><img src="/static/brand/companies/google.svg" alt="Google"></li>
+        <li><img src="/static/brand/companies/sothebys.svg" alt="Sotheby's"></li>
+        <li><img src="/static/brand/companies/stubhub.svg" alt="StubHub"></li>
+        <li><img class="lp-co-wide" src="/static/brand/companies/ralph-lauren.svg" alt="Ralph Lauren"></li>
+        <li><img src="/static/brand/companies/barclays.svg" alt="Barclays"></li>
+        <li><img src="/static/brand/companies/unitedhealthcare.svg" alt="UnitedHealthcare"></li>
+    </ul>
 </div>
