@@ -457,6 +457,8 @@ class TestLandingCompanyLine:
         # Founder: 64px ate the hero ("way too big"). Quiet bar, still logos.
         assert 'height: 28px' in body
         assert 'lp-co-sothebys' in body
+        # Ralph Lauren 10% smaller than the quiet-row first pass (18px).
+        assert 'height: 16.2px' in body
 
     def test_mothers_day_v2_renders_the_same_logos(self, client, app):
         body = client.get('/mothers-day-v2').get_data(as_text=True)
