@@ -185,16 +185,17 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 .dnx-name { font-size: 13px; font-weight: 600; color: #000; margin-top: 3px;
             letter-spacing: -0.2px; }
 .dnx-hdr-sub { font-size: 11px; font-weight: 400; color: #8E8E93; margin-top: 1px; }
-.dnx-thread { flex: 1; padding: 12px 16px 8px; display: flex; flex-direction: column;
-              gap: 2px; text-align: left; }
+.dnx-thread { flex: 1; padding: 10px 10px 8px; display: flex; flex-direction: column;
+              gap: 2px; text-align: left; min-height: 0; }
 .dnx-stamp { text-align: center; font-size: 11px; color: #8E8E93;
              font-weight: 600; margin: 2px 0 10px; letter-spacing: -0.1px; }
 .dnx-stamp b { color: #8E8E93; font-weight: 600; }
 .dnx-who { font-size: 10px; font-weight: 700; color: var(--text-mute);
            margin: 0 4px 2px; align-self: flex-start; }
-.dnx-bub { max-width: 78%; padding: 7px 14px 8px; font-size: 15px; line-height: 1.28;
-           font-weight: 400; letter-spacing: -0.24px; position: relative; z-index: 1;
-           text-align: left; word-wrap: break-word; overflow-wrap: break-word; }
+.dnx-bub { max-width: 92%; padding: 6px 12px 7px; font-size: 15px; line-height: 1.25;
+           font-weight: 400; letter-spacing: -0.37px; position: relative; z-index: 1;
+           text-align: left; word-wrap: break-word; overflow-wrap: break-word;
+           font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
 .dnx-in { align-self: flex-start; background: #E9E9EB; color: #000;
           border-radius: 18px; }
 .dnx-out { align-self: flex-end; background: #007AFF; color: #fff;
@@ -220,9 +221,10 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 .dnx-fld { display: block; flex: 1; height: 32px; line-height: 32px; padding: 0 14px;
            background: #F2F2F7; border: 0; border-radius: 16px; font-size: 15px;
            color: #8E8E93; text-align: left; }
-/* Send-screenshot phones: drop compose so the soccer reply still fits. */
-.dnx-ph--send .dnx-compose { display: none; }
-.dnx-ph--send .dnx-thread { padding: 10px 14px 12px; }
+/* Send-screenshot phones: slightly shorter photo so compose + reply still fit. */
+.dnx-ph--send .dnx-shot { width: 70%; }
+.dnx-ph--send .dnx-thread { padding: 8px 10px 4px; }
+.dnx-ph--send .dnx-compose { padding: 4px 10px 12px; }
 
 /* Sent screenshot is an iOS Messages photo attachment. */
 .dnx-shot { align-self: flex-end; width: 74%; padding: 0; background: transparent;
