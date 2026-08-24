@@ -2567,6 +2567,93 @@ def weekday_mismatch_findings(parsed, today_iso=None):
     return findings
 
 
+# Month-name dates a row's own title can state ("Register for Puzzle
+# Palooza on August 26"). Numeric slash dates (8/26) are deliberately NOT
+# matched — "week of 8/24" style labels are range openers, not the
+# event's day.
+_TITLED_DATE_RE = re.compile(
+    r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+    r'jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|'
+    r'nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b',
+    re.IGNORECASE)
+_TITLED_DATE_MONTHS = {
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+}
+# Titles that describe a span, not a single day — a date several days
+# after the span's opener is normal, not a contradiction.
+_TITLED_DATE_SPAN_RE = re.compile(
+    r'\bweek of\b|\bstart(?:s|ing)?\b|\bbegin(?:s|ning)?\b|\bthrough\b|'
+    r'\buntil\b|\bruns?\b|\bfrom\b|\bopens?\b', re.IGNORECASE)
+
+
+def titled_date_stale_enabled():
+    """ONESHOT_TITLED_DATE_STALE (unset = ON). Undate a row whose date
+    sits days past the event date its OWN TITLE states. Set 0 to restore
+    the previous letter. SUNSET: delete once a non-Grok checker may edit
+    dates, or keep as a kill switch."""
+    raw = (os.environ.get('ONESHOT_TITLED_DATE_STALE') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def titled_date_stale_findings(parsed):
+    """A row whose own title names an explicit month-day date, with the
+    row dated MORE THAN A DAY past every date the title states (Laura's
+    live letter 2026-08-24: "Register for Puzzle Palooza on August 26"
+    rendered under Fri, Sep 4 — she would see the task nine days after
+    the party happened).
+
+    Action is UNDATE: keep the row, drop the invented date; the title
+    still shows the real day. Conservative on purpose: month-name dates
+    only, TITLE only (descriptions list other events' dates), span
+    titles ("week of...", "runs...", "starting...") are skipped, and a
+    row dated on/just after its titled date is normal (day-of and
+    next-morning registration). Multi-date titles compare against the
+    LATEST stated date. Store-floor rows are skipped. Off = no findings.
+    """
+    if not titled_date_stale_enabled():
+        return []
+    findings = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            day = _parse_iso_day(row.get(date_key) or row.get('start_time'))
+            if day is None:
+                continue
+            title = (row.get(title_key) or '').strip()
+            if not title or _TITLED_DATE_SPAN_RE.search(title):
+                continue
+            stated = []
+            for m in _TITLED_DATE_RE.finditer(title):
+                month = _TITLED_DATE_MONTHS[m.group(1)[:3].lower()]
+                try:
+                    stated.append(day.replace(month=month,
+                                              day=int(m.group(2))))
+                except ValueError:
+                    stated = []
+                    break
+            if not stated:
+                continue
+            latest = max(stated)
+            if (day - latest).days <= 1:
+                continue
+            findings.append({
+                'kind': kind,
+                'idx': idx,
+                'title': title,
+                'cls': 'titled_date_stale',
+                'action': 'undate',
+                'severity': 'fixable',
+                'reason': 'row dated %s but its own title says %s' % (
+                    day.isoformat(), latest.isoformat()),
+                'keep': None,
+            })
+    return findings
+
+
 _GHOST_GENERIC = frozenset({
     '', 'family', 'unknown', 'both', 'all', 'none', 'n/a', 'na',
 })
@@ -4298,6 +4385,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # keeps one copy.
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
+            _detected += titled_date_stale_findings(parsed)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
