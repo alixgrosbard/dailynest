@@ -255,10 +255,13 @@ class TestAdLandings:
         """
         html = _body(client.get('/class-chat', headers={'User-Agent': CHROME}))
         assert 'Capture from anywhere' in html
-        # Hero: text-it-and-it's-remembered. First visual is the class WhatsApp.
-        assert "Text it." in html
-        assert "Consider it remembered." in html
-        assert "Screenshot it. Snap it. Text it." in html
+        # Hero: the full snap/text line is ON the page, not only the tab title.
+        hero_start = html.find('<section class="lp-hero">')
+        hero_end = html.find('</section>', hero_start)
+        hero = html[hero_start:hero_end]
+        assert "Screenshot it. Snap it. Text it." in hero
+        assert "Consider it remembered." in hero
+        assert 'Gmail' not in hero
         assert 'class WhatsApp' in html
         assert "flyer taped to the door" in html
         assert "another parent's text" in html
@@ -277,10 +280,6 @@ class TestAdLandings:
         assert '$299' not in html
         assert 'Every school email' not in html
         assert 'CASA' not in html
-        hero_start = html.find('<section class="lp-hero">')
-        hero_end = html.find('</section>', hero_start)
-        hero = html[hero_start:hero_end]
-        assert 'Gmail' not in hero
         assert 'Connect Gmail' not in html.split('class="lp-how-grid"')[0]
         assert 'googletagmanager.com/gtag/js?id=AW-17802871319' in html
         assert "fbq('init', '1418138310069619')" in html
