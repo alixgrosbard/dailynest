@@ -199,14 +199,47 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 .dnx-fld { display: block; height: 30px; line-height: 30px; padding: 0 12px;
            border: 1px solid var(--line); border-radius: 15px; font-size: 13px;
            color: var(--text-mute); }
-.dnx-pic { align-self: flex-end; width: 62%; background: var(--cream-deep);
-           border: 1px solid var(--line); border-radius: 14px 14px 5px 14px;
-           padding: 10px 12px; color: var(--ink); }
-.dnx-pic-kicker { font-size: 9px; font-weight: 800; letter-spacing: 1.4px;
-                  text-transform: uppercase; color: var(--coral); }
-.dnx-pic-title { font-family: Fraunces, Georgia, serif; font-size: 13px;
-                 font-weight: 600; margin: 4px 0 2px; line-height: 1.2; }
-.dnx-pic-line { font-size: 11px; color: var(--text-dim); line-height: 1.35; }
+/* Nested screenshot inside a DailyNest iMessage bubble. */
+.dnx-shot { align-self: flex-end; width: 84%; background: var(--blue);
+            border-radius: 17px 17px 5px 17px; padding: 5px; }
+.dnx-shot-inner { background: var(--paper); border-radius: 12px;
+                  overflow: hidden; color: var(--ink); text-align: left; }
+.dnx-shot-bar { display: flex; align-items: center; gap: 8px;
+                padding: 8px 10px 7px; background: var(--cream-deep);
+                border-bottom: 1px solid var(--line); }
+.dnx-shot-ava { width: 22px; height: 22px; border-radius: 50%;
+                background: var(--paper); border: 1px solid var(--line);
+                display: flex; align-items: center; justify-content: center;
+                font-size: 8px; font-weight: 800; color: var(--blue);
+                flex-shrink: 0; }
+.dnx-shot-title { font-size: 11px; font-weight: 800; line-height: 1.15; }
+.dnx-shot-sub { font-size: 8px; font-weight: 600; color: var(--text-mute);
+                line-height: 1.2; margin-top: 1px; }
+.dnx-shot-body { padding: 8px 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+.dnx-shot-who { font-size: 8px; font-weight: 700; color: var(--text-mute);
+                margin: 2px 2px 0; }
+.dnx-shot-msg { max-width: 92%; padding: 6px 8px; font-size: 11px;
+                line-height: 1.3; color: var(--ink); }
+.dnx-shot-in { align-self: flex-start; background: var(--cream-deep);
+               border-radius: 12px 12px 12px 4px; }
+.dnx-shot-out { align-self: flex-end; background: var(--good-bg);
+                border-radius: 12px 12px 4px 12px; }
+.dnx-shot-hit { box-shadow: inset 0 0 0 1.5px var(--coral); }
+.dnx-shot + .dnx-bub { margin-top: 8px; }
+
+.dnx-flyer { padding: 10px 11px 8px; background: var(--cream); }
+.dnx-flyer-kicker { font-size: 8px; font-weight: 800; letter-spacing: 1.4px;
+                    text-transform: uppercase; color: var(--coral); }
+.dnx-flyer-title { font-family: Fraunces, Georgia, serif; font-size: 13px;
+                   font-weight: 600; margin: 3px 0 2px; line-height: 1.15;
+                   color: var(--ink); }
+.dnx-flyer-sub { font-size: 9px; font-weight: 600; color: var(--text-mute);
+                 margin-bottom: 6px; }
+.dnx-flyer-row { display: flex; justify-content: space-between; gap: 8px;
+                 font-size: 10px; line-height: 1.3; padding: 5px 0;
+                 border-top: 1px solid var(--line); }
+.dnx-flyer-when { font-weight: 800; color: var(--ink); white-space: nowrap; }
+.dnx-flyer-where { color: var(--text-dim); text-align: right; }
 
 .dnd-screen { background: var(--cream); display: flex; flex-direction: column; height: 100%; }
 .dnd-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end;
@@ -313,21 +346,38 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
         <a href="{{ signup_cta_url }}" class="lp-cta-btn">Start free trial</a>
     </div>
     <div class="lp-phone-wrap">
+        {#- Outer thread is DailyNest. Nested card is the screenshot she
+            sent. Replies are sms_inbound._added_reply, never invented. -#}
         <div class="dnx-ph">
             <div class="dnx-notch"></div>
             <div class="dnx-scr">
                 <div class="dnx-status"><span>2:18</span><span class="dnx-status-r">58%</span></div>
                 <div class="dnx-hdr">
-                    <span class="dnx-ava dnx-ava-group">3B</span>
-                    <span class="dnx-name">3rd Grade Parents &rsaquo;</span>
+                    <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                    <span class="dnx-name">DailyNest &rsaquo;</span>
                 </div>
                 <div class="dnx-thread">
                     <div class="dnx-stamp">Today <b>2:18 PM</b></div>
-                    <div class="dnx-who">Jen</div>
-                    <div class="dnx-bub dnx-in">Early pickup Thursday. School lets out at 1:30.</div>
-                    <div class="dnx-who">Maya's mom</div>
-                    <div class="dnx-bub dnx-in">Thanks for the heads up. I always miss this thread.</div>
-                    <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                    <div class="dnx-shot">
+                        <div class="dnx-shot-inner">
+                            <div class="dnx-shot-bar">
+                                <span class="dnx-shot-ava">3G</span>
+                                <div>
+                                    <div class="dnx-shot-title">3rd Grade Parents</div>
+                                    <div class="dnx-shot-sub">Dana, Priya, Marcus, Jen, Ms. Alvarez&hellip;</div>
+                                </div>
+                            </div>
+                            <div class="dnx-shot-body">
+                                <div class="dnx-shot-who">Dana R.</div>
+                                <div class="dnx-shot-msg dnx-shot-in">anyone else get 3 emails about the book fair?</div>
+                                <div class="dnx-shot-who">Rachel M.</div>
+                                <div class="dnx-shot-msg dnx-shot-in dnx-shot-hit">reminder: picture day moved to Thursday, forms due tomorrow!</div>
+                                <div class="dnx-shot-msg dnx-shot-out">thank you!!</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="dnx-bub dnx-in">Got it. Added: Picture day forms due Thu Aug 27.</div>
+                    <div class="dnx-read">Delivered</div>
                 </div>
                 <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
             </div>
@@ -350,16 +400,31 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                 <div class="dnx-scr">
                     <div class="dnx-status"><span>2:18</span><span class="dnx-status-r">58%</span></div>
                     <div class="dnx-hdr">
-                        <span class="dnx-ava dnx-ava-group">3B</span>
-                        <span class="dnx-name">3rd Grade Parents &rsaquo;</span>
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
                     </div>
                     <div class="dnx-thread">
                         <div class="dnx-stamp">Today <b>2:18 PM</b></div>
-                        <div class="dnx-who">Jen</div>
-                        <div class="dnx-bub dnx-in">Early pickup Thursday. School lets out at 1:30.</div>
-                        <div class="dnx-who">Maya's mom</div>
-                        <div class="dnx-bub dnx-in">Thanks for the heads up. I always miss this thread.</div>
-                        <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                        <div class="dnx-shot">
+                            <div class="dnx-shot-inner">
+                                <div class="dnx-shot-bar">
+                                    <span class="dnx-shot-ava">3G</span>
+                                    <div>
+                                        <div class="dnx-shot-title">3rd Grade Parents</div>
+                                        <div class="dnx-shot-sub">Dana, Priya, Marcus, Jen, Ms. Alvarez&hellip;</div>
+                                    </div>
+                                </div>
+                                <div class="dnx-shot-body">
+                                    <div class="dnx-shot-who">Dana R.</div>
+                                    <div class="dnx-shot-msg dnx-shot-in">anyone else get 3 emails about the book fair?</div>
+                                    <div class="dnx-shot-who">Rachel M.</div>
+                                    <div class="dnx-shot-msg dnx-shot-in dnx-shot-hit">reminder: picture day moved to Thursday, forms due tomorrow!</div>
+                                    <div class="dnx-shot-msg dnx-shot-out">thank you!!</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="dnx-bub dnx-in">Got it. Added: Picture day forms due Thu Aug 27.</div>
+                        <div class="dnx-read">Delivered</div>
                     </div>
                     <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
                 </div>
@@ -373,14 +438,27 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                 <div class="dnx-scr">
                     <div class="dnx-status"><span>4:12</span><span class="dnx-status-r">64%</span></div>
                     <div class="dnx-hdr">
-                        <span class="dnx-ava dnx-ava-group">J</span>
-                        <span class="dnx-name">Jessica &rsaquo;</span>
+                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                        <span class="dnx-name">DailyNest &rsaquo;</span>
                     </div>
                     <div class="dnx-thread">
                         <div class="dnx-stamp">Today <b>4:12 PM</b></div>
-                        <div class="dnx-who">Jessica</div>
-                        <div class="dnx-bub dnx-in">Library books are due Friday. I always forget this one.</div>
-                        <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                        <div class="dnx-shot">
+                            <div class="dnx-shot-inner">
+                                <div class="dnx-shot-bar">
+                                    <span class="dnx-shot-ava">J</span>
+                                    <div>
+                                        <div class="dnx-shot-title">Jessica</div>
+                                    </div>
+                                </div>
+                                <div class="dnx-shot-body">
+                                    <div class="dnx-shot-who">Jessica</div>
+                                    <div class="dnx-shot-msg dnx-shot-in">Library books are due Friday. I always forget this one.</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="dnx-bub dnx-in">Got it. Added: Return Ethan's library books Fri Aug 7.</div>
+                        <div class="dnx-read">Delivered</div>
                     </div>
                     <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
                 </div>
@@ -399,13 +477,21 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                     </div>
                     <div class="dnx-thread">
                         <div class="dnx-stamp">Today <b>3:42 PM</b></div>
-                        <div class="dnx-pic">
-                            <div class="dnx-pic-kicker">School flyer</div>
-                            <div class="dnx-pic-title">Early dismissal</div>
-                            <div class="dnx-pic-line">Thursday &middot; 1:30 pm</div>
-                            <div class="dnx-pic-line">Bus runs early. Aftercare closed.</div>
+                        <div class="dnx-shot">
+                            <div class="dnx-shot-inner">
+                                <div class="dnx-flyer">
+                                    <div class="dnx-flyer-kicker">Fall 2026</div>
+                                    <div class="dnx-flyer-title">Fall Soccer League Schedule</div>
+                                    <div class="dnx-flyer-sub">U10 &middot; Saturday mornings</div>
+                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 5</span><span class="dnx-flyer-where">Riverside Park, Field 3</span></div>
+                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 12</span><span class="dnx-flyer-where">Prospect Park, Parade Ground 4</span></div>
+                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 19</span><span class="dnx-flyer-where">Van Cortlandt Park, Field 7</span></div>
+                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Sep 26</span><span class="dnx-flyer-where">Central Park, North Meadow 2</span></div>
+                                    <div class="dnx-flyer-row"><span class="dnx-flyer-when">Sat Oct 3</span><span class="dnx-flyer-where">Inwood Hill Park, Field A</span></div>
+                                </div>
+                            </div>
                         </div>
-                        <div class="dnx-bub dnx-in">Got it. Added: Early pickup tomorrow for Ethan.</div>
+                        <div class="dnx-bub dnx-in">Got it, added 5 things. First up: Fall soccer at Riverside Park Sat Sep 5. They're all in your digest. Reply UNDO to remove them.</div>
                         <div class="dnx-read">Delivered</div>
                     </div>
                     <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
@@ -443,13 +529,13 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                             <h2 class="dnd-headline">This week ahead, Sarah.</h2>
                             <div class="dnd-divider"><i></i><i></i><i></i></div>
 
-                            <p class="dnd-eyebrow">Today</p>
+                            <p class="dnd-eyebrow">Thursday</p>
                             <div class="dnd-item">
                                 <div class="dnd-item-top">
-                                    <p class="dnd-title">Early pickup <span class="dnd-time">&middot; 1:30 pm</span></p>
+                                    <p class="dnd-title">Picture day forms due</p>
                                     <span class="dnd-kid dnd-kid-a">Ethan</span>
                                 </div>
-                                <p class="dnd-meta">From the flyer you texted yesterday.</p>
+                                <p class="dnd-meta">From the class chat you texted yesterday.</p>
                                 <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
                             </div>
 
@@ -459,7 +545,17 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                                     <p class="dnd-title">Return library books</p>
                                     <span class="dnd-kid dnd-kid-a">Ethan</span>
                                 </div>
-                                <p class="dnd-meta">You asked us to remind you.</p>
+                                <p class="dnd-meta">From Jessica's text.</p>
+                                <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                            </div>
+
+                            <p class="dnd-eyebrow">Saturday</p>
+                            <div class="dnd-item">
+                                <div class="dnd-item-top">
+                                    <p class="dnd-title">Fall soccer <span class="dnd-time">&middot; Riverside Park</span></p>
+                                    <span class="dnd-kid dnd-kid-a">Ethan</span>
+                                </div>
+                                <p class="dnd-meta">From the flyer you snapped.</p>
                                 <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
                             </div>
                         </div>

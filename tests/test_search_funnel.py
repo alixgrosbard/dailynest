@@ -273,7 +273,40 @@ class TestAdLandings:
         assert 'super important' in html
         assert 'one short email' in html.lower()
         assert 'Library books are due Friday. I always forget this one.' in html
-        assert "Screenshotting this so I don't lose it" in html
+        assert 'Screenshotting' not in html
+        assert 'class="dnx-shot"' in html
+        assert 'Fall Soccer League Schedule' in html
+        assert 'Riverside Park, Field 3' in html
+        assert 'Prospect Park, Parade Ground 4' in html
+        assert 'Van Cortlandt Park, Field 7' in html
+        assert 'Central Park, North Meadow 2' in html
+        assert 'Inwood Hill Park, Field A' in html
+        # Outer thread is DailyNest. Nested card is the screenshot she sent.
+        import sms_inbound
+        empty = {'events': [], 'action_items': [], 'schedule_changes': [],
+                 'items_to_bring': []}
+        pic = sms_inbound._added_reply(
+            dict(empty, action_items=[{
+                'task': 'Picture day forms due', 'deadline': '2026-08-27'}]),
+            'America/New_York')
+        lib = sms_inbound._added_reply(
+            dict(empty, action_items=[{
+                'task': "Return Ethan's library books",
+                'deadline': '2026-08-07'}]),
+            'America/New_York')
+        soc = sms_inbound._added_reply(
+            dict(empty, events=[
+                {'title': 'Fall soccer at Riverside Park', 'date': '2026-09-05'},
+                {'title': 'Fall soccer at Prospect Park', 'date': '2026-09-12'},
+                {'title': 'Fall soccer at Van Cortlandt Park',
+                 'date': '2026-09-19'},
+                {'title': 'Fall soccer at Central Park', 'date': '2026-09-26'},
+                {'title': 'Fall soccer at Inwood Hill Park',
+                 'date': '2026-10-03'},
+            ]),
+            'America/New_York')
+        for reply in (pic, lib, soc):
+            assert reply in html or reply.replace("'", '&#39;') in html, reply
         assert 'Reminder: early pick up tomorrow for Ethan' in html
         assert 'Skylight' not in html
         assert 'Cozi' not in html
