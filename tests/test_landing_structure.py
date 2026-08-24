@@ -28,6 +28,7 @@ _TEMPLATES = [
     'templates/skylight.html',
     'templates/kids_schedule.html',
     'templates/home_v4.html',
+    'templates/mothers_day_v2.html',
 ]
 
 # Void elements never carry a closing tag.

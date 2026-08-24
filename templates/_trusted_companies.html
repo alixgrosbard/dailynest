@@ -1,0 +1,34 @@
+{# Quiet company-name line for public landing pages only.
+   Not a ticker. Not logos. Not "trusted by Google." Logged-in home
+   (home_v4.html) must not include this.
+
+   Names are real working parents Alix named or confirmed 2026-08-24.
+   Copy shape: "Working parents at …" so we never claim the company
+   itself endorses DailyNest. #}
+<style>
+    .lp-companies {
+        padding: 18px 48px 22px;
+        text-align: center;
+        border-top: 1px solid var(--line);
+    }
+    .lp-companies p {
+        font-family: Nunito, sans-serif;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-mute);
+        line-height: 1.65;
+        letter-spacing: 0.01em;
+        margin: 0 auto;
+        max-width: 760px;
+    }
+    .lp-companies .lp-co {
+        color: var(--ink);
+        font-weight: 700;
+    }
+    @media (max-width: 960px) {
+        .lp-companies { padding: 16px 24px 20px; }
+    }
+</style>
+<div class="lp-companies">
+    <p>Working parents at <span class="lp-co">Uber</span>, <span class="lp-co">Google</span>, <span class="lp-co">Sotheby&rsquo;s</span>, <span class="lp-co">StubHub</span>, <span class="lp-co">Ralph Lauren</span>, <span class="lp-co">Barclays</span>, and <span class="lp-co">UnitedHealthcare</span>.</p>
+</div>

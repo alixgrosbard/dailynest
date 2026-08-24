@@ -406,3 +406,51 @@ class TestSecurityTrustBlock:
         resp = client.get('/')
         body = resp.get_data(as_text=True)
         assert 'certified' not in body.lower()
+
+
+class TestLandingCompanyLine:
+    """Still line of real company names under the hero. Not a ticker,
+    not logos, not "trusted by Google." Founder confirmed the names
+    2026-08-24 (Sotheby's, StubHub, Barclays, UnitedHealthcare)."""
+
+    NAMES = (
+        'Uber',
+        'Google',
+        'Sotheby',
+        'StubHub',
+        'Ralph Lauren',
+        'Barclays',
+        'UnitedHealthcare',
+    )
+
+    def test_homepage_renders_the_working_parents_line(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert 'Working parents at' in body
+        assert 'lp-companies' in body
+        for name in self.NAMES:
+            assert name in body, name
+        assert 'trusted by' not in body.lower()
+
+    def test_mothers_day_v2_renders_the_same_line(self, client, app):
+        body = client.get('/mothers-day-v2').get_data(as_text=True)
+        assert 'Working parents at' in body
+        for name in self.NAMES:
+            assert name in body, name
+        assert 'trusted by' not in body.lower()
+
+    def test_line_sits_after_the_hero_not_inside_it(self):
+        """A company bar nested in .lp-hero would land in the phone column
+        on desktop (same class of bug as the 2026-07-29 unclosed hero)."""
+        with open('templates/landing.html', encoding='utf-8') as fh:
+            html = fh.read()
+        hero = html.index('<section class="lp-hero">')
+        close = html.index('</section>', hero)
+        include = html.index('{% include "_trusted_companies.html" %}')
+        assert include > close
+
+    def test_logged_in_home_does_not_include_the_line(self):
+        with open('templates/home_v4.html', encoding='utf-8') as fh:
+            html = fh.read()
+        assert '_trusted_companies' not in html
+        assert 'lp-companies' not in html
+        assert 'Working parents at' not in html

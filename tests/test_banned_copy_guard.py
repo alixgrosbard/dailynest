@@ -38,6 +38,7 @@ _SURFACES = [
     'templates/kids_schedule.html',
     'templates/mothers_day.html',
     'templates/mothers_day_v2.html',
+    'templates/_trusted_companies.html',
     'templates/emails/waitlist-confirmation.html',
     'templates/emails/waitlist-confirmation.txt',
     'static/brand/index.html',
