@@ -3146,9 +3146,14 @@ def _gendered_recruitment(text):
 # and the v1 band-parse branch delete together.
 
 def audience_fit_v2_enabled():
+    """AUDIENCE_FIT_V2 (unset = ON). Widens the wrong-kid code floor:
+    months bands, single ages, high-school markers, sibling strip, school
+    name vs roster. Action is BLANK or SUBSET, never a hide. Set 0 to
+    restore v1-only. SUNSET: delete the flag once v2 has been the only
+    parser for two clean weeks."""
     import os
     raw = (os.environ.get('AUDIENCE_FIT_V2') or '').strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    return raw not in ('0', 'false', 'no', 'off')
 
 
 # Months bands: "ages 3-12 months", "6-18 mos". Must be checked BEFORE the
@@ -3338,7 +3343,7 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
     are never touched. On a blank, an invented name embedded in the title is
     neutral-stripped so the text agrees with the missing pill.
 
-    AUDIENCE_FIT_V2 (default OFF, call-time) widens the vocabulary and adds
+    AUDIENCE_FIT_V2 (unset = ON, call-time) widens the vocabulary and adds
     two actions: months bands / single ages / high-school markers parse into
     the age band; a multi-kid pill where the band excludes only SOME siblings
     is subset-stripped (fitters keep the pill); and a row whose own text

@@ -192,7 +192,7 @@ def test_calendar_context_fails_open_on_bad_date():
     assert strip == ''
 
 
-def test_weekday_mismatch_findings_are_report_only():
+def test_weekday_mismatch_findings_undate():
     parsed = {
         'events': [
             {'title': 'Soccer', 'date': '2026-08-17',  # Monday
@@ -208,11 +208,14 @@ def test_weekday_mismatch_findings_are_report_only():
     assert len(findings) == 1
     f = findings[0]
     assert f['cls'] == 'weekday_mismatch'
-    assert f['action'] == 'report'
-    assert f['severity'] == 'report'
+    assert f['action'] == 'undate'
     assert f['title'] == 'Soccer'
     assert not oneshot_digest._hides_only([f])
-    assert oneshot_digest.check_verdict([f]) == 'fixable'
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('undate') == 1
+    assert parsed['events'][0]['date'] is None
+    assert parsed['events'][1]['date'] == '2026-08-18'
+    assert parsed['events'][2]['date'] == '2026-08-21'
 
 
 def test_ghost_name_findings_skip_roster_and_mail():
