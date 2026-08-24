@@ -160,7 +160,7 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 .dnx-col { display: flex; flex-direction: column; align-items: center; gap: 16px; }
 .dnx-cap { font-size: 11px; font-weight: 800; letter-spacing: 2.2px;
            text-transform: uppercase; color: var(--text-mute); }
-.dnx-ph { width: 300px; height: 570px; background: #1A1A1F; border-radius: 40px;
+.dnx-ph { width: 300px; height: 600px; background: #1A1A1F; border-radius: 40px;
           padding: 10px; position: relative;
           box-shadow: 0 24px 60px rgba(28,22,14,.22), 0 4px 12px rgba(28,22,14,.08); }
 .dnx-notch { position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
@@ -194,6 +194,7 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 .dnx-out { align-self: flex-end; background: var(--blue); color: #fff;
            border-radius: 17px 17px 5px 17px; }
 .dnx-bub + .dnx-bub { margin-top: 6px; }
+.dnx-bub-long { font-size: 13px; line-height: 1.3; }
 .dnx-read { align-self: flex-end; font-size: 10px; color: var(--text-mute);
             font-weight: 600; margin: 3px 4px 0; }
 .dnx-compose { flex-shrink: 0; padding: 6px 12px 14px; }
@@ -202,10 +203,10 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
            color: #8E8E93; }
 
 /* Sent screenshot: looks like an iOS photo, not a designed card. */
-.dnx-shot { align-self: flex-end; width: 78%; padding: 0; background: transparent;
-            border-radius: 16px 16px 5px 16px; overflow: hidden;
-            box-shadow: 0 0 0 0.5px rgba(0,0,0,.18); }
-.dnx-shot-inner { overflow: hidden; color: #111; text-align: left; }
+.dnx-shot { align-self: flex-end; width: 78%; padding: 3px; background: var(--blue);
+            border-radius: 16px 16px 5px 16px; overflow: hidden; }
+.dnx-shot-inner { overflow: hidden; color: #111; text-align: left;
+                  border-radius: 13px 13px 3px 13px; }
 .dnx-ss-status { display: flex; justify-content: space-between; align-items: flex-end;
                  padding: 5px 8px 2px; font-size: 8px; font-weight: 700; line-height: 1; }
 .dnx-shot + .dnx-bub { margin-top: 8px; }
@@ -254,7 +255,7 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
               font-size: 11px; line-height: 1.32; }
 
 /* Photographed flyer, not a UI card. */
-.dnx-photo { background: #4A433A; padding: 11px 9px 13px; }
+.dnx-photo { background: #4A433A; padding: 8px 7px 9px; }
 .dnx-flyer { background: #FFF8EE; padding: 12px 10px 8px; position: relative;
              box-shadow: 0 2px 8px rgba(0,0,0,.4); }
 .dnx-flyer-tape { position: absolute; top: -5px; left: 50%;
@@ -338,7 +339,7 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
     .lp-cta-btn { display: block; text-align: center; width: 100%; }
 }
 @media (max-width: 720px) {
-    .dnx-ph { width: 268px; height: 520px; }
+    .dnx-ph { width: 268px; height: 548px; }
     .lp-hero-eyebrow { font-size: 11.5px; letter-spacing: 1.8px; margin-bottom: 14px; }
 }
 </style>
@@ -516,7 +517,7 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                                 </div>
                             </div>
                         </div>
-                        <div class="dnx-bub dnx-in">Got it, added 5 things. First up: Fall soccer at Riverside Park Sat Sep 5. They're all in your digest. Reply UNDO to remove them.</div>
+                        <div class="dnx-bub dnx-in dnx-bub-long">Got it, added 5 things. First up: Fall soccer at Riverside Park Sat Sep 5. They're all in your digest. Reply UNDO to remove them.</div>
                         <div class="dnx-read">Delivered</div>
                     </div>
                     <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
