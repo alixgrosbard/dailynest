@@ -1383,7 +1383,7 @@ def test_extras_still_win_even_with_hides():
 
 def test_weekday_mismatch_findings_do_not_inflate_hide_n():
     flags = [{
-        'cls': 'weekday_mismatch', 'action': 'report', 'severity': 'report',
+        'cls': 'weekday_mismatch', 'action': 'undate', 'severity': 'fixable',
         'title': 'Soccer',
     }]
     grade = _score(

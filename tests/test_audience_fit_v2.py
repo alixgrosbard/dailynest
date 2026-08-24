@@ -1,4 +1,4 @@
-"""AUDIENCE_FIT_V2 (default OFF) — the wrong-kid code check widened.
+"""AUDIENCE_FIT_V2 (unset = ON) — the wrong-kid code check widened.
 
 Five real wrong-kid rows from sent letters (2026-08-23), each slipping a hole
 in the v1 audience-fit vocabulary. All five were reproduced against v1 before
@@ -40,7 +40,7 @@ def v2_on(monkeypatch):
 
 @pytest.fixture
 def v2_off(monkeypatch):
-    monkeypatch.delenv('AUDIENCE_FIT_V2', raising=False)
+    monkeypatch.setenv('AUDIENCE_FIT_V2', '0')
 
 
 def _run(roster, row, subject='', body=''):
@@ -67,6 +67,13 @@ COURTNEY = [
     {'name': 'Kinsley', 'grade': 9, 'school': 'New West Charter'},
 ]
 KWALSH = [{'name': 'Eloise', 'grade': 1}, {'name': 'Ruby', 'grade': -1}]
+
+
+def test_v2_default_is_on(monkeypatch):
+    monkeypatch.delenv('AUDIENCE_FIT_V2', raising=False)
+    assert AR.audience_fit_v2_enabled() is True
+    monkeypatch.setenv('AUDIENCE_FIT_V2', '0')
+    assert AR.audience_fit_v2_enabled() is False
 
 
 def test_baby_months_band_blanks(v2_on):

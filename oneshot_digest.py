@@ -2376,17 +2376,14 @@ _WEEKDAY_WORD_RE = re.compile(
 
 
 def weekday_mismatch_findings(parsed, today_iso=None):
-    """Deterministic, REPORT-ONLY: a row whose own text states a weekday
-    that contradicts its assigned date ("Tuesday 1:30 PM" dated to a
-    Monday — 43 of these in one day on live 2.0 families, 2026-08-21).
+    """A row whose own text names a weekday that contradicts its date
+    ("Tuesday 1:30 PM" on a Monday — 43 in one day on live 2.0, 2026-08-21).
 
-    Telemetry to prove the calendar-strip prompt fix lands; per the 2.0
-    doctrine, code never edits content it disagrees with, so these
-    findings change nothing: action/severity 'report' keeps them out of
-    _hides_only, apply_check_actions, and every hold path. Store-floor
-    rows are skipped — their dates came from 1.0's store, not the model.
-    Rows stating zero or 2+ distinct weekdays are skipped (recurring
-    "Tuesdays and Thursdays" schedules are not a contradiction).
+    Action is UNDATE: drop the date, keep the row. Inventing a new date
+    is worse than a date-less reminder. Store-floor rows are skipped —
+    those dates came from 1.0's store, not the model. Rows stating zero
+    or 2+ distinct weekdays are skipped (a "Tuesdays and Thursdays"
+    schedule is not a contradiction).
     """
     findings = []
     for kind, key, title_key, date_key in (
@@ -2413,8 +2410,8 @@ def weekday_mismatch_findings(parsed, today_iso=None):
                 'idx': idx,
                 'title': (row.get(title_key) or '').strip(),
                 'cls': 'weekday_mismatch',
-                'action': 'report',
-                'severity': 'report',
+                'action': 'undate',
+                'severity': 'fixable',
                 'reason': 'row says %s but %s is a %s' % (
                     word.capitalize(), day.isoformat(),
                     actual.capitalize()),
@@ -3986,10 +3983,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
-        # Deterministic report-only detectors: weekday-vs-date
-        # contradictions and ghost kid names. They ride _check_flags
-        # (same list object) into telemetry and the grader's class
-        # counts, and can never hide, hold, or relabel a row.
+        # Deterministic detectors: weekday-vs-date contradictions UNDATE
+        # (row stays). Ghost kid names stay report-only.
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += ghost_name_findings(parsed, children, emails)
@@ -3999,6 +3994,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     _dcounts[_f['cls']] = _dcounts.get(_f['cls'], 0) + 1
                 print(f'[oneshot-detect] uid={user_id} findings={_dcounts}')
                 hide_flags.extend(_detected)
+                _undate = [f for f in _detected if f.get('action') == 'undate']
+                if _undate:
+                    _acted2 = apply_check_actions(parsed, _undate)
+                    if _acted2:
+                        print(f'[oneshot-detect] uid={user_id} '
+                              f'applied={_acted2}')
         except Exception as _det_e:
             print(f'[oneshot-detect] skipped (non-fatal): {_det_e}')
         # The check may have hidden a covering model line that blocked

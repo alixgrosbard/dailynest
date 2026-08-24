@@ -41681,9 +41681,10 @@ _KNOWN_FLAGS = (
     # Curtis" never reads as Curtis School) blanks. Blank/strip only; a row
     # always survives. Built from five real wrong-kid rows in sent letters
     # (Baby Buds on a 7th grader, SAT prep on a pre-K kid, Geffen Academy on
-    # the New West kid). OFF = byte-identical v1. SUNSET: retire once ON two
-    # clean weeks with no wrong blank or wrong sibling-strip reported, then
-    # v2 is the only parser and the v1 branch deletes with the flag.
+    # the New West kid). Unset = ON. Set 0 to restore v1-only. SUNSET: retire
+    # once ON two clean weeks with no wrong blank or wrong sibling-strip
+    # reported, then v2 is the only parser and the v1 branch deletes with
+    # the flag.
     ('AUDIENCE_FIT_V2', 'bool', None),
     # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
     # measured against 107 rows hidden as grade_mismatch over 30 days / 16
