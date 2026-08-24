@@ -436,12 +436,14 @@ class TestLandingCompanyLine:
     )
 
     def test_logo_files_are_real_svgs(self):
+        from xml.etree import ElementTree as ET
         for name in self.LOGO_FILES:
             path = os.path.join('static', 'brand', 'companies', name)
             assert os.path.isfile(path), path
             with open(path, encoding='utf-8') as fh:
-                body = fh.read(2000).lstrip('\ufeff').lower()
-            assert '<svg' in body, name
+                body = fh.read()
+            assert '<svg' in body.lower(), name
+            ET.fromstring(body)
 
     def test_homepage_renders_the_working_parents_logos(self, client, app):
         body = client.get('/').get_data(as_text=True)
