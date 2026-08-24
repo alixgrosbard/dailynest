@@ -911,6 +911,9 @@ _DANGLING_ENDS = (
 )
 
 
+_TRAILING_ELLIPSIS_RE = re.compile(r'(?:\.{3}|…|\u2026)\s*$')
+
+
 def _strip_dangling_end(text):
     """Drop a leftover 'and' / 'to' / 'for' hanging off the end.
 
@@ -931,11 +934,38 @@ def _strip_dangling_end(text):
     return t
 
 
+def _clean_oneshot_title(text):
+    """Finish a headline the model cut off. Never invent the missing words.
+
+    Live 2026-08-24: Anne, Heather, and Neha all had titles ending in
+    '...'. Strip the dots, then the same leftover 'and' / 'or email'
+    / short comma fragment that only exists because the line was cut.
+    """
+    t = ' '.join((text or '').split()).rstrip(' ,;')
+    if not t:
+        return t
+    chopped = bool(_TRAILING_ELLIPSIS_RE.search(t))
+    if chopped:
+        t = _TRAILING_ELLIPSIS_RE.sub('', t).rstrip(' ,;')
+    t = _strip_dangling_end(t)
+    if chopped:
+        t = re.sub(r'\s+or\s+\S+$', '', t, flags=re.I).rstrip(' ,;')
+        t = _strip_dangling_end(t)
+        if ',' in t:
+            head, tail = t.rsplit(',', 1)
+            if (head.strip()
+                    and 0 < len(tail.split()) <= 3
+                    and len(tail.strip()) <= 24
+                    and not re.search(r'\d', tail)):
+                t = _strip_dangling_end(head.strip())
+    return t
+
+
 def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
     t = ' '.join((text or '').split())
     if len(t) <= int(limit):
-        return _strip_dangling_end(t)
+        return _clean_oneshot_title(t)
     cut = t[:int(limit)]
     picked = None
     for sep in (', ', '; ', ' (', ' and ', ' — ', ' - ', ' '):
@@ -945,7 +975,7 @@ def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
             break
     if picked is None:
         picked = cut.rstrip()
-    return _strip_dangling_end(picked)
+    return _clean_oneshot_title(picked)
 
 
 def _is_weak_todo(task):
@@ -3566,7 +3596,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             pa = 1
         # Dated homework keeps the saved wording so the cutover check
         # can still see it. Undated to-dos stay short for the 7am list.
-        shown = _strip_dangling_end(
+        shown = _clean_oneshot_title(
             task if deadline else _shorten_oneshot_line(task))
         actions.append({
             'task': shown,
