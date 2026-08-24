@@ -2522,6 +2522,61 @@ def junk_needle_findings(parsed, children=None, needles=None):
     return findings
 
 
+_ADULT_BILLER_RE = re.compile(
+    r'\b(urgent care|hospital|patient portal|'
+    r'medical (?:group|center|billing)|radiology|imaging center)\b',
+    re.I,
+)
+_BILLING_WORD_RE = re.compile(r'\b(billing|invoice|statement)\b', re.I)
+_KID_SIGNUP_RE = re.compile(
+    r'\b(camp|register|enroll|sign[- ]up|mini camps?|session)\b',
+    re.I,
+)
+
+
+def billing_activity_mash_findings(parsed, children=None):
+    """Hide a row that glued adult medical billing onto a kid signup.
+
+    Today's miss (Zrousou 2026-08-24): 'Centers Urgent Care Billing:
+    Book CREA End of Summer Mini Camps'. A real camp bill ('pay CREA
+    invoice') has no urgent-care sender. Store-floor and a headline
+    that names a registered kid stay. Same kill switch as frozen junk.
+    """
+    if not junk_needles_floor_enabled():
+        return []
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            if _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            if _title_names_roster_kid(title, children):
+                continue
+            blob = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'title', 'task')
+            )
+            if not (_ADULT_BILLER_RE.search(blob)
+                    and _BILLING_WORD_RE.search(blob)
+                    and _KID_SIGNUP_RE.search(blob)):
+                continue
+            findings.append({
+                'kind': kind,
+                'idx': idx,
+                'title': title,
+                'cls': 'billing_activity_mash',
+                'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'adult billing glued onto a kid signup',
+                'keep': None,
+            })
+    return findings
+
+
 def weekday_mismatch_findings(parsed, today_iso=None):
     """A row whose own text names a weekday that contradicts its date
     ("Tuesday 1:30 PM" on a Monday — 43 in one day on live 2.0, 2026-08-21).
@@ -4300,6 +4355,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
+            _detected += billing_activity_mash_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
             if _detected:
                 _dcounts = {}

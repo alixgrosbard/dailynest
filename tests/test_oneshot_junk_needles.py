@@ -70,6 +70,49 @@ def test_default_on_hides_comedy_civic_and_faq(monkeypatch):
         parsed['action_items'][1], 'action', findings) is False
 
 
+def test_billing_glued_to_camp_signup_hides(monkeypatch):
+    """Zrousou 2026-08-24: urgent-care billing mashed onto CREA camp."""
+    monkeypatch.delenv('ONESHOT_JUNK_NEEDLES_FLOOR', raising=False)
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Centers Urgent Care Billing: Book CREA End of '
+                     'Summer Mini Camps',
+             'deadline': None},
+            {'task': 'Pay CREA camp invoice', 'deadline': None},
+            {'task': 'East River Medical Imaging appointment',
+             'deadline': '2026-09-02'},
+            {'task': 'Register Maya for CREA mini camp',
+             'deadline': None},
+            {'task': 'Centers Urgent Care Billing: Book CREA End of '
+                     'Summer Mini Camps',
+             'deadline': None, '_from_store': True},
+        ],
+    }
+    findings = oneshot_digest.billing_activity_mash_findings(
+        parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert 'Centers Urgent Care Billing: Book CREA End of Summer Mini Camps' in titles
+    assert len(findings) == 1
+    assert findings[0]['action'] == 'hide'
+    assert 'Pay CREA camp invoice' not in titles
+    assert 'East River Medical Imaging appointment' not in titles
+    assert 'Register Maya for CREA mini camp' not in titles
+
+
+def test_billing_mash_respects_junk_kill_switch(monkeypatch):
+    monkeypatch.setenv('ONESHOT_JUNK_NEEDLES_FLOOR', '0')
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Centers Urgent Care Billing: Book CREA camp',
+             'deadline': None},
+        ],
+    }
+    assert oneshot_digest.billing_activity_mash_findings(
+        parsed, CHILDREN) == []
+
+
 def test_kill_switch_off_is_a_no_op(monkeypatch):
     monkeypatch.setenv('ONESHOT_JUNK_NEEDLES_FLOOR', '0')
     parsed = _parsed()
