@@ -275,6 +275,9 @@ class TestAdLandings:
         assert 'Library books are due Friday. I always forget this one.' in html
         assert 'Screenshotting' not in html
         assert 'class="dnx-shot"' in html
+        assert 'dnx-wa' in html
+        assert 'dnx-im' in html
+        assert 'dnx-photo' in html
         assert 'Fall Soccer League Schedule' in html
         assert 'Riverside Park, Field 3' in html
         assert 'Prospect Park, Parade Ground 4' in html
