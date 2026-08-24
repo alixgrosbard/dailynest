@@ -1480,10 +1480,21 @@ def _oneshot_model(model=None):
 
 
 def _oneshot_client(model):
-    """2.0's only Anthropic/xAI construction. 1.0 callers stay untouched."""
+    """2.0's only Anthropic/xAI construction. 1.0 callers stay untouched.
+
+    Grok gets 600s + max_retries=1 (was 300s + the SDK default of 2).
+    Measured 2026-08-24: a long letter (16-19k output tokens) can run past
+    300s on a slow xAI day, so every attempt burned ~15 minutes in SDK
+    timeout-retry cycles and failed closed (Allison R, nine runs). Worst
+    case is now 2 x 600s = 20 minutes, deliberately UNDER the 25-minute
+    stale-job check so a slow-but-alive run is never killed and re-spawned
+    into a duplicate send (Lauren F got two identical letters that way
+    this morning).
+    """
     from llm_client import make_client
-    timeout = 300.0 if _model_rejects_temperature(model) else 180.0
-    return make_client(timeout=timeout)
+    if _model_rejects_temperature(model):
+        return make_client(timeout=600.0, max_retries=1)
+    return make_client(timeout=180.0)
 
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',

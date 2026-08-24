@@ -105,3 +105,30 @@ def test_kill_switch_restores_raise_immediately(monkeypatch):
 def test_kill_switch_default_is_on(monkeypatch):
     monkeypatch.delenv('ONESHOT_JSON_NUDGE_RETRY', raising=False)
     assert oneshot_digest._json_nudge_retry_enabled()
+
+
+def _capture_make_client(monkeypatch):
+    captured = {}
+
+    def fake_make_client(**kw):
+        captured.update(kw)
+        return object()
+
+    import llm_client
+    monkeypatch.setattr(llm_client, 'make_client', fake_make_client)
+    return captured
+
+
+def test_grok_client_gets_600s_and_one_retry(monkeypatch):
+    # 2 x 600s = 20 min worst case, deliberately under the 25-minute
+    # stale-job check so a slow-but-alive run is never re-spawned into a
+    # duplicate send.
+    captured = _capture_make_client(monkeypatch)
+    oneshot_digest._oneshot_client('grok-4.6')
+    assert captured == {'timeout': 600.0, 'max_retries': 1}
+
+
+def test_claude_client_timeout_unchanged(monkeypatch):
+    captured = _capture_make_client(monkeypatch)
+    oneshot_digest._oneshot_client('claude-sonnet-4-6')
+    assert captured == {'timeout': 180.0}
