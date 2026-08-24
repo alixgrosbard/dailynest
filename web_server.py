@@ -42627,6 +42627,12 @@ _KNOWN_FLAGS = (
     #     immediately. SUNSET: delete once Grok stops timing out on large
     #     windows, or keep as a kill switch.
     ('ONESHOT_LEAN_FALLBACK', 'bool', None),
+    #   ONESHOT_JUNK_NEEDLES_FLOOR — hide frozen junk (comedy tickets,
+    #     city hall, camp FAQ paste) with code, into the Hidden footer.
+    #     Grok still cannot hide. Unset = ON. Set 0 to restore the
+    #     previous letter. SUNSET: delete once a non-Grok checker is
+    #     allowed to hide, or keep as a kill switch.
+    ('ONESHOT_JUNK_NEEDLES_FLOOR', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a

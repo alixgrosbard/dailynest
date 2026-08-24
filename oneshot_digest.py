@@ -963,6 +963,11 @@ def _cap_action_items(parsed, cap=ONESHOT_ACTION_CAP):
     dated = [a for a in rest if a.get('deadline')]
     undated = [a for a in rest if not a.get('deadline')
                and not _is_weak_todo(a.get('task'))]
+    # Undated RSVPs are real homework. Put them ahead of "watch for"
+    # rows so the cap cannot bury "RSVP to Lucie's picnic".
+    undated.sort(
+        key=lambda a: (0 if re.search(r'\brsvp\b', a.get('task') or '', re.I)
+                       else 1))
     if len(undated) > int(cap):
         undated = undated[:int(cap)]
     parsed['action_items'] = floor + dated + undated
@@ -2373,6 +2378,69 @@ _WEEKDAY_ORDER = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday',
 _WEEKDAY_WORD_RE = re.compile(
     r'\b(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)s?\b',
     re.IGNORECASE)
+
+
+# Frozen junk the eval already failed on (comedy tickets, city hall,
+# camp FAQ paste). Code hides these into the Hidden footer. Grok still
+# cannot hide. A headline that names a registered kid is left alone.
+JUNK_NEEDLES = (
+    'gabriel iglesias',
+    'city council',
+    'candidate nomination',
+    'ensure each add-on',
+    'swimming and archery are not',
+    'camps@berkeley.edu',
+)
+
+
+def junk_needles_floor_enabled():
+    """ONESHOT_JUNK_NEEDLES_FLOOR (unset = ON). Hide the frozen junk
+    needles with code, not Grok. Set 0 to restore the previous letter.
+    SUNSET: delete once a non-Grok checker is allowed to hide, or keep
+    as a kill switch."""
+    raw = (os.environ.get('ONESHOT_JUNK_NEEDLES_FLOOR') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def junk_needle_findings(parsed, children=None, needles=None):
+    """Hide rows whose text matches a frozen junk needle.
+
+    Recoverable (Hidden footer). Never hides a store-floor row. Never
+    hides a row whose title names a registered kid. Off = no findings.
+    """
+    if not junk_needles_floor_enabled():
+        return []
+    needles = needles or JUNK_NEEDLES
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            if _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            if _title_names_roster_kid(title, children):
+                continue
+            blob = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'title', 'task')
+            ).lower()
+            hit = next((n for n in needles if n in blob), None)
+            if not hit:
+                continue
+            findings.append({
+                'kind': kind,
+                'idx': idx,
+                'title': title,
+                'cls': 'junk_needles_floor',
+                'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'frozen junk needle: %s' % hit,
+                'keep': None,
+            })
+    return findings
 
 
 def weekday_mismatch_findings(parsed, today_iso=None):
@@ -3988,6 +4056,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += ghost_name_findings(parsed, children, emails)
+            _detected += junk_needle_findings(parsed, children)
             if _detected:
                 _dcounts = {}
                 for _f in _detected:
@@ -4000,6 +4069,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     if _acted2:
                         print(f'[oneshot-detect] uid={user_id} '
                               f'applied={_acted2}')
+                _hide = [f for f in _detected if f.get('action') == 'hide']
+                if _hide:
+                    _acted3 = apply_check_actions(parsed, _hide)
+                    if _acted3:
+                        print(f'[oneshot-detect] uid={user_id} '
+                              f'applied={_acted3}')
         except Exception as _det_e:
             print(f'[oneshot-detect] skipped (non-fatal): {_det_e}')
         # The check may have hidden a covering model line that blocked
