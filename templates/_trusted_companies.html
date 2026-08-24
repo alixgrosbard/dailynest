@@ -33,22 +33,28 @@
     }
     .lp-companies-logos img {
         display: block;
-        height: 48px;
+        height: 64px;
         width: auto;
-        max-width: 260px;
+        max-width: 320px;
         object-fit: contain;
     }
-    /* Ralph Lauren's wordmark is very wide. Keep the letters readable
-       by dropping height a bit and letting it take more width. */
+    /* Ralph Lauren's wordmark is extremely wide (~14:1). Drop height a
+       little so the letters stay readable without stretching the row. */
     .lp-companies-logos img.lp-co-wide {
-        height: 32px;
+        height: 42px;
+        max-width: 480px;
+    }
+    /* Thin serif. Same box as Uber still reads small, so it sits taller. */
+    .lp-companies-logos img.lp-co-sothebys {
+        height: 78px;
         max-width: 360px;
     }
     @media (max-width: 960px) {
         .lp-companies { padding: 24px 24px 28px; }
         .lp-companies-logos { gap: 24px 36px; }
-        .lp-companies-logos img { height: 40px; max-width: 200px; }
-        .lp-companies-logos img.lp-co-wide { height: 26px; max-width: 280px; }
+        .lp-companies-logos img { height: 52px; max-width: 240px; }
+        .lp-companies-logos img.lp-co-wide { height: 34px; max-width: 340px; }
+        .lp-companies-logos img.lp-co-sothebys { height: 64px; max-width: 280px; }
     }
 </style>
 <div class="lp-companies">
@@ -56,7 +62,7 @@
     <ul class="lp-companies-logos">
         <li><img src="/static/brand/companies/uber.svg" alt="Uber"></li>
         <li><img src="/static/brand/companies/google.svg" alt="Google"></li>
-        <li><img src="/static/brand/companies/sothebys.svg" alt="Sotheby's"></li>
+        <li><img class="lp-co-sothebys" src="/static/brand/companies/sothebys.svg" alt="Sotheby's"></li>
         <li><img src="/static/brand/companies/stubhub.svg" alt="StubHub"></li>
         <li><img class="lp-co-wide" src="/static/brand/companies/ralph-lauren.svg" alt="Ralph Lauren"></li>
         <li><img src="/static/brand/companies/barclays.svg" alt="Barclays"></li>
