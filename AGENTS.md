@@ -12,6 +12,8 @@ Read this first. Then skim `CLAUDE.md` for product context.
 
 4. **Update the Roadmap too** if this was a named to-do. Tick Done only when the work is actually finished.
 
+Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). It writes the row when the thing happens. It does not email a list.
+
 ## How Alix starts work
 
 She stays on the **Board** tab and drags a card to **Build please**, **Test please**, **Merge please**, or **Ship please**. That is the doorbell. Do not treat **Ready for agent** as a start. Do not start a new project from a blank chat without a card.
