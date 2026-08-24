@@ -671,7 +671,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
 
     today_line, calendar_block = _calendar_context(today_iso)
 
-    return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
+    out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
 {kids_block}
 {calendar_block}
@@ -788,6 +788,17 @@ from. "source_subject" is that email's subject line.
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
 {emails_block}"""
+
+    # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
+    # allowlist): the 2026-08-24 two-rules experiment. Fail-open to `out`.
+    try:
+        import oneshot_prompt_variants as _opv
+        out = _opv.apply_variant(
+            out, user_profile, children, emails, today_iso,
+            remember_block=remember_block, extra_rules=extra_rules)
+    except Exception as _variant_err:
+        print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    return out
 
 
 # --------------------------------------------------------------------------
