@@ -681,13 +681,9 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     if parsed.get('error'):
         err = parsed['error']
         print(f"[oneshot] fail-closed for {user_email}: {err}")
-        try:
-            from notifications import send_alert_email
-            send_alert_email(
-                f"DailyNest: 2.0 digest failed closed for {user_email}",
-                f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}")
-        except Exception as alert_err:
-            print(f"[oneshot] founder alert failed: {alert_err}")
+        oneshot_digest.maybe_alert_failclosed(
+            f"DailyNest: 2.0 digest failed closed for {user_email}",
+            f"The 2.0 briefing call failed, so nothing shipped.\n\n{err}")
         try:
             db.complete_digest_job(
                 job_id, status='failed',

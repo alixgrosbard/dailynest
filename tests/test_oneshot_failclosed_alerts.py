@@ -1,0 +1,200 @@
+"""ONESHOT_FAILCLOSED_ALERTS — mute the per-failure founder emails.
+
+Default OFF: a 2.0 letter that cannot be written still does not send to
+the family, but Alix is not mailed every retry. The watchdog "retry also
+stuck" mail uses the same gate. Founder 2026-08-24: those emails kept
+arriving after the switch off Anthropic because the SDK still prints
+Anthropic's docs link on a Grok timeout.
+"""
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import main
+import oneshot_digest
+
+
+@pytest.fixture(autouse=True)
+def _clear_flag(monkeypatch):
+    monkeypatch.delenv('ONESHOT_FAILCLOSED_ALERTS', raising=False)
+
+
+def test_flag_off_by_default():
+    assert oneshot_digest.failclosed_alerts_enabled() is False
+
+
+def test_flag_on(monkeypatch):
+    monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
+    assert oneshot_digest.failclosed_alerts_enabled() is True
+
+
+def test_scrub_drops_anthropic_docs_link():
+    raw = (
+        'APITimeoutError: Request timed out or interrupted. '
+        'See https://docs.anthropic.com/en/api/errors#long-requests '
+        'for more details.'
+    )
+    out = oneshot_digest.scrub_failclosed_error(raw)
+    assert 'docs.anthropic.com' not in out
+    assert 'APITimeoutError' in out
+
+
+def test_maybe_alert_muted_when_off(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
+        'APITimeoutError: Request timed out. '
+        'See https://docs.anthropic.com/en/api/errors#long-requests')
+    assert sent_ok is False
+    assert sent == []
+
+
+def test_maybe_alert_sends_when_on(monkeypatch):
+    sent = []
+    monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
+        'APITimeoutError: Request timed out. '
+        'See https://docs.anthropic.com/en/api/errors#long-requests')
+    assert sent_ok is True
+    assert len(sent) == 1
+    assert 'jenna.p.wood@gmail.com' in sent[0][0]
+    assert 'docs.anthropic.com' not in sent[0][1]
+
+
+def test_live_path_mutes_failclosed_email(monkeypatch):
+    sent = []
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    monkeypatch.setattr('auth.get_user_credentials', lambda uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds', lambda c: object())
+    monkeypatch.setattr(
+        oneshot_digest, 'maybe_spawn_cutover_deep_scan', lambda *a, **k: None)
+    monkeypatch.setattr(
+        oneshot_digest, 'first_letter_may1_enabled', lambda: False)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest',
+        lambda *a, **k: {
+            'error': 'APITimeoutError: Request timed out. '
+                     'See https://docs.anthropic.com/en/api/errors#long-requests'})
+    db = MagicMock()
+    out = main._run_oneshot_live_digest(
+        db, {'id': 'u1', 'email': 'jenna.p.wood@gmail.com'},
+        'u1', 'jenna.p.wood@gmail.com', 'job1',
+        ['jenna.p.wood@gmail.com'], {'web_server': {}})
+    assert out is None
+    assert sent == []
+    db.complete_digest_job.assert_called_once()
+    assert 'oneshot fail-closed' in db.complete_digest_job.call_args.kwargs.get(
+        'error', '') or 'oneshot fail-closed' in str(
+            db.complete_digest_job.call_args)
+
+
+def test_live_path_emails_when_flag_on(monkeypatch):
+    sent = []
+    monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    monkeypatch.setattr('auth.get_user_credentials', lambda uid: object())
+    monkeypatch.setattr(main, '_build_gmail_client_from_creds', lambda c: object())
+    monkeypatch.setattr(
+        oneshot_digest, 'maybe_spawn_cutover_deep_scan', lambda *a, **k: None)
+    monkeypatch.setattr(
+        oneshot_digest, 'first_letter_may1_enabled', lambda: False)
+    monkeypatch.setattr(
+        oneshot_digest, 'run_oneshot_digest',
+        lambda *a, **k: {
+            'error': 'APITimeoutError: Request timed out. '
+                     'See https://docs.anthropic.com/en/api/errors#long-requests'})
+    db = MagicMock()
+    main._run_oneshot_live_digest(
+        db, {'id': 'u1', 'email': 'jenna.p.wood@gmail.com'},
+        'u1', 'jenna.p.wood@gmail.com', 'job1',
+        ['jenna.p.wood@gmail.com'], {'web_server': {}})
+    assert len(sent) == 1
+    assert 'docs.anthropic.com' not in sent[0][1]
+
+
+def test_flag_is_registered():
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / 'web_server.py'
+    text = src.read_text()
+    assert "('ONESHOT_FAILCLOSED_ALERTS', 'bool', None)" in text
+
+
+def test_watchdog_sweep_waits_25_minutes():
+    import inspect
+    from database import Database, STALE_DIGEST_JOB_MINUTES
+    from pathlib import Path
+    assert STALE_DIGEST_JOB_MINUTES == 25
+    default = inspect.signature(
+        Database.expire_stale_digest_jobs
+    ).parameters['max_age_minutes'].default
+    assert default == 25
+    src = Path(__file__).resolve().parents[1] / 'web_server.py'
+    text = src.read_text()
+    assert 'max_age_minutes=STALE_DIGEST_JOB_MINUTES' in text
+
+
+def test_watchdog_timeout_alert_muted_when_flag_off(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    from database import Database
+    db = Database()
+    uid = db.create_user(
+        email='jenna.p.wood@gmail.com', google_id='g-jenna',
+        display_name='Jenna')
+    job_id = db.create_digest_job(
+        uid, trigger_source='catch_up', retry_count=1)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE digest_jobs SET created_at = ? WHERE id = ?",
+            ((datetime.now(timezone.utc) - timedelta(minutes=30)
+              ).strftime('%Y-%m-%d %H:%M:%S'), job_id))
+    alerts = []
+    monkeypatch.setattr(
+        'web_server._send_admin_alert',
+        lambda subject, details: alerts.append(subject))
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+    assert retries == []
+    job = db.get_digest_job(job_id)
+    assert job['status'] == 'failed'
+    assert 'Timed out after retry' in job['error']
+    assert alerts == []
+
+
+def test_watchdog_timeout_alert_sends_when_flag_on(tmp_path, monkeypatch):
+    monkeypatch.setenv('ONESHOT_FAILCLOSED_ALERTS', '1')
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dailynest.db'))
+    from database import Database
+    db = Database()
+    uid = db.create_user(
+        email='jenna.p.wood@gmail.com', google_id='g-jenna2',
+        display_name='Jenna')
+    job_id = db.create_digest_job(
+        uid, trigger_source='catch_up', retry_count=1)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE digest_jobs SET created_at = ? WHERE id = ?",
+            ((datetime.now(timezone.utc) - timedelta(minutes=30)
+              ).strftime('%Y-%m-%d %H:%M:%S'), job_id))
+    alerts = []
+    monkeypatch.setattr(
+        'web_server._send_admin_alert',
+        lambda subject, details: alerts.append((subject, details)))
+    db.expire_stale_digest_jobs(max_age_minutes=10)
+    assert len(alerts) == 1
+    assert 'jenna.p.wood@gmail.com' in alerts[0][0]
+    assert 'Anthropic' not in alerts[0][1]

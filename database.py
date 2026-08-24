@@ -941,6 +941,16 @@ def _camp_row_protected(domain, camp_name, signals='') -> bool:
         return True
 
 
+# Daily digest jobs (scheduled / catch_up / manual) get this many minutes
+# before expire_stale_digest_jobs marks them failed. Digest 2.0 Grok
+# letters can sit past the old 10-minute cutoff; a dashboard poll or
+# catch-up loop calling get_latest_digest_job() would then mark the
+# still-running job failed and spawn a second brief (jenna.p.wood
+# 2026-08-24). The watchdog sweep passes this same value. Slow first-send
+# triggers stay at 90 inside expire_stale_digest_jobs.
+STALE_DIGEST_JOB_MINUTES = 25
+
+
 class Database:
     _initialized_dbs = set()  # Track which DB files have been initialized
 
@@ -14371,7 +14381,7 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def expire_stale_digest_jobs(self, max_age_minutes: int = 10) -> List[Dict]:
+    def expire_stale_digest_jobs(self, max_age_minutes: int = STALE_DIGEST_JOB_MINUTES) -> List[Dict]:
         """Mark digest jobs stuck in 'running' for too long, with a
         three-step recovery sequence:
 
@@ -14404,7 +14414,8 @@ class Database:
         duplicate first-digest send via connect_attach: the original job
         was still genuinely running at 10min, got retried as "stuck", then
         both the original and the retry completed and each sent a real
-        email). Other triggers use max_age_minutes (default 10).
+        email). Other triggers use max_age_minutes (default
+        STALE_DIGEST_JOB_MINUTES, currently 25).
 
         Returns: list of dicts representing jobs that need a retry spawn.
         Each dict: {user_id, trigger_source, original_job_id, retry_count}.
@@ -14517,15 +14528,26 @@ class Database:
                 )
                 if _send_admin_alert is not None:
                     try:
-                        _send_admin_alert(
-                            f"Digest timed out for {email or user_id} (retry also stuck)",
-                            (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
-                             f"and ALSO got stuck in 'running' for over {threshold} minutes. "
-                             f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
-                             f"Investigate Anthropic API hangs, Gmail auth issues, or DB locks."),
+                        from oneshot_digest import failclosed_alerts_enabled
+                        _alert_ok = failclosed_alerts_enabled()
+                    except Exception:
+                        _alert_ok = True
+                    if not _alert_ok:
+                        print(
+                            f"[Watchdog] timeout alert muted for "
+                            f"{email or user_id} (job {job_id})"
                         )
-                    except Exception as e:
-                        print(f"[Watchdog] Alert send failed: {e}")
+                    else:
+                        try:
+                            _send_admin_alert(
+                                f"Digest timed out for {email or user_id} (retry also stuck)",
+                                (f"Job {job_id} ({trigger_source}) was the auto-retry of {parent_job_id} "
+                                 f"and ALSO got stuck in 'running' for over {threshold} minutes. "
+                                 f"This isn't a deploy-orphan pattern — likely a real bug in the digest pipeline. "
+                                 f"Investigate a hung briefing-API call, Gmail auth issues, or DB locks."),
+                            )
+                        except Exception as e:
+                            print(f"[Watchdog] Alert send failed: {e}")
 
         return retries_to_spawn
 
