@@ -1381,6 +1381,9 @@ def recover_rsvp_asks(parsed, emails, children):
         low = blob.lower()
         if any(n in low for n in JUNK_NEEDLES):
             continue
+        if adult_errands_floor_enabled() and any(
+                n in low for n in ADULT_ERRAND_NEEDLES):
+            continue
         if not _RSVP_WORD_RE.search(blob):
             continue
         if re.search(r'\b(ticketmaster|comedy|adult tickets?)\b', low):
@@ -2522,6 +2525,75 @@ def junk_needle_findings(parsed, children=None, needles=None):
     return findings
 
 
+# Grown-up errands and professional events. Two of a churned trial's
+# four letters LED with these ("Rent the Runway UPS Home Pickup"
+# 2026-08-20, "Business Networking Luncheon" 2026-08-21; she cancelled
+# 2026-08-22, exit comment "Not very helpful"). A kid briefing that
+# opens with the parent's own errand reads as not-for-parents.
+# Not in JUNK_NEEDLES — that list is the frozen eval set.
+ADULT_ERRAND_NEEDLES = (
+    'business networking',
+    'networking lunch',       # also covers "networking luncheon"
+    'rent the runway',
+    'vehicle inspection',
+    'car inspection',
+    'jeep inspection',
+    'smog check',
+    'oil change',
+)
+
+
+def adult_errands_floor_enabled():
+    """ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON). Hide grown-up errands
+    (networking lunches, clothing-rental returns, car service) with
+    code, not Grok. Set 0 to restore the previous letter. SUNSET:
+    delete once a non-Grok checker is allowed to hide, or keep as a
+    kill switch."""
+    raw = (os.environ.get('ONESHOT_ADULT_ERRANDS_FLOOR') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def adult_errand_findings(parsed, children=None):
+    """Hide rows whose text matches an adult-errand needle.
+
+    Recoverable (Hidden footer). Never hides a store-floor row. Never
+    hides a row whose title names a registered kid ("Take Jack along
+    to the oil change" stays). Off = no findings.
+    """
+    if not adult_errands_floor_enabled():
+        return []
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            if _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            if _title_names_roster_kid(title, children):
+                continue
+            blob = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'title', 'task')
+            ).lower()
+            hit = next((n for n in ADULT_ERRAND_NEEDLES if n in blob), None)
+            if not hit:
+                continue
+            findings.append({
+                'kind': kind,
+                'idx': idx,
+                'title': title,
+                'cls': 'adult_errand',
+                'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'adult errand: %s' % hit,
+                'keep': None,
+            })
+    return findings
+
+
 def weekday_mismatch_findings(parsed, today_iso=None):
     """A row whose own text names a weekday that contradicts its date
     ("Tuesday 1:30 PM" on a Monday — 43 in one day on live 2.0, 2026-08-21).
@@ -3022,7 +3094,13 @@ def apply_check_actions(parsed, flags):
                         break
                 if already:
                     break
-            if already:
+            # Needle-floor hides are exempt: each copy matched a junk
+            # needle in its OWN text, so every copy is junk (the event
+            # AND its "Register for..." action). The twin guard exists
+            # to stop duplicate-findings from deleting a real event.
+            needle_junk = (flag.get('cls') in
+                           ('junk_needles_floor', 'adult_errand'))
+            if already and not needle_junk:
                 print('[check-rubric] hide skipped — would remove the last '
                       f'copy of {title or "row"!r}')
                 # Mark resolved so a title-matched hide filter cannot
@@ -4300,6 +4378,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
+            _detected += adult_errand_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
             if _detected:
                 _dcounts = {}
