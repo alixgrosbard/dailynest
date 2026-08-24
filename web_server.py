@@ -42613,9 +42613,19 @@ _KNOWN_FLAGS = (
     #     made-up date, fold a true duplicate into Hidden). It can never
     #     HIDE a row as junk — that is how Grok grading Grok deleted
     #     real kid items. Hide/hold findings are recorded only. Forces
-    #     the rubric so every finding has a class. Default OFF. SUNSET:
-    #     retire when a non-Grok checker restores the full acting path.
+    #     the rubric so every finding has a class. Unset = ON (2026-08-24:
+    #     Grok letters had no proofreader after the hide incident; safe-act
+    #     is the proofreader that cannot hide). Set 0 to skip the extra
+    #     Grok call. SUNSET: retire when a non-Grok checker restores the
+    #     full acting path, or keep as a never-check kill switch.
     ('ONESHOT_CHECK_SAFE_ACT', 'bool', None),
+    #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
+    #     retry the daily 2.0 brief ONCE with the newest 60 emails and
+    #     shorter bodies instead of sending nothing (Allison R, 2026-08-24,
+    #     nine fail-closed runs). Unset = ON. Set 0 to restore fail-closed
+    #     immediately. SUNSET: delete once Grok stops timing out on large
+    #     windows, or keep as a kill switch.
+    ('ONESHOT_LEAN_FALLBACK', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
