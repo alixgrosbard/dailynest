@@ -1355,6 +1355,76 @@ def recover_unfinished_signups(parsed, emails, children):
     return parsed
 
 
+_RSVP_SENTENCE_RE = re.compile(
+    r'([^.!?\n]{0,160}\b(?:please\s+)?rsvp\b[^.!?\n]{0,160})',
+    re.I,
+)
+# Recoverer only. `_RSVP_ACTION_RE` also matches "reply to" / "respond to",
+# which would mint a to-do from every "please reply to this email" footer.
+_RSVP_WORD_RE = re.compile(r'\brsvp\b', re.I)
+
+
+def recover_rsvp_asks(parsed, emails, children):
+    """Mint an RSVP to-do the brief skipped. Subject or body must say
+    RSVP. Never invents a deadline. Skips frozen junk. Skips if a to-do
+    already shares two tokens with this ask."""
+    parsed = parsed or {}
+    actions = list(parsed.get('action_items') or [])
+    existing = [_significant_tokens(a.get('task')) for a in actions
+                if isinstance(a, dict)]
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        subj = em.get('subject') or ''
+        body = em.get('body') or em.get('body') or ''
+        blob = '%s %s' % (subj, body)
+        low = blob.lower()
+        if any(n in low for n in JUNK_NEEDLES):
+            continue
+        if not _RSVP_WORD_RE.search(blob):
+            continue
+        if re.search(r'\b(ticketmaster|comedy|adult tickets?)\b', low):
+            continue
+        m = _RSVP_SENTENCE_RE.search(blob)
+        sentence = ' '.join((m.group(1) if m else subj).split()).rstrip(' .')
+        if len(sentence) < 8:
+            continue
+        if len(sentence) < 24 and subj.strip():
+            sentence = 'RSVP: %s' % subj.strip()
+        elif not _RSVP_WORD_RE.search(sentence):
+            sentence = 'RSVP: %s' % sentence
+        toks = _significant_tokens(sentence) | _significant_tokens(subj)
+        if not toks:
+            continue
+        if any(len(toks & et) >= 2 for et in existing if et):
+            continue
+        kids = _roster_names_in_text(blob, children)
+        if len(kids) == 1:
+            child = kids[0]
+        elif kids:
+            child = 'Family'
+        else:
+            if not re.search(
+                    r'\b(school|picnic|class|pre-?k|kindergarten|grade)\b',
+                    low):
+                continue
+            child = 'Unknown'
+        actions.append({
+            'task': _shorten_oneshot_line(sentence),
+            'deadline': None,
+            'child': child,
+            'urgency': 'medium',
+            'source_subject': subj.strip(),
+            'source_email_num': None,
+            'gmail_id': '',
+            'description': '',
+            'parent_actionable': 1,
+        })
+        existing.append(toks)
+    parsed['action_items'] = actions
+    return parsed
+
+
 def _normalize_child(value, children):
     """Clamp the model's child value to a registered name, 'Family', or
     'Unknown'. Nickname matches resolve to the registered name."""
@@ -1603,6 +1673,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children)
     parsed = recover_unfinished_signups(parsed, source, children)
+    parsed = recover_rsvp_asks(parsed, source, children)
     parsed = recover_standing_class_events(parsed, source, children)
     if used_lean:
         parsed['_lean_fallback'] = True
@@ -1733,6 +1804,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
 
         parsed = _normalize_parsed(data, children)
         parsed = recover_unfinished_signups(parsed, emails, children)
+        parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
         parsed = recover_published_school_days(parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
@@ -2501,13 +2573,14 @@ _GHOST_GENERIC = frozenset({
 
 
 def ghost_name_findings(parsed, children, emails=None):
-    """Deterministic, REPORT-ONLY: a kid pill naming someone who is not
-    on the roster AND does not appear anywhere in today's source emails
-    ("Spencer" surfacing in another family's to-dos, 2026-08-21). A name
-    that IS in the mail (a classmate, a teacher's kid) is not a ghost —
-    the model read it somewhere; that is a wrong_kid question for the
-    checker, not a hallucination. Same non-acting contract as
-    weekday_mismatch_findings."""
+    """A kid pill naming someone who is not on the roster AND does not
+    appear anywhere in today's source emails ("Spencer" surfacing in
+    another family's to-dos, 2026-08-21).
+
+    Action is RELABEL: blank the pill, keep the row. A name that IS in
+    the mail (a classmate, a teacher's kid) is not a ghost — the model
+    read it somewhere; that is a wrong_kid question for the checker, not
+    a hallucination. Store-floor rows are skipped."""
     roster = set()
     for c in children or []:
         nm = (c.get('name') or '').strip().lower()
@@ -2539,11 +2612,73 @@ def ghost_name_findings(parsed, children, emails=None):
                     'idx': idx,
                     'title': (row.get(title_key) or '').strip(),
                     'cls': 'ghost_kid',
-                    'action': 'report',
-                    'severity': 'report',
+                    'action': 'relabel',
+                    'severity': 'fixable',
                     'reason': "'%s' is not a registered kid and is not "
                               "in today's emails" % piece.strip(),
                     'keep': None,
+                })
+    return findings
+
+
+def _dup_title_key(title):
+    t = re.sub(r'[^a-z0-9]+', ' ', (title or '').lower())
+    return ' '.join(t.split())
+
+
+def exact_duplicate_findings(parsed):
+    """Fold extra copies of the same title + kid + day.
+
+    One row stays. The twin goes to Hidden (one tap back). Never
+    folds a store-floor row. Never folds the last remaining copy.
+    Two roster kids with the same headline stay (Carter vs Quinn).
+    """
+    findings = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        rows = (parsed or {}).get(key) or []
+        groups = {}
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            if _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            tkey = _dup_title_key(title)
+            if len(tkey) < 6:
+                continue
+            child = (row.get('child') or '').strip().lower()
+            if child in _GHOST_GENERIC:
+                child = ''
+            else:
+                child = (child.split() or [''])[0]
+            day = str(row.get(date_key) or '')[:10]
+            groups.setdefault((tkey, child, day), []).append(
+                (idx, row, title))
+        for _ident, members in groups.items():
+            if len(members) < 2:
+                continue
+
+            def _score(m):
+                row = m[1]
+                return (1 if _is_store_floor(row) else 0,
+                        len((row.get('description') or '').strip()))
+
+            survivor = sorted(members, key=_score, reverse=True)[0]
+            keep_title = survivor[2]
+            for idx, row, title in members:
+                if idx == survivor[0] or _is_store_floor(row):
+                    continue
+                findings.append({
+                    'kind': kind,
+                    'idx': idx,
+                    'title': title,
+                    'cls': 'exact_duplicate',
+                    'action': 'fold',
+                    'severity': 'fixable',
+                    'reason': 'same title, kid, and date as another row',
+                    'keep': keep_title,
                 })
     return findings
 
@@ -4058,30 +4193,29 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed['_check_verdict'] = check_verdict(hide_flags)
         except Exception as _ca_e:
             print(f'[check-rubric] apply skipped (non-fatal): {_ca_e}')
-        # Deterministic detectors: weekday-vs-date contradictions UNDATE
-        # (row stays). Ghost kid names stay report-only.
+        # Deterministic detectors: weekday-vs-date UNDATE, ghost-name
+        # RELABEL (blank the pill), frozen junk HIDE, exact-duplicate
+        # FOLD. Rows stay except junk, which goes to Hidden. A fold
+        # keeps one copy.
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
+            _detected += exact_duplicate_findings(parsed)
             if _detected:
                 _dcounts = {}
                 for _f in _detected:
                     _dcounts[_f['cls']] = _dcounts.get(_f['cls'], 0) + 1
                 print(f'[oneshot-detect] uid={user_id} findings={_dcounts}')
                 hide_flags.extend(_detected)
-                _undate = [f for f in _detected if f.get('action') == 'undate']
-                if _undate:
-                    _acted2 = apply_check_actions(parsed, _undate)
+                _act = [f for f in _detected
+                        if f.get('action') in (
+                            'undate', 'relabel', 'hide', 'fold')]
+                if _act:
+                    _acted2 = apply_check_actions(parsed, _act)
                     if _acted2:
                         print(f'[oneshot-detect] uid={user_id} '
                               f'applied={_acted2}')
-                _hide = [f for f in _detected if f.get('action') == 'hide']
-                if _hide:
-                    _acted3 = apply_check_actions(parsed, _hide)
-                    if _acted3:
-                        print(f'[oneshot-detect] uid={user_id} '
-                              f'applied={_acted3}')
         except Exception as _det_e:
             print(f'[oneshot-detect] skipped (non-fatal): {_det_e}')
         # The check may have hidden a covering model line that blocked
@@ -4899,6 +5033,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children)
     parsed = recover_unfinished_signups(parsed, emails, children)
+    parsed = recover_rsvp_asks(parsed, emails, children)
     parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(parsed, emails)
     return parsed

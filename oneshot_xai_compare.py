@@ -334,6 +334,7 @@ def _run_brief(emails, client, model=None, today_iso=TODAY_ISO,
     parsed = oneshot_digest._normalize_parsed(data, kids)
     parsed = oneshot_digest.recover_unfinished_signups(
         parsed, emails, kids)
+    parsed = oneshot_digest.recover_rsvp_asks(parsed, emails, kids)
     parsed = oneshot_digest.apply_congregation_adult(parsed)
     parsed = oneshot_digest.apply_other_family_ceremonies(parsed, kids)
     parsed = oneshot_digest._cap_action_items(parsed)

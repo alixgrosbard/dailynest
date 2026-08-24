@@ -232,9 +232,114 @@ def test_ghost_name_findings_skip_roster_and_mail():
         parsed, CHILDREN, emails=emails)
     assert len(findings) == 1
     assert findings[0]['cls'] == 'ghost_kid'
-    assert findings[0]['action'] == 'report'
+    assert findings[0]['action'] == 'relabel'
     assert 'Spencer' in findings[0]['reason']
     assert not oneshot_digest._hides_only(findings)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('relabel') == 1
+    assert parsed['events'][0]['child'] == ''
+    assert parsed['events'][0]['title'] == 'Playdate'
+    assert parsed['events'][1]['child'] == 'Jack'
+    assert parsed['events'][2]['child'] == 'Maya'
+
+
+def test_recover_rsvp_asks_mints_picnic_without_inventing_a_deadline():
+    emails = [{
+        'subject': 'Pre-K Welcome Picnic',
+        'body': 'Lucie is invited to the picnic on September 8. Please RSVP.',
+    }]
+    parsed = {'events': [], 'action_items': []}
+    out = oneshot_digest.recover_rsvp_asks(parsed, emails, CHILDREN)
+    rsvps = [a for a in out['action_items']
+             if 'rsvp' in (a.get('task') or '').lower()]
+    assert len(rsvps) == 1
+    assert rsvps[0]['deadline'] is None
+    assert rsvps[0]['child'] == 'Lucie'
+
+
+def test_recover_rsvp_asks_ignores_please_reply_to_this_email():
+    emails = [{
+        'subject': 'Weekly class newsletter',
+        'body': 'Please reply to this email if you have questions about class.',
+    }]
+    parsed = {'events': [], 'action_items': []}
+    out = oneshot_digest.recover_rsvp_asks(parsed, emails, CHILDREN)
+    assert out['action_items'] == []
+
+
+def test_recover_rsvp_asks_skips_when_todo_already_covers():
+    emails = [{
+        'subject': 'Pre-K Welcome Picnic',
+        'body': 'Please RSVP to the picnic for Lucie.',
+    }]
+    parsed = {
+        'action_items': [{
+            'task': 'RSVP to Lucie picnic', 'deadline': None, 'child': 'Lucie',
+        }],
+    }
+    out = oneshot_digest.recover_rsvp_asks(parsed, emails, CHILDREN)
+    picnic = [a for a in out['action_items']
+              if 'picnic' in (a.get('task') or '').lower()]
+    assert len(picnic) == 1
+
+
+def test_recover_rsvp_asks_skips_ticketmaster_comedy():
+    emails = [{
+        'subject': 'Please RSVP for extra dates',
+        'body': 'Comedy night. Buy adult tickets on ticketmaster.',
+    }]
+    parsed = {'events': [], 'action_items': []}
+    out = oneshot_digest.recover_rsvp_asks(parsed, emails, CHILDREN)
+    assert out['action_items'] == []
+
+
+def test_exact_duplicate_findings_fold_extra_therapy():
+    parsed = {
+        'events': [
+            {'title': 'Therapy', 'child': 'Jack', 'date': '2026-08-24'},
+            {'title': 'Therapy', 'child': 'Jack', 'date': '2026-08-24',
+             'description': 'Occupational therapy at 3pm'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.exact_duplicate_findings(parsed)
+    assert len(findings) == 1
+    assert findings[0]['action'] == 'fold'
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('fold') == 1
+    hidden = [e for e in parsed['events'] if e.get('_check_hidden')]
+    visible = [e for e in parsed['events'] if not e.get('_check_hidden')]
+    assert len(hidden) == 1
+    assert len(visible) == 1
+    assert visible[0]['title'] == 'Therapy'
+
+
+def test_exact_duplicate_keeps_two_kids_same_title():
+    parsed = {
+        'events': [
+            {'title': 'Awana attendee form', 'child': 'Jack', 'date': None},
+            {'title': 'Awana attendee form', 'child': 'Lucie', 'date': None},
+        ],
+        'action_items': [],
+    }
+    assert oneshot_digest.exact_duplicate_findings(parsed) == []
+
+
+def test_exact_duplicate_folds_model_twin_of_store_floor():
+    parsed = {
+        'events': [
+            {'title': 'Therapy', 'child': 'Jack', 'date': '2026-08-24',
+             '_from_store': True},
+            {'title': 'Therapy', 'child': 'Jack', 'date': '2026-08-24'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.exact_duplicate_findings(parsed)
+    assert len(findings) == 1
+    assert findings[0]['idx'] == 1
+    oneshot_digest.apply_check_actions(parsed, findings)
+    assert not parsed['events'][0].get('_check_hidden')
+    assert parsed['events'][1].get('_check_hidden')
 
 
 def test_grade_label_does_not_drop_prek_or_kindergarten():
