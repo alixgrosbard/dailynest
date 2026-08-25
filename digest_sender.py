@@ -19969,11 +19969,22 @@ class DigestSender:
         # of the same camp. Alix 2026-08-25: Future Stars Basketball Camp
         # today was dropped because yesterday stored "… first day". Meg:
         # Swim Team Party dropped by "Saltaire Camp Week 8 begins".
-        # Missing today is worse than a possible duplicate.
+        # Same morning: "Neuropsychological Re-Evaluation with Dr. Keren
+        # Adler" (Aug 24) ate today's "Evaluation with Keren Adler".
+        # "Re-Evaluation" hyphen-splits to leftover `re`. A long extra
+        # qualifier (neuropsychological) is the same class: day-1 of a
+        # 2-day appointment, not a restatement. Missing today is worse
+        # than a possible duplicate.
         _SERIES_OPENER = {
             'first', 'begins', 'begin', 'opening', 'starts', 'start',
+            're',
         }
-        if (p_distinct - t_distinct) & _SERIES_OPENER:
+        _HONORIFIC = {'dr', 'phd', 'ph', 'md', 'jr', 'sr', 'mr', 'mrs', 'ms'}
+        past_extra = (p_distinct - t_distinct) - _HONORIFIC
+        if past_extra & _SERIES_OPENER:
+            return False
+        if len(t_distinct & p_distinct) >= 2 and any(
+                len(w) >= 10 for w in past_extra):
             return False
         return True
 

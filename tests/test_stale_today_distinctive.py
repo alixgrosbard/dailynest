@@ -71,3 +71,29 @@ def test_camp_week_begins_does_not_shadow_todays_named_session():
         _ev('Saltaire Camp: Swim Team Party', 'Louie'), past) is False
     assert s._v2_today_event_is_stale(
         _ev('Saltaire Camp: Wild Animal Rescue Visit', 'Louie'), past) is False
+
+
+def test_reeval_does_not_shadow_todays_session():
+    """Meg 2026-08-25: yesterday's Adler re-eval ate today's evaluation.
+    Subject said the eval was today; Today showed only the payment."""
+    s = _s()
+    today = _ev('Evaluation with Keren Adler, Ph.D.', 'Eddie')
+    past = {'title': 'Neuropsychological Re-Evaluation with Dr. Keren Adler',
+            'child_name': 'Eddie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_long_qualifier_eval_does_not_shadow_todays_session():
+    """Same 2-day Adler eval if yesterday omitted the Re- hyphen."""
+    s = _s()
+    today = _ev('Evaluation with Keren Adler, Ph.D.', 'Eddie')
+    past = {'title': 'Neuropsychological Evaluation with Dr. Keren Adler',
+            'child_name': 'Eddie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_same_eval_restatement_still_shadowed():
+    s = _s()
+    today = _ev('Evaluation with Keren Adler', 'Eddie')
+    past = {'title': 'Evaluation with Keren Adler', 'child_name': 'Eddie'}
+    assert s._v2_today_event_is_stale(today, past) is True
