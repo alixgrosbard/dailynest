@@ -25,6 +25,7 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 `client` and `emails` stay injectable for offline tests.
 """
 
+import html as html_lib
 import json
 import os
 import re
@@ -1002,7 +1003,55 @@ def _strip_adult_sender_prefix(text):
             rest = t[m.end():].strip()
             if rest:
                 t = rest
+    t = _strip_html_css_leak(t)
     return t
+
+
+_CSS_PROP_RE = re.compile(
+    r'(?:letter-spacing|text-align|text-transform|font-family|font-size|'
+    r'font-weight|line-height|border-radius)\s*:',
+    re.I)
+_HTML_TAG_RE = re.compile(r'</?[a-zA-Z][^>]*>')
+
+
+def _looks_like_css_html_leak(text):
+    t = text or ''
+    if not t:
+        return False
+    if _CSS_PROP_RE.search(t):
+        return True
+    if _HTML_TAG_RE.search(t) or '&lt;' in t:
+        return True
+    if '">' in t or '&quot;&gt;' in t:
+        return True
+    return False
+
+
+def _strip_html_css_leak(text):
+    """Pull the real sentence out of a title that copied CSS/HTML.
+
+    Betty 2026-08-25: 'Rêve Studios - Wayzata: 25;letter-spacing:0px;
+    ..."><strong>RSVP to help us'. Salvage 'RSVP to help us'. Does not
+    invent words. Leaves the original when salvage is not a real
+    sentence, so the leftover hide can take the broken row.
+    """
+    raw = text or ''
+    if not _looks_like_css_html_leak(raw):
+        return raw
+    t = html_lib.unescape(raw)
+    m = re.search(r'">\s*(?:</?strong>)?\s*(.+)$', t, re.I | re.S)
+    rest = (m.group(1) if m else '')
+    rest = _HTML_TAG_RE.sub('', rest)
+    rest = ' '.join(rest.split()).strip(' "\'<>')
+    if rest and not _CSS_PROP_RE.search(rest) and len(rest.split()) >= 2:
+        return rest
+    return raw
+
+
+def _broken_html_title_hit(title):
+    if _looks_like_css_html_leak(title):
+        return 'html css leak in title'
+    return None
 
 
 def _norm_blob_title(title):
@@ -3239,10 +3288,13 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                 hit = (_leftover_optional_title_hit(title)
                        or _leftover_camp_dump_hit(title)
                        or _leftover_past_close_hit(title, as_of)
-                       or _past_season_camp_hit(title, as_of))
+                       or _past_season_camp_hit(title, as_of)
+                       or _broken_html_title_hit(title))
                 leftover = bool(hit)
                 past_season = bool(hit) and str(hit).startswith('past session')
-                leftover_sku = leftover and hit in _LEFTOVER_CAMP_SKU_HITS
+                leftover_sku = leftover and (
+                    hit in _LEFTOVER_CAMP_SKU_HITS
+                    or hit == 'html css leak in title')
             if not hit:
                 continue
             if _is_store_floor(row) and not past_season and not leftover_sku:
@@ -4881,6 +4933,8 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None):
         return True
     if _leftover_optional_title_hit(task):
         return True
+    if _broken_html_title_hit(task):
+        return True
     if as_of and _past_season_camp_hit(task, as_of):
         return True
     return False
@@ -4928,6 +4982,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if _leftover_camp_dump_hit(title):
             continue
         if _leftover_optional_title_hit(title):
+            continue
+        if _broken_html_title_hit(title):
             continue
         if _past_season_camp_hit(title, as_of):
             continue
@@ -4977,6 +5033,8 @@ _CONGREGATION_ADULT_RE = re.compile(
     r's[\']?lichot|tashlich|high\s+hol(?:y|i)\s*days?|'
     r'main\s+sanctuary|david\s+geffen\s+hall|'
     r'(?:friday|saturday|shabbat)\s+services?|'
+    r'(?:upcoming\s+)?fall\s+services\b|'
+    r'spring\s+services\b|'
     r'memorial\s+book|yizkor|yahrzeit|'
     r'high\s+hol(?:y|i)\s*day\s+tickets?)\b',
     re.IGNORECASE)

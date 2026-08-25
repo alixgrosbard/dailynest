@@ -1047,3 +1047,33 @@ def test_leftover_camp_catalog_dump_hides_september_session_stays():
         catalog, children=FRANCES_KIDS)
     assert not oneshot_digest._conserve_is_catalog_noise(
         session, children=FRANCES_KIDS)
+
+
+def test_css_leak_title_salvages_the_rsvp_junk_hides_if_unsalvageable():
+    """Betty 2026-08-25: CSS leaked into a Reve Studios RSVP title."""
+    leaked = (
+        'Rêve Studios - Wayzata: 25;letter-spacing:0px;'
+        'text-align:center;text-transform:none;"><strong>RSVP to help us'
+    )
+    assert oneshot_digest._shorten_oneshot_line(leaked) == 'RSVP to help us'
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{'title': leaked, 'date': '2026-09-05'}],
+        'action_items': [],
+    }, FRANCES_KIDS)
+    assert parsed['events'][0]['title'] == 'RSVP to help us'
+    assert oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF) == []
+    broken = (
+        'Rêve Studios - Wayzata: 25;letter-spacing:0px;'
+        'text-align:center;text-transform:none;'
+    )
+    parsed2 = {
+        'events': [{'title': broken, 'date': None}],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed2, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    assert findings and findings[0]['action'] == 'hide'
+    assert oneshot_digest._conserve_is_catalog_noise(broken)
+    assert oneshot_digest._shorten_oneshot_line(
+        'Nike Baseball Camp: last day') == 'Nike Baseball Camp: last day'

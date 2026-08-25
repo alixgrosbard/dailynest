@@ -562,6 +562,10 @@ def test_congregation_adult_drops_services_keeps_tot_and_family_tickets():
              'date': '2026-09-05', 'child': 'Julian'},
             {'title': 'NY Preschool: Endless Summer Camp Ends',
              'date': '2026-09-03', 'child': 'Julian'},
+            {'title': 'Upcoming Fall Services',
+             'date': '2026-09-12', 'child': 'Addie'},
+            {'title': '6th Grade Fall Sports Sign-Up Opens',
+             'date': '2026-09-01', 'child': 'Anthony'},
         ],
         'action_items': [
             {'task': 'Access and share Central Synagogue High Holy Day tickets',
@@ -577,6 +581,8 @@ def test_congregation_adult_drops_services_keeps_tot_and_family_tickets():
     assert 'Reverse Tashlich' not in ' '.join(titles)
     assert any('Tot Shabbat' in t for t in titles)
     assert any('Endless Summer' in t for t in titles)
+    assert 'Upcoming Fall Services' not in ' '.join(titles)
+    assert any('Fall Sports' in t for t in titles)
     assert any('High Holy Day tickets' in t for t in tasks)
     ticket = [a for a in out['action_items'] if 'tickets' in a['task'].lower()][0]
     assert ticket['child'] == 'Family'
