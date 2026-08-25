@@ -1145,3 +1145,113 @@ def test_undated_summer_session_begins_is_hidden():
     assert oneshot_digest._conserve_is_catalog_noise('Summer Session 2 begins')
     assert not oneshot_digest._conserve_is_catalog_noise(
         'Dribbl 1st–3rd Grade Boys Basketball begins')
+
+
+def test_prize_fund_tournament_catalog_hides_family_tournament_stays():
+    """Frances 2026-08-25: 148th NY State Championship with prize
+    money is an open-entry catalog ad, not Florie's tournament.
+    Title-only 148th with no catalog tells stays. Hamptons Flag
+    Football stays (family plan, Carlin in the description). USCF
+    membership and a named-kid chess camp stay. NYC Return stays.
+    Not a needle for Albany / 148th / Hamptons."""
+    prizes = ('$18,000 guaranteed prizes including $1,200 Mixed Doubles.')
+    hamptons_why = (
+        'Bring-your-own-team tournament; Frances planned Carlin to '
+        'play during the day.')
+    kids = FRANCES_KIDS + [{'name': 'Carlin'}]
+    parsed = {
+        'events': [
+            {'title': '148th NY State Championship, Albany Marriott',
+             'date': '2026-09-04',
+             'description': prizes,
+             'child': 'Florie'},
+            {'title': '148th NY State Championship, Albany Marriott',
+             'date': None,
+             'description': ''},
+            {'title': 'Hamptons Flag Football Tournament',
+             'date': '2026-08-30',
+             'description': hamptons_why},
+            {'title': 'NYC Return',
+             'date': '2026-09-07',
+             'description': 'Calendar event for NYC Return, organized '
+                            'by Anthony Chedid.',
+             'child': 'Anthony'},
+            {'title': "Summer Chess Camp, Extended Week (Aug 31–Sep 9) "
+                      "at GBC & Luke's",
+             'date': '2026-08-31'},
+            {'title': '148th NY State Championship, Albany Marriott',
+             'date': '2026-09-04',
+             'description': prizes,
+             '_from_store': True},
+        ],
+        'action_items': [
+            {'task': 'Confirm USCF membership before chess camp',
+             'deadline': '2026-08-31',
+             'description': 'Active USCF membership is required '
+                            'before CCA chess camp starts.',
+             'child': 'Carlin'},
+            {'task': 'Register online at chessaction.com for any '
+                     'desired chess tournament(s)',
+             'deadline': None},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, kids, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    hidden_148 = [
+        f for f in findings
+        if 'Albany Marriott' in f['title']
+    ]
+    assert len(hidden_148) == 2
+    assert all(f['store_ok'] for f in hidden_148)
+    assert any('chessaction' in t for t in titles)
+    assert not any('Hamptons' in t for t in titles)
+    assert not any('NYC Return' in t for t in titles)
+    assert not any('USCF' in t for t in titles)
+    assert not any('Aug 31' in t and 'Sep 9' in t for t in titles)
+    # The undated title-only 148th is the second event — keep it.
+    assert oneshot_digest._leftover_chess_catalog_hit(
+        parsed['events'][1]['title'], parsed['events'][1]['description'],
+        kids) is None
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') >= 3
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][1])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][2])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][3])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][4])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][5])
+    assert not oneshot_digest._row_marked_hidden(parsed['action_items'][0])
+    assert oneshot_digest._row_marked_hidden(parsed['action_items'][1])
+    assert oneshot_digest._conserve_is_catalog_noise(
+        '148th NY State Championship, Albany Marriott',
+        children=kids, description=prizes)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        '148th NY State Championship, Albany Marriott',
+        children=kids)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'Hamptons Flag Football Tournament',
+        children=kids, description=hamptons_why)
+
+
+def test_seed_skips_prize_fund_tournament_keeps_named_kid_dates():
+    prizes = '$18,000 guaranteed prizes including $1,200 Mixed Doubles.'
+    parsed = {'events': [], 'coming_up': []}
+    open_events = [
+        {'title': '148th NY State Championship, Albany Marriott',
+         'child_name': 'Florie', 'start_time': '2026-09-04',
+         'description': prizes},
+        {'title': 'Register Anthony for Bulldog Ball Club Fall '
+                  'Baseball Mini-Camp',
+         'child_name': 'Anthony', 'start_time': '2026-08-31'},
+        {'title': 'NYC Return',
+         'child_name': 'Anthony', 'start_time': '2026-09-07',
+         'description': 'Calendar event for NYC Return, organized '
+                        'by Anthony Chedid.'},
+    ]
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed, open_events, children=FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = [r.get('title') for r in (out.get('coming_up') or [])]
+    assert not any('Albany Marriott' in (t or '') for t in titles)
+    assert any('Bulldog Ball Club' in (t or '') for t in titles)
+    assert any('NYC Return' in (t or '') for t in titles)

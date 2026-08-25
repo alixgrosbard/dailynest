@@ -3208,6 +3208,45 @@ def _leftover_camp_dump_hit(title):
     return None
 
 
+_CHESS_CATALOG_SITE_RE = re.compile(r'chessaction', re.I)
+_CHAMP_TOURNEY_TITLE_RE = re.compile(r'\b(?:championship|tournament)\b', re.I)
+_PRIZE_FUND_RE = re.compile(
+    r'guaranteed prizes|prize fund|enter at chessaction|'
+    r'open.{0,20}entry|\$[\d,]+\s+guaranteed',
+    re.I,
+)
+
+
+def _leftover_chess_catalog_hit(title, description=None, children=None):
+    """Open-entry prize-fund / chessaction catalog, not a family event.
+
+    Frances 2026-08-25: '148th NY State Championship, Albany Marriott'
+    with '$18,000 guaranteed prizes' sat on Florie's Friday. Same
+    mailing as 'Register online at chessaction.com for any desired
+    chess tournament(s)'. Title-only 148th with no catalog tells
+    stays — that could still be a real date. Hamptons Flag Football
+    stays: family plan, no prize fund, no chessaction, and the
+    description names Carlin. A title or description that names a
+    roster kid stays. Not a needle for Albany / 148th / Hamptons.
+    """
+    t = (title or '').strip()
+    d = (description or '').strip()
+    if not t:
+        return None
+    if children and (
+            _title_names_roster_kid(t, children)
+            or _title_names_roster_kid(d, children)):
+        return None
+    blob = '%s %s' % (t, d)
+    if _CHESS_CATALOG_SITE_RE.search(blob):
+        return 'leftover tournament catalog'
+    if not _CHAMP_TOURNEY_TITLE_RE.search(t):
+        return None
+    if _PRIZE_FUND_RE.search(blob):
+        return 'leftover tournament catalog'
+    return None
+
+
 # Catalog SKUs, not homework. May hide a store-floor copy (same as a
 # past-season week). Rolling Mini/Family dumps stay store-protected.
 _LEFTOVER_CAMP_SKU_HITS = frozenset((
@@ -3229,6 +3268,7 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover summer catalog',
     'leftover summer session',
     'leftover arrival placeholder',
+    'leftover tournament catalog',
 ))
 
 
@@ -3307,11 +3347,12 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
     the title itself names a camp session that already ended (June
     chess camp sitting on a September letter is not homework) or an
     undated camp-catalog SKU (hour-priced listing, available-date,
-    all-week, undated week N). Never hides a row whose title names a
-    registered kid. Off = no findings. Title-only leftover camp
-    signups whose close date is already past hide here too (same kill
-    switch). as_of is the letter day; without it the past-close /
-    past-season matchers do nothing.
+    all-week, undated week N) or an open-entry prize-fund /
+    chessaction tournament catalog. Never hides a row whose title
+    names a registered kid. Off = no findings. Title-only leftover
+    camp signups whose close date is already past hide here too
+    (same kill switch). as_of is the letter day; without it the
+    past-close / past-season matchers do nothing.
     """
     if not junk_needles_floor_enabled():
         return []
@@ -3341,6 +3382,8 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                        or _arrival_placeholder_hit(
                            title, row.get('description'))
                        or _leftover_camp_dump_hit(title)
+                       or _leftover_chess_catalog_hit(
+                           title, row.get('description'), children)
                        or _leftover_past_close_hit(title, as_of)
                        or _past_season_camp_hit(title, as_of)
                        or _broken_html_title_hit(title))
@@ -4960,7 +5003,8 @@ def _is_leftover_catalog_title(task, children=None):
     return False
 
 
-def _conserve_is_catalog_noise(task, children=None, as_of=None):
+def _conserve_is_catalog_noise(task, children=None, as_of=None,
+                               description=None):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
     to-do — the model dropped them on purpose. Oneshot-only."""
@@ -4985,6 +5029,8 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None):
     if adult_errands_floor_enabled() and _adult_errand_hit(task):
         return True
     if _leftover_camp_dump_hit(task):
+        return True
+    if _leftover_chess_catalog_hit(task, description, children):
         return True
     if _leftover_optional_title_hit(task):
         return True
@@ -5037,6 +5083,9 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if adult_errands_floor_enabled() and _adult_errand_hit(title):
             continue
         if _leftover_camp_dump_hit(title):
+            continue
+        if _leftover_chess_catalog_hit(
+                title, row.get('description'), children):
             continue
         if _leftover_optional_title_hit(title):
             continue
@@ -5254,7 +5303,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 actions, 'action', task, flags,
                 stored_child=kid, children=children):
             continue
-        if _conserve_is_catalog_noise(task, children=children, as_of=as_of):
+        if _conserve_is_catalog_noise(
+                task, children=children, as_of=as_of,
+                description=row.get('description')):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
@@ -5314,6 +5365,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 stored_child=kid, children=children):
             continue
         if _is_congregation_adult(title):
+            continue
+        if _leftover_chess_catalog_hit(
+                title, row.get('description'), children):
             continue
         events.append({
             'title': _shorten_oneshot_line(title),
