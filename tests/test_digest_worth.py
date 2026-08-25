@@ -119,6 +119,20 @@ def test_watch_for_loses_to_a_real_form():
     assert 'Watch for' not in sentence
 
 
+def test_nanny_hiring_is_never_the_one_thing():
+    sentence = dw.one_thing_sentence(
+        actions=[
+            {'task': 'Confirm Tuesday caregiver trial with Sarah',
+             'deadline': TODAY, 'urgency': 'high'},
+            {'task': 'CGPS: 6th Grade Dean call with Brooke Waldman',
+             'deadline': TODAY, 'urgency': 'medium'},
+        ],
+        today_iso=TODAY)
+    assert 'Dean call' in sentence
+    assert 'caregiver' not in sentence.lower()
+    assert 'trial' not in sentence.lower()
+
+
 def test_quiet_day_is_still_the_one_thing():
     sentence = dw.one_thing_sentence(
         actions=[{'task': 'Submit physical', 'deadline': '2026-08-20'}],

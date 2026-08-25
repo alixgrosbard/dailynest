@@ -3,9 +3,11 @@
 A kid briefing led with "Rent the Runway UPS Home Pickup" one day and
 "Business Networking Luncheon" the next; that parent cancelled with
 "Not very helpful." Networking lunches, clothing-rental returns, car
-service, airline tickets, and college-consulting webinars leave the
-visible letter (recoverably). A headline that names a registered kid
-is left alone. School webinars stay. Grok still cannot hide.
+service, airline tickets, college-consulting webinars, nanny hiring,
+and faculty-staff orientation leave the visible letter (recoverably).
+A headline that names a registered kid is left alone. A nanny's
+already-scheduled pickup stays. School webinars stay. Grok still
+cannot hide.
 """
 import os
 import sys
@@ -195,3 +197,89 @@ def test_rsvp_recoverer_skips_college_webinar_mail(monkeypatch):
         'empowerly' not in (a.get('task') or '').lower()
         and 'webinar' not in (a.get('task') or '').lower()
         for a in out.get('action_items') or [])
+
+
+def _frances_parsed():
+    """Frances 2026-08-25: Gmail preview was nanny hiring; Later had
+    a teacher-staff orientation tagged as a kid event."""
+    return {
+        'events': [
+            {'title': 'CGPS: 6th Grade Dean call with Brooke Waldman',
+             'description': 'Anthony. 4:45pm.',
+             'child': 'Anthony', 'date': '2026-08-25'},
+            {'title': '2026-2027: New Faculty and Staff Orientation',
+             'description': 'CGPS adult staff calendar.',
+             'child': 'Anthony', 'date': '2026-08-26'},
+            {'title': 'Sarah arrives on the Jitney',
+             'description': 'Pickup window.',
+             'child': 'Florie', 'date': '2026-08-25'},
+            {'title': 'Kindergarten orientation',
+             'description': 'For new Kindergarten families.',
+             'child': 'Lucie', 'date': '2026-09-08'},
+            {'title': 'Confirm Tuesday caregiver trial with Sarah',
+             'description': 'Household staffing trial.',
+             'date': '2026-08-25', '_from_store': True},
+        ],
+        'action_items': [
+            {'task': 'Confirm Tuesday caregiver trial with Sarah',
+             'deadline': '2026-08-25'},
+            {'task': 'RSVP to Lucie picnic', 'deadline': None},
+        ],
+    }
+
+
+def test_hides_nanny_hiring_and_faculty_orientation_keeps_kid_rows(
+        monkeypatch):
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    parsed = _frances_parsed()
+    findings = oneshot_digest.adult_errand_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert 'Confirm Tuesday caregiver trial with Sarah' in titles
+    assert '2026-2027: New Faculty and Staff Orientation' in titles
+    assert 'CGPS: 6th Grade Dean call with Brooke Waldman' not in titles
+    assert 'Sarah arrives on the Jitney' not in titles
+    assert 'Kindergarten orientation' not in titles
+    assert 'RSVP to Lucie picnic' not in titles
+    # Two copies of the trial (store event + model action) + faculty.
+    assert all(f['action'] == 'hide' for f in findings)
+    store_hits = [f for f in findings if f.get('store_ok')]
+    assert store_hits
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') >= 2
+    # Store-floor hiring still hides. Jeep-class store floor is unchanged
+    # in the original errand fixture.
+    hidden_titles = []
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        for row in parsed[key]:
+            if oneshot_digest._row_marked_hidden(row):
+                hidden_titles.append(
+                    row.get('title') or row.get('task'))
+    assert 'Confirm Tuesday caregiver trial with Sarah' in hidden_titles
+    assert '2026-2027: New Faculty and Staff Orientation' in hidden_titles
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][2])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][3])
+
+
+def test_caregiver_trial_is_not_conserved_homework(monkeypatch):
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    assert oneshot_digest._conserve_is_catalog_noise(
+        'Confirm Tuesday caregiver trial with Sarah') is True
+    assert oneshot_digest._conserve_is_catalog_noise(
+        'Sarah arrives on the Jitney') is False
+
+
+def test_gmail_preview_skips_nanny_hiring():
+    import subject_voice as sv
+    rest = [
+        {'text': 'Confirm Tuesday caregiver trial with Sarah'},
+        {'text': 'CGPS: 6th Grade Dean call with Brooke Waldman'},
+        {'text': 'Sarah arrives on the Jitney'},
+    ]
+    rest = [c for c in rest
+            if not oneshot_digest._adult_errand_hit(c['text'])]
+    out = sv.compose_preheader_companion(rest)
+    assert 'caregiver' not in out.lower()
+    assert 'trial' not in out.lower()
+    assert 'Dean call' in out or 'CGPS' in out
+    assert 'Jitney' in out

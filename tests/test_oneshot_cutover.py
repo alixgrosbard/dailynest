@@ -200,16 +200,16 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
     assert 'Honor PREFERENCES exactly' in prompt
     assert 'school, camp, or program' in prompt
     # Rules stay a human-sized brief; memory AND the 14-day weekday
-    # strip are data, not more rules. Ceiling 110 covers the four
-    # miss-class sentences (first/last day, medical, deadline signup,
-    # weekday) folded into rules 1, 2 and 8.
+    # strip are data, not more rules. Ceiling 116 covers the four
+    # miss-class sentences plus household-staffing / faculty-orientation
+    # privacy folded into 4a (Frances 2026-08-25).
     rules = prompt.split('MEMORY:')[0]
     if 'CALENDAR (weekday=date)' in rules:
         before, after = rules.split('CALENDAR (weekday=date)', 1)
         cut = after.find('Read every email')
         after = after[cut:] if cut >= 0 else ''
         rules = before + after
-    assert len(rules.split('\n')) < 110
+    assert len(rules.split('\n')) < 116
 
 
 # ---------------------------------------------------------------- conserve
