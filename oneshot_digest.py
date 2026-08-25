@@ -3151,6 +3151,9 @@ _CAMP_ENDED_RE = re.compile(
     re.I)
 _CHAMP_ENDED_RE = re.compile(
     r'\b(?:championship|tournament)\b.{0,60}\bends\b', re.I)
+_WEEKLY_EMAIL_LEFTOVER_RE = re.compile(r'\bcheck\s+weekly\s+email\b', re.I)
+_GENERIC_FIELD_TRIP_LOC_RE = re.compile(r'\bfield\s+trip\s+location\b', re.I)
+_DROP_OFF_CHILD_RE = re.compile(r'\bdrop\s+off\s+child\b', re.I)
 
 
 def _leftover_camp_dump_hit(title):
@@ -3168,7 +3171,10 @@ def _leftover_camp_dump_hit(title):
     … is needed" hypotheticals. Samantha 2026-08-25: a leftover catalog
     dump that lists several camps in one title ("Art Camp, Art+Sports
     Camp, Classes for ages 2–4") hides; the real September session
-    stays. A title that names a calendar day is
+    stays. Same letter: leftover Mini/Family/CIT logistics with no
+    "camp" in the title ("Drop off child at Thursday Field Trip
+    location … check weekly email"). A real school drop-off names the
+    kid or the place. A title that names a calendar day is
     a real session, not a SKU — leave it (past-season hide covers a
     week that already ended). A last-day / session row stays. Undated
     "Summer Session 2 begins" is leftover; a titled day stays. Not in
@@ -3177,6 +3183,10 @@ def _leftover_camp_dump_hit(title):
     t = (title or '').strip().lower()
     if not t:
         return None
+    if _WEEKLY_EMAIL_LEFTOVER_RE.search(t) and (
+            _GENERIC_FIELD_TRIP_LOC_RE.search(t)
+            or _DROP_OFF_CHILD_RE.search(t)):
+        return 'leftover weekly camp logistics'
     if 'mini camp' in t and 'family camp' in t:
         return 'mini camp / family camp dump'
     if 'rolling registration' in t:
@@ -3384,6 +3394,7 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover tournament catalog',
     'keep-posted fyi',
     'periodic lice watch',
+    'leftover weekly camp logistics',
 ))
 
 

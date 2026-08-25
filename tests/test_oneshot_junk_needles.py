@@ -333,6 +333,66 @@ def test_leftover_season_end_camp_listing_is_hidden():
     assert acted.get('hide') == 1
 
 
+def test_leftover_weekly_camp_logistics_is_hidden():
+    """Samantha 2026-08-25: leftover Mini/Family/CIT field-trip
+    logistics with no 'camp' in the title. Generic child + generic
+    location + check-weekly-email. A real school drop-off names the
+    kid or the place. The field-trip form stays."""
+    parsed = {
+        'events': [
+            {'title': 'Drop off child at Thursday Field Trip location '
+                      'between 9:00am–9:10am; check weekly email for '
+                      'specific instructions',
+             'date': '2026-08-28'},
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+        ],
+        'action_items': [
+            {'task': 'Sign the field-trip form', 'deadline': '2026-08-25'},
+            {'task': 'Drop off at the Bronx Zoo Thursday',
+             'deadline': '2026-08-28'},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert any('check weekly email' in t.lower() for t in titles)
+    assert 'Picture day' not in titles
+    assert 'Sign the field-trip form' not in titles
+    assert 'Drop off at the Bronx Zoo Thursday' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][1])
+
+
+def test_leftover_weekly_camp_logistics_that_names_a_kid_stays():
+    parsed = {
+        'events': [
+            {'title': 'Drop off Jack at Thursday Field Trip location; '
+                      'check weekly email for specific instructions',
+             'date': '2026-08-28'},
+        ],
+        'action_items': [],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_store_floor_weekly_camp_logistics_hides():
+    parsed = {
+        'events': [
+            {'title': 'Drop off child at Thursday Field Trip location; '
+                      'check weekly email for specific instructions',
+             'date': '2026-08-28',
+             '_from_store': True},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    assert findings
+    assert findings[0].get('store_ok') is True
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+
+
 def test_leftover_camp_dump_that_names_a_kid_stays():
     parsed = {
         'events': [],
@@ -857,6 +917,11 @@ def test_leftover_waitlist_is_catalog_noise_for_conserve():
         'Nike Baseball Camp: last day', children=kids)
     assert not oneshot_digest._conserve_is_catalog_noise(
         'Kids at Art Summer Camp, September session', children=kids)
+    assert oneshot_digest._conserve_is_catalog_noise(
+        'Drop off child at Thursday Field Trip location; '
+        'check weekly email for specific instructions', children=kids)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'Drop off at the Bronx Zoo Thursday', children=kids)
 
 
 def test_undated_camp_ended_hides_last_day_stays():
