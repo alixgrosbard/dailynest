@@ -572,3 +572,81 @@ def test_billing_mash_respects_junk_kill_switch(monkeypatch):
     }
     assert oneshot_digest.billing_activity_mash_findings(
         parsed, CHILDREN) == []
+
+
+FRANCES_AS_OF = '2026-08-25'
+FRANCES_KIDS = [
+    {'name': 'Anthony'},
+    {'name': 'Florie'},
+]
+
+
+def test_past_season_camp_weeks_hide_on_an_august_letter():
+    """Frances 2026-08-25: June/July camp weeks sat in Later, dated
+    as if they were still coming. Hide them. A week that is still on
+    is not leftover. A register that names a roster kid stays."""
+    parsed = {
+        'events': [
+            {'title': 'CGPS: 6th Grade Dean call with Brooke Waldman',
+             'date': '2026-08-25'},
+            {'title': 'Register child for Summer Daze Chess Camp at CGPS '
+                      '(Week 2: June 15-18)',
+             'date': '2026-09-04'},
+            {'title': 'ICN Manhattan UES Chess Summer Training Camp '
+                      '(Week of July 6–10)',
+             'date': '2026-08-31'},
+            {'title': 'Summer Chess Camp, Extended Week (Aug 31–Sep 9) '
+                      'at GBC & Luke\'s',
+             'date': '2026-08-31'},
+            {'title': '6th Grade Fall Sports Sign-Up Opens '
+                      '(Soccer & Cross Country)',
+             'date': '2026-08-28'},
+            {'title': 'Register Anthony for Bulldog Ball Club Fall '
+                      'Baseball Mini-Camp',
+             'date': '2026-08-31'},
+            {'title': 'First day of gymnastics',
+             'date': '2026-09-16'},
+            {'title': 'Register child for Summer Daze Chess Camp at CGPS '
+                      '(Week 2: June 15-18)',
+             'date': '2026-09-04', '_from_store': True},
+        ],
+        'action_items': [
+            {'task': 'RSVP to Lucie picnic', 'deadline': None},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert any('Summer Daze Chess Camp' in t for t in titles)
+    assert any('July 6' in t for t in titles)
+    assert not any('Aug 31' in t and 'Sep 9' in t for t in titles)
+    assert not any('Dean call' in t for t in titles)
+    assert not any('Fall Sports' in t for t in titles)
+    assert not any('Anthony' in t for t in titles)
+    assert not any('gymnastics' in t.lower() for t in titles)
+    assert 'RSVP to Lucie picnic' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') >= 2
+    hidden = [
+        (r.get('title') or r.get('task'))
+        for key in ('events', 'action_items')
+        for r in parsed[key]
+        if oneshot_digest._row_marked_hidden(r)
+    ]
+    assert any('Summer Daze' in (t or '') for t in hidden)
+    assert any('July 6' in (t or '') for t in hidden)
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][3])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][5])
+
+
+def test_past_season_camp_without_as_of_is_a_no_op():
+    parsed = {
+        'events': [
+            {'title': 'Register child for Summer Daze Chess Camp at CGPS '
+                      '(Week 2: June 15-18)',
+             'date': '2026-09-04'},
+        ],
+        'action_items': [],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, FRANCES_KIDS) == []

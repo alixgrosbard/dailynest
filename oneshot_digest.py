@@ -2978,7 +2978,8 @@ _SIGNUP_WORD_RE = re.compile(
     r'\b(?:register(?:ing|ed|ation)?|enroll(?:ing|ed|ment)?|'
     r'sign[\s-]?ups?)\b',
     re.I)
-_CAMP_KIND_RE = re.compile(r'\b(?:camp|tournament)\b', re.I)
+_CAMP_KIND_RE = re.compile(
+    r'\b(?:camp|tournament|summer academy|summer training)\b', re.I)
 _CLOSES_WORD_RE = re.compile(r'\b(?:closes|closed|closing)\b', re.I)
 _TITLE_SLASH_DATE_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})/(\d{4})\b')
 _TITLE_ISO_DATE_RE = re.compile(r'\b(\d{4}-\d{2}-\d{2})\b')
@@ -3039,11 +3040,13 @@ def junk_needles_floor_enabled():
 def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
     """Hide rows whose text matches a frozen junk needle.
 
-    Recoverable (Hidden footer). Never hides a store-floor row. Never
+    Recoverable (Hidden footer). Never hides a store-floor row UNLESS
+    the title itself names a camp session that already ended (June
+    chess camp sitting on a September letter is not homework). Never
     hides a row whose title names a registered kid. Off = no findings.
     Title-only leftover camp signups whose close date is already past
     hide here too (same kill switch). as_of is the letter day; without
-    it the past-close matcher does nothing.
+    it the past-close / past-season matchers do nothing.
     """
     if not junk_needles_floor_enabled():
         return []
@@ -3053,7 +3056,7 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
             ('event', 'events', 'title'),
             ('action', 'action_items', 'task')):
         for idx, row in enumerate((parsed or {}).get(key) or []):
-            if not isinstance(row, dict) or _is_store_floor(row):
+            if not isinstance(row, dict):
                 continue
             if _row_marked_hidden(row):
                 continue
@@ -3066,12 +3069,17 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
             ).lower()
             hit = next((n for n in needles if n in blob), None)
             leftover = False
+            past_season = False
             if not hit:
                 hit = (_leftover_optional_title_hit(title)
                        or _leftover_camp_dump_hit(title)
-                       or _leftover_past_close_hit(title, as_of))
+                       or _leftover_past_close_hit(title, as_of)
+                       or _past_season_camp_hit(title, as_of))
                 leftover = bool(hit)
+                past_season = bool(hit) and str(hit).startswith('past session')
             if not hit:
+                continue
+            if _is_store_floor(row) and not past_season:
                 continue
             findings.append({
                 'kind': kind,
@@ -3086,6 +3094,7 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                     'frozen junk needle: %s' % hit
                 ),
                 'keep': None,
+                'store_ok': past_season,
             })
     return findings
 
@@ -3380,6 +3389,18 @@ _TITLED_DATE_MONTHS = {
     'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
     'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
 }
+# "June 15-18" / "July 6–10" / "Aug 31–Sep 9". Second month is optional
+# (same-month ranges).
+_TITLED_RANGE_RE = re.compile(
+    r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+    r'jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|'
+    r'nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?'
+    r'\s*[-–—]\s*'
+    r'(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+    r'jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|'
+    r'nov(?:ember)?|dec(?:ember)?)\.?\s+)?'
+    r'(\d{1,2})(?:st|nd|rd|th)?\b',
+    re.IGNORECASE)
 # Titles that describe a span, not a single day — a date several days
 # after the span's opener is normal, not a contradiction.
 _TITLED_DATE_SPAN_RE = re.compile(
@@ -3452,6 +3473,70 @@ def titled_date_stale_findings(parsed):
                 'keep': None,
             })
     return findings
+
+
+def _coerce_titled_day(month, day, as_of_day):
+    """Month-day in the letter's year. A date more than ~6 months ahead
+    is last year (November read in January). Fail-open to None."""
+    try:
+        d = as_of_day.replace(month=int(month), day=int(day))
+    except ValueError:
+        return None
+    if (d - as_of_day).days > 180:
+        try:
+            d = d.replace(year=as_of_day.year - 1)
+        except ValueError:
+            return None
+    return d
+
+
+def _titled_calendar_days(title, as_of):
+    """Every month-name date a title states, including range ends."""
+    as_of_day = _parse_iso_day(as_of)
+    if as_of_day is None:
+        return []
+    text = title or ''
+    days = []
+    for m in _TITLED_RANGE_RE.finditer(text):
+        m1 = _TITLED_DATE_MONTHS[m.group(1)[:3].lower()]
+        d1 = int(m.group(2))
+        m2 = (_TITLED_DATE_MONTHS[m.group(3)[:3].lower()]
+              if m.group(3) else m1)
+        d2 = int(m.group(4))
+        for month, day in ((m1, d1), (m2, d2)):
+            coerced = _coerce_titled_day(month, day, as_of_day)
+            if coerced is not None:
+                days.append(coerced)
+    for m in _TITLED_DATE_RE.finditer(text):
+        month = _TITLED_DATE_MONTHS[m.group(1)[:3].lower()]
+        coerced = _coerce_titled_day(month, int(m.group(2)), as_of_day)
+        if coerced is not None:
+            days.append(coerced)
+    return days
+
+
+def _past_season_camp_hit(title, as_of):
+    """Camp/tournament whose own title names a session that already ended.
+
+    Frances 2026-08-25: "Summer Daze Chess Camp (Week 2: June 15-18)"
+    and "Week of July 6–10" sat in Later on an August 25 letter, dated
+    as if they were still coming. Undating leaves them as Ongoing.
+    Hide (Hidden footer). A still-running week (Aug 31–Sep 9) stays.
+    No as_of → no hit.
+    """
+    as_of_day = _parse_iso_day(as_of)
+    if as_of_day is None:
+        return None
+    t = (title or '').strip()
+    if not t or not _CAMP_KIND_RE.search(t):
+        return None
+    days = _titled_calendar_days(t, as_of)
+    if not days:
+        return None
+    latest = max(days)
+    if latest >= as_of_day:
+        return None
+    return 'past session %s' % latest.isoformat()
 
 
 # Camp-week session labels at the start of a title ("Week 11 Session
@@ -4413,14 +4498,16 @@ _NAMED_PILL_TODO_RE = re.compile(
 )
 
 
-def _looks_like_open_homework(task, children=None, child_name=None):
+def _looks_like_open_homework(task, children=None, child_name=None,
+                              as_of=None):
     """Undated store rows we will still catch: a form, RSVP, reply,
     medical portal, or therapy slot. A leftover vote / volunteer
     dump is not homework. A still-true named-kid line (Sign Kinsley
     up for lessons) is. A kid-pill row with real to-do wording is
     too — 1.0 often leaves the name off the headline."""
     t = (task or '').strip()
-    if not t or _conserve_is_catalog_noise(t, children=children):
+    if not t or _conserve_is_catalog_noise(
+            t, children=children, as_of=as_of):
         return False
     if _OPEN_HOMEWORK_RE.search(t):
         return True
@@ -4442,7 +4529,7 @@ def _action_in_conserve_horizon(deadline, as_of, days, task=None,
     day = _parse_iso_day(deadline)
     if day is None:
         return _looks_like_open_homework(
-            task, children=children, child_name=child_name)
+            task, children=children, child_name=child_name, as_of=as_of)
     start = _parse_iso_day(as_of) or datetime.now().date()
     window = int(days)
     if start <= day <= start + timedelta(days=window):
@@ -4451,7 +4538,8 @@ def _action_in_conserve_horizon(deadline, as_of, days, task=None,
     # A leftover vote, or a kickoff register from last month, is not.
     if day < start and (start - day).days <= window:
         t = (task or '').strip()
-        if not t or _conserve_is_catalog_noise(t, children=children):
+        if not t or _conserve_is_catalog_noise(
+                t, children=children, as_of=as_of):
             return False
         return bool(_OPEN_HOMEWORK_RE.search(t))
     return False
@@ -4546,7 +4634,7 @@ def _is_leftover_catalog_title(task, children=None):
     return False
 
 
-def _conserve_is_catalog_noise(task, children=None):
+def _conserve_is_catalog_noise(task, children=None, as_of=None):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
     to-do — the model dropped them on purpose. Oneshot-only."""
@@ -4569,6 +4657,8 @@ def _conserve_is_catalog_noise(task, children=None):
     if _is_leftover_catalog_title(task, children=children):
         return True
     if adult_errands_floor_enabled() and _adult_errand_hit(task):
+        return True
+    if as_of and _past_season_camp_hit(task, as_of):
         return True
     return False
 
@@ -4611,6 +4701,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if not title or _is_leftover_catalog_title(title, children=children):
             continue
         if adult_errands_floor_enabled() and _adult_errand_hit(title):
+            continue
+        if _past_season_camp_hit(title, as_of):
             continue
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
@@ -4818,7 +4910,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 actions, 'action', task, flags,
                 stored_child=kid, children=children):
             continue
-        if _conserve_is_catalog_noise(task, children=children):
+        if _conserve_is_catalog_noise(task, children=children, as_of=as_of):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
