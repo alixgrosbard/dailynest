@@ -775,7 +775,8 @@ Rules:
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
    adult education and adult congregational programming, member meetings,
-   fundraisers and donation appeals, alumni and reunion events, and
+   fundraisers and donation appeals, alumni and reunion events, adult
+   charter quotes and reunion-bus headcounts, and
    ceremonies for OTHER families' children (namings, showers) that the
    parent attends as a guest with nothing for her own child to do.
     Household staffing and childcare hiring are private — never a row,
@@ -3381,6 +3382,42 @@ _PRIVACY_ADULT_HITS = frozenset({
     'faculty orientation',
 })
 
+# Alumni / reunion programming and the adult bus quote that rides with
+# it (Jordan 2026-08-25: Point O'Pines Reunion + Yankee Trails charter
+# quote / headcount). A family reunion, a kid-named reunion, and a
+# school field-trip charter stay. Same floor as other adult errands.
+_ADULT_REUNION_RE = re.compile(r'\b(?:alumni|reunion)\b', re.I)
+_ADULT_CHARTER_QUOTE_RE = re.compile(
+    r'\bcharter quote\b|'
+    r'\baccept or decline\b.{0,80}\bquote\b|'
+    r'\bheadcount\b.{0,100}\b(?:charter|people)\b',
+    re.I | re.S)
+_KID_TRAVEL_HOOK_RE = re.compile(
+    r'\b(?:field[\s-]?trip|class trip|school bus)\b', re.I)
+_ADULT_PROGRAMMING_HITS = frozenset({
+    'alumni event',
+    'reunion event',
+    'charter quote',
+})
+
+
+def _adult_reunion_hit(title):
+    """Alumni/reunion dump, or an adult charter quote. None if the
+    title is a family reunion or a kid trip (field trip / grade)."""
+    t = title or ''
+    if _KID_TRAVEL_HOOK_RE.search(t):
+        return None
+    low = t.lower()
+    if 'family reunion' in low:
+        return None
+    if _ADULT_REUNION_RE.search(t):
+        if 'alumni' in low:
+            return 'alumni event'
+        return 'reunion event'
+    if _ADULT_CHARTER_QUOTE_RE.search(t):
+        return 'charter quote'
+    return None
+
 # Airline itineraries and college-consulting webinars stole the inbox
 # 2026-08-24 (Josh: "United: Newark to Bozeman flights"; Heather:
 # "Empowerly Webinar"). Same floor, same kill switch. Not bare
@@ -3409,8 +3446,12 @@ _COLLEGE_WEBINAR_RE = re.compile(
 )
 
 
-def _adult_errand_hit(blob):
-    """Needle or itinerary/webinar regex. Returns the hit label or None."""
+def _adult_errand_hit(blob, title=None):
+    """Needle or itinerary/webinar regex. Returns the hit label or None.
+
+    Reunion/charter-quote matches the TITLE only. A kid row whose
+    description mentions an alumni newsletter must not hide.
+    """
     text = blob or ''
     low = text.lower()
     for n in ADULT_ERRAND_NEEDLES:
@@ -3426,23 +3467,26 @@ def _adult_errand_hit(blob):
         return 'college webinar'
     if _FACULTY_STAFF_ORIENTATION_RE.search(text):
         return 'faculty orientation'
-    return None
+    return _adult_reunion_hit(title if title is not None else text)
 
 
 def _is_privacy_adult_hit(hit):
-    """Hiring / faculty-staff orientation — hide even from the saved list.
+    """Hiring / faculty-staff orientation / leftover adult reunion —
+    hide even from the saved list.
 
     Kid homework on the store floor stays. A nanny interview is not
-    homework, and a Gmail preview of it is the whole defect.
+    homework, and a Gmail preview of it is the whole defect. A stored
+    alumni reunion is not homework either.
     """
-    return (hit or '') in _PRIVACY_ADULT_HITS
+    return ((hit or '') in _PRIVACY_ADULT_HITS
+            or (hit or '') in _ADULT_PROGRAMMING_HITS)
 
 
 def adult_errands_floor_enabled():
     """ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON). Hide grown-up errands
     (networking lunches, clothing-rental returns, car service, airline
     tickets, college-consulting webinars, nanny hiring, faculty-staff
-    orientation) with code, not Grok. Set 0 to restore the previous
+    orientation, leftover alumni/reunion bus quotes) with code, not Grok. Set 0 to restore the previous
     letter. SUNSET: delete once a non-Grok checker is allowed to hide,
     or keep as a kill switch."""
     raw = (os.environ.get('ONESHOT_ADULT_ERRANDS_FLOOR') or '')
@@ -3476,7 +3520,7 @@ def adult_errand_findings(parsed, children=None):
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'title', 'task')
             )
-            hit = _adult_errand_hit(blob)
+            hit = _adult_errand_hit(blob, title=title)
             if not hit:
                 continue
             privacy = _is_privacy_adult_hit(hit)

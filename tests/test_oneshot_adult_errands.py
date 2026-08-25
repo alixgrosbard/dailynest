@@ -283,3 +283,82 @@ def test_gmail_preview_skips_nanny_hiring():
     assert 'trial' not in out.lower()
     assert 'Dean call' in out or 'CGPS' in out
     assert 'Jitney' in out
+
+
+def test_hides_reunion_charter_keeps_kid_trips_and_family_reunion(
+        monkeypatch):
+    """Jordan 2026-08-25: Point O'Pines Reunion + Yankee Trails quote
+    sat in the kid briefing. Prompt 4a already skips alumni/reunion;
+    Grok still printed them. A family reunion, a kid-named camp
+    reunion, a classmate bar mitzvah, and a field-trip charter stay."""
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    parsed = {
+        'events': [
+            {'title': "Point O'Pines Reunion: charter bus returns "
+                      "to Manhattan",
+             'date': '2026-09-01'},
+            {'title': 'Confirm final headcount with Yankee Trails '
+                      '(24 vs. ~15–20 people)',
+             'date': None},
+            {'title': 'Accept or decline Yankee Trails charter quote '
+                      '#39088',
+             'date': None},
+            {'title': 'Alumni weekend golf dinner',
+             'date': '2026-09-12'},
+            {'title': "Lila's 3rd Birthday Party",
+             'date': '2026-09-06'},
+            {'title': 'Multi-Sport afterschool program begins',
+             'date': '2026-09-14'},
+            {'title': "Oliver's Bar Mitzvah",
+             'date': '2026-10-10'},
+            {'title': 'Family reunion picnic at Grandma\'s',
+             'date': '2026-09-20'},
+            {'title': '4th grade field trip charter bus to the zoo',
+             'date': '2026-09-18'},
+            {'title': "Charlie's Camp Takajo reunion",
+             'date': '2026-08-14'},
+            {'title': 'Endless Summer Camp: last day',
+             'date': '2026-08-25'},
+            {'title': 'Point O\'Pines Reunion: leftover stored row',
+             'date': '2026-09-01', '_from_store': True},
+        ],
+        'action_items': [
+            {'task': "RSVP to Oliver's Bar Mitzvah via the Google "
+                     "Calendar invitation link",
+             'deadline': None},
+        ],
+    }
+    kids = [
+        {'name': 'Julian'}, {'name': 'Lila'}, {'name': 'Mason'},
+        {'name': 'Charlie'},
+    ]
+    findings = oneshot_digest.adult_errand_findings(parsed, kids)
+    titles = {f['title'] for f in findings}
+    assert any("Point O'Pines Reunion: charter bus" in t for t in titles)
+    assert any('charter quote' in t for t in titles)
+    assert any('headcount' in t for t in titles)
+    assert any('Alumni weekend' in t for t in titles)
+    assert any('leftover stored row' in t for t in titles)
+    assert "Lila's 3rd Birthday Party" not in titles
+    assert 'Multi-Sport afterschool program begins' not in titles
+    assert "Oliver's Bar Mitzvah" not in titles
+    assert not any('Family reunion' in t for t in titles)
+    assert not any('field trip' in t for t in titles)
+    assert not any('Takajo' in t for t in titles)
+    assert not any('Endless Summer' in t for t in titles)
+    assert not any('RSVP' in t for t in titles)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') >= 4
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][1])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][2])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][3])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][11])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][4])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][7])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][8])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][9])
+    assert oneshot_digest._conserve_is_catalog_noise(
+        "Point O'Pines Reunion: charter bus returns to Manhattan")
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        "Lila's 3rd Birthday Party")
