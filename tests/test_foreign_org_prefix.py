@@ -54,6 +54,32 @@ def test_keeps_ramapo_on_ramapo_row():
     assert out == 'Ramapo Country Day Camp: Ramapo Green Out'
 
 
+def test_culture_alone_does_not_name_fieldston():
+    # Bugbot on dce87bf: "culture" / "ethical" as unigrams were enough
+    # to strip a real Ramapo row. The pair "ethical culture" still counts.
+    org = 'Ethical Culture Fieldston School'
+    assert oneshot_digest._org_name_tokens(org) == {'fieldston'}
+    assert 'ethical culture' in oneshot_digest._org_name_phrases(org)
+    assert not oneshot_digest.text_names_org(
+        'a culture of kindness', org)
+    assert not oneshot_digest.text_names_org(
+        'Ethical fundraising breakfast', org)
+    assert oneshot_digest.text_names_org(
+        'Ethical Culture Welcome Picnic', org)
+
+
+def test_keeps_ramapo_on_culture_of_kindness():
+    out = oneshot_digest.strip_foreign_org_prefix(
+        'Ramapo Country Day Camp: a culture of kindness', CHILDREN)
+    assert out == 'Ramapo Country Day Camp: a culture of kindness'
+
+
+def test_strips_ramapo_off_ethical_culture_picnic():
+    out = oneshot_digest.strip_foreign_org_prefix(
+        'Ramapo Country Day Camp: Ethical Culture Welcome Picnic', CHILDREN)
+    assert out == 'Ethical Culture Welcome Picnic'
+
+
 def test_keeps_title_with_no_other_school_named():
     # Welcome Picnic does not name Fieldston — do not guess.
     out = oneshot_digest.strip_foreign_org_prefix(
@@ -174,3 +200,10 @@ def test_renderer_does_not_restamp_ramapo_on_ecfs_picnic(tmp_path, monkeypatch):
         'ECFS Welcome Picnic', 'ECFS Welcome Picnic', item,
         off_passthrough=True)
     assert out == 'ECFS Welcome Picnic'
+
+
+def test_renderer_does_not_treat_culture_as_fieldston(tmp_path, monkeypatch):
+    monkeypatch.setenv('PROGRAM_PREFIX_ENABLED', '1')
+    sender = _alix_sender(tmp_path)
+    assert not sender._v2_title_names_other_registered(
+        'Ramapo Country Day Camp', 'a culture of kindness')

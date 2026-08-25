@@ -4895,13 +4895,39 @@ _FOREIGN_ORG_STOP = frozenset({
     'llc', 'new', 'old', 'first', 'last', 'family', 'community',
     'preparatory', 'grammar', 'elementary', 'middle', 'lower', 'upper',
     'nursery', 'preschool', 'after', 'before', 'care', 'nature',
+    # Unigrams too common to name Fieldston. The pair "ethical culture"
+    # still matches via _org_name_phrases.
+    'ethical', 'culture',
 })
 _ACRONYM_SKIP = frozenset({'the', 'and', 'of', 'at', 'a', 'an', 'for'})
+# A two-word run where BOTH sides are this generic ("country day",
+# "day camp") is not an org name. "ethical culture" is not in here,
+# so that pair still names Fieldston.
+_PHRASE_GENERIC = frozenset({
+    'school', 'camp', 'country', 'day', 'summer', 'winter', 'spring',
+    'fall', 'academy', 'center', 'centre', 'club', 'team', 'studio',
+    'program', 'family', 'community', 'elementary', 'middle', 'lower',
+    'upper', 'nursery', 'preschool',
+})
 
 
 def _org_name_tokens(name):
     return {w.lower() for w in re.split(r'[^A-Za-z0-9]+', name or '')
             if len(w) >= 5 and w.lower() not in _FOREIGN_ORG_STOP}
+
+
+def _org_name_phrases(name):
+    """Two-word runs from the org name. 'ethical culture' names
+    Fieldston; the word culture alone does not."""
+    words = [w.lower() for w in re.split(r'[^A-Za-z0-9]+', name or '') if w]
+    words = [w for w in words if w not in _ACRONYM_SKIP and len(w) >= 3]
+    out = []
+    for i in range(len(words) - 1):
+        a, b = words[i], words[i + 1]
+        if a in _PHRASE_GENERIC and b in _PHRASE_GENERIC:
+            continue
+        out.append(f'{a} {b}')
+    return out
 
 
 def org_acronym(name):
@@ -4915,10 +4941,14 @@ def org_acronym(name):
 
 
 def text_names_org(text, org):
-    """True when `text` names this org by a distinctive word or acronym."""
+    """True when `text` names this org by a distinctive word, a two-word
+    run from the org name, or the acronym."""
     t = (text or '').lower()
     if not t or not org:
         return False
+    for phrase in _org_name_phrases(org):
+        if re.search(r'\b' + re.escape(phrase) + r'\b', t):
+            return True
     for tok in _org_name_tokens(org):
         if re.search(r'\b' + re.escape(tok) + r'\b', t):
             return True
@@ -6946,6 +6976,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             print(f'[check-rubric] deep apply skipped (non-fatal): {_ca_e}')
 
         parsed = attach_source_from_emails(parsed, gathered)
+        parsed = apply_foreign_org_prefix_strip(parsed, children)
         if persist:
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)

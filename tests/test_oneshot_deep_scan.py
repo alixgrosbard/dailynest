@@ -200,6 +200,38 @@ def test_deep_scan_claude_applies_relabel(monkeypatch):
     assert parsed.get('_check_actions', {}).get('relabel') == 1
 
 
+def test_deep_scan_strips_foreign_org_prefix_before_persist():
+    # Bugbot on dce87bf: May-1 persist skipped the camp/school strip.
+    from tests.test_foreign_org_prefix import CHILDREN as ALIX_KIDS
+    db = _cutover_db()
+    db.claim_code_test_send.return_value = True
+    db.get_user_children.return_value = ALIX_KIDS
+    mixed = {
+        'summary': '',
+        'events': [{
+            'title': 'Ramapo Country Day Camp: ECFS Welcome Picnic',
+            'date': '2026-09-08', 'child': 'Lucie',
+        }],
+        'action_items': [],
+        'schedule_changes': [],
+        'items_to_bring': [],
+        'coming_up': [],
+    }
+    client = _mock_client(CANNED_JSON)
+    with patch.object(oneshot_digest, '_brief_chunk', return_value=mixed):
+        parsed = oneshot_digest.run_oneshot_deep_scan(
+            db, 'u1', client=client, emails=[RECENT, OLD_REG],
+            persist=True, as_of=AS_OF, force=True, check=False)
+    assert parsed.get('error') is None
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert 'ECFS Welcome Picnic' in titles
+    assert not any(
+        (t or '').startswith('Ramapo') for t in titles)
+    stored = [c.kwargs.get('title') for c in db.add_pending_event.call_args_list]
+    assert 'ECFS Welcome Picnic' in stored
+    assert not any((t or '').startswith('Ramapo') for t in stored)
+
+
 def test_maybe_spawn_cutover_only_on_live_path(monkeypatch):
     monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
     with patch.object(oneshot_digest, 'spawn_cutover_deep_scan') as spawn:
