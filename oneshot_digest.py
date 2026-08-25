@@ -2644,6 +2644,26 @@ JUNK_NEEDLES = (
 )
 
 
+def _leftover_camp_dump_hit(title):
+    """Leftover camp-catalog dumps the model still prints as a to-do.
+
+    Title only. Jess 2026-08-24: weekday Mini/Family/CIT camp rolling
+    signup, and lacrosse "before divisions fill". Samantha: leftover
+    Mini/Family/CIT season-end listing. Not in JUNK_NEEDLES — that
+    list is the frozen eval set. Same kill switch as the junk floor.
+    """
+    t = (title or '').strip().lower()
+    if not t:
+        return None
+    if 'mini camp' in t and 'family camp' in t:
+        return 'mini camp / family camp dump'
+    if 'rolling registration' in t:
+        return 'rolling registration'
+    if 'before divisions fill' in t:
+        return 'before divisions fill'
+    return None
+
+
 # Title-only leftover camp/tournament signup whose own close date is
 # already past. Not in JUNK_NEEDLES — that list is the frozen eval set.
 # Same kill switch as the junk floor. Samantha 2026-08-24: Family Camp
@@ -2741,7 +2761,8 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
             hit = next((n for n in needles if n in blob), None)
             leftover = False
             if not hit:
-                hit = _leftover_past_close_hit(title, as_of)
+                hit = (_leftover_camp_dump_hit(title)
+                       or _leftover_past_close_hit(title, as_of))
                 leftover = bool(hit)
             if not hit:
                 continue
@@ -2753,7 +2774,7 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                 'action': 'hide',
                 'severity': 'fixable',
                 'reason': (
-                    'leftover past close: %s' % hit
+                    'leftover camp signup: %s' % hit
                     if leftover else
                     'frozen junk needle: %s' % hit
                 ),
