@@ -933,46 +933,74 @@ _BLOB_TITLES = frozenset({
     'registration confirmation',
 })
 
+# Exact confirmation wrappers only. Promoting these must prefer the
+# sentence after leftover SignUpGenius / SportsEngine boilerplate
+# (semicolon / dash), or shorten chops the snack off and clears it.
+_CONFIRMATION_BLOB_TITLES = frozenset({
+    'sign up confirmation',
+    'signup confirmation',
+    'sign-up confirmation',
+    'registration confirmation',
+})
+
+_SIGNUP_LEFTOVER_RE = re.compile(
+    r'signupgenius|sportsengine|signed up via|'
+    r'this (?:email|message) confirms|'
+    r'thank you for sign(?:ing)?\s*up|'
+    r'you(?:\'|’)?re signed up|you are signed up|'
+    r'registration (?:is )?confirmed',
+    re.I,
+)
+
 
 def _strip_fwd_prefix(text):
     """Drop a leftover Fwd:/Re: on a headline. Does not invent words."""
     return _FWD_PREFIX_RE.sub('', (text or '').strip()).strip()
 
 
-def _is_blob_title(title):
+def _norm_blob_title(title):
     t = _strip_fwd_prefix(title)
-    t = re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
-    return t in _BLOB_TITLES
+    return re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
 
 
-# Leftover confirmation wrapper sitting in front of the real sentence
-# (SignUpGenius / SportsEngine). Used only to pick the snack clause;
-# never invents words.
-_LEFTOVER_SIGNUP_HEAD_RE = re.compile(
-    r'signupgenius|sign[\s-]?up genius|sportsengine|'
-    r'signed up via|this is a confirmation|'
-    r'confirmation of (?:your )?registration',
-    re.I,
-)
+def _is_blob_title(title):
+    return _norm_blob_title(title) in _BLOB_TITLES
 
 
-def _snack_clause_from_leftover(desc):
-    """If leftover wrapper; real sentence, return the real sentence.
+def _is_confirmation_blob_title(title):
+    return _norm_blob_title(title) in _CONFIRMATION_BLOB_TITLES
 
-    `_shorten_oneshot_line` cuts at a semicolon after 40 characters, so
-    a long leftover-then-snack line would keep the leftover and drop
-    the snack — then description-clearing would erase the snack entirely.
+
+def _looks_like_signup_leftover(text):
+    t = (text or '').strip()
+    if not t:
+        return False
+    if _is_blob_title(t):
+        return True
+    return bool(_SIGNUP_LEFTOVER_RE.search(t))
+
+
+def _confirmation_real_sentence(desc):
+    """Keep the half after leftover confirmation boilerplate.
+
+    SignUpGenius leftover; snack. Never invents words. Returns ''
+    when there is no leftover/real split, so the caller uses the
+    whole description.
     """
-    text = (desc or '').strip()
-    if '; ' not in text:
-        return text
-    head, tail = text.rsplit('; ', 1)
-    tail = tail.strip()
-    if len(tail.split()) < 3 or _is_blob_title(tail):
-        return text
-    if _LEFTOVER_SIGNUP_HEAD_RE.search(head) or _is_blob_title(head):
-        return tail
-    return text
+    raw = ' '.join((desc or '').split())
+    if not raw:
+        return ''
+    for sep in ('; ', ';', ' — ', ' – '):
+        i = raw.find(sep)
+        if i < 0:
+            continue
+        head = raw[:i].strip()
+        tail = raw[i + len(sep):].strip().lstrip(';').strip()
+        if len(tail.split()) < 3:
+            continue
+        if _looks_like_signup_leftover(head) and not _looks_like_signup_leftover(tail):
+            return tail
+    return ''
 
 
 def _promote_blob_title(title, description):
@@ -980,16 +1008,25 @@ def _promote_blob_title(title, description):
 
     Returns (title, description, changed). Description is cleared when
     it would repeat the new headline.
+
+    Confirmation wrappers: if the description is leftover boilerplate
+    then the real sentence (semicolon / dash), promote the real
+    sentence. Shorten-from-the-front would keep SignUpGenius and
+    drop the snack, then description-clearing would delete it.
     """
     if not _is_blob_title(title):
         return title, description, False
     desc = (description or '').strip()
     if not desc or _is_blob_title(desc):
         return title, description, False
-    candidate = _snack_clause_from_leftover(desc)
-    if len(candidate.split()) < 3:
+    if len(desc.split()) < 3:
         return title, description, False
-    new_title = _shorten_oneshot_line(candidate)
+    source = desc
+    if _is_confirmation_blob_title(title):
+        real = _confirmation_real_sentence(desc)
+        if real:
+            source = real
+    new_title = _shorten_oneshot_line(source)
     if not new_title or _is_blob_title(new_title):
         return title, description, False
     new_desc = desc
@@ -2926,7 +2963,6 @@ ADULT_ERRAND_NEEDLES = (
     'smog check',
     'oil change',
 )
-
 
 def adult_errands_floor_enabled():
     """ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON). Hide grown-up errands

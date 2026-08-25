@@ -131,20 +131,32 @@ def test_sign_up_confirmation_takes_the_snack_sentence():
     assert 'snack' in title.lower()
 
 
-def test_long_leftover_then_snack_keeps_the_snack():
-    """Shorten-from-the-front would cut at the semicolon and drop the snack."""
+def test_long_signup_leftover_keeps_the_snack():
+    """Bugbot: shorten cuts at ';' after 40 chars, then clearing
+    drops the snack from the row. The leftover can still lead the
+    inbox because it is not an exact blob title.
+    """
     leftover = (
-        'You signed up via SignUpGenius. This is a confirmation of your '
-        'registration for this event; bring the halftime snack to the '
-        '8U Green game on Sunday morning.'
+        'You signed up via SignUpGenius and this message confirms '
+        'your volunteer slot for the season; bring the halftime '
+        'snack to the game on Sunday.'
     )
     assert len(leftover) > oneshot_digest.ONESHOT_TITLE_CHARS
+    chopped = oneshot_digest._shorten_oneshot_line(leftover)
+    assert 'snack' not in chopped.lower()
     title, desc, changed = oneshot_digest._promote_blob_title(
         'Sign Up Confirmation', leftover)
     assert changed is True
     assert 'snack' in title.lower()
     assert 'signupgenius' not in title.lower()
-    assert 'confirmation of your registration' not in title.lower()
+    assert 'sign up confirmation' not in title.lower()
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+    # The chopped leftover is not an exact blob title, so it would
+    # still have led the inbox. We must not promote into that title.
+    assert ds._subject_lead_blocked(chopped, {}) is False
+    assert title != chopped
 
 
 def test_setup_steps_semicolon_keeps_the_homework():
