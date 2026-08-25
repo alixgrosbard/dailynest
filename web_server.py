@@ -41685,7 +41685,7 @@ _KNOWN_FLAGS = (
     # once ON two clean weeks with no wrong blank or wrong sibling-strip
     # reported, then v2 is the only parser and the v1 branch deletes with
     # the flag.
-    ('AUDIENCE_FIT_V2', 'bool', None),
+    ('AUDIENCE_FIT_V2', 'killsw', None),
     # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
     # measured against 107 rows hidden as grade_mismatch over 30 days / 16
     # users). Each is its own one-flip rollback; neither is chained.
@@ -42619,20 +42619,20 @@ _KNOWN_FLAGS = (
     #     is the proofreader that cannot hide). Set 0 to skip the extra
     #     Grok call. SUNSET: retire when a non-Grok checker restores the
     #     full acting path, or keep as a never-check kill switch.
-    ('ONESHOT_CHECK_SAFE_ACT', 'bool', None),
+    ('ONESHOT_CHECK_SAFE_ACT', 'killsw', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and
     #     shorter bodies instead of sending nothing (Allison R, 2026-08-24,
     #     nine fail-closed runs). Unset = ON. Set 0 to restore fail-closed
     #     immediately. SUNSET: delete once Grok stops timing out on large
     #     windows, or keep as a kill switch.
-    ('ONESHOT_LEAN_FALLBACK', 'bool', None),
+    ('ONESHOT_LEAN_FALLBACK', 'killsw', None),
     #   ONESHOT_JUNK_NEEDLES_FLOOR — hide frozen junk (comedy tickets,
     #     city hall, camp FAQ paste) with code, into the Hidden footer.
     #     Grok still cannot hide. Unset = ON. Set 0 to restore the
     #     previous letter. SUNSET: delete once a non-Grok checker is
     #     allowed to hide, or keep as a kill switch.
-    ('ONESHOT_JUNK_NEEDLES_FLOOR', 'bool', None),
+    ('ONESHOT_JUNK_NEEDLES_FLOOR', 'killsw', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
