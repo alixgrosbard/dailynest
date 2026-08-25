@@ -551,6 +551,17 @@ def test_jordan_synagogue_preferences_in_remember():
     assert 'Do not drop Spencer' in block
 
 
+def test_frances_staffing_preference_in_remember():
+    db = _cutover_db(email='francesmfontaine@gmail.com')
+    block = oneshot_digest.build_remember_block(
+        db, 'u1', 'francesmfontaine@gmail.com', '2026-08-14')
+    assert 'PREFERENCES' in block
+    assert 'childcare hiring are private' in block
+    assert oneshot_digest.preference_sentences_for(
+        'francesmfontaine@gmail.com') == [
+            oneshot_digest._STAFFING_PRIVATE]
+
+
 def test_congregation_adult_drops_services_keeps_tot_and_family_tickets():
     parsed = {
         'events': [

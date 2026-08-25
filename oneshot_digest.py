@@ -214,11 +214,10 @@ LIVE_ALLOWLIST = frozenset({
     'meg.murphy07@gmail.com',
 })
 
-# Claude checks Grok. Default OFF. Founder first; env may only narrow.
-# Widen this frozenset after three clean friendly mornings — not before.
-CLAUDE_CHECK_ALLOWLIST = frozenset({
-    'alixgrosbard@gmail.com',
-})
+# Claude checks Grok. Default OFF. Same people as 2.0 mornings
+# (including Frances). Env may only narrow. Flag still default OFF
+# until Alix flips it. 7am including Frances is the bar.
+CLAUDE_CHECK_ALLOWLIST = LIVE_ALLOWLIST
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
@@ -237,11 +236,18 @@ SHADOW_ALLOWLIST = frozenset({
 })
 
 # Preference sentences ride in Remember. Corrections become sentences, not
-# regex filters. First stored sentence: founder, 2026-08-14.
+# regex filters. First stored sentence: founder, 2026-08-14. Frances
+# 2026-08-25: same staffing rule — a caregiver trial is not a kid briefing.
+_STAFFING_PRIVATE = (
+    'Household staffing and childcare hiring are private — never in '
+    'the digest.'
+)
 PREFERENCE_SENTENCES = {
     'alixgrosbard@gmail.com': (
-        'Household staffing and childcare hiring are private — never in '
-        'the digest.',
+        _STAFFING_PRIVATE,
+    ),
+    'francesmfontaine@gmail.com': (
+        _STAFFING_PRIVATE,
     ),
     'jpkafenbaum@gmail.com': (
         "Julian's nursery school is at the family synagogue. Adult "
@@ -781,7 +787,7 @@ Rules:
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
    adult education and adult congregational programming, member meetings,
-   fundraisers and donation appeals, alumni and reunion events, and
+   fundraisers, alumni events, nanny hiring / caregiver trials, and
    ceremonies for OTHER families' children (namings, showers) that the
    parent attends as a guest with nothing for her own child to do.
    Specifically IN, and never removed by this rule: a child's religious
@@ -5524,7 +5530,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 used_claude_check = False
 
         if check and not used_claude_check and client is not None \
-                and model_check_enabled():
+                and model_check_enabled() and not want_claude:
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
@@ -6629,8 +6635,9 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed = recover_published_school_days(parsed, children, today_iso)
 
         hide_flags = []
-        deep_check_client, deep_check_model = client, model
-        if check and chunks and claude_check_for(user_email):
+        deep_check_client, deep_check_model = None, None
+        want_claude = claude_check_for(user_email)
+        if check and chunks and want_claude:
             try:
                 from llm_client import make_check_client
                 deep_check_client = make_check_client(timeout=180.0)
@@ -6639,15 +6646,13 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             except Exception as _cc_e:
                 print(f'[oneshot-check-claude] deep client skipped '
                       f'(fail-open): {_cc_e}')
-                deep_check_client, deep_check_model = client, model
-        if check and chunks and (
-                claude_check_for(user_email)
-                or model_check_enabled()):
+                deep_check_client, deep_check_model = None, None
+        if check and chunks and deep_check_client is not None:
             hide_flags = run_check(
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model, user_id=user_id,
                 caller='oneshot_digest.deep_check',
-                force_rubric=bool(parsed.get('_check_vendor') == 'claude'))
+                force_rubric=True)
             extra = run_lookback_double_check(
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model,
@@ -6655,7 +6660,27 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             if extra:
                 hide_flags = list(hide_flags or []) + extra
             parsed['_lookback_double_check'] = extra
+        elif check and chunks and model_check_enabled() and not want_claude:
+            hide_flags = run_check(
+                parsed, children, today_iso, client, model, user_id=user_id,
+                caller='oneshot_digest.deep_check')
+            extra = run_lookback_double_check(
+                parsed, children, today_iso, client, model,
+                user_id=user_id, user_email=user_email)
+            if extra:
+                hide_flags = list(hide_flags or []) + extra
+            parsed['_lookback_double_check'] = extra
+        elif check and chunks:
+            print('[oneshot] deep model-check skipped '
+                  '(Grok does not grade Grok)')
         parsed['_check_flags'] = hide_flags
+        try:
+            _acted = apply_check_actions(parsed, hide_flags)
+            if _acted:
+                print(f'[check-rubric] deep uid={user_id} applied={_acted}')
+            parsed['_check_actions'] = _acted
+        except Exception as _ca_e:
+            print(f'[check-rubric] deep apply skipped (non-fatal): {_ca_e}')
 
         parsed = attach_source_from_emails(parsed, gathered)
         if persist:

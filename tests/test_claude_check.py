@@ -1,8 +1,8 @@
 """ONESHOT_CLAUDE_CHECK — Claude grades the Grok letter (default OFF).
 
 Grok writes. Claude checks. Claude may hide recoverably. Grok still
-cannot hide. Founder first; env may only narrow. Fail-open if Anthropic
-is missing — the letter still sends.
+cannot hide. Same people as 2.0 mornings; env may only narrow. Fail-open
+if Anthropic is missing — the letter still sends.
 """
 import os
 import sys
@@ -18,7 +18,9 @@ from tests.test_oneshot_digest import CANNED_JSON, EMAILS, _mock_client, _mock_d
 
 
 FOUNDER = 'alixgrosbard@gmail.com'
+FRANCES = 'francesmfontaine@gmail.com'
 FRIENDLY = 'jpkafenbaum@gmail.com'
+OUTSIDER = 'outsider@example.com'
 PICTURE = 'Picture day — wear uniform'
 
 
@@ -44,27 +46,32 @@ def _clear_claude_check(monkeypatch):
 def test_flag_default_off():
     assert oneshot_digest.claude_check_enabled() is False
     assert oneshot_digest.claude_check_for(FOUNDER) is False
+    assert oneshot_digest.claude_check_for(FRANCES) is False
     assert oneshot_digest.claude_check_for(FRIENDLY) is False
+    assert oneshot_digest.claude_check_for(OUTSIDER) is False
 
 
-def test_founder_only_when_on(monkeypatch):
+def test_live_friendlies_when_on(monkeypatch):
     monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
-    assert oneshot_digest.CLAUDE_CHECK_ALLOWLIST == frozenset({FOUNDER})
+    assert oneshot_digest.CLAUDE_CHECK_ALLOWLIST is oneshot_digest.LIVE_ALLOWLIST
+    assert FRANCES in oneshot_digest.CLAUDE_CHECK_ALLOWLIST
     assert oneshot_digest.claude_check_for(FOUNDER) is True
-    assert oneshot_digest.claude_check_for(FRIENDLY) is False
-    assert oneshot_digest.claude_check_for('outsider@example.com') is False
+    assert oneshot_digest.claude_check_for(FRANCES) is True
+    assert oneshot_digest.claude_check_for(FRIENDLY) is True
+    assert oneshot_digest.claude_check_for(OUTSIDER) is False
 
 
 def test_env_cannot_widen(monkeypatch):
     monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
     monkeypatch.setenv(
         'ONESHOT_CLAUDE_CHECK_ACCOUNTS',
-        f'{FRIENDLY},{FOUNDER}')
+        f'{OUTSIDER},{FOUNDER}')
+    assert oneshot_digest.claude_check_for(OUTSIDER) is False
+    assert oneshot_digest.claude_check_for(FOUNDER) is True
+    monkeypatch.setenv('ONESHOT_CLAUDE_CHECK_ACCOUNTS', FOUNDER)
+    assert oneshot_digest.claude_check_for(FRANCES) is False
     assert oneshot_digest.claude_check_for(FRIENDLY) is False
     assert oneshot_digest.claude_check_for(FOUNDER) is True
-    monkeypatch.setenv('ONESHOT_CLAUDE_CHECK_ACCOUNTS', FRIENDLY)
-    assert oneshot_digest.claude_check_for(FRIENDLY) is False
-    assert oneshot_digest.claude_check_for(FOUNDER) is False
 
 
 def test_make_check_client_never_uses_xai_base_url(monkeypatch):

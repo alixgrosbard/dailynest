@@ -42693,7 +42693,8 @@ _KNOWN_FLAGS = (
     ('ONESHOT_CHECK_SAFE_ACT', 'killsw', None),
     #   ONESHOT_CLAUDE_CHECK — Claude grades the Grok letter and may
     #     hide recoverably (Hidden footer, one tap back). Default OFF.
-    #     Founder first (`oneshot_digest.CLAUDE_CHECK_ALLOWLIST`); env
+    #     2.0 mornings (`oneshot_digest.CLAUDE_CHECK_ALLOWLIST` is the
+    #     live friendlies, including Frances); env
     #     ONESHOT_CLAUDE_CHECK_ACCOUNTS may only narrow. Writer stays
     #     Grok. Fail-open if Anthropic is down — the letter still sends.
     #     Grok must not grade Grok. First two letters use this same

@@ -155,6 +155,51 @@ def test_deep_scan_runs_check_and_lookback_double_check():
     assert parsed['_check_flags'] == hide
 
 
+def test_deep_scan_claude_fail_open_does_not_run_grok_check(monkeypatch):
+    monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    db = _cutover_db()
+    db.claim_code_test_send.return_value = True
+    client = _mock_client(CANNED_JSON)
+    with patch.object(oneshot_digest, 'run_check') as rc, \
+         patch.object(oneshot_digest, 'run_lookback_double_check') as dbl:
+        parsed = oneshot_digest.run_oneshot_deep_scan(
+            db, 'u1', client=client, emails=[RECENT, OLD_REG],
+            persist=True, as_of=AS_OF, force=True)
+    assert parsed.get('error') is None
+    assert rc.called is False
+    assert dbl.called is False
+    assert parsed.get('_check_vendor') != 'claude'
+
+
+def test_deep_scan_claude_applies_relabel(monkeypatch):
+    import llm_client
+    monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-ant-test')
+    sentinel = object()
+    monkeypatch.setattr(llm_client, 'make_check_client', lambda **k: sentinel)
+    findings = [{
+        'action': 'relabel', 'kind': 'event', 'idx': 0,
+        'title': 'Picture day — wear uniform', 'cls': 'wrong_kid',
+        'reason': 'no evidence for this kid',
+    }]
+    db = _cutover_db()
+    db.claim_code_test_send.return_value = True
+    client = _mock_client(CANNED_JSON)
+    with patch.object(oneshot_digest, 'run_check', return_value=findings), \
+         patch.object(oneshot_digest, 'run_lookback_double_check',
+                      return_value=[]):
+        parsed = oneshot_digest.run_oneshot_deep_scan(
+            db, 'u1', client=client, emails=[RECENT, OLD_REG],
+            persist=True, as_of=AS_OF, force=True)
+    assert parsed.get('_check_vendor') == 'claude'
+    row = (parsed.get('events') or [None])[0]
+    assert row is not None
+    assert row.get('child') == ''
+    assert row.get('_check_relabelled')
+    assert parsed.get('_check_actions', {}).get('relabel') == 1
+
+
 def test_maybe_spawn_cutover_only_on_live_path(monkeypatch):
     monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
     with patch.object(oneshot_digest, 'spawn_cutover_deep_scan') as spawn:
