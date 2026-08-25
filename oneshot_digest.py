@@ -2963,9 +2963,17 @@ _CAMP_SKU_HOUR_RE = re.compile(
 _CAMP_SKU_AVAILABLE_RE = re.compile(r'\bavailable dates?\b', re.I)
 _CAMP_SKU_SINGLE_DAY_RE = re.compile(r'\bsingle day\s*/\s*end\b', re.I)
 _CAMP_SKU_ALL_WEEK_RE = re.compile(r'\ball week full day\b', re.I)
-_CAMP_WEEK_ANYWHERE_RE = re.compile(r'\bweek\s+\d{1,2}\b', re.I)
+_CAMP_WEEK_ANYWHERE_RE = re.compile(r'\bweek\s*#?\s*\d{1,2}\b', re.I)
 _CAMP_WEEK_START_END_RE = re.compile(
-    r'\bweek\s+\d{1,2}\s+(?:session\s+)?(?:start|end|starts|ends)\b', re.I)
+    r'\bweek\s*#?\s*\d{1,2}\s+(?:session\s+)?(?:start|end|starts|ends)\b', re.I)
+_CAMP_WAITLIST_RE = re.compile(
+    r'\b(?:be )?notified when\b|\bopens near you\b', re.I)
+_CAMP_CATALOG_BROWSE_RE = re.compile(r'\bany desired\b', re.I)
+_SUMMER_CAMP_BROCHURE_RE = re.compile(r'\bsummer camp\b', re.I)
+_SUMMER_CAMP_HOMEWORK_RE = re.compile(
+    r'\b(?:session|last day|first day|register|enroll|'
+    r'sign[\s-]?up|begins|opens|extended week|ends?)\b', re.I)
+_POST_CAMP_RE = re.compile(r'\bpost[\s-]?camp\b', re.I)
 
 
 def _leftover_camp_dump_hit(title):
@@ -2975,9 +2983,13 @@ def _leftover_camp_dump_hit(title):
     signup, and lacrosse "before divisions fill". Samantha: leftover
     Mini/Family/CIT season-end listing. Frances 2026-08-25: hour-priced
     art-camp SKUs, "available date", All Week Full Day, undated Week 5
-    listings, undated summer-training-camp rows. A title that names a
+    listings, undated summer-training-camp rows, leftover waitlist ads
+    ("notified when a camp opens"), undated summer-camp brochures with
+    no session or signup, and "any desired" catalog browse. Samantha:
+    Week #10 post-camp, summer-camp season end. A title that names a
     calendar day is a real session, not a SKU — leave it (past-season
-    hide covers a week that already ended). Not in JUNK_NEEDLES.
+    hide covers a week that already ended). A last-day / session row
+    stays. Not in JUNK_NEEDLES.
     """
     t = (title or '').strip().lower()
     if not t:
@@ -2988,8 +3000,15 @@ def _leftover_camp_dump_hit(title):
         return 'rolling registration'
     if 'before divisions fill' in t:
         return 'before divisions fill'
+    if 'season end' in t and ('camp' in t or 'academy' in t):
+        return 'camp season end dump'
     campish = bool(_CAMP_KIND_RE.search(title or '') or 'camp' in t
                    or 'academy' in t)
+    if campish:
+        if _CAMP_WAITLIST_RE.search(t):
+            return 'leftover camp waitlist'
+        if _CAMP_CATALOG_BROWSE_RE.search(t):
+            return 'leftover catalog browse'
     dated = _title_states_a_calendar_day(title)
     if campish and not dated:
         if _CAMP_SKU_HOUR_RE.search(t):
@@ -3007,6 +3026,11 @@ def _leftover_camp_dump_hit(title):
             return 'undated camp week listing'
         if re.search(r'\bsummer training camp\b', t):
             return 'undated summer training camp'
+        if _POST_CAMP_RE.search(t):
+            return 'post-camp listing'
+        if (_SUMMER_CAMP_BROCHURE_RE.search(t)
+                and not _SUMMER_CAMP_HOMEWORK_RE.search(t)):
+            return 'leftover summer camp listing'
     return None
 
 
@@ -3019,6 +3043,10 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'all-week camp listing',
     'undated camp week listing',
     'undated summer training camp',
+    'leftover camp waitlist',
+    'leftover catalog browse',
+    'leftover summer camp listing',
+    'post-camp listing',
 ))
 
 
@@ -3031,7 +3059,8 @@ _SIGNUP_WORD_RE = re.compile(
     r'sign[\s-]?ups?)\b',
     re.I)
 _CAMP_KIND_RE = re.compile(
-    r'\b(?:camp|tournament|summer academy|summer training)\b', re.I)
+    r'\b(?:camp|tournament|summer academy|summer training|'
+    r'summer semester)\b', re.I)
 _CLOSES_WORD_RE = re.compile(r'\b(?:closes|closed|closing)\b', re.I)
 _TITLE_SLASH_DATE_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})/(\d{4})\b')
 _TITLE_ISO_DATE_RE = re.compile(r'\b(\d{4}-\d{2}-\d{2})\b')

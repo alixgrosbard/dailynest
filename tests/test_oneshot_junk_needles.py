@@ -658,8 +658,8 @@ def test_undated_camp_sku_listings_hide_on_an_august_letter():
     All Week Full Day, undated Week 5, Single Day / End, undated
     summer training camp, academy Week 10 Start. A week that names
     its dates is not this class (past-season covers ended weeks). A
-    register that names a roster kid stays. Green School with no SKU
-    is leftover but not this class."""
+    register that names a roster kid stays. Last-day and session rows
+    stay. An undated summer-camp brochure (Green School) hides too."""
     parsed = {
         'events': [
             {'title': 'CGPS: 6th Grade Dean call with Brooke Waldman',
@@ -715,13 +715,13 @@ def test_undated_camp_sku_listings_hide_on_an_august_letter():
     assert not any('Aug 31' in t and 'Sep 9' in t for t in titles)
     assert not any('Dean call' in t for t in titles)
     assert not any('Anthony' in t for t in titles)
-    assert not any('Green School' in t for t in titles)
+    assert any('Green School' in t for t in titles)
     assert not any('Hustle Spirit' in t for t in titles)
     assert not any('Nike Baseball' in t for t in titles)
     assert not any('rolling registration' in t for t in titles)
     assert 'RSVP to Lucie picnic' not in titles
     acted = oneshot_digest.apply_check_actions(parsed, findings)
-    assert acted.get('hide') >= 6
+    assert acted.get('hide') >= 7
     hidden = [
         (r.get('title') or r.get('task'))
         for key in ('events', 'action_items')
@@ -739,7 +739,7 @@ def test_undated_camp_sku_listings_hide_on_an_august_letter():
     assert not oneshot_digest._row_marked_hidden(parsed['events'][0])
     assert not oneshot_digest._row_marked_hidden(parsed['events'][7])
     assert not oneshot_digest._row_marked_hidden(parsed['events'][8])
-    assert not oneshot_digest._row_marked_hidden(parsed['events'][9])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][9])
     assert not oneshot_digest._row_marked_hidden(parsed['events'][10])
     assert not oneshot_digest._row_marked_hidden(parsed['events'][11])
 
@@ -772,3 +772,88 @@ def test_seed_skips_undated_camp_sku_listings():
     titles = [r.get('title') for r in (out.get('coming_up') or [])]
     assert not any('Art Adventures' in (t or '') for t in titles)
     assert any('Bulldog Ball Club' in (t or '') for t in titles)
+
+
+def test_leftover_summer_brochure_waitlist_and_week_hash_hide():
+    """Frances + Samantha 2026-08-25: leftover waitlist ads, undated
+    summer-camp brochures, catalog browse ('any desired'), Week #10
+    post-camp (hash between week and number), summer semester that
+    already began, and summer-camp season end. A last-day camp, a
+    September session, and a watch-for that names a roster kid stay."""
+    parsed = {
+        'events': [
+            {'title': "Sign up to be notified when a Steve & Kate's "
+                      "Camp location opens near you",
+             'date': None},
+            {'title': 'The Green School Summer Camp (Sagaponack farm)',
+             'date': None},
+            {'title': 'Register online at chessaction.com for any '
+                      'desired chess tournament(s)',
+             'date': None},
+            {'title': 'Week #10 Post Camp Program',
+             'date': None},
+            {'title': 'Kroll Settlement Administration LLC: Summer '
+                      'camp season end',
+             'date': None},
+            {'title': 'Register for Summer Semester 2026 '
+                      '(begins June 22); note proration available',
+             'date': '2026-09-04'},
+            {'title': 'Kids at Art Summer Camp, September session',
+             'date': '2026-09-08'},
+            {'title': 'Nike Baseball Camp: last day',
+             'date': None},
+            {'title': 'Hustle Spirit Cheer Camp: Session 2',
+             'date': None},
+            {'title': 'Endless Summer Camp: last day',
+             'date': '2026-08-25'},
+            {'title': 'Watch for Camp Illahee acceptance notification '
+                      'for Anne and Mary',
+             'date': None},
+            {'title': "Summer Chess Camp, Extended Week (Aug 31–Sep 9) "
+                      "at GBC & Luke's",
+             'date': '2026-08-31'},
+        ],
+        'action_items': [],
+    }
+    kids = FRANCES_KIDS + [{'name': 'Anne'}, {'name': 'Mary'}]
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, kids, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert any("Steve & Kate" in t for t in titles)
+    assert any('Green School' in t for t in titles)
+    assert any('any desired' in t for t in titles)
+    assert any('Week #10' in t for t in titles)
+    assert any('season end' in t for t in titles)
+    assert any('June 22' in t for t in titles)
+    assert not any('September session' in t for t in titles)
+    assert not any('Nike Baseball' in t for t in titles)
+    assert not any('Hustle Spirit' in t for t in titles)
+    assert not any('Endless Summer' in t for t in titles)
+    assert not any('Illahee' in t for t in titles)
+    assert not any('Aug 31' in t and 'Sep 9' in t for t in titles)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') >= 6
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][1])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][3])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][5])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][6])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][7])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][9])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][10])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][11])
+
+
+def test_leftover_waitlist_is_catalog_noise_for_conserve():
+    kids = FRANCES_KIDS
+    assert oneshot_digest._conserve_is_catalog_noise(
+        "Sign up to be notified when a Steve & Kate's Camp location "
+        "opens near you", children=kids)
+    assert oneshot_digest._conserve_is_catalog_noise(
+        'The Green School Summer Camp (Sagaponack farm)', children=kids)
+    assert oneshot_digest._conserve_is_catalog_noise(
+        'Week #10 Post Camp Program', children=kids)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'Nike Baseball Camp: last day', children=kids)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'Kids at Art Summer Camp, September session', children=kids)
