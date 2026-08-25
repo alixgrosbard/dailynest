@@ -2890,6 +2890,8 @@ def session_marker_twin_findings(parsed):
                               'as another row',
                     'keep': survivor[2],
                 })
+    return findings
+
 
 def cross_shape_twins_enabled():
     """ONESHOT_CROSS_SHAPE_TWINS (unset = ON). Fold same-day, same-kid
