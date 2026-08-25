@@ -283,6 +283,54 @@ def _looks_like_person_name(text: str) -> bool:
     return _is_given_name(t.split()[0])
 
 
+_JOB_ROLE_RE = re.compile(
+    r'(?i)\b(?:camp\s+)?(?:director|coordinator|coach|teacher|principal|'
+    r'counselor|administrator|instructor)\b')
+
+_PERSON_ROLE_TITLE_PREFIX_RE = re.compile(
+    r'^(?:CAMP:\s*)?'
+    r'([A-Z][A-Za-z\'’-]+(?:\s+[A-Z][A-Za-z\'’.]+){1,3})'
+    r',\s*(?:Camp\s+)?(?:Director|Coordinator|Coach|Teacher|Principal|'
+    r'Counselor|Administrator|Instructor)\s*:\s*',
+    re.I)
+
+
+def display_name_is_person_role(name: str) -> bool:
+    """True when a sender display is a person plus a job title.
+
+    Meg 2026-08-25: 'CAMP: Molly Davis, Camp Director' was treated as an
+    org because it contains the word camp, then glued onto Chelsea Piers
+    soccer. A human's job title is not a program name.
+    """
+    t = (name or '').strip().strip('"')
+    t = re.sub(r'(?i)^(?:CAMP|FROM)\s*:\s*', '', t).strip()
+    if ',' not in t:
+        return False
+    who, role = t.split(',', 1)
+    who, role = who.strip(), role.strip()
+    if not who or not role or not _JOB_ROLE_RE.search(role):
+        return False
+    words = who.split()
+    if len(words) < 2 or len(words) > 4:
+        return False
+    if not all(re.match(r"^[A-Z][A-Za-z'’-]*$", w) for w in words):
+        return False
+    if re.search(r'(?i)\b(camp|school|academy|club|studio|gym)\b', who):
+        return False
+    return True
+
+
+def strip_person_role_title_prefix(title: str) -> str:
+    """Take 'CAMP: Molly Davis, Camp Director: soccer' down to soccer.
+    Empty rest keeps the original so a row never goes blank."""
+    t = (title or '').strip()
+    m = _PERSON_ROLE_TITLE_PREFIX_RE.match(t)
+    if not m:
+        return title
+    rest = t[m.end():].strip()
+    return rest if rest else title
+
+
 def normalize_person_named_camp(camp_name: str):
     """Return (action, value) for a detected-camp NAME:
       ('keep', camp_name)      -> not a person name; unchanged.

@@ -10443,6 +10443,14 @@ class DigestSender:
             if (w in self._ORG_NAME_TOKENS
                     or w.rstrip('s') in self._ORG_NAME_TOKENS
                     or (w.endswith('ies') and w[:-3] + 'y' in self._ORG_NAME_TOKENS)):
+                # 'CAMP: Molly Davis, Camp Director' contains 'camp' but is
+                # a person with a job title, not a program (Meg 2026-08-25).
+                try:
+                    from camp_detection import display_name_is_person_role
+                    if display_name_is_person_role(name):
+                        return False
+                except Exception:
+                    pass
                 return True
         return False
 
@@ -10952,6 +10960,11 @@ class DigestSender:
             from oneshot_digest import strip_foreign_org_prefix_from_names
             title = strip_foreign_org_prefix_from_names(
                 title or '', self._v2_registered_org_names())
+        except Exception:
+            pass
+        try:
+            from camp_detection import strip_person_role_title_prefix
+            title = strip_person_role_title_prefix(title or '')
         except Exception:
             pass
         if not _program_prefix_enabled():
