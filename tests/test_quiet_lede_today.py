@@ -15,6 +15,7 @@ from digest_sender import (
     DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
     DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
     _lede_claims_quiet,
+    _lede_is_canned_count,
     _lede_or_summary_claims_quiet,
     _lists_have_today_items,
 )
@@ -222,3 +223,37 @@ def test_oneshot_keeps_canned_quiet_when_letter_is_empty():
     }
     assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-25') is False
     assert 'quiet' in parsed['summary'].lower()
+
+
+AMY_LEDE = "Today's digest includes: 1 upcoming event(s)."
+
+
+def test_lede_is_canned_count_catches_parser_fallback():
+    assert _lede_is_canned_count(AMY_LEDE)
+    assert _lede_is_canned_count(
+        "Today's digest includes: 2 upcoming event(s).")
+    assert not _lede_is_canned_count(
+        'Lonestar ATX first practice is Monday.')
+
+
+def test_canned_count_lede_not_shipped_over_coming_up_pile():
+    """Amy Cherie 2026-08-25: robot count over a full letter."""
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    coming = [
+        {'title': 'Lonestar ATX: First practice', 'date': '2026-08-31'},
+        {'title': 'Dress code reminder', 'date': '2026-09-02'},
+        {'title': 'Camp enrollment Feb 2027', 'date': '2027-02-01'},
+    ]
+    text = _narr(s, AMY_LEDE, coming_up=coming)
+    low = text.lower()
+    assert "today's digest includes" not in low
+    assert 'event(s)' not in low
+
+
+def test_real_summary_over_coming_up_still_kept():
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(
+        s, 'Lonestar ATX first practice is Monday.',
+        coming_up=[{'title': 'Lonestar ATX: First practice',
+                    'date': '2026-08-31'}])
+    assert 'lonestar' in text.lower()

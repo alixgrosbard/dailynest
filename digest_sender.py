@@ -2050,6 +2050,20 @@ def _lede_or_summary_claims_quiet(first: str, full: str) -> bool:
     return _lede_claims_quiet(first) or _lede_claims_quiet(full)
 
 
+_CANNED_COUNT_LEDE_RE = re.compile(
+    r"(?i)^today'?s digest includes:")
+
+
+def _lede_is_canned_count(text: str) -> bool:
+    """True for the parser's robotic count line.
+
+    Amy Cherie 2026-08-25: 'Today's digest includes: 1 upcoming event(s).'
+    sat over 23 real rows. That line counts THIS run's parse, not the
+    letter. Drop it and let the rows speak.
+    """
+    return bool(text) and bool(_CANNED_COUNT_LEDE_RE.search(text.strip()))
+
+
 def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
     """True if this row is dated today, or an in-progress range covering today."""
     start = (item.get(date_key) or '')[:10]
@@ -20908,6 +20922,11 @@ class DigestSender:
             # complete sentence available, nothing of the fragment ships.
             if first_sentence and not first_sentence.rstrip('"\')').endswith(
                     ('.', '!', '?', '…')):
+                first_sentence = ''
+            # Parser fallback `_generate_simple_summary` is a count of THIS
+            # run, not a letter. Never ship it as the opener (Amy 2026-08-25).
+            if _lede_is_canned_count(first_sentence) \
+                    or _lede_is_canned_count(cleaned):
                 first_sentence = ''
             # Guard against a false-"quiet" summary. The LLM summary reflects
             # THIS run's parse (often "nothing new came through" on an evening
