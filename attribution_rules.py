@@ -3015,8 +3015,10 @@ def count_invented_name_attributions(parsed_data, known_children,
 # otherwise blank"; same landing as the clue-attribution door-blank and the
 # check rubric's wrong_kid relabel). The row ALWAYS survives — this pass can
 # never hide content, only remove an unevidenced name from its pill. A kid who
-# IS named in the source is never touched (faithful extraction wins, same
-# gate as the grade-level veto's invented-personalization check).
+# IS named in the source is faithful extraction UNLESS the mail is a family
+# blast (2+ roster kids) and the headline does not name them — then a
+# gendered-recruitment pill may still blank (Frances 2026-08-25: Girls Learn
+# to Play tagged Anthony because the mailing listed every kid).
 #
 # Pure/deterministic — reads NO env. Callers always run it (correctness
 # floor, not a dark flag). Fail-open: any exception leaves parsed_data
@@ -3338,10 +3340,13 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
           registered kid and it is not a tagged kid — the email was
           personalized to a different child, so the tag was a guess.
 
-    Rows a human wrote (kid_write_source='user'), conserved/store-floor rows
-    (`_conserved` / `_from_store`), and generic tags (Family/Unknown/blank)
-    are never touched. On a blank, an invented name embedded in the title is
-    neutral-stripped so the text agrees with the missing pill.
+    Rows a human wrote (kid_write_source='user') and generic tags
+    (Family/Unknown/blank) are never touched. Conserved/store-floor rows
+    (`_conserved` / `_from_store`) still skip age-band and sibling guesses
+    (no source email to prove them). Gendered recruitment may blank a
+    leftover store pill when the headline itself is the tell and does not
+    name the tagged kid. On a blank, an invented name embedded in the title
+    is neutral-stripped so the text agrees with the missing pill.
 
     AUDIENCE_FIT_V2 (unset = ON, call-time) widens the vocabulary and adds
     two actions: months bands / single ages / high-school markers parse into
@@ -3406,10 +3411,13 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
             for it in items:
                 if not isinstance(it, dict):
                     continue
-                # A human's own label and saved store rows are off-limits.
-                if (it.get('kid_write_source') == 'user'
-                        or it.get('_conserved') or it.get('_from_store')):
+                # A human's own label is off-limits. Saved store rows
+                # still skip age-band / sibling guesses (no source
+                # email to prove them). Gendered recruitment can blank
+                # a store pill: the headline itself is the tell.
+                if it.get('kid_write_source') == 'user':
                     continue
+                store_row = bool(it.get('_conserved') or it.get('_from_store'))
                 field = ('child' if ('child' in it
                                      and 'child_name' not in it)
                          else 'child_name')
@@ -3424,69 +3432,97 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
                 if not all(lk in reg_lowers for lk in low_kids):
                     continue  # unregistered tag -> other passes own it
 
-                # GATE 0 — invented personalization: every tagged kid must be
-                # ABSENT from the source. A named kid is faithful extraction.
+                # GATE 0 — invented personalization: a tagged kid named
+                # in the source is faithful extraction UNLESS this is a
+                # family blast (2+ roster kids in the email) and the
+                # headline did not name them. Frances 2026-08-25:
+                # "Register for Fall Girls Learn to Play" tagged
+                # Anthony because the mailing listed every kid.
                 subject, body = _src_text(it)
                 src_blob = f"{subject} {body}"
                 tagged_regs = [(l, d) for l, d in first_names
                                if not isinstance(l, _NickAlias)
                                and l in low_kids]
-                if _registered_names_in_text(src_blob, tagged_regs):
-                    continue
-
                 item_text = ' '.join(
                     str(it.get(f, '') or '') for f in _NAME_BEARING_FIELDS)
+                all_regs = [(l, d) for l, d in first_names
+                            if not isinstance(l, _NickAlias)]
+                tagged_in_source = bool(
+                    _registered_names_in_text(src_blob, tagged_regs))
+                tagged_in_item = bool(
+                    _registered_names_in_text(item_text, tagged_regs))
+                family_blast = len(
+                    _registered_names_in_text(src_blob, all_regs) or []) >= 2
+                # Family-blast / leftover store: only gendered
+                # recruitment may blank. Age-band still treats a
+                # source-named kid as faithful extraction.
+                only_gendered = False
+                if tagged_in_source:
+                    if family_blast and not tagged_in_item:
+                        only_gendered = True
+                    else:
+                        continue
+                if store_row:
+                    if tagged_in_item:
+                        continue
+                    if not (_gendered_recruitment(item_text)
+                            or _AUD_GENDER_ASK_RE.search(src_blob)):
+                        continue
+                    only_gendered = True
 
                 _v2 = audience_fit_v2_enabled()
                 reason = None
                 # (1) age band vs every tagged kid's grade-age window.
-                _band_fn = _audience_age_band_v2 if _v2 else _audience_age_band
-                band = _band_fn(f"{item_text} {subject}")
-                if band is not None:
-                    ranks = [rank_by_first.get(lk) for lk in low_kids]
-                    if ranks and all(isinstance(r, int) for r in ranks):
-                        contra = [_band_contradicts_rank(band, r)
-                                  for r in ranks]
-                        if all(contra):
-                            reason = f'age_band_{band[0]}_{band[1]}'
-                        elif _v2 and any(contra) and len(cur_kids) > 1:
-                            # SIBLING SUBSET-STRIP (v2): the band excludes
-                            # SOME tagged kids and fits others — keep the
-                            # fitters, drop the contradicted siblings
-                            # ("River Cats Age 6" keeps the kindergartner,
-                            # loses the 4th grader). Never empties the pill.
-                            keep = [k for k, c in zip(cur_kids, contra)
-                                    if not c]
-                            drop = [k for k, c in zip(cur_kids, contra) if c]
-                            it[field] = ', '.join(keep) if len(keep) > 1 \
-                                else keep[0]
-                            if field == 'child_name' and 'child' in it:
-                                it['child'] = it[field]
-                            _tf = ('title' if 'title' in it else
-                                   'task' if 'task' in it else
-                                   'change' if 'change' in it else
-                                   'item' if 'item' in it else None)
-                            if _tf:
-                                _nt = it.get(_tf) or ''
-                                for k in drop:
-                                    _nt = strip_invented_name_to_neutral(
-                                        _nt, k.split()[0])
-                                if _nt and _nt != it.get(_tf):
-                                    it[_tf] = _nt
-                            it['_routing_source'] = 'audience_fit_strip'
-                            _reason_s = (f'age_band_subset_'
-                                         f'{band[0]}_{band[1]}')
-                            it['_audience_fit_reason'] = _reason_s
-                            blanked += 1
-                            _t40 = (it.get('title') or it.get('task')
-                                    or it.get('change') or it.get('item')
-                                    or '')[:40]
-                            details.append({'title': _t40, 'tagged': cur,
-                                            'reason': _reason_s})
-                            print(f"[audience-fit] user={user_label} STRIP "
-                                  f"tagged={cur!r} kept={keep!r} "
-                                  f"reason={_reason_s} title40={_t40!r}")
-                            continue
+                if not only_gendered:
+                    _band_fn = (_audience_age_band_v2 if _v2
+                                else _audience_age_band)
+                    band = _band_fn(f"{item_text} {subject}")
+                    if band is not None:
+                        ranks = [rank_by_first.get(lk) for lk in low_kids]
+                        if ranks and all(isinstance(r, int) for r in ranks):
+                            contra = [_band_contradicts_rank(band, r)
+                                      for r in ranks]
+                            if all(contra):
+                                reason = f'age_band_{band[0]}_{band[1]}'
+                            elif _v2 and any(contra) and len(cur_kids) > 1:
+                                # SIBLING SUBSET-STRIP (v2): the band excludes
+                                # SOME tagged kids and fits others — keep the
+                                # fitters, drop the contradicted siblings
+                                # ("River Cats Age 6" keeps the kindergartner,
+                                # loses the 4th grader). Never empties the pill.
+                                keep = [k for k, c in zip(cur_kids, contra)
+                                        if not c]
+                                drop = [k for k, c in zip(cur_kids, contra)
+                                        if c]
+                                it[field] = ', '.join(keep) if len(keep) > 1 \
+                                    else keep[0]
+                                if field == 'child_name' and 'child' in it:
+                                    it['child'] = it[field]
+                                _tf = ('title' if 'title' in it else
+                                       'task' if 'task' in it else
+                                       'change' if 'change' in it else
+                                       'item' if 'item' in it else None)
+                                if _tf:
+                                    _nt = it.get(_tf) or ''
+                                    for k in drop:
+                                        _nt = strip_invented_name_to_neutral(
+                                            _nt, k.split()[0])
+                                    if _nt and _nt != it.get(_tf):
+                                        it[_tf] = _nt
+                                it['_routing_source'] = 'audience_fit_strip'
+                                _reason_s = (f'age_band_subset_'
+                                             f'{band[0]}_{band[1]}')
+                                it['_audience_fit_reason'] = _reason_s
+                                blanked += 1
+                                _t40 = (it.get('title') or it.get('task')
+                                        or it.get('change') or it.get('item')
+                                        or '')[:40]
+                                details.append({'title': _t40, 'tagged': cur,
+                                                'reason': _reason_s})
+                                print(f"[audience-fit] user={user_label} STRIP "
+                                      f"tagged={cur!r} kept={keep!r} "
+                                      f"reason={_reason_s} title40={_t40!r}")
+                                continue
                 # (2) gender-scoped recruitment. The high-precision
                 # second-person ask ("your daughter" / "your son") is
                 # allowed to fire from the source email; the noisier
@@ -3497,7 +3533,7 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
                         or _gendered_recruitment(item_text)):
                     reason = 'gendered_recruitment'
                 # (3) the source is personalized to exactly one OTHER kid.
-                if reason is None:
+                if reason is None and not only_gendered:
                     named = _registered_names_in_text(src_blob, [
                         (l, d) for l, d in first_names
                         if not isinstance(l, _NickAlias)])
@@ -3506,7 +3542,7 @@ def apply_audience_fit_veto(parsed_data, known_children, source_lookup=None,
                         reason = f'sibling_personalization:{named[0]}'
                 # (4) v2: the row's own text names a DIFFERENT roster kid's
                 # school while every tagged kid's school is absent.
-                if reason is None and _v2:
+                if reason is None and _v2 and not only_gendered:
                     reason = _school_conflict_reason(
                         item_text, low_kids, known_children)
                 if reason is None:

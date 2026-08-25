@@ -246,6 +246,62 @@ def test_gendered_recruitment_with_kid_named_in_source_is_untouched():
     assert data == before
 
 
+def test_girls_signup_on_family_blast_blanks_even_if_tagged_kid_in_source():
+    """Frances 2026-08-25: Girls Learn to Play tagged Anthony because
+    the mailing listed every kid. Blank the pill. The row stays."""
+    data = {"action_items": [{
+        "task": "Register for Fall Girls Learn to Play program at "
+                "Long Beach Ice Arena",
+        "child": "Marcus",
+        "gmail_id": "g1",
+    }]}
+    src = {"g1": {"subject": "Fall programs",
+                  "body": "Marcus, Dana, and Priya — hockey sign-up is open."}}
+    blanked, details = ar.apply_audience_fit_veto(
+        data, _roster(), source_lookup=src)
+    assert blanked == 1
+    assert data["action_items"][0]["child"] == ""
+    assert details[0]["reason"] == "gendered_recruitment"
+
+
+def test_store_floor_girls_signup_without_kid_in_title_blanks():
+    data = {"action_items": [{
+        "task": "Register for Fall Girls Learn to Play program",
+        "child": "Marcus",
+        "_from_store": True,
+    }]}
+    blanked, _ = ar.apply_audience_fit_veto(data, _roster())
+    assert blanked == 1
+    assert data["action_items"][0]["child"] == ""
+
+
+def test_store_floor_girls_signup_with_kid_in_title_stays():
+    data = {"action_items": [{
+        "task": "Register Dana for Fall Girls Learn to Play program",
+        "child": "Dana",
+        "_from_store": True,
+    }]}
+    before = copy.deepcopy(data)
+    blanked, _ = ar.apply_audience_fit_veto(data, _roster())
+    assert blanked == 0
+    assert data == before
+
+
+def test_store_floor_age_band_still_untouched():
+    """Saved homework still skips age-band without a source email."""
+    data = {"events": [{
+        "title": "U18 Premier Game vs. Athens FC",
+        "child": "Marcus",
+        "_from_store": True,
+        "gmail_id": "g1",
+    }]}
+    before = copy.deepcopy(data)
+    blanked, _ = ar.apply_audience_fit_veto(
+        data, _roster(), source_lookup={"g1": _SRC_NO_KID})
+    assert blanked == 0
+    assert data == before
+
+
 # ---------------------------------------- class 3: sibling personalization
 
 def test_folder_from_one_kids_class_tagged_to_brothers_blanks():
@@ -340,18 +396,33 @@ def test_user_written_label_is_never_touched():
     assert data == before
 
 
-def test_conserved_store_rows_are_never_touched():
-    data = {"action_items": [{
-        "task": "Register your daughter for the Girls clinic",
+def test_conserved_store_age_band_is_never_touched():
+    """Saved homework still skips age-band. Gendered recruitment on a
+    leftover store row may blank the pill (Frances Girls Learn to Play)."""
+    data = {"events": [{
+        "title": "U18 Premier Game vs. Athens FC",
         "child": "Marcus",
         "_conserved": True,
         "gmail_id": "g1",
     }]}
     before = copy.deepcopy(data)
     blanked, _ = ar.apply_audience_fit_veto(
-        data, _roster(), source_lookup={"g1": _SRC_NO_KID})
+        data, _roster(), source_lookup={"g1": _SRC_CLUB})
     assert blanked == 0
     assert data == before
+
+
+def test_conserved_girls_signup_without_kid_in_title_blanks():
+    data = {"action_items": [{
+        "task": "Register your daughter for the Girls clinic",
+        "child": "Marcus",
+        "_conserved": True,
+        "gmail_id": "g1",
+    }]}
+    blanked, _ = ar.apply_audience_fit_veto(
+        data, _roster(), source_lookup={"g1": _SRC_NO_KID})
+    assert blanked == 1
+    assert data["action_items"][0]["child"] == ""
 
 
 def test_unregistered_tag_is_left_to_other_passes():
@@ -435,6 +506,53 @@ def test_oneshot_engine_blanks_without_any_flag(monkeypatch):
     oneshot_digest._apply_oneshot_attribution_fixes(parsed, children, emails)
     assert parsed["events"][0]["child"] == ""
     assert "Marcus" not in parsed["events"][0]["title"]
+
+
+def test_oneshot_engine_blanks_store_girls_signup(monkeypatch):
+    """Digest 2.0 seeds leftover store rows, then this pass. A girls
+    signup tagged to a boy must lose the pill and keep the row."""
+    for key in ('AUDIENCE_FIT_VETO', 'GRADE_LEVEL_ATTRIBUTION_VETO'):
+        monkeypatch.delenv(key, raising=False)
+    import oneshot_digest
+    parsed = {"action_items": [{
+        "task": "Register for Fall Girls Learn to Play program at "
+                "Long Beach Ice Arena",
+        "child": "Marcus",
+        "_from_store": True,
+    }]}
+    children = [
+        {"name": "Marcus", "grade": 3},
+        {"name": "Dana", "grade": 8},
+    ]
+    oneshot_digest._apply_oneshot_attribution_fixes(parsed, children, [])
+    assert parsed["action_items"][0]["child"] == ""
+    assert parsed["action_items"][0]["_audience_fit_reason"] == (
+        "gendered_recruitment")
+    assert len(parsed["action_items"]) == 1
+
+
+def test_oneshot_engine_blanks_family_blast_girls_signup(monkeypatch):
+    """A family blast naming every kid is not faithful extraction of
+    the tagged boy onto a girls signup."""
+    for key in ('AUDIENCE_FIT_VETO', 'GRADE_LEVEL_ATTRIBUTION_VETO'):
+        monkeypatch.delenv(key, raising=False)
+    import oneshot_digest
+    parsed = {"action_items": [{
+        "task": "Register for Fall Girls Learn to Play program at "
+                "Long Beach Ice Arena",
+        "child": "Marcus",
+        "gmail_id": "g1",
+    }]}
+    children = [
+        {"name": "Marcus", "grade": 3},
+        {"name": "Dana", "grade": 8},
+        {"name": "Priya", "grade": 0},
+    ]
+    emails = [{"id": "g1", "subject": "Fall programs",
+               "body": "Marcus, Dana, and Priya — hockey sign-up is open."}]
+    oneshot_digest._apply_oneshot_attribution_fixes(parsed, children, emails)
+    assert parsed["action_items"][0]["child"] == ""
+    assert len(parsed["action_items"]) == 1
 
 
 def test_register_your_daughter_in_the_email_body_blanks():
