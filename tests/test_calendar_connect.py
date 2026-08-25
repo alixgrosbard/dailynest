@@ -1,4 +1,5 @@
 """Founder guinea pig: extra Google Calendar tap, not on Connect Gmail."""
+import json
 import os
 import re
 import unittest
@@ -62,6 +63,15 @@ class TestGrantParsing(unittest.TestCase):
     def test_gmail_only_does_not_count(self):
         self.assertFalse(cc.has_calendar_grant(auth.SCOPES))
         self.assertFalse(cc.has_calendar_grant(''))
+
+    def test_calendar_only_must_not_persist(self):
+        self.assertTrue(cc.has_calendar_grant(cc.CALENDAR_EVENTS_SCOPE))
+        self.assertFalse(cc.grant_includes_gmail(cc.CALENDAR_EVENTS_SCOPE))
+        self.assertFalse(cc.should_persist_calendar_tokens(cc.CALENDAR_EVENTS_SCOPE))
+
+    def test_union_grant_may_persist(self):
+        union = cc.calendar_connect_scopes(auth.SCOPES)
+        self.assertTrue(cc.should_persist_calendar_tokens(union))
 
 
 class TestGuineaPigEmail(unittest.TestCase):
@@ -222,6 +232,203 @@ def test_admin_send_execute(client, monkeypatch):
     assert resp.status_code == 200
     assert resp.get_json()['sent'] is True
     mocked.assert_called_once()
+
+
+def test_gmail_start_clears_stale_calendar_intent(client, temp_db):
+    """An abandoned Calendar hop must not steal the next Gmail callback."""
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-intent', 'Alix Grosbard')
+    with client.session_transaction() as sess:
+        sess['user_id'] = uid
+        sess['oauth_intent'] = 'calendar_connect'
+    with patch('auth.create_oauth_flow') as mocked:
+        flow = mocked.return_value
+        flow.authorization_url.return_value = (
+            'https://accounts.google.com/o/oauth2/auth?gmail=1', 'gmail-st')
+        resp = client.get('/auth/google')
+    assert resp.status_code == 302
+    assert 'accounts.google.com' in resp.headers['Location']
+    with client.session_transaction() as sess:
+        assert sess.get('oauth_intent') is None
+
+
+def test_gmail_callback_is_not_stolen_after_gmail_start(client, temp_db):
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-intent2', 'Alix Grosbard')
+    with client.session_transaction() as sess:
+        sess['user_id'] = uid
+        sess['oauth_intent'] = 'calendar_connect'
+    with patch('auth.create_oauth_flow') as mocked:
+        flow = mocked.return_value
+        flow.authorization_url.return_value = (
+            'https://accounts.google.com/o/oauth2/auth?gmail=1', 'gmail-st')
+        client.get('/auth/google')
+    resp = client.get('/auth/callback?error=access_denied&state=gmail-st')
+    assert resp.status_code == 302
+    assert '/auth/login' in resp.headers['Location']
+    assert 'show_login=1' in resp.headers['Location']
+    assert '/calendar/connect' not in resp.headers['Location']
+
+
+def _calendar_callback_result(app, monkeypatch, uid, email, scope_str):
+    """Run handle_calendar_connect_callback with a fake Google token hop."""
+    import requests
+    from token_manager import TokenManager
+
+    stored = []
+
+    class _TokenResponse:
+        status_code = 200
+        text = 'ok'
+
+        def json(self):
+            return {
+                'access_token': 'new-cal-access',
+                'refresh_token': 'new-cal-refresh',
+                'expires_in': 3600,
+                'scope': scope_str,
+            }
+
+    class _UserInfoService:
+        def userinfo(self):
+            return self
+
+        def get(self):
+            return self
+
+        def execute(self):
+            return {'email': email}
+
+    monkeypatch.setattr(requests, 'post', lambda *a, **kw: _TokenResponse())
+    monkeypatch.setattr(auth, 'get_google_client_config',
+                        lambda: {'web': {'client_id': 'c',
+                                         'client_secret': 's'}})
+    monkeypatch.setattr(auth, 'build', lambda *a, **kw: _UserInfoService())
+    monkeypatch.setattr(
+        TokenManager, 'store_tokens',
+        lambda self, user_id, credentials: stored.append(
+            {'user_id': user_id, 'scopes': credentials.scopes,
+             'token': credentials.token}))
+
+    with app.test_request_context('/auth/callback'):
+        from flask import session
+        session['user_id'] = uid
+        session['oauth_state'] = 'cal-st'
+        result = auth.handle_calendar_connect_callback(
+            {'code': 'code', 'state': 'cal-st'})
+    return result, stored
+
+
+def test_calendar_only_grant_does_not_replace_gmail_tokens(
+        app, temp_db, monkeypatch):
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-persist1', 'Alix Grosbard')
+    temp_db.upsert_user_tokens(
+        uid, access_token='old-gmail-access', refresh_token='old-gmail-refresh',
+        scopes=json.dumps(list(auth.SCOPES)))
+    result, stored = _calendar_callback_result(
+        app, monkeypatch, uid, 'alixgrosbard@gmail.com',
+        cc.CALENDAR_EVENTS_SCOPE)
+    assert stored == []
+    assert result['credentials'] is not None
+    tokens = temp_db.get_user_tokens(uid)
+    assert tokens['access_token'] == 'old-gmail-access'
+    assert tokens['refresh_token'] == 'old-gmail-refresh'
+
+
+def test_union_grant_does_persist_calendar_tokens(
+        app, temp_db, monkeypatch):
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-persist2', 'Alix Grosbard')
+    result, stored = _calendar_callback_result(
+        app, monkeypatch, uid, 'alixgrosbard@gmail.com',
+        ' '.join(cc.calendar_connect_scopes(auth.SCOPES)))
+    assert len(stored) == 1
+    assert stored[0]['user_id'] == uid
+    assert cc.has_calendar_grant(stored[0]['scopes'])
+    assert cc.grant_includes_gmail(stored[0]['scopes'])
+    assert result['calendar_connected'] is True
+
+
+def test_connect_page_still_says_already_after_scopeless_upsert(client, temp_db):
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-already', 'Alix Grosbard')
+    temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+    temp_db.upsert_user_tokens(
+        uid, access_token='a1', refresh_token='r1',
+        scopes=json.dumps(cc.calendar_connect_scopes(auth.SCOPES)))
+    temp_db.upsert_user_tokens(
+        uid, access_token='a2', refresh_token='r2', scopes=None)
+    with client.session_transaction() as sess:
+        sess['user_id'] = uid
+    resp = client.get('/calendar/connect')
+    assert resp.status_code == 200
+    assert 'Google already said yes' in resp.get_data(as_text=True)
+
+
+def test_store_tokens_keeps_calendar_scopes_when_refresh_has_none(temp_db):
+    import json
+    from token_manager import TokenManager, Credentials
+
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-scopes', 'Alix Grosbard')
+    tmgr = TokenManager(temp_db)
+    first = Credentials(
+        token='access-1',
+        refresh_token='refresh-1',
+        scopes=cc.calendar_connect_scopes(auth.SCOPES),
+    )
+    tmgr.store_tokens(uid, first)
+    assert cc.has_calendar_grant(temp_db.get_user_tokens(uid)['scopes'])
+
+    refreshed = Credentials(
+        token='access-2',
+        refresh_token='refresh-1',
+        scopes=None,
+    )
+    tmgr.store_tokens(uid, refreshed)
+    row = temp_db.get_user_tokens(uid)
+    assert cc.has_calendar_grant(row['scopes'])
+    parsed = json.loads(row['scopes'])
+    assert cc.CALENDAR_EVENTS_SCOPE in parsed
+
+
+def test_token_refresh_keeps_stored_calendar_scopes(temp_db, monkeypatch):
+    """get_credentials builds Credentials(scopes=None); a refresh must
+    not write that NULL over a Calendar grant."""
+    from datetime import datetime, timedelta
+    import token_manager as tm
+
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-refresh', 'Alix Grosbard')
+    tmgr = tm.TokenManager(temp_db)
+    first = tm.Credentials(
+        token='access-1',
+        refresh_token='refresh-1',
+        scopes=cc.calendar_connect_scopes(auth.SCOPES),
+    )
+    tmgr.store_tokens(uid, first)
+
+    class _RefreshingCreds:
+        def __init__(self, **kw):
+            self.token = kw.get('token')
+            self.refresh_token = kw.get('refresh_token')
+            self.scopes = None
+            self.expired = True
+            self.valid = False
+            self.expiry = datetime.utcnow() - timedelta(minutes=5)
+
+        def refresh(self, request):
+            self.token = 'access-refreshed'
+            self.expired = False
+            self.valid = True
+            self.expiry = datetime.utcnow() + timedelta(hours=1)
+
+    monkeypatch.setattr(tm, 'Credentials', _RefreshingCreds)
+    monkeypatch.setattr(tm, 'Request', lambda: object())
+    tmgr.get_credentials(uid)
+    row = temp_db.get_user_tokens(uid)
+    assert cc.has_calendar_grant(row['scopes'])
 
 
 def test_done_page_shows_test_title(client, temp_db):

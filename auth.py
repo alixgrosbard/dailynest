@@ -321,11 +321,6 @@ def handle_calendar_connect_callback(callback_args: dict) -> dict:
         raise ValueError(
             "Google didn't add Calendar. Please try again and tap Allow."
         )
-    # A Calendar-only refresh token would replace Gmail. Keep the stored
-    # one if Google did not also return gmail.readonly on this grant.
-    gmail_ok = any('gmail.readonly' in (s or '').lower() for s in granted)
-    if not gmail_ok:
-        refresh_token = None
 
     credentials = Credentials(
         token=access_token,
@@ -347,9 +342,18 @@ def handle_calendar_connect_callback(callback_args: dict) -> dict:
             "Pick the same Gmail you already connected."
         )
 
-    token_manager = TokenManager(db)
-    token_manager.store_tokens(user_id, credentials)
-    print(f"[Auth] Calendar connect granted for {account_email}")
+    # A Calendar-only token would replace a working Gmail access token
+    # and break the next digest. Use this grant only to drop the test
+    # day; leave the stored Gmail tokens alone.
+    if cc.should_persist_calendar_tokens(granted):
+        token_manager = TokenManager(db)
+        token_manager.store_tokens(user_id, credentials)
+        print(f"[Auth] Calendar connect granted for user {user_id}: {granted}")
+    else:
+        print(
+            f"[Auth] Calendar grant missing gmail.readonly for "
+            f"{account_email}; not replacing stored tokens"
+        )
     return {
         'calendar_connected': True,
         'user_id': user_id,
@@ -396,6 +400,9 @@ def get_authorization_url(force_consent: bool = False,
     # Generate state token for CSRF protection
     state = secrets.token_urlsafe(32)
     session['oauth_state'] = state
+    # An abandoned Calendar hop must not steal the next Gmail callback.
+    # Calendar sets oauth_intent; Gmail login is a new hop, so drop it.
+    session.pop('oauth_intent', None)
 
     # NOTE: `include_granted_scopes` was REMOVED 2026-05-02. It auto-includes
     # any scopes the user has historically granted, even if they're not in

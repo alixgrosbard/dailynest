@@ -84,6 +84,22 @@ def has_calendar_grant(scopes):
     return False
 
 
+def grant_includes_gmail(scopes):
+    return any(
+        'gmail.readonly' in (s or '').lower()
+        for s in parse_granted_scopes(scopes)
+    )
+
+
+def should_persist_calendar_tokens(granted):
+    """Only save a Calendar hop if Gmail read is still on the grant.
+
+    A Calendar-only access token would overwrite the stored Gmail
+    token and the next digest could not read mail until it expired.
+    """
+    return has_calendar_grant(granted) and grant_includes_gmail(granted)
+
+
 def place_guinea_pig_event(credentials, timezone='America/New_York'):
     """Drop one all-day test event on primary, tomorrow, so she can
     find it, drag it, and delete it. Returns the Google event dict.

@@ -1052,7 +1052,7 @@ class PostgresDatabase:
                    access_token = excluded.access_token,
                    refresh_token = COALESCE(excluded.refresh_token, user_tokens.refresh_token),
                    token_expiry = excluded.token_expiry,
-                   scopes = excluded.scopes,
+                   scopes = COALESCE(excluded.scopes, user_tokens.scopes),
                    updated_at = excluded.updated_at""",
                 (user_id, access_token, refresh_token, token_expiry, scopes, datetime.now())
             )

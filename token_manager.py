@@ -86,14 +86,19 @@ class TokenManager:
         access_token = encrypt_token(credentials.token) if credentials.token else None
         refresh_token = encrypt_token(credentials.refresh_token) if credentials.refresh_token else None
         scopes = json.dumps(list(credentials.scopes)) if credentials.scopes else None
+        existing = self.db.get_user_tokens(user_id)
 
         if not refresh_token:
-            existing = self.db.get_user_tokens(user_id)
             if existing and existing.get('refresh_token'):
                 # Keep the existing encrypted refresh_token rather than
-                # nulling it out. The new access_token + scopes still
-                # update normally.
+                # nulling it out. The new access_token still updates.
                 refresh_token = existing['refresh_token']
+
+        # Same for scopes: a refresh builds Credentials(scopes=None), and
+        # writing NULL here made a Calendar grant look like it never
+        # happened after the next digest.
+        if not scopes and existing and existing.get('scopes'):
+            scopes = existing['scopes']
 
         self.db.upsert_user_tokens(
             user_id=user_id,
