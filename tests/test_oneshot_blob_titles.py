@@ -192,6 +192,38 @@ def test_semicolon_then_period_keeps_snack_not_platitude():
     assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
 
 
+def test_nicety_before_snack_keeps_the_snack():
+    """Bugbot: first '. ' clause that looks real (you're all set)
+    became the headline, then description clear wiped the snack.
+    """
+    desc = (
+        'You signed up via SignUpGenius; you are all set for the season. '
+        'Bring the halftime snack to the game.'
+    )
+    title, new_desc, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    assert changed is True
+    low = title.lower()
+    rest = (new_desc or '').lower()
+    assert 'snack' in low or 'snack' in rest
+    assert 'all set' not in low
+    assert 'sign up confirmation' not in low
+    assert 'signupgenius' not in low
+
+    desc2 = (
+        "Thank you for signing up. You're all set. "
+        'Bring the halftime snack to the game.'
+    )
+    title2, new_desc2, changed2 = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc2)
+    assert changed2 is True
+    low2 = title2.lower()
+    rest2 = (new_desc2 or '').lower()
+    assert 'snack' in low2 or 'snack' in rest2
+    assert 'all set' not in low2
+    assert 'sign up confirmation' not in low2
+
+
 def test_comma_list_duty_keeps_chips_juice_snack():
     """Bugbot: comma must not cut leftover vs duty. chips, juice, slices
     is one snack list. A first-comma split would keep only the tail.
