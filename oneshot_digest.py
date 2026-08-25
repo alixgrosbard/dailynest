@@ -982,12 +982,61 @@ def _promote_blob_titles(parsed, include_store_floor=True):
                 row['description'] = new_d
     return parsed
 
+_TRAILING_ELLIPSIS_RE = re.compile(r'(?:\.{3}|…|\u2026)\s*$')
+
+
+def _strip_dangling_end(text):
+    """Drop a leftover 'and' / 'to' / 'for' hanging off the end.
+
+    Live 2026-08-24: Jenna's letter showed 'Register Della for Manhasset
+    Booster Club camp today and'. The cut-to-90 path already stripped
+    these; a short model line never went through that cut.
+    """
+    t = ' '.join((text or '').split()).rstrip(' ,;')
+    if not t:
+        return t
+    low = t.lower()
+    for dangle in _DANGLING_ENDS:
+        if low.endswith(dangle):
+            trimmed = t[:len(t) - len(dangle)].rstrip(' ,;')
+            if trimmed:
+                return trimmed
+            break
+    return t
+
+
+def _clean_oneshot_title(text):
+    """Finish a headline the model cut off. Never invent the missing words.
+
+    Live 2026-08-24: Anne, Heather, and Neha all had titles ending in
+    '...'. Strip the dots, then the same leftover 'and' / 'or email'
+    / short comma fragment that only exists because the line was cut.
+    """
+    t = ' '.join((text or '').split()).rstrip(' ,;')
+    if not t:
+        return t
+    chopped = bool(_TRAILING_ELLIPSIS_RE.search(t))
+    if chopped:
+        t = _TRAILING_ELLIPSIS_RE.sub('', t).rstrip(' ,;')
+    t = _strip_dangling_end(t)
+    if chopped:
+        t = re.sub(r'\s+or\s+\S+$', '', t, flags=re.I).rstrip(' ,;')
+        t = _strip_dangling_end(t)
+        if ',' in t:
+            head, tail = t.rsplit(',', 1)
+            if (head.strip()
+                    and 0 < len(tail.split()) <= 3
+                    and len(tail.strip()) <= 24
+                    and not re.search(r'\d', tail)):
+                t = _strip_dangling_end(head.strip())
+    return t
+
 
 def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
     t = _strip_fwd_prefix(' '.join((text or '').split()))
     if len(t) <= int(limit):
-        return t
+        return _clean_oneshot_title(t)
     cut = t[:int(limit)]
     picked = None
     for sep in (', ', '; ', ' (', ' and ', ' — ', ' - ', ' '):
@@ -997,12 +1046,7 @@ def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
             break
     if picked is None:
         picked = cut.rstrip()
-    low = picked.lower()
-    for dangle in _DANGLING_ENDS:
-        if low.endswith(dangle):
-            picked = picked[:len(picked) - len(dangle)].rstrip(' ,;')
-            break
-    return picked
+    return _clean_oneshot_title(picked)
 
 
 def _is_weak_todo(task):
@@ -2639,6 +2683,180 @@ def weekday_mismatch_findings(parsed, today_iso=None):
     return findings
 
 
+# Month-name dates a row's own title can state ("Register for Puzzle
+# Palooza on August 26"). Numeric slash dates (8/26) are deliberately NOT
+# matched — "week of 8/24" style labels are range openers, not the
+# event's day.
+_TITLED_DATE_RE = re.compile(
+    r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|'
+    r'jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|'
+    r'nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b',
+    re.IGNORECASE)
+_TITLED_DATE_MONTHS = {
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+}
+# Titles that describe a span, not a single day — a date several days
+# after the span's opener is normal, not a contradiction.
+_TITLED_DATE_SPAN_RE = re.compile(
+    r'\bweek of\b|\bstart(?:s|ing)?\b|\bbegin(?:s|ning)?\b|\bthrough\b|'
+    r'\buntil\b|\bruns?\b|\bfrom\b|\bopens?\b', re.IGNORECASE)
+
+
+def titled_date_stale_enabled():
+    """ONESHOT_TITLED_DATE_STALE (unset = ON). Undate a row whose date
+    sits days past the event date its OWN TITLE states. Set 0 to restore
+    the previous letter. SUNSET: delete once a non-Grok checker may edit
+    dates, or keep as a kill switch."""
+    raw = (os.environ.get('ONESHOT_TITLED_DATE_STALE') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def titled_date_stale_findings(parsed):
+    """A row whose own title names an explicit month-day date, with the
+    row dated MORE THAN A DAY past every date the title states (Laura's
+    live letter 2026-08-24: "Register for Puzzle Palooza on August 26"
+    rendered under Fri, Sep 4 — she would see the task nine days after
+    the party happened).
+
+    Action is UNDATE: keep the row, drop the invented date; the title
+    still shows the real day. Conservative on purpose: month-name dates
+    only, TITLE only (descriptions list other events' dates), span
+    titles ("week of...", "runs...", "starting...") are skipped, and a
+    row dated on/just after its titled date is normal (day-of and
+    next-morning registration). Multi-date titles compare against the
+    LATEST stated date. Store-floor rows are skipped. Off = no findings.
+    """
+    if not titled_date_stale_enabled():
+        return []
+    findings = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            day = _parse_iso_day(row.get(date_key) or row.get('start_time'))
+            if day is None:
+                continue
+            title = (row.get(title_key) or '').strip()
+            if not title or _TITLED_DATE_SPAN_RE.search(title):
+                continue
+            stated = []
+            for m in _TITLED_DATE_RE.finditer(title):
+                month = _TITLED_DATE_MONTHS[m.group(1)[:3].lower()]
+                try:
+                    stated.append(day.replace(month=month,
+                                              day=int(m.group(2))))
+                except ValueError:
+                    stated = []
+                    break
+            if not stated:
+                continue
+            latest = max(stated)
+            if (day - latest).days <= 1:
+                continue
+            findings.append({
+                'kind': kind,
+                'idx': idx,
+                'title': title,
+                'cls': 'titled_date_stale',
+                'action': 'undate',
+                'severity': 'fixable',
+                'reason': 'row dated %s but its own title says %s' % (
+                    day.isoformat(), latest.isoformat()),
+                'keep': None,
+            })
+    return findings
+
+
+# Camp-week session labels at the start of a title ("Week 11 Session
+# Start, Super Robotics Carnival...", NORY style). Anchored on purpose:
+# "Register for Week 2 by Sep 9" is a registration ask, not a session
+# label, and must not participate.
+_CAMP_WEEK_LABEL_RE = re.compile(r'^\s*week\s+(\d{1,2})\b', re.IGNORECASE)
+_CAMP_WEEK_STOP_TOKENS = frozenset({
+    'week', 'session', 'start', 'starts', 'end', 'ends', 'camp',
+})
+
+
+def camp_week_stale_enabled():
+    """ONESHOT_CAMP_WEEK_STALE (unset = ON). Undate a camp-week row the
+    model dragged forward into a later week. Set 0 to restore the
+    previous letter. SUNSET: delete once a non-Grok checker may edit
+    dates, or keep as a kill switch."""
+    raw = (os.environ.get('ONESHOT_CAMP_WEEK_STALE') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def camp_week_stale_findings(parsed):
+    """Two same-program rows whose titles are camp-week session labels
+    ("Week 11 Session Start...", "Week 12 End...") dated into the SAME
+    calendar week claiming DIFFERENT camp weeks. One calendar week
+    cannot be two camp weeks, so the smaller week number is the stale
+    one the model dragged forward (Julie's live letter 2026-08-24:
+    "Week 11 Session Start" pinned to Monday while the same letter put
+    "Week 12 End" that Thursday — week 11 ended the prior Friday).
+
+    Action is UNDATE: keep the row, drop the date (renders Ongoing).
+    Both rows must share a significant program token beyond the week
+    phrase, so two different camps with independent numbering cannot
+    cross-trigger. Store-floor rows are skipped. Off = no findings.
+    """
+    if not camp_week_stale_enabled():
+        return []
+    labelled = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            m = _CAMP_WEEK_LABEL_RE.match(title)
+            if not m:
+                continue
+            day = _parse_iso_day(row.get(date_key) or row.get('start_time'))
+            if day is None:
+                continue
+            toks = {t for t in _significant_tokens(title)
+                    if t not in _CAMP_WEEK_STOP_TOKENS
+                    and not t.isdigit()}
+            labelled.append({
+                'kind': kind, 'idx': idx, 'title': title,
+                'week': int(m.group(1)), 'day': day,
+                'cal_week': day.isocalendar()[:2], 'toks': toks,
+            })
+    findings = []
+    flagged = set()
+    for a in labelled:
+        for b in labelled:
+            if a is b or (a['kind'], a['idx']) in flagged:
+                continue
+            if a['week'] >= b['week']:
+                continue
+            if a['cal_week'] != b['cal_week']:
+                continue
+            if not (a['toks'] & b['toks']):
+                continue
+            flagged.add((a['kind'], a['idx']))
+            findings.append({
+                'kind': a['kind'],
+                'idx': a['idx'],
+                'title': a['title'],
+                'cls': 'camp_week_stale',
+                'action': 'undate',
+                'severity': 'fixable',
+                'reason': 'week %d row dated into the same calendar week '
+                          'as a week %d row (%s)' % (
+                              a['week'], b['week'], b['day'].isoformat()),
+                'keep': None,
+            })
+            break
+    return findings
+
+
+
 _GHOST_GENERIC = frozenset({
     '', 'family', 'unknown', 'both', 'all', 'none', 'n/a', 'na',
 })
@@ -2740,9 +2958,10 @@ def _titles_near_dup(a, b):
 def exact_duplicate_findings(parsed):
     """Fold extra copies of the same title + kid + day.
 
-    One row stays. The twin goes to Hidden (one tap back). Never
-    folds a store-floor row. Never folds the last remaining copy.
-    Two roster kids with the same headline stay (Carter vs Quinn).
+    One row stays. The twin goes to Hidden (one tap back). Extra
+    stored copies of the same appointment fold too. The last
+    remaining copy never folds. Two roster kids with the same
+    headline stay (Carter vs Quinn).
     """
     findings = []
     for kind, key, title_key, date_key in (
@@ -2779,7 +2998,11 @@ def exact_duplicate_findings(parsed):
             survivor = sorted(members, key=_score, reverse=True)[0]
             keep_title = survivor[2]
             for idx, row, title in members:
-                if idx == survivor[0] or _is_store_floor(row):
+                # Extra copies fold even when they came from the saved
+                # list. Two stored "Confirm Dr. Kalnicki" lines are
+                # still one appointment. The survivor stays; hide is
+                # one tap back. Never fold the last remaining copy.
+                if idx == survivor[0]:
                     continue
                 findings.append({
                     'kind': kind,
@@ -2839,7 +3062,7 @@ def exact_duplicate_findings(parsed):
                 for j in cluster:
                     used.add(j)
                     idx, row, title = members[j]
-                    if j == survivor_j or _is_store_floor(row):
+                    if j == survivor_j:
                         continue
                     findings.append({
                         'kind': kind,
@@ -2851,6 +3074,290 @@ def exact_duplicate_findings(parsed):
                         'reason': 'same kid, day, and time as another row',
                         'keep': keep_title,
                     })
+    return findings
+
+
+def _fold_visible_duplicates(parsed, hide_flags, user_id=None,
+                             label='oneshot-dup'):
+    """Fold twins that appeared after the first detect pass.
+
+    Conserve / copy-back can paste a saved homework line next to the
+    model's copy of the same appointment. Run the same folder again
+    so Erica's two Dr. Kalnicki lines become one before send.
+    """
+    extra = exact_duplicate_findings(parsed)
+    if not extra:
+        return hide_flags
+    hide_flags = list(hide_flags or [])
+    hide_flags.extend(extra)
+    act = [f for f in extra if f.get('action') == 'fold']
+    if act:
+        applied = apply_check_actions(parsed, act)
+        if applied and user_id is not None:
+            print(f'[{label}] uid={user_id} applied={applied}')
+    return hide_flags
+
+# "Session 13" / "Week 4" marker + whether the row is about that
+# session STARTING or ENDING. Two same-day rows with the same marker and
+# the same polarity are the same camp day, whatever the wording.
+_SESSION_MARKER_RE = re.compile(r'\b(session|week)\s+(\d{1,2})\b',
+                                re.IGNORECASE)
+_SESSION_END_RE = re.compile(r'\bend(?:s|ing)?\b', re.IGNORECASE)
+_SESSION_START_RE = re.compile(r'\b(?:start(?:s|ing)?|begin(?:s|ning)?|'
+                               r'first day)\b', re.IGNORECASE)
+
+
+def session_twin_fold_enabled():
+    """ONESHOT_SESSION_TWIN_FOLD (unset = ON). Fold two same-day rows
+    that carry the same session/week number and both mark its start (or
+    both its end) — the same camp day written twice in different words.
+    Set 0 to restore the previous letter. SUNSET: delete once the
+    general wording-twin fold can bridge generic-vs-named kid labels, or
+    keep as a kill switch."""
+    raw = (os.environ.get('ONESHOT_SESSION_TWIN_FOLD') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _session_kid_set(child):
+    """Named-kid first names off a label; empty set for generic labels
+    (Family / Unknown / blank / Both)."""
+    out = set()
+    for piece in re.split(r'[,&/]|\band\b', str(child or '').lower()):
+        first = (piece.strip().split() or [''])[0]
+        if first and first not in _GHOST_GENERIC and len(first) >= 2:
+            out.add(first)
+    return out
+
+
+def session_marker_twin_findings(parsed):
+    """Heather's live letter 2026-08-24 showed the same Friday twice:
+    "Future Stars Southampton: Session 13 ends" and "Session 13 /
+    Basketball Camp (Charles) & Multi Sports Camp (Luca) ends", both
+    Aug 28. The wording-twin fold missed them — one row was labeled
+    Family and the other with kids (different buckets), and the titles
+    share only "Session 13 ends".
+
+    Here the identity IS the marker: same session/week number, same
+    start-or-end polarity, same day. Kid labels must be COMPATIBLE
+    (generic matches anything; a named set matches its subset) — two
+    disjoint single-kid rows stay, same as the Carter-vs-Quinn rule.
+    The most informative row survives (store-floor first, then longest
+    description, then longest title); the twin routes to the Hidden
+    footer, one tap back. Off = no findings.
+    """
+    if not session_twin_fold_enabled():
+        return []
+    findings = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        rows = (parsed or {}).get(key) or []
+        groups = {}
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict) or _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            m = _SESSION_MARKER_RE.search(title)
+            if not m:
+                continue
+            is_end = bool(_SESSION_END_RE.search(title))
+            is_start = bool(_SESSION_START_RE.search(title))
+            if is_end == is_start:
+                # Neither ("Session 13 photos posted") or both — no
+                # confident polarity, so no confident identity.
+                continue
+            day = str(row.get(date_key) or '')[:10]
+            if not day:
+                continue
+            group_key = (m.group(1).lower(), int(m.group(2)),
+                         'end' if is_end else 'start', day)
+            groups.setdefault(group_key, []).append((idx, row, title))
+        for _ident, members in groups.items():
+            if len(members) < 2:
+                continue
+            scored = sorted(
+                members,
+                key=lambda mem: (
+                    1 if _is_store_floor(mem[1]) else 0,
+                    len((mem[1].get('description') or '').strip()),
+                    len(mem[2]),
+                ),
+                reverse=True)
+            survivor = scored[0]
+            surv_kids = _session_kid_set(survivor[1].get('child'))
+            for idx, row, title in members:
+                if idx == survivor[0] or _is_store_floor(row):
+                    continue
+                kids = _session_kid_set(row.get('child'))
+                if kids and surv_kids and not (
+                        kids <= surv_kids or surv_kids <= kids):
+                    # Disjoint named kids: two real rows (Carter vs
+                    # Quinn), not a twin.
+                    continue
+                findings.append({
+                    'kind': kind,
+                    'idx': idx,
+                    'title': title,
+                    'cls': 'exact_duplicate',
+                    'action': 'fold',
+                    'severity': 'fixable',
+                    'reason': 'same session marker, polarity, and day '
+                              'as another row',
+                    'keep': survivor[2],
+                })
+    return findings
+
+
+def cross_shape_twins_enabled():
+    """ONESHOT_CROSS_SHAPE_TWINS (unset = ON). Fold same-day, same-kid
+    twins the shape-blind folds cannot see: an event and an action with
+    the same title, a title that only echoes another row's own text, and
+    two rows with the same description. Set 0 to restore the previous
+    letter. SUNSET: retire (make unconditional) once ON two clean weeks
+    with no wrong fold recovered from the Hidden footer, or keep as a
+    kill switch."""
+    raw = (os.environ.get('ONESHOT_CROSS_SHAPE_TWINS') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _twin_kid_key(child):
+    """First name off a kid label; '' for generic (Family/Unknown/blank)."""
+    c = str(child or '').strip().lower()
+    if c in _GHOST_GENERIC:
+        return ''
+    return (c.split() or [''])[0]
+
+
+def _norm_desc(row):
+    t = re.sub(r'[^a-z0-9]+', ' ', (row.get('description') or '').lower())
+    return ' '.join(t.split())
+
+
+def cross_shape_twin_findings(parsed):
+    """Fold the twins that slip past exact/near-dup because they cross
+    shapes or share too few title words. Live anchors, all 2026-08-24:
+
+    - Erica: 'Confirm or reschedule Dr. Kalnicki appointment' rendered
+      twice back to back (event + action) and leaked into her subject
+      line twice. Exact title across kinds = one thing.
+    - Samantha: action 'Register before summer semester registration
+      closes' next to event 'Summer Semester Registration Closes' — the
+      event's every word already sits inside the action row.
+    - Samantha/Rachel: a fragment row ('Summer Camp Weeks Run Through',
+      'Orientation @ 5:30pm') whose whole title is contained in another
+      same-day row's title + description.
+    - Jordan: 'Family Camp, Michigan: last day' and 'Family Camp,
+      Michigan ends (YMCA Storer Camps...)' — same kid, same day,
+      byte-identical description.
+
+    Three rules, all requiring the SAME day and the SAME kid key (a
+    named kid never folds into a different named kid — Carter vs Quinn):
+
+    A. Cross-kind exact: same normalized title on an event and an
+       action. (Same-kind exacts are exact_duplicate_findings' job.)
+    B. Echo: one title's significant tokens (>=2) are a PROPER subset
+       of the other row's title+description tokens. The echo carries no
+       information the host row does not already display. Two different
+       title clocks block it (two real slots). Cross-kind, only the
+       EVENT may be the echo — a to-do is never silently folded into a
+       calendar row.
+    C. Same description: byte-identical normalized description of >=4
+       words on both rows, plus at least one shared significant title
+       token. Boilerplate like 'Published school calendar' (3 words)
+       stays below the floor.
+
+    The most informative row survives (store-floor first, then longest
+    description, then longest title); the twin routes to the Hidden
+    footer, one tap back. Store-floor rows are never folded. A row
+    folded once cannot fold anything else. Off = no findings.
+    """
+    if not cross_shape_twins_enabled():
+        return []
+    rows = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            day = str(row.get(date_key) or '')[:10]
+            if not title or not day:
+                continue
+            rows.append({
+                'kind': kind, 'idx': idx, 'row': row, 'title': title,
+                'day': day, 'kid': _twin_kid_key(row.get('child')),
+                'tkey': _dup_title_key(title),
+                'toks': _significant_tokens(title),
+                'full': (_significant_tokens(title)
+                         | _significant_tokens(row.get('description'))),
+                'desc': _norm_desc(row),
+                'clock': _title_clock_key(title),
+                'floor': _is_store_floor(row),
+            })
+
+    def _score(r):
+        return (1 if r['floor'] else 0,
+                len((r['row'].get('description') or '').strip()),
+                len(r['title']))
+
+    def _pair_twin(a, b):
+        """(rule, twin, survivor) when a and b are the same thing;
+        (None, None, None) otherwise. The twin is the row that folds."""
+        by_score = (b, a) if _score(a) >= _score(b) else (a, b)
+        if a['kind'] != b['kind'] and len(a['tkey']) >= 6 \
+                and a['tkey'] == b['tkey']:
+            return ('exact title across shapes',) + by_score
+        if a['desc'] and a['desc'] == b['desc'] \
+                and len(a['desc'].split()) >= 4 \
+                and (a['toks'] & b['toks']):
+            return ('same description',) + by_score
+        if a['clock'] and b['clock'] and a['clock'] != b['clock']:
+            return (None, None, None)
+        a_echo = len(a['toks']) >= 2 and a['toks'] < b['full']
+        b_echo = len(b['toks']) >= 2 and b['toks'] < a['full']
+        if a_echo and b_echo:
+            # Each contains the other's title — a plain twin; score picks.
+            echo, host = by_score
+        elif a_echo:
+            echo, host = a, b
+        elif b_echo:
+            echo, host = b, a
+        else:
+            return (None, None, None)
+        if echo['kind'] != host['kind'] and echo['kind'] != 'event':
+            # Never fold a to-do into a calendar row.
+            return (None, None, None)
+        return ('title echoes another row', echo, host)
+
+    findings = []
+    folded = set()
+    for i in range(len(rows)):
+        a = rows[i]
+        if (a['kind'], a['idx']) in folded:
+            continue
+        for j in range(i + 1, len(rows)):
+            b = rows[j]
+            if (b['kind'], b['idx']) in folded:
+                continue
+            if a['day'] != b['day'] or a['kid'] != b['kid']:
+                continue
+            rule, twin, survivor = _pair_twin(a, b)
+            if not rule or twin['floor']:
+                continue
+            findings.append({
+                'kind': twin['kind'],
+                'idx': twin['idx'],
+                'title': twin['title'],
+                'cls': 'exact_duplicate',
+                'action': 'fold',
+                'severity': 'fixable',
+                'reason': '%s: same kid and day as another row' % rule,
+                'keep': survivor['title'],
+            })
+            folded.add((twin['kind'], twin['idx']))
+            if twin is a:
+                break
     return findings
 
 
@@ -3061,9 +3568,10 @@ def apply_check_actions(parsed, flags):
                     row[key] = None
             row['_check_undated'] = flag.get('reason') or 'date not supported'
         elif action == 'fold':
-            if _is_store_floor(row):
-                print('[check-rubric] fold skipped — store floor')
-                continue
+            # Extra stored copies of the same appointment may fold.
+            # Hide still skips store-floor so a unique saved to-do
+            # cannot vanish. Fold only hides a twin while a copy
+            # remains (`_survivor_exists`).
             # The flagged row is the TWIN; `keep` names the survivor. The
             # twin routes to the Hidden footer through the normal hide
             # path, so a fold is recoverable, never a silent drop.
@@ -3623,7 +4131,8 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             pa = 1
         # Dated homework keeps the saved wording so the cutover check
         # can still see it. Undated to-dos stay short for the 7am list.
-        shown = task if deadline else _shorten_oneshot_line(task)
+        shown = _clean_oneshot_title(
+            task if deadline else _shorten_oneshot_line(task))
         actions.append({
             'task': shown,
             'deadline': deadline,
@@ -4306,15 +4815,19 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if (_safe or _report) and client is not None:
                 # Grok wrote this letter. Run the same check. SAFE_ACT lets
                 # it FIX (relabel / undate / fold) and never HIDE. REPORT
-                # ONLY records and changes nothing. SAFE_ACT wins if both.
+                # ONLY records and changes nothing. REPORT ONLY wins if
+                # both: safe-act is merely the default (unset = ON), while
+                # report-only is an explicit human decision to look and not
+                # touch — the fast brake when the fixer misbehaves.
+                _acting = _safe and not _report
                 try:
                     findings = run_check(
                         parsed, children, today_iso, client, model,
                         user_id=user_id,
                         caller=f'{caller_prefix}.check_grok',
-                        force_rubric=_safe)
+                        force_rubric=_acting)
                     parsed['_check_report_only'] = findings
-                    if _safe:
+                    if _acting:
                         hide_flags = grok_safe_flags(findings)
                     if findings:
                         _counts = {}
@@ -4322,7 +4835,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             _c = (_f.get('cls') or _f.get('reason')
                                   or 'unclassified')
                             _counts[_c] = _counts.get(_c, 0) + 1
-                        _mode = 'safe-act' if _safe else 'report-only'
+                        _mode = 'safe-act' if _acting else 'report-only'
                         print(f'[oneshot-check-grok] uid={user_id} '
                               f'{_mode} findings={_counts} '
                               f'acting={len(hide_flags)}')
@@ -4330,7 +4843,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             import json as _json
                             db.log_quality_event(
                                 user_id=user_id, user_email=user_email,
-                                kind=('check_safe_act' if _safe
+                                kind=('check_safe_act' if _acting
                                       else 'check_report_only'),
                                 detail=_json.dumps(
                                     findings, default=str)[:4000],
@@ -4370,9 +4883,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # keeps one copy.
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
+            _detected += camp_week_stale_findings(parsed)
+            _detected += titled_date_stale_findings(parsed)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
+            _detected += session_marker_twin_findings(parsed)
+
+            _detected += cross_shape_twin_findings(parsed)
             if _detected:
                 _dcounts = {}
                 for _f in _detected:
@@ -4423,6 +4941,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         if persist:
             parsed = _copy_back_saved_kid_lines(parsed)
+            hide_flags = _fold_visible_duplicates(
+                parsed, hide_flags, user_id=user_id,
+                label='oneshot-dup')
+            parsed['_check_flags'] = hide_flags
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
             persisted_ok = True
@@ -4449,6 +4971,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 flags=hide_flags)
             parsed = _cap_action_items(parsed)
             parsed = _copy_back_saved_kid_lines(parsed)
+            hide_flags = _fold_visible_duplicates(
+                parsed, hide_flags, user_id=user_id,
+                label='oneshot-dup')
+            parsed['_check_flags'] = hide_flags
+            if hide_flags:
+                parsed['events'] = [
+                    e for e in (parsed.get('events') or [])
+                    if not _row_is_hidden(e, 'event', hide_flags)]
+                parsed['action_items'] = [
+                    a for a in (parsed.get('action_items') or [])
+                    if not _row_is_hidden(a, 'action', hide_flags)]
             parsed = _stub_render_urls(parsed)
 
         # After persist so conserved rows keep their stored IDs (a title

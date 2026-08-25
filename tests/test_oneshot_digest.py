@@ -342,6 +342,52 @@ def test_exact_duplicate_folds_model_twin_of_store_floor():
     assert parsed['events'][1].get('_check_hidden')
 
 
+def test_exact_duplicate_folds_extra_store_floor_twin():
+    parsed = {
+        'events': [
+            {'title': 'Confirm or reschedule Dr. Kalnicki appointment',
+             'child': 'Davey', 'date': '2026-08-24',
+             '_from_store': True},
+            {'title': 'Confirm or reschedule Dr. Kalnicki appointment',
+             'child': 'Davey', 'date': '2026-08-24',
+             '_conserved': True,
+             'description': 'She will wait for a new time after this '
+                            'morning’s 9:45 visit was moved.'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.exact_duplicate_findings(parsed)
+    assert len(findings) == 1
+    oneshot_digest.apply_check_actions(parsed, findings)
+    hidden = [e for e in parsed['events'] if e.get('_check_hidden')]
+    visible = [e for e in parsed['events'] if not e.get('_check_hidden')]
+    assert len(visible) == 1
+    assert len(hidden) == 1
+    assert visible[0].get('_conserved') or visible[0].get('_from_store')
+
+
+def test_fold_after_copy_back_hides_conserved_twin():
+    parsed = {
+        'events': [
+            {'title': 'Confirm or reschedule Dr. Kalnicki appointment',
+             'child': 'Davey', 'date': '2026-08-24'},
+        ],
+        'action_items': [],
+    }
+    flags = oneshot_digest.exact_duplicate_findings(parsed)
+    assert flags == []
+    parsed['events'].append({
+        'title': 'Confirm or reschedule Dr. Kalnicki appointment',
+        'child': 'Davey', 'date': '2026-08-24',
+        '_conserved': True,
+    })
+    flags = oneshot_digest._fold_visible_duplicates(parsed, flags)
+    hidden = [e for e in parsed['events'] if e.get('_check_hidden')]
+    visible = [e for e in parsed['events'] if not e.get('_check_hidden')]
+    assert len(visible) == 1
+    assert len(hidden) == 1
+
+
 def test_near_dup_folds_allison_therapy_wording():
     parsed = {
         'events': [

@@ -113,15 +113,33 @@ _LEAD_DASH_RE = re.compile(r'^[ \t]*(?:—|–|--)[ \t]*')
 _TRAIL_DASH_RE = re.compile(r'[ \t]*(?:—|–|--)[ \t]*$')
 _MID_EMDASH_RE = re.compile(r'\s*—\s*')
 _MID_AIDASH_RE = re.compile(r'\s+--\s+')
+# Spaced em-dash / '--' between two date/time-ish sides is a RANGE and the
+# comma swap misreads it ('September 12 — November 1' -> 'September 12,
+# November 1'). Mirrors digest_sender._DASH_RANGE_TO_RE, restricted to the
+# dash forms this fixer touches (en-dash is left alone here).
+_DASH_RANGE_TO_RE = re.compile(
+    r'((?:\d(?:st|nd|rd|th)?)|(?<![a-z0-9])[ap]\.?m\.?)\s+(?:—|--+)\s+'
+    r'(?=\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)'
+    r'[a-z]*\.?\s+\d)',
+    re.IGNORECASE)
+
+
+def _dash_range_to_word_enabled():
+    """DASH_RANGE_TO_WORD (unset = ON) — same switch as digest_sender."""
+    raw = (os.environ.get('DASH_RANGE_TO_WORD') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def _soften_dashes_text(s):
     """Mirror of digest_sender._soften_dashes on a text node: em-dash / AI '--'
-    -> ', '; a digit em-dash range -> hyphen; leading/trailing dashes stripped.
+    -> ', '; a digit em-dash range -> hyphen; a spaced dash between two
+    date/time-ish sides -> ' to '; leading/trailing dashes stripped.
     A bare en-dash range ('3–5 PM') is a range and is LEFT ALONE (the gate only
     flags '—')."""
     s = _LEAD_DASH_RE.sub('', s)
     s = _TRAIL_DASH_RE.sub('', s)
+    if _dash_range_to_word_enabled():
+        s = _DASH_RANGE_TO_RE.sub(r'\1 to ', s)
     s = _DIGIT_EMDASH_RE.sub('-', s)
     s = _MID_EMDASH_RE.sub(HOUSE_SEPARATOR, s)
     s = _MID_AIDASH_RE.sub(HOUSE_SEPARATOR, s)
