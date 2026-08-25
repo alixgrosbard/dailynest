@@ -1368,6 +1368,31 @@ def _promote_blob_titles(parsed, include_store_floor=True):
 _TRAILING_ELLIPSIS_RE = re.compile(r'(?:\.{3}|…|\u2026)\s*$')
 
 
+_PDF_TRAILER_RE = re.compile(
+    r'(?:[. ]+)?(?:note:\s*)?pdf references\s*$', re.I)
+_LIVESTREAM_LEFTOVER_RE = re.compile(
+    r'\blivestreaming\b|\blivebarn\b', re.I)
+_HOMEWORK_IN_WHY_RE = re.compile(
+    r'\b(?:register|rsvp|pay|form|packet|deadline|drop[- ]off)\b', re.I)
+
+
+def _strip_leftover_why(text):
+    """Drop a why-line that is leftover livestream chrome, not a fact.
+
+    Betty 2026-08-25: 'First day of hockey' sat under '19, 2026
+    **LIVESTREAMING:** Choice League is on LiveBarn'. The row stays.
+    A why-line that is still homework (pay / RSVP / register) stays.
+    Callers pass description only — never a title.
+    """
+    t = ' '.join((text or '').split()).strip()
+    if not t:
+        return t
+    if (_LIVESTREAM_LEFTOVER_RE.search(t)
+            and not _HOMEWORK_IN_WHY_RE.search(t)):
+        return ''
+    return t
+
+
 def _strip_dangling_end(text):
     """Drop a leftover 'and' / 'to' / 'for' hanging off the end.
 
@@ -1401,6 +1426,7 @@ def _clean_oneshot_title(text):
     chopped = bool(_TRAILING_ELLIPSIS_RE.search(t))
     if chopped:
         t = _TRAILING_ELLIPSIS_RE.sub('', t).rstrip(' ,;')
+    t = _PDF_TRAILER_RE.sub('', t).rstrip(' .;')
     t = _strip_dangling_end(t)
     if chopped:
         t = re.sub(r'\s+or\s+\S+$', '', t, flags=re.I).rstrip(' ,;')
@@ -2051,8 +2077,8 @@ def _normalize_parsed(data, children):
             'time': (str(e.get('time') or '')).strip(),
             'child': _normalize_child(e.get('child'), children),
             'location': (str(e.get('location') or '')).strip(),
-            'description': _shorten_oneshot_line(
-                e.get('description'), ONESHOT_BULLET_CHARS),
+            'description': _strip_leftover_why(_shorten_oneshot_line(
+                e.get('description'), ONESHOT_BULLET_CHARS)),
             'source_subject': (str(e.get('source_subject') or '')).strip(),
             'source_email_num': e.get('source_email_num'),
             'gmail_id': _real_gmail_id(
@@ -2078,8 +2104,8 @@ def _normalize_parsed(data, children):
             'source_email_num': a.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 a.get('gmail_id') or a.get('source_email_id')),
-            'description': _shorten_oneshot_line(
-                a.get('description'), ONESHOT_BULLET_CHARS),
+            'description': _strip_leftover_why(_shorten_oneshot_line(
+                a.get('description'), ONESHOT_BULLET_CHARS)),
             # Undated to-dos only render when parent_actionable==1
             # (todo_promotion.on_your_list_member). Shadows never persist,
             # so the DB mint invariant never runs — stamp it here.
@@ -4171,6 +4197,19 @@ def _fold_survivor_score(row, title):
     )
 
 
+# Homework verbs/nouns that are the same ask in different words.
+# Jordan 2026-08-25: 'lice check fee … costs due' next to 'pay lice
+# and field-trip fees' — fee/costs/pay/order are one packet.
+_NEAR_DUP_SYN = {
+    'fees': 'fee', 'costs': 'fee', 'cost': 'fee',
+    'order': 'pay', 'due': 'pay',
+}
+
+
+def _near_dup_tokens(text):
+    return {_NEAR_DUP_SYN.get(w, w) for w in _significant_tokens(text)}
+
+
 def _titles_near_dup(a, b):
     """Same appointment, different wording.
 
@@ -4179,7 +4218,7 @@ def _titles_near_dup(a, b):
     tokens must cover most of the shorter title, and at least two
     real words, so 'Register for camp A' does not eat 'Register for
     camp B'."""
-    ta, tb = _significant_tokens(a), _significant_tokens(b)
+    ta, tb = _near_dup_tokens(a), _near_dup_tokens(b)
     if not ta or not tb:
         return False
     shared = ta & tb
@@ -5210,13 +5249,14 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
                 stored_child=kid, existing_children=existing_kids):
             continue
         coming.append({
-            'title': title,
+            'title': _clean_oneshot_title(title),
             'date': day,
             'start_time': day,
             'child': row.get('child_name') or row.get('child') or '',
             'child_name': row.get('child_name') or row.get('child') or '',
             'location': (row.get('location') or '').strip(),
-            'description': (row.get('description') or '').strip(),
+            'description': _strip_leftover_why(
+                (row.get('description') or '').strip()),
             'source_subject': (row.get('source_subject') or '').strip(),
             'source_email_id': (row.get('source_email_id') or '').strip(),
             '_from_store': True,

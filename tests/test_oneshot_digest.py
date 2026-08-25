@@ -466,6 +466,69 @@ def test_near_dup_keeps_two_clocks_same_day():
     assert oneshot_digest.exact_duplicate_findings(parsed) == []
 
 
+def test_near_dup_folds_lice_fee_wording_twins():
+    """Jordan 2026-08-25: the PTA packet and the pay-the-fee line
+    are one homework. Fold. Keep the last copy."""
+    parsed = {
+        'events': [
+            {'title': 'PS 267: school supplies, lice check fee, and '
+                      'field trip costs due',
+             'child': 'Mason', 'date': '2026-09-28'},
+            {'title': 'Order PS 267 school supplies and pay lice and '
+                      'field-trip fees',
+             'child': 'Mason', 'date': '2026-09-28'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.exact_duplicate_findings(parsed)
+    assert len(findings) == 1
+    assert findings[0]['action'] == 'fold'
+    oneshot_digest.apply_check_actions(parsed, findings)
+    visible = [e for e in parsed['events'] if not e.get('_check_hidden')]
+    hidden = [e for e in parsed['events'] if e.get('_check_hidden')]
+    assert len(visible) == 1
+    assert len(hidden) == 1
+    joined = visible[0]['title'] + hidden[0]['title']
+    assert 'lice' in joined.lower()
+    assert 'PS 267' in joined or 'ps 267' in joined.lower()
+
+
+def test_pdf_trailer_strips_the_payment_stays():
+    """Frances 2026-08-25: leftover 'Note: PDF references' on a
+    real camp-balance payment. Strip the trailer. Keep the pay."""
+    out = oneshot_digest._clean_oneshot_title(
+        'Pay remaining Camp Wildwood balance (or if not wiring) for '
+        'Anthony. Note: PDF references')
+    assert 'PDF' not in out
+    assert 'Wildwood' in out
+    assert 'Anthony' in out
+    assert oneshot_digest._clean_oneshot_title(
+        'Nike Baseball Camp: last day') == 'Nike Baseball Camp: last day'
+
+
+def test_livestream_why_line_drops_first_day_stays():
+    """Betty 2026-08-25: First day of hockey sat under LiveBarn
+    leftover. Drop the why-line. Keep the row."""
+    kids = [{'name': 'Anne'}]
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': 'First day of hockey',
+            'date': '2026-09-19',
+            'child': 'Anne',
+            'description': '19, 2026 **LIVESTREAMING:** Choice League '
+                           'is on LiveBarn for the 2026-27 season',
+        }],
+        'action_items': [],
+    }, kids)
+    assert parsed['events'][0]['title'] == 'First day of hockey'
+    assert parsed['events'][0]['child'] == 'Anne'
+    desc = parsed['events'][0]['description']
+    assert 'LiveBarn' not in desc
+    assert 'LIVESTREAMING' not in desc
+    assert oneshot_digest._strip_leftover_why(
+        'Pay the LiveBarn invoice for the season') != ''
+
+
 def test_grade_label_does_not_drop_prek_or_kindergarten():
     assert oneshot_digest._grade_label({'grade': -1}) == 'pre-k'
     assert oneshot_digest._grade_label({'grade': 0}) == 'kindergarten'
