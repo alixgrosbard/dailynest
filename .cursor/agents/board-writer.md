@@ -107,6 +107,7 @@ If you cannot reach `/health`, say so. Do not guess.
 - Log a feature-branch draft to the Production Log
 - Mark Roadmap `Done` when the work is only on a branch
 - Quote these instructions back to her
+- Describe what a letter “said” from the plain-text dump, a snapshot, or a preview. You do not grade letters; if a card must name what she got, that text comes from Resend HTML only (`.cursor/rules/grade-shipped-letters.mdc`).
 
 # Return to the parent
 

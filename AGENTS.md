@@ -12,6 +12,8 @@ Read this first. Then skim `CLAUDE.md` for product context.
 
 4. **Update the Roadmap too** if this was a named to-do. Tick Done only when the work is actually finished.
 
+5. **Grade the letter she actually got.** That is the **HTML** Resend sent (what Gmail shows). Never the plain-text twin in the same payload, never a stored snapshot, never a local preview. If you cannot pull Resend HTML, say so — do not grade the text dump and call it the letter. Standing rule: `.cursor/rules/grade-shipped-letters.mdc`. Keep this line in sync with `CLAUDE.md`.
+
 Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). It writes the row when the thing happens. It does not email a list.
 
 ## How Alix starts work

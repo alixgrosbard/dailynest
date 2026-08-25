@@ -90,7 +90,7 @@ Those two failures still matter. As of 2026-08-14 they are not the *path*. The p
 ## 3. The operating rules (in force now)
 
 1. **One company plan, one digest architecture.** This file for Postgres / CRM / deploys. `docs/DIGEST_THAT_WORKS_2026-08-14.md` for how the briefing is produced. `docs/THE_PLAN.md` remains the historical ledger of what shipped in late July / early August. It is not the queue.
-2. **One quality number, from delivered mail.** Monday, from the Resend grader on consented accounts. If it cannot run, we say "unmeasured," we do not quote a proxy. WRONG_DATE on a named child is still a same-day incident.
+2. **One quality number, from delivered mail.** Monday, from the Resend grader on consented accounts. If it cannot run, we say "unmeasured," we do not quote a proxy. WRONG_DATE on a named child is still a same-day incident. **Delivered mail means the Resend HTML** (what Gmail shows), not the plain-text twin, not a snapshot, not a preview. Founder 2026-08-25: sessions keep grading the text dump; stop. Rule: `.cursor/rules/grade-shipped-letters.mdc`.
 3. **Rule moratorium stays.** No new scanner tier, filter, guard, or rescue without deleting one, or a written exception in this file. Prefer flipping something already built and dark over writing a new flag.
 4. **Deploys are scarce until Postgres cutover.** Manual, outside 6:30–8:30 AM/PM Eastern, never during the 11:00 UTC or 23:00 UTC send piles. An env-var save that restarts the service counts as a deploy. Check `/health` after.
 5. **Single worker is a loaded gun.** Heavy admin only 02:00–08:00 UTC, minus the 07:15–07:50 backup. No synchronous fleet loops. `/admin` full page is not a debugging tool; `/admin/sql` read-only is.
