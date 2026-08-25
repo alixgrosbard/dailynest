@@ -7030,6 +7030,23 @@ class DigestSender:
         else:
             schedule_changes, actions, this_week, coming_up = \
                 self._v2_bucket_items(parsed_data)
+        # Body-true lead (Alix 2026-08-25): if the HTML already rendered,
+        # pick the subject from rows that actually showed. Courtney's
+        # preheader named this-morning orientation from an early list
+        # while Today was empty. Empty tracker list = the body had no
+        # op rows; do not fall back to buckets. None = unit test / no
+        # prior render — keep the bucket path.
+        _rendered_ops = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(_rendered_ops, list):
+            this_week = [
+                it for kind, it in _rendered_ops
+                if kind == 'event' and isinstance(it, dict)
+            ]
+            coming_up = []
+            actions = [
+                it for kind, it in _rendered_ops
+                if kind == 'action' and isinstance(it, dict)
+            ]
 
         _now = self._v2_now_local()
         today_str = _now.strftime('%Y-%m-%d')
@@ -9395,6 +9412,21 @@ class DigestSender:
         except Exception:
             pass
         return ids
+
+    def _v2_rendered_today_events(self, today_str: str) -> list:
+        """EVENT dicts dated today that survived into the rendered body.
+        Preheader/subject may name these; they may not name a bucket row
+        that never showed. Fail-open to []."""
+        out: list = []
+        try:
+            for kind, it in (getattr(self, '_v2_rendered_op_items', None) or []):
+                if kind != 'event' or not isinstance(it, dict):
+                    continue
+                if (it.get('date') or it.get('start_time') or '')[:10] == today_str:
+                    out.append(it)
+        except Exception:
+            pass
+        return out
 
     def _v2_rendered_today_actions(self, today_str: str) -> list:
         """HIDE_AUTHORITY_ENABLED helper: the ACTION dicts whose deadline is
@@ -25300,14 +25332,20 @@ class DigestSender:
         # Fail-open. If the survivor tracker was never populated (a subject/
         # preheader built without a prior op-row render), fall back to raw.
         _ph_today_actions = today_actions
+        _ph_today_events = today_events
+        _body_truth = getattr(self, '_v2_rendered_op_items', None)
         try:
-            if (_hide_authority_enabled()
-                    and getattr(self, '_v2_rendered_op_items', None) is not None):
+            if isinstance(_body_truth, list):
+                _ph_today_actions = self._v2_rendered_today_actions(today_str)
+                _ph_today_events = self._v2_rendered_today_events(today_str)
+            elif (_hide_authority_enabled()
+                    and _body_truth is not None):
                 _ph_today_actions = self._v2_rendered_today_actions(today_str)
         except Exception as _hae:
             print(f"[hide-authority] preheader survivor filter skipped "
                   f"(non-fatal): {_hae}")
             _ph_today_actions = today_actions
+            _ph_today_events = today_events
 
         # FIX 2a/2c (2026-07-08): the preheader is the inbox-preview snippet.
         # It must never trail off with an ellipsis or a dangling connector, and
@@ -25337,6 +25375,9 @@ class DigestSender:
             except Exception as _ph_e:
                 print(f"[v2 preheader rsvp-promote] skipped (non-fatal): {_ph_e}")
             preheader = preheader_clean(_ph_task, 120)
+        elif _ph_today_events:
+            preheader = preheader_clean(
+                (_ph_today_events[0].get('title') or ''), 120)
         elif parsed_data.get('summary'):
             _ph_summary = parsed_data.get('summary') or ''
             try:
@@ -25351,12 +25392,23 @@ class DigestSender:
                         and (today_actions or today_events
                              or this_week or coming_up)):
                     _ph_summary = (
-                        (today_events[0].get('title') or '')
-                        if today_events else
-                        ((coming_up[0].get('title') or '')
-                         if coming_up else ''))
+                        (_ph_today_events[0].get('title') or '')
+                        if _ph_today_events else
+                        ((today_events[0].get('title') or '')
+                         if today_events else
+                         ((coming_up[0].get('title') or '')
+                          if coming_up else '')))
             except Exception as _ql_e:
                 print(f"[quiet-lede] preheader veto skipped (non-fatal): {_ql_e}")
+            # Courtney 2026-08-25: summary said "this morning" while Today
+            # was empty. If the body already rendered and has no today row,
+            # do not preview a today claim from the leftover summary.
+            if (isinstance(_body_truth, list)
+                    and not _ph_today_actions and not _ph_today_events
+                    and re.search(
+                        r'\b(this morning|today|tonight)\b',
+                        _ph_summary or '', re.I)):
+                _ph_summary = ''
             if _summary_truncation_guard_enabled():
                 try:
                     _ph_clean = _drop_trailing_incomplete_sentence(_ph_summary)

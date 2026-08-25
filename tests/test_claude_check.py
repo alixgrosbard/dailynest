@@ -1,8 +1,9 @@
 """ONESHOT_CLAUDE_CHECK — Claude grades the Grok letter (default OFF).
 
 Grok writes. Claude checks. Claude may hide recoverably. Grok still
-cannot hide. Same people as 2.0 mornings; env may only narrow. Fail-open
-if Anthropic is missing — the letter still sends.
+cannot hide. Every 2.0 family when the flag is on; env, if set, is the
+only list (narrow rollback). Fail-open if Anthropic is missing — the
+letter still sends.
 """
 import os
 import sys
@@ -51,24 +52,24 @@ def test_flag_default_off():
     assert oneshot_digest.claude_check_for(OUTSIDER) is False
 
 
-def test_live_friendlies_when_on(monkeypatch):
+def test_every_2_0_family_when_on(monkeypatch):
     monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
-    assert oneshot_digest.CLAUDE_CHECK_ALLOWLIST is oneshot_digest.LIVE_ALLOWLIST
-    assert FRANCES in oneshot_digest.CLAUDE_CHECK_ALLOWLIST
     assert oneshot_digest.claude_check_for(FOUNDER) is True
     assert oneshot_digest.claude_check_for(FRANCES) is True
     assert oneshot_digest.claude_check_for(FRIENDLY) is True
-    assert oneshot_digest.claude_check_for(OUTSIDER) is False
+    assert oneshot_digest.claude_check_for(OUTSIDER) is True
+    assert oneshot_digest.claude_check_for('courtney.glickman@gmail.com') is True
 
 
-def test_env_cannot_widen(monkeypatch):
+def test_env_narrows_to_named_list(monkeypatch):
     monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
     monkeypatch.setenv(
         'ONESHOT_CLAUDE_CHECK_ACCOUNTS',
         f'{OUTSIDER},{FOUNDER}')
-    assert oneshot_digest.claude_check_for(OUTSIDER) is False
+    assert oneshot_digest.claude_check_for(OUTSIDER) is True
     assert oneshot_digest.claude_check_for(FOUNDER) is True
     monkeypatch.setenv('ONESHOT_CLAUDE_CHECK_ACCOUNTS', FOUNDER)
+    assert oneshot_digest.claude_check_for(OUTSIDER) is False
     assert oneshot_digest.claude_check_for(FRANCES) is False
     assert oneshot_digest.claude_check_for(FRIENDLY) is False
     assert oneshot_digest.claude_check_for(FOUNDER) is True

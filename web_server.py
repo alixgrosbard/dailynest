@@ -42884,13 +42884,12 @@ _KNOWN_FLAGS = (
     ('ONESHOT_CHECK_SAFE_ACT', 'killsw', None),
     #   ONESHOT_CLAUDE_CHECK — Claude grades the Grok letter and may
     #     hide recoverably (Hidden footer, one tap back). Default OFF.
-    #     2.0 mornings (`oneshot_digest.CLAUDE_CHECK_ALLOWLIST` is the
-    #     live friendlies, including Frances); env
-    #     ONESHOT_CLAUDE_CHECK_ACCOUNTS may only narrow. Writer stays
-    #     Grok. Fail-open if Anthropic is down — the letter still sends.
-    #     Grok must not grade Grok. First two letters use this same
-    #     checker (not a separate product). SUNSET: retire when Check
-    #     is the only path, or keep as a never-check kill switch.
+    #     Every 2.0 family (not the named morning list). Env
+    #     ONESHOT_CLAUDE_CHECK_ACCOUNTS, if set, is the only list
+    #     (narrow rollback). Writer stays Grok. Fail-open if Anthropic
+    #     is down — the letter still sends. Grok must not grade Grok.
+    #     First two letters use this same checker. SUNSET: retire when
+    #     Check is the only path, or keep as a never-check kill switch.
     ('ONESHOT_CLAUDE_CHECK', 'bool', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and

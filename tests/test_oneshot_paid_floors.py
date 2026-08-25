@@ -252,7 +252,8 @@ def test_prompt_keeps_unfinished_registration():
     p = oneshot_digest.build_oneshot_prompt(
         cmp.ALIX_USER, cmp.ALIX_KIDS, cmp.KEEP_EMAILS, cmp.TODAY_ISO)
     assert 'if you have not already' in p
-    assert 'names one kid' in p and 'grade belongs to THAT kid' in p
+    assert 'blank is better than the' in p
+    assert 'guess from the sender, a camp' in p
 
 
 def test_other_family_naming_drops_classmate_bar_mitzvah_stays():

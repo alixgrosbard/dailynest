@@ -214,10 +214,11 @@ LIVE_ALLOWLIST = frozenset({
     'meg.murphy07@gmail.com',
 })
 
-# Claude checks Grok. Default OFF. Same people as 2.0 mornings
-# (including Frances). Env may only narrow. Flag still default OFF
-# until Alix flips it. 7am including Frances is the bar.
-CLAUDE_CHECK_ALLOWLIST = LIVE_ALLOWLIST
+# Claude checks Grok. Default OFF. Founder 2026-08-25: every 2.0
+# family, not the named morning list. Env
+# ONESHOT_CLAUDE_CHECK_ACCOUNTS, if set, is the only list (narrow
+# rollback). Flag still default OFF until she flips it.
+CLAUDE_CHECK_ALLOWLIST = LIVE_ALLOWLIST  # kept for rollback docs only
 
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
@@ -772,13 +773,14 @@ Rules:
    Do not stamp one portal deadline onto every bullet in that email.
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
 3. "child" must be one of the registered names ({child_values}),
-   'Family' (applies to the whole household), or 'Unknown'. A school- or
-   synagogue-wide event, and a true household task (handbook, volunteer
-   shift, background check), is Family. A parent night, orientation,
-   picnic, or first day that names one kid's grade belongs to THAT kid.
-   Adult services, High Holidays, and congregation tickets stay Family
-   or skip — never the child whose nursery shares that building. Never
-   guess a kid from weak evidence; prefer 'Unknown' over a wrong name.
+   'Family' (applies to the whole household), or 'Unknown'. Name a kid
+   only when the email names them, or a stated grade or age fits exactly
+   one registered kid. Otherwise Unknown — blank is better than the
+   wrong name. A school- or synagogue-wide event, and a true household
+   task (handbook, volunteer shift, background check), is Family. Never
+   guess from the sender, a camp, or "this family usually." Adult
+   services, High Holidays, and congregation tickets stay Family or
+   skip — never the child whose nursery shares that building.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -2796,13 +2798,17 @@ def claude_check_model():
 
 
 def claude_check_for(email):
-    """True when this family gets the Claude checker. Flag OFF → nobody.
-    Env ONESHOT_CLAUDE_CHECK_ACCOUNTS may only narrow the frozenset."""
+    """True when this 2.0 family gets Claude Check. Flag OFF → nobody.
+    Unset env → every family on the 2.0 path (this function is only
+    called from that path). If ONESHOT_CLAUDE_CHECK_ACCOUNTS is set, that
+    list is the whole world — a narrow rollback, not a way to add 1.0."""
     if not claude_check_enabled():
         return False
-    allowed = _narrow_allowlist(
-        CLAUDE_CHECK_ALLOWLIST, 'ONESHOT_CLAUDE_CHECK_ACCOUNTS')
-    return _norm_email(email) in allowed
+    raw = (os.environ.get('ONESHOT_CLAUDE_CHECK_ACCOUNTS') or '').strip()
+    if not raw:
+        return True
+    wanted = {e.strip().lower() for e in raw.split(',') if e.strip()}
+    return _norm_email(email) in wanted
 
 
 def failclosed_alerts_enabled():
