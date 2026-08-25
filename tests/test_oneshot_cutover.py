@@ -1360,6 +1360,34 @@ def test_shorten_oneshot_line_cuts_run_on_at_a_break():
     assert 'upload the physical' not in short
 
 
+def test_shorten_oneshot_line_drops_a_dangling_and_under_the_limit():
+    title = 'Register Della for Manhasset Booster Club camp today and'
+    assert oneshot_digest._shorten_oneshot_line(title) == (
+        'Register Della for Manhasset Booster Club camp today')
+    assert oneshot_digest._shorten_oneshot_line(
+        'Hide and seek at the park') == 'Hide and seek at the park'
+
+
+def test_clean_oneshot_title_drops_a_cut_off_ellipsis():
+    assert oneshot_digest._clean_oneshot_title(
+        'Register for Drop-In Lessons and confirm the buy-3-get-1-free '
+        'discount is applied, call 212.253.9650 or email...'
+    ) == (
+        'Register for Drop-In Lessons and confirm the buy-3-get-1-free '
+        'discount is applied, call 212.253.9650'
+    )
+    assert oneshot_digest._clean_oneshot_title(
+        'Enroll Lyla for Summer 2027 at Camp Walden (half session) as '
+        'soon as possible to guarantee her spot, funds...'
+    ) == (
+        'Enroll Lyla for Summer 2027 at Camp Walden (half session) as '
+        'soon as possible to guarantee her spot'
+    )
+    assert oneshot_digest._shorten_oneshot_line(
+        'Complete camper medical forms before first day...'
+    ) == 'Complete camper medical forms before first day'
+
+
 def test_shorten_oneshot_line_drops_a_dangling_to():
     title = (
         'Schedule back-to-school physicals and submit any required '
