@@ -1591,6 +1591,38 @@ def test_shorten_oneshot_line_cuts_run_on_at_a_break():
     assert len(short) <= 90
     assert 'Complete student enrollment form via parent portal' in short
     assert 'upload the physical' not in short
+    assert short.count('(') == short.count(')')
+
+
+def test_clean_oneshot_title_drops_unclosed_form_aside():
+    """Jordan 2026-08-25: swim form and portal form kept a cut-off
+    parenthetical. The form name stays. Do not invent the missing fields."""
+    assert oneshot_digest._clean_oneshot_title(
+        'Complete and submit the swim lesson registration form '
+        '(family info, emergency contact'
+    ) == 'Complete and submit the swim lesson registration form'
+    assert oneshot_digest._clean_oneshot_title(
+        'Complete student enrollment form via parent portal '
+        '(add student details, select classes'
+    ) == 'Complete student enrollment form via parent portal'
+    assert oneshot_digest._clean_oneshot_title(
+        'Enroll Lyla for Summer 2027 at Camp Walden (half session)'
+    ) == 'Enroll Lyla for Summer 2027 at Camp Walden (half session)'
+
+
+def test_clean_oneshot_title_drops_dangling_by_and_colon():
+    """Allison 2026-08-25: Hunter application ended on 'by'; Plaza
+    reply ended on 'with:'."""
+    assert oneshot_digest._clean_oneshot_title(
+        'Submit Hunter College Elementary School kindergarten application '
+        'via Ravenna portal by'
+    ) == (
+        'Submit Hunter College Elementary School kindergarten application '
+        'via Ravenna portal'
+    )
+    assert oneshot_digest._clean_oneshot_title(
+        'Reply to Hellen Muturi at The Plaza with:'
+    ) == 'Reply to Hellen Muturi at The Plaza'
 
 
 def test_shorten_oneshot_line_drops_a_dangling_and_under_the_limit():

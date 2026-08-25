@@ -922,8 +922,10 @@ def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
 
 _DANGLING_ENDS = (
     ' to', ' for', ' with', ' and', ' or', ' of', ' the', ' a', ' an',
-    ' at', ' in', ' on',
+    ' at', ' in', ' on', ' by',
 )
+# Leftover from a mid-thought cut: "Reply to Hellen at The Plaza with:"
+_TITLE_TRAIL_JUNK = ' ,;:'
 
 
 _FWD_PREFIX_RE = re.compile(r'^(?:(?:fwd|fw|re)\s*:\s*)+', re.I)
@@ -1267,19 +1269,20 @@ _TRAILING_ELLIPSIS_RE = re.compile(r'(?:\.{3}|…|\u2026)\s*$')
 
 
 def _strip_dangling_end(text):
-    """Drop a leftover 'and' / 'to' / 'for' hanging off the end.
+    """Drop a leftover 'and' / 'to' / 'for' / 'by' hanging off the end.
 
     Live 2026-08-24: Jenna's letter showed 'Register Della for Manhasset
     Booster Club camp today and'. The cut-to-90 path already stripped
     these; a short model line never went through that cut.
+    Live 2026-08-25: Allison's Hunter application ended '...portal by'.
     """
-    t = ' '.join((text or '').split()).rstrip(' ,;')
+    t = ' '.join((text or '').split()).rstrip(_TITLE_TRAIL_JUNK)
     if not t:
         return t
     low = t.lower()
     for dangle in _DANGLING_ENDS:
         if low.endswith(dangle):
-            trimmed = t[:len(t) - len(dangle)].rstrip(' ,;')
+            trimmed = t[:len(t) - len(dangle)].rstrip(_TITLE_TRAIL_JUNK)
             if trimmed:
                 return trimmed
             break
@@ -1292,16 +1295,21 @@ def _clean_oneshot_title(text):
     Live 2026-08-24: Anne, Heather, and Neha all had titles ending in
     '...'. Strip the dots, then the same leftover 'and' / 'or email'
     / short comma fragment that only exists because the line was cut.
+    Live 2026-08-25: Jordan's swim form kept '(family info, emergency
+    contact' — an unclosed aside. Drop it; the form name stays.
     """
-    t = ' '.join((text or '').split()).rstrip(' ,;')
+    from title_utils import _drop_unclosed_parenthetical
+
+    t = ' '.join((text or '').split()).rstrip(_TITLE_TRAIL_JUNK)
     if not t:
         return t
     chopped = bool(_TRAILING_ELLIPSIS_RE.search(t))
     if chopped:
-        t = _TRAILING_ELLIPSIS_RE.sub('', t).rstrip(' ,;')
+        t = _TRAILING_ELLIPSIS_RE.sub('', t).rstrip(_TITLE_TRAIL_JUNK)
     t = _strip_dangling_end(t)
+    t = _strip_dangling_end(_drop_unclosed_parenthetical(t))
     if chopped:
-        t = re.sub(r'\s+or\s+\S+$', '', t, flags=re.I).rstrip(' ,;')
+        t = re.sub(r'\s+or\s+\S+$', '', t, flags=re.I).rstrip(_TITLE_TRAIL_JUNK)
         t = _strip_dangling_end(t)
         if ',' in t:
             head, tail = t.rsplit(',', 1)
