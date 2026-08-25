@@ -1029,6 +1029,33 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
+        # ============ BLOG BOARD PUBLISH-NOW ============
+        # Drag to Publish this → on the site within minutes. Dark until
+        # BLOG_PUBLISH_NOW_ENABLED=1 (Gate 3). Call-time read, so a Render
+        # env flip takes effect on the next tick with no redeploy.
+        def _blog_publish_now_tick():
+            try:
+                import blog_publisher
+                if not blog_publisher.publish_now_enabled():
+                    return
+                result = blog_publisher.publish_waiting_board_cards()
+                status = (result or {}).get("status")
+                if status and status not in ("idle", "skipped"):
+                    print(f"[blog-publish-now] tick {status}: "
+                          f"{(result or {}).get('title') or (result or {}).get('error') or ''}")
+            except Exception as e:
+                print(f"[blog-publish-now] tick error: {e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_blog_publish_now_tick, 'blog_publish_now'),
+            trigger=IntervalTrigger(minutes=5),
+            id='blog_publish_now',
+            name='Blog board publish-now',
+            replace_existing=True
+        )
+        print("[Scheduler] Blog publish-now tick started (every 5 min, "
+              "dark until BLOG_PUBLISH_NOW_ENABLED=1)")
+
         # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
         # 20:00-20:29 user-local window gating, pilot allowlist, and the
         # sms_moments idempotency claim all live inside run_moment_tick.
@@ -26170,12 +26197,58 @@ def admin_blog_publish():
         if not execute:
             return blog_publisher.preview_publish(page_id), 200
         result = blog_publisher.publish_post(page_id, force=force)
-        status_code = 200 if result.get('status') == 'published' else 400
+        status_code = 200 if result.get('status') in ('published', 'committed_not_live') else 400
         return result, status_code
     except Exception as e:
         import traceback
         traceback.print_exc()
         return {'error': f'Publish failed: {e}'}, 500
+
+
+@app.route('/admin/blog/publish-now')
+def admin_blog_publish_now():
+    """
+    Drag-to-live: publish the first Publish this card, or a given page_id.
+
+    Default dry. Flag BLOG_PUBLISH_NOW_ENABLED gates the 5-minute tick,
+    not this endpoint — /admin can always dry-run.
+
+      ?key=...                         -> status (token set? flag on? waiting cards)
+      ?key=...&page_id=...             -> dry run that row
+      ?key=...&page_id=...&execute=1   -> publish that row (force stagger)
+      ?key=...&execute=1               -> publish the waiting Publish this card
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    page_id = (request.args.get('page_id') or '').strip()
+
+    try:
+        import blog_publisher
+        status = {
+            'github_token_set': blog_publisher.github_token_configured(),
+            'publish_now_enabled': blog_publisher.publish_now_enabled(),
+        }
+        if page_id and not execute:
+            preview = blog_publisher.preview_publish(page_id)
+            preview.update(status)
+            return preview, 200
+        if not execute:
+            return status, 200
+        if page_id:
+            result = blog_publisher.publish_post(page_id, force=True)
+        else:
+            result = blog_publisher.publish_waiting_board_cards()
+        result.update(status)
+        ok = result.get('status') in ('published', 'idle', 'skipped')
+        return result, (200 if ok else 400)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Publish-now failed: {e}'}, 500
 
 
 @app.route('/admin/blog/debug')
@@ -42717,6 +42790,14 @@ _KNOWN_FLAGS = (
     #     path once this has run two clean weeks, or keep as a never-send
     #     kill switch.
     ('CONTENT_ENGINE_ENABLED', 'killsw', None),
+    #   BLOG_PUBLISH_NOW_ENABLED — drag Publish this, the post is on the
+    #     site within minutes (GitHub commit + disk overlay, Live URL
+    #     written only after the overlay). Default OFF. 5-minute tick.
+    #     Weekly timer stays a nudge; daily board processor is the safety
+    #     net if a tick is missed. SUNSET: ON 2 clean weeks of drag-to-
+    #     live, then this is the only publish path, or keep as a never-on
+    #     kill switch. Gate 3 of the publish-means-publish card.
+    ('BLOG_PUBLISH_NOW_ENABLED', 'bool', None),
     #   CHECK_RUBRIC_ENABLED — the 2.0 check call returns named classes
     #     with per-class ACTIONS instead of one flat "flag" list where
     #     every finding meant hide. wrong_kid RELABELS (blank pill, row

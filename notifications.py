@@ -116,7 +116,34 @@ def _instagram_email_block(pick) -> list:
     return lines
 
 
-def send_alert_email(subject: str, body: str, recipient: str = None) -> None:
+def send_post_live_email(blog_title: str, live_url: str) -> None:
+    """Luckie voice. Sent once the post is actually on the site."""
+    subject = f"It's up: \"{blog_title}\""
+    text_body = (
+        f"It's up.\n\n"
+        f"\"{blog_title}\" is on the site now.\n\n"
+        f"{live_url}\n\n"
+        f"The board card has the live link, so it won't look like it's still waiting."
+    )
+    html_body = _plain_html(text_body)
+    send_email(_recipient(), subject, html_body, text_body=text_body)
+
+
+def send_schedule_nudge_email(titles: list, board_url: str) -> None:
+    """Weekly/midweek: pick one on the schedule column. Does not publish."""
+    if not titles:
+        return
+    listed = "\n".join(f"- {t}" for t in titles)
+    subject = "Pick one to put on the site this week"
+    text_body = (
+        f"Nothing is waiting in Publish this, so nothing went live on its own.\n\n"
+        f"These are in Publish on schedule:\n{listed}\n\n"
+        f"Drag one to Publish this when you want it up in minutes. "
+        f"Leave it there if this week is not the week.\n\n"
+        f"{board_url}"
+    )
+    html_body = _plain_html(text_body)
+    send_email(_recipient(), subject, html_body, text_body=text_body)
     """Generic founder-facing operations alert. Used by cron services
     (via the /admin/notify endpoint) to surface failures that need
     Alix's attention. Plain-text body, no marketing voice. The cron

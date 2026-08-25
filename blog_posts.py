@@ -439,14 +439,28 @@ BLOG_POSTS = [
 
 
 def get_all_posts():
-    """Return all blog posts, sorted by date descending."""
-    return sorted(BLOG_POSTS, key=lambda p: p["date"], reverse=True)
+    """Return all blog posts, sorted by date descending.
+
+    Copies the in-repo list so request handlers can stamp preview /
+    date_formatted without mutating BLOG_POSTS, then merges any
+    just-published overlay rows (see blog_live.py).
+    """
+    posts = [dict(p) for p in BLOG_POSTS]
+    try:
+        from blog_live import merge_overlay
+        posts = merge_overlay(posts)
+    except Exception as e:
+        print(f"[blog_posts] overlay merge skipped: {e}")
+    return sorted(posts, key=lambda p: p["date"], reverse=True)
 
 
 def get_post_by_slug(slug):
     """Return a single blog post by slug, or None."""
-    for post in BLOG_POSTS:
-        if post["slug"] == slug:
+    want = (slug or "").strip()
+    if not want:
+        return None
+    for post in get_all_posts():
+        if post.get("slug") == want:
             return post
     return None
 

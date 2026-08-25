@@ -164,12 +164,13 @@ Without `BLOG_DRAFTER_TRIGGER_URL` or `PUBLISH_REMINDER_TRIGGER_URL` set, the sc
 
 The pipeline cap is 20 pieces. Add new entries directly to the `Blog posts` Notion database (data source `308dc15b-bb54-4bfe-afd0-2800724e3c87`). Use the **Blog board** tab (same drag as Cursor Tasks).
 
-**Columns (left to right):** Ideas → Draft this → Needs my look → Publish this → Live → Parked.
+**Columns (left to right):** Ideas → Draft this → Needs my look → Publish this → Publish on schedule → Live → Parked.
 
 - **Ideas** — sitting. At most four cards, the ones closest to this week. We add timely ones when a season opens or a competitor moves. Only the screenshot-worthy lines (a sister would send it in the group text). Quiet logistics stay off this column; Sunday can still use them in a dead week. Drag one to Draft this to write it. Park one and a new one can fill the slot.
 - **Draft this** — we write that row (does not wait for Sunday).
 - **Needs my look** — draft is waiting for you.
-- **Publish this** — we commit it to main. Not on the site until the next batched ship. Leave at least 3 days between publishes.
+- **Publish this** — on the site within minutes (GitHub commit plus a disk overlay, so we do not wait for a full restart). The board card gets the live URL only after it is actually up.
+- **Publish on schedule** — Sunday / midweek nudge only. Nothing goes live until you drag it to Publish this.
 - Instructional cards named "How this board works" or "Drop a card here" are skipped.
 
 **Add a row:**
