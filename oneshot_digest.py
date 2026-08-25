@@ -3247,6 +3247,52 @@ def _leftover_chess_catalog_hit(title, description=None, children=None):
     return None
 
 
+_UPDATE_PERSON_ON_RE = re.compile(
+    r'^update\s+([A-Za-z][a-z]{3,})\s+on\b', re.I)
+_KEPT_POSTED_RE = re.compile(
+    r'\b(?:keep(?:t)?(?:\s+\w+){0,4}\s+posted|asked to be kept)\b',
+    re.I,
+)
+_KEEP_POSTED_ROLE_NAMES = frozenset({
+    'coach', 'teacher', 'nurse', 'doctor', 'school', 'office', 'camp',
+    'staff', 'parent', 'principal', 'counselor', 'director', 'emergency',
+    'contact', 'health', 'medical', 'form', 'portal', 'record', 'family',
+    'teacher', 'clinic',
+})
+
+
+def _keep_posted_fyi_hit(title, description=None, children=None):
+    """FYI to a named adult, not a kid to-do.
+
+    Frances 2026-08-25: 'Update Caroline on youth-group schedule' /
+    'She asked to be kept posted as his athletic schedule firms up.'
+    Caroline is not on the roster. A pickup choice sent to a named
+    person stays ('Let Justin Barilla know which pickup time').
+    'Update the school on pickup' stays. A title that names a roster
+    kid stays. Not a needle for Caroline.
+    """
+    t = (title or '').strip()
+    d = (description or '').strip()
+    if not t:
+        return None
+    if children and (
+            _title_names_roster_kid(t, children)
+            or _title_names_roster_kid(d, children)):
+        return None
+    if re.search(r'\b(?:rsvp|register|enroll|pay|form|packet|waiver)\b',
+                 t, re.I):
+        return None
+    if _KEPT_POSTED_RE.search(d) or _KEPT_POSTED_RE.search(t):
+        return 'keep-posted fyi'
+    m = _UPDATE_PERSON_ON_RE.search(t)
+    if not m:
+        return None
+    who = (m.group(1) or '').lower()
+    if who in _KEEP_POSTED_ROLE_NAMES:
+        return None
+    return 'keep-posted fyi'
+
+
 # Catalog SKUs, not homework. May hide a store-floor copy (same as a
 # past-season week). Rolling Mini/Family dumps stay store-protected.
 _LEFTOVER_CAMP_SKU_HITS = frozenset((
@@ -3269,6 +3315,7 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover summer session',
     'leftover arrival placeholder',
     'leftover tournament catalog',
+    'keep-posted fyi',
 ))
 
 
@@ -3383,6 +3430,8 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                            title, row.get('description'))
                        or _leftover_camp_dump_hit(title)
                        or _leftover_chess_catalog_hit(
+                           title, row.get('description'), children)
+                       or _keep_posted_fyi_hit(
                            title, row.get('description'), children)
                        or _leftover_past_close_hit(title, as_of)
                        or _past_season_camp_hit(title, as_of)
@@ -5032,6 +5081,8 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None,
         return True
     if _leftover_chess_catalog_hit(task, description, children):
         return True
+    if _keep_posted_fyi_hit(task, description, children):
+        return True
     if _leftover_optional_title_hit(task):
         return True
     if _arrival_placeholder_hit(task):
@@ -5085,6 +5136,9 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if _leftover_camp_dump_hit(title):
             continue
         if _leftover_chess_catalog_hit(
+                title, row.get('description'), children):
+            continue
+        if _keep_posted_fyi_hit(
                 title, row.get('description'), children):
             continue
         if _leftover_optional_title_hit(title):

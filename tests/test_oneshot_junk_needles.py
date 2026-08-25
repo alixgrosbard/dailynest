@@ -1255,3 +1255,74 @@ def test_seed_skips_prize_fund_tournament_keeps_named_kid_dates():
     assert not any('Albany Marriott' in (t or '') for t in titles)
     assert any('Bulldog Ball Club' in (t or '') for t in titles)
     assert any('NYC Return' in (t or '') for t in titles)
+
+
+def test_keep_posted_fyi_hides_pickup_choice_stays():
+    """Frances 2026-08-25: Update Caroline on the youth-group
+    schedule is an FYI to an adult, not a kid to-do. Samantha:
+    telling Justin which pickup time is homework. A roster kid
+    in the title stays. Updating the school stays."""
+    posted = ('She asked to be kept posted as his athletic '
+              'schedule firms up.')
+    parsed = {
+        'events': [
+            {'title': 'Update Caroline on youth-group schedule',
+             'date': '2026-09-16',
+             'description': posted,
+             'child': 'Anthony'},
+            {'title': "Let Justin Barilla know which pickup time "
+                      "you'll use for Addie",
+             'date': None,
+             'description': 'before 2:45, at 2:45, or after 2:45',
+             'child': 'Addie'},
+            {'title': 'Update the school on pickup',
+             'date': None},
+            {'title': 'Update Coach on practice time',
+             'date': None},
+            {'title': 'Update Anthony on youth-group schedule',
+             'date': '2026-09-16',
+             'description': posted},
+            {'title': 'Sarah arrives on the Jitney',
+             'date': '2026-08-29'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert 'Update Caroline on youth-group schedule' in titles
+    assert not any('Justin Barilla' in t for t in titles)
+    assert not any('the school' in t for t in titles)
+    assert not any('Coach' in t for t in titles)
+    assert not any('Update Anthony' in t for t in titles)
+    assert not any('Jitney' in t for t in titles)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][1])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][4])
+    assert oneshot_digest._conserve_is_catalog_noise(
+        'Update Caroline on youth-group schedule',
+        children=FRANCES_KIDS, description=posted)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        "Let Justin Barilla know which pickup time you'll use for Addie",
+        children=FRANCES_KIDS)
+
+
+def test_seed_skips_keep_posted_fyi_keeps_named_kid_dates():
+    parsed = {'events': [], 'coming_up': []}
+    open_events = [
+        {'title': 'Update Caroline on youth-group schedule',
+         'child_name': 'Anthony', 'start_time': '2026-09-16',
+         'description': 'She asked to be kept posted as his athletic '
+                        'schedule firms up.'},
+        {'title': 'Register Anthony for Bulldog Ball Club Fall '
+                  'Baseball Mini-Camp',
+         'child_name': 'Anthony', 'start_time': '2026-08-31'},
+    ]
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed, open_events, children=FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = [r.get('title') for r in (out.get('coming_up') or [])]
+    assert not any('Caroline' in (t or '') for t in titles)
+    assert any('Bulldog Ball Club' in (t or '') for t in titles)
+
