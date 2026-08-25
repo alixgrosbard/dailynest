@@ -933,16 +933,74 @@ _BLOB_TITLES = frozenset({
     'registration confirmation',
 })
 
+# Exact confirmation wrappers only. Promoting these must prefer the
+# sentence after leftover SignUpGenius / SportsEngine boilerplate
+# (semicolon / dash), or shorten chops the snack off and clears it.
+_CONFIRMATION_BLOB_TITLES = frozenset({
+    'sign up confirmation',
+    'signup confirmation',
+    'sign-up confirmation',
+    'registration confirmation',
+})
+
+_SIGNUP_LEFTOVER_RE = re.compile(
+    r'signupgenius|sportsengine|signed up via|'
+    r'this (?:email|message) confirms|'
+    r'thank you for sign(?:ing)?\s*up|'
+    r'you(?:\'|’)?re signed up|you are signed up|'
+    r'registration (?:is )?confirmed',
+    re.I,
+)
+
 
 def _strip_fwd_prefix(text):
     """Drop a leftover Fwd:/Re: on a headline. Does not invent words."""
     return _FWD_PREFIX_RE.sub('', (text or '').strip()).strip()
 
 
-def _is_blob_title(title):
+def _norm_blob_title(title):
     t = _strip_fwd_prefix(title)
-    t = re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
-    return t in _BLOB_TITLES
+    return re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
+
+
+def _is_blob_title(title):
+    return _norm_blob_title(title) in _BLOB_TITLES
+
+
+def _is_confirmation_blob_title(title):
+    return _norm_blob_title(title) in _CONFIRMATION_BLOB_TITLES
+
+
+def _looks_like_signup_leftover(text):
+    t = (text or '').strip()
+    if not t:
+        return False
+    if _is_blob_title(t):
+        return True
+    return bool(_SIGNUP_LEFTOVER_RE.search(t))
+
+
+def _confirmation_real_sentence(desc):
+    """Keep the half after leftover confirmation boilerplate.
+
+    SignUpGenius leftover; snack. Never invents words. Returns ''
+    when there is no leftover/real split, so the caller uses the
+    whole description.
+    """
+    raw = ' '.join((desc or '').split())
+    if not raw:
+        return ''
+    for sep in ('; ', ';', ' — ', ' – '):
+        i = raw.find(sep)
+        if i < 0:
+            continue
+        head = raw[:i].strip()
+        tail = raw[i + len(sep):].strip().lstrip(';').strip()
+        if len(tail.split()) < 3:
+            continue
+        if _looks_like_signup_leftover(head) and not _looks_like_signup_leftover(tail):
+            return tail
+    return ''
 
 
 def _promote_blob_title(title, description):
@@ -950,6 +1008,11 @@ def _promote_blob_title(title, description):
 
     Returns (title, description, changed). Description is cleared when
     it would repeat the new headline.
+
+    Confirmation wrappers: if the description is leftover boilerplate
+    then the real sentence (semicolon / dash), promote the real
+    sentence. Shorten-from-the-front would keep SignUpGenius and
+    drop the snack, then description-clearing would delete it.
     """
     if not _is_blob_title(title):
         return title, description, False
@@ -958,7 +1021,12 @@ def _promote_blob_title(title, description):
         return title, description, False
     if len(desc.split()) < 3:
         return title, description, False
-    new_title = _shorten_oneshot_line(desc)
+    source = desc
+    if _is_confirmation_blob_title(title):
+        real = _confirmation_real_sentence(desc)
+        if real:
+            source = real
+    new_title = _shorten_oneshot_line(source)
     if not new_title or _is_blob_title(new_title):
         return title, description, False
     new_desc = desc
@@ -1558,8 +1626,7 @@ def recover_rsvp_asks(parsed, emails, children):
         low = blob.lower()
         if any(n in low for n in JUNK_NEEDLES):
             continue
-        if adult_errands_floor_enabled() and any(
-                n in low for n in ADULT_ERRAND_NEEDLES):
+        if adult_errands_floor_enabled() and _adult_errand_hit(blob):
             continue
         if not _RSVP_WORD_RE.search(blob):
             continue
@@ -2896,13 +2963,58 @@ ADULT_ERRAND_NEEDLES = (
     'oil change',
 )
 
+# Airline itineraries and college-consulting webinars stole the inbox
+# 2026-08-24 (Josh: "United: Newark to Bozeman flights"; Heather:
+# "Empowerly Webinar"). Same floor, same kill switch. Not bare
+# "webinar" — schools and PTAs run real parent webinars.
+_AIRLINE_FLIGHT_RE = re.compile(
+    r'\b(?:united|delta|jetblue|southwest|'
+    r'alaska(?:\s+air(?:lines)?)?|'
+    r'american(?:\s+airlines)?|'
+    r'spirit(?:\s+airlines)?|'
+    r'frontier(?:\s+airlines)?|'
+    r'hawaiian(?:\s+airlines)?)\b'
+    r'.{0,80}\bflights?\b',
+    re.I | re.S,
+)
+_CITY_PAIR_FLIGHT_RE = re.compile(
+    r'\b[a-z]{3,} to [a-z]{3,} flights?\b',
+    re.I,
+)
+_FLIGHT_LABEL_RE = re.compile(r'\bflights?\s*:', re.I)
+_AIRPORT_HOP_RE = re.compile(r'\b[A-Z]{3}\s*(?:→|->)\s*[A-Za-z]')
+_COLLEGE_WEBINAR_RE = re.compile(
+    r'\bempowerly\b|'
+    r'\b(?:college|admissions?|internships?)\b.{0,48}\bwebinar\b|'
+    r'\bwebinar\b.{0,48}\b(?:college|admissions?|internships?)\b',
+    re.I | re.S,
+)
+
+
+def _adult_errand_hit(blob):
+    """Needle or itinerary/webinar regex. Returns the hit label or None."""
+    text = blob or ''
+    low = text.lower()
+    for n in ADULT_ERRAND_NEEDLES:
+        if n in low:
+            return n
+    if _AIRLINE_FLIGHT_RE.search(text):
+        return 'airline flight'
+    if _CITY_PAIR_FLIGHT_RE.search(low):
+        return 'city-to-city flight'
+    if _FLIGHT_LABEL_RE.search(text) or _AIRPORT_HOP_RE.search(text):
+        return 'flight itinerary'
+    if _COLLEGE_WEBINAR_RE.search(text):
+        return 'college webinar'
+    return None
+
 
 def adult_errands_floor_enabled():
     """ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON). Hide grown-up errands
-    (networking lunches, clothing-rental returns, car service) with
-    code, not Grok. Set 0 to restore the previous letter. SUNSET:
-    delete once a non-Grok checker is allowed to hide, or keep as a
-    kill switch."""
+    (networking lunches, clothing-rental returns, car service, airline
+    tickets, college-consulting webinars) with code, not Grok. Set 0
+    to restore the previous letter. SUNSET: delete once a non-Grok
+    checker is allowed to hide, or keep as a kill switch."""
     raw = (os.environ.get('ONESHOT_ADULT_ERRANDS_FLOOR') or '')
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
@@ -2931,8 +3043,8 @@ def adult_errand_findings(parsed, children=None):
             blob = ' '.join(
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'title', 'task')
-            ).lower()
-            hit = next((n for n in ADULT_ERRAND_NEEDLES if n in blob), None)
+            )
+            hit = _adult_errand_hit(blob)
             if not hit:
                 continue
             findings.append({
