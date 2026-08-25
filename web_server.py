@@ -42665,6 +42665,13 @@ _KNOWN_FLAGS = (
     #     previous letter. SUNSET: delete once a non-Grok checker is
     #     allowed to hide, or keep as a kill switch.
     ('ONESHOT_JUNK_NEEDLES_FLOOR', 'killsw', None),
+    #   ONESHOT_ADULT_ERRANDS_FLOOR — hide grown-up errands (networking
+    #     lunches, car service, airline tickets, college-consulting
+    #     webinars) with code, into the Hidden footer. Grok still
+    #     cannot hide. Unset = ON. Set 0 to restore the previous
+    #     letter. SUNSET: delete once a non-Grok checker is allowed
+    #     to hide, or keep as a kill switch.
+    ('ONESHOT_ADULT_ERRANDS_FLOOR', 'killsw', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
