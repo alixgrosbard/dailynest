@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 CALENDAR_EVENTS_SCOPE = 'https://www.googleapis.com/auth/calendar.events'
 
@@ -183,6 +183,6 @@ def send_guinea_pig_email(to_email, first_name='Alix', connect_url=CONNECT_URL,
     if not skip_idempotency:
         kwargs['idempotency_key'] = (
             f'calendar-connect-guinea-pig/{email}/'
-            f'{datetime.utcnow().strftime("%Y-%m-%d")}'
+            f'{datetime.now(timezone.utc).strftime("%Y-%m-%d")}'
         )
     return send(**kwargs)

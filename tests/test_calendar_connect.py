@@ -4,8 +4,19 @@ import re
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 import auth
 import calendar_connect as cc
+
+
+@pytest.fixture(autouse=True)
+def _session_cookie_reaches_the_next_request(app, monkeypatch):
+    """Production scopes the session cookie to `.dailynest.io`; the test
+    client talks to localhost. Same fixture as test_connect_choice_fork.
+    """
+    monkeypatch.setitem(app.config, 'SESSION_COOKIE_DOMAIN', None)
+    monkeypatch.setitem(app.config, 'SESSION_COOKIE_SECURE', False)
 
 
 class TestScopesStayGmailOnly(unittest.TestCase):
@@ -101,24 +112,23 @@ class TestGuineaPigEmail(unittest.TestCase):
         self.assertEqual(cc.first_name_from_user({}, fallback='Alix'), 'Alix')
 
 
-class TestPlaceTestEvent:
-    def test_places_all_day_tomorrow_on_primary(self):
-        class FakeClient:
-            def __init__(self, credentials, calendar_id='primary', timezone=None):
-                self.calendar_id = calendar_id
-                self.kwargs = None
+def test_places_all_day_tomorrow_on_primary():
+    class FakeClient:
+        def __init__(self, credentials, calendar_id='primary', timezone=None):
+            self.calendar_id = calendar_id
+            self.kwargs = None
 
-            def add_event(self, **kwargs):
-                self.kwargs = kwargs
-                return {'htmlLink': 'https://calendar.google.com/event/test'}
+        def add_event(self, **kwargs):
+            self.kwargs = kwargs
+            return {'htmlLink': 'https://calendar.google.com/event/test'}
 
-        fake = FakeClient(None)
-        with patch('calendar_client.CalendarClient', return_value=fake):
-            created = cc.place_guinea_pig_event(object(), timezone='UTC')
-        self.assertEqual(created['htmlLink'], 'https://calendar.google.com/event/test')
-        self.assertEqual(fake.kwargs['title'], cc.TEST_EVENT_TITLE)
-        self.assertTrue(fake.kwargs['all_day'])
-        self.assertRegex(fake.kwargs['start_time'], r'^\d{4}-\d{2}-\d{2}$')
+    fake = FakeClient(None)
+    with patch('calendar_client.CalendarClient', return_value=fake):
+        created = cc.place_guinea_pig_event(object(), timezone='UTC')
+    assert created['htmlLink'] == 'https://calendar.google.com/event/test'
+    assert fake.kwargs['title'] == cc.TEST_EVENT_TITLE
+    assert fake.kwargs['all_day'] is True
+    assert re.match(r'^\d{4}-\d{2}-\d{2}$', fake.kwargs['start_time'])
 
 
 def test_calendar_deny_does_not_hit_gmail_login_loop(client):
