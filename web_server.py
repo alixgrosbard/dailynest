@@ -727,6 +727,18 @@ def _release_expired_review_holds():
 
 
 def _start_scheduler():
+    # Test-environment kill switch (set in tests/conftest.py, same pattern
+    # as CODE_TEST_SENDS_DISABLED): the suite imports this module once, and
+    # without this gate the REAL APScheduler ticks for the whole run — the
+    # 1-minute send_hold_releaser dispatch thread lands inside any test
+    # that patches threading.Thread (polluting its capture list), and every
+    # interval job's `Database()` lands in whichever test's temp DB the
+    # conftest `app` fixture has patched in at that moment (cross-test row
+    # pollution). Never set in production.
+    _kill = (os.environ.get('SCHEDULER_DISABLED') or '').strip().lower()
+    if _kill in ('1', 'true', 'yes', 'on'):
+        print("[Scheduler] disabled via SCHEDULER_DISABLED")
+        return
     # Only start scheduler in the first worker (use a lock file)
     import fcntl
     lock_file = '/tmp/dailynest_scheduler.lock'
