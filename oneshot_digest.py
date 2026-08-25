@@ -773,14 +773,13 @@ Rules:
    Do not stamp one portal deadline onto every bullet in that email.
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
 3. "child" must be one of the registered names ({child_values}),
-   'Family' (applies to the whole household), or 'Unknown'. Name a kid
-   only when the email names them, or a stated grade or age fits exactly
-   one registered kid. Otherwise Unknown — blank is better than the
-   wrong name. A school- or synagogue-wide event, and a true household
-   task (handbook, volunteer shift, background check), is Family. Never
-   guess from the sender, a camp, or "this family usually." Adult
-   services, High Holidays, and congregation tickets stay Family or
-   skip — never the child whose nursery shares that building.
+   'Family' (whole household), or 'Unknown'. Name a kid only when the
+   email names them, or a stated grade or age fits exactly one
+   registered kid. Otherwise Unknown — blank beats the wrong name. A
+   school- or synagogue-wide event, and a true household task (handbook,
+   volunteer shift, background check), is Family. Never guess from the
+   sender, a camp, or "this family usually." Adult services, High
+   Holidays, and congregation tickets stay Family or skip.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer

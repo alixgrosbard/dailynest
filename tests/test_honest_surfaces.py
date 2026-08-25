@@ -86,8 +86,8 @@ def test_prompt_names_a_kid_only_when_the_email_does():
           'subject': 'Welcome', 'date': 'Mon, 24 Aug 2026 12:00:00 -0400',
           'body': 'Picnic is September 8.'}],
         '2026-08-25')
-    assert 'blank is better than the' in text
-    assert 'guess from the sender, a camp' in text
+    assert 'blank beats the wrong name' in text
+    assert 'this family usually' in text
 
 
 def test_claude_check_covers_courtney_when_flag_on(monkeypatch):
