@@ -119,6 +119,283 @@ def test_hidden_junk_does_not_eat_todo_cap():
     assert len(hidden) == 1
 
 
+AS_OF = '2026-08-24'
+
+
+def test_leftover_past_close_camp_register_is_hidden():
+    """Samantha 2026-08-24: Family Camp Week 3 closed 07/10/2026."""
+    parsed = {
+        'events': [
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+        ],
+        'action_items': [
+            {'task': 'Register for Family Camp Week 3 before '
+                     'registration closes 07/10/2026',
+             'deadline': '2026-07-10'},
+            {'task': 'Sign the field-trip form', 'deadline': '2026-08-25'},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF)
+    titles = {f['title'] for f in findings}
+    assert any('Family Camp Week 3' in t for t in titles)
+    assert 'Picture day' not in titles
+    assert 'Sign the field-trip form' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+
+
+def test_future_camp_close_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Shine Saturday camp before '
+                     'registration closes 08/29/2026',
+             'deadline': '2026-08-29'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_past_homework_without_camp_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Turn in the reading log before it closes 07/10/2026',
+             'deadline': '2026-07-10'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_end_of_summer_camp_without_close_date_stays():
+    parsed = {
+        'events': [
+            {'title': 'Harrison Rec End of Summer Baseball Camp',
+             'date': '2026-08-21'},
+        ],
+        'action_items': [],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_paperless_post_rsvp_is_not_a_past_close():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': "Open the Paperless Post invite and RSVP to "
+                     "Noah Kay's Bar Mitzvah",
+             'deadline': '2026-09-01'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_sports_physical_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Schedule free sports physical at Exer Urgent Care',
+             'deadline': None},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_future_priority_enrollment_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for HCDC Summer 2027 during priority '
+                     'enrollment for enrolled families',
+             'deadline': None},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_past_close_that_names_a_kid_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register Jack for Family Camp Week 3 before '
+                     'registration closes 07/10/2026',
+             'deadline': '2026-07-10'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_past_close_only_in_the_body_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Email the director about drop-off',
+             'deadline': '2026-08-28',
+             'description': 'Register for Family Camp Week 3 before '
+                            'registration closes 07/10/2026'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_store_floor_past_close_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Family Camp Week 3 before '
+                     'registration closes 07/10/2026',
+             'deadline': '2026-07-10',
+             '_from_store': True},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_past_close_without_as_of_is_a_no_op():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Family Camp Week 3 before '
+                     'registration closes 07/10/2026',
+             'deadline': '2026-07-10'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_leftover_past_close_respects_kill_switch(monkeypatch):
+    monkeypatch.setenv('ONESHOT_JUNK_NEEDLES_FLOOR', '0')
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Family Camp Week 3 before '
+                     'registration closes 07/10/2026',
+             'deadline': '2026-07-10'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, CHILDREN, as_of=AS_OF) == []
+
+
+def test_leftover_camp_dump_is_hidden():
+    """Jess 2026-08-24: leftover camp catalog as a to-do."""
+    parsed = {
+        'events': [
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+        ],
+        'action_items': [
+            {'task': 'Register for weekday Summer Camp / Mini Camp / '
+                     'Family Camp / CIT Camp 2026, rolling registration '
+                     'open through Sep 4',
+             'deadline': '2026-09-04'},
+            {'task': 'Register for Gobbler Games Lacrosse Tournament '
+                     'before divisions fill',
+             'deadline': None},
+            {'task': 'Sign the field-trip form', 'deadline': '2026-08-25'},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert any('rolling registration' in t for t in titles)
+    assert any('before divisions fill' in t for t in titles)
+    assert 'Picture day' not in titles
+    assert 'Sign the field-trip form' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 2
+
+
+def test_leftover_season_end_camp_listing_is_hidden():
+    """Samantha 2026-08-24: leftover Mini/Family/CIT season-end listing."""
+    parsed = {
+        'events': [
+            {'title': 'Summer Camp Season End (Mini Camp / Family Camp / '
+                      'Summer Camp / CIT / After-Camp)',
+             'date': '2026-08-31'},
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert any('Mini Camp / Family Camp' in t for t in titles)
+    assert 'Picture day' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+
+
+def test_leftover_camp_dump_that_names_a_kid_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register Jack for Mini Camp / Family Camp / CIT Camp, '
+                     'rolling registration open through Sep 4',
+             'deadline': '2026-09-04'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_mini_camp_only_in_the_body_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Email the director about Jack’s first-day drop-off',
+             'deadline': '2026-08-28',
+             'description': 'They also run Mini Camp / Family Camp '
+                            'with rolling registration.'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_store_floor_camp_dump_stays():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Mini Camp / Family Camp, rolling '
+                     'registration open through Sep 4',
+             'deadline': '2026-09-04',
+             '_from_store': True},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_paperless_post_rsvp_is_not_a_camp_dump():
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': "Open the Paperless Post invite and RSVP to "
+                     "Noah Kay's Bar Mitzvah",
+             'deadline': '2026-09-01'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_leftover_camp_dump_respects_kill_switch(monkeypatch):
+    monkeypatch.setenv('ONESHOT_JUNK_NEEDLES_FLOOR', '0')
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Register for Mini Camp / Family Camp, rolling '
+                     'registration open through Sep 4',
+             'deadline': '2026-09-04'},
+        ],
+    }
+    assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
 def test_if_interested_register_is_hidden():
     """Jess / Mary / Julie 2026-08-24: leftover camp signup as a to-do."""
     parsed = {

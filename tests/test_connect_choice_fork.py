@@ -633,7 +633,10 @@ class TestCopy:
         assert sentence in html
         # BEFORE the card, not a footnote after it. The card itself is entered
         # at Stripe, so the checkout form is the last thing on this side.
-        assert html.index(sentence) < html.index('billing/checkout')
+        # Measured against the LAST checkout form: the founder added a second
+        # CTA at the very top of the page (2026-08-03, "people are dropping
+        # off here"), so the first occurrence is above all copy by design.
+        assert html.index(sentence) < html.rindex('billing/checkout')
 
     def test_no_em_dashes_in_the_copy_we_write(self):
         """Checked against the copy constants and the template SOURCE, not the
