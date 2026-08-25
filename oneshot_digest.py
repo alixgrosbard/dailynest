@@ -1698,8 +1698,7 @@ def recover_rsvp_asks(parsed, emails, children):
         low = blob.lower()
         if any(n in low for n in JUNK_NEEDLES):
             continue
-        if adult_errands_floor_enabled() and any(
-                n in low for n in ADULT_ERRAND_NEEDLES):
+        if adult_errands_floor_enabled() and _adult_errand_hit(blob):
             continue
         if not _RSVP_WORD_RE.search(blob):
             continue
@@ -3036,12 +3035,58 @@ ADULT_ERRAND_NEEDLES = (
     'oil change',
 )
 
+# Airline itineraries and college-consulting webinars stole the inbox
+# 2026-08-24 (Josh: "United: Newark to Bozeman flights"; Heather:
+# "Empowerly Webinar"). Same floor, same kill switch. Not bare
+# "webinar" — schools and PTAs run real parent webinars.
+_AIRLINE_FLIGHT_RE = re.compile(
+    r'\b(?:united|delta|jetblue|southwest|'
+    r'alaska(?:\s+air(?:lines)?)?|'
+    r'american(?:\s+airlines)?|'
+    r'spirit(?:\s+airlines)?|'
+    r'frontier(?:\s+airlines)?|'
+    r'hawaiian(?:\s+airlines)?)\b'
+    r'.{0,80}\bflights?\b',
+    re.I | re.S,
+)
+_CITY_PAIR_FLIGHT_RE = re.compile(
+    r'\b[a-z]{3,} to [a-z]{3,} flights?\b',
+    re.I,
+)
+_FLIGHT_LABEL_RE = re.compile(r'\bflights?\s*:', re.I)
+_AIRPORT_HOP_RE = re.compile(r'\b[A-Z]{3}\s*(?:→|->)\s*[A-Za-z]')
+_COLLEGE_WEBINAR_RE = re.compile(
+    r'\bempowerly\b|'
+    r'\b(?:college|admissions?|internships?)\b.{0,48}\bwebinar\b|'
+    r'\bwebinar\b.{0,48}\b(?:college|admissions?|internships?)\b',
+    re.I | re.S,
+)
+
+
+def _adult_errand_hit(blob):
+    """Needle or itinerary/webinar regex. Returns the hit label or None."""
+    text = blob or ''
+    low = text.lower()
+    for n in ADULT_ERRAND_NEEDLES:
+        if n in low:
+            return n
+    if _AIRLINE_FLIGHT_RE.search(text):
+        return 'airline flight'
+    if _CITY_PAIR_FLIGHT_RE.search(low):
+        return 'city-to-city flight'
+    if _FLIGHT_LABEL_RE.search(text) or _AIRPORT_HOP_RE.search(text):
+        return 'flight itinerary'
+    if _COLLEGE_WEBINAR_RE.search(text):
+        return 'college webinar'
+    return None
+
+
 def adult_errands_floor_enabled():
     """ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON). Hide grown-up errands
-    (networking lunches, clothing-rental returns, car service) with
-    code, not Grok. Set 0 to restore the previous letter. SUNSET:
-    delete once a non-Grok checker is allowed to hide, or keep as a
-    kill switch."""
+    (networking lunches, clothing-rental returns, car service, airline
+    tickets, college-consulting webinars) with code, not Grok. Set 0
+    to restore the previous letter. SUNSET: delete once a non-Grok
+    checker is allowed to hide, or keep as a kill switch."""
     raw = (os.environ.get('ONESHOT_ADULT_ERRANDS_FLOOR') or '')
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
@@ -3070,8 +3115,8 @@ def adult_errand_findings(parsed, children=None):
             blob = ' '.join(
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'title', 'task')
-            ).lower()
-            hit = next((n for n in ADULT_ERRAND_NEEDLES if n in blob), None)
+            )
+            hit = _adult_errand_hit(blob)
             if not hit:
                 continue
             findings.append({
