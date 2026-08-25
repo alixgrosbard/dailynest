@@ -4234,6 +4234,14 @@ class DigestSender:
             return {'html': base_html, 'text': base_text,
                     'subject': base_subject, 'bytes': len(base_html or '')}
 
+        # FIRST_TWO_DIGESTS_AI_REVIEW: the checker could not run. Do not
+        # ship the unreviewed pile (no founder email with the letter —
+        # catch-up retries). dry_run already returned above.
+        if getattr(self, '_first_two_ai_block_send', False):
+            print(f"[first-two-ai] send skipped for user {self.user_id} "
+                  "— checker did not finish; job fails so catch-up retries")
+            return False
+
         # EMPTY FIRST BRIEFING (2026-08-01). A first digest with nothing in it
         # reads as a product that doesn't work, not as a school calendar that
         # hasn't started. It happened to the founder in July. When this is the

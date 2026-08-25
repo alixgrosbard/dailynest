@@ -388,16 +388,31 @@ def presend_review_model():
     return REVIEW_MODEL
 
 
-def should_run_pre_render_review(trigger_source) -> bool:
+def first_two_ai_review_enabled() -> bool:
+    """FIRST_TWO_DIGESTS_AI_REVIEW — smart checker on a family's first
+    two letters (and first two 2.0 mornings after a 1.0→2.0 move).
+    Alix is not in the loop. Default OFF; read at call time."""
+    try:
+        from first_two_ai import enabled as _ft_on
+        return bool(_ft_on())
+    except Exception:
+        return False
+
+
+def should_run_pre_render_review(trigger_source, first_two=False) -> bool:
     """The main.py pre-render review+autofix predicate, in one place so the
     gating logic is testable: the send is a FIRST digest (trigger_source ==
     FIRST_DIGEST_SENTINEL) OR AI_REVIEW_ALL_DIGESTS_ENABLED is on, AND both
     FIRST_DIGEST_AI_REVIEW_ENABLED and FIRST_DIGEST_AI_AUTOFIX_ENABLED are
-    on. All three flags read at call time."""
-    return ((trigger_source == FIRST_DIGEST_SENTINEL
+    on. FIRST_TWO_DIGESTS_AI_REVIEW is a SINGLE flip: when that flag is on
+    AND this send is in first-two scope, the same look-and-fix runs even
+    if the two first-digest flags are dark. All flags read at call time."""
+    if ((trigger_source == FIRST_DIGEST_SENTINEL
              or ai_review_all_digests_enabled())
             and first_digest_ai_review_enabled()
-            and first_digest_ai_autofix_enabled())
+            and first_digest_ai_autofix_enabled()):
+        return True
+    return bool(first_two) and first_two_ai_review_enabled()
 
 
 def _apply_brownout_floor(db, user_id, user_email, parsed_data):
@@ -1324,11 +1339,14 @@ def apply_first_digest_fixes(db, user_id, findings, verdicts, parsed_data,
 
 
 def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
-                                         email_count, user_email=''):
+                                         email_count, user_email='',
+                                         fail_closed=False):
     """PRE-RENDER first-digest AI review + auto-fix. Called by
     main.run_digest_for_user ONLY when BOTH FIRST_DIGEST_AI_REVIEW_ENABLED
     and FIRST_DIGEST_AI_AUTOFIX_ENABLED are on AND this send carries the
-    first-digest sentinel. Steps, all fail-open:
+    first-digest sentinel, OR when FIRST_TWO_DIGESTS_AI_REVIEW is on for
+    an in-scope first-two send (fail_closed=True). Steps, all fail-open
+    unless fail_closed:
 
       1. render-only preview via the sender's documented dry-run path (no
          send, no digest_history write) — the model reviews what the
@@ -1353,6 +1371,9 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         if not text:
             print('[first-digest-ai] empty preview text — skipping '
                   'pre-render review')
+            if fail_closed:
+                import first_two_ai as _fta
+                _fta.mark_block_send(sender, db, user_id, user_email)
             return
         children = []
         try:
@@ -1363,6 +1384,9 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         if client is None:
             print('[first-digest-ai] no API key / client — skipping '
                   'pre-render review')
+            if fail_closed:
+                import first_two_ai as _fta
+                _fta.mark_block_send(sender, db, user_id, user_email)
             return
         from datetime import datetime as _fd_dt
         from digest_spotcheck import review_first_digest
@@ -1392,9 +1416,13 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         # parse_failed added 2026-08-17: an unreadable or truncated reply is
         # the same outage shape — the verdict never reached us — and prod hit
         # it daily (JSON cut mid-array) with NO fallback floor.
-        if ((usage.get('call_failed') or usage.get('parse_failed'))
-                and first_digest_brownout_floor_enabled()):
-            _apply_brownout_floor(db, user_id, user_email, parsed_data)
+        if usage.get('call_failed') or usage.get('parse_failed'):
+            if fail_closed:
+                import first_two_ai as _fta
+                _fta.mark_block_send(sender, db, user_id, user_email)
+                return
+            if first_digest_brownout_floor_enabled():
+                _apply_brownout_floor(db, user_id, user_email, parsed_data)
         applied, leftover = apply_first_digest_fixes(
             db, user_id, findings, verdicts, parsed_data,
             children=children, user_email=user_email)
@@ -1474,6 +1502,12 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
         # field whose emptiness looked like "clean".
         _park_leftovers = [f for f in leftover
                            if _leftover_parks_for_review(f)]
+        if _review_readable and fail_closed:
+            try:
+                import first_two_ai as _fta
+                _fta.log_event(db, user_id, user_email, 'reviewed')
+            except Exception:
+                pass
         if _review_readable and _stash_ok and not _park_leftovers:
             try:
                 sender._presend_ai_review_completed = True
@@ -1496,6 +1530,12 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
                   'sending anyway (waiting room is cut)')
     except Exception as e:
         print(f'[first-digest-ai] pre-render review failed open: {e}')
+        if fail_closed:
+            try:
+                import first_two_ai as _fta
+                _fta.mark_block_send(sender, db, user_id, user_email)
+            except Exception:
+                pass
 
 
 def digests_paused() -> bool:
@@ -2386,8 +2426,10 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                     findings.extend(check_first_digest_ai_review(
                         db, user_id, _fd_text, _fd_children,
                         user_email=user_email, parsed_data=parsed_data))
-            elif skip_manual_review_park(user_email):
-                # NON-first sends (AI_REVIEW_REPLACES_HOLD, or 2.0 live):
+            elif (skip_manual_review_park(user_email)
+                    or presend_ai_leftovers is not None):
+                # NON-first sends (AI_REVIEW_REPLACES_HOLD, or 2.0 live),
+                # PLUS a first-two AI pass that already ran look-and-fix:
                 # consume leftover findings quietly. Nobody works a
                 # leftover hold. Consume-only — NO model call. This
                 # run's leftovers ride the sender object (preferred

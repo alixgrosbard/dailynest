@@ -42525,6 +42525,16 @@ _KNOWN_FLAGS = (
     #     ships and the review is part of the single generation pass.
     ('AI_REVIEW_ALL_DIGESTS_ENABLED', 'bool',
      'FIRST_DIGEST_AI_AUTOFIX_ENABLED'),
+    #   FIRST_TWO_DIGESTS_AI_REVIEW — founder 2026-08-25 (after cutting
+    #     human holds): a smart checker reads a family's first two
+    #     letters and the first two 2.0 mornings after a 1.0→2.0 move.
+    #     Uses the existing look-and-fix (PRESEND_REVIEW_MODEL). Alix
+    #     does not get the letter. Scoreboard counts only. If the
+    #     checker cannot run, the letter does not ship as a dump —
+    #     catch-up retries. Default OFF. Not chained (single flip).
+    #     SUNSET: retire once ON two clean weeks with no first-letter
+    #     dump cancels.
+    ('FIRST_TWO_DIGESTS_AI_REVIEW', 'bool', None),
     #   AI_REVIEW_REPLACES_HOLD — founder 2026-08-16 ("I don't review.
     #     Cut holds from the process."). LOOK AND FIX: numbered
     #     inventory so hide #7 takes out a twin or a fake to-do
