@@ -3293,6 +3293,43 @@ def _keep_posted_fyi_hit(title, description=None, children=None):
     return 'keep-posted fyi'
 
 
+_LICE_WORD_RE = re.compile(r'\b(?:head\s+)?lice\b', re.I)
+_LICE_WATCH_RE = re.compile(
+    r'\bperiodically\b|'
+    r'\bover the next\b|'
+    r'\bcheck hair and scalp\b|'
+    r'\binspect (?:your )?child\b|'
+    r'\bwatch for (?:head )?lice\b',
+    re.I,
+)
+_LICE_HOMEWORK_RE = re.compile(
+    r'\b(?:fees?|pay|paid|form|consent|packet|due|invoice)\b',
+    re.I,
+)
+
+
+def _periodic_lice_watch_hit(title, description=None):
+    """Nurse FYI to watch for lice, not a lice-check fee.
+
+    Samantha 2026-08-25: 'Check hair and scalp periodically over the
+    next 1–2 weeks for head lice' sat on Addie's letter. Jordan's
+    '$35 lice check fee' / 'pay lice and field-trip fees' stays —
+    that is homework. A lice-check appointment stays. Not a needle
+    for lice.
+    """
+    t = (title or '').strip()
+    if not t:
+        return None
+    blob = '%s %s' % (t, (description or '').strip())
+    if not _LICE_WORD_RE.search(blob):
+        return None
+    if _LICE_HOMEWORK_RE.search(blob):
+        return None
+    if not _LICE_WATCH_RE.search(blob):
+        return None
+    return 'periodic lice watch'
+
+
 # Catalog SKUs, not homework. May hide a store-floor copy (same as a
 # past-season week). Rolling Mini/Family dumps stay store-protected.
 _LEFTOVER_CAMP_SKU_HITS = frozenset((
@@ -3316,6 +3353,7 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover arrival placeholder',
     'leftover tournament catalog',
     'keep-posted fyi',
+    'periodic lice watch',
 ))
 
 
@@ -3433,6 +3471,8 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                            title, row.get('description'), children)
                        or _keep_posted_fyi_hit(
                            title, row.get('description'), children)
+                       or _periodic_lice_watch_hit(
+                           title, row.get('description'))
                        or _leftover_past_close_hit(title, as_of)
                        or _past_season_camp_hit(title, as_of)
                        or _broken_html_title_hit(title))
@@ -5083,6 +5123,8 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None,
         return True
     if _keep_posted_fyi_hit(task, description, children):
         return True
+    if _periodic_lice_watch_hit(task, description):
+        return True
     if _leftover_optional_title_hit(task):
         return True
     if _arrival_placeholder_hit(task):
@@ -5140,6 +5182,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             continue
         if _keep_posted_fyi_hit(
                 title, row.get('description'), children):
+            continue
+        if _periodic_lice_watch_hit(title, row.get('description')):
             continue
         if _leftover_optional_title_hit(title):
             continue

@@ -1326,3 +1326,72 @@ def test_seed_skips_keep_posted_fyi_keeps_named_kid_dates():
     assert not any('Caroline' in (t or '') for t in titles)
     assert any('Bulldog Ball Club' in (t or '') for t in titles)
 
+
+def test_periodic_lice_watch_hides_lice_check_fee_stays():
+    """Samantha 2026-08-25: periodic hair-and-scalp lice watch is a
+    nurse FYI. Jordan's $35 lice-check fee and pay-lice-and-field-trip
+    fees stay. A vaccine clinic stays. Not a needle for lice."""
+    watch = ('Check hair and scalp periodically over the next 1–2 '
+             'weeks for head lice')
+    kids = [{'name': 'Addie'}, {'name': 'Benny'}, {'name': 'Mason'}]
+    parsed = {
+        'events': [
+            {'title': watch,
+             'date': None,
+             'child': 'Addie'},
+            {'title': 'Order PS 267 school supplies and pay lice and '
+                      'field-trip fees',
+             'date': None,
+             'description': '$35 lice check at ps267pta.org/packet/15043',
+             'child': 'Mason'},
+            {'title': 'PS 267: school supplies, lice check fee, and '
+                      'field trip costs due',
+             'date': None,
+             'child': 'Mason'},
+            {'title': 'Weekly vaccine clinic on 5th Avenue',
+             'date': None,
+             'child': 'Addie'},
+            {'title': 'Sarah arrives on the Jitney',
+             'date': '2026-08-29'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, kids, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert watch in titles
+    assert not any('lice check fee' in t for t in titles)
+    assert not any('pay lice' in t for t in titles)
+    assert not any('vaccine clinic' in t for t in titles)
+    assert not any('Jitney' in t for t in titles)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][1])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][2])
+    assert oneshot_digest._conserve_is_catalog_noise(watch, children=kids)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'PS 267: school supplies, lice check fee, and field trip costs due',
+        children=kids)
+
+
+def test_seed_skips_periodic_lice_watch_keeps_named_kid_dates():
+    watch = ('Check hair and scalp periodically over the next 1–2 '
+             'weeks for head lice')
+    parsed = {'events': [], 'coming_up': []}
+    open_events = [
+        {'title': watch,
+         'child_name': 'Addie', 'start_time': '2026-09-04'},
+        {'title': 'Register Anthony for Bulldog Ball Club Fall '
+                  'Baseball Mini-Camp',
+         'child_name': 'Anthony', 'start_time': '2026-08-31'},
+    ]
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed, open_events,
+        children=FRANCES_KIDS + [{'name': 'Addie'}],
+        as_of=FRANCES_AS_OF)
+    titles = [r.get('title') for r in (out.get('coming_up') or [])]
+    assert not any('head lice' in (t or '') for t in titles)
+    assert any('Bulldog Ball Club' in (t or '') for t in titles)
+
+
