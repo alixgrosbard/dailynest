@@ -33039,7 +33039,28 @@ def admin_clue_cleanup():
                 'child_name': row.get('cur') or '',
                 'child': row.get('cur') or '',
             }
-            src = _clue.apply_to_item(it, children, first_names=first_names)
+            # Catalog first: it is the explicit founder-read list (raebo,
+            # NORY, Morgan Stanley...), and the generic clue door can now
+            # BLANK a wrongly-labeled catalog row (no unique clue), which
+            # used to swallow the row before the hide was ever considered —
+            # a bar-and-grill ad stayed in the letter with an empty pill
+            # instead of moving to the Hidden footer.
+            hide_why = _clue.catalog_hide_reason(
+                email, label, row.get('cur') or '')
+            src = None
+            if not hide_why:
+                src = _clue.apply_to_item(
+                    it, children, first_names=first_names)
+                if src == 'blank':
+                    # The drawer does three things only: positive
+                    # reattribution on a unique clue, the catalog hides,
+                    # and the GYFL unlabel. A door-blank ("no unique clue")
+                    # is a parse-time behavior, not a retro sweep — applied
+                    # here it stripped the label off correctly-labeled
+                    # stored rows ("Magnus Health physical for Edward" on
+                    # Eddie, whose formal name the roster matcher cannot
+                    # see).
+                    src = None
             if src:
                 new_kid = it.get('child_name') or it.get('child')
                 entry = {
@@ -33065,7 +33086,6 @@ def admin_clue_cleanup():
                     except Exception as e:  # noqa: BLE001
                         entry['error'] = str(e)
                 continue
-            hide_why = _clue.catalog_hide_reason(email, label, row.get('cur') or '')
             if hide_why == 'unlabel':
                 entry = {
                     'kind': kind, 'id': row['sid'], 'title': label[:160],
