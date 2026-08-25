@@ -988,8 +988,12 @@ _LEFTOVER_PRODUCT_PREFIX_RE = re.compile(
 )
 _LEADING_LEFTOVER_PUNCT_RE = re.compile(r'^[\s.,;:–—\-]+')
 _TRAILING_LEFTOVER_PUNCT_RE = re.compile(r'[\s.,;:–—\-]+$')
-# Peeled leftover glue, not a duty ("via SignUpGenius" / "for the slot").
-_LEFTOVER_GLUE_RE = re.compile(r'^(?:via|for (?:the|your|this))\b', re.I)
+# Peeled leftover glue only: "via SignUpGenius" / "for the slot".
+# A real duty can start with "for the …" ("for the 8U snack duty").
+_LEFTOVER_GLUE_RE = re.compile(
+    r'^(?:via\b|for (?:the|your|this)(?: volunteer)? slot\b)',
+    re.I,
+)
 
 
 def _strip_leading_leftover_punct(text):

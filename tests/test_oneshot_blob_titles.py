@@ -234,6 +234,34 @@ def test_youre_signed_up_signupgenius_peels_or_cannot_lead():
         assert ds._subject_lead_blocked(title, {'description': desc}) is True
 
 
+def test_thank_you_peel_keeps_for_the_snack_duty():
+    """Bugbot: leftover glue treated any remainder starting with
+    'for the' / 'for your' as non-duty, so the snack never became
+    the headline. Keep the real duty. Never hide.
+    """
+    desc = (
+        'Thank you for signing up for the 8U Green halftime snack duty.'
+    )
+    title, _, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    assert changed is True
+    assert 'snack' in title.lower()
+    assert 'sign up confirmation' not in title.lower()
+    assert not title.lstrip().startswith('.')
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+
+    yours = (
+        'Thank you for signing up for your snack slot this Sunday.'
+    )
+    title2, _, changed2 = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', yours)
+    assert changed2 is True
+    assert 'snack' in title2.lower()
+    assert 'sign up confirmation' not in title2.lower()
+
+
 def test_thank_you_leftover_only_cannot_lead_inbox():
     desc = 'Thank you for signing up via SignUpGenius for the volunteer slot.'
     title, _, changed = oneshot_digest._promote_blob_title(
