@@ -4,7 +4,12 @@ import re
 import shutil
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, date as _date, timedelta as _timedelta
+
+
+def _future_date(days=3):
+    """A run-time future ISO day, so render fixtures never rot (M3)."""
+    return (_date.today() + _timedelta(days=days)).isoformat()
 from unittest.mock import MagicMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -398,7 +403,10 @@ def test_parse_clock_and_stamp_onto_date():
 
 
 def test_oneshot_time_field_renders_product_dot_time():
-    """2.0 stores 6:00 PM in `time`. The product title is Title · 6 pm."""
+    """2.0 stores 6:00 PM in `time`. The product title is Title · 6 pm.
+    The event date is computed at run time — a pinned '2026-08-20' went
+    stale on 2026-08-21 and the row stopped rendering at all (M3, the
+    time-bomb fixture class)."""
     d = tempfile.mkdtemp()
     try:
         db = Database(db_path=os.path.join(d, 'clock.db'))
@@ -407,7 +415,7 @@ def test_oneshot_time_field_renders_product_dot_time():
             'summary': '',
             'events': [{
                 'title': '5th Grade Parent Orientation',
-                'date': '2026-08-20',
+                'date': _future_date(3),
                 'time': '6:00 PM',
                 'child': 'Zoe',
                 'description': 'Kelly MacLachlan.',
@@ -505,7 +513,7 @@ def test_short_title_keeps_inline_dot_time():
             'summary': '',
             'events': [{
                 'title': 'Swim',
-                'date': '2026-08-20',
+                'date': _future_date(3),
                 'time': '6:00 PM',
                 'child': 'Zoe',
             }],
