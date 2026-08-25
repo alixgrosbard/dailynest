@@ -2782,6 +2782,117 @@ def exact_duplicate_findings(parsed):
     return findings
 
 
+# "Session 13" / "Week 4" marker + whether the row is about that
+# session STARTING or ENDING. Two same-day rows with the same marker and
+# the same polarity are the same camp day, whatever the wording.
+_SESSION_MARKER_RE = re.compile(r'\b(session|week)\s+(\d{1,2})\b',
+                                re.IGNORECASE)
+_SESSION_END_RE = re.compile(r'\bend(?:s|ing)?\b', re.IGNORECASE)
+_SESSION_START_RE = re.compile(r'\b(?:start(?:s|ing)?|begin(?:s|ning)?|'
+                               r'first day)\b', re.IGNORECASE)
+
+
+def session_twin_fold_enabled():
+    """ONESHOT_SESSION_TWIN_FOLD (unset = ON). Fold two same-day rows
+    that carry the same session/week number and both mark its start (or
+    both its end) — the same camp day written twice in different words.
+    Set 0 to restore the previous letter. SUNSET: delete once the
+    general wording-twin fold can bridge generic-vs-named kid labels, or
+    keep as a kill switch."""
+    raw = (os.environ.get('ONESHOT_SESSION_TWIN_FOLD') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _session_kid_set(child):
+    """Named-kid first names off a label; empty set for generic labels
+    (Family / Unknown / blank / Both)."""
+    out = set()
+    for piece in re.split(r'[,&/]|\band\b', str(child or '').lower()):
+        first = (piece.strip().split() or [''])[0]
+        if first and first not in _GHOST_GENERIC and len(first) >= 2:
+            out.add(first)
+    return out
+
+
+def session_marker_twin_findings(parsed):
+    """Heather's live letter 2026-08-24 showed the same Friday twice:
+    "Future Stars Southampton: Session 13 ends" and "Session 13 /
+    Basketball Camp (Charles) & Multi Sports Camp (Luca) ends", both
+    Aug 28. The wording-twin fold missed them — one row was labeled
+    Family and the other with kids (different buckets), and the titles
+    share only "Session 13 ends".
+
+    Here the identity IS the marker: same session/week number, same
+    start-or-end polarity, same day. Kid labels must be COMPATIBLE
+    (generic matches anything; a named set matches its subset) — two
+    disjoint single-kid rows stay, same as the Carter-vs-Quinn rule.
+    The most informative row survives (store-floor first, then longest
+    description, then longest title); the twin routes to the Hidden
+    footer, one tap back. Off = no findings.
+    """
+    if not session_twin_fold_enabled():
+        return []
+    findings = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        rows = (parsed or {}).get(key) or []
+        groups = {}
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict) or _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            m = _SESSION_MARKER_RE.search(title)
+            if not m:
+                continue
+            is_end = bool(_SESSION_END_RE.search(title))
+            is_start = bool(_SESSION_START_RE.search(title))
+            if is_end == is_start:
+                # Neither ("Session 13 photos posted") or both — no
+                # confident polarity, so no confident identity.
+                continue
+            day = str(row.get(date_key) or '')[:10]
+            if not day:
+                continue
+            group_key = (m.group(1).lower(), int(m.group(2)),
+                         'end' if is_end else 'start', day)
+            groups.setdefault(group_key, []).append((idx, row, title))
+        for _ident, members in groups.items():
+            if len(members) < 2:
+                continue
+            scored = sorted(
+                members,
+                key=lambda mem: (
+                    1 if _is_store_floor(mem[1]) else 0,
+                    len((mem[1].get('description') or '').strip()),
+                    len(mem[2]),
+                ),
+                reverse=True)
+            survivor = scored[0]
+            surv_kids = _session_kid_set(survivor[1].get('child'))
+            for idx, row, title in members:
+                if idx == survivor[0] or _is_store_floor(row):
+                    continue
+                kids = _session_kid_set(row.get('child'))
+                if kids and surv_kids and not (
+                        kids <= surv_kids or surv_kids <= kids):
+                    # Disjoint named kids: two real rows (Carter vs
+                    # Quinn), not a twin.
+                    continue
+                findings.append({
+                    'kind': kind,
+                    'idx': idx,
+                    'title': title,
+                    'cls': 'exact_duplicate',
+                    'action': 'fold',
+                    'severity': 'fixable',
+                    'reason': 'same session marker, polarity, and day '
+                              'as another row',
+                    'keep': survivor[2],
+                })
+    return findings
+
+
 def cross_shape_twins_enabled():
     """ONESHOT_CROSS_SHAPE_TWINS (unset = ON). Fold same-day, same-kid
     twins the shape-blind folds cannot see: an event and an action with
@@ -4458,6 +4569,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
+            _detected += session_marker_twin_findings(parsed)
+
             _detected += cross_shape_twin_findings(parsed)
             if _detected:
                 _dcounts = {}
