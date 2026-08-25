@@ -26,7 +26,7 @@ These tests prove:
      rows may already be trimmed by pre-existing, unrelated section caps —
      that trimming is identical on both sides of the flag; nothing about
      this change alters WHAT renders, only how many bytes it costs.)
-  4. A realistic high-volume (3-kid, 45-item) household digest that lands
+  4. A realistic high-volume (3-kid, 42-item) household digest that lands
      over CLIP_HTML_WARN_BYTES with the flag off lands back under it with
      the flag on.
 """
@@ -40,12 +40,44 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+import contextlib
+
 from database import Database
 from digest_qa_checks import CLIP_HTML_WARN_BYTES
 from digest_sender import (
     DigestSender, _dn_link_css_rules, _dn_style_attr, _DN_LINK_CLASSES,
     _DN_LINK_STYLES,
 )
+
+
+@contextlib.contextmanager
+def _incident_era_budget(budget=95_000):
+    """Pin the soft-trim budget to the value the clip incident happened
+    under. The live constants have since TIGHTENED (FINAL_BYTE_BUDGET is
+    derived from measured Gmail clip math and now sits BELOW
+    CLIP_HTML_WARN_BYTES), so on today's numbers the trim ladder fires
+    first and eats the fixture's far-future rows before the size
+    comparison these tests exist for can happen. The flag's property under
+    test — same content, fewer bytes per row — is independent of where the
+    trim budget sits, so restoring the incident-era budget keeps the
+    comparison meaningful without weakening the shipped constants.
+
+    Patches the CLASS attributes (DigestSender.FINAL_BYTE_BUDGET /
+    .HARD_FIT_CEILING): they were bound from the digest_qa_checks constants
+    at class-definition time, so patching the module-level import aliases
+    would never reach a render. The hard-fit re-render (added after the
+    incident) strips the very affordance links whose byte cost this flag
+    exists to measure, so it too is parked out of the way — at incident
+    time it did not exist."""
+    saved_budget = DigestSender.FINAL_BYTE_BUDGET
+    saved_ceiling = DigestSender.HARD_FIT_CEILING
+    DigestSender.FINAL_BYTE_BUDGET = budget
+    DigestSender.HARD_FIT_CEILING = max(budget * 2, 200_000)
+    try:
+        yield
+    finally:
+        DigestSender.FINAL_BYTE_BUDGET = saved_budget
+        DigestSender.HARD_FIT_CEILING = saved_ceiling
 
 
 def _sender_with_db(tmp):
@@ -219,12 +251,18 @@ _ACTIVITIES = [
 _KIDS = ['Emma', 'Noah', 'Ava']
 
 
-def _high_volume_parsed(s, n_event_days=11, n_action_days=7):
+def _high_volume_parsed(s, n_event_days=8, n_action_days=6):
     """A 3-kid household (laurajill.altman's actual shape), one event and
-    one to-do per kid per day — 27 events + 18 actions, 45 real items.
+    one to-do per kid per day — 24 events + 18 actions, 42 real items.
     Every (kid, date) pair is unique so the digest's own same-day-same-kid
     dedup never collapses a row (that would be a content change, which
-    this fixture must not exercise)."""
+    this fixture must not exercise).
+
+    Sized against the LIVE clip-warn line (74,200 as of the 2026-08
+    tightening from the original 78,000): the OFF render must exceed it
+    and the ON render must clear it, so the fixture sits in the window
+    where the flag's ~6KB saving is exactly the difference between
+    clipping and not."""
     today = s._v2_now_local()
     events, idx = [], 0
     for day in range(n_event_days):
@@ -266,7 +304,8 @@ def test_high_volume_household_over_clip_threshold_with_flag_off():
     tmp = tempfile.mkdtemp()
     try:
         s = _sender_with_db(tmp)
-        html = s._generate_html_v2(_high_volume_parsed(s), email_count=45)
+        with _incident_era_budget():
+            html = s._generate_html_v2(_high_volume_parsed(s), email_count=45)
         size = len(html.encode('utf-8'))
         assert size > CLIP_HTML_WARN_BYTES, (
             f'fixture too small to reproduce the clip incident ({size} '
@@ -281,7 +320,7 @@ def test_high_volume_household_over_clip_threshold_with_flag_off():
 
 
 def test_high_volume_household_clears_clip_threshold_with_flag_on():
-    """The fix: the identical 45-item household digest, same content, same
+    """The fix: the identical 42-item household digest, same content, same
     order, same grouping -- just fewer bytes per row -- lands back under
     Gmail's clip-safety margin."""
     tmp = tempfile.mkdtemp()
@@ -289,16 +328,17 @@ def test_high_volume_household_clears_clip_threshold_with_flag_on():
         s = _sender_with_db(tmp)
         parsed = _high_volume_parsed(s)
 
-        os.environ.pop('DIGEST_CSS_CLASS_LINKS_ENABLED', None)
-        html_off = s._generate_html_v2(parsed, email_count=45)
-        size_off = len(html_off.encode('utf-8'))
-
-        os.environ['DIGEST_CSS_CLASS_LINKS_ENABLED'] = '1'
-        try:
-            html_on = s._generate_html_v2(parsed, email_count=45)
-        finally:
+        with _incident_era_budget():
             os.environ.pop('DIGEST_CSS_CLASS_LINKS_ENABLED', None)
-        size_on = len(html_on.encode('utf-8'))
+            html_off = s._generate_html_v2(parsed, email_count=45)
+            size_off = len(html_off.encode('utf-8'))
+
+            os.environ['DIGEST_CSS_CLASS_LINKS_ENABLED'] = '1'
+            try:
+                html_on = s._generate_html_v2(parsed, email_count=45)
+            finally:
+                os.environ.pop('DIGEST_CSS_CLASS_LINKS_ENABLED', None)
+            size_on = len(html_on.encode('utf-8'))
 
         print(f'\n[bytes] OFF={size_off} ON={size_on} '
               f'saved={size_off - size_on} '
@@ -329,12 +369,13 @@ def test_high_volume_fixture_items_are_not_dedup_collapsed():
     try:
         s = _sender_with_db(tmp)
         parsed = _high_volume_parsed(s)
-        html = s._generate_html_v2(parsed, email_count=45)
+        with _incident_era_budget():
+            html = s._generate_html_v2(parsed, email_count=45)
         text = _visible_text(html)
-        events_present = sum(1 for i in range(27) if f'#{i}' in text)
+        events_present = sum(1 for i in range(24) if f'#{i}' in text)
         actions_present = sum(1 for i in range(18) if f'item #{i}' in text)
-        assert events_present >= 25, (
-            f'only {events_present}/27 events rendered -- dedup may have '
+        assert events_present >= 22, (
+            f'only {events_present}/24 events rendered -- dedup may have '
             f'collapsed the fixture')
         assert actions_present >= 16, (
             f'only {actions_present}/18 actions rendered -- dedup may have '

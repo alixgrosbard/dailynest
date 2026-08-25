@@ -4234,15 +4234,19 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if (_safe or _report) and client is not None:
                 # Grok wrote this letter. Run the same check. SAFE_ACT lets
                 # it FIX (relabel / undate / fold) and never HIDE. REPORT
-                # ONLY records and changes nothing. SAFE_ACT wins if both.
+                # ONLY records and changes nothing. REPORT ONLY wins if
+                # both: safe-act is merely the default (unset = ON), while
+                # report-only is an explicit human decision to look and not
+                # touch — the fast brake when the fixer misbehaves.
+                _acting = _safe and not _report
                 try:
                     findings = run_check(
                         parsed, children, today_iso, client, model,
                         user_id=user_id,
                         caller=f'{caller_prefix}.check_grok',
-                        force_rubric=_safe)
+                        force_rubric=_acting)
                     parsed['_check_report_only'] = findings
-                    if _safe:
+                    if _acting:
                         hide_flags = grok_safe_flags(findings)
                     if findings:
                         _counts = {}
@@ -4250,7 +4254,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             _c = (_f.get('cls') or _f.get('reason')
                                   or 'unclassified')
                             _counts[_c] = _counts.get(_c, 0) + 1
-                        _mode = 'safe-act' if _safe else 'report-only'
+                        _mode = 'safe-act' if _acting else 'report-only'
                         print(f'[oneshot-check-grok] uid={user_id} '
                               f'{_mode} findings={_counts} '
                               f'acting={len(hide_flags)}')
@@ -4258,7 +4262,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             import json as _json
                             db.log_quality_event(
                                 user_id=user_id, user_email=user_email,
-                                kind=('check_safe_act' if _safe
+                                kind=('check_safe_act' if _acting
                                       else 'check_report_only'),
                                 detail=_json.dumps(
                                     findings, default=str)[:4000],
