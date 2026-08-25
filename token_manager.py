@@ -53,6 +53,44 @@ def decrypt_token(encrypted: str) -> str:
     return f.decrypt(encrypted.encode()).decode()
 
 
+def _parse_scope_list(raw):
+    if not raw:
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [str(s).strip() for s in raw if str(s).strip()]
+    text = str(raw).strip()
+    if text.startswith('['):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return [str(s).strip() for s in parsed if str(s).strip()]
+        except Exception:
+            pass
+    return [s for s in text.replace(',', ' ').split() if s]
+
+
+def merge_stored_scopes(incoming, existing_raw):
+    """Never forget a previously stored scope.
+
+    A Gmail re-login / silent recovery builds credentials with the
+    Gmail-only list. Writing that list as-is would erase Calendar
+    even though Google still has the grant. Union incoming with
+    what we already stored. Incoming empty (token refresh) keeps
+    the stored list.
+    """
+    incoming_list = _parse_scope_list(incoming)
+    existing_list = _parse_scope_list(existing_raw)
+    if not incoming_list:
+        return json.dumps(existing_list) if existing_list else None
+    seen = set()
+    out = []
+    for s in incoming_list + existing_list:
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return json.dumps(out)
+
+
 class TokenManager:
     """Manages per-user OAuth tokens with encryption."""
 
@@ -85,20 +123,17 @@ class TokenManager:
         """
         access_token = encrypt_token(credentials.token) if credentials.token else None
         refresh_token = encrypt_token(credentials.refresh_token) if credentials.refresh_token else None
-        scopes = json.dumps(list(credentials.scopes)) if credentials.scopes else None
         existing = self.db.get_user_tokens(user_id)
+        scopes = merge_stored_scopes(
+            credentials.scopes,
+            (existing or {}).get('scopes'),
+        )
 
         if not refresh_token:
             if existing and existing.get('refresh_token'):
                 # Keep the existing encrypted refresh_token rather than
                 # nulling it out. The new access_token still updates.
                 refresh_token = existing['refresh_token']
-
-        # Same for scopes: a refresh builds Credentials(scopes=None), and
-        # writing NULL here made a Calendar grant look like it never
-        # happened after the next digest.
-        if not scopes and existing and existing.get('scopes'):
-            scopes = existing['scopes']
 
         self.db.upsert_user_tokens(
             user_id=user_id,

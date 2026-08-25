@@ -440,6 +440,53 @@ def test_store_tokens_keeps_calendar_scopes_when_refresh_has_none(temp_db):
     assert cc.CALENDAR_EVENTS_SCOPE in parsed
 
 
+def test_gmail_relogin_keeps_stored_calendar_scopes(temp_db):
+    """A normal Gmail login writes the Gmail-only SCOPES list. That
+    must not erase a Calendar grant already on the row."""
+    from token_manager import TokenManager, Credentials
+
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-relogin', 'Alix Grosbard')
+    tmgr = TokenManager(temp_db)
+    tmgr.store_tokens(uid, Credentials(
+        token='access-1',
+        refresh_token='refresh-1',
+        scopes=cc.calendar_connect_scopes(auth.SCOPES),
+    ))
+    tmgr.store_tokens(uid, Credentials(
+        token='access-gmail',
+        refresh_token='refresh-1',
+        scopes=list(auth.SCOPES),
+    ))
+    row = temp_db.get_user_tokens(uid)
+    assert cc.has_calendar_grant(row['scopes'])
+    assert cc.grant_includes_gmail(row['scopes'])
+
+
+def test_connect_page_still_says_already_after_gmail_relogin(client, temp_db):
+    from token_manager import TokenManager, Credentials
+
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-relogin2', 'Alix Grosbard')
+    temp_db.update_user(uid, onboarding_complete=1, grandfathered=1)
+    tmgr = TokenManager(temp_db)
+    tmgr.store_tokens(uid, Credentials(
+        token='access-1',
+        refresh_token='refresh-1',
+        scopes=cc.calendar_connect_scopes(auth.SCOPES),
+    ))
+    tmgr.store_tokens(uid, Credentials(
+        token='access-gmail',
+        refresh_token='refresh-1',
+        scopes=list(auth.SCOPES),
+    ))
+    with client.session_transaction() as sess:
+        sess['user_id'] = uid
+    resp = client.get('/calendar/connect')
+    assert resp.status_code == 200
+    assert 'Google already said yes' in resp.get_data(as_text=True)
+
+
 def test_token_refresh_keeps_stored_calendar_scopes(temp_db, monkeypatch):
     """get_credentials builds Credentials(scopes=None); a refresh must
     not write that NULL over a Calendar grant."""
