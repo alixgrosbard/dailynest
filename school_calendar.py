@@ -832,17 +832,34 @@ def _structure_titles_match(existing_title, new_title):
 
 
 def _existing_covers_published_day(events, date_iso, title):
+    """Return the matching brief row, or None."""
     want = (date_iso or '')[:10]
     if not want:
-        return False
+        return None
     for ev in events or []:
         if not isinstance(ev, dict):
             continue
         if (ev.get('date') or '')[:10] != want:
             continue
         if _structure_titles_match(ev.get('title'), title):
-            return True
-    return False
+            return ev
+    return None
+
+
+def _stamp_published_school_day(ev, kind):
+    """Mark a surviving newsletter row as the published calendar day.
+
+    Skip-insert used to leave that row unstamped, so a real closed day
+    could not lead the inbox.
+    """
+    if not isinstance(ev, dict):
+        return
+    ev['_school_calendar'] = True
+    ev['source'] = 'school_calendar'
+    if kind:
+        ev['_school_calendar_kind'] = kind
+    if not (ev.get('source_subject') or '').strip():
+        ev['source_subject'] = 'published school calendar'
 
 
 def merge_published_school_days(parsed, children, today_iso):
@@ -890,7 +907,9 @@ def merge_published_school_days(parsed, children, today_iso):
             end_d = (row.get('end_date') or date)[:10]
             if end_d < start or date > end:
                 continue
-            if _existing_covers_published_day(events, date, title):
+            existing = _existing_covers_published_day(events, date, title)
+            if existing is not None:
+                _stamp_published_school_day(existing, kind)
                 continue
             ev = {
                 'title': title,

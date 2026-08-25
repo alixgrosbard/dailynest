@@ -282,27 +282,30 @@ def looks_like_school_closure(text: str) -> bool:
     return True
 
 
-def is_hard_school_closure(item: Optional[Dict]) -> bool:
-    """True when a published school calendar (or equal stamp) marked it.
-
-    Newsletter / parser 'no school' text is not enough. That is the
-    Wednesday-letter class: institute-day copy became 'School closed
-    today' in the inbox when school was not closed.
-    """
-    if not isinstance(item, dict):
-        return False
+def _stamped_from_school_calendar(item: Dict) -> bool:
     if item.get('_school_calendar') or item.get('published_closure'):
         return True
     src = (item.get('source') or '').strip().lower()
     if src == 'school_calendar':
         return True
-    kind = (item.get('_school_calendar_kind') or '').strip().lower()
-    if kind in _HARD_SCHOOL_CLOSED_KINDS:
-        return True
     subj = (item.get('source_subject') or '').strip().lower()
-    if subj == 'published school calendar':
-        return True
-    return False
+    return subj == 'published school calendar'
+
+
+def is_hard_school_closure(item: Optional[Dict]) -> bool:
+    """True when a published calendar marked a day the child does not go.
+
+    Newsletter / parser 'no school' text is not enough. A published
+    half-day, conference, or first day is still a school day — stamping
+    it from the calendar must not become 'School closed today'.
+    """
+    if not isinstance(item, dict):
+        return False
+    kind = (item.get('_school_calendar_kind') or '').strip().lower()
+    if kind:
+        return kind in _HARD_SCHOOL_CLOSED_KINDS
+    # Legacy stamp with no kind: still a published closed day.
+    return _stamped_from_school_calendar(item)
 
 
 def should_block_school_closed_lead(text: str, item: Optional[Dict] = None) -> bool:
@@ -343,7 +346,10 @@ def should_hide_guessed_today_school_closed(item, today_iso: str,
     if not first_day_coming or not isinstance(item, dict):
         return False
     date = (item.get('date') or '')[:10]
-    if date != (today_iso or '')[:10]:
+    today = (today_iso or '')[:10]
+    # Undated "No School" banners still sit in the near-term box. Treat
+    # them like today when first day is still ahead.
+    if date and date != today:
         return False
     text = (item.get('title') or item.get('change') or item.get('text')
             or item.get('task') or '')

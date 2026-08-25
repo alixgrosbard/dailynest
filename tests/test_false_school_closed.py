@@ -274,3 +274,53 @@ def test_helpers_block_unpublished_allow_published():
     assert not sv.should_hide_guessed_today_school_closed(
         {'title': 'No School', 'date': TODAY, '_school_calendar': True},
         TODAY, True)
+    assert sv.should_hide_guessed_today_school_closed(
+        {'title': 'No School', 'date': '', 'change': 'No School'},
+        TODAY, True)
+
+
+def test_published_half_day_does_not_lead_as_school_closed():
+    out = _voice([_item(
+        text='Faculty professional development - no classes',
+        _school_calendar=True,
+        source='school_calendar',
+        _school_calendar_kind='half_day',
+    )])
+    assert out is None or 'school closed' not in (out or '').lower()
+
+
+def test_published_first_day_stamp_does_not_lead_as_school_closed():
+    out = _voice([_item(
+        text='First day of school',
+        _school_calendar=True,
+        source='school_calendar',
+        _school_calendar_kind='first_last_day',
+    )])
+    assert out is None or 'school closed' not in (out or '').lower()
+
+
+def test_undated_no_school_banner_hidden_when_first_day_tomorrow():
+    parsed = {
+        'schedule_changes': [{
+            'change': 'No School for Students',
+            'date': '',
+            'child': 'Family',
+        }],
+        'events': [{
+            'title': 'First Day of School (K-12)',
+            'date': TOMORROW,
+            'child': 'Kid',
+        }, {
+            'title': 'Back-to-School Bash',
+            'date': TODAY,
+            'child': 'Kid',
+        }],
+        'action_items': [],
+    }
+    _s, html, subj = _html_and_subject(parsed)
+    assert 'school closed' not in (subj or '').lower()
+    assert 'no school' not in (subj or '').lower()
+    body = _plain(html).lower()
+    assert 'no school for students' not in body
+    assert 'First Day of School (K-12)' in html
+    assert 'Back-to-School Bash' in html

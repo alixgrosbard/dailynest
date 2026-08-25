@@ -148,6 +148,25 @@ def test_merge_adds_yom_kippur_skips_first_day():
     firsts = [e for e in out['events']
               if 'first day' in (e.get('title') or '').lower()]
     assert len(firsts) == 1
+    assert firsts[0].get('_school_calendar') is True
+    assert firsts[0].get('_school_calendar_kind') == 'first_last_day'
+
+
+def test_merge_stamps_surviving_newsletter_closed_day():
+    parsed = {
+        'events': [{
+            'title': 'Yom Kippur - school closed',
+            'date': '2026-09-21',
+            'child': 'Family',
+        }],
+        'action_items': [],
+    }
+    out = sc.merge_published_school_days(parsed, _ecfs_kids(), '2026-08-23')
+    yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
+    assert len(yom) == 1
+    assert yom[0].get('_school_calendar') is True
+    assert yom[0].get('source') == 'school_calendar'
+    assert yom[0].get('_school_calendar_kind') == 'no_school'
 
 
 def test_merge_noop_unknown_school():
