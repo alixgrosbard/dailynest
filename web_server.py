@@ -25,7 +25,9 @@ import signup_link
 import kids_first
 from auth import (
     login_required, onboarding_required, get_current_user, get_current_user_id,
-    get_authorization_url, handle_oauth_callback, logout, get_user_credentials,
+    get_authorization_url, get_calendar_authorization_url,
+    handle_oauth_callback, handle_calendar_connect_callback,
+    logout, get_user_credentials,
     ConnectRefused, user_is_claimed as auth_user_is_claimed
 )
 from token_manager import TokenManager
@@ -3670,6 +3672,43 @@ def auth_callback():
     # just swap this unhandled Google error for the next one; any error
     # here means the silent attempt failed, full stop.
     error = (request.args.get('error') or '').strip().lower()
+    # Calendar guinea pig is a second Google hop. A deny or a Google
+    # error must land back on that page, not the Gmail login loop.
+    if session.get('oauth_intent') == 'calendar_connect':
+        session.pop('oauth_intent', None)
+        if error:
+            flash("Google didn't add Calendar. You can try again when you're ready.",
+                  'error')
+            return redirect(url_for('calendar_connect'))
+        try:
+            result = handle_calendar_connect_callback(request.args)
+            event_ok = False
+            event_error = ''
+            html_link = ''
+            try:
+                import calendar_connect as _cc
+                created = _cc.place_guinea_pig_event(
+                    result.get('credentials'),
+                    timezone=result.get('timezone') or 'America/New_York',
+                ) or {}
+                event_ok = True
+                html_link = created.get('htmlLink') or created.get('html_link') or ''
+            except Exception as _ce:
+                event_error = str(_ce)
+                print(f"[calendar-connect] test event failed: {_ce}")
+            session['calendar_connect_result'] = {
+                'event_ok': event_ok,
+                'event_error': event_error,
+                'html_link': html_link,
+            }
+            return redirect(url_for('calendar_connect_done'))
+        except ValueError as e:
+            flash(str(e), 'error')
+            return redirect(url_for('calendar_connect'))
+        except Exception as e:
+            print(f"[calendar-connect] callback failed: {e}")
+            flash("Google didn't finish adding Calendar. Try again.", 'error')
+            return redirect(url_for('calendar_connect'))
     if error:
         if kids_first.kids_ready_for_gmail(session):
             flash(
@@ -42675,6 +42714,13 @@ _KNOWN_FLAGS = (
     #     previous letter. SUNSET: delete once a non-Grok checker is
     #     allowed to hide, or keep as a kill switch.
     ('ONESHOT_JUNK_NEEDLES_FLOOR', 'killsw', None),
+    #   ONESHOT_ADULT_ERRANDS_FLOOR — hide grown-up errands (networking
+    #     lunches, car service, airline tickets, college-consulting
+    #     webinars) with code, into the Hidden footer. Grok still
+    #     cannot hide. Unset = ON. Set 0 to restore the previous
+    #     letter. SUNSET: delete once a non-Grok checker is allowed
+    #     to hide, or keep as a kill switch.
+    ('ONESHOT_ADULT_ERRANDS_FLOOR', 'killsw', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
@@ -43042,6 +43088,11 @@ _KNOWN_FLAGS = (
     ('ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE', 'bool', None),
     ('FIRST_SEND_BUTTON_AWAITS_BACKFILL', 'bool', None),
     ('QUIET_START_REQUIRES_BACKFILL', 'bool', None),
+    # 2026-08-25 founder guinea pig: extra Google Calendar ask, allowlisted.
+    # Unset = on for the allowlist. Set to 0 to shut the door. Connect Gmail
+    # SCOPES are unchanged. SUNSET: delete once she picks new-signup vs
+    # optional, or if the Google screen is a no.
+    ('CALENDAR_CONNECT_ENABLED', 'killsw', None),
 )
 
 
@@ -43554,6 +43605,106 @@ def internal_error(e):
 </body>
 </html>
 """), 500
+
+
+# ============ Google Calendar guinea pig (founder only) =====
+@app.route('/calendar/connect')
+@onboarding_required
+def calendar_connect():
+    """One extra Google tap: Calendar write. Not on Connect Gmail."""
+    import calendar_connect as cc
+    db = Database()
+    user = db.get_user(session['user_id'])
+    if not user or not cc.calendar_connect_enabled(user.get('email')):
+        return ('Not found', 404)
+    already = False
+    try:
+        tokens = db.get_user_tokens(session['user_id']) or {}
+        already = cc.has_calendar_grant(tokens.get('scopes'))
+    except Exception:
+        already = False
+    return render_template(
+        'calendar_connect.html',
+        user=user,
+        already=already,
+    )
+
+
+@app.route('/auth/calendar')
+@onboarding_required
+def auth_calendar():
+    """Start the Calendar OAuth hop. Allowlisted only."""
+    import calendar_connect as cc
+    db = Database()
+    user = db.get_user(session['user_id'])
+    if not user or not cc.calendar_connect_enabled(user.get('email')):
+        return ('Not found', 404)
+    session['oauth_login_hint'] = (user.get('email') or '').strip()
+    authorization_url, _state = get_calendar_authorization_url(
+        login_hint=user.get('email') or '',
+    )
+    resp = make_response('', 302)
+    resp.headers['Location'] = authorization_url
+    resp.headers['Content-Length'] = '0'
+    return resp
+
+
+@app.route('/calendar/connect/done')
+@onboarding_required
+def calendar_connect_done():
+    import calendar_connect as cc
+    db = Database()
+    user = db.get_user(session['user_id'])
+    if not user or not cc.calendar_connect_enabled(user.get('email')):
+        return ('Not found', 404)
+    result = session.pop('calendar_connect_result', None) or {}
+    return render_template(
+        'calendar_connect_done.html',
+        user=user,
+        event_ok=bool(result.get('event_ok')),
+        event_error=result.get('event_error') or '',
+        html_link=result.get('html_link') or '',
+        test_title=cc.TEST_EVENT_TITLE,
+    )
+
+
+@app.route('/admin/calendar-connect/send')
+def admin_calendar_connect_send():
+    """Dry by default. &execute=1 sends the guinea-pig letter.
+    Usage: /admin/calendar-connect/send?key=...&email=alixgrosbard@gmail.com
+    """
+    import calendar_connect as cc
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or 'alixgrosbard@gmail.com').strip().lower()
+    if not cc.calendar_connect_enabled(email):
+        return {'error': 'not on the test list', 'email': email}, 403
+    execute = (request.args.get('execute') or '') in ('1', 'true', 'yes')
+    fresh = (request.args.get('fresh') or '') in ('1', 'true', 'yes')
+    db = Database()
+    user = db.get_user_by_email(email)
+    first = cc.first_name_from_user(user, fallback='Alix')
+    built = cc.build_guinea_pig_email(first_name=first)
+    if not execute:
+        return jsonify({
+            'dry_run': True,
+            'to': email,
+            'subject': built['subject'],
+            'connect_url': cc.CONNECT_URL,
+            'text_preview': built['text_body'][:400],
+            'hint': 'add &execute=1 to send; &fresh=1 to send again the same day',
+        })
+    result = cc.send_guinea_pig_email(
+        email, first_name=first, skip_idempotency=fresh,
+    )
+    return jsonify({
+        'sent': True,
+        'to': email,
+        'subject': built['subject'],
+        'id': (result or {}).get('id') if isinstance(result, dict) else None,
+    })
 
 
 # ============ CHILD HISTORY TIMELINE =====

@@ -2,9 +2,10 @@
 
 A kid briefing led with "Rent the Runway UPS Home Pickup" one day and
 "Business Networking Luncheon" the next; that parent cancelled with
-"Not very helpful." Networking lunches, clothing-rental returns, and
-car service leave the visible letter (recoverably). A headline that
-names a registered kid is left alone. Grok still cannot hide.
+"Not very helpful." Networking lunches, clothing-rental returns, car
+service, airline tickets, and college-consulting webinars leave the
+visible letter (recoverably). A headline that names a registered kid
+is left alone. School webinars stay. Grok still cannot hide.
 """
 import os
 import sys
@@ -108,3 +109,89 @@ def test_rsvp_recoverer_skips_adult_errand_mail(monkeypatch):
     out2 = oneshot_digest.recover_rsvp_asks(parsed2, emails, CHILDREN)
     assert any('rsvp' in (a.get('task') or '').lower()
                for a in (out2 or {}).get('action_items') or [])
+
+
+def _travel_parsed():
+    return {
+        'events': [
+            {'title': 'United: Newark to Bozeman flights',
+             'description': 'Confirmation for the 8:15am departure.',
+             'date': '2026-08-25'},
+            {'title': 'Empowerly Webinar: Stand Out, Fall Projects '
+                      '& Internships',
+             'description': 'Register at the Empowerly site.',
+             'date': '2026-08-25'},
+            {'title': 'Flight: LGA → Columbus',
+             'description': '', 'date': '2026-08-29'},
+            {'title': 'Curriculum Night webinar, Grades 1, 3, 5',
+             'description': 'Cogburn Woods Elementary.',
+             'date': '2026-09-09'},
+            {'title': 'PTO Zoom webinar about the picnic',
+             'description': '', 'date': '2026-09-02'},
+            {'title': 'Register for Cambridge High School 9th Grade '
+                      'Parent College Planning Meeting',
+             'description': '', 'date': '2026-09-10'},
+            {'title': 'Delta Math: Integer Operations',
+             'description': 'Homework due Friday.', 'date': '2026-08-26'},
+            {'title': 'United Way school fundraiser',
+             'description': '', 'date': '2026-09-12'},
+            {'title': 'Take Jack on the United flight to Grandma',
+             'description': '', 'date': '2026-08-25'},
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+            {'title': 'Flight: Columbus → LGA',
+             'description': '', 'date': '2026-09-05',
+             '_from_store': True},
+        ],
+        'action_items': [
+            {'task': 'RSVP to Lucie picnic', 'deadline': None},
+        ],
+    }
+
+
+def test_hides_airline_tickets_and_college_webinars(monkeypatch):
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    parsed = _travel_parsed()
+    findings = oneshot_digest.adult_errand_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert 'United: Newark to Bozeman flights' in titles
+    assert ('Empowerly Webinar: Stand Out, Fall Projects '
+            '& Internships') in titles
+    assert 'Flight: LGA → Columbus' in titles
+    # School webinars, homework, and a college *meeting* stay.
+    assert 'Curriculum Night webinar, Grades 1, 3, 5' not in titles
+    assert 'PTO Zoom webinar about the picnic' not in titles
+    assert ('Register for Cambridge High School 9th Grade '
+            'Parent College Planning Meeting') not in titles
+    assert 'Delta Math: Integer Operations' not in titles
+    assert 'United Way school fundraiser' not in titles
+    assert 'Take Jack on the United flight to Grandma' not in titles
+    assert 'Picture day' not in titles
+    assert 'Flight: Columbus → LGA' not in titles
+    assert 'RSVP to Lucie picnic' not in titles
+    assert all(f['action'] == 'hide' for f in findings)
+    assert all(f['cls'] == 'adult_errand' for f in findings)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 3
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][0], 'event', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][1], 'event', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][2], 'event', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][3], 'event', findings) is False
+
+
+def test_rsvp_recoverer_skips_college_webinar_mail(monkeypatch):
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    emails = [{
+        'sender': 'Empowerly <hello@empowerly.com>',
+        'subject': 'Empowerly Webinar: Stand Out',
+        'body': 'Please RSVP for the Empowerly webinar on internships.',
+    }]
+    parsed = {'events': [], 'action_items': []}
+    out = oneshot_digest.recover_rsvp_asks(parsed, emails, CHILDREN)
+    assert (out or {}).get('action_items') in ([], None) or all(
+        'empowerly' not in (a.get('task') or '').lower()
+        and 'webinar' not in (a.get('task') or '').lower()
+        for a in out.get('action_items') or [])

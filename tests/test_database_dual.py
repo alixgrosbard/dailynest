@@ -409,6 +409,21 @@ def test_upsert_user_tokens_null_refresh_keeps_old_value(db):
     assert tokens['refresh_token'] == "ref1"  # preserved, not overwritten with NULL
 
 
+def test_upsert_user_tokens_null_scopes_keeps_old_value(db):
+    """COALESCE(excluded.scopes, user_tokens.scopes) — a token refresh
+    that stores scopes=None must not erase a Calendar grant."""
+    user_id = _make_user(db)
+    db.upsert_user_tokens(
+        user_id, access_token="tok1", refresh_token="ref1",
+        scopes='["https://www.googleapis.com/auth/gmail.readonly",'
+               '"https://www.googleapis.com/auth/calendar.events"]')
+    db.upsert_user_tokens(user_id, access_token="tok2", refresh_token="ref2",
+                          scopes=None)
+    tokens = db.get_user_tokens(user_id)
+    assert tokens['access_token'] == "tok2"
+    assert 'calendar.events' in (tokens['scopes'] or '')
+
+
 def test_delete_user_tokens(db):
     user_id = _make_user(db)
     db.upsert_user_tokens(user_id, access_token="tok1", refresh_token="ref1")

@@ -917,13 +917,40 @@ _FWD_PREFIX_RE = re.compile(r'^(?:(?:fwd|fw|re)\s*:\s*)+', re.I)
 # already in description (live 2026-08-24: eight families had "Setup
 # steps" over a real form / payment / enrollment line). Promote the
 # description. Never hide. Never invent words.
+#
+# Confirmation wrappers: a SportsEngine / SignUpGenius leftover sitting
+# on the real snack (live 2026-08-23: "Sign Up Confirmation" led the
+# inbox over "bring the halftime snack"). Exact title only.
 _BLOB_TITLES = frozenset({
     'setup steps',
     'setup',
     'first meeting',
     'docusign setup',
     'steps',
+    'sign up confirmation',
+    'signup confirmation',
+    'sign-up confirmation',
+    'registration confirmation',
 })
+
+# Exact confirmation wrappers only. Promoting these must prefer the
+# sentence after leftover SignUpGenius / SportsEngine boilerplate
+# (semicolon / dash), or shorten chops the snack off and clears it.
+_CONFIRMATION_BLOB_TITLES = frozenset({
+    'sign up confirmation',
+    'signup confirmation',
+    'sign-up confirmation',
+    'registration confirmation',
+})
+
+_SIGNUP_LEFTOVER_RE = re.compile(
+    r'signupgenius|sportsengine|signed up via|'
+    r'this (?:email|message) confirms|'
+    r'thank you for sign(?:ing)?\s*up|'
+    r'you(?:\'|’)?re signed up|you are signed up|'
+    r'registration (?:is )?confirmed',
+    re.I,
+)
 
 
 def _strip_fwd_prefix(text):
@@ -931,10 +958,219 @@ def _strip_fwd_prefix(text):
     return _FWD_PREFIX_RE.sub('', (text or '').strip()).strip()
 
 
-def _is_blob_title(title):
+def _norm_blob_title(title):
     t = _strip_fwd_prefix(title)
-    t = re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
-    return t in _BLOB_TITLES
+    return re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
+
+
+def _is_blob_title(title):
+    return _norm_blob_title(title) in _BLOB_TITLES
+
+
+def _is_confirmation_blob_title(title):
+    return _norm_blob_title(title) in _CONFIRMATION_BLOB_TITLES
+
+
+def _looks_like_signup_leftover(text):
+    t = (text or '').strip()
+    if not t:
+        return False
+    if _is_blob_title(t):
+        return True
+    return bool(_SIGNUP_LEFTOVER_RE.search(t))
+
+
+# Leftover vs real duty. Order is the rule, and it is load-bearing:
+#   1. semicolon  2. dash  3. period last
+# Never comma ("chips, juice, snack"). Period last because leftover
+# is a substring match: leftover; snack. Have a great season. would
+# otherwise treat leftover-plus-snack as the head and promote the
+# platitude.
+_CONFIRMATION_SPLIT_SEPS = ('; ', ';', ' — ', ' – ', '. ')
+_LEFTOVER_PRODUCT_PREFIX_RE = re.compile(
+    r'^(?:signupgenius|sportsengine)\b[\s,;:–—-]*',
+    re.I,
+)
+_LEADING_LEFTOVER_PUNCT_RE = re.compile(r'^[\s.,;:–—\-]+')
+_TRAILING_LEFTOVER_PUNCT_RE = re.compile(r'[\s.,;:–—\-]+$')
+# Peeled leftover glue only: "via SignUpGenius" / "for the slot".
+# A real duty can start with "for the …" ("for the 8U snack duty").
+_LEFTOVER_GLUE_RE = re.compile(
+    r'^(?:via\b|for (?:the|your|this)(?: volunteer)? slot\b)',
+    re.I,
+)
+# Nicety / status, not homework. A 3-word "you're all set" still
+# looks like a duty to `_is_real_confirmation_duty`.
+_CONFIRMATION_PLATITUDE_RE = re.compile(
+    r'^(?:'
+    r'have a (?:great|good|wonderful|nice) \w+'
+    r'|you(?:\'|’)?re all set'
+    r'|you are all set'
+    r'|you(?:\'|’)?re confirmed'
+    r'|you are confirmed'
+    r'|your (?:spot|slot|signup|sign[- ]up|registration) is confirmed'
+    r'|see you(?: there| soon)?'
+    r'|we look forward'
+    r'|thanks(?: so much)?'
+    r'|thank you(?: so much)?'
+    r'|enjoy(?: your| the)?(?: \w+)?'
+    r')\b',
+    re.I,
+)
+# Tails that ride a nicety and are still not homework
+# ("you're all set for the season").
+_PLATITUDE_FILLER_TAIL_RE = re.compile(
+    r'^(?:'
+    r'for (?:the )?(?:season|year|weekend|day|morning|afternoon|night)'
+    r'|for (?:signing up|your signup|sign[- ]up|registering)'
+    r'|for (?:your )?(?:help|time)'
+    r')$',
+    re.I,
+)
+
+
+def _strip_leading_leftover_punct(text):
+    return _LEADING_LEFTOVER_PUNCT_RE.sub('', (text or '').strip()).strip()
+
+
+def _is_real_confirmation_duty(text):
+    t = (text or '').strip()
+    if len(t.split()) < 3:
+        return False
+    if _looks_like_signup_leftover(t):
+        return False
+    if _LEFTOVER_GLUE_RE.match(t):
+        return False
+    return True
+
+
+def _peel_signup_leftover(text):
+    """Strip leftover / thank-you wrappers until a real sentence.
+
+    Never invents words. Returns '' if the whole line is leftover.
+    """
+    t = ' '.join((text or '').split())
+    prefix_duty = ''
+    for _ in range(8):
+        t = _strip_leading_leftover_punct(t)
+        t = _LEFTOVER_PRODUCT_PREFIX_RE.sub('', t).strip()
+        t = _strip_leading_leftover_punct(t)
+        if not t:
+            return prefix_duty
+        if _is_real_confirmation_duty(t):
+            return t
+        m = _SIGNUP_LEFTOVER_RE.search(t)
+        if not m:
+            return prefix_duty
+        before = _TRAILING_LEFTOVER_PUNCT_RE.sub('', t[:m.start()].strip()).strip()
+        if _is_real_confirmation_duty(before):
+            prefix_duty = before
+        rest = t[m.end():]
+        if rest.strip() == t:
+            break
+        t = rest
+    return prefix_duty
+
+
+def _head_is_leftover_wrapper(head):
+    """True when head is leftover only, not leftover mixed with a duty.
+
+    Leftover is a substring match, so leftover-plus-snack still looks
+    leftover. Peel the head; a leftover wrapper leaves no real duty.
+    """
+    if not _looks_like_signup_leftover(head):
+        return False
+    return not _is_real_confirmation_duty(_peel_signup_leftover(head))
+
+
+def _is_confirmation_platitude(text):
+    """True only when the whole clause is a nicety, not a duty.
+
+    Prefix match alone is not enough: "Thank you for bringing the
+    snack" starts with thanks and is still the homework.
+    """
+    t = (text or '').strip().rstrip('.')
+    if not t:
+        return True
+    m = _CONFIRMATION_PLATITUDE_RE.match(t)
+    if not m:
+        return False
+    rest = _strip_leading_leftover_punct(t[m.end():].strip())
+    if not rest or _PLATITUDE_FILLER_TAIL_RE.match(rest):
+        return True
+    if _is_real_confirmation_duty(rest) or _is_real_confirmation_duty(t):
+        return False
+    return True
+
+
+def _duty_text_is_platitude_only(text):
+    parts = [p.strip() for p in ' '.join((text or '').split()).split('. ') if p.strip()]
+    if not parts:
+        return True
+    return all(_is_confirmation_platitude(p) for p in parts)
+
+
+def _first_duty_sentence(text):
+    """Skip leading niceties, keep the homework, drop a trailing platitude.
+
+    Does not invent words. Never drops a later duty. If every clause is
+    a nicety, returns the whole line so the caller can leave the blob.
+    """
+    t = ' '.join((text or '').split()).strip()
+    parts = [p.strip() for p in t.split('. ') if p.strip()]
+    if len(parts) <= 1:
+        return t
+    i = 0
+    while i < len(parts) and _is_confirmation_platitude(parts[i]):
+        i += 1
+    if i >= len(parts):
+        return t
+    kept = []
+    for p in parts[i:]:
+        if _is_confirmation_platitude(p):
+            break
+        kept.append(p)
+    if not kept:
+        return t
+    return '. '.join(kept)
+
+
+def _remainder_after_promoted_title(desc, title):
+    """Words after the promoted headline. Does not invent."""
+    d = ' '.join((desc or '').split())
+    t = ' '.join((title or '').split())
+    if not d or not t:
+        return ''
+    i = d.lower().find(t.lower())
+    if i < 0:
+        return ''
+    rest = d[i + len(t):].strip()
+    return _strip_leading_leftover_punct(rest)
+
+
+def _confirmation_real_sentence(desc):
+    """Keep the half after leftover confirmation boilerplate.
+
+    Split order is `_CONFIRMATION_SPLIT_SEPS` (semicolon, dash, then
+    period). Never comma (chips, juice, snack). Then leftover-pattern
+    peel. Never invents words. Returns '' when there is no leftover/real
+    split, so the caller uses the whole description.
+    """
+    raw = ' '.join((desc or '').split())
+    if not raw:
+        return ''
+    for sep in _CONFIRMATION_SPLIT_SEPS:
+        i = raw.find(sep)
+        if i < 0:
+            continue
+        head = raw[:i].strip()
+        tail = raw[i + len(sep):].strip().lstrip(';').strip()
+        tail = _strip_leading_leftover_punct(tail)
+        if not _is_real_confirmation_duty(tail):
+            continue
+        if _head_is_leftover_wrapper(head) and not _looks_like_signup_leftover(tail):
+            return _first_duty_sentence(tail)
+    return _peel_signup_leftover(raw)
 
 
 def _promote_blob_title(title, description):
@@ -942,6 +1178,11 @@ def _promote_blob_title(title, description):
 
     Returns (title, description, changed). Description is cleared when
     it would repeat the new headline.
+
+    Confirmation wrappers: if the description is leftover boilerplate
+    then the real sentence (semicolon / dash), promote the real
+    sentence. Shorten-from-the-front would keep SignUpGenius and
+    drop the snack, then description-clearing would delete it.
     """
     if not _is_blob_title(title):
         return title, description, False
@@ -950,14 +1191,39 @@ def _promote_blob_title(title, description):
         return title, description, False
     if len(desc.split()) < 3:
         return title, description, False
-    new_title = _shorten_oneshot_line(desc)
+    source = desc
+    shorten_seps = None
+    if _is_confirmation_blob_title(title):
+        real = _confirmation_real_sentence(desc)
+        if real:
+            if _duty_text_is_platitude_only(real):
+                # Nicety only. Keep the blob so it cannot lead. Keep
+                # the description so a later snack cannot vanish.
+                return title, description, False
+            source = real
+        elif _looks_like_signup_leftover(desc):
+            # Whole line is leftover. Keep the blob title so it cannot
+            # lead the inbox. Never hide the row.
+            return title, description, False
+        # Comma is a snack list, not a leftover/duty cut.
+        shorten_seps = _SHORTEN_SEPS_NO_COMMA
+    new_title = _shorten_oneshot_line(source, seps=shorten_seps)
     if not new_title or _is_blob_title(new_title):
+        return title, description, False
+    if _is_confirmation_blob_title(title) and _duty_text_is_platitude_only(new_title):
         return title, description, False
     new_desc = desc
     nt = new_title.strip().lower()
     dl = desc.lower()
     if dl.startswith(nt[: min(30, len(nt))]) or nt in dl:
         new_desc = ''
+        if _is_confirmation_blob_title(title):
+            rest = _first_duty_sentence(
+                _remainder_after_promoted_title(desc, new_title))
+            if (rest and _is_real_confirmation_duty(rest)
+                    and not _duty_text_is_platitude_only(rest)):
+                # Headline was a nicety; keep the snack under it.
+                new_desc = rest
     return new_title, new_desc, True
 
 
@@ -1032,14 +1298,19 @@ def _clean_oneshot_title(text):
     return t
 
 
-def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
+_SHORTEN_SEPS = (', ', '; ', ' (', ' and ', ' — ', ' - ', ' ')
+# Confirmation duties list items with commas. Do not cut there.
+_SHORTEN_SEPS_NO_COMMA = ('; ', ' (', ' and ', ' — ', ' - ', ' ')
+
+
+def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS, seps=None):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
     t = _strip_fwd_prefix(' '.join((text or '').split()))
     if len(t) <= int(limit):
         return _clean_oneshot_title(t)
     cut = t[:int(limit)]
     picked = None
-    for sep in (', ', '; ', ' (', ' and ', ' — ', ' - ', ' '):
+    for sep in seps if seps is not None else _SHORTEN_SEPS:
         i = cut.rfind(sep)
         if i >= 40:
             picked = cut[:i].rstrip(' ,;')
@@ -1550,8 +1821,7 @@ def recover_rsvp_asks(parsed, emails, children):
         low = blob.lower()
         if any(n in low for n in JUNK_NEEDLES):
             continue
-        if adult_errands_floor_enabled() and any(
-                n in low for n in ADULT_ERRAND_NEEDLES):
+        if adult_errands_floor_enabled() and _adult_errand_hit(blob):
             continue
         if not _RSVP_WORD_RE.search(blob):
             continue
@@ -2888,13 +3158,58 @@ ADULT_ERRAND_NEEDLES = (
     'oil change',
 )
 
+# Airline itineraries and college-consulting webinars stole the inbox
+# 2026-08-24 (Josh: "United: Newark to Bozeman flights"; Heather:
+# "Empowerly Webinar"). Same floor, same kill switch. Not bare
+# "webinar" — schools and PTAs run real parent webinars.
+_AIRLINE_FLIGHT_RE = re.compile(
+    r'\b(?:united|delta|jetblue|southwest|'
+    r'alaska(?:\s+air(?:lines)?)?|'
+    r'american(?:\s+airlines)?|'
+    r'spirit(?:\s+airlines)?|'
+    r'frontier(?:\s+airlines)?|'
+    r'hawaiian(?:\s+airlines)?)\b'
+    r'.{0,80}\bflights?\b',
+    re.I | re.S,
+)
+_CITY_PAIR_FLIGHT_RE = re.compile(
+    r'\b[a-z]{3,} to [a-z]{3,} flights?\b',
+    re.I,
+)
+_FLIGHT_LABEL_RE = re.compile(r'\bflights?\s*:', re.I)
+_AIRPORT_HOP_RE = re.compile(r'\b[A-Z]{3}\s*(?:→|->)\s*[A-Za-z]')
+_COLLEGE_WEBINAR_RE = re.compile(
+    r'\bempowerly\b|'
+    r'\b(?:college|admissions?|internships?)\b.{0,48}\bwebinar\b|'
+    r'\bwebinar\b.{0,48}\b(?:college|admissions?|internships?)\b',
+    re.I | re.S,
+)
+
+
+def _adult_errand_hit(blob):
+    """Needle or itinerary/webinar regex. Returns the hit label or None."""
+    text = blob or ''
+    low = text.lower()
+    for n in ADULT_ERRAND_NEEDLES:
+        if n in low:
+            return n
+    if _AIRLINE_FLIGHT_RE.search(text):
+        return 'airline flight'
+    if _CITY_PAIR_FLIGHT_RE.search(low):
+        return 'city-to-city flight'
+    if _FLIGHT_LABEL_RE.search(text) or _AIRPORT_HOP_RE.search(text):
+        return 'flight itinerary'
+    if _COLLEGE_WEBINAR_RE.search(text):
+        return 'college webinar'
+    return None
+
 
 def adult_errands_floor_enabled():
     """ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON). Hide grown-up errands
-    (networking lunches, clothing-rental returns, car service) with
-    code, not Grok. Set 0 to restore the previous letter. SUNSET:
-    delete once a non-Grok checker is allowed to hide, or keep as a
-    kill switch."""
+    (networking lunches, clothing-rental returns, car service, airline
+    tickets, college-consulting webinars) with code, not Grok. Set 0
+    to restore the previous letter. SUNSET: delete once a non-Grok
+    checker is allowed to hide, or keep as a kill switch."""
     raw = (os.environ.get('ONESHOT_ADULT_ERRANDS_FLOOR') or '')
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
@@ -2923,8 +3238,8 @@ def adult_errand_findings(parsed, children=None):
             blob = ' '.join(
                 str(row.get(k) or '')
                 for k in (title_key, 'description', 'title', 'task')
-            ).lower()
-            hit = next((n for n in ADULT_ERRAND_NEEDLES if n in blob), None)
+            )
+            hit = _adult_errand_hit(blob)
             if not hit:
                 continue
             findings.append({
