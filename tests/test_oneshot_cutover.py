@@ -272,6 +272,126 @@ def test_seed_coming_up_keeps_named_kid_date_not_junk():
     assert [e['title'] for e in out['events']] == ['Picture day']
 
 
+def test_seed_coming_up_drops_past_close_camp_even_when_named():
+    """Samantha 2026-08-24: Family Camp Week 3 closed 07/10 sat on
+    Coming Up because seed only checked leftover-catalog titles. The
+    junk floor already knew this shape. A named kid does not make a
+    closed week homework."""
+    title = ('Register for Family Camp Week 3 before '
+             'registration closes 07/10/2026')
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-01',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}, {'name': 'Lucie'}],
+        as_of='2026-08-24',
+    )
+    assert title not in [e['title'] for e in out['coming_up']]
+    gym = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': "Lucie's gymnastics start",
+            'start_time': '2026-09-02',
+            'child_name': 'Lucie',
+        }],
+        children=[{'name': 'Lucie'}],
+        as_of='2026-08-24',
+    )
+    assert "Lucie's gymnastics start" in [e['title'] for e in gym['coming_up']]
+
+
+def test_seed_coming_up_drops_mini_family_cit_dump():
+    """Samantha Coming Up: Family Camp / Mini-Camp / CIT listing."""
+    title = ('Family Camp / Mini-Camp / Full Day Camp / '
+             'CIT Program start date')
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-08-31',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-08-24',
+    )
+    assert out['coming_up'] == []
+
+
+def test_seed_coming_up_drops_past_titled_camp_week():
+    """Frances 2026-08-24: June chess camp stored with a fall date."""
+    title = ('Register for Summer Chess Camp '
+             '(Week 2: June 15-18)')
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-01',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-08-24',
+    )
+    assert out['coming_up'] == []
+
+
+def test_seed_coming_up_keeps_future_camp_week():
+    """A still-true Family Camp week next month is Coming Up."""
+    title = 'Family Camp Week 11 (08/31/2026-09/04/2026)'
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-08-31',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-08-24',
+    )
+    assert title in [e['title'] for e in out['coming_up']]
+
+
+def test_conservation_drops_past_close_camp_even_with_future_deadline():
+    """Dragged-forward deadline is not homework when the title itself
+    says the camp close already passed."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register for Family Camp Week 3 before '
+                     'registration closes 07/10/2026',
+             'deadline': '2026-09-01', 'child_name': 'Jack'},
+            {'task': "RSVP to Lucie's class picnic",
+             'deadline': '2026-08-28', 'child_name': 'Lucie'},
+        ],
+        open_events=[],
+        as_of='2026-08-24',
+        children=[{'name': 'Jack'}, {'name': 'Lucie'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('class picnic' in t for t in tasks)
+    assert not any('Family Camp Week 3' in t for t in tasks)
+
+
+def test_conservation_keeps_late_form_that_names_its_due_day():
+    """A handbook due date in the title is paperwork, not a camp
+    catalog. The few-days-late rule still applies."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[{
+            'task': 'Sign the handbook acknowledgment due August 20',
+            'deadline': '2026-08-20',
+            'child_name': 'Jack',
+        }],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Jack'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('handbook' in t.lower() for t in tasks)
+
+
 def test_stub_render_urls_strips_live_ids():
     parsed = {
         'events': [{'title': 'Picture day', 'id': 'real-event-id'}],

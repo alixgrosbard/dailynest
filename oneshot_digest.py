@@ -2991,7 +2991,7 @@ def _leftover_camp_dump_hit(title):
     Mini/Family/CIT season-end listing. Not in JUNK_NEEDLES — that
     list is the frozen eval set. Same kill switch as the junk floor.
     """
-    t = (title or '').strip().lower()
+    t = (title or '').strip().lower().replace('-', ' ')
     if not t:
         return None
     if 'mini camp' in t and 'family camp' in t:
@@ -4386,7 +4386,8 @@ _NAMED_PILL_TODO_RE = re.compile(
 )
 
 
-def _looks_like_open_homework(task, children=None, child_name=None):
+def _looks_like_open_homework(task, children=None, child_name=None,
+                             as_of=None):
     """Undated store rows we will still catch: a form, RSVP, reply,
     medical portal, or therapy slot. A leftover vote / volunteer
     dump is not homework. A still-true named-kid line (Sign Kinsley
@@ -4403,7 +4404,7 @@ def _looks_like_open_homework(task, children=None, child_name=None):
         return False
     if _looks_like_signup_leftover(t):
         return False
-    if _conserve_is_catalog_noise(t, children=children):
+    if _conserve_is_catalog_noise(t, children=children, as_of=as_of):
         return False
     if _OPEN_HOMEWORK_RE.search(t):
         return True
@@ -4429,17 +4430,17 @@ def _action_in_conserve_horizon(deadline, as_of, days, task=None,
     day = _parse_iso_day(deadline)
     if day is None:
         return _looks_like_open_homework(
-            task, children=children, child_name=child_name)
+            task, children=children, child_name=child_name, as_of=as_of)
     start = _parse_iso_day(as_of) or datetime.now().date()
     window = int(days)
     if start <= day <= start + timedelta(days=window):
         return _looks_like_open_homework(
-            task, children=children, child_name=child_name)
+            task, children=children, child_name=child_name, as_of=as_of)
     # A few days late is still the parent's to-do if it is paperwork.
     # A leftover vote, or a kickoff register from last month, is not.
     if day < start and (start - day).days <= window:
         return _looks_like_open_homework(
-            task, children=children, child_name=child_name)
+            task, children=children, child_name=child_name, as_of=as_of)
     return False
 
 
@@ -4508,6 +4509,59 @@ _SOFT_LEFTOVER_CATALOG_RE = re.compile(
 )
 
 
+def _title_stated_days(title, as_of, include_spans=False):
+    """Dates printed in the title itself.
+
+    Slash and ISO dates always. Month-name dates use the letter's year.
+    Span wording ('week of', 'starting') is skipped unless
+    include_spans — leftover camp catalogs print a week that already
+    happened; a still-running 'starting June 1' class is not that.
+    """
+    as_of_day = _parse_iso_day(as_of)
+    if as_of_day is None:
+        return []
+    text = title or ''
+    days = []
+    for slash in _TITLE_SLASH_DATE_RE.finditer(text):
+        month, day, year = (int(slash.group(1)), int(slash.group(2)),
+                            int(slash.group(3)))
+        try:
+            days.append(datetime(year, month, day).date())
+        except ValueError:
+            continue
+    for iso in _TITLE_ISO_DATE_RE.finditer(text):
+        d = _parse_iso_day(iso.group(1))
+        if d is not None:
+            days.append(d)
+    if include_spans or not _TITLED_DATE_SPAN_RE.search(text):
+        for m in _TITLED_DATE_RE.finditer(text):
+            month = _TITLED_DATE_MONTHS[m.group(1)[:3].lower()]
+            try:
+                days.append(as_of_day.replace(
+                    month=month, day=int(m.group(2))))
+            except ValueError:
+                continue
+    return days
+
+
+def _title_is_past_camp_catalog(title, as_of):
+    """Camp/tournament whose own title dates are already past.
+
+    Frances 2026-08-24: June chess-camp week stored with a fall date.
+    Not homework. A form that names a due day ('due August 20') is
+    paperwork, not camp, and stays on the late-paperwork rule.
+    """
+    if not _CAMP_KIND_RE.search(title or ''):
+        return False
+    as_of_day = _parse_iso_day(as_of)
+    if as_of_day is None:
+        return False
+    days = _title_stated_days(title, as_of, include_spans=True)
+    if not days:
+        return False
+    return all(d < as_of_day for d in days)
+
+
 def _is_leftover_catalog_title(task, children=None):
     """1.0 leftover that 2.0 is allowed to drop: open-the-invite,
     cancel-fee boilerplate, portal login, camp-tour marketing.
@@ -4532,13 +4586,15 @@ def _is_leftover_catalog_title(task, children=None):
     return False
 
 
-def _conserve_is_catalog_noise(task, children=None):
+def _conserve_is_catalog_noise(task, children=None, as_of=None):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
     to-do — the model dropped them on purpose. Oneshot-only.
 
     Confirmation wrappers and leftover signup chrome are not homework
-    either, even with a date (Erin: Sign Up Confirmation).
+    either, even with a date (Erin: Sign Up Confirmation). Leftover
+    camp catalogs whose own close or titled date is already past are
+    the same class — Coming Up is not a second dump of last summer.
     """
     t = (task or '').strip().lower()
     if not t:
@@ -4546,6 +4602,14 @@ def _conserve_is_catalog_noise(task, children=None):
     if _is_confirmation_blob_title(task) or _is_blob_title(task):
         return True
     if _looks_like_signup_leftover(task):
+        return True
+    if _leftover_optional_title_hit(task):
+        return True
+    if _leftover_camp_dump_hit(task):
+        return True
+    if _leftover_past_close_hit(task, as_of):
+        return True
+    if _title_is_past_camp_catalog(task, as_of):
         return True
     # Camp albums and tagged-photo portals are leftover. A yearbook
     # or school-picture submit is homework (Eloise 2026-08-23).
@@ -4572,7 +4636,10 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
     2.0 looks at two days of inbox. A form due that arrived last month
     is not in that window. If we do not put it on Coming Up, switching
     a family off 1.0 drops their calendar. Junk leftover titles stay
-    out. Does not paste into `events` — that list stays the model's.
+    out — including camp catalogs whose own close or titled date is
+    already past, even when the store date was dragged forward
+    (Samantha: Family Camp Week 3 closed 07/10; Frances: June chess
+    camp). Does not paste into `events` — that list stays the model's.
     """
     parsed = parsed or {}
     as_of = as_of or datetime.now().strftime('%Y-%m-%d')
@@ -4600,7 +4667,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
     coming = list(parsed.get('coming_up') or [])
     for row in open_events or []:
         title = (row.get('title') or '').strip()
-        if not title or _is_leftover_catalog_title(title, children=children):
+        if not title or _conserve_is_catalog_noise(
+                title, children=children, as_of=as_of):
             continue
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
@@ -4811,7 +4879,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 actions, 'action', task, flags,
                 stored_child=kid, children=children):
             continue
-        if _conserve_is_catalog_noise(task, children=children):
+        if _conserve_is_catalog_noise(task, children=children, as_of=as_of):
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
