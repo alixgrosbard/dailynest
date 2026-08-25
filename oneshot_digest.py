@@ -969,15 +969,39 @@ _ADULT_LLC_PREFIX_RE = re.compile(
     r'^[A-Za-z0-9][A-Za-z0-9 .,&\'-]{1,70}\bllc:\s+',
     re.I,
 )
+# "Jaime Gottlieb, Central Synagogue: Multi-Sport begins" — a person
+# plus org, not "Family Camp, Maryland: last day".
+_PERSON_ORG_PREFIX_RE = re.compile(
+    r'^((?:[A-Z][a-z\'-]+\s+){1,2}[A-Z][a-z\'-]+),\s+'
+    r'([A-Z][^:]{2,50}):\s+',
+)
+_PERSON_ORG_BLOCK = frozenset({
+    'camp', 'school', 'family', 'summer', 'fall', 'winter', 'spring',
+    'session', 'grade', 'day', 'week', 'class', 'team', 'academy',
+})
 
 
 def _strip_adult_sender_prefix(text):
-    """Drop a legal-admin LLC sender prefix. Does not invent words."""
+    """Drop a legal-admin LLC or person-org sender prefix.
+
+    Does not invent words. Never leaves the title empty. "Family Camp,
+    Maryland: last day" stays — Family/Camp are not a person.
+    """
     t = (text or '').strip()
     if not t:
         return t
     stripped = _ADULT_LLC_PREFIX_RE.sub('', t, count=1).strip()
-    return stripped or t
+    if stripped:
+        t = stripped
+    m = _PERSON_ORG_PREFIX_RE.match(t)
+    if m:
+        person_words = m.group(1).lower().split()
+        if person_words and not any(
+                w in _PERSON_ORG_BLOCK for w in person_words):
+            rest = t[m.end():].strip()
+            if rest:
+                t = rest
+    return t
 
 
 def _norm_blob_title(title):
@@ -3001,6 +3025,8 @@ _CAMP_ENDED_RE = re.compile(
     r'\b(?:camp|academy)\b.{0,80}\bends\b|'
     r'\bends\b.{0,40}\b(?:camp|academy)\b',
     re.I)
+_CHAMP_ENDED_RE = re.compile(
+    r'\b(?:championship|tournament)\b.{0,60}\bends\b', re.I)
 
 
 def _leftover_camp_dump_hit(title):
@@ -3031,6 +3057,12 @@ def _leftover_camp_dump_hit(title):
         return 'before divisions fill'
     if 'season end' in t and ('camp' in t or 'academy' in t):
         return 'camp season end dump'
+    if 'last day' not in t and _CHAMP_ENDED_RE.search(t):
+        return 'leftover championship ended listing'
+    if ('over the summer' in t and (
+            'registration' in t or 'registrations' in t
+            or 'join classes' in t)):
+        return 'leftover summer catalog'
     campish = bool(_CAMP_KIND_RE.search(title or '') or 'camp' in t
                    or 'academy' in t)
     if campish:
@@ -3061,6 +3093,8 @@ def _leftover_camp_dump_hit(title):
             return 'leftover camp ended listing'
         if 'summer semester' in t and 'last day' in t:
             return 'leftover summer semester'
+        if 'summer semester' in t and _CLOSES_WORD_RE.search(t):
+            return 'undated summer semester close'
         if (_SUMMER_CAMP_BROCHURE_RE.search(t)
                 and not _SUMMER_CAMP_HOMEWORK_RE.search(t)):
             return 'leftover summer camp listing'
@@ -3081,7 +3115,10 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover summer camp listing',
     'post-camp listing',
     'leftover camp ended listing',
+    'leftover championship ended listing',
     'leftover summer semester',
+    'undated summer semester close',
+    'leftover summer catalog',
 ))
 
 

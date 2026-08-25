@@ -862,7 +862,8 @@ def test_leftover_waitlist_is_catalog_noise_for_conserve():
 def test_undated_camp_ended_hides_last_day_stays():
     """Frances Metro United / Samantha Jodi's Gym: leftover 'camp
     ends' with no last-day. A last-day camp stays. A championship
-    that is not a camp stays."""
+    that already ended hides too. A championship that is still on
+    stays."""
     parsed = {
         'events': [
             {'title': 'Metro United Summer Academy ends',
@@ -881,6 +882,10 @@ def test_undated_camp_ended_hides_last_day_stays():
              'date': None},
             {'title': 'NY State Championship ends',
              'date': None},
+            {'title': '148th NY State Championship, Albany Marriott',
+             'date': None},
+            {'title': 'Hamptons Flag Football Tournament',
+             'date': None},
             {'title': 'If a stroller medical exemption is needed',
              'date': None},
             {'title': 'If a stroller medical exemption is needed for '
@@ -898,17 +903,21 @@ def test_undated_camp_ended_hides_last_day_stays():
     assert any('Family Camp, Michigan ends' in t for t in titles)
     assert any('Last day of Summer Semester' in t for t in titles)
     assert any('stroller medical exemption' in t for t in titles)
+    assert any('Championship ends' in t for t in titles)
+    assert not any('Albany Marriott' in t for t in titles)
+    assert not any('Hamptons Flag Football' in t for t in titles)
     assert not any('Nike Baseball' in t for t in titles)
     assert not any('Endless Summer' in t for t in titles)
-    assert not any('Championship' in t for t in titles)
     assert not any('Anthony' in t for t in titles)
     acted = oneshot_digest.apply_check_actions(parsed, findings)
     assert acted.get('hide') >= 6
     assert oneshot_digest._row_marked_hidden(parsed['events'][0])
     assert oneshot_digest._row_marked_hidden(parsed['events'][4]) is False
-    assert oneshot_digest._row_marked_hidden(parsed['events'][7]) is False
-    assert oneshot_digest._row_marked_hidden(parsed['events'][8])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][7])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][8]) is False
     assert oneshot_digest._row_marked_hidden(parsed['events'][9]) is False
+    assert oneshot_digest._row_marked_hidden(parsed['events'][10])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][11]) is False
 
 
 def test_legal_admin_llc_prefix_strips_to_the_homework():
@@ -943,3 +952,58 @@ def test_legal_admin_llc_prefix_strips_to_the_homework():
     findings = oneshot_digest.junk_needle_findings(
         season, FRANCES_KIDS, as_of=FRANCES_AS_OF)
     assert findings and findings[0]['action'] == 'hide'
+
+
+def test_person_org_sender_prefix_strips_family_camp_stays():
+    """Jordan 2026-08-25: 'Jaime Gottlieb, Central Synagogue:' glued
+    onto kid rows. Strip the person-org. Family Camp, Maryland is a
+    place, not a person — leave it."""
+    assert oneshot_digest._shorten_oneshot_line(
+        "Jaime Gottlieb, Central Synagogue: Lila's 3rd Birthday Party"
+    ) == "Lila's 3rd Birthday Party"
+    assert oneshot_digest._shorten_oneshot_line(
+        'Jaime Gottlieb, Central Synagogue: Multi-Sport afterschool '
+        'program begins'
+    ) == 'Multi-Sport afterschool program begins'
+    assert oneshot_digest._shorten_oneshot_line(
+        'Family Camp, Maryland: last day'
+    ) == 'Family Camp, Maryland: last day'
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': "Jaime Gottlieb, Central Synagogue: Lila's 3rd "
+                     "Birthday Party",
+            'date': '2026-09-06',
+        }],
+        'action_items': [],
+    }, [{'name': 'Julian'}, {'name': 'Lila'}])
+    assert parsed['events'][0]['title'] == "Lila's 3rd Birthday Party"
+    assert oneshot_digest.junk_needle_findings(
+        parsed, [{'name': 'Julian'}, {'name': 'Lila'}],
+        as_of=FRANCES_AS_OF) == []
+
+
+def test_undated_summer_semester_close_and_over_summer_catalog_hide():
+    parsed = {
+        'events': [
+            {'title': 'Register before summer semester registration '
+                      'closes',
+             'date': None},
+            {'title': 'Registrations or changes received over the '
+                      'summer join classes',
+             'date': None},
+            {'title': 'Hamptons Flag Football Tournament',
+             'date': None},
+            {'title': 'NYC Return',
+             'date': None},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert any('summer semester registration closes' in t for t in titles)
+    assert any('over the summer' in t for t in titles)
+    assert not any('Hamptons' in t for t in titles)
+    assert not any('NYC Return' in t for t in titles)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 2
