@@ -282,6 +282,28 @@ def test_call_failed_does_not_send(tmp, monkeypatch, sent_emails):
     assert 'call_failed' in kinds
 
 
+def test_unarmed_does_not_block_new_family_letter(tmp, monkeypatch,
+                                                  sent_emails):
+    """No second-brain key: first-two is on but unarmed. The letter
+    still ships (same as the referee self-disarm). A dump-block only
+    fires when the checker existed and then failed."""
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('FIRST_TWO_DIGESTS_AI_REVIEW', '1')
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_API_KEY', 'xai-test')
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    monkeypatch.delenv('REFEREE_VENDOR', raising=False)
+    s, db, uid = _sender(tmp)
+    parsed = _parsed(s)
+    gate.run_first_digest_review_with_autofix(
+        db, uid, s, parsed, 3, user_email='newparent@example.com',
+        fail_closed=True)
+    assert getattr(s, '_first_two_ai_block_send', False) is False
+    assert s.generate_and_send(['newparent@example.com'], parsed, 3) is True
+    assert len(sends) == 1
+
+
 def test_scoreboard_counts_only_no_parent_email():
     class _DB:
         def get_quality_events_for_days(self, days, kinds):

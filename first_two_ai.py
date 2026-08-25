@@ -14,9 +14,11 @@ runs on:
     first letter ever, so the old first-digest checker never ran.
 
 No founder email with the letter. The daily 2.0 scoreboard gets COUNTS
-only (cleaned vs waiting on a retry). If the checker cannot run, the
-letter does not ship as a junk pile — the send fails and the next
-catch-up retries. Everyday letters after those two stay on today's path.
+only (cleaned vs waiting on a retry). If the checker is armed and then
+fails, the letter does not ship as a junk pile — the send fails and
+the next catch-up retries. If it is unarmed (no second-brain key),
+the letter ships on today's path, same as the referee self-disarm.
+Everyday letters after those two stay on today's path.
 
 Kill switch: unset = ON (founder 2026-08-25: careful check of each
 family's first two letters). Set 0 to skip. The look-and-fix client

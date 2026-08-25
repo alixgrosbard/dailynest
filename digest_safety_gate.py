@@ -1424,8 +1424,13 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
             print('[first-digest-ai] no API key / client — skipping '
                   'pre-render review')
             if fail_closed:
-                import first_two_ai as _fta
-                _fta.mark_block_send(sender, db, user_id, user_email)
+                # Unarmed (no second brain in the environment) is the
+                # same as the flag off. Do not stall every new family's
+                # letter until OPENAI_API_KEY exists. If the checker
+                # IS armed and then fails, mark_block_send still fires
+                # below (call_failed / empty preview / exception).
+                print('[first-two-ai] checker unarmed — sending on '
+                      "today's path")
             return
         from datetime import datetime as _fd_dt
         from digest_spotcheck import review_first_digest
