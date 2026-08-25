@@ -452,8 +452,17 @@ _APPT_LABELS = [
     (re.compile(r'\bassessment\b', re.I), 'assessment'),
 ]
 
+# "Fall Conference sign-ups open" is not the conference. Danielle
+# 2026-08-25: subject said Mila's parent-teacher conference on Sep 22;
+# the row was sign-ups opening that day. Same class as "before first day"
+# is not first day today.
+_APPT_SIGNUP_RE = re.compile(
+    r'\b(sign[- ]?ups?|sign up|register|registration|opens?|opening)\b', re.I)
+
 
 def _appt_label(text: str) -> Optional[str]:
+    if _APPT_SIGNUP_RE.search(text or ''):
+        return None
     for rx, label in _APPT_LABELS:
         if rx.search(text or ''):
             return label

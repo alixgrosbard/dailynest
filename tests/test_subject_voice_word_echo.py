@@ -45,3 +45,21 @@ def test_evaluation_row_still_says_evaluation():
 def test_appt_label_echoes_the_rows_word():
     assert sv._appt_label('letter study assessment') == 'assessment'
     assert sv._appt_label('speech evaluation') == 'evaluation'
+
+
+def test_conference_signups_are_not_the_conference():
+    """Danielle 2026-08-25: subject named a parent-teacher conference
+    on the day conference sign-ups opened."""
+    row = 'Packer: PS/LS Fall Conference sign-ups open'
+    assert sv._appt_label(row) is None
+    subject = sv.compose_subject_voice(
+        [_item(text=row, child_name='Mila', date='2026-09-22')],
+        ['Mila'], _dt.datetime(2026, 8, 25, 7, 0))
+    assert subject is None or 'parent-teacher conference' not in (
+        subject or '').lower()
+
+
+def test_real_conference_still_names_the_conference():
+    assert sv._appt_label(
+        "Parent-teacher conference with Mrs. Lee") == (
+        'parent-teacher conference')
