@@ -1,0 +1,129 @@
+"""Blob headlines like 'Setup steps' take the real sentence underneath.
+
+Live 2026-08-24: eight families had a Setup-steps label over a real
+form / payment / enrollment line. Promote the description. Never hide.
+Never invent words. A ParentSquare setup line (names a real portal)
+stays. Store-floor rows skip the pre-persist pass so we do not mint
+a second to-do.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest
+
+
+def test_setup_steps_takes_the_real_sentence():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Setup steps',
+        "Complete the FMS Parent Counseling Needs Assessment for Finnley",
+    )
+    assert changed is True
+    assert title.startswith('Complete the FMS Parent Counseling')
+    assert 'Setup steps' not in title
+    assert desc == ''
+
+
+def test_empty_description_leaves_the_blob():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Setup steps', '')
+    assert changed is False
+    assert title == 'Setup steps'
+
+
+def test_picture_day_is_not_a_blob():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Picture day', 'Bring a spare shirt.')
+    assert changed is False
+    assert title == 'Picture day'
+
+
+def test_parent_square_setup_stays():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'ParentSquare setup',
+        'Log into ParentSquare and confirm Emma is listed.',
+    )
+    assert changed is False
+    assert title == 'ParentSquare setup'
+
+
+def test_first_meeting_takes_the_open_house_sentence():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'First meeting',
+        'Mark your calendars for our Open House on August 27',
+    )
+    assert changed is True
+    assert 'Open House' in title
+    assert 'First meeting' not in title
+
+
+def test_docusign_setup_takes_the_paperwork_sentence():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'DocuSign setup',
+        'Complete and sign Aveanna Healthcare OT therapy paperwork for Anchor',
+    )
+    assert changed is True
+    assert 'Aveanna' in title
+
+
+def test_does_not_invent_words():
+    src = 'Submit payment for Evie Oakwood School meal plan'
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Setup steps', src)
+    assert changed is True
+    assert title.lower() in src.lower() or src.lower().startswith(
+        title.lower()[:20])
+
+
+def test_normalize_promotes_model_rows():
+    parsed = oneshot_digest._normalize_parsed({
+        'summary': '',
+        'events': [],
+        'action_items': [
+            {'task': 'Setup steps',
+             'description': 'Complete Keaton Camp OTX online enrollment',
+             'child': 'Keaton'},
+        ],
+    }, [{'name': 'Keaton'}])
+    task = parsed['action_items'][0]['task']
+    assert 'Setup steps' not in task
+    assert 'Camp OTX' in task or 'enrollment' in task.lower()
+
+
+def test_pre_persist_pass_skips_store_floor():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Setup steps',
+            'description': 'Pay the Oakwood meal plan for Evie',
+            '_from_store': True,
+        }],
+    }
+    out = oneshot_digest._promote_blob_titles(
+        parsed, include_store_floor=False)
+    assert out['action_items'][0]['task'] == 'Setup steps'
+
+
+def test_after_persist_pass_lifts_store_floor():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Setup steps',
+            'description': 'Complete the HPISD Preschool Tuition Agreement',
+            '_conserved': True,
+        }],
+    }
+    out = oneshot_digest._promote_blob_titles(
+        parsed, include_store_floor=True)
+    assert 'Tuition Agreement' in out['action_items'][0]['task']
+    assert out['action_items'][0]['task'] != 'Setup steps'
+
+
+def test_fwd_prefix_stripped_from_short_headline():
+    assert oneshot_digest._shorten_oneshot_line(
+        "Fwd: There's Still Time to Join Us This Summer"
+    ) == "There's Still Time to Join Us This Summer"
+    assert oneshot_digest._shorten_oneshot_line(
+        'Re: Field trip permission'
+    ) == 'Field trip permission'

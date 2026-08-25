@@ -13,6 +13,7 @@ No DB access, no Flask, no side effects — just string in, string out.
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Iterable, Optional, Tuple
 
@@ -358,6 +359,42 @@ def _drop_unclosed_parenthetical(text: str) -> str:
     return t.rstrip(' \t,;:&·–—-(')
 
 
+# " & " / " and " joiners for the truncated-twin retreat below.
+_TWIN_JOINER_RE = re.compile(r'\s(?:&|and)\s', re.IGNORECASE)
+
+
+def _trunc_twin_fix_enabled() -> bool:
+    """TRUNC_TWIN_FIX (unset = ON). A truncation that ends "A & A" reads
+    as a glitchy duplicate: Betty's live subject 2026-08-24 was
+    "Today: Wildlands: Zip 'n' Trek & Zip 'n' Trek + 25 more" — the real
+    title ended "... & Zip 'n' Trek Junior" and the budget cut exactly
+    the word that made the second half different. Set 0 to restore the
+    previous truncation. SUNSET: retire (make unconditional) once ON two
+    clean weeks with no subject regressions; it is a completeness rule,
+    same family as the dangling-connector retreat."""
+    raw = (os.environ.get('TRUNC_TWIN_FIX') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _drop_truncated_twin(cut: str) -> str:
+    """If the text after the LAST " & "/" and " joiner also appears
+    before the joiner, the distinguishing tail was amputated by the cut
+    — retreat to the left half ("Wildlands: Zip 'n' Trek & Zip 'n' Trek"
+    -> "Wildlands: Zip 'n' Trek"). A genuinely different right half
+    ("Picnic & Potluck") is kept. Only ever called on a TRUNCATED cut,
+    so a full title that really repeats is never touched."""
+    if not _trunc_twin_fix_enabled():
+        return cut
+    joiners = list(_TWIN_JOINER_RE.finditer(cut))
+    if not joiners:
+        return cut
+    m = joiners[-1]
+    left, right = cut[:m.start()], cut[m.end():].strip()
+    if right and right.lower() in left.lower():
+        return left.rstrip(' \t,;:&·–—-')
+    return cut
+
+
 def preheader_clean(text, limit: int = 120) -> str:
     """Fit `text` into `limit` chars WITHOUT an ellipsis and WITHOUT a dangling
     connector/preposition tail.
@@ -408,6 +445,9 @@ def preheader_clean(text, limit: int = 120) -> str:
             if head and (not tail or len(tail.split()) < 2
                          or tail_last in _DANGLING_TAIL_WORDS):
                 cut = head
+        # A cut ending "A & A" means the second half's distinguisher was
+        # amputated — retreat to the left half (TRUNC_TWIN_FIX).
+        cut = _drop_truncated_twin(cut)
         return cut.strip()
     except Exception:
         # Never worse than the old behavior on error.
