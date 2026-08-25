@@ -144,6 +144,9 @@ def send_schedule_nudge_email(titles: list, board_url: str) -> None:
     )
     html_body = _plain_html(text_body)
     send_email(_recipient(), subject, html_body, text_body=text_body)
+
+
+def send_alert_email(subject: str, body: str, recipient: str = None) -> None:
     """Generic founder-facing operations alert. Used by cron services
     (via the /admin/notify endpoint) to surface failures that need
     Alix's attention. Plain-text body, no marketing voice. The cron
