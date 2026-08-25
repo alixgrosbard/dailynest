@@ -46,7 +46,7 @@ BLOG_POSTS = [
 
 <p>What you'll miss: Milo did more. It read your texts. It photographed the paper flyer Ethan handed you at drop-off. DailyNest doesn't do either. It reads Gmail. If the school still sends paper, the school still sends paper.</p>
 
-<p>What you won't miss: $60 a month. DailyNest is $20, with thirty days to decide. If it hasn't made your mornings quieter, email and get a refund.</p>
+<p>What you won't miss: $60 a month. DailyNest is $20 a month, billed annually, with thirty days to decide. If it hasn't made your mornings quieter, email and get a refund.</p>
 
 <h2>The category isn't dead. The pitch was.</h2>
 
