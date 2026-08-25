@@ -2019,26 +2019,35 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
     """True when a Today row will render (action due today, event today,
     in-progress range, or schedule change today). Also accepts raw
     parsed_data so the text/plain intro can use the same veto."""
+    # Malformed rows are skipped, never raised on: this helper runs inside
+    # the narrative renderer, whose contract is that garbage input degrades
+    # to a plain summary (tests/test_narrative_grounding.py exception path).
     if today_str:
         for a in actions or []:
-            if _item_spans_today(a, today_str, 'deadline'):
+            if isinstance(a, dict) and _item_spans_today(a, today_str,
+                                                         'deadline'):
                 return True
         for e in this_week or []:
-            if _item_spans_today(e, today_str, 'date'):
+            if isinstance(e, dict) and _item_spans_today(e, today_str,
+                                                         'date'):
                 return True
         for s in schedule_changes or []:
-            if (s.get('date') or '')[:10] == today_str:
+            if isinstance(s, dict) \
+                    and (s.get('date') or '')[:10] == today_str:
                 return True
-    pd = parsed_data or {}
+    pd = parsed_data if isinstance(parsed_data, dict) else {}
     if today_str and pd:
         for a in pd.get('action_items') or []:
-            if _item_spans_today(a, today_str, 'deadline'):
+            if isinstance(a, dict) and _item_spans_today(a, today_str,
+                                                         'deadline'):
                 return True
         for e in (pd.get('events') or []) + (pd.get('coming_up') or []):
-            if _item_spans_today(e, today_str, 'date'):
+            if isinstance(e, dict) and _item_spans_today(e, today_str,
+                                                         'date'):
                 return True
         for s in pd.get('schedule_changes') or []:
-            if (s.get('date') or '')[:10] == today_str:
+            if isinstance(s, dict) \
+                    and (s.get('date') or '')[:10] == today_str:
                 return True
     return False
 
