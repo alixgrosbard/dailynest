@@ -152,6 +152,8 @@ def test_newsletter_closed_not_in_subject_when_first_day_tomorrow():
     _s, html, subj = _html_and_subject(parsed)
     low = (subj or '').lower()
     assert 'school closed' not in low
+    assert 'no school' not in low
+    assert 'Back-to-School Bash' in (subj or '')
     body = _plain(html).lower()
     assert 'school closed today' not in body
     assert 'First Day of School (K-12)' in html
@@ -194,6 +196,7 @@ def test_wednesday_letter_does_not_say_school_closed_today():
     }
     _s, html, subj = _html_and_subject(parsed)
     assert 'school closed' not in (subj or '').lower()
+    assert 'no school' not in (subj or '').lower()
     body = _plain(html).lower()
     assert 'school closed today' not in body
     assert 'First Day of School (K-12)' in html
@@ -222,6 +225,8 @@ def test_oneshot_shaped_no_school_event_does_not_lead_over_first_day():
     }
     _s, html, subj = _html_and_subject(parsed)
     assert 'school closed' not in (subj or '').lower()
+    assert 'no school' not in (subj or '').lower()
+    assert 'Back-to-School Bash' in (subj or '')
     assert 'First Day of School (K-12)' in html
     body = _plain(html).lower()
     assert 'school closed today' not in body
@@ -245,6 +250,8 @@ def test_future_unpublished_no_school_does_not_lead_empty_today():
     }
     _s, html, subj = _html_and_subject(parsed, now=now)
     assert 'school closed' not in (subj or '').lower()
+    assert 'no school' not in (subj or '').lower()
+    assert 'Snack Duty' in (subj or '')
     assert 'No School' in html
     assert 'Halftime Snack Duty' in html
 
