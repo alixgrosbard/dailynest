@@ -494,10 +494,27 @@ class TestLandingCompanyLine:
             assert body.count(src) == 8, filename
         assert 'trusted by' not in body.lower()
 
+    def test_class_chat_renders_the_same_logos(self, client, app):
+        body = client.get('/class-chat').get_data(as_text=True)
+        assert 'Working parents at' in body
+        assert 'lp-companies-marquee' in body
+        for filename in self.LOGO_FILES:
+            src = '/static/brand/companies/' + filename
+            assert body.count(src) == 8, filename
+        assert 'trusted by' not in body.lower()
+
     def test_line_sits_after_the_hero_not_inside_it(self):
         """A company bar nested in .lp-hero would land in the phone column
         on desktop (same class of bug as the 2026-07-29 unclosed hero)."""
         with open('templates/landing.html', encoding='utf-8') as fh:
+            html = fh.read()
+        hero = html.index('<section class="lp-hero">')
+        close = html.index('</section>', hero)
+        include = html.index('{% include "_trusted_companies.html" %}')
+        assert include > close
+
+    def test_class_chat_line_sits_after_the_hero_not_inside_it(self):
+        with open('templates/class_chat.html', encoding='utf-8') as fh:
             html = fh.read()
         hero = html.index('<section class="lp-hero">')
         close = html.index('</section>', hero)
