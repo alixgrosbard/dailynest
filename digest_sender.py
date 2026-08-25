@@ -11851,8 +11851,30 @@ class DigestSender:
                             org = ''
                     except Exception:
                         pass
-                    base = 'Setup steps'
-                    title = f'{base} ({org})' if org else base
+                    # The homework is already in the member titles
+                    # (Jordan 2026-08-25: swim form + enrollment under
+                    # a blank "Setup steps" label). Lift the first real
+                    # step. Never invent. Fall back to the old label
+                    # only when every member is itself a blob.
+                    lifted = ''
+                    try:
+                        from oneshot_digest import (
+                            _is_blob_title as _blob_step,
+                            _shorten_oneshot_line as _short_step,
+                        )
+                    except Exception:
+                        _blob_step = lambda t: False
+                        _short_step = lambda t: t
+                    for m in members:
+                        cand = (m.get('task') or '').strip()
+                        if cand and not _blob_step(cand):
+                            lifted = _short_step(cand)
+                            break
+                    base = lifted or 'Setup steps'
+                    if org and org.lower() not in base.lower():
+                        title = f'{base} ({org})'
+                    else:
+                        title = base
                 else:
                     kid_union = self._v2_fold_kid_union(members)
                     one_kid = (kid_union.strip()
@@ -11885,6 +11907,41 @@ class DigestSender:
         except Exception as _fe:
             print(f"[Digest] program-setup-fold skipped (non-fatal): {_fe}")
             return actions
+
+    def _v2_promote_blob_action_titles(self, actions):
+        """Lift 'Setup steps' / 'First meeting' off a folded to-do card.
+
+        Blob-promote runs on parsed data before render. The program-setup
+        fold used to mint that label afterwards, so Jordan's swim form and
+        Samantha's Dalton health packet sat under Setup steps with the
+        real sentences only in _sublines. Read those bullets when
+        description is empty. Never hide. Never invent words.
+        """
+        try:
+            from oneshot_digest import _is_blob_title, _promote_blob_title
+        except Exception:
+            return actions
+        for a in actions or []:
+            if not isinstance(a, dict):
+                continue
+            task = (a.get('task') or '').strip()
+            if not _is_blob_title(task):
+                continue
+            desc = (a.get('description') or '').strip()
+            if not desc:
+                parts = []
+                for s in a.get('_sublines') or []:
+                    if isinstance(s, dict):
+                        t = (s.get('text') or '').strip()
+                    else:
+                        t = str(s or '').strip()
+                    if t:
+                        parts.append(t)
+                desc = '. '.join(parts)
+            new_t, _, changed = _promote_blob_title(task, desc)
+            if changed:
+                a['task'] = new_t
+        return actions
 
     def _v2_collapse_duplicates(self, actions):
         """DUPLICATE COLLAPSE (2026-08-14, founder directive "GET RID OF
@@ -16228,6 +16285,7 @@ class DigestSender:
         # scatter) fold into one card. Runs AFTER the party + camp folds so
         # their parents (already carrying _sublines) are exempt.
         actions = self._v2_fold_program_steps(actions)
+        actions = self._v2_promote_blob_action_titles(actions)
 
         def action_sort_key(a):
             d = a.get('deadline') or ''

@@ -203,7 +203,40 @@ def test_trigger_b_card_is_labeled_from_the_org(monkeypatch):
                         "Upload the immunization record",
                         "Sign the photo release"]))
     assert len(out) == 1
-    assert out[0]["task"].startswith("Setup steps")
+    task = out[0]["task"]
+    assert "Setup steps" not in task
+    assert "medical form" in task.lower()
+    assert len(out[0]["_sublines"]) == 3
+
+
+def test_trigger_b_jordan_swim_form_is_the_headline(monkeypatch):
+    """Live 2026-08-25: Mason's swim form sat under Setup steps."""
+    monkeypatch.setenv("PROGRAM_SETUP_FOLD_ENABLED", "1")
+    out = _sender()._v2_fold_program_steps(_actions(
+        texts=["Complete and submit the swim lesson registration form",
+               "Complete student enrollment form via parent portal"],
+        kid="Mason"))
+    task = out[0]["task"]
+    assert "Setup steps" not in task
+    assert "swim" in task.lower()
+    assert len(out[0]["_sublines"]) == 2
+    promoted = _sender()._v2_promote_blob_action_titles(out)
+    assert "Setup steps" not in promoted[0]["task"]
+    assert "swim" in promoted[0]["task"].lower()
+
+
+def test_trigger_b_samantha_health_packet_is_the_headline(monkeypatch):
+    """Live 2026-08-25: Benny's Dalton packet sat under Setup steps."""
+    monkeypatch.setenv("PROGRAM_SETUP_FOLD_ENABLED", "1")
+    out = _sender()._v2_fold_program_steps(_actions(
+        texts=["Complete Benjamin Rappaport's August Schools Health Packet "
+               "(2026-27) for Dalton School",
+               "Complete child(ren)'s August Schools Health Packet",
+               "Upload physician-signed forms to August Schools annually"],
+        kid="Benny"))
+    task = out[0]["task"]
+    assert "Setup steps" not in task
+    assert "health packet" in task.lower() or "dalton" in task.lower()
     assert len(out[0]["_sublines"]) == 3
 
 

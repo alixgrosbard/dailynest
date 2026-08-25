@@ -414,6 +414,52 @@ def test_event_row_promotes_sign_up_confirmation():
     assert 'snack' in out['events'][0]['title'].lower()
 
 
+def test_setup_steps_with_org_suffix_is_still_a_blob():
+    assert oneshot_digest._is_blob_title('Setup steps (Dalton)') is True
+    assert oneshot_digest._is_blob_title('Setup steps (Blue Jays T-ball)') is True
+    assert oneshot_digest._is_blob_title('First meeting (Breck)') is True
+    assert oneshot_digest._is_blob_title('ParentSquare setup') is False
+
+
+def test_empty_description_lifts_from_sublines():
+    parsed = {
+        'events': [],
+        'action_items': [{
+            'task': 'Setup steps',
+            'description': '',
+            'child': 'Mason',
+            '_sublines': [
+                {'text': 'Complete and submit the swim lesson registration form'},
+                {'text': 'Complete student enrollment form via parent portal'},
+            ],
+        }],
+    }
+    out = oneshot_digest._promote_blob_titles(
+        parsed, include_store_floor=True)
+    task = out['action_items'][0]['task']
+    assert 'Setup steps' not in task
+    assert 'swim' in task.lower()
+    assert len(out['action_items'][0]['_sublines']) == 2
+
+
+def test_render_pass_lifts_setup_steps_off_folded_card():
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    rows = [{
+        'task': 'Setup steps',
+        'description': '',
+        'child': 'Benny',
+        '_sublines': [
+            {'text': "Complete Benjamin Rappaport's August Schools Health Packet "
+                     "(2026-27) for Dalton School"},
+            {'text': "Complete child(ren)'s August Schools Health Packet"},
+        ],
+    }]
+    out = ds._v2_promote_blob_action_titles(rows)
+    assert 'Setup steps' not in out[0]['task']
+    assert 'health packet' in out[0]['task'].lower() or 'dalton' in out[0]['task'].lower()
+
+
 def test_fwd_prefix_stripped_from_short_headline():
     assert oneshot_digest._shorten_oneshot_line(
         "Fwd: There's Still Time to Join Us This Summer"

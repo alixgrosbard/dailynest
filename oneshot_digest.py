@@ -1054,9 +1054,16 @@ def _broken_html_title_hit(title):
     return None
 
 
+# "Setup steps (Dalton)" is still the blob label. Strip a trailing
+# org parenthesis so the fold's old suffix cannot hide it.
+_BLOB_ORG_SUFFIX_RE = re.compile(r'\s*\([^)]{1,60}\)\s*$')
+
+
 def _norm_blob_title(title):
     t = _strip_fwd_prefix(title)
-    return re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
+    t = re.sub(r'\s+', ' ', t).strip().rstrip('.')
+    t = _BLOB_ORG_SUFFIX_RE.sub('', t).strip()
+    return t.lower()
 
 
 def _is_blob_title(title):
@@ -1323,11 +1330,26 @@ def _promote_blob_title(title, description):
     return new_title, new_desc, True
 
 
+def _join_subline_text(row):
+    """Real sentences under a folded card. Does not invent words."""
+    parts = []
+    for s in (row.get('_sublines') or []):
+        if isinstance(s, dict):
+            t = (s.get('text') or '').strip()
+        else:
+            t = str(s or '').strip()
+        if t:
+            parts.append(t)
+    return '. '.join(parts)
+
+
 def _promote_blob_titles(parsed, include_store_floor=True):
     """Swap blob headlines for the real sentence underneath.
 
     Store-floor rows skip this until after persist, so a rewrite cannot
     mint a second to-do (same reason attribution fixes run after persist).
+    Folded cards keep the homework in `_sublines` with an empty
+    description — lift from those bullets the same way.
     """
     parsed = parsed or {}
     for key, tkey in (('events', 'title'), ('action_items', 'task')):
@@ -1338,10 +1360,12 @@ def _promote_blob_titles(parsed, include_store_floor=True):
                 continue
             title = (row.get(tkey) or '').strip()
             desc = (row.get('description') or '').strip()
-            new_t, new_d, changed = _promote_blob_title(title, desc)
+            source = desc or _join_subline_text(row)
+            new_t, new_d, changed = _promote_blob_title(title, source)
             if changed:
                 row[tkey] = new_t
-                row['description'] = new_d
+                if desc:
+                    row['description'] = new_d
     return parsed
 
 _TRAILING_ELLIPSIS_RE = re.compile(r'(?:\.{3}|…|\u2026)\s*$')
