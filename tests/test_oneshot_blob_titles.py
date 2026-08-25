@@ -127,7 +127,36 @@ def test_sign_up_confirmation_takes_the_snack_sentence():
     )
     assert changed is True
     assert 'sign up confirmation' not in title.lower()
+    assert 'signupgenius' not in title.lower()
     assert 'snack' in title.lower()
+
+
+def test_long_leftover_then_snack_keeps_the_snack():
+    """Shorten-from-the-front would cut at the semicolon and drop the snack."""
+    leftover = (
+        'You signed up via SignUpGenius. This is a confirmation of your '
+        'registration for this event; bring the halftime snack to the '
+        '8U Green game on Sunday morning.'
+    )
+    assert len(leftover) > oneshot_digest.ONESHOT_TITLE_CHARS
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', leftover)
+    assert changed is True
+    assert 'snack' in title.lower()
+    assert 'signupgenius' not in title.lower()
+    assert 'confirmation of your registration' not in title.lower()
+
+
+def test_setup_steps_semicolon_keeps_the_homework():
+    """A real two-part homework line is not leftover. Keep the first sentence."""
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Setup steps',
+        'Complete the FMS Parent Counseling Needs Assessment for Finnley; '
+        'bring a printed copy on Tuesday.',
+    )
+    assert changed is True
+    assert 'Counseling' in title
+    assert title.lower().startswith('complete')
 
 
 def test_signup_confirmation_one_word_is_a_blob():

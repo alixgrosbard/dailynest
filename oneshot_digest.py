@@ -945,6 +945,36 @@ def _is_blob_title(title):
     return t in _BLOB_TITLES
 
 
+# Leftover confirmation wrapper sitting in front of the real sentence
+# (SignUpGenius / SportsEngine). Used only to pick the snack clause;
+# never invents words.
+_LEFTOVER_SIGNUP_HEAD_RE = re.compile(
+    r'signupgenius|sign[\s-]?up genius|sportsengine|'
+    r'signed up via|this is a confirmation|'
+    r'confirmation of (?:your )?registration',
+    re.I,
+)
+
+
+def _snack_clause_from_leftover(desc):
+    """If leftover wrapper; real sentence, return the real sentence.
+
+    `_shorten_oneshot_line` cuts at a semicolon after 40 characters, so
+    a long leftover-then-snack line would keep the leftover and drop
+    the snack — then description-clearing would erase the snack entirely.
+    """
+    text = (desc or '').strip()
+    if '; ' not in text:
+        return text
+    head, tail = text.rsplit('; ', 1)
+    tail = tail.strip()
+    if len(tail.split()) < 3 or _is_blob_title(tail):
+        return text
+    if _LEFTOVER_SIGNUP_HEAD_RE.search(head) or _is_blob_title(head):
+        return tail
+    return text
+
+
 def _promote_blob_title(title, description):
     """If the headline is a blob, use the description as the headline.
 
@@ -956,9 +986,10 @@ def _promote_blob_title(title, description):
     desc = (description or '').strip()
     if not desc or _is_blob_title(desc):
         return title, description, False
-    if len(desc.split()) < 3:
+    candidate = _snack_clause_from_leftover(desc)
+    if len(candidate.split()) < 3:
         return title, description, False
-    new_title = _shorten_oneshot_line(desc)
+    new_title = _shorten_oneshot_line(candidate)
     if not new_title or _is_blob_title(new_title):
         return title, description, False
     new_desc = desc
