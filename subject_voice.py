@@ -41,6 +41,7 @@ returns None so the mechanical lever leads with "Coming up:".
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, date
 from typing import Optional, List, Dict, Tuple
@@ -451,6 +452,35 @@ def short_thing_was_cut(text: str) -> bool:
         return False
 
 
+# "...before first day", "by the first day", "prior to first day": the row
+# is a deadline RELATIVE to the first day, not the first day itself.
+_FIRST_DAY_REL_PREFIX_RE = re.compile(
+    r'\b(?:before|by|until|prior\s+to|ahead\s+of)\s*(?:the\s+)?$', re.I)
+
+
+def _firstday_guard_enabled() -> bool:
+    """SUBJECT_VOICE_FIRSTDAY_GUARD (unset = ON). Heather's live subject
+    2026-08-24 read "Charles's first day of camp is today" off a forms
+    to-do that said "Complete camper's medical/health forms ... BEFORE
+    first day" — camp had not started; the claim was false on its face.
+    Set 0 to restore the previous template match. SUNSET: retire (make
+    unconditional) once ON two clean weeks with no first-day subject
+    regressions — it is a precision rule on one template."""
+    raw = (os.environ.get('SUBJECT_VOICE_FIRSTDAY_GUARD') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _first_day_is_relative(core: str, start: int) -> bool:
+    """True when the "first day" phrase at `start` is preceded by a
+    relative preposition — the sentence is about something due before
+    the first day, so the first-day template must not fire. The item
+    falls through to the other templates (form_due is usually the true
+    one). Fail-open to the old behavior when the guard is off."""
+    if not _firstday_guard_enabled():
+        return False
+    return bool(_FIRST_DAY_REL_PREFIX_RE.search(core[:start]))
+
+
 # ---------------------------------------------------------------------------
 # Single-item composer
 # ---------------------------------------------------------------------------
@@ -490,7 +520,9 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
             return None
 
     # --- first day of camp ----------------------------------------------
-    if _FIRST_DAY_RE.search(core) and re.search(r'\bcamp\b', core, re.I):
+    _first_m = _FIRST_DAY_RE.search(core)
+    if (_first_m and re.search(r'\bcamp\b', core, re.I)
+            and not _first_day_is_relative(core, _first_m.start())):
         if kids and len(kids) <= 2:
             sent = f"{_kid_join(kids)}'s first day of camp is {when}"
         else:
