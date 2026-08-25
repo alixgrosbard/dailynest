@@ -1007,3 +1007,43 @@ def test_undated_summer_semester_close_and_over_summer_catalog_hide():
     assert not any('NYC Return' in t for t in titles)
     acted = oneshot_digest.apply_check_actions(parsed, findings)
     assert acted.get('hide') == 2
+
+
+def test_leftover_camp_catalog_dump_hides_september_session_stays():
+    """Samantha 2026-08-25: Kids at Art catalog listing vs real session."""
+    catalog = ('Kids at Art Summer Session (Art Camp, Art+Sports Camp, '
+               'Art in Central Park, Classes for ages 2–4)')
+    session = 'Kids at Art Summer Camp, September session'
+    parsed = {
+        'events': [
+            {'title': catalog, 'date': None,
+             'description': 'Art Camp, Art+Sports Camp, and park '
+                            'classes for ages 2-4.'},
+            {'title': session, 'date': '2026-09-08',
+             'description': ''},
+            {'title': 'Nike Baseball Camp: last day', 'date': None},
+            {'title': 'Kids In Sports: Register for Dribbl '
+                      'end-of-summer camp',
+             'date': None},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert catalog in titles
+    assert session not in titles
+    assert not any('Nike Baseball' in t for t in titles)
+    # A named program register for end-of-summer camp still starting
+    # next week is homework, not a catalog dump.
+    assert not any('Dribbl' in t for t in titles)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][1])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][2])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][3])
+    assert oneshot_digest._conserve_is_catalog_noise(
+        catalog, children=FRANCES_KIDS)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        session, children=FRANCES_KIDS)

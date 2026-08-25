@@ -3041,7 +3041,10 @@ def _leftover_camp_dump_hit(title):
     no session or signup, and "any desired" catalog browse. Samantha:
     Week #10 post-camp, summer-camp season end. Frances: leftover
     "camp ends" / "summer academy ends" with no last-day, and "if a
-    … is needed" hypotheticals. A title that names a calendar day is
+    … is needed" hypotheticals. Samantha 2026-08-25: a leftover catalog
+    dump that lists several camps in one title ("Art Camp, Art+Sports
+    Camp, Classes for ages 2–4") hides; the real September session
+    stays. A title that names a calendar day is
     a real session, not a SKU — leave it (past-season hide covers a
     week that already ended). A last-day / session row stays. Not in
     JUNK_NEEDLES.
@@ -3089,6 +3092,10 @@ def _leftover_camp_dump_hit(title):
             return 'undated summer training camp'
         if _POST_CAMP_RE.search(t):
             return 'post-camp listing'
+        if len(re.findall(r'\bcamp\b', t)) >= 2 and (
+                'classes for' in t or (
+                    'session' in t and '(' in t and ',' in t)):
+            return 'leftover camp catalog listing'
         if 'last day' not in t and _CAMP_ENDED_RE.search(t):
             return 'leftover camp ended listing'
         if 'summer semester' in t and 'last day' in t:
@@ -3114,6 +3121,7 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover catalog browse',
     'leftover summer camp listing',
     'post-camp listing',
+    'leftover camp catalog listing',
     'leftover camp ended listing',
     'leftover championship ended listing',
     'leftover summer semester',
@@ -3864,6 +3872,27 @@ def _title_clock_key(title):
     return '%02d:%02d' % (hour, minute)
 
 
+def _fold_survivor_score(row, title):
+    """Prefer homework over leftover catalog when folding twins.
+
+    Samantha 2026-08-25: "Kids at Art Summer Camp, September session"
+    folded into a longer leftover catalog listing because score was
+    store-floor, then description length, then title length.
+
+    Only the catalog-dump class is penalized. A "Session 13 / Camp
+    ends" twin is a real last session, not a brochure — Heather's
+    pair must still keep the richer kid-named row.
+    """
+    catalog = _leftover_camp_dump_hit(title) == 'leftover camp catalog listing'
+    return (
+        1 if _is_store_floor(row) else 0,
+        0 if catalog else 1,
+        1 if _title_states_a_calendar_day(title) else 0,
+        len((row.get('description') or '').strip()),
+        len(title or ''),
+    )
+
+
 def _titles_near_dup(a, b):
     """Same appointment, different wording.
 
@@ -3917,9 +3946,7 @@ def exact_duplicate_findings(parsed):
                 continue
 
             def _score(m):
-                row = m[1]
-                return (1 if _is_store_floor(row) else 0,
-                        len((row.get('description') or '').strip()))
+                return _fold_survivor_score(m[1], m[2])
 
             survivor = sorted(members, key=_score, reverse=True)[0]
             keep_title = survivor[2]
@@ -3976,11 +4003,8 @@ def exact_duplicate_findings(parsed):
                     continue
                 scored = sorted(
                     cluster,
-                    key=lambda j: (
-                        1 if _is_store_floor(members[j][1]) else 0,
-                        len((members[j][1].get('description') or '').strip()),
-                        len(members[j][2]),
-                    ),
+                    key=lambda j: _fold_survivor_score(
+                        members[j][1], members[j][2]),
                     reverse=True,
                 )
                 survivor_j = scored[0]
@@ -4103,11 +4127,7 @@ def session_marker_twin_findings(parsed):
                 continue
             scored = sorted(
                 members,
-                key=lambda mem: (
-                    1 if _is_store_floor(mem[1]) else 0,
-                    len((mem[1].get('description') or '').strip()),
-                    len(mem[2]),
-                ),
+                key=lambda mem: _fold_survivor_score(mem[1], mem[2]),
                 reverse=True)
             survivor = scored[0]
             surv_kids = _session_kid_set(survivor[1].get('child'))
@@ -4223,9 +4243,7 @@ def cross_shape_twin_findings(parsed):
             })
 
     def _score(r):
-        return (1 if r['floor'] else 0,
-                len((r['row'].get('description') or '').strip()),
-                len(r['title']))
+        return _fold_survivor_score(r['row'], r['title'])
 
     def _pair_twin(a, b):
         """(rule, twin, survivor) when a and b are the same thing;

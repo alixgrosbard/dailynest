@@ -411,6 +411,35 @@ def test_near_dup_folds_allison_therapy_wording():
     assert 'Karinna' in visible[0]['title']
 
 
+def test_near_dup_prefers_real_session_over_catalog_dump():
+    """Samantha 2026-08-25: longer leftover catalog must not eat the
+    September session. Old score was store-floor, then description
+    length, then title length — the dump won on both length axes."""
+    catalog = ('Kids at Art Summer Session (Art Camp, Art+Sports Camp, '
+               'Art in Central Park, Classes for ages 2–4)')
+    session = 'Kids at Art Summer Camp, September session'
+    parsed = {
+        'events': [
+            {'title': catalog, 'child': '', 'date': '',
+             'description': 'Art Camp, Art+Sports Camp, Art in Central '
+                            'Park, and classes for ages 2-4.'},
+            {'title': session, 'child': '', 'date': '',
+             'description': ''},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.exact_duplicate_findings(parsed)
+    assert len(findings) == 1
+    assert findings[0]['action'] == 'fold'
+    assert findings[0]['keep'] == session
+    assert findings[0]['title'] == catalog
+    oneshot_digest.apply_check_actions(parsed, findings)
+    visible = [e for e in parsed['events'] if not e.get('_check_hidden')]
+    hidden = [e for e in parsed['events'] if e.get('_check_hidden')]
+    assert [e['title'] for e in visible] == [session]
+    assert [e['title'] for e in hidden] == [catalog]
+
+
 def test_near_dup_keeps_two_register_lines():
     parsed = {
         'events': [],
