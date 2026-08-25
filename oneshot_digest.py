@@ -933,6 +933,8 @@ _BLOB_TITLES = frozenset({
     'first meeting',
     'docusign setup',
     'steps',
+    'coming in',
+    'coming up',
     'sign up confirmation',
     'signup confirmation',
     'sign-up confirmation',
@@ -3071,6 +3073,24 @@ def _leftover_optional_title_hit(title):
     )
 
 
+_ARRIVAL_PLACEHOLDERS = frozenset({'coming in', 'coming up'})
+
+
+def _arrival_placeholder_hit(title, description=None):
+    """Empty calendar stub: 'Coming in (Wednesday 9/9)' with nothing under it.
+
+    Samantha 2026-08-25. The date in parentheses is already on the row.
+    A real sentence underneath promotes (blob). 'Sarah arrives on the
+    Jitney' stays — that is the homework. Never a substring match.
+    """
+    if _norm_blob_title(title) not in _ARRIVAL_PLACEHOLDERS:
+        return None
+    desc = (description or '').strip()
+    if desc and not _is_blob_title(desc) and len(desc.split()) >= 3:
+        return None
+    return 'leftover arrival placeholder'
+
+
 def _title_states_a_calendar_day(title):
     """True when the title names a month-day, range, or numeric date."""
     text = title or ''
@@ -3120,7 +3140,8 @@ def _leftover_camp_dump_hit(title):
     Camp, Classes for ages 2–4") hides; the real September session
     stays. A title that names a calendar day is
     a real session, not a SKU — leave it (past-season hide covers a
-    week that already ended). A last-day / session row stays. Not in
+    week that already ended). A last-day / session row stays. Undated
+    "Summer Session 2 begins" is leftover; a titled day stays. Not in
     JUNK_NEEDLES.
     """
     t = (title or '').strip().lower()
@@ -3176,6 +3197,11 @@ def _leftover_camp_dump_hit(title):
             return 'leftover summer semester'
         if 'summer semester' in t and _CLOSES_WORD_RE.search(t):
             return 'undated summer semester close'
+        if 'summer session' in t and 'last day' in t:
+            return 'leftover summer session'
+        if 'summer session' in t and (
+                'begins' in t or _CLOSES_WORD_RE.search(t)):
+            return 'leftover summer session'
         if (_SUMMER_CAMP_BROCHURE_RE.search(t)
                 and not _SUMMER_CAMP_HOMEWORK_RE.search(t)):
             return 'leftover summer camp listing'
@@ -3201,6 +3227,8 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover summer semester',
     'undated summer semester close',
     'leftover summer catalog',
+    'leftover summer session',
+    'leftover arrival placeholder',
 ))
 
 
@@ -3214,7 +3242,7 @@ _SIGNUP_WORD_RE = re.compile(
     re.I)
 _CAMP_KIND_RE = re.compile(
     r'\b(?:camp|tournament|summer academy|summer training|'
-    r'summer semester)\b', re.I)
+    r'summer semester|summer sessions?)\b', re.I)
 _CLOSES_WORD_RE = re.compile(r'\b(?:closes|closed|closing)\b', re.I)
 _TITLE_SLASH_DATE_RE = re.compile(r'\b(\d{1,2})/(\d{1,2})/(\d{4})\b')
 _TITLE_ISO_DATE_RE = re.compile(r'\b(\d{4}-\d{2}-\d{2})\b')
@@ -3310,6 +3338,8 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
             leftover_sku = False
             if not hit:
                 hit = (_leftover_optional_title_hit(title)
+                       or _arrival_placeholder_hit(
+                           title, row.get('description'))
                        or _leftover_camp_dump_hit(title)
                        or _leftover_past_close_hit(title, as_of)
                        or _past_season_camp_hit(title, as_of)
@@ -3318,7 +3348,8 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                 past_season = bool(hit) and str(hit).startswith('past session')
                 leftover_sku = leftover and (
                     hit in _LEFTOVER_CAMP_SKU_HITS
-                    or hit == 'html css leak in title')
+                    or hit == 'html css leak in title'
+                    or hit == 'leftover arrival placeholder')
             if not hit:
                 continue
             if _is_store_floor(row) and not past_season and not leftover_sku:
@@ -4957,6 +4988,8 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None):
         return True
     if _leftover_optional_title_hit(task):
         return True
+    if _arrival_placeholder_hit(task):
+        return True
     if _broken_html_title_hit(task):
         return True
     if as_of and _past_season_camp_hit(task, as_of):
@@ -5006,6 +5039,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if _leftover_camp_dump_hit(title):
             continue
         if _leftover_optional_title_hit(title):
+            continue
+        if _arrival_placeholder_hit(title, row.get('description')):
             continue
         if _broken_html_title_hit(title):
             continue

@@ -1077,3 +1077,71 @@ def test_css_leak_title_salvages_the_rsvp_junk_hides_if_unsalvageable():
     assert oneshot_digest._conserve_is_catalog_noise(broken)
     assert oneshot_digest._shorten_oneshot_line(
         'Nike Baseball Camp: last day') == 'Nike Baseball Camp: last day'
+
+
+def test_coming_in_date_echo_is_hidden():
+    """Samantha 2026-08-25: empty Coming in (Wednesday 9/9) calendar stub."""
+    parsed = {
+        'events': [
+            {'title': 'Coming in (Wednesday 9/9)',
+             'description': '',
+             'date': '2026-09-09',
+             'child': 'Addie'},
+            {'title': 'Sarah arrives on the Jitney',
+             'date': '2026-08-25',
+             'child': 'Florie'},
+            {'title': 'Coming in for Dalton first-day drop-off',
+             'date': '2026-09-09'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert 'Coming in (Wednesday 9/9)' in titles
+    assert 'Sarah arrives on the Jitney' not in titles
+    assert 'Coming in for Dalton first-day drop-off' not in titles
+    assert oneshot_digest._conserve_is_catalog_noise('Coming in (Wednesday 9/9)')
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'Sarah arrives on the Jitney')
+
+
+def test_coming_in_with_a_real_sentence_is_not_hidden():
+    parsed = {
+        'events': [{
+            'title': 'Coming in',
+            'description': 'Phase-in drop-off at Dalton at 8:30am',
+            'date': '2026-09-09',
+        }],
+        'action_items': [],
+    }
+    assert oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF) == []
+
+
+def test_undated_summer_session_begins_is_hidden():
+    """Samantha 2026-08-25: Summer Session 2 begins with no date in the title."""
+    parsed = {
+        'events': [
+            {'title': 'Summer Session 2 begins',
+             'date': '2026-09-05',
+             'child': 'Benny'},
+            {'title': 'Summer Session 2 begins September 8',
+             'date': '2026-09-08'},
+            {'title': 'Dribbl 1st–3rd Grade Boys Basketball begins',
+             'date': '2026-09-20'},
+            {'title': 'Kids at Art Summer Camp, September session',
+             'date': '2026-09-08'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert 'Summer Session 2 begins' in titles
+    assert 'Summer Session 2 begins September 8' not in titles
+    assert 'Dribbl 1st–3rd Grade Boys Basketball begins' not in titles
+    assert 'Kids at Art Summer Camp, September session' not in titles
+    assert oneshot_digest._conserve_is_catalog_noise('Summer Session 2 begins')
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'Dribbl 1st–3rd Grade Boys Basketball begins')

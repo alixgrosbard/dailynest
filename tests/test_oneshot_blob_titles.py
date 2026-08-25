@@ -460,6 +460,23 @@ def test_render_pass_lifts_setup_steps_off_folded_card():
     assert 'health packet' in out[0]['task'].lower() or 'dalton' in out[0]['task'].lower()
 
 
+def test_coming_in_takes_the_phase_in_sentence():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Coming in (Wednesday 9/9)',
+        'Phase-in drop-off at Dalton at 8:30am',
+    )
+    assert changed is True
+    assert 'Coming in' not in title
+    assert 'Dalton' in title or 'Phase-in' in title or '8:30' in title
+
+
+def test_empty_coming_in_leaves_the_blob():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Coming in (Wednesday 9/9)', '')
+    assert changed is False
+    assert oneshot_digest._is_blob_title(title) is True
+
+
 def test_fwd_prefix_stripped_from_short_headline():
     assert oneshot_digest._shorten_oneshot_line(
         "Fwd: There's Still Time to Join Us This Summer"
