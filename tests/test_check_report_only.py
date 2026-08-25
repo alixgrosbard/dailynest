@@ -44,6 +44,10 @@ FINDINGS = [
 def grok_mode(monkeypatch):
     """Acting check off, the Grok situation."""
     monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    # These tests pin the report-only path against the plain Grok
+    # situation. The referee is off so a dev box with a spare vendor
+    # key cannot add its own check call.
+    monkeypatch.setenv('ONESHOT_REFEREE_CHECK', '0')
 
 
 def test_flag_default_off(monkeypatch):

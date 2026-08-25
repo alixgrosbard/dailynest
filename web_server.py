@@ -42691,6 +42691,22 @@ _KNOWN_FLAGS = (
     #     Grok call. SUNSET: retire when a non-Grok checker restores the
     #     full acting path, or keep as a never-check kill switch.
     ('ONESHOT_CHECK_SAFE_ACT', 'killsw', None),
+    #   ONESHOT_REFEREE_CHECK — the letter's REFEREE (2026-08-25). A
+    #     second brain, never the writer's vendor (llm_client
+    #     .referee_vendor: OPENAI_API_KEY first, a restored
+    #     ANTHROPIC_API_KEY second, Grok only when Anthropic writes),
+    #     runs the full check rubric on every 2.0 letter and may act on
+    #     all classes including recoverable HIDE (Hidden footer, one tap
+    #     back). Wrong kid still relabels, store-floor homework cannot be
+    #     hidden, the last copy of a row always stays. Unset = ON and
+    #     self-disarming: with no second-vendor key the safe-act /
+    #     report-only paths behave exactly as before. Explicit
+    #     ONESHOT_CHECK_REPORT_ONLY=1 wins over the referee. Also feeds
+    #     the first-send double-check under Grok. Set 0 to force the
+    #     fix-only safe-act path. SUNSET: retire (delete safe-act and
+    #     the needle floors it stood in for) once the referee has run
+    #     two clean weeks fleet-wide.
+    ('ONESHOT_REFEREE_CHECK', 'killsw', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and
     #     shorter bodies instead of sending nothing (Allison R, 2026-08-24,

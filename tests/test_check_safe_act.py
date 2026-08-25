@@ -38,6 +38,10 @@ def _db(email='alixgrosbard@gmail.com'):
 @pytest.fixture
 def grok_mode(monkeypatch):
     monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    # These tests pin the SAFE-ACT path. The referee (a second-vendor
+    # checker that may hide) is switched off so a dev box with a spare
+    # API key cannot flip the assertions.
+    monkeypatch.setenv('ONESHOT_REFEREE_CHECK', '0')
 
 
 def test_flag_default_on(monkeypatch):

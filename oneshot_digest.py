@@ -298,6 +298,7 @@ def _model_rejects_temperature(model):
         or name.startswith('claude-opus-4-8')
         or 'fable-5' in name
         or name.startswith('grok-')
+        or name.startswith('gpt-')
     )
 
 
@@ -2797,6 +2798,31 @@ def check_report_only_enabled():
     already catch."""
     raw = (os.environ.get('ONESHOT_CHECK_REPORT_ONLY') or '').strip().lower()
     return raw in ('1', 'true', 'yes', 'on')
+
+
+def referee_check_enabled():
+    """ONESHOT_REFEREE_CHECK (unset = ON, read at call time). A SECOND
+    brain — never the letter's writer's vendor (llm_client.referee_vendor)
+    — runs the full check rubric on every 2.0 letter and may act on all
+    classes, including recoverable HIDE (Hidden footer, one tap back).
+    This restores the checker the architecture always specified and the
+    Grok cutover lost; the hide-list floors grew in its absence.
+
+    Self-disarming: with no second-vendor key in the environment
+    (OPENAI_API_KEY / a restored ANTHROPIC_API_KEY), the referee is
+    simply unavailable and the safe-act / report-only paths behave
+    exactly as today. An explicit ONESHOT_CHECK_REPORT_ONLY=1 still
+    wins — that is the founder's look-don't-touch brake.
+
+    The cardinal-sin guards are unchanged and live below the flag:
+    apply_check_actions refuses to hide store-floor homework, refuses a
+    second hide of the same title (the last copy always stays), folds
+    only while a survivor remains, and wrong_kid relabels instead of
+    removing. Set 0 to force the fix-only safe-act path. SUNSET: retire
+    (delete the safe-act fallback and the needle floors it stood in
+    for) once the referee has run two clean weeks fleet-wide."""
+    raw = (os.environ.get('ONESHOT_REFEREE_CHECK') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
 
 
 def check_safe_act_enabled():
@@ -5428,6 +5454,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = attach_source_from_store(parsed, open_events, open_actions)
 
         hide_flags = []
+        _ref_client = _ref_model = None
         if check and client is not None and model_check_enabled():
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
@@ -5435,7 +5462,57 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         elif check and not model_check_enabled():
             _safe = check_safe_act_enabled()
             _report = check_report_only_enabled()
-            if (_safe or _report) and client is not None:
+            # THE REFEREE (2026-08-25): a second brain — never the
+            # writer's vendor — checks the letter with the full rubric
+            # and may act on every class, including recoverable HIDE.
+            # Self-disarming: no second-vendor key means no referee and
+            # the safe-act / report-only paths below behave exactly as
+            # today. An explicit report-only=1 still wins (the founder's
+            # look-don't-touch brake).
+            if referee_check_enabled() and not _report:
+                try:
+                    from llm_client import make_referee_client
+                    _ref_client, _ref_model = make_referee_client()
+                except Exception as _rf_e:
+                    print(f'[oneshot-referee] client unavailable '
+                          f'(non-fatal): {_rf_e}')
+                    _ref_client = _ref_model = None
+            if _ref_client is not None:
+                try:
+                    findings = run_check(
+                        parsed, children, today_iso, _ref_client,
+                        _ref_model, user_id=user_id,
+                        caller=f'{caller_prefix}.check_referee',
+                        force_rubric=True)
+                    parsed['_check_referee'] = findings
+                    hide_flags = list(findings or [])
+                    if findings:
+                        _counts = {}
+                        for _f in findings:
+                            _c = (_f.get('cls') or _f.get('reason')
+                                  or 'unclassified')
+                            _counts[_c] = _counts.get(_c, 0) + 1
+                        print(f'[oneshot-check-referee] uid={user_id} '
+                              f'model={_ref_model} findings={_counts}')
+                        try:
+                            import json as _json
+                            db.log_quality_event(
+                                user_id=user_id, user_email=user_email,
+                                kind='check_referee',
+                                detail=_json.dumps(
+                                    findings, default=str)[:4000],
+                                severity='info')
+                        except Exception as _qe:
+                            print(f'[oneshot-check-referee] event log '
+                                  f'skipped (non-fatal): {_qe}')
+                except Exception as _ref_e:
+                    # Fail open to the fix-only net below: the letter
+                    # still gets safe-act; it never waits on the referee.
+                    print(f'[oneshot-check-referee] skipped '
+                          f'(fail-open): {_ref_e}')
+                    _ref_client = _ref_model = None
+                    hide_flags = []
+            if _ref_client is None and (_safe or _report) and client is not None:
                 # Grok wrote this letter. Run the same check. SAFE_ACT lets
                 # it FIX (relabel / undate / fold) and never HIDE. REPORT
                 # ONLY records and changes nothing. REPORT ONLY wins if
@@ -5477,13 +5554,20 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _cr_e:
                     print(f'[oneshot-check-grok] skipped (non-fatal): '
                           f'{_cr_e}')
-            else:
+            elif _ref_client is None:
                 print('[oneshot] model-check skipped '
                       '(Grok does not grade Grok)')
-        if (first_double_check and client is not None
-                and model_check_enabled()):
+        # First-send careful review: the writer's client when it is
+        # allowed to grade itself (Anthropic era), else the referee —
+        # so a new family's first letter gets a real second read even
+        # while Grok writes.
+        _fd_client, _fd_model = (
+            (client, model)
+            if (client is not None and model_check_enabled())
+            else (_ref_client, _ref_model))
+        if first_double_check and _fd_client is not None:
             extra = run_first_send_double_check(
-                db, parsed, children, today_iso, client, model,
+                db, parsed, children, today_iso, _fd_client, _fd_model,
                 user_id=user_id, user_email=user_email)
             if extra:
                 hide_flags = list(hide_flags or []) + extra
