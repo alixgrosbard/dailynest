@@ -6435,7 +6435,8 @@ class DigestSender:
         """True when this candidate must NOT lead the subject/headline:
           (a) MARKETING content (reuses the content promo classifier),
           (b) a leading $/payment amount (self-contained regex, no import),
-          (c) a LOW-CONFIDENCE item (parser/validator flagged it).
+          (c) a LOW-CONFIDENCE item (parser/validator flagged it),
+          (d) a wrapper headline (Sign Up Confirmation / Setup steps).
         Pure safety: a blocked lead just falls through to the next eligible
         item, worst case a more generic subject. Fail-open: any error returns
         False (don't block) so the guard can never crash a send."""
@@ -6479,6 +6480,18 @@ class DigestSender:
             # subject/preheader PICK skips it for the next eligible candidate.
             try:
                 if self._GEAR_LEAD_RE.search(t):
+                    return True
+            except Exception:
+                pass
+            # Wrapper headlines ("Sign Up Confirmation", "Setup steps") never
+            # lead the inbox. The row still renders; the next real title
+            # (snack, Picture Day) gets the subject. Fail-open.
+            try:
+                from oneshot_digest import (
+                    _is_blob_title as _blob_lead,
+                    _looks_like_signup_leftover as _signup_leftover,
+                )
+                if _blob_lead(t) or _signup_leftover(t):
                     return True
             except Exception:
                 pass
