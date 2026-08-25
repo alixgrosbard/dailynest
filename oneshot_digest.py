@@ -735,11 +735,10 @@ Rules:
    that email names a registered kid. RSVP with no due date uses the
    matching event's date. Never nest a to-do under an event. Dated
    events: today, tomorrow, the next few weeks, and enrolled programs
-   already on the
-   calendar. A signup that opens in six weeks with nothing to do today
-   waits, unless it is already on OPEN TO-DOS or carries a stated
-   deadline or booking cutoff. A weekday briefing is
-   usually under 15 rows; cut newsletter events, never a real to-do. One
+   already on the calendar. A signup that opens in six weeks with nothing
+   to do today waits, unless it is already on OPEN TO-DOS or carries a
+   stated deadline or booking cutoff. A weekday briefing is usually under
+   15 rows; cut newsletter events, never a real to-do. One
    registration = one row, not one row per handbook bullet ("ensure each
    add-on is selected once" is not an event). Skip a program whose stated
    age or grade band excludes every registered kid — keep it if ANY kid
@@ -751,9 +750,9 @@ Rules:
    baby/toddler classes on the roster or in FUTURE STORED ITEMS stay,
    as do an enrolled program's FIRST day and LAST day. Medical, dental
    and therapy for a registered kid always stay; never put a diagnosis,
-   medication, or mental-health detail in the letter.
-   A child's phase-in / staggered-start / Pre-K transition days are
-   one calendar row per day. Never fold them into one.
+   medication, or mental-health detail in the letter. A child's phase-in /
+   staggered-start / Pre-K transition days are one calendar row per day.
+   Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
@@ -777,13 +776,9 @@ Rules:
    Specifically out: worship services and High Holy Day/holiday services,
    adult education and adult congregational programming, member meetings,
    fundraisers and donation appeals, alumni and reunion events, adult
-   charter quotes and reunion-bus headcounts, and
-   ceremonies for OTHER families' children (namings, showers) that the
-   parent attends as a guest with nothing for her own child to do.
-    Household staffing and childcare hiring are private — never a row,
-   never the inbox preview. A nanny's already-scheduled pickup stays.
-   Faculty/staff orientation with no student in it is adult — skip it.
-   A child's own orientation stays.
+   charter quotes, reunion-bus headcounts, other-family ceremonies
+   (namings, showers), Household staffing and childcare hiring, and
+   Faculty/staff orientation with no student. A nanny pickup stays. A child's own orientation stays.
    Specifically IN, and never removed by this rule: a child's religious
    school, Hebrew school or Sunday school class; youth group and youth
    service programming; a family service a child attends or performs in;
