@@ -2644,6 +2644,32 @@ JUNK_NEEDLES = (
 )
 
 
+# Leftover optional / leftover-summer ads that the model still prints
+# as a headline. Matched on the TITLE only so a real to-do whose body
+# says "if interested" still shows. Not in JUNK_NEEDLES — that list
+# is the frozen eval set. Same kill switch as the junk floor.
+# Jess / Mary / Julie 2026-08-24: "Register for … if interested".
+# Samantha: "Our Littlest Campers Can Shine With Us All Summer Long".
+LEFTOVER_OPTIONAL_TITLE_NEEDLES = (
+    'if interested',
+    'if you are interested',
+    "if you're interested",
+    'littlest campers',
+    'can shine with us',
+)
+
+
+def _leftover_optional_title_hit(title):
+    """Title-only leftover-optional needle ("if interested" headline)."""
+    title_low = (title or '').strip().lower()
+    if not title_low:
+        return None
+    return next(
+        (n for n in LEFTOVER_OPTIONAL_TITLE_NEEDLES if n in title_low),
+        None,
+    )
+
+
 def _leftover_camp_dump_hit(title):
     """Leftover camp-catalog dumps the model still prints as a to-do.
 
@@ -2761,7 +2787,8 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
             hit = next((n for n in needles if n in blob), None)
             leftover = False
             if not hit:
-                hit = (_leftover_camp_dump_hit(title)
+                hit = (_leftover_optional_title_hit(title)
+                       or _leftover_camp_dump_hit(title)
                        or _leftover_past_close_hit(title, as_of))
                 leftover = bool(hit)
             if not hit:
