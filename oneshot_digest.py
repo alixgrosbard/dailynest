@@ -980,8 +980,13 @@ def _looks_like_signup_leftover(text):
     return bool(_SIGNUP_LEFTOVER_RE.search(t))
 
 
-# Never comma: "chips, juice, snack" is one duty, not leftover vs real.
-_CONFIRMATION_SPLIT_SEPS = ('; ', ';', ' — ', ' – ')
+# Leftover vs real duty. Order is the rule, and it is load-bearing:
+#   1. semicolon  2. dash  3. period last
+# Never comma ("chips, juice, snack"). Period last because leftover
+# is a substring match: leftover; snack. Have a great season. would
+# otherwise treat leftover-plus-snack as the head and promote the
+# platitude.
+_CONFIRMATION_SPLIT_SEPS = ('; ', ';', ' — ', ' – ', '. ')
 _LEFTOVER_PRODUCT_PREFIX_RE = re.compile(
     r'^(?:signupgenius|sportsengine)\b[\s,;:–—-]*',
     re.I,
@@ -1039,12 +1044,40 @@ def _peel_signup_leftover(text):
     return prefix_duty
 
 
+def _head_is_leftover_wrapper(head):
+    """True when head is leftover only, not leftover mixed with a duty.
+
+    Leftover is a substring match, so leftover-plus-snack still looks
+    leftover. Peel the head; a leftover wrapper leaves no real duty.
+    """
+    if not _looks_like_signup_leftover(head):
+        return False
+    return not _is_real_confirmation_duty(_peel_signup_leftover(head))
+
+
+def _first_duty_sentence(text):
+    """Keep the first real duty sentence. Drop a trailing platitude.
+
+    Does not invent words. If the first sentence is not a duty, keep
+    the whole line.
+    """
+    t = ' '.join((text or '').split()).strip()
+    i = t.find('. ')
+    if i < 0:
+        return t
+    first = t[:i].strip()
+    if _is_real_confirmation_duty(first):
+        return first
+    return t
+
+
 def _confirmation_real_sentence(desc):
     """Keep the half after leftover confirmation boilerplate.
 
-    Prefer semicolon / dash, then leftover-pattern peel. Never comma
-    (chips, juice, snack). Never invents words. Returns '' when there
-    is no leftover/real split, so the caller uses the whole description.
+    Split order is `_CONFIRMATION_SPLIT_SEPS` (semicolon, dash, then
+    period). Never comma (chips, juice, snack). Then leftover-pattern
+    peel. Never invents words. Returns '' when there is no leftover/real
+    split, so the caller uses the whole description.
     """
     raw = ' '.join((desc or '').split())
     if not raw:
@@ -1058,8 +1091,8 @@ def _confirmation_real_sentence(desc):
         tail = _strip_leading_leftover_punct(tail)
         if not _is_real_confirmation_duty(tail):
             continue
-        if _looks_like_signup_leftover(head) and not _looks_like_signup_leftover(tail):
-            return tail
+        if _head_is_leftover_wrapper(head) and not _looks_like_signup_leftover(tail):
+            return _first_duty_sentence(tail)
     return _peel_signup_leftover(raw)
 
 

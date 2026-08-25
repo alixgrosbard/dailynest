@@ -159,6 +159,39 @@ def test_long_signup_leftover_keeps_the_snack():
     assert title != chopped
 
 
+def test_confirmation_split_seps_semicolon_before_period():
+    """One rule: semicolon, dash, then period. Never comma."""
+    seps = oneshot_digest._CONFIRMATION_SPLIT_SEPS
+    assert ', ' not in seps
+    assert ',' not in seps
+    assert seps[0] == '; '
+    period_i = seps.index('. ')
+    for earlier in ('; ', ';', ' — ', ' – '):
+        assert seps.index(earlier) < period_i, seps
+
+
+def test_semicolon_then_period_keeps_snack_not_platitude():
+    """Bugbot: leftover; snack. Have a great season. Period-first
+    would promote the platitude because leftover is a substring.
+    """
+    desc = (
+        'You signed up via SignUpGenius; bring the halftime snack to the game. '
+        'Have a great season.'
+    )
+    title, _, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    assert changed is True
+    low = title.lower()
+    assert 'snack' in low
+    assert 'have a great season' not in low
+    assert 'signupgenius' not in low
+    assert 'sign up confirmation' not in low
+    assert not title.lstrip().startswith('.')
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+
+
 def test_comma_list_duty_keeps_chips_juice_snack():
     """Bugbot: comma must not cut leftover vs duty. chips, juice, slices
     is one snack list. A first-comma split would keep only the tail.
