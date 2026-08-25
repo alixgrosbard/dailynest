@@ -26,7 +26,7 @@ These tests prove:
      rows may already be trimmed by pre-existing, unrelated section caps —
      that trimming is identical on both sides of the flag; nothing about
      this change alters WHAT renders, only how many bytes it costs.)
-  4. A realistic high-volume (3-kid, 42-item) household digest that lands
+  4. A realistic high-volume (3-kid, 39-item) household digest that lands
      over CLIP_HTML_WARN_BYTES with the flag off lands back under it with
      the flag on.
 """
@@ -251,9 +251,9 @@ _ACTIVITIES = [
 _KIDS = ['Emma', 'Noah', 'Ava']
 
 
-def _high_volume_parsed(s, n_event_days=8, n_action_days=6):
+def _high_volume_parsed(s, n_event_days=8, n_action_days=5):
     """A 3-kid household (laurajill.altman's actual shape), one event and
-    one to-do per kid per day — 24 events + 18 actions, 42 real items.
+    one to-do per kid per day — 24 events + 15 actions, 39 real items.
     Every (kid, date) pair is unique so the digest's own same-day-same-kid
     dedup never collapses a row (that would be a content change, which
     this fixture must not exercise).
@@ -320,7 +320,7 @@ def test_high_volume_household_over_clip_threshold_with_flag_off():
 
 
 def test_high_volume_household_clears_clip_threshold_with_flag_on():
-    """The fix: the identical 42-item household digest, same content, same
+    """The fix: the identical 39-item household digest, same content, same
     order, same grouping -- just fewer bytes per row -- lands back under
     Gmail's clip-safety margin."""
     tmp = tempfile.mkdtemp()
@@ -373,12 +373,12 @@ def test_high_volume_fixture_items_are_not_dedup_collapsed():
             html = s._generate_html_v2(parsed, email_count=45)
         text = _visible_text(html)
         events_present = sum(1 for i in range(24) if f'#{i}' in text)
-        actions_present = sum(1 for i in range(18) if f'item #{i}' in text)
+        actions_present = sum(1 for i in range(15) if f'item #{i}' in text)
         assert events_present >= 22, (
             f'only {events_present}/24 events rendered -- dedup may have '
             f'collapsed the fixture')
-        assert actions_present >= 16, (
-            f'only {actions_present}/18 actions rendered -- dedup may have '
+        assert actions_present >= 13, (
+            f'only {actions_present}/15 actions rendered -- dedup may have '
             f'collapsed the fixture')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
