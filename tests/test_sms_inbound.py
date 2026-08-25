@@ -26,6 +26,8 @@ import base64
 import hashlib
 import hmac
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import sms_inbound
@@ -39,7 +41,28 @@ import sms_service
 
 PHONE = '+12025550100'
 STRANGER = '+19995550000'
-_TODAY_ANCHOR = '2026-07-18'   # used only for the grounded-date fixtures
+_TODAY_ANCHOR = '2026-08-03'   # the frozen "today" for every date fixture
+# (Monday Aug 3: 'Tuesday' resolves to the Aug-4 deadlines these
+# fixtures use, and the Aug-14 dated fixtures stay in the future.)
+
+
+@pytest.fixture(autouse=True)
+def _frozen_today(monkeypatch):
+    """Pin the parent-local clock to the fixture anchor. The dated fixtures
+    in this file ('2026-08-14' etc.) were written as FUTURE dates; on the
+    real clock they went stale on 2026-08-15 and the past-date gate
+    (_all_grounded_dates_past) started answering 'past_dated' instead of
+    committing — a time-bomb, not a regression. Relative day words
+    ('Wednesday') resolve off the same clock. sms_inbound reads time via
+    call-time imports of time_utils.local_now / today_iso (and today_iso
+    itself calls local_now), so patching local_now freezes everything."""
+    import time_utils
+    from datetime import datetime as _dt
+    import pytz as _pytz
+    frozen = _pytz.timezone('America/New_York').localize(
+        _dt(2026, 8, 3, 12, 0))           # == _TODAY_ANCHOR
+    monkeypatch.setattr(time_utils, 'local_now',
+                        lambda tz_name=None, now=None: frozen)
 
 
 class _FakeParser:

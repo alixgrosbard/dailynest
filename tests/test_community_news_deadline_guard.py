@@ -255,14 +255,22 @@ def test_flag_reads_env_at_call_time(monkeypatch):
 
 # --------------------- end to end at parse_emails ----------------------------
 
+# Run-time future deadlines: the original pinned '2026-08-12' rotted when
+# the calendar passed it (past-deadline rows are dropped upstream of the
+# guard, so both entry-point tests went red on 2026-08-13+ — the M3
+# time-bomb fixture class, not a guard regression).
+from datetime import date as _date, timedelta as _td
+INVENTED_DL = (_date.today() + _td(days=9)).isoformat()
+REAL_DL = (_date.today() + _td(days=12)).isoformat()
+
 MODEL_PAYLOAD = {
     'events': [], 'schedule_changes': [], 'items_to_bring': [],
     'entities': [], 'class_life': [], 'media_links': [],
     'notable_announcements': [], 'kid_profile_signals': [],
     'action_items': [
-        {'task': AUDITION_TASK, 'deadline': '2026-08-12', 'urgency': 'high',
+        {'task': AUDITION_TASK, 'deadline': INVENTED_DL, 'urgency': 'high',
          'child': 'Family', 'item_type': 'form', 'source_email_num': 1},
-        {'task': SCOUT_TASK, 'deadline': '2026-08-12', 'urgency': 'high',
+        {'task': SCOUT_TASK, 'deadline': INVENTED_DL, 'urgency': 'high',
          'child': 'Family', 'item_type': 'form', 'source_email_num': 1},
     ],
 }
@@ -279,8 +287,8 @@ def test_entry_point_off_is_byte_identical(monkeypatch):
     acts = out['action_items']
     assert len(acts) == 2
     deadlines = {a['task']: a['deadline'] for a in acts}
-    assert deadlines[AUDITION_TASK] == '2026-08-12'   # today's defect, pinned
-    assert deadlines[SCOUT_TASK] == '2026-08-12'
+    assert deadlines[AUDITION_TASK] == INVENTED_DL   # today's defect, pinned
+    assert deadlines[SCOUT_TASK] == INVENTED_DL
 
 
 def test_entry_point_on_nulls_both_invented_deadlines(monkeypatch):
@@ -298,8 +306,8 @@ def test_entry_point_on_keeps_a_real_per_topic_deadline(monkeypatch):
     payload = dict(MODEL_PAYLOAD)
     payload['action_items'] = [{
         'task': "Sign Jack's field trip permission slip",
-        'deadline': '2026-08-15', 'urgency': 'high', 'child': 'Jack',
+        'deadline': REAL_DL, 'urgency': 'high', 'child': 'Jack',
         'item_type': 'form', 'source_email_num': 1}]
     p, _ = _parser(monkeypatch, payload=payload)
     out = p.parse_emails([dict(PIEDMONT_EXEDRA_EMAIL)])
-    assert out['action_items'][0]['deadline'] == '2026-08-15'
+    assert out['action_items'][0]['deadline'] == REAL_DL
