@@ -878,6 +878,7 @@ def test_admin_cutover_route_registered():
         os.path.abspath(__file__))), 'web_server.py')).read()
     assert "@app.route('/admin/oneshot-cutover')" in src
     assert 'oneshot_cutover_wave' in src
+    assert 'oneshot_cutover_wave_am' in src
     assert 'oneshot_cutover_wave_2026_08_21_retry' in src
     main_src = open(os.path.join(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__))), 'main.py')).read()
@@ -1207,10 +1208,18 @@ def test_paused_family_is_not_in_todays_wave(temp_db, monkeypatch):
 
 
 def test_admin_wave_limit_is_capped():
-    assert oneshot_cutover.clamp_admin_wave_limit('999') == 12
+    assert oneshot_cutover.clamp_admin_wave_limit('999') == oneshot_cutover.MAX_DAILY_QUOTA
     assert oneshot_cutover.clamp_admin_wave_limit('0') == 1
     assert oneshot_cutover.clamp_admin_wave_limit('nope') == oneshot_cutover.wave_size()
     assert oneshot_cutover.clamp_admin_wave_limit(None) == oneshot_cutover.wave_size()
+
+
+def test_wave_pace_is_faster_for_everyone_on_2_0(monkeypatch):
+    monkeypatch.delenv('ONESHOT_CUTOVER_WAVE_SIZE', raising=False)
+    assert oneshot_cutover.DEFAULT_WAVE_SIZE == 16
+    assert oneshot_cutover.MAX_DAILY_QUOTA == 24
+    assert oneshot_cutover.DEFAULT_WAVE_SIZE <= oneshot_cutover.MAX_DAILY_QUOTA
+    assert oneshot_cutover.wave_size() == 16
 
 
 def test_wave_crash_still_emails(temp_db, monkeypatch):

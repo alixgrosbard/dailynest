@@ -37,10 +37,10 @@ from datetime import date, datetime, timezone
 
 import oneshot_digest
 
-DEFAULT_WAVE_SIZE = 8
+DEFAULT_WAVE_SIZE = 16
 HIDE_HOLD_THRESHOLD = 4
 SIGNIFICANT_JUNK = 8
-MAX_DAILY_QUOTA = 12
+MAX_DAILY_QUOTA = 24
 HALT_FAIL_RATE = 0.40
 HALT_MIN_N = 3
 HOLD_RETRY_DAYS = 2

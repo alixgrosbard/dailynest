@@ -1312,8 +1312,21 @@ def _start_scheduler():
             name='Digest 2.0 grade-then-promote wave',
             replace_existing=True,
         )
+        # Second quiet-hour wave so everyone reaches 2.0 in days, not
+        # weeks. 08:00 UTC is 4am ET — still before the 7am ET send
+        # pile (11:00 UTC), clear of the 07:15–07:50 UTC DB backup.
+        # Park and halt still win. Same processor, next waiting group.
+        scheduler.scheduler.add_job(
+            func=_threaded(_oneshot_cutover_wave_tick,
+                           'oneshot_cutover_wave_am'),
+            trigger=CronTrigger(hour=8, minute=0, timezone=pytz.utc),
+            id='oneshot_cutover_wave_am',
+            name='Digest 2.0 grade-then-promote extra wave',
+            replace_existing=True,
+        )
         print("[Scheduler] Digest 2.0 cutover wave started "
-              "(daily 05:00 UTC; kill with ONESHOT_CUTOVER_WAVES_ENABLED=0)")
+              "(daily 05:00 and 08:00 UTC; kill with "
+              "ONESHOT_CUTOVER_WAVES_ENABLED=0)")
 
         # Founder 2026-08-21: after the 2am catch-up, four families
         # stayed because 2.0 dropped a real dated kid item. This boot
@@ -42758,10 +42771,10 @@ _KNOWN_FLAGS = (
     #     is clearly better. Set to 0 to leave new families on 1.0 until
     #     a wave picks them up. SUNSET: redundant once fleet is on.
     #   ONESHOT_CUTOVER_WAVES_ENABLED — kill switch (unset = ON). Daily
-    #     05:00 UTC grade-then-promote sized to finish by 2 Sep 2026.
-    #     Halts if 2.0 is clearly losing. Set to 0 to stop the overnight
-    #     move. SUNSET: delete after fleet, or keep as a never-auto
-    #     kill switch.
+    #     05:00 and 08:00 UTC grade-then-promote sized to finish by
+    #     2 Sep 2026 (cap 24). Halts if 2.0 is clearly losing. Set to
+    #     0 to stop the overnight move. SUNSET: delete after fleet, or
+    #     keep as a never-auto kill switch.
     ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
