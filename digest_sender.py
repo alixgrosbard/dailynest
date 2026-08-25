@@ -7187,8 +7187,26 @@ class DigestSender:
             break
 
         # No leadable EVENT. Founder rule: the subject leads with events only,
-        # so we do NOT fall back to a to-do here. Clean empty-day voice instead.
+        # so we do NOT fall back to a to-do here. Empty-day voice is
+        # "Your day's clear" — unless Today still has a dated to-do. Allison
+        # 2026-08-25: subject said the day was clear while HTML Today had
+        # a library-book return. Don't name the to-do; don't lie that
+        # Today is empty. Count is body-true when the HTML render ran.
         if not lead_text:
+            has_today_todo = False
+            for a in (actions or []):
+                iso = (a.get('deadline') or a.get('date') or '')[:10]
+                if iso == today_str:
+                    has_today_todo = True
+                    break
+            if has_today_todo and (
+                    not rendered_available or rendered_count > 0):
+                try:
+                    from subject_voice import neutral_briefing_subject
+                    n = rendered_count if rendered_available else 0
+                    return neutral_briefing_subject(_now, n)
+                except Exception:
+                    pass
             return "Your day's clear"
 
         # WHEN prefix from the chosen event's distance.
