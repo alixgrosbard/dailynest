@@ -4,18 +4,21 @@ DailyNest blog publisher — "Approve & Publish."
 Takes an Approved row from the Blog Posts Notion database, parses its
 "## Current Draft (...)" section into a blog_posts.py entry, and commits
 that entry to blog_posts.py on main via the GitHub Contents API (no git
-binary or push credentials needed on the Render dyno). Deploy stays
-manual, per project convention — a commit here does not go live until
-the next Render Manual Deploy.
+binary or push credentials needed on the Render dyno).
+
+Live-within-minutes: after the GitHub commit, the same entry is written
+to the persistent-disk overlay (blog_live.py) so the running site can
+serve it before the next batched deploy. Notion Live URL is written only
+after that overlay write succeeds, so the board does not lie.
 
 Staggering: publish_post() refuses to publish (unless force=True) if the
 last 'published' draft_events row is less than MIN_DAYS_BETWEEN_PUBLISHES
-old. This is a soft cooldown, not a queue — publishing itself is always a
-single deliberate admin click, one row at a time.
+old. The Blog-board drag path passes force=True — she chose now.
 
 Entry points:
     preview_publish(page_id) -> dict   # dry run, no side effects
-    publish_post(page_id, force=False) -> dict   # commits + flips Notion status
+    publish_post(page_id, force=False) -> dict   # commits + overlay + Notion
+    publish_waiting_board_cards() -> dict  # drag-to-live tick (flagged)
 """
 
 import base64
@@ -41,6 +44,26 @@ BLOG_POSTS_ANCHOR = "BLOG_POSTS = [\n"
 MIN_DAYS_BETWEEN_PUBLISHES = 3
 
 DASHBOARD_TZ = pytz.timezone('America/New_York')
+
+_ONISH = frozenset({"1", "true", "yes", "on"})
+
+# Token-missing mail: at most once per process per six hours so the
+# 5-minute tick cannot flood the founder inbox.
+_TOKEN_ALERT_COOLDOWN_SEC = 6 * 3600
+_last_token_alert_at = 0.0
+
+
+def github_token_configured() -> bool:
+    return bool((os.environ.get("GITHUB_TOKEN") or "").strip())
+
+
+def publish_now_enabled() -> bool:
+    """Drag-to-live tick. Default OFF. Flip BLOG_PUBLISH_NOW_ENABLED=1
+    after Gate 2 (one real publish) has been confirmed on the site.
+    Sunset: ON 2 clean weeks of drag-to-live, then this is the only
+    publish path, or keep as a never-on kill switch."""
+    raw = (os.environ.get("BLOG_PUBLISH_NOW_ENABLED") or "").strip().lower()
+    return raw in _ONISH
 
 CURRENT_DRAFT_RE = re.compile(r'^##\s*Current Draft\s*\([^)]*\)\s*$', re.MULTILINE)
 ESCAPE_RE = re.compile(r'\\([$*_\[\]()#\\])')
@@ -205,7 +228,7 @@ def check_cooldown(db) -> Dict:
 # ============ GITHUB COMMIT ============
 
 def _github_headers() -> Dict:
-    token = os.environ.get('GITHUB_TOKEN')
+    token = (os.environ.get('GITHUB_TOKEN') or '').strip()
     if not token:
         raise RuntimeError(
             "GITHUB_TOKEN not set. Add a fine-grained PAT (contents:write on "
@@ -293,6 +316,8 @@ def preview_publish(page_id: str, notion: Optional[NotionClient] = None, db=None
         'status': status,
         'is_approved': status.lower() == 'approved',
         'cooldown': check_cooldown(db),
+        'github_token_set': github_token_configured(),
+        'publish_now_enabled': publish_now_enabled(),
     }
     if status.lower() != 'approved':
         result['error'] = f"Status is '{status}', not Approved — nothing to publish."
@@ -300,9 +325,30 @@ def preview_publish(page_id: str, notion: Optional[NotionClient] = None, db=None
     try:
         today = datetime.now(DASHBOARD_TZ).strftime('%Y-%m-%d')
         result['entry'] = build_post_entry(row['title'], content_md, today)
+        result['placeholders'] = _placeholder_warnings(result['entry'])
+        result['live_url_after_publish'] = (
+            f"https://dailynest.io/blog/{result['entry']['slug']}"
+        )
     except Exception as e:
         result['error'] = str(e)
     return result
+
+
+def _placeholder_warnings(entry: Dict) -> list:
+    """Catch leftover [X], $X, Verify before publish, working headline."""
+    blob = " ".join([
+        entry.get("title") or "",
+        entry.get("meta_description") or "",
+        entry.get("content") or "",
+    ])
+    hits = []
+    if re.search(r"\[X\]|\$\[X\]", blob, re.I):
+        hits.append("price_placeholder")
+    if re.search(r"working headline|verify before publish|placeholder", blob, re.I):
+        hits.append("draft_notes_in_body")
+    if re.search(r"try dailynest free for\s*(\[x\]|x)\s*days", blob, re.I):
+        hits.append("trial_placeholder")
+    return hits
 
 
 def publish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
@@ -331,6 +377,17 @@ def publish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
                 f"Stagger requires {MIN_DAYS_BETWEEN_PUBLISHES} — "
                 f"wait {cooldown['days_remaining']} more day(s), or pass force=1."
             ),
+        }
+
+    if not github_token_configured():
+        return {
+            'status': 'error',
+            'error': (
+                "GITHUB_TOKEN is not set on the web service. "
+                "Add a fine-grained PAT (contents:write on alixgrosbard/dailynest) "
+                "in Render, then try again. Nothing was written."
+            ),
+            'github_token_set': False,
         }
 
     today = datetime.now(DASHBOARD_TZ).strftime('%Y-%m-%d')
@@ -364,29 +421,143 @@ def publish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
     except Exception as e:
         return {'status': 'error', 'error': f"GitHub commit failed: {e}"}
 
+    live_url = f"https://dailynest.io/blog/{entry['slug']}"
+    overlay = None
     try:
-        notion.set_db_property(page_id, 'Status', 'Published', 'select')
-        try:
-            notion.set_db_property(page_id, 'Column', 'Live', 'select')
-        except Exception:
-            pass
-        notion.set_db_property(page_id, 'Live URL', f"https://dailynest.io/blog/{entry['slug']}", 'url')
+        from blog_live import save_overlay_entry
+        overlay = save_overlay_entry(entry)
     except Exception as e:
-        print(f"[blog_publisher] Notion status update failed after successful commit: {e}")
+        print(f"[blog_publisher] Overlay write failed after GitHub commit: {e}")
+        overlay = {'error': str(e)}
+
+    overlay_ok = bool(overlay) and not overlay.get('error')
+    if overlay_ok:
+        try:
+            notion.set_db_property(page_id, 'Status', 'Published', 'select')
+            try:
+                notion.set_db_property(page_id, 'Column', 'Live', 'select')
+            except Exception:
+                pass
+            notion.set_db_property(page_id, 'Live URL', live_url, 'url')
+        except Exception as e:
+            print(f"[blog_publisher] Notion status update failed after successful commit: {e}")
+        try:
+            from notifications import send_post_live_email
+            send_post_live_email(entry['title'], live_url)
+        except Exception as e:
+            print(f"[blog_publisher] Live confirmation email failed: {e}")
+    else:
+        print(
+            "[blog_publisher] Left Notion card unflipped — overlay did not "
+            "write, so the live URL would have been a lie."
+        )
 
     db.insert_draft_event(
         blog_page_id=page_id,
         blog_title=entry['title'],
         event_type='published',
-        notes=f"slug={entry['slug']} commit={commit.get('commit_sha')}",
+        notes=f"slug={entry['slug']} commit={commit.get('commit_sha')} overlay={overlay_ok}",
     )
 
     return {
-        'status': 'published',
+        'status': 'published' if overlay_ok else 'committed_not_live',
         'title': entry['title'],
         'slug': entry['slug'],
         'commit_sha': commit.get('commit_sha'),
         'commit_url': commit.get('commit_url'),
-        'live_url_after_deploy': f"https://dailynest.io/blog/{entry['slug']}",
-        'note': 'Committed to main. Not live until the next manual Render deploy.',
+        'live_url': live_url if overlay_ok else None,
+        'live_url_after_deploy': live_url,
+        'overlay': overlay,
+        'github_token_set': True,
+        'note': (
+            'On the site now. The board card has the live link.'
+            if overlay_ok else
+            'Committed to main, but the live overlay did not write. '
+            'The card was left in Publish this so the board does not lie.'
+        ),
     }
+
+
+def _alert_token_missing(alerter=None) -> None:
+    global _last_token_alert_at
+    import time
+    now = time.time()
+    if now - _last_token_alert_at < _TOKEN_ALERT_COOLDOWN_SEC:
+        return
+    _last_token_alert_at = now
+    msg = (
+        "A post is sitting in Publish this, but I cannot put it on the "
+        "site. The GitHub token is missing on the web service. Add it in "
+        "Render (contents:write on the DailyNest repo), then drag the card "
+        "again — or tap Publish on /admin.\n\n"
+        "Nothing was written. The card is still in Publish this."
+    )
+    if alerter:
+        try:
+            alerter("Couldn't publish — GitHub token missing", msg)
+            return
+        except Exception as e:
+            print(f"[blog_publisher] token-missing alerter failed: {e}")
+    try:
+        from notifications import send_alert_email
+        send_alert_email("Couldn't publish — GitHub token missing", msg)
+    except Exception as e:
+        print(f"[blog_publisher] token-missing email failed: {e}")
+
+
+def publish_waiting_board_cards(notion=None, db=None, alerter=None,
+                                publisher=None) -> Dict:
+    """5-minute tick. One Publish this card, if the flag is on.
+
+    Default OFF (BLOG_PUBLISH_NOW_ENABLED). Safety net if the Notion
+    drag signal is missed: the daily board processor still publishes.
+    """
+    if not publish_now_enabled():
+        return {'status': 'skipped', 'reason': 'flag_off'}
+    if not github_token_configured():
+        _alert_token_missing(alerter)
+        return {
+            'status': 'error',
+            'error': 'GITHUB_TOKEN not set',
+            'github_token_set': False,
+        }
+
+    from content_engine import (
+        BLOG_POSTS_DATABASE_ID, board_publish_rows, pipeline_status,
+        PUBLISHABLE_STATUSES, _sorted_by_number,
+    )
+    if notion is None:
+        notion = NotionClient()
+    from database import Database
+    db = db or Database()
+    publisher = publisher or publish_post
+
+    blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
+    pubs = board_publish_rows(blog_rows)
+    if not pubs:
+        return {'status': 'idle'}
+
+    row = pubs[0]
+    title = row.get('title') or '(untitled)'
+    status = pipeline_status(row)
+    if status not in PUBLISHABLE_STATUSES:
+        return {
+            'status': 'blocked',
+            'title': title,
+            'error': (
+                f'"{title}" is in Publish this but is not a finished draft '
+                f'(status is {status}).'
+            ),
+        }
+    if status == 'Ready for Review':
+        try:
+            notion.set_db_property(row['id'], 'Status', 'Approved', 'select')
+        except Exception as e:
+            print(f"[blog_publisher] Approve-before-publish failed: {e}")
+    try:
+        result = publisher(row['id'], notion=notion, db=db, force=True)
+    except Exception as e:
+        result = {'status': 'error', 'error': str(e)}
+    result['page_id'] = row['id']
+    result['row_title'] = title
+    return result

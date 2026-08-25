@@ -7,6 +7,8 @@
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
 > **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
+>
+> **Grade the letter she actually got (2026-08-25):** Resend **HTML** (Gmail). Never the plain-text part of the same send, never `digest_history`, never a local preview. If Resend HTML is missing, say you could not see what shipped. Founder has had to repeat this. Rule file: `.cursor/rules/grade-shipped-letters.mdc`. Same line in `AGENTS.md`.
 
 ## What DailyNest is
 
@@ -302,6 +304,9 @@ Web service:
 **Flag shipped 2026-08-24 (two-rules prompt experiment, default OFF, founder-only, read at call time):**
 - `ONESHOT_PROMPT_VARIANT` (default unset = the current 2.0 writer prompt, byte-identical) — founder 2026-08-24: "we can leave blank unless we know" (deduction from a stated grade/age matching exactly one roster kid is fine, forcing is not), "that baby class should've never been in at all" (a stated band fitting NO roster kid = out of the letter entirely), and "agree on fewer rules — run some tests on variations with my account tonight." Set to `slim` (the rulebook rewritten at half size, her two rules first) or `rules_first` (current prompt + the two rules inserted on top) for accounts in `oneshot_prompt_variants.PROMPT_VARIANT_ALLOWLIST` (founder only); `ONESHOT_PROMPT_VARIANT_ACCOUNTS` may only narrow. Applies at `build_oneshot_prompt`'s tail, so all three writer call sites (daily brief, memory brief, May-1 deep-scan chunks) follow it; fail-open to the current prompt. Benched 2026-08-24 on the founder's real 2-day window (52 emails, 44 must-stay-out incl. planted baby-months + PSAT canaries, 5 must-be-in with known kids) x 2 runs per variant via `scripts/oneshot_prompt_bench.py`: junk 0/44 leaked on every run of every variant, every kid deduction right (2nd-grade→Jack, Pre-K→Lucie, all-families→Family), slim = the 60-line rulebook at half the tokens; the only wobble (a friend's forwarded camp email) flipped run-to-run on all variants equally. Rollback = unset. SUNSET: after two clean founder weeks on `slim`, widen the allowlist to the 2.0 fleet; once fleet-clean, make slim the only prompt and delete the flag, the old rule block, and the dispatch. See `oneshot_prompt_variants.py`, `tests/test_prompt_variants.py`.
 
+**Flag flipped 2026-08-25 (partner unsubscribe, kill switch, unset = ON):**
+- `RECIPIENT_UNSUBSCRIBE_ENABLED` (was default OFF; now unset = ON) — a co-parent's briefing footer gets their own stop link, not the account-holder page that said "This link didn't work." Jordan's partner (2026-08-25). Bare `/unsubscribe` also asks for the inbox and emails a working link, so already-sent letters work. Set to `0` to restore the old footer. Sunset: delete once this is the only footer, or keep as a never-rewrite kill switch.
+
 **Flag shipped 2026-08-25 (Google Calendar guinea pig, kill switch, unset = ON, founder-only):**
 - `CALENDAR_CONNECT_ENABLED` (kill switch, unset = ON) — extra Google ask so DailyNest can put events on **her** Google Calendar. Allowlisted to `alixgrosbard@gmail.com`. Connect Gmail `SCOPES` stay Gmail-only; new signups do not see Calendar. One-tap letter: `/admin/calendar-connect/send?key=…&email=alixgrosbard@gmail.com` (`&execute=1` to send). The Google screen may say the app is unverified until Calendar is approved — that screen is the test. Rollback = `0`. Sunset: delete once she picks “put it on Connect Gmail” vs keep a second tap, or if the Google screen is a no. See `calendar_connect.py` and `tests/test_calendar_connect.py`.
 
@@ -311,6 +316,9 @@ Web service:
 
 **Flag shipped 2026-08-19 (weekly content engine, kill switch, unset = ON):**
 - `CONTENT_ENGINE_ENABLED` (kill switch, unset = ON) — Sunday cron thinks like a growth lead: pick the one parent moment worth saying this week, write it fresh (Luckie voice), and email Alix the blog plus a cream-tile Instagram carousel. **Her Blog board is the decision** (same drag as Cursor Tasks): Draft this writes that row; Publish this commits it to main via `blog_publisher` (still not on the site until the next batched ship). The daily job also drops new timely cards into Ideas (seasonal window or a fresh Competitor/Press signal) without writing them. Ideas only get screenshot-worthy lines (`ig_share >= 8`), at most four sitting at once; quieter logistics can still win a dead Sunday. Dedups against live `blog_posts.py` titles, not the unpublished Ready pile. Growth Decisions is a 14-day Competitor/Press signal, never a scout body to paste. Daily reminder always runs the board processor (seed ideas, one publish, one draft). Midweek nudge never drafts. Never auto-publishes unless she dragged Publish this. Set to `0` to fall back to the old next-Queued-row drafter (board processor still runs). Preview: `/admin/blog/draft-next`. Board: Blog posts → **Blog board**. See `content_engine.py` and `tests/test_content_engine.py`. Sunset: delete the legacy draft-next Sunday path once this has run two clean weeks, or keep as a never-send kill switch.
+
+**Flag shipped 2026-08-25 (drag Publish this, it goes live, default OFF):**
+- `BLOG_PUBLISH_NOW_ENABLED` (default OFF) — a 5-minute tick publishes the first **Publish this** card: GitHub commit plus a disk overlay so the running site serves it without waiting for a batched deploy. Live URL is written on the Notion row only after the overlay succeeds. Confirmation email to the founder. Weekly timer stays a nudge (`Publish on schedule`); the daily board processor is the safety net if a tick is missed. Preview/status: `/admin/blog/publish-now`. Rollback = unset. Sunset: ON 2 clean weeks of drag-to-live, then this is the only publish path, or keep as a never-on kill switch.
 
 Cron services (each is a separate service in Render and gets its own env-var scope):
 - `dailynest-briefing`: `BRIEFING_TRIGGER_URL`, `ADMIN_KEY`, `PYTHON_VERSION`.
@@ -466,6 +474,13 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 **If you forget at end-of-session:** Alix's recovery move is `git log --since="N days"`, cross-reference with a Notion query for that date range, fill the gaps. Better not to make her do that.
 
 ## Conventions worth knowing
+
+- **Grade the Resend HTML, never the text dump** (founder 2026-08-25, after
+  a session judged Erin Bone’s Saturday letter from `--- Plain Text Content ---`).
+  Gmail shows HTML. The text part is a different renderer and can dump the
+  store (“found 98 things”) while the HTML is a real briefing. Pull Resend
+  `get-email` and read HTML. If you cannot, say unmeasured. Copies:
+  `AGENTS.md`, `.cursor/rules/grade-shipped-letters.mdc`.
 
 - **NO `git stash`, `git reset`, or tree-wide `git checkout --` in this shared
   checkout, ever** (house rule 2026-07-19, after a stash-stack shift briefly

@@ -1031,6 +1031,33 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
+        # ============ BLOG BOARD PUBLISH-NOW ============
+        # Drag to Publish this → on the site within minutes. Dark until
+        # BLOG_PUBLISH_NOW_ENABLED=1 (Gate 3). Call-time read, so a Render
+        # env flip takes effect on the next tick with no redeploy.
+        def _blog_publish_now_tick():
+            try:
+                import blog_publisher
+                if not blog_publisher.publish_now_enabled():
+                    return
+                result = blog_publisher.publish_waiting_board_cards()
+                status = (result or {}).get("status")
+                if status and status not in ("idle", "skipped"):
+                    print(f"[blog-publish-now] tick {status}: "
+                          f"{(result or {}).get('title') or (result or {}).get('error') or ''}")
+            except Exception as e:
+                print(f"[blog-publish-now] tick error: {e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_blog_publish_now_tick, 'blog_publish_now'),
+            trigger=IntervalTrigger(minutes=5),
+            id='blog_publish_now',
+            name='Blog board publish-now',
+            replace_existing=True
+        )
+        print("[Scheduler] Blog publish-now tick started (every 5 min, "
+              "dark until BLOG_PUBLISH_NOW_ENABLED=1)")
+
         # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
         # 20:00-20:29 user-local window gating, pilot allowlist, and the
         # sms_moments idempotency claim all live inside run_moment_tick.
@@ -13943,6 +13970,121 @@ _UNSUB_HOLDER_BAD_LINK = (
     "your emails by replying to any DailyNest message and we'll help.</p>"
 )
 
+# Bare /unsubscribe (no token) used to be a dead error page. Partners
+# clicking the briefing footer landed here (akafenbaum, 2026-08-25).
+# GET is a form. POST emails a working link. Always the same "check
+# your inbox" copy so we do not confirm whether an address is on file.
+_UNSUB_RESCUE_BY_IP = {}
+_UNSUB_RESCUE_BY_EMAIL = {}
+_UNSUB_RESCUE_LOCK = threading.Lock()
+_UNSUB_RESCUE_EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+
+def _unsub_rescue_allowed(ip, email):
+    """5 / IP / hour, 3 / address / hour. Check before allocate."""
+    import time as _time
+    now = _time.time()
+    hour = 3600
+    ip = (ip or '')[:64] or 'unknown'
+    email = (email or '').strip().lower()
+    with _UNSUB_RESCUE_LOCK:
+        for bucket in (_UNSUB_RESCUE_BY_IP, _UNSUB_RESCUE_BY_EMAIL):
+            for key in list(bucket):
+                bucket[key] = [t for t in bucket[key] if now - t < hour]
+                if not bucket[key]:
+                    del bucket[key]
+        ip_hits = _UNSUB_RESCUE_BY_IP.get(ip) or []
+        em_hits = _UNSUB_RESCUE_BY_EMAIL.get(email) or []
+        if len(ip_hits) >= 5 or (email and len(em_hits) >= 3):
+            return False
+        _UNSUB_RESCUE_BY_IP.setdefault(ip, []).append(now)
+        if email:
+            _UNSUB_RESCUE_BY_EMAIL.setdefault(email, []).append(now)
+        return True
+
+
+def _unsub_rescue_done_page():
+    return _unsub_holder_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">Check your inbox</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">If that address gets DailyNest "
+        "mail, we sent a link to stop it. Nothing changes until you tap "
+        "the button in that note.</p>"
+    )
+
+
+def _unsub_rescue_form_page():
+    return _unsub_holder_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">Stop DailyNest emails</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">This link is missing a piece, "
+        "so we cannot tell which inbox you mean. Type the email that "
+        "gets the briefing. We will send a working stop link there.</p>"
+        "<form method=\"post\" action=\"/unsubscribe\" style=\"margin:24px 0 0;\">"
+        "<input type=\"hidden\" name=\"rescue\" value=\"1\">"
+        "<input type=\"email\" name=\"rescue_email\" required "
+        "placeholder=\"you@email.com\" "
+        "style=\"font-family:'Nunito',sans-serif;font-size:16px;"
+        "width:100%;box-sizing:border-box;padding:12px 14px;"
+        "border:1px solid #E4DCD0;border-radius:10px;margin:0 0 14px;\">"
+        "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+        "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+        "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+        "Send me the link</button></form>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+        "font-size:14px;padding-top:18px;\">Or reply to any DailyNest "
+        "email and we will take you off.</p>"
+    )
+
+
+def _unsubscribe_rescue():
+    """GET-safe form + POST that emails a working unsubscribe link."""
+    if request.method != 'POST' or not (request.form.get('rescue') or '').strip():
+        return _unsub_rescue_form_page()
+
+    raw = (request.form.get('rescue_email') or '').strip()
+    email = raw.lower()
+    if not _UNSUB_RESCUE_EMAIL_RE.match(email):
+        return _unsub_rescue_form_page()
+
+    ip = request.remote_addr or ''
+    if not _unsub_rescue_allowed(ip, email):
+        return _unsub_rescue_done_page()
+
+    try:
+        from email_service import (
+            signed_unsubscribe_url, signed_recipient_unsubscribe_url,
+            send_unsubscribe_rescue_email,
+        )
+        db = Database()
+        holder = db.get_user_by_email_ci(email)
+        holder_url = ''
+        if holder and holder.get('id'):
+            holder_url = signed_unsubscribe_url(holder['id'])
+        recipient_links = []
+        for row in (db.get_active_recipients_by_email(email) or [])[:5]:
+            rid = row.get('id')
+            if not rid:
+                continue
+            if holder and row.get('user_id') == holder.get('id'):
+                continue
+            url = signed_recipient_unsubscribe_url(rid)
+            if not url:
+                continue
+            parent = db.get_user(row.get('user_id') or '') or {}
+            first = (parent.get('display_name') or '').strip().split()[:1]
+            recipient_links.append({
+                'url': url,
+                'label': first[0] if first else '',
+            })
+        send_unsubscribe_rescue_email(
+            email, holder_url=holder_url, recipient_links=recipient_links)
+    except Exception as e:
+        print(f"[unsub-rescue] lookup/send failed (non-fatal): {e}")
+    return _unsub_rescue_done_page()
+
 
 def _unsub_holder_h1(text: str) -> str:
     return ("<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
@@ -14068,6 +14210,9 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     query = html.escape(request.full_path, quote=True)
     action = (request.form.get('action') or '').strip()
 
+    if (request.form.get('rescue') or '').strip():
+        return _unsubscribe_rescue()
+
     # ---- RFC 8058 one-click: bare POST, no form body, wants a bare 2xx. ----
     if request.method == 'POST' and not action:
         if not valid:
@@ -14097,7 +14242,7 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         return ('', 200)
 
     if not valid:
-        return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
+        return _unsubscribe_rescue()
 
     db = Database()
     user = db.get_user(user_id)
@@ -14438,6 +14583,9 @@ def unsubscribe():
     if holder_unsubscribe_fix_enabled():
         return _unsubscribe_holder_v2(user_id, valid)
 
+    if (request.form.get('rescue') or '').strip():
+        return _unsubscribe_rescue()
+
     if valid:
         try:
             Database().mark_user_unsubscribed(user_id)
@@ -14449,13 +14597,7 @@ def unsubscribe():
         return ('', 200) if valid else ('', 400)
 
     if not valid:
-        body = (
-            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
-            "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
-            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
-            "It may have expired or been copied incorrectly. You can manage "
-            "your emails by replying to any DailyNest message and we'll help.</p>"
-        )
+        return _unsubscribe_rescue()
     else:
         body = (
             "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
@@ -14584,7 +14726,7 @@ def unsubscribe_recipient():
     # ---- GET: confirmation only, never a write. ----
     if request.method == 'GET':
         if not valid:
-            return _unsub_recipient_page(_UNSUB_RECIPIENT_BAD_LINK)
+            return _unsubscribe_rescue()
         confirm_body = (
             "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
             "color:#E8726A;font-size:28px;\">Stop receiving this digest?</h1>"
@@ -20112,9 +20254,11 @@ def admin_preview_drips():
     db = Database()
     user = db.get_user_by_email(email_target)
 
+    preview_user_id = None
     if user:
         user_stats = _get_user_stats(user['id'], db)
         user_name = user.get('display_name', 'there')
+        preview_user_id = user['id']
     else:
         # Sample stats for the no-real-user preview. Kept above the day-14
         # drip-4 grid threshold (>= 30 emails AND >= 3 events) so the preview
@@ -20134,6 +20278,7 @@ def admin_preview_drips():
                 drip_number=drip_number,
                 user_stats=user_stats,
                 user_name=user_name,
+                user_id=preview_user_id,
             )
             if not email_content:
                 results.append({'drip': drip_number, 'status': 'no template'})
@@ -26209,12 +26354,58 @@ def admin_blog_publish():
         if not execute:
             return blog_publisher.preview_publish(page_id), 200
         result = blog_publisher.publish_post(page_id, force=force)
-        status_code = 200 if result.get('status') == 'published' else 400
+        status_code = 200 if result.get('status') in ('published', 'committed_not_live') else 400
         return result, status_code
     except Exception as e:
         import traceback
         traceback.print_exc()
         return {'error': f'Publish failed: {e}'}, 500
+
+
+@app.route('/admin/blog/publish-now')
+def admin_blog_publish_now():
+    """
+    Drag-to-live: publish the first Publish this card, or a given page_id.
+
+    Default dry. Flag BLOG_PUBLISH_NOW_ENABLED gates the 5-minute tick,
+    not this endpoint — /admin can always dry-run.
+
+      ?key=...                         -> status (token set? flag on? waiting cards)
+      ?key=...&page_id=...             -> dry run that row
+      ?key=...&page_id=...&execute=1   -> publish that row (force stagger)
+      ?key=...&execute=1               -> publish the waiting Publish this card
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    page_id = (request.args.get('page_id') or '').strip()
+
+    try:
+        import blog_publisher
+        status = {
+            'github_token_set': blog_publisher.github_token_configured(),
+            'publish_now_enabled': blog_publisher.publish_now_enabled(),
+        }
+        if page_id and not execute:
+            preview = blog_publisher.preview_publish(page_id)
+            preview.update(status)
+            return preview, 200
+        if not execute:
+            return status, 200
+        if page_id:
+            result = blog_publisher.publish_post(page_id, force=True)
+        else:
+            result = blog_publisher.publish_waiting_board_cards()
+        result.update(status)
+        ok = result.get('status') in ('published', 'idle', 'skipped')
+        return result, (200 if ok else 400)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Publish-now failed: {e}'}, 500
 
 
 @app.route('/admin/blog/debug')
@@ -42773,6 +42964,14 @@ _KNOWN_FLAGS = (
     #     path once this has run two clean weeks, or keep as a never-send
     #     kill switch.
     ('CONTENT_ENGINE_ENABLED', 'killsw', None),
+    #   BLOG_PUBLISH_NOW_ENABLED — drag Publish this, the post is on the
+    #     site within minutes (GitHub commit + disk overlay, Live URL
+    #     written only after the overlay). Default OFF. 5-minute tick.
+    #     Weekly timer stays a nudge; daily board processor is the safety
+    #     net if a tick is missed. SUNSET: ON 2 clean weeks of drag-to-
+    #     live, then this is the only publish path, or keep as a never-on
+    #     kill switch. Gate 3 of the publish-means-publish card.
+    ('BLOG_PUBLISH_NOW_ENABLED', 'bool', None),
     #   CHECK_RUBRIC_ENABLED — the 2.0 check call returns named classes
     #     with per-class ACTIONS instead of one flat "flag" list where
     #     every finding meant hide. wrong_kid RELABELS (blank pill, row
@@ -43093,6 +43292,12 @@ _KNOWN_FLAGS = (
     # SCOPES are unchanged. SUNSET: delete once she picks new-signup vs
     # optional, or if the Google screen is a no.
     ('CALENDAR_CONNECT_ENABLED', 'killsw', None),
+    # 2026-08-25: partner footer was a dead /unsubscribe (Jordan /
+    # akafenbaum). Unset = ON so a co-parent's briefing gets a working
+    # stop link. Set 0 to restore the old footer. SUNSET: delete once
+    # this is the only footer, or keep as a never-rewrite kill switch.
+    ('RECIPIENT_UNSUBSCRIBE_ENABLED', 'killsw', None),
+    ('HOLDER_UNSUBSCRIBE_FIX', 'bool', None),
 )
 
 

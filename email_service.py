@@ -8,6 +8,7 @@ import time
 import threading
 import hmac
 import hashlib
+import html as html_lib
 import requests
 
 
@@ -82,12 +83,16 @@ def holder_unsubscribe_fix_enabled() -> bool:
 
 
 def recipient_unsubscribe_enabled() -> bool:
-    """RECIPIENT_UNSUBSCRIBE_ENABLED (default OFF). Gates the VISIBLE in-body
+    """RECIPIENT_UNSUBSCRIBE_ENABLED. Gates the VISIBLE in-body
     "Unsubscribe" footer link in a digest RECIPIENT's copy.
 
-    OFF (default) = the recipient's rendered digest is byte-identical to
-    today's: the footer link still points at the account-holder /unsubscribe
-    route. ON = a recipient's copy gets their own tokenized
+    Kill switch (2026-08-25): unset / empty = ON. A partner clicking
+    Unsubscribe used to land on "This link didn't work" because the
+    footer still pointed at the account-holder /unsubscribe page
+    (akafenbaum / Jordan, 2026-08-25). Set to 0/false/no/off to restore
+    that dead footer. Rollback = 0.
+
+    ON = a recipient's copy gets their own tokenized
     /unsubscribe/recipient link, which actually stops their digest.
 
     Deliberately does NOT gate the per-recipient List-Unsubscribe HEADER — that
@@ -95,10 +100,11 @@ def recipient_unsubscribe_enabled() -> bool:
     regression on deploy rather than on rollback.
 
     Read at call time so a Render env flip takes effect on the next digest, no
-    redeploy. Same idiom as REFERRAL_FLOW_ENABLED / QUIET_SUMMARY_COHERENCE.
+    redeploy. Sunset: delete once this is the only footer, or keep as a
+    never-rewrite kill switch.
     """
     v = (os.environ.get('RECIPIENT_UNSUBSCRIBE_ENABLED') or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
+    return v not in ('0', 'false', 'no', 'off')
 
 
 def signed_recipient_unsubscribe_url(recipient_id: str,
@@ -131,6 +137,82 @@ def verify_recipient_unsubscribe_token(recipient_id: str, token: str) -> bool:
     payload = f"unsub-recipient:{recipient_id}".encode('utf-8')
     expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
     return hmac.compare_digest(expected, token)
+
+
+def send_unsubscribe_rescue_email(to_email, holder_url=None, recipient_links=None):
+    """Mail working unsubscribe links after someone typed their address
+    on the bare /unsubscribe page.
+
+    Already-sent briefing footers point at /unsubscribe with no token
+    (Jordan's partner, 2026-08-25). This is how those letters become
+    usable without waiting for tomorrow's send. Caller looks up the
+    address; this only sends. Empty inputs send nothing.
+    """
+    to_email = (to_email or '').strip()
+    holder_url = (holder_url or '').strip()
+    links = [l for l in (recipient_links or []) if l and l.get('url')]
+    if not to_email or (not holder_url and not links):
+        return False
+
+    pills = []
+    if holder_url:
+        safe_holder = html_lib.escape(holder_url, quote=True)
+        pills.append(
+            '<p style="font-family:Nunito,sans-serif;font-size:16px;'
+            'color:#2D2A26;line-height:1.6;margin:0 0 16px;">'
+            'This address has a DailyNest account. Tap below to pause '
+            'or stop your briefing.</p>'
+            f'<p style="margin:0 0 24px;"><a href="{safe_holder}" '
+            'style="font-family:Nunito,sans-serif;font-size:15px;'
+            'font-weight:700;color:#FFFFFF;background:#4A7AE5;'
+            'text-decoration:none;border-radius:999px;padding:13px 26px;'
+            'display:inline-block;">Stop my DailyNest emails</a></p>'
+        )
+    for item in links:
+        url = html_lib.escape(item['url'], quote=True)
+        label = html_lib.escape((item.get('label') or '').strip())
+        who = f' from {label}' if label else ''
+        pills.append(
+            '<p style="font-family:Nunito,sans-serif;font-size:16px;'
+            'color:#2D2A26;line-height:1.6;margin:0 0 16px;">'
+            f'A parent added this address to their briefing{who}. '
+            'Tap below to stop receiving it. Their briefing stays on.</p>'
+            f'<p style="margin:0 0 24px;"><a href="{url}" '
+            'style="font-family:Nunito,sans-serif;font-size:15px;'
+            'font-weight:700;color:#FFFFFF;background:#4A7AE5;'
+            'text-decoration:none;border-radius:999px;padding:13px 26px;'
+            'display:inline-block;">Stop this briefing</a></p>'
+        )
+    html_body = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>DailyNest</title></head>'
+        '<body style="background:#FDF8F3;margin:0;padding:48px 20px;">'
+        '<div style="max-width:520px;margin:0 auto;background:#FFFFFF;'
+        'border:1px solid #E4DCD0;border-radius:16px;padding:32px;">'
+        '<h1 style="font-family:Fraunces,Georgia,serif;font-weight:400;'
+        'color:#E8726A;font-size:28px;margin:0 0 16px;">'
+        'Confirm you want off</h1>'
+        + ''.join(pills) +
+        '<p style="font-family:Nunito,sans-serif;font-size:14px;'
+        'color:#6B6660;">Did not ask for this? Ignore it. Nothing '
+        'changes until you tap a button.</p>'
+        '</div></body></html>'
+    )
+    text_bits = ['Confirm you want off DailyNest emails.\n']
+    if holder_url:
+        text_bits.append(f'Stop your DailyNest emails: {holder_url}\n')
+    for item in links:
+        text_bits.append(f"Stop this briefing: {item['url']}\n")
+    text_bits.append('\nDid not ask for this? Ignore it.')
+    send_email(
+        to=to_email,
+        subject='Confirm you want to stop DailyNest emails',
+        html_body=html_body,
+        text_body=''.join(text_bits),
+    )
+    print(f"[unsub-rescue] sent confirm links to {to_email}")
+    return True
 
 
 # Resend's account default is ~5 requests/second. The Sunday Lookahead

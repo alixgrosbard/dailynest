@@ -4844,6 +4844,20 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email_ci(self, email: str) -> Optional[Dict]:
+        """Get a user by email, ignoring case. Empty input returns None."""
+        email = (email or '').strip().lower()
+        if not email:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM users WHERE lower(email) = ?", (email,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_user_by_phone(self, phone: str) -> Optional[Dict]:
         """Get a user by their verified E.164 phone (exact match). Feeds inbound
         SMS sender-matching: only a number stored on a users row can be a known
@@ -10714,6 +10728,27 @@ class Database:
             cursor.execute(
                 "SELECT * FROM digest_recipients WHERE user_id = ? AND is_active = 1 ORDER BY name",
                 (user_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_active_recipients_by_email(self, email: str) -> List[Dict]:
+        """Active digest_recipients rows for this address (any household).
+
+        Used by the bare /unsubscribe rescue: a partner types the inbox
+        that gets the briefing, and we mail them a working per-row link.
+        Case-insensitive. Empty input returns [].
+        """
+        email = (email or '').strip().lower()
+        if not email:
+            return []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM digest_recipients "
+                "WHERE lower(email) = ? AND is_active = 1 "
+                "ORDER BY created_at DESC",
+                (email,),
             )
             return [dict(row) for row in cursor.fetchall()]
 

@@ -11,7 +11,8 @@ row (never the account holder), the route honors it without mutating on GET,
 the send path stops delivering afterwards, and the ACCOUNT HOLDER's rendered
 digest is byte-identical whether the flag is on or off.
 
-Everything new is behind RECIPIENT_UNSUBSCRIBE_ENABLED (default OFF).
+RECIPIENT_UNSUBSCRIBE_ENABLED is a kill switch (unset = ON). Tests that
+need the old dead footer set it to 0.
 """
 
 import pytest
@@ -63,7 +64,7 @@ def _run_digest(db, uid, to_emails, monkeypatch, flag_on):
     """Drive the CANONICAL send path (DigestSender.generate_and_send) and
     return the captured per-recipient sends. Not /admin/render-digest."""
     from digest_sender import DigestSender
-    monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '1' if flag_on else '')
+    monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '1' if flag_on else '0')
     sent = _capture_sends(monkeypatch)
     sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
                           database=db, user_id=uid)

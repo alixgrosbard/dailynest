@@ -16,6 +16,8 @@ One household’s fat letter is a proof case. It is not the product.
 
 **See the miss, fix the class in this morning’s letter, send, prove it, remember it — without a founder queue.**
 
+**The letter is the Resend HTML.** Gmail shows HTML. Grade that. Do not grade the plain-text twin (it dumps the store and can say “found 98 things” when the HTML did not), `digest_history`, or a local preview. If you cannot pull Resend HTML, the miss is unmeasured — say so. Founder rule 2026-08-25, after a session graded Erin Bone’s text dump instead of the briefing she opened. Standing copies: `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/grade-shipped-letters.mdc`.
+
 ---
 
 ## What a quality team actually does

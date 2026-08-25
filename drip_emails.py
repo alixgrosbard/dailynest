@@ -58,8 +58,22 @@ _TEXT = '#3A3A3C'
 _TEXT_MUTE = '#AEAEB2'
 
 
+def _unsubscribe_url(user_id: str = None) -> str:
+    """Signed stop-link when we know who the note is for.
+
+    Bare /unsubscribe is the rescue form (type the inbox). That still
+    works. A signed link is one tap, no extra step.
+    """
+    uid = (user_id or '').strip()
+    if not uid:
+        return 'https://dailynest.io/unsubscribe'
+    from email_service import signed_unsubscribe_url
+    return signed_unsubscribe_url(uid)
+
+
 def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
-                   has_recipients: bool = False, digest_time: str = None) -> dict:
+                   has_recipients: bool = False, digest_time: str = None,
+                   user_id: str = None) -> dict:
     """
     Return the drip email template for the given drip number.
 
@@ -79,6 +93,7 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
     if drip_number is unrecognized.
     """
     stats = user_stats or {}
+    unsub = _unsubscribe_url(user_id)
 
     if drip_number == 1:
         # Retired 2026-08-01 (see DRIP_SCHEDULE). Its one remaining job, the
@@ -90,7 +105,7 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
     if drip_number == 4:
         # Day 14 receipt of value. Uses real user_stats — digests_sent,
         # emails_processed, action_items. No longer gated by recipients.
-        return _drip_4(user_stats=stats)
+        return _drip_4(user_stats=stats, unsubscribe_url=unsub)
 
     if drip_number == 5 or drip_number == 6:
         # Retired May 16 2026. Any straggler user_drips rows resolve to
@@ -99,22 +114,22 @@ def get_drip_email(drip_number, user_stats: dict = None, user_name: str = None,
 
     if drip_number == 7:
         # Day 11 (was day 10). Forward a PDF.
-        return _drip_7()
+        return _drip_7(unsubscribe_url=unsub)
 
     if drip_number == 8:
         # Day 2. How to use your digest. No longer takes time_label.
-        return _drip_8()
+        return _drip_8(unsubscribe_url=unsub)
 
     if drip_number == 9:
         # Day 5 share-the-load. Still gated on no-recipients.
         if has_recipients:
             return None
-        return _drip_9()
+        return _drip_9(unsubscribe_url=unsub)
 
     if drip_number == 10:
         # One-shot refresher for existing users. Not in DRIP_SCHEDULE;
         # queued manually via /admin/refresher/queue.
-        return _drip_10()
+        return _drip_10(unsubscribe_url=unsub)
 
     return None
 
@@ -405,7 +420,7 @@ _DRIP4_MIN_EMAILS = 30
 _DRIP4_MIN_EVENTS = 3
 
 
-def _drip_4(user_stats: dict = None) -> dict:
+def _drip_4(user_stats: dict = None, unsubscribe_url: str = None) -> dict:
     """Day 14. Receipt of value. When the first two weeks produced real signal
     (>= 30 emails scanned AND >= 3 events found) we show the tally; otherwise
     we OMIT the grid and let the email stand on the ongoing value, because a
@@ -413,6 +428,7 @@ def _drip_4(user_stats: dict = None) -> dict:
     (founder rule; the send gate only guards digests_sent, so emails/events
     can still be zero here for a low-signal co-parent inbox)."""
     stats = user_stats or {}
+    unsub = unsubscribe_url or 'https://dailynest.io/unsubscribe'
     digests = int(stats.get('digests_sent') or 0)
     emails = int(stats.get('emails_processed') or 0)
     events = int(stats.get('events_found') or 0)
@@ -432,7 +448,7 @@ def _drip_4(user_stats: dict = None) -> dict:
             "Alix\n\n"
             "--\n"
             "DailyNest · dailynest.io\n"
-            "Unsubscribe: https://dailynest.io/unsubscribe"
+            f"Unsubscribe: {unsub}"
         )
 
         grid_stats = [
@@ -468,7 +484,7 @@ def _drip_4(user_stats: dict = None) -> dict:
             "Alix\n\n"
             "--\n"
             "DailyNest · dailynest.io\n"
-            "Unsubscribe: https://dailynest.io/unsubscribe"
+            f"Unsubscribe: {unsub}"
         )
 
         content = (
@@ -490,7 +506,7 @@ def _drip_4(user_stats: dict = None) -> dict:
     return {
         'subject': 'Your first two weeks',
         'text_body': text_body,
-        'html_body': _branded_shell(content),
+        'html_body': _branded_shell(content, unsubscribe_url=unsub),
     }
 
 
@@ -499,7 +515,7 @@ def _drip_4(user_stats: dict = None) -> dict:
 # to None via get_drip_email and the scheduler will skip them.
 
 
-def _drip_7(greeting: str = '') -> dict:
+def _drip_7(greeting: str = '', unsubscribe_url: str = None) -> dict:
     """Day 11. Forward a PDF. Anchors on a real moment (school calendar,
     camp schedule, spring season PDF) and gives the forward-to address.
     The address is resolved from _forward_in_address() — the same source of
@@ -507,6 +523,7 @@ def _drip_7(greeting: str = '') -> dict:
     customer at a mailbox nothing is listening on (the upload@ dead-mailbox
     bug, 2026-07-28)."""
     fwd = _forward_in_address()
+    unsub = unsubscribe_url or 'https://dailynest.io/unsubscribe'
     text_body = (
         "Got a PDF schedule? Forward it to us.\n\n"
         "School calendars. Camp schedules. Spring season practice times. "
@@ -519,7 +536,7 @@ def _drip_7(greeting: str = '') -> dict:
         "Alix\n\n"
         "--\n"
         "DailyNest · dailynest.io\n"
-        "Unsubscribe: https://dailynest.io/unsubscribe"
+        f"Unsubscribe: {unsub}"
     )
 
     content = (
@@ -545,16 +562,18 @@ def _drip_7(greeting: str = '') -> dict:
     return {
         'subject': 'Forward a PDF',
         'text_body': text_body,
-        'html_body': _branded_shell(content),
+        'html_body': _branded_shell(content, unsubscribe_url=unsub),
     }
 
 
-def _drip_8(greeting: str = '', time_label: str = '') -> dict:
+def _drip_8(greeting: str = '', time_label: str = '',
+            unsubscribe_url: str = None) -> dict:
     """Day 2 — how to use your digest. Three affordances + settings
     education. Replaces the old 5-bullet quick tour with a focused
     Edit / Who's got it? / + Calendar walkthrough plus a hyperlinked
     settings list. Rewrite May 16 2026."""
 
+    unsub = unsubscribe_url or 'https://dailynest.io/unsubscribe'
     text_body = (
         "How to use your digest.\n\n"
         "You've gotten a couple now. Each item in your digest has buttons "
@@ -581,7 +600,7 @@ def _drip_8(greeting: str = '', time_label: str = '') -> dict:
         "Alix\n\n"
         "--\n"
         "DailyNest · dailynest.io\n"
-        "Unsubscribe: https://dailynest.io/unsubscribe"
+        f"Unsubscribe: {unsub}"
     )
 
     affordances = [
@@ -618,15 +637,16 @@ def _drip_8(greeting: str = '', time_label: str = '') -> dict:
     return {
         'subject': 'How to use your digest',
         'text_body': text_body,
-        'html_body': _branded_shell(content),
+        'html_body': _branded_shell(content, unsubscribe_url=unsub),
     }
 
 
-def _drip_9(greeting: str = '') -> dict:
+def _drip_9(greeting: str = '', unsubscribe_url: str = None) -> dict:
     """Day 5 — share-the-load. Gated to users with zero co-parent
     recipients (get_drip_email returns None when has_recipients=True).
     Rewritten May 16 2026 to drop the narrative story and lead with
     the value proposition directly."""
+    unsub = unsubscribe_url or 'https://dailynest.io/unsubscribe'
     text_body = (
         "Sharing the load. It's the easiest fix.\n\n"
         "If you've got a co-parent, sitter, or grandparent who helps with "
@@ -641,7 +661,7 @@ def _drip_9(greeting: str = '') -> dict:
         "Alix\n\n"
         "--\n"
         "DailyNest · dailynest.io\n"
-        "Unsubscribe: https://dailynest.io/unsubscribe"
+        f"Unsubscribe: {unsub}"
     )
 
     content = (
@@ -671,11 +691,11 @@ def _drip_9(greeting: str = '') -> dict:
     return {
         'subject': 'Share your digest with someone',
         'text_body': text_body,
-        'html_body': _branded_shell(content),
+        'html_body': _branded_shell(content, unsubscribe_url=unsub),
     }
 
 
-def _drip_10(greeting: str = '') -> dict:
+def _drip_10(greeting: str = '', unsubscribe_url: str = None) -> dict:
     """One-shot refresher for existing users who joined before the
     campaign v2 rewrite. Sends the affordance education and settings
     list that the new drip 8 covers, but with an opener that
@@ -683,6 +703,7 @@ def _drip_10(greeting: str = '') -> dict:
 
     NOT in DRIP_SCHEDULE — queued manually via /admin/refresher/queue.
     """
+    unsub = unsubscribe_url or 'https://dailynest.io/unsubscribe'
     text_body = (
         "A quick refresher.\n\n"
         "You've been on DailyNest for a while. Here are a few things in "
@@ -709,7 +730,7 @@ def _drip_10(greeting: str = '') -> dict:
         "Alix\n\n"
         "--\n"
         "DailyNest · dailynest.io\n"
-        "Unsubscribe: https://dailynest.io/unsubscribe"
+        f"Unsubscribe: {unsub}"
     )
 
     affordances = [
@@ -748,5 +769,5 @@ def _drip_10(greeting: str = '') -> dict:
     return {
         'subject': 'A refresher on your digest',
         'text_body': text_body,
-        'html_body': _branded_shell(content),
+        'html_body': _branded_shell(content, unsubscribe_url=unsub),
     }

@@ -9,6 +9,57 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "milo-shut-down",
+        "title": "Milo shut down",
+        "date": "2026-08-25",
+        "meta_description": "Avni Patel Thompson posted the note on Substack. Eighteen months in, YC-backed, $60 a month ($40 for beta users), the family assistant that was going to...",
+        "content": """
+<p>Avni Patel Thompson posted the note on Substack. Eighteen months in, YC-backed, $60 a month ($40 for beta users), the family assistant that was going to read your texts, photograph your flyers, and hold the whole logistical mess of a household in one place.</p>
+
+<p>The line from her note that matters: "we're still too early."</p>
+
+<p>She's right. And she's also being generous to the category. Milo didn't fail because families don't need help. Milo failed because the pitch was help with all of it, and all of it is a surface area no product can cover without breaking trust the first time it drops a pickup.</p>
+
+<h2>The ambition was the bug</h2>
+
+<p>An assistant that does everything has a thousand ways to be wrong. It reads your texts, so it has an opinion on your marriage. It photographs the flyer Ethan crumpled at the bottom of his backpack, so it has to guess whether "pajama day" is Thursday or next Thursday. It manages the calendar, so when it misses one thing, it has missed the only thing.</p>
+
+<p>One missed pickup kills trust in all of it. That's the math.</p>
+
+<p>You can build a beautiful demo of a do-everything family AI. You cannot build a working mother's willingness to hand over the whole operating system of her home to something that was wrong about speech therapy on Tuesday.</p>
+
+<h2>What DailyNest does instead</h2>
+
+<p>DailyNest reads the school emails. That's it.</p>
+
+<p>Read-only access to Gmail. You approve the senders: the school, the coaches, the pediatrician, the room parent, the activity mailer. Everything else is invisible. In the morning you get one briefing, sorted by kid. Picture day Wednesday. Nut-free Thursday. Permission slip due Friday. Lily's field trip needs a check.</p>
+
+<p>No chatbot. No texts. No photographing flyers on the counter. No opinion on your marriage.</p>
+
+<p>The narrow scope isn't a limitation we're apologizing for. It's the lesson.</p>
+
+<h2>For the families coming from Milo</h2>
+
+<p>Some honest notes.</p>
+
+<p>What you'll recognize: the 10:47 p.m. triage of forty-seven school emails, handled before you wake up. The mental spreadsheet of which kid needs what on which day, off your plate. The feeling that someone competent is reading the inbox so you don't have to.</p>
+
+<p>What you'll miss: Milo did more. It read your texts. It photographed the paper flyer Ethan handed you at drop-off. DailyNest doesn't do either. It reads Gmail. If the school still sends paper, the school still sends paper.</p>
+
+<p>What you won't miss: $60 a month. DailyNest is $20 a month, billed annually, with thirty days to decide. If it hasn't made your mornings quieter, email and get a refund.</p>
+
+<h2>The category isn't dead. The pitch was.</h2>
+
+<p>Avni built something ambitious and shipped it for eighteen months before calling it. That's more than most founders do. The Substack note is worth reading in full at joinmilo.substack.com; the homepage still shows live pricing, which is the kind of thing that happens when a small team is winding down and grief is louder than the CMS.</p>
+
+<p>The families she was building for still need the help. The help just has to be narrower than the problem, so that when it works, it works completely.</p>
+
+<p>One email. The school ones. In the morning. With coffee.</p>
+
+<p>That's the whole thing.</p>
+""",
+    },
+    {
         "slug": "what-dailynest-is",
         "title": "What DailyNest is",
         "date": "2026-08-23",
@@ -439,14 +490,28 @@ BLOG_POSTS = [
 
 
 def get_all_posts():
-    """Return all blog posts, sorted by date descending."""
-    return sorted(BLOG_POSTS, key=lambda p: p["date"], reverse=True)
+    """Return all blog posts, sorted by date descending.
+
+    Copies the in-repo list so request handlers can stamp preview /
+    date_formatted without mutating BLOG_POSTS, then merges any
+    just-published overlay rows (see blog_live.py).
+    """
+    posts = [dict(p) for p in BLOG_POSTS]
+    try:
+        from blog_live import merge_overlay
+        posts = merge_overlay(posts)
+    except Exception as e:
+        print(f"[blog_posts] overlay merge skipped: {e}")
+    return sorted(posts, key=lambda p: p["date"], reverse=True)
 
 
 def get_post_by_slug(slug):
     """Return a single blog post by slug, or None."""
-    for post in BLOG_POSTS:
-        if post["slug"] == slug:
+    want = (slug or "").strip()
+    if not want:
+        return None
+    for post in get_all_posts():
+        if post.get("slug") == want:
             return post
     return None
 
