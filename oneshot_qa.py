@@ -415,6 +415,14 @@ def build_oneshot_qa_report(db, now=None, roster=None,
             for em in emails]
     subject, text, html, _n = assemble_report(
         rows, _today_label(now), engine_on=engine_on)
+    try:
+        import first_two_ai as _fta
+        extra = _fta.scoreboard_lines(db, now=now)
+        if extra:
+            text = text.rstrip() + '\n' + extra + '\n'
+            html = _render_html(text)
+    except Exception:
+        pass
     return subject, html, text
 
 

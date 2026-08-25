@@ -4654,19 +4654,41 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # prerequisites, so the predicate is (first-digest sentinel OR the
         # all-digests flag) AND review AND autofix. Off = byte-identical
         # first-digest-only behavior. One model call per send when on. The
-        # predicate lives in digest_safety_gate.should_run_pre_render_review
+        # 2026-08-25: FIRST_TWO_DIGESTS_AI_REVIEW (default OFF) is a
+        # SINGLE flip for a family's first two letters (and first two
+        # 2.0 mornings after cutover). The older first-digest flags stay
+        # prerequisites for the all-digests widen. first_two=True runs
+        # the same look-and-fix fail-closed so an unreviewed pile does
+        # not ship. The predicate lives in
+        # digest_safety_gate.should_run_pre_render_review
         # so the gating logic is testable in one place.
+        _ft_scope = False
         try:
             import digest_safety_gate as _fdai
+            try:
+                import first_two_ai as _fta
+                _ft_scope = _fta.in_scope(db, user_id)
+            except Exception as _ft_err:
+                print(f"[first-two-ai] scope check skipped "
+                      f"(non-fatal): {_ft_err}")
+                _ft_scope = False
             if _fdai.should_run_pre_render_review(
                     getattr(sender, '_first_digest_gate_trigger_source',
-                            None)):
+                            None),
+                    first_two=_ft_scope):
                 _fdai.run_first_digest_review_with_autofix(
                     db, user_id, sender, parsed_data, len(emails),
-                    user_email=user_email)
+                    user_email=user_email, fail_closed=_ft_scope)
         except Exception as _fdai_err:
             print(f"[first-digest-ai] pre-render pass skipped "
                   f"(non-fatal): {_fdai_err}")
+            try:
+                if _ft_scope:
+                    import first_two_ai as _fta_block
+                    _fta_block.mark_block_send(
+                        sender, db, user_id, user_email)
+            except Exception:
+                pass
 
         if _already_sent_recently(db, user_id, job_id, user_email):
             return
