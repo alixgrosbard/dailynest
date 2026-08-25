@@ -43018,6 +43018,21 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire when 2.0 is the only path and this is the
     #     morning email, or keep as a never-send kill switch.
     ('ONESHOT_QA_REPORT_ENABLED', 'bool', None),
+    #   DRESS_REHEARSAL_ENABLED — overnight dress rehearsal
+    #     (dress_rehearsal.py, 2026-08-25). At 08:30 UTC, ahead of the
+    #     7am ET wave, write tomorrow's letters for real with
+    #     persist=False, grade each one with letter_grader, and email
+    #     the founder ONE plain-English report card. No customer send,
+    #     no customer write; the real morning wave is untouched. So a
+    #     bad letter is known hours before she reads it instead of at
+    #     the same moment. Founder-first roster capped at 6 (each
+    #     rehearsal is a real model call); DRESS_REHEARSAL_ACCOUNTS may
+    #     only narrow, DRESS_REHEARSAL_MAX sets the cap. On-demand
+    #     hatch /admin/dress-rehearsal is NOT gated on this flag.
+    #     Default OFF. SUNSET: retire when the ship gate plus this
+    #     rehearsal are the only quality surfaces and the nightly
+    #     spot-check is deleted, or keep as a never-run kill switch.
+    ('DRESS_REHEARSAL_ENABLED', 'bool', None),
     #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
     #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
     #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
