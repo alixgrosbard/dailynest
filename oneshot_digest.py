@@ -2632,8 +2632,11 @@ _WEEKDAY_WORD_RE = re.compile(
 
 
 # Frozen junk the eval already failed on (comedy tickets, city hall,
-# camp FAQ paste). Code hides these into the Hidden footer. Grok still
-# cannot hide. A headline that names a registered kid is left alone.
+# camp FAQ paste), plus leftover summer-signup ads that rode into
+# today's letters as a headline (Betty 2026-08-24: "Fwd: There's
+# Still Time to Join Us This Summer"). Code hides these into the
+# Hidden footer. Grok still cannot hide. A headline that names a
+# registered kid is left alone.
 JUNK_NEEDLES = (
     'gabriel iglesias',
     'city council',
@@ -2641,6 +2644,9 @@ JUNK_NEEDLES = (
     'ensure each add-on',
     'swimming and archery are not',
     'camps@berkeley.edu',
+    "there's still time",
+    'still time to join',
+    'join us this summer',
 )
 
 

@@ -489,3 +489,43 @@ def test_leftover_optional_respects_kill_switch(monkeypatch):
         ],
     }
     assert oneshot_digest.junk_needle_findings(parsed, CHILDREN) == []
+
+
+def test_leftover_summer_ad_is_hidden():
+    """Betty 2026-08-24: leftover signup ad used as a headline."""
+    parsed = {
+        'events': [
+            {'title': "Fwd: There's Still Time to Join Us This Summer",
+             'description': 'Spots filling for session 3.',
+             'date': '2026-08-31'},
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+        ],
+        'action_items': [
+            {'task': 'Register Jack for leftover summer camp join us this summer',
+             'deadline': None},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert "Fwd: There's Still Time to Join Us This Summer" in titles
+    assert 'Picture day' not in titles
+    # Names a registered kid — leftover wording in the same line stays.
+    assert 'Register Jack for leftover summer camp join us this summer' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 1
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][0], 'event', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][1], 'event', findings) is False
+
+
+def test_stripped_still_time_headline_is_hidden():
+    parsed = {
+        'events': [
+            {'title': "There's Still Time to Join Us This Summer",
+             'date': '2026-08-31'},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(parsed, CHILDREN)
+    assert findings and findings[0]['action'] == 'hide'
