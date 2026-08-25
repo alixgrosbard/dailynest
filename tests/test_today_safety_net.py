@@ -2,7 +2,16 @@
 action must never be missing from Today. Pulls from the durable store, respects
 the grade guard, dedups against already-rendered items. Fixes the P.E. Water
 Activities regression + wires durable action items into the day-of view.
+
+2.0 (2026-08-25): events only. A first day of school dated today stays.
+Leftover 1.0 to-dos stay out.
 """
+import uuid
+from datetime import datetime
+
+import pytz
+
+from database import Database
 from digest_sender import DigestSender
 
 
@@ -138,3 +147,60 @@ def test_gradeless_kid_action_not_hidden(monkeypatch):
     te, ta, n = s._v2_today_safety_net('2026-06-04', [], [], EMPTY)
     assert n == 1
     assert ta[0]['child'] == 'Mary'
+
+
+def test_oneshot_adds_today_event_not_leftover_action():
+    # Alix 2026-08-25: dated email → letter. 2.0 skipped the whole net
+    # so first-day / orientation vanished while leftover browse-and-enroll
+    # stayed out (the reason for the skip). Keep the event. Skip the to-do.
+    s = _ds(
+        events=[{'event_id': 'x', 'title': 'First Day of School',
+                 'child_name': 'Family', 'start_time': '2026-08-25'}],
+        actions=[{'item_id': 'a1', 'task': 'Browse and enroll in extra week',
+                  'child_name': 'Family', 'deadline': '2026-08-25', 'done': 0}],
+        children=[{'name': 'Kid'}],
+    )
+    s._oneshot_path = True
+    te, ta, n = s._v2_today_safety_net('2026-08-25', [], [], EMPTY)
+    assert n == 1
+    assert 'First Day' in te[0]['title']
+    assert ta == []
+
+
+def test_oneshot_does_not_duplicate_today_event_already_rendered():
+    ev = {'event_id': 'x', 'title': 'First Day of School',
+          'child_name': 'Family', 'start_time': '2026-08-25'}
+    s = _ds(events=[ev], children=[{'name': 'Kid'}])
+    s._oneshot_path = True
+    existing = [{'title': 'First Day of School', 'child': 'Family',
+                 'date': '2026-08-25'}]
+    te, ta, n = s._v2_today_safety_net(
+        '2026-08-25', existing, [], (existing, [], [], [], [], [], []))
+    assert n == 0
+    assert ta == []
+
+
+def test_oneshot_bucket_keeps_today_event_skips_leftover_todo(tmp_path):
+    # Same rule at the earlier net inside _v2_bucket_items, so the
+    # subject / "today is empty" state see the first day too.
+    db = Database(db_path=str(tmp_path / 'oneshot_today.db'))
+    today = datetime.now(pytz.timezone('America/New_York'))
+    today_str = today.strftime('%Y-%m-%d')
+    db.add_pending_event(
+        event_id=str(uuid.uuid4()), title='First Day of School',
+        start_time=today_str, child_name='Family', user_id='u1')
+    db.add_action_item(
+        item_id=str(uuid.uuid4()), task='Browse and enroll in extra week',
+        user_id='u1', deadline=today_str, child_name='Family')
+    s = DigestSender.__new__(DigestSender)
+    s.db = db
+    s.user_id = 'u1'
+    s._v2_local_now_cache = today
+    s._is_sunday_send = False
+    s.base_url = 'https://dailynest.io'
+    s._oneshot_path = True
+    _sc, actions, this_week, _cu = s._v2_bucket_items({})
+    titles = [e.get('title') for e in this_week]
+    tasks = [a.get('task') for a in actions]
+    assert 'First Day of School' in titles
+    assert not any('Browse and enroll' in (t or '') for t in tasks)

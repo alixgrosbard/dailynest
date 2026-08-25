@@ -8052,8 +8052,10 @@ class DigestSender:
 
     def _is_oneshot_render(self) -> bool:
         """2.0 shadow OR live 2.0. Same render rules (60-day horizon, skip
-        the 1.0 editor / today-safety / byte-trim) without dummy Hide links.
-        Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
+        the 1.0 editor / leftover-todo safety / byte-trim) without dummy
+        Hide links. Today-dated EVENTS still ride the today safety net
+        (Alix 2026-08-25: a dated email belongs on the letter). Shadows
+        also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
 
@@ -16956,11 +16958,16 @@ class DigestSender:
         # Skips schedule_change rows (they render in their own block).
         # Skips dismissed/done rows. Skips already-passed-time rows.
         # Logs every re-injection so the trace surfaces in Render logs.
+        #
+        # 2.0 used to skip this whole net: leftover 1.0 to-dos flooded
+        # Today (the pantry leak 2.0 was built to stop). Alix 2026-08-25:
+        # a dated email belongs on the letter. Keep today-dated EVENTS;
+        # still skip leftover to-dos.
         # ============================================================
         try:
-            if (self.user_id and self.db
-                    and not self._is_oneshot_render()):
+            if self.user_id and self.db:
                 import sqlite3 as _sq_safety
+                _oneshot = self._is_oneshot_render()
                 existing_event_ids = {
                     (ev.get('event_id') or ev.get('_event_id') or ev.get('id') or '')
                     for ev in this_week_events
@@ -17039,12 +17046,22 @@ class DigestSender:
                         if eid in existing_event_ids:
                             continue
                         if eid and eid in intentional_drops:
+                            # 2.0: yesterday's similar title must not delete
+                            # a store row dated today (Courtney: Aug 24
+                            # orientation ate Aug 25). Missing today is
+                            # worse than a possible duplicate. 1.0 keeps
+                            # the skip — that's the May 9 conference case.
+                            if not _oneshot:
+                                print(
+                                    f"[today_safety] skipping re-injection of "
+                                    f"{eid[:8]} — intentionally dropped "
+                                    f"(stale-today or canonical collapse)"
+                                )
+                                continue
                             print(
-                                f"[today_safety] skipping re-injection of "
-                                f"{eid[:8]} — intentionally dropped "
-                                f"(stale-today or canonical collapse)"
+                                f"[today_safety] 2.0 keeping store-dated-today "
+                                f"{eid[:8]} even after a yesterday twin"
                             )
-                            continue
                         ev = dict(_row)
                         ev['date'] = _row.get('start_time') or today_str
                         # UNKNOWN_LABEL_BLANK_ENABLED: coercion site D. Verbatim
@@ -17064,73 +17081,74 @@ class DigestSender:
                             f"title={(_row.get('title') or '')[:60]!r}"
                         )
 
-                    if _hide_auth:
+                    if not _oneshot:
+                        if _hide_auth:
+                            _safety_cur.execute(
+                                """SELECT count(*) FROM action_items
+                                   WHERE user_id = ?
+                                     AND substr(deadline, 1, 10) = ?
+                                     AND (done IS NULL OR done = 0)
+                                     AND dismissed_at IS NULL
+                                     AND hidden_at IS NOT NULL
+                                     AND user_unhidden_at IS NULL""",
+                                (self.user_id, today_str),
+                            )
+                            _n_hidden_act = (_safety_cur.fetchone() or [0])[0] or 0
+                            if _n_hidden_act:
+                                print(f"[today_safety] hide-authority: "
+                                      f"{_n_hidden_act} hidden row(s) NOT re-injected")
+
                         _safety_cur.execute(
-                            """SELECT count(*) FROM action_items
+                            """SELECT * FROM action_items
                                WHERE user_id = ?
                                  AND substr(deadline, 1, 10) = ?
                                  AND (done IS NULL OR done = 0)
-                                 AND dismissed_at IS NULL
-                                 AND hidden_at IS NOT NULL
-                                 AND user_unhidden_at IS NULL""",
+                                 AND dismissed_at IS NULL"""
+                            + _hide_pred,
                             (self.user_id, today_str),
                         )
-                        _n_hidden_act = (_safety_cur.fetchone() or [0])[0] or 0
-                        if _n_hidden_act:
-                            print(f"[today_safety] hide-authority: "
-                                  f"{_n_hidden_act} hidden row(s) NOT re-injected")
-
-                    _safety_cur.execute(
-                        """SELECT * FROM action_items
-                           WHERE user_id = ?
-                             AND substr(deadline, 1, 10) = ?
-                             AND (done IS NULL OR done = 0)
-                             AND dismissed_at IS NULL"""
-                        + _hide_pred,
-                        (self.user_id, today_str),
-                    )
-                    _canon_dropped_actions = getattr(
-                        self, '_v2_canonical_dropped_action_ids', set())
-                    for _row in _safety_cur.fetchall():
-                        _row = dict(_row)
-                        aid = _row.get('item_id') or ''
-                        if aid in existing_action_ids:
-                            continue
-                        if aid and aid in _canon_dropped_actions:
+                        _canon_dropped_actions = getattr(
+                            self, '_v2_canonical_dropped_action_ids', set())
+                        for _row in _safety_cur.fetchall():
+                            _row = dict(_row)
+                            aid = _row.get('item_id') or ''
+                            if aid in existing_action_ids:
+                                continue
+                            if aid and aid in _canon_dropped_actions:
+                                print(
+                                    f"[today_safety] skipping re-injection of action "
+                                    f"{aid[:8]} — dropped by canonical collapse"
+                                )
+                                continue
+                            a = {
+                                'task': _row.get('task') or '',
+                                'deadline': _row.get('deadline') or '',
+                                'urgency': _row.get('urgency') or 'low',
+                                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site E.
+                                # Verbatim off_value preserves the legacy expression
+                                # byte-for-byte.
+                                'child': self._v2_blank_child_value(
+                                    _row.get('child_name'), _row.get('child_name') or 'Family'),
+                                'gmail_id': _row.get('source_email_id') or '',
+                                'source_subject_full': _row.get('source_subject') or '',
+                                '_action_id': aid,
+                                '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
+                                # Carry hide-state so the defense-in-depth render
+                                # screen in _v2_render_sorted_rows can drop a still-
+                                # hidden row that leaks past this query (harmless
+                                # extra keys when HIDE_AUTHORITY_ENABLED is OFF).
+                                'hidden_at': _row.get('hidden_at'),
+                                'user_unhidden_at': _row.get('user_unhidden_at'),
+                            }
+                            if _has_passed_today(a.get('deadline')):
+                                continue
+                            actions.append(a)
+                            _injected += 1
                             print(
-                                f"[today_safety] skipping re-injection of action "
-                                f"{aid[:8]} — dropped by canonical collapse"
+                                f"[today_safety] re-injected ACTION {aid[:8]} "
+                                f"kid={_row.get('child_name')!r} "
+                                f"task={(_row.get('task') or '')[:60]!r}"
                             )
-                            continue
-                        a = {
-                            'task': _row.get('task') or '',
-                            'deadline': _row.get('deadline') or '',
-                            'urgency': _row.get('urgency') or 'low',
-                            # UNKNOWN_LABEL_BLANK_ENABLED: coercion site E.
-                            # Verbatim off_value preserves the legacy expression
-                            # byte-for-byte.
-                            'child': self._v2_blank_child_value(
-                                _row.get('child_name'), _row.get('child_name') or 'Family'),
-                            'gmail_id': _row.get('source_email_id') or '',
-                            'source_subject_full': _row.get('source_subject') or '',
-                            '_action_id': aid,
-                            '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
-                            # Carry hide-state so the defense-in-depth render
-                            # screen in _v2_render_sorted_rows can drop a still-
-                            # hidden row that leaks past this query (harmless
-                            # extra keys when HIDE_AUTHORITY_ENABLED is OFF).
-                            'hidden_at': _row.get('hidden_at'),
-                            'user_unhidden_at': _row.get('user_unhidden_at'),
-                        }
-                        if _has_passed_today(a.get('deadline')):
-                            continue
-                        actions.append(a)
-                        _injected += 1
-                        print(
-                            f"[today_safety] re-injected ACTION {aid[:8]} "
-                            f"kid={_row.get('child_name')!r} "
-                            f"task={(_row.get('task') or '')[:60]!r}"
-                        )
                     if _injected:
                         print(
                             f"[today_safety] {_injected} today item(s) re-injected for user {self.user_id} "
@@ -22527,11 +22545,14 @@ class DigestSender:
         (its render-only drops aren't persisted), and force-adds any item not
         already present in rendered_lists. Returns
         (today_events, today_actions, added_count). Fail-open: returns the inputs
-        unchanged on any error."""
+        unchanged on any error.
+
+        2.0: events only. Leftover 1.0 to-dos stay out of Today (the pantry
+        leak). A store row dated today still lands on the letter.
+        """
         if not (self.db and self.user_id):
             return today_events, today_actions, 0
-        if self._is_oneshot_render():
-            return today_events, today_actions, 0
+        _oneshot = self._is_oneshot_render()
         try:
             def _key(it):
                 t = it.get('title') or it.get('task') or it.get('item') or ''
@@ -22665,23 +22686,24 @@ class DigestSender:
                 seen.add(_key(x))
                 today_events.append(x)
                 added += 1
-            for a in ac:
-                x = dict(a)
-                x.setdefault('deadline', a.get('deadline') or '')
-                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site G. Compute first —
-                # setdefault's 2nd arg is evaluated eagerly regardless, so this
-                # is semantically identical to inlining the call, but computing
-                # it separately keeps the verbatim off_value legible.
-                x.setdefault('child', self._v2_blank_child_value(
-                    a.get('child_name'), a.get('child_name') or 'Family'))
-                x.setdefault('task', a.get('task') or a.get('item') or '')
-                x.setdefault('_action_id', a.get('item_id') or '')
-                x.setdefault('gmail_id', a.get('source_email_id') or '')
-                if _key(x) in seen:
-                    continue
-                seen.add(_key(x))
-                today_actions.append(x)
-                added += 1
+            if not _oneshot:
+                for a in ac:
+                    x = dict(a)
+                    x.setdefault('deadline', a.get('deadline') or '')
+                    # UNKNOWN_LABEL_BLANK_ENABLED: coercion site G. Compute first —
+                    # setdefault's 2nd arg is evaluated eagerly regardless, so this
+                    # is semantically identical to inlining the call, but computing
+                    # it separately keeps the verbatim off_value legible.
+                    x.setdefault('child', self._v2_blank_child_value(
+                        a.get('child_name'), a.get('child_name') or 'Family'))
+                    x.setdefault('task', a.get('task') or a.get('item') or '')
+                    x.setdefault('_action_id', a.get('item_id') or '')
+                    x.setdefault('gmail_id', a.get('source_email_id') or '')
+                    if _key(x) in seen:
+                        continue
+                    seen.add(_key(x))
+                    today_actions.append(x)
+                    added += 1
             return today_events, today_actions, added
         except Exception as e:
             print(f"[today safety-net] helper skipped (non-fatal): {e}")
