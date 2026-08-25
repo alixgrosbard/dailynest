@@ -20,6 +20,28 @@ CHILDREN = [
 ]
 
 
+def test_strips_ramapo_off_circled_ecfs_photo_id():
+    # Alix 2026-08-25 screenshot. The form is Fieldston. Camp name comes off.
+    out = oneshot_digest.strip_foreign_org_prefix(
+        'Ramapo Country Day Camp: Submit parent photo ID form for ECFS '
+        'building access', CHILDREN)
+    assert out == 'Submit parent photo ID form for ECFS building access'
+    assert 'Ramapo' not in out
+
+
+def test_strips_ramapo_off_circled_ecfs_welcome_picnic():
+    out = oneshot_digest.strip_foreign_org_prefix(
+        'Ramapo Country Day Camp: ECFS Welcome Picnic', CHILDREN)
+    assert out == 'ECFS Welcome Picnic'
+
+
+def test_ecfs_acronym_is_fieldston():
+    assert oneshot_digest.org_acronym(
+        'Ethical Culture Fieldston School') == 'ecfs'
+    assert oneshot_digest.text_names_org(
+        'ECFS Welcome Picnic', 'Ethical Culture Fieldston School')
+
+
 def test_strips_ramapo_off_fieldston_form():
     out = oneshot_digest.strip_foreign_org_prefix(
         'Ramapo Country Day Camp: Fieldston photo-ID form', CHILDREN)
@@ -86,7 +108,7 @@ def test_alix_remember_says_ramapo_stays_on_ramapo_rows():
     prefs = oneshot_digest.preference_sentences_for('alixgrosbard@gmail.com')
     joined = ' '.join(prefs)
     assert 'Ramapo Country Day Camp only prefixes Ramapo rows' in joined
-    assert 'Fieldston forms, picnics, and school dates stay Fieldston' in joined
+    assert 'Fieldston and ECFS forms, picnics, and school dates stay Fieldston' in joined
 
 
 def test_check_prompt_does_not_hide_wrong_prefix_form(monkeypatch):
@@ -114,3 +136,41 @@ def test_check_prompt_does_not_hide_wrong_prefix_form(monkeypatch):
         parsed, CHILDREN, '2026-08-25', client, 'model-x')
     assert "wears the wrong camp's name is still that form" in captured['prompt']
     assert 'do not hide it' in captured['prompt']
+
+
+def _alix_sender(tmp_path):
+    from unittest.mock import MagicMock
+    from database import Database
+    from digest_sender import DigestSender
+    db = Database(db_path=str(tmp_path / 'ecfs.db'))
+    uid = db.create_user('alixgrosbard@gmail.com', 'g-alix', 'Alix')
+    db.add_child(uid, 'Lucie', school='Ethical Culture Fieldston School',
+                 camp='Ramapo Country Day Camp')
+    db.add_child(uid, 'Jack', school='Ethical Culture Fieldston School',
+                 camp='Ramapo Country Day Camp')
+    return DigestSender(gmail_client=MagicMock(),
+                        base_url='http://localhost:5000',
+                        database=db, user_id=uid)
+
+
+def test_renderer_strips_circled_ecfs_picnic(tmp_path, monkeypatch):
+    monkeypatch.setenv('PROGRAM_PREFIX_ENABLED', '1')
+    sender = _alix_sender(tmp_path)
+    item = {
+        'source_sender': 'Ramapo Country Day Camp <hello@ramapo.com>',
+        'title': 'Ramapo Country Day Camp: ECFS Welcome Picnic',
+    }
+    out = sender._v2_prefix_program(
+        item['title'], item['title'], item, off_passthrough=True)
+    assert out == 'ECFS Welcome Picnic'
+    assert not out.startswith('Ramapo')
+
+
+def test_renderer_does_not_restamp_ramapo_on_ecfs_picnic(tmp_path, monkeypatch):
+    monkeypatch.setenv('PROGRAM_PREFIX_ENABLED', '1')
+    sender = _alix_sender(tmp_path)
+    item = {'source_sender': 'Ramapo Country Day Camp <hello@ramapo.com>'}
+    out = sender._v2_prefix_program(
+        'ECFS Welcome Picnic', 'ECFS Welcome Picnic', item,
+        off_passthrough=True)
+    assert out == 'ECFS Welcome Picnic'

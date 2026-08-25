@@ -10843,6 +10843,30 @@ class DigestSender:
         except Exception:
             return False
 
+    def _v2_title_names_other_registered(self, org: str, title: str) -> bool:
+        """True when the title names a registered school/camp that is not
+        `org`. Alix 2026-08-25: 'ECFS Welcome Picnic' from a Ramapo
+        sender is Fieldston, not camp. Uses the family's typed names
+        plus acronyms (ECFS). Fail-safe to False."""
+        try:
+            from oneshot_digest import text_names_org
+            t = (title or '').strip()
+            if not t:
+                return False
+            org_l = (org or '').strip().lower()
+            for name in self._v2_registered_org_names():
+                if not name or name.strip().lower() == org_l:
+                    continue
+                if org_l and name.strip().lower() in org_l:
+                    continue
+                if org_l and org_l in name.strip().lower():
+                    continue
+                if text_names_org(t, name):
+                    return True
+            return False
+        except Exception:
+            return False
+
     def _detected_camp_names(self) -> list:
         """The user's active (non-dismissed) detected-camp canonical names, for
         FIX 3 org-name canonicalization. Cached per DigestSender so a digest with
@@ -10886,10 +10910,22 @@ class DigestSender:
         generic/automated/bulk/bare senders, so forwarded + bulk senders
         self-exclude (no prefix). Fail-open to the unchanged title."""
         item = item or {}
+        try:
+            from oneshot_digest import strip_foreign_org_prefix_from_names
+            title = strip_foreign_org_prefix_from_names(
+                title or '', self._v2_registered_org_names())
+        except Exception:
+            pass
         if not _program_prefix_enabled():
             if off_passthrough:
                 return title
             # Legacy event-row pipeline, preserved verbatim for a dark rollback.
+            try:
+                org = self._v2_extract_org_name(item.get('source_sender') or '')
+                if org and self._v2_title_names_other_registered(org, title):
+                    return title
+            except Exception:
+                pass
             try:
                 from activity_normalize import enrich_camp_title
                 title = enrich_camp_title(title, item.get('source_sender'))
@@ -10933,6 +10969,8 @@ class DigestSender:
                 return title          # no-double-prefix guard
             if self._v2_title_names_other_institution(org, t):
                 return title          # never stamp org A onto org B's title
+            if self._v2_title_names_other_registered(org, t):
+                return title          # ECFS picnic is not a Ramapo row
             return f"{org}: {t}"
         except Exception as e:
             print(f"[v2 program-prefix] skipped (non-fatal): {e}")

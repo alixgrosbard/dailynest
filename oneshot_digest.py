@@ -246,7 +246,8 @@ PREFERENCE_SENTENCES = {
     'alixgrosbard@gmail.com': (
         _STAFFING_PRIVATE,
         'Ramapo Country Day Camp only prefixes Ramapo rows. Fieldston '
-        'forms, picnics, and school dates stay Fieldston — never Ramapo.',
+        'and ECFS forms, picnics, and school dates stay Fieldston — '
+        'never Ramapo.',
     ),
     'francesmfontaine@gmail.com': (
         _STAFFING_PRIVATE,
@@ -4895,11 +4896,36 @@ _FOREIGN_ORG_STOP = frozenset({
     'preparatory', 'grammar', 'elementary', 'middle', 'lower', 'upper',
     'nursery', 'preschool', 'after', 'before', 'care', 'nature',
 })
+_ACRONYM_SKIP = frozenset({'the', 'and', 'of', 'at', 'a', 'an', 'for'})
 
 
 def _org_name_tokens(name):
     return {w.lower() for w in re.split(r'[^A-Za-z0-9]+', name or '')
             if len(w) >= 5 and w.lower() not in _FOREIGN_ORG_STOP}
+
+
+def org_acronym(name):
+    """Ethical Culture Fieldston School → 'ecfs'. Skip tiny words only
+    so School/Camp still count. Under 3 letters is too collision-prone."""
+    words = [w for w in re.split(r'[^A-Za-z]+', name or '') if len(w) >= 2]
+    letters = [w[0] for w in words if w.lower() not in _ACRONYM_SKIP]
+    if len(letters) < 3:
+        return ''
+    return ''.join(letters).lower()
+
+
+def text_names_org(text, org):
+    """True when `text` names this org by a distinctive word or acronym."""
+    t = (text or '').lower()
+    if not t or not org:
+        return False
+    for tok in _org_name_tokens(org):
+        if re.search(r'\b' + re.escape(tok) + r'\b', t):
+            return True
+    ac = org_acronym(org)
+    if ac and re.search(r'\b' + re.escape(ac) + r'\b', t):
+        return True
+    return False
 
 
 def roster_org_names(children):
@@ -4925,12 +4951,13 @@ def roster_org_names(children):
     return names
 
 
-def strip_foreign_org_prefix(title, children):
-    """Drop 'Camp A:' when the rest of the title names a different
-    registered school or camp. Alix 2026-08-25: 'Ramapo Country Day
-    Camp: Fieldston photo-ID form' is a Fieldston form, not a Ramapo
-    row. Removal-only. Never hides the row. One enrolled program is
-    not enough to guess."""
+def strip_foreign_org_prefix_from_names(title, org_names):
+    """Drop 'Camp A:' when the rest names a different registered org.
+
+    Alix 2026-08-25 circled: 'Ramapo Country Day Camp: ECFS Welcome Picnic'
+    and the Fieldston photo-ID form. ECFS is the school acronym, not a
+    camp row. Removal-only. Never hides. One enrolled program is not
+    enough to guess."""
     t = (title or '').strip()
     if ':' not in t:
         return t
@@ -4938,25 +4965,21 @@ def strip_foreign_org_prefix(title, children):
     prefix, rest = prefix.strip(), rest.strip()
     if not prefix or not rest:
         return t
-    orgs = roster_org_names(children)
+    orgs = [n for n in (org_names or []) if n]
     if len(orgs) < 2:
         return t
-    prefix_toks = _org_name_tokens(prefix)
-    if not prefix_toks:
-        return t
-    rest_l = rest.lower()
-    prefix_orgs = [o for o in orgs if _org_name_tokens(o) & prefix_toks]
-    rest_orgs = []
-    for org in orgs:
-        toks = _org_name_tokens(org)
-        if any(re.search(r'\b' + re.escape(tok) + r'\b', rest_l) for tok in toks):
-            rest_orgs.append(org)
+    prefix_orgs = [o for o in orgs if text_names_org(prefix, o)]
+    rest_orgs = [o for o in orgs if text_names_org(rest, o)]
     if not prefix_orgs or not rest_orgs:
         return t
     prefix_keys = {o.lower() for o in prefix_orgs}
     if {o.lower() for o in rest_orgs} <= prefix_keys:
         return t
     return rest
+
+
+def strip_foreign_org_prefix(title, children):
+    return strip_foreign_org_prefix_from_names(title, roster_org_names(children))
 
 
 def _set_item_title(item, kind, title):
