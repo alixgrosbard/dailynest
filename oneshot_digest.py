@@ -1294,21 +1294,24 @@ def _strip_title_markup(text):
 
     Live 2026-08-25: Lauren's letter showed a chopped mail button:
     '8px; font-family: arial…">RSVP HERE</span>'. The RSVP stays.
+    Do not cut on '">' — a real headline in front of the leak
+    would be thrown away and only the button label would remain.
     """
     import html as _html
     t = _html.unescape(text or '')
     t = re.sub(r'(?is)<script.*?</script>', ' ', t)
     t = re.sub(r'(?is)<style.*?</style>', ' ', t)
     t = re.sub(r'<[^>]+>', ' ', t)
+    t = re.sub(r'<[^>]*$', ' ', t)
     t = re.sub(r'\s+', ' ', t).strip()
     if re.search(r'(?i)font-family:|font-size:|\d+px;', t):
-        if '">' in t:
-            t = t.rsplit('">', 1)[-1]
         t = re.sub(
             r'(?i)(?:[\d.]+px\s*;\s*)?(?:font-family|font-size|'
             r'line-height|color)\s*:[^;>]+;?\s*',
             ' ', t)
-        t = t.replace('">', ' ').strip(' "\'>;')
+        t = t.replace('">', ' ').replace("'>", ' ')
+        t = re.sub(r'(?i)(?:^|\s)[\d.]+px\s*;?\s*', ' ', t)
+        t = t.strip(' "\'>;')
         t = re.sub(r'\s+', ' ', t).strip()
     return t
 

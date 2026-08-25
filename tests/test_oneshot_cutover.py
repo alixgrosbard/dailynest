@@ -1633,6 +1633,10 @@ def test_clean_oneshot_title_strips_leaked_mail_button_html():
         '</span></span>'
     ) == 'RSVP HERE'
     assert oneshot_digest._clean_oneshot_title(
+        'Welcome Picnic 8px; font-family: arial, helvetica, sans-serif;">'
+        'RSVP HERE</span>'
+    ) == 'Welcome Picnic RSVP HERE'
+    assert oneshot_digest._clean_oneshot_title(
         'Complete the getting-to-know-your-child survey sent home in '
         "Isabelle's backpack after"
     ) == (
