@@ -241,3 +241,4 @@ def test_done_page_shows_test_title(client, temp_db):
     assert cc.TEST_EVENT_TITLE in body
     assert 'Open the test day' in body
     assert 'wrong Tuesday' in body
+    assert 'cal-connect-btn' in body

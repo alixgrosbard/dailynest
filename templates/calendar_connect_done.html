@@ -40,18 +40,19 @@
         font-size: 15px; line-height: 1.6;
         color: var(--ink, #1A1A1F);
     }
+    .upload-card p { margin: 0 0 12px 0; }
     .upload-card a {
         color: var(--blue); font-weight: 700; text-decoration: none;
     }
     .upload-card a:hover { color: var(--coral); }
     .cal-connect-btn {
         display: inline-block;
-        background: var(--blue, #4A7AE5); color: white;
+        background: var(--blue, #4A7AE5); color: #fff;
         font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
         padding: 12px 26px; border-radius: 100px;
-        text-decoration: none; margin-top: 8px;
+        text-decoration: none; margin: 0 0 24px 0;
     }
-    .cal-connect-btn:hover { background: var(--blue-deep, #3565C7); color: white; }
+    .cal-connect-btn:hover { background: var(--blue-deep, #3565C7); color: #fff; }
 
     .how-it-works {
         background: var(--cream-deep, #F8F0E6);
@@ -85,16 +86,16 @@
     {% endif %}
 </div>
 
+{% if event_ok and html_link %}
+<a class="cal-connect-btn" href="{{ html_link }}">Open the test day</a>
+{% elif event_error %}
 <div class="upload-card">
-    {% if event_ok and html_link %}
-    <a class="cal-connect-btn" href="{{ html_link }}">Open the test day</a>
-    {% elif event_error %}
     <p>{{ event_error }}</p>
     <p><a href="{{ url_for('calendar_connect') }}">Try again</a></p>
-    {% else %}
-    <a class="cal-connect-btn" href="{{ url_for('calendar_connect') }}">Back to the one-tap page</a>
-    {% endif %}
 </div>
+{% else %}
+<a class="cal-connect-btn" href="{{ url_for('calendar_connect') }}">Back to the one-tap page</a>
+{% endif %}
 
 <div class="how-it-works">
     <h2>What we are not doing yet</h2>
