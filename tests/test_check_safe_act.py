@@ -156,7 +156,13 @@ def test_safe_act_off_does_not_call_check(grok_mode, monkeypatch):
     assert called['n'] == 0
 
 
-def test_safe_act_wins_over_report_only(grok_mode, monkeypatch):
+def test_report_only_wins_over_safe_act(grok_mode, monkeypatch):
+    """An explicitly set ONESHOT_CHECK_REPORT_ONLY=1 is the founder's brake:
+    look, record, touch nothing. Safe-act is merely the default (unset =
+    ON), so when both are on the brake wins — otherwise the report-only
+    flag's own contract ('can never hide, hold, relabel, or park anything')
+    is a lie exactly when someone reaches for it to stop a misbehaving
+    fixer."""
     monkeypatch.setenv('ONESHOT_CHECK_REPORT_ONLY', '1')
     findings = [{
         'title': PICTURE, 'reason': 'wrong',
@@ -165,5 +171,7 @@ def test_safe_act_wins_over_report_only(grok_mode, monkeypatch):
     db = _db()
     out = _run(db, monkeypatch, findings)
     picture = next(e for e in out['events'] if e['title'] == PICTURE)
-    assert picture['child'] == ''  # acted, not report-only
-    assert 'check_safe_act' in str(db.log_quality_event.call_args_list)
+    assert picture['child'] == 'Jack'   # recorded, not acted
+    assert out.get('_check_flags') == []
+    assert out.get('_check_report_only') == findings
+    assert 'check_report_only' in str(db.log_quality_event.call_args_list)

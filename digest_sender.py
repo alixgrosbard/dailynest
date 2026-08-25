@@ -135,6 +135,30 @@ def _near_identical_text(a, b, min_len: int = 20) -> bool:
     return False
 
 
+# A SPACED dash between two date/time-ish sides is a RANGE, and the comma
+# swap misreads it: Laura's live letter 2026-08-24 shipped 'Fall season
+# runs September 12, November 1, 2026' off a 'September 12 – November 1'
+# source, and '9:45 AM – 11:15 AM' ships as a comma list. Left side must
+# be a standalone number (12 / 12th) or am/pm token; right side must open
+# with a number or a month name followed by a day, so prose like
+# 'constraints — do not bring siblings' never matches.
+_DASH_RANGE_TO_RE = re.compile(
+    r'((?:\d(?:st|nd|rd|th)?)|(?<![a-z0-9])[ap]\.?m\.?)\s+(?:—|–|--+)\s+'
+    r'(?=\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)'
+    r'[a-z]*\.?\s+\d)',
+    re.IGNORECASE)
+
+
+def _dash_range_to_word_enabled() -> bool:
+    """DASH_RANGE_TO_WORD (unset = ON). A spaced dash between two dates or
+    times reads as 'to', not as a comma list. Set 0 to restore the
+    previous letter. SUNSET: retire (make unconditional) once ON two
+    clean weeks with no dash regressions — it is a precision rule inside
+    the existing house dash swap."""
+    raw = (os.environ.get('DASH_RANGE_TO_WORD') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 def _soften_dashes(value) -> str:
     """Replace mid-sentence em/en-dashes (and AI '--') in CUSTOMER-VISIBLE
     text with ', ' — house rule: no em-dashes in customer-facing copy, the
@@ -146,6 +170,9 @@ def _soften_dashes(value) -> str:
     A bare em-dash directly between digits ('3—5 PM') is also a range and
     becomes a plain hyphen, never a comma (pre-ship fix 2026-06-10:
     '3—5 PM' shipped as '3, 5 PM').
+    A SPACED dash between two date/time-ish sides ('September 12 –
+    November 1', '9:45 AM – 11:15 AM') is a range and becomes ' to ',
+    never a comma (DASH_RANGE_TO_WORD, unset = ON).
     Leading/trailing dashes are stripped rather than turned into commas."""
     if not value:
         return value
@@ -155,6 +182,10 @@ def _soften_dashes(value) -> str:
     # Strip dashes that LEAD or TRAIL the text (no sentence to join).
     s = re.sub(r'^[\s]*(?:—|–|--)[\s]*', '', s)
     s = re.sub(r'[\s]*(?:—|–|--)[\s]*$', '', s)
+    # Spaced dash between two date/time-ish sides is a range: say 'to'.
+    # (Runs before the comma rules so they never see it.)
+    if _dash_range_to_word_enabled():
+        s = _DASH_RANGE_TO_RE.sub(r'\1 to ', s)
     # Digit—digit em-dash is a time/number range: keep the range form.
     # (Runs FIRST so the comma rule below never sees it.)
     s = re.sub(r'(?<=\d)—(?=\d)', '-', s)
@@ -2019,26 +2050,35 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
     """True when a Today row will render (action due today, event today,
     in-progress range, or schedule change today). Also accepts raw
     parsed_data so the text/plain intro can use the same veto."""
+    # Malformed rows are skipped, never raised on: this helper runs inside
+    # the narrative renderer, whose contract is that garbage input degrades
+    # to a plain summary (tests/test_narrative_grounding.py exception path).
     if today_str:
         for a in actions or []:
-            if _item_spans_today(a, today_str, 'deadline'):
+            if isinstance(a, dict) and _item_spans_today(a, today_str,
+                                                         'deadline'):
                 return True
         for e in this_week or []:
-            if _item_spans_today(e, today_str, 'date'):
+            if isinstance(e, dict) and _item_spans_today(e, today_str,
+                                                         'date'):
                 return True
         for s in schedule_changes or []:
-            if (s.get('date') or '')[:10] == today_str:
+            if isinstance(s, dict) \
+                    and (s.get('date') or '')[:10] == today_str:
                 return True
-    pd = parsed_data or {}
+    pd = parsed_data if isinstance(parsed_data, dict) else {}
     if today_str and pd:
         for a in pd.get('action_items') or []:
-            if _item_spans_today(a, today_str, 'deadline'):
+            if isinstance(a, dict) and _item_spans_today(a, today_str,
+                                                         'deadline'):
                 return True
         for e in (pd.get('events') or []) + (pd.get('coming_up') or []):
-            if _item_spans_today(e, today_str, 'date'):
+            if isinstance(e, dict) and _item_spans_today(e, today_str,
+                                                         'date'):
                 return True
         for s in pd.get('schedule_changes') or []:
-            if (s.get('date') or '')[:10] == today_str:
+            if isinstance(s, dict) \
+                    and (s.get('date') or '')[:10] == today_str:
                 return True
     return False
 

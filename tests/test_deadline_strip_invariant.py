@@ -279,6 +279,14 @@ SANCTIONED = {
     'todo_promotion.py':  'the in-memory chokepoint (strip_action_deadline)',
     'database.py':        'the durable chokepoint (demote_action_dateless)',
     'database_pg.py':     'the durable chokepoint, Postgres twin',
+    'retro_cleanup.py':   ('inlines the FULL demote shape (demoted_deadline '
+                           'stash + parent_actionable=1 in the same UPDATE) '
+                           'because its batch runs inside one open write '
+                           'transaction, where calling the database.py '
+                           'chokepoint would open a second connection and '
+                           'deadlock SQLite; shape pinned below in '
+                           'test_the_sanctioned_files_actually_still_do_'
+                           'both_operations'),
 }
 
 # Python: nulling the key on a dict.
@@ -365,6 +373,21 @@ def test_the_sanctioned_files_actually_still_do_both_operations():
     sqlite = inspect.getsource(database.Database.demote_action_dateless)
     assert 'deadline = NULL' in sqlite
     assert 'parent_actionable = 1' in sqlite
+
+    # retro_cleanup inlines the demote inside its batch transaction (see
+    # SANCTIONED): every strip statement there must carry the stash and the
+    # parent_actionable force in the SAME statement, chokepoint-shaped.
+    import retro_cleanup
+    src = inspect.getsource(retro_cleanup)
+    strips = [m.start() for m in
+              re.finditer(r'deadline = NULL, parent_actionable = 1', src)]
+    bare = [m.start() for m in re.finditer(r'deadline = NULL(?!,)', src)]
+    assert strips, 'retro_cleanup lost its demote-shaped strip statements'
+    assert not bare, 'retro_cleanup has a bare deadline strip again'
+    for pos in strips:
+        stmt = src[max(0, pos - 300):pos]
+        assert 'demoted_deadline' in stmt, (
+            'a retro_cleanup strip lost its reversibility stash')
 
 
 def test_every_known_strip_pass_routes_through_the_chokepoint():

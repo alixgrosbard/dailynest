@@ -434,8 +434,19 @@ def fix_dates(db, execute=False, horizon_days=730, mono_min=5,
                 report['samples'].append(
                     f"year:{(r['d'] or '')[:10]} {(r['title'] or '')[:60]}")
             if execute:
-                cur.execute("UPDATE action_items SET deadline = NULL "
-                            "WHERE item_id = ?", (r['id'],))
+                # Same shape as database.demote_action_dateless: stash the
+                # old deadline (reversible) and force parent_actionable=1 in
+                # the SAME statement — an undated row with any other value
+                # silently vanishes from the digest (see the invariant in
+                # todo_promotion.py / tests/test_deadline_strip_invariant.py).
+                cur.execute(
+                    "UPDATE action_items "
+                    "SET demoted_deadline = CASE "
+                    "        WHEN demoted_deadline IS NULL "
+                    "             OR demoted_deadline = '' "
+                    "        THEN deadline ELSE demoted_deadline END, "
+                    "    deadline = NULL, parent_actionable = 1 "
+                    "WHERE item_id = ?", (r['id'],))
         # ---- class 3: wrong-year FIRST-DAY events (date_reader's 334-day
         # roll-forward stamped "June 10" from an August email as NEXT June,
         # ~10 months out; root cause fixed forward by date_sanity's
@@ -527,8 +538,16 @@ def fix_dates(db, execute=False, horizon_days=730, mono_min=5,
                         f"mono:{key[2]} {(m['task'] or '')[:60]}")
             if execute:
                 for m in members:
-                    cur.execute("UPDATE action_items SET deadline = NULL "
-                                "WHERE item_id = ?", (m['item_id'],))
+                    # Same demote shape as above: reversible stash + forced
+                    # parent_actionable=1, never a bare deadline strip.
+                    cur.execute(
+                        "UPDATE action_items "
+                        "SET demoted_deadline = CASE "
+                        "        WHEN demoted_deadline IS NULL "
+                        "             OR demoted_deadline = '' "
+                        "        THEN deadline ELSE demoted_deadline END, "
+                        "    deadline = NULL, parent_actionable = 1 "
+                        "WHERE item_id = ?", (m['item_id'],))
         if execute:
             conn.commit()
     return report
