@@ -153,9 +153,9 @@ def test_long_signup_leftover_keeps_the_snack():
     from digest_sender import DigestSender
     ds = DigestSender.__new__(DigestSender)
     assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
-    # The chopped leftover is not an exact blob title, so it would
-    # still have led the inbox. We must not promote into that title.
-    assert ds._subject_lead_blocked(chopped, {}) is False
+    # Chopped leftover must not become the title. Leftover copy also
+    # cannot lead the inbox even if shorten still produces it.
+    assert ds._subject_lead_blocked(chopped, {}) is True
     assert title != chopped
 
 
@@ -179,6 +179,70 @@ def test_comma_list_duty_keeps_chips_juice_snack():
     from digest_sender import DigestSender
     ds = DigestSender.__new__(DigestSender)
     assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+
+
+def test_period_leftover_title_does_not_start_with_dot():
+    desc = (
+        'Thank you for signing up. Bring the halftime snack to the game '
+        'on Sunday.'
+    )
+    title, _, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    assert changed is True
+    assert not title.lstrip().startswith('.')
+    assert 'snack' in title.lower()
+    assert 'thank you' not in title.lower()
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+
+
+def test_thank_you_signupgenius_peels_to_the_duty():
+    desc = (
+        'Thank you for signing up via SignUpGenius. '
+        'Bring the halftime snack to the game.'
+    )
+    title, _, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    assert changed is True
+    assert not title.lstrip().startswith('.')
+    assert 'snack' in title.lower()
+    assert 'signupgenius' not in title.lower()
+    assert 'thank you' not in title.lower()
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+    assert ds._subject_lead_blocked(title, {}) is True or 'snack' in title.lower()
+
+
+def test_youre_signed_up_signupgenius_peels_or_cannot_lead():
+    desc = (
+        "You're signed up. SignUpGenius. "
+        'Bring the halftime snack to the game.'
+    )
+    title, _, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+    if changed:
+        assert not title.lstrip().startswith('.')
+        assert 'snack' in title.lower()
+        assert 'signupgenius' not in title.lower()
+    else:
+        assert title == 'Sign Up Confirmation'
+        assert ds._subject_lead_blocked(title, {'description': desc}) is True
+
+
+def test_thank_you_leftover_only_cannot_lead_inbox():
+    desc = 'Thank you for signing up via SignUpGenius for the volunteer slot.'
+    title, _, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+    assert ds._subject_lead_blocked(title, {'description': desc}) is True
+    assert ds._subject_lead_blocked(desc, {}) is True
 
 
 def test_setup_steps_semicolon_keeps_the_homework():

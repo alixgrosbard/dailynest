@@ -986,12 +986,59 @@ _LEFTOVER_PRODUCT_PREFIX_RE = re.compile(
     r'^(?:signupgenius|sportsengine)\b[\s,;:–—-]*',
     re.I,
 )
+_LEADING_LEFTOVER_PUNCT_RE = re.compile(r'^[\s.,;:–—\-]+')
+_TRAILING_LEFTOVER_PUNCT_RE = re.compile(r'[\s.,;:–—\-]+$')
+# Peeled leftover glue, not a duty ("via SignUpGenius" / "for the slot").
+_LEFTOVER_GLUE_RE = re.compile(r'^(?:via|for (?:the|your|this))\b', re.I)
+
+
+def _strip_leading_leftover_punct(text):
+    return _LEADING_LEFTOVER_PUNCT_RE.sub('', (text or '').strip()).strip()
+
+
+def _is_real_confirmation_duty(text):
+    t = (text or '').strip()
+    if len(t.split()) < 3:
+        return False
+    if _looks_like_signup_leftover(t):
+        return False
+    if _LEFTOVER_GLUE_RE.match(t):
+        return False
+    return True
+
+
+def _peel_signup_leftover(text):
+    """Strip leftover / thank-you wrappers until a real sentence.
+
+    Never invents words. Returns '' if the whole line is leftover.
+    """
+    t = ' '.join((text or '').split())
+    prefix_duty = ''
+    for _ in range(8):
+        t = _strip_leading_leftover_punct(t)
+        t = _LEFTOVER_PRODUCT_PREFIX_RE.sub('', t).strip()
+        t = _strip_leading_leftover_punct(t)
+        if not t:
+            return prefix_duty
+        if _is_real_confirmation_duty(t):
+            return t
+        m = _SIGNUP_LEFTOVER_RE.search(t)
+        if not m:
+            return prefix_duty
+        before = _TRAILING_LEFTOVER_PUNCT_RE.sub('', t[:m.start()].strip()).strip()
+        if _is_real_confirmation_duty(before):
+            prefix_duty = before
+        rest = t[m.end():]
+        if rest.strip() == t:
+            break
+        t = rest
+    return prefix_duty
 
 
 def _confirmation_real_sentence(desc):
     """Keep the half after leftover confirmation boilerplate.
 
-    Prefer semicolon / dash, then leftover-pattern match. Never comma
+    Prefer semicolon / dash, then leftover-pattern peel. Never comma
     (chips, juice, snack). Never invents words. Returns '' when there
     is no leftover/real split, so the caller uses the whole description.
     """
@@ -1004,19 +1051,12 @@ def _confirmation_real_sentence(desc):
             continue
         head = raw[:i].strip()
         tail = raw[i + len(sep):].strip().lstrip(';').strip()
-        if len(tail.split()) < 3:
+        tail = _strip_leading_leftover_punct(tail)
+        if not _is_real_confirmation_duty(tail):
             continue
         if _looks_like_signup_leftover(head) and not _looks_like_signup_leftover(tail):
             return tail
-    m = _SIGNUP_LEFTOVER_RE.search(raw)
-    if m:
-        tail = raw[m.end():].strip()
-        tail = _LEFTOVER_PRODUCT_PREFIX_RE.sub('', tail).strip()
-        tail = tail.lstrip(',;:–—- ').strip()
-        if (len(tail.split()) >= 3
-                and not _looks_like_signup_leftover(tail)):
-            return tail
-    return ''
+    return _peel_signup_leftover(raw)
 
 
 def _promote_blob_title(title, description):
@@ -1043,6 +1083,10 @@ def _promote_blob_title(title, description):
         real = _confirmation_real_sentence(desc)
         if real:
             source = real
+        elif _looks_like_signup_leftover(desc):
+            # Whole line is leftover. Keep the blob title so it cannot
+            # lead the inbox. Never hide the row.
+            return title, description, False
         # Comma is a snack list, not a leftover/duty cut.
         shorten_seps = _SHORTEN_SEPS_NO_COMMA
     new_title = _shorten_oneshot_line(source, seps=shorten_seps)

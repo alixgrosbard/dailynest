@@ -6487,8 +6487,11 @@ class DigestSender:
             # lead the inbox. The row still renders; the next real title
             # (snack, Picture Day) gets the subject. Fail-open.
             try:
-                from oneshot_digest import _is_blob_title as _blob_lead
-                if _blob_lead(t):
+                from oneshot_digest import (
+                    _is_blob_title as _blob_lead,
+                    _looks_like_signup_leftover as _signup_leftover,
+                )
+                if _blob_lead(t) or _signup_leftover(t):
                     return True
             except Exception:
                 pass
