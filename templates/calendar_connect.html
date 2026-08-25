@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}Add Google Calendar - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .upload-page-back {
+        display: inline-block;
+        font-family: Nunito, sans-serif;
+        font-size: 13px; font-weight: 700;
+        color: var(--blue); text-decoration: none;
+        margin-bottom: 16px; letter-spacing: 0.3px;
+    }
+    .upload-page-back:hover { color: var(--coral); }
+
+    .upload-eyebrow {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        color: var(--coral); margin-bottom: 12px;
+    }
+    .upload-hero h1 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 300;
+        font-size: 36px; line-height: 1.1; letter-spacing: -0.8px;
+        color: var(--coral); margin: 0 0 14px 0;
+    }
+    .upload-hero h1 em {
+        font-style: italic; font-weight: 300; color: var(--blue);
+    }
+    .upload-hero p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic; font-weight: 400;
+        font-size: 17px; line-height: 1.55; color: var(--text-dim, #4A4A52);
+        margin: 0 0 32px 0; max-width: 560px;
+    }
+
+    .upload-card {
+        background: white; border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px; padding: 32px;
+        margin-bottom: 24px;
+    }
+    .cal-connect-btn {
+        display: inline-block;
+        background: var(--blue, #4A7AE5); color: white; border: none;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 12px 26px; border-radius: 100px; cursor: pointer;
+        text-decoration: none;
+    }
+    .cal-connect-btn:hover { background: var(--blue-deep, #3565C7); color: white; }
+    .upload-card .hint {
+        font-family: Nunito, sans-serif; font-size: 12px; color: var(--text-mute, #8A8A94);
+        line-height: 1.5; margin: 14px 0 0 0;
+    }
+
+    .how-it-works {
+        background: var(--cream-deep, #F8F0E6);
+        border: 1px solid var(--line, #E4DCD0); border-radius: 14px;
+        padding: 24px 28px;
+    }
+    .how-it-works h2 {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        color: var(--text-mute, #8A8A94); margin: 0 0 14px 0;
+    }
+    .how-it-works ol {
+        font-family: 'Fraunces', Georgia, serif; font-size: 15px; line-height: 1.7;
+        color: var(--ink, #1A1A1F); margin: 0; padding-left: 20px;
+    }
+    .how-it-works ol li { margin-bottom: 6px; }
+</style>
+
+<a href="{{ url_for('dashboard') }}" class="upload-page-back">&larr; Back to dashboard</a>
+
+<div class="upload-hero">
+    <div class="upload-eyebrow">Test, just for you</div>
+    <h1>Add your school calendar to Google Calendar. <em>One extra tap.</em></h1>
+    <p>
+        {% if already %}
+        Google already said yes. Tap below if you want another test day on your calendar.
+        {% else %}
+        This is not on Connect Gmail. Google will ask a second time, just for Calendar. Look at that screen. Then tell me if a parent would tap through.
+        {% endif %}
+    </p>
+</div>
+
+<div class="upload-card">
+    <a class="cal-connect-btn" href="{{ url_for('auth_calendar') }}">Add to Google Calendar</a>
+    <p class="hint">You might see a screen that says Google has not verified this yet. That is the test.</p>
+</div>
+
+<div class="how-it-works">
+    <h2>How it works</h2>
+    <ol>
+        <li>Tap the blue button.</li>
+        <li>Google asks if DailyNest can put events on your Google Calendar. Not Gmail. Calendar.</li>
+        <li>You might see “Google hasn’t verified this app.” Look at it. Would a parent say yes?</li>
+        <li>After you say yes, we drop one test day: “DailyNest test - you can delete this.” Tomorrow. All day. Drag it. Delete it. It is yours.</li>
+    </ol>
+</div>
+{% endblock %}
