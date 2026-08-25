@@ -49,6 +49,12 @@ from digest_sender import (
     _DN_LINK_STYLES,
 )
 
+# The clip incident this fixture reproduces was measured against 78,000.
+# Live GMAIL_CLIP_HTML_BYTES later tightened to 74,200. Pin the comparison
+# here the same way _incident_era_budget pins the trim ceiling — a later
+# tighten must not fail this rewrite without the fixture actually growing.
+_INCIDENT_ERA_CLIP = 78_000
+
 
 @contextlib.contextmanager
 def _incident_era_budget(budget=95_000):
@@ -307,9 +313,9 @@ def test_high_volume_household_over_clip_threshold_with_flag_off():
         with _incident_era_budget():
             html = s._generate_html_v2(_high_volume_parsed(s), email_count=45)
         size = len(html.encode('utf-8'))
-        assert size > CLIP_HTML_WARN_BYTES, (
+        assert size > _INCIDENT_ERA_CLIP, (
             f'fixture too small to reproduce the clip incident ({size} '
-            f'bytes) — widen it')
+            f'bytes vs incident-era {_INCIDENT_ERA_CLIP}) — widen it')
         assert size < 95000, (
             'fixture is large enough to trigger the final-byte-budget trim '
             'ladder -- that would change WHICH rows render on this side '
@@ -342,12 +348,16 @@ def test_high_volume_household_clears_clip_threshold_with_flag_on():
 
         print(f'\n[bytes] OFF={size_off} ON={size_on} '
               f'saved={size_off - size_on} '
-              f'({(size_off - size_on) / size_off:.1%})')
+              f'({(size_off - size_on) / size_off:.1%}) '
+              f'incident_clip={_INCIDENT_ERA_CLIP} '
+              f'live_clip={CLIP_HTML_WARN_BYTES}')
 
-        assert size_off > CLIP_HTML_WARN_BYTES, 'precondition: OFF must clip'
-        assert size_on < CLIP_HTML_WARN_BYTES, (
+        assert size_off > _INCIDENT_ERA_CLIP, (
+            f'precondition: OFF must clip at the incident-era line '
+            f'(OFF={size_off} <= {_INCIDENT_ERA_CLIP})')
+        assert size_on < _INCIDENT_ERA_CLIP, (
             f'ON is still {size_on} bytes -- did not clear the '
-            f'{CLIP_HTML_WARN_BYTES}-byte clip-safety margin')
+            f'{_INCIDENT_ERA_CLIP}-byte incident-era clip-safety margin')
 
         # Zero information loss: the two renders show the exact same text,
         # including whatever a pre-existing (flag-unrelated) section cap

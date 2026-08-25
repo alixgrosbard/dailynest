@@ -79,18 +79,36 @@ def _job_rows(db, uid):
         return [dict(r) for r in rows]
 
 
-def _add_job(db, uid, trigger_source, status, minutes_ago=0):
+def _add_job(db, uid, trigger_source, status, minutes_ago=0, as_of=None):
+    """Stamp created_at. Default is wall-clock UTC. Pass as_of (UTC datetime)
+    when the caller also pins now_utc, so a job N minutes ago stays on the
+    same local calendar day as that pinned now — wall-clock 1am ET plus
+    datetime('now','-90 minutes') otherwise lands before local midnight."""
     jid = db.create_digest_job(uid, trigger_source=trigger_source)
     with db._connection() as conn:
         if status != 'running':
             conn.execute(
                 "UPDATE digest_jobs SET status = ?, completed_at = "
                 "CURRENT_TIMESTAMP WHERE id = ?", (status, jid))
-        if minutes_ago:
-            conn.execute(
-                "UPDATE digest_jobs SET created_at = "
-                f"datetime('now', '-{int(minutes_ago)} minutes') WHERE id = ?",
-                (jid,))
+        if minutes_ago or as_of is not None:
+            if as_of is None:
+                conn.execute(
+                    "UPDATE digest_jobs SET created_at = "
+                    f"datetime('now', '-{int(minutes_ago)} minutes') WHERE id = ?",
+                    (jid,))
+            else:
+                when_dt = as_of
+                if getattr(when_dt, 'tzinfo', None) is not None:
+                    when_dt = when_dt.astimezone(pytz.utc).replace(tzinfo=None)
+                when = (when_dt - timedelta(minutes=minutes_ago)).strftime(
+                    "%Y-%m-%d %H:%M:%S")
+                conn.execute(
+                    "UPDATE digest_jobs SET created_at = ? WHERE id = ?",
+                    (when, jid))
+                if status != 'running':
+                    conn.execute(
+                        "UPDATE digest_jobs SET completed_at = ? WHERE id = ?",
+                        (when, jid))
     return jid
 
 
@@ -664,13 +682,16 @@ class TestWatchdogFirstDigestPending:
         import missed_digest_watchdog as mdw
         uid, _hh = self._mk_household(temp_db, 'wd1@example.com', 'g-wd1')
         # The gap shape: backfill done, scheduled run gate-skipped.
-        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90)
-        jid = _add_job(temp_db, uid, 'scheduled', 'running', minutes_ago=60)
+        noon = self._noon()
+        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90,
+                 as_of=noon)
+        jid = _add_job(temp_db, uid, 'scheduled', 'running', minutes_ago=60,
+                       as_of=noon)
         temp_db.complete_digest_job(jid, status='skipped',
                                     error='first_digest_backfill_pending')
         alerts = []
         out = mdw.check_missed_digests(
-            temp_db, now_utc=self._noon(), enabled=True,
+            temp_db, now_utc=noon, enabled=True,
             send_alert_fn=lambda s, b: alerts.append(s))
         assert out['skipped'].get('first_digest_pending') == 1
         assert out['missed'] == []
@@ -699,9 +720,11 @@ class TestWatchdogFirstDigestPending:
         uid, _hh = self._mk_household(temp_db, 'wd3@example.com', 'g-wd3')
         temp_db.log_digest(email_count=1, items_extracted=1,
                            content='<html>d</html>', user_id=uid)
-        _add_job(temp_db, uid, 'initial_scan', 'failed', minutes_ago=90)
+        noon = self._noon()
+        _add_job(temp_db, uid, 'initial_scan', 'failed', minutes_ago=90,
+                 as_of=noon)
         out = mdw.check_missed_digests(
-            temp_db, now_utc=self._noon(), enabled=True,
+            temp_db, now_utc=noon, enabled=True,
             send_alert_fn=lambda s, b: None)
         assert out['skipped'].get('first_digest_pending') is None
         assert [m['primary_user_id'] for m in out['missed']] == [uid]
@@ -714,9 +737,11 @@ class TestWatchdogFirstDigestPending:
         monkeypatch.delenv(FLAG, raising=False)
         import missed_digest_watchdog as mdw
         uid, _hh = self._mk_household(temp_db, 'wd4@example.com', 'g-wd4')
-        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90)
+        noon = self._noon()
+        _add_job(temp_db, uid, 'initial_scan', 'success', minutes_ago=90,
+                 as_of=noon)
         out = mdw.check_missed_digests(
-            temp_db, now_utc=self._noon(), enabled=True,
+            temp_db, now_utc=noon, enabled=True,
             send_alert_fn=lambda s, b: None)
         assert out['skipped'].get('first_digest_pending') is None
         assert out['skipped'].get('sent_today') == 1
