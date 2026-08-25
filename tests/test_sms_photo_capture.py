@@ -29,9 +29,33 @@ import sms_inbound
 # a pinned '2026-07-13' week strip went red at midnight and blocked
 # every session's deploys). '2026-07-28' died the same way on 07-29.
 from datetime import date, timedelta
+
+import pytest
+
 FUTURE_DATE = (date.today() + timedelta(days=3)).isoformat()
 
 from test_sms_inbound import _FakeParser, _SmsSink, _opted_in_user, _params
+
+# The hardcoded fixture dates in this file ('2026-07-27'..'2026-08-14') were
+# FUTURE when written and rotted as the calendar advanced (the same M3 class
+# the comment above describes): the past-date gate started answering
+# 'past_dated' and the commit-path tests went red on 2026-08-14+. Freeze the
+# parent-local day at the era the fixtures were written in. The genuinely
+# past fixture (Spring Fair 2025) stays past under this anchor.
+_TODAY_ANCHOR = '2026-07-27'
+
+
+@pytest.fixture(autouse=True)
+def _frozen_today(monkeypatch):
+    import time_utils
+    from datetime import datetime as _dt
+    import pytz as _pytz
+    frozen = _pytz.timezone('America/New_York').localize(
+        _dt(2026, 7, 27, 12, 0))          # == _TODAY_ANCHOR
+    # (Monday Jul 27: 'Monday' resolves to the Jul-27 bake-sale
+    # deadlines and 'Wednesday' to the Jul-29 field-trip form.)
+    monkeypatch.setattr(time_utils, 'local_now',
+                        lambda tz_name=None, now=None: frozen)
 
 FIXTURES = os.path.join(os.path.dirname(__file__), 'fixtures', 'sms_mocks')
 

@@ -1,0 +1,110 @@
+"""ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON) — code hides grown-up errands.
+
+A kid briefing led with "Rent the Runway UPS Home Pickup" one day and
+"Business Networking Luncheon" the next; that parent cancelled with
+"Not very helpful." Networking lunches, clothing-rental returns, and
+car service leave the visible letter (recoverably). A headline that
+names a registered kid is left alone. Grok still cannot hide.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest
+from tests.test_oneshot_digest import CHILDREN
+
+
+def _parsed():
+    return {
+        'events': [
+            {'title': 'Rent the Runway UPS Home Pickup',
+             'description': 'Your pickup is scheduled.',
+             'date': '2026-08-20'},
+            {'title': 'Business Networking Luncheon, USC University Club',
+             'description': 'Monthly networking lunch at the USC University '
+                            'Club on campus (third Friday of each month).',
+             'child': 'Jared', 'date': '2026-08-21'},
+            {'title': 'Picture day', 'child': 'Jack', 'date': '2026-08-21'},
+            {'title': 'Take Jack along to the oil change',
+             'description': '', 'date': '2026-08-22'},
+            {'title': 'Jeep inspection due',
+             'description': 'State vehicle inspection expires this month.',
+             'date': '2026-08-28', '_from_store': True},
+        ],
+        'action_items': [
+            {'task': 'Register for the Business Networking Luncheon at USC '
+                     'University Club (August 21)', 'deadline': '2026-08-21'},
+            {'task': 'Schedule the Jeep inspection', 'deadline': None},
+            {'task': 'RSVP to Lucie picnic', 'deadline': None},
+        ],
+    }
+
+
+def test_default_on_hides_errands_keeps_kid_rows(monkeypatch):
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    parsed = _parsed()
+    findings = oneshot_digest.adult_errand_findings(parsed, CHILDREN)
+    titles = {f['title'] for f in findings}
+    assert 'Rent the Runway UPS Home Pickup' in titles
+    assert 'Business Networking Luncheon, USC University Club' in titles
+    assert ('Register for the Business Networking Luncheon at USC '
+            'University Club (August 21)') in titles
+    assert 'Schedule the Jeep inspection' in titles
+    # Kid rows stay. Kid-named errand stays. Store-floor row stays.
+    assert 'Picture day' not in titles
+    assert 'Take Jack along to the oil change' not in titles
+    assert 'Jeep inspection due' not in titles
+    assert 'RSVP to Lucie picnic' not in titles
+    assert all(f['action'] == 'hide' for f in findings)
+    assert all(f['cls'] == 'adult_errand' for f in findings)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') == 4
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][0], 'event', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][1], 'event', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][2], 'event', findings) is False
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][3], 'event', findings) is False
+    assert oneshot_digest._row_is_hidden(
+        parsed['events'][4], 'event', findings) is False
+    assert oneshot_digest._row_is_hidden(
+        parsed['action_items'][0], 'action', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['action_items'][1], 'action', findings) is True
+    assert oneshot_digest._row_is_hidden(
+        parsed['action_items'][2], 'action', findings) is False
+
+
+def test_kill_switch_off_is_a_no_op(monkeypatch):
+    monkeypatch.setenv('ONESHOT_ADULT_ERRANDS_FLOOR', '0')
+    parsed = _parsed()
+    assert oneshot_digest.adult_errand_findings(parsed, CHILDREN) == []
+
+
+def test_errand_needles_stay_out_of_the_frozen_eval_list():
+    for needle in oneshot_digest.ADULT_ERRAND_NEEDLES:
+        assert needle not in oneshot_digest.JUNK_NEEDLES
+
+
+def test_rsvp_recoverer_skips_adult_errand_mail(monkeypatch):
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    emails = [{
+        'sender': 'USC University Club <events@usc.edu>',
+        'subject': 'Business Networking Luncheon',
+        'body': 'Please RSVP for the Business Networking Luncheon by '
+                'Friday. Hosted at the club near the school.',
+    }]
+    parsed = {'events': [], 'action_items': []}
+    out = oneshot_digest.recover_rsvp_asks(parsed, emails, CHILDREN)
+    assert (out or {}).get('action_items') in ([], None) or all(
+        'networking' not in (a.get('task') or '').lower()
+        for a in out.get('action_items') or [])
+    # With the floor off the recoverer behaves as before (may mint).
+    monkeypatch.setenv('ONESHOT_ADULT_ERRANDS_FLOOR', '0')
+    parsed2 = {'events': [], 'action_items': []}
+    out2 = oneshot_digest.recover_rsvp_asks(parsed2, emails, CHILDREN)
+    assert any('rsvp' in (a.get('task') or '').lower()
+               for a in (out2 or {}).get('action_items') or [])
