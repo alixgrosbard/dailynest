@@ -999,6 +999,24 @@ _LEFTOVER_GLUE_RE = re.compile(
     r'^(?:via\b|for (?:the|your|this)(?: volunteer)? slot\b)',
     re.I,
 )
+# Nicety / status, not homework. A 3-word "you're all set" still
+# looks like a duty to `_is_real_confirmation_duty`.
+_CONFIRMATION_PLATITUDE_RE = re.compile(
+    r'^(?:'
+    r'have a (?:great|good|wonderful|nice) \w+'
+    r'|you(?:\'|’)?re all set'
+    r'|you are all set'
+    r'|you(?:\'|’)?re confirmed'
+    r'|you are confirmed'
+    r'|your (?:spot|slot|signup|sign[- ]up|registration) is confirmed'
+    r'|see you(?: there| soon)?'
+    r'|we look forward'
+    r'|thanks(?: so much)?'
+    r'|thank you(?: so much)?'
+    r'|enjoy(?: your| the)?(?: \w+)?'
+    r')\b',
+    re.I,
+)
 
 
 def _strip_leading_leftover_punct(text):
@@ -1055,20 +1073,56 @@ def _head_is_leftover_wrapper(head):
     return not _is_real_confirmation_duty(_peel_signup_leftover(head))
 
 
-def _first_duty_sentence(text):
-    """Keep the first real duty sentence. Drop a trailing platitude.
+def _is_confirmation_platitude(text):
+    t = (text or '').strip().rstrip('.')
+    if not t:
+        return True
+    return bool(_CONFIRMATION_PLATITUDE_RE.match(t))
 
-    Does not invent words. If the first sentence is not a duty, keep
-    the whole line.
+
+def _duty_text_is_platitude_only(text):
+    parts = [p.strip() for p in ' '.join((text or '').split()).split('. ') if p.strip()]
+    if not parts:
+        return True
+    return all(_is_confirmation_platitude(p) for p in parts)
+
+
+def _first_duty_sentence(text):
+    """Skip leading niceties, keep the homework, drop a trailing platitude.
+
+    Does not invent words. Never drops a later duty. If every clause is
+    a nicety, returns the whole line so the caller can leave the blob.
     """
     t = ' '.join((text or '').split()).strip()
-    i = t.find('. ')
-    if i < 0:
+    parts = [p.strip() for p in t.split('. ') if p.strip()]
+    if len(parts) <= 1:
         return t
-    first = t[:i].strip()
-    if _is_real_confirmation_duty(first):
-        return first
-    return t
+    i = 0
+    while i < len(parts) and _is_confirmation_platitude(parts[i]):
+        i += 1
+    if i >= len(parts):
+        return t
+    kept = []
+    for p in parts[i:]:
+        if _is_confirmation_platitude(p):
+            break
+        kept.append(p)
+    if not kept:
+        return t
+    return '. '.join(kept)
+
+
+def _remainder_after_promoted_title(desc, title):
+    """Words after the promoted headline. Does not invent."""
+    d = ' '.join((desc or '').split())
+    t = ' '.join((title or '').split())
+    if not d or not t:
+        return ''
+    i = d.lower().find(t.lower())
+    if i < 0:
+        return ''
+    rest = d[i + len(t):].strip()
+    return _strip_leading_leftover_punct(rest)
 
 
 def _confirmation_real_sentence(desc):
@@ -1119,6 +1173,10 @@ def _promote_blob_title(title, description):
     if _is_confirmation_blob_title(title):
         real = _confirmation_real_sentence(desc)
         if real:
+            if _duty_text_is_platitude_only(real):
+                # Nicety only. Keep the blob so it cannot lead. Keep
+                # the description so a later snack cannot vanish.
+                return title, description, False
             source = real
         elif _looks_like_signup_leftover(desc):
             # Whole line is leftover. Keep the blob title so it cannot
@@ -1129,11 +1187,20 @@ def _promote_blob_title(title, description):
     new_title = _shorten_oneshot_line(source, seps=shorten_seps)
     if not new_title or _is_blob_title(new_title):
         return title, description, False
+    if _is_confirmation_blob_title(title) and _duty_text_is_platitude_only(new_title):
+        return title, description, False
     new_desc = desc
     nt = new_title.strip().lower()
     dl = desc.lower()
     if dl.startswith(nt[: min(30, len(nt))]) or nt in dl:
         new_desc = ''
+        if _is_confirmation_blob_title(title):
+            rest = _first_duty_sentence(
+                _remainder_after_promoted_title(desc, new_title))
+            if (rest and _is_real_confirmation_duty(rest)
+                    and not _duty_text_is_platitude_only(rest)):
+                # Headline was a nicety; keep the snack under it.
+                new_desc = rest
     return new_title, new_desc, True
 
 
