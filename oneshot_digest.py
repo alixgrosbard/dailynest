@@ -962,6 +962,24 @@ def _strip_fwd_prefix(text):
     return _FWD_PREFIX_RE.sub('', (text or '').strip()).strip()
 
 
+# Adult legal-admin sender glued onto a kid row (Samantha 2026-08-25:
+# "Kroll Settlement Administration LLC: Confirm first-day drop-off").
+# Strip the prefix. Never leave the title empty.
+_ADULT_LLC_PREFIX_RE = re.compile(
+    r'^[A-Za-z0-9][A-Za-z0-9 .,&\'-]{1,70}\bllc:\s+',
+    re.I,
+)
+
+
+def _strip_adult_sender_prefix(text):
+    """Drop a legal-admin LLC sender prefix. Does not invent words."""
+    t = (text or '').strip()
+    if not t:
+        return t
+    stripped = _ADULT_LLC_PREFIX_RE.sub('', t, count=1).strip()
+    return stripped or t
+
+
 def _norm_blob_title(title):
     t = _strip_fwd_prefix(title)
     return re.sub(r'\s+', ' ', t).strip().rstrip('.').lower()
@@ -1309,7 +1327,8 @@ _SHORTEN_SEPS_NO_COMMA = ('; ', ' (', ' and ', ' — ', ' - ', ' ')
 
 def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS, seps=None):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
-    t = _strip_fwd_prefix(' '.join((text or '').split()))
+    t = _strip_adult_sender_prefix(
+        _strip_fwd_prefix(' '.join((text or '').split())))
     if len(t) <= int(limit):
         return _clean_oneshot_title(t)
     cut = t[:int(limit)]
@@ -2937,6 +2956,8 @@ LEFTOVER_OPTIONAL_TITLE_NEEDLES = (
     'littlest campers',
     'can shine with us',
 )
+_LEFTOVER_HYPOTHETICAL_RE = re.compile(
+    r'^if a\b.{0,100}\bis needed\b', re.I)
 
 
 def _leftover_optional_title_hit(title):
@@ -2944,6 +2965,8 @@ def _leftover_optional_title_hit(title):
     title_low = (title or '').strip().lower()
     if not title_low:
         return None
+    if _LEFTOVER_HYPOTHETICAL_RE.search(title_low):
+        return 'if a … is needed'
     return next(
         (n for n in LEFTOVER_OPTIONAL_TITLE_NEEDLES if n in title_low),
         None,
@@ -2974,6 +2997,10 @@ _SUMMER_CAMP_HOMEWORK_RE = re.compile(
     r'\b(?:session|last day|first day|register|enroll|'
     r'sign[\s-]?up|begins|opens|extended week|ends?)\b', re.I)
 _POST_CAMP_RE = re.compile(r'\bpost[\s-]?camp\b', re.I)
+_CAMP_ENDED_RE = re.compile(
+    r'\b(?:camp|academy)\b.{0,80}\bends\b|'
+    r'\bends\b.{0,40}\b(?:camp|academy)\b',
+    re.I)
 
 
 def _leftover_camp_dump_hit(title):
@@ -2986,10 +3013,12 @@ def _leftover_camp_dump_hit(title):
     listings, undated summer-training-camp rows, leftover waitlist ads
     ("notified when a camp opens"), undated summer-camp brochures with
     no session or signup, and "any desired" catalog browse. Samantha:
-    Week #10 post-camp, summer-camp season end. A title that names a
-    calendar day is a real session, not a SKU — leave it (past-season
-    hide covers a week that already ended). A last-day / session row
-    stays. Not in JUNK_NEEDLES.
+    Week #10 post-camp, summer-camp season end. Frances: leftover
+    "camp ends" / "summer academy ends" with no last-day, and "if a
+    … is needed" hypotheticals. A title that names a calendar day is
+    a real session, not a SKU — leave it (past-season hide covers a
+    week that already ended). A last-day / session row stays. Not in
+    JUNK_NEEDLES.
     """
     t = (title or '').strip().lower()
     if not t:
@@ -3028,6 +3057,10 @@ def _leftover_camp_dump_hit(title):
             return 'undated summer training camp'
         if _POST_CAMP_RE.search(t):
             return 'post-camp listing'
+        if 'last day' not in t and _CAMP_ENDED_RE.search(t):
+            return 'leftover camp ended listing'
+        if 'summer semester' in t and 'last day' in t:
+            return 'leftover summer semester'
         if (_SUMMER_CAMP_BROCHURE_RE.search(t)
                 and not _SUMMER_CAMP_HOMEWORK_RE.search(t)):
             return 'leftover summer camp listing'
@@ -3047,6 +3080,8 @@ _LEFTOVER_CAMP_SKU_HITS = frozenset((
     'leftover catalog browse',
     'leftover summer camp listing',
     'post-camp listing',
+    'leftover camp ended listing',
+    'leftover summer semester',
 ))
 
 
@@ -4745,6 +4780,8 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None):
         return True
     if _leftover_camp_dump_hit(task):
         return True
+    if _leftover_optional_title_hit(task):
+        return True
     if as_of and _past_season_camp_hit(task, as_of):
         return True
     return False
@@ -4790,6 +4827,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if adult_errands_floor_enabled() and _adult_errand_hit(title):
             continue
         if _leftover_camp_dump_hit(title):
+            continue
+        if _leftover_optional_title_hit(title):
             continue
         if _past_season_camp_hit(title, as_of):
             continue

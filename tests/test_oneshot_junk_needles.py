@@ -857,3 +857,89 @@ def test_leftover_waitlist_is_catalog_noise_for_conserve():
         'Nike Baseball Camp: last day', children=kids)
     assert not oneshot_digest._conserve_is_catalog_noise(
         'Kids at Art Summer Camp, September session', children=kids)
+
+
+def test_undated_camp_ended_hides_last_day_stays():
+    """Frances Metro United / Samantha Jodi's Gym: leftover 'camp
+    ends' with no last-day. A last-day camp stays. A championship
+    that is not a camp stays."""
+    parsed = {
+        'events': [
+            {'title': 'Metro United Summer Academy ends',
+             'date': None},
+            {'title': "Jodi's Gym Camp ends",
+             'date': None},
+            {'title': 'Jr Kids Summer Camp ends (Age 2)',
+             'date': None},
+            {'title': 'Family Camp, Michigan ends (YMCA Storer Camps)',
+             'date': None},
+            {'title': 'Nike Baseball Camp: last day',
+             'date': None},
+            {'title': 'Endless Summer Camp: last day',
+             'date': '2026-08-25'},
+            {'title': 'Last day of Summer Semester',
+             'date': None},
+            {'title': 'NY State Championship ends',
+             'date': None},
+            {'title': 'If a stroller medical exemption is needed',
+             'date': None},
+            {'title': 'If a stroller medical exemption is needed for '
+                      'Anthony',
+             'date': None},
+        ],
+        'action_items': [],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert any('Summer Academy ends' in t for t in titles)
+    assert any("Jodi's Gym Camp ends" in t for t in titles)
+    assert any('Jr Kids Summer Camp ends' in t for t in titles)
+    assert any('Family Camp, Michigan ends' in t for t in titles)
+    assert any('Last day of Summer Semester' in t for t in titles)
+    assert any('stroller medical exemption' in t for t in titles)
+    assert not any('Nike Baseball' in t for t in titles)
+    assert not any('Endless Summer' in t for t in titles)
+    assert not any('Championship' in t for t in titles)
+    assert not any('Anthony' in t for t in titles)
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') >= 6
+    assert oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][4]) is False
+    assert oneshot_digest._row_marked_hidden(parsed['events'][7]) is False
+    assert oneshot_digest._row_marked_hidden(parsed['events'][8])
+    assert oneshot_digest._row_marked_hidden(parsed['events'][9]) is False
+
+
+def test_legal_admin_llc_prefix_strips_to_the_homework():
+    """Samantha 2026-08-25: Kroll glued onto first-day drop-off.
+    Strip the sender. Keep the homework. A title without LLC stays."""
+    raw = ('Kroll Settlement Administration LLC: Confirm first-day '
+           'drop-off and pick-up plan')
+    assert oneshot_digest._shorten_oneshot_line(raw) == (
+        'Confirm first-day drop-off and pick-up plan')
+    assert oneshot_digest._shorten_oneshot_line(
+        'Kroll Settlement Administration LLC: Summer camp season end'
+    ) == 'Summer camp season end'
+    assert oneshot_digest._shorten_oneshot_line(
+        'Confirm first-day drop-off and pick-up plan'
+    ) == 'Confirm first-day drop-off and pick-up plan'
+    # Prefix-only would empty the title — keep the original instead.
+    assert oneshot_digest._strip_adult_sender_prefix(
+        'Acme Billing LLC:') == 'Acme Billing LLC:'
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{'title': raw, 'date': '2026-08-25'}],
+        'action_items': [],
+    }, FRANCES_KIDS)
+    assert parsed['events'][0]['title'] == (
+        'Confirm first-day drop-off and pick-up plan')
+    season = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': 'Kroll Settlement Administration LLC: Summer '
+                     'camp season end',
+        }],
+        'action_items': [],
+    }, FRANCES_KIDS)
+    findings = oneshot_digest.junk_needle_findings(
+        season, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    assert findings and findings[0]['action'] == 'hide'
