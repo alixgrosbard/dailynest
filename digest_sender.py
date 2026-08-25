@@ -4438,6 +4438,83 @@ class DigestSender:
         except Exception as _gate_err:
             print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
 
+        # FIRST TWO DIGESTS HAND REVIEW (FIRST_TWO_DIGESTS_HAND_REVIEW,
+        # default OFF; founder 2026-08-25: "I definitely want every
+        # customer's first 2 Digests hand read."). The ONE narrow
+        # carve-back from the 2026-08-16 "cut holds from the process"
+        # directive: when this send would be a customer's 1st or 2nd EVER
+        # (digest_history rows = sent digests, per user), the rendered
+        # letter parks in held_digests (reason 'first_digest_hand_review')
+        # with an immediate founder doorbell (preview + one-click signed
+        # send), and the release sweep auto-sends it AS-IS after
+        # FIRST_REVIEW_HOLD_MAX_HOURS (default 4) if nobody acted.
+        # Deliberately BEFORE the SEND_HOLD block and NOT gated on its
+        # skip logic — this hold applies even on the 2.0 live path and
+        # even with AI_REVIEW_REPLACES_HOLD on (the AI checker already
+        # ran above; this adds the human read on top). Sits AFTER the
+        # safety gate so a truly broken letter still holds with its own
+        # reason first. dry_run and read-only 2.0 shadows are exempt
+        # (a founder-only shadow copy is not the customer's letter).
+        # Fail-open: any error here falls through to the normal send.
+        # Sunset: permanent founder-choice switch (see first_review.py).
+        try:
+            import first_review as _fr
+            if (_fr.enabled() and not dry_run
+                    and not getattr(self, '_oneshot_read_only', False)
+                    and self.db and self.user_id):
+                _fr_ordinal = _fr.sent_digest_ordinal(self.db, self.user_id)
+                if _fr_ordinal in (1, 2):
+                    import json as _fr_json
+                    _fr_items = (
+                        len(parsed_data.get('events', []) or [])
+                        + len(parsed_data.get('action_items', []) or [])
+                        + len(parsed_data.get('schedule_changes', []) or [])
+                        + len(parsed_data.get('items_to_bring', []) or []))
+                    # Meta after '|' in the manual_review_hold shape so
+                    # every release path writes the SAME digest_history
+                    # row a normal send writes — which is also what makes
+                    # a released digest 1 count toward the two.
+                    _fr_meta = _fr_json.dumps({
+                        'email_count': email_count,
+                        'items_count': _fr_items,
+                        'digest_state': getattr(
+                            self, '_v2_digest_state', None),
+                        'base_subject': (
+                            (base_subject or '').strip() or None),
+                    })
+                    _fr_user = self.db.get_user(self.user_id) or {}
+                    _fr_subject = self._thread_unique_subject(
+                        base_subject, force=True)
+                    _fr_hold_id = self.db.create_held_digest(
+                        self.user_id,
+                        _fr_user.get('email') or '',
+                        _fr.hold_reason(_fr_ordinal, _fr_meta),
+                        base_html,
+                        subject=_fr_subject,
+                        text_body=base_text,
+                        recipients=_fr_json.dumps(list(to_emails)),
+                    )
+                    print(f"[first-review] digest {_fr_ordinal} of 2 "
+                          f"parked for hand review (hold_id={_fr_hold_id}, "
+                          f"user={self.user_id}) — sends on approval or "
+                          f"auto-releases after "
+                          f"{_fr.max_hold_hours():g}h")
+                    try:
+                        _fr.notify_park(
+                            _fr_user.get('email') or '', _fr_ordinal,
+                            _fr_subject or '', _fr_hold_id, self.user_id,
+                            self.base_url)
+                    except Exception as _fr_ping_err:  # noqa: BLE001
+                        print(f"[first-review] doorbell skipped "
+                              f"(non-fatal): {_fr_ping_err}")
+                    # True (not an error): the pipeline treats this run
+                    # as complete so catch-up logic doesn't re-fire; the
+                    # hold + doorbell + auto-release are the recovery
+                    # surface (same contract as the two blocks around it).
+                    return True
+        except Exception as _fr_err:
+            print(f"[first-review] skipped (non-fatal): {_fr_err}")
+
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
         # founder directive 2026-08-14, interim manual-review week): instead
         # of racing the scheduler, every rendered digest parks in

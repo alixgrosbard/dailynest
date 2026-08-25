@@ -663,10 +663,17 @@ def _release_expired_review_holds():
        nobody looked. Approval still releases earlier via the one-click
        endpoints. Runs from an interval job; never raises. Safety-gate
        holds (other reasons) are untouched.
+    3. FIRST_TWO_DIGESTS_HAND_REVIEW safety valve: a
+       'first_digest_hand_review' row older than
+       FIRST_REVIEW_HOLD_MAX_HOURS (default 4) AUTO-RELEASES as-is —
+       a new family is never silently letterless — and the log plus a
+       founder email say nobody acted. Those rows got their own doorbell
+       at park time, so the roster email in (1) skips them.
     """
     try:
         from datetime import datetime as _dt, timedelta as _td
         import send_hold_review as _shr
+        import first_review as _fr
         db = Database()
         try:
             _shr.notify_roster(db)
@@ -677,17 +684,22 @@ def _release_expired_review_holds():
         now = _dt.utcnow()
         released = 0
         timed_out = []
+        fr_auto_released = []
         for row in rows:
             reason = (row.get('reasons') or '')
-            if not _shr.is_manual_review_hold(reason):
+            _is_fr_hold = _fr.is_first_review_hold(reason)
+            if not _shr.is_manual_review_hold(reason) and not _is_fr_hold:
                 continue
             try:
                 created = _dt.fromisoformat(
                     str(row.get('created_at'))[:19])
             except (TypeError, ValueError):
                 continue
-            timeout = _shr.timeout_minutes(reason, t_norm=t_norm,
-                                           t_first=t_first)
+            if _is_fr_hold:
+                timeout = int(_fr.max_hold_hours() * 60)
+            else:
+                timeout = _shr.timeout_minutes(reason, t_norm=t_norm,
+                                               t_first=t_first)
             if now - created < _td(minutes=timeout):
                 continue
             hold = db.get_held_digest(row['id'])
@@ -708,10 +720,17 @@ def _release_expired_review_holds():
                 db.update_held_digest_status(hold['id'], 'released')
                 _write_history_for_released_hold(db, hold)
                 released += 1
-                timed_out.append(hold)
-                print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
-                      f"{timeout}m - sent to {sent}"
-                      + (f" (errors: {errors})" if errors else ""))
+                if _is_fr_hold:
+                    fr_auto_released.append(hold)
+                    print(f"[first-review] hold_id={hold['id']} "
+                          f"AUTO-RELEASED after {timeout}m — nobody "
+                          f"acted, sent as-is to {sent}"
+                          + (f" (errors: {errors})" if errors else ""))
+                else:
+                    timed_out.append(hold)
+                    print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
+                          f"{timeout}m - sent to {sent}"
+                          + (f" (errors: {errors})" if errors else ""))
             else:
                 print(f"[send-hold] hold_id={hold['id']} release send "
                       f"FAILED for every recipient: {errors}")
@@ -722,6 +741,11 @@ def _release_expired_review_holds():
             except Exception as _to_err:  # noqa: BLE001
                 print(f"[send-hold] unreviewed-timeout alert call failed "
                       f"(non-fatal): {_to_err}")
+            try:
+                _fr.notify_auto_release(fr_auto_released)
+            except Exception as _fr_err:  # noqa: BLE001
+                print(f"[first-review] auto-release alert call failed "
+                      f"(non-fatal): {_fr_err}")
     except Exception as e:  # noqa: BLE001 - the releaser must never crash
         print(f"[send-hold] releaser pass failed (non-fatal): {e}")
 
@@ -38732,14 +38756,16 @@ def admin_send_hold_list():
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
+    import first_review as _fr
     db = Database()
     rows = db.list_held_digests(status='held', limit=200) or []
     out = []
     for r in rows:
         reason = (r.get('reasons') or '')
-        if not reason.startswith('manual_review_hold'):
+        _is_fr = _fr.is_first_review_hold(reason)
+        if not reason.startswith('manual_review_hold') and not _is_fr:
             continue
-        out.append({
+        entry = {
             'hold_id': r.get('id'),
             'user_email': r.get('user_email'),
             'created_at': str(r.get('created_at')),
@@ -38748,7 +38774,13 @@ def admin_send_hold_list():
             'release_url': (f"{request.url_root.rstrip('/')}"
                             f"/admin/digest-gate/release?key=YOUR_KEY"
                             f"&hold_id={r.get('id')}"),
-        })
+        }
+        if _is_fr:
+            # FIRST_TWO_DIGESTS_HAND_REVIEW rows: which of the two this
+            # is, so the queue reads "digest 1 of 2" without opening it.
+            entry['hand_review'] = True
+            entry['digest_ordinal'] = _fr.ordinal_from_reason(reason)
+        out.append(entry)
     return jsonify({'held': out, 'count': len(out)})
 
 
@@ -38850,6 +38882,30 @@ def digest_gate_release_signed(hold_id):
           f"sent to {sent}")
     return _page('Digest released and sent.',
                  'The held digest just went out exactly as reviewed.')
+
+
+@app.route('/digest-gate/preview/<hold_id>')
+def digest_gate_preview_signed(hold_id):
+    """Read-only preview of a held digest's EXACT HTML snapshot, linked
+    from the FIRST_TWO_DIGESTS_HAND_REVIEW doorbell email ("READ IT").
+
+    Same no-credential idiom as /digest-gate/release/<hold_id>: the email
+    carries an HMAC token binding (hold_id, user_id) to SECRET_KEY
+    (digest_safety_gate.signed_preview_url — same token as the release
+    link, both ride in the same email). Constant-time verify; any mismatch
+    is a plain 404. Never mutates the hold, never sends."""
+    import digest_safety_gate
+
+    token = (request.args.get('t') or '').strip()
+    db = Database()
+    hold = db.get_held_digest(hold_id)
+    if not hold or not digest_safety_gate.verify_release_token(
+            hold_id, hold.get('user_id'), token):
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    html = (hold.get('html') or '').strip()
+    if not html:
+        return render_template_string(NOT_FOUND_TEMPLATE), 404
+    return html
 
 
 @app.route('/admin/initial-scan/<email>')
@@ -42575,6 +42631,24 @@ _KNOWN_FLAGS = (
     #     SUNSET: delete with the manual-review runbook when the new
     #     architecture is live for all users.
     ('SEND_HOLD_FOR_REVIEW_ENABLED', 'bool', None),
+    #   FIRST_TWO_DIGESTS_HAND_REVIEW — founder 2026-08-25 ("I definitely
+    #     want every customer's first 2 Digests hand read."). The ONE
+    #     narrow carve-back from "cut holds from the process": a NEW
+    #     customer's 1st and 2nd SENT digests (counted per user from
+    #     digest_history) park in held_digests (reason
+    #     first_digest_hand_review) with an immediate founder doorbell
+    #     carrying a signed preview link and the one-click signed SEND
+    #     link. Safety valve: the release sweep auto-sends the exact
+    #     parked snapshot after FIRST_REVIEW_HOLD_MAX_HOURS (default 4)
+    #     and emails that nobody acted — a new family is never silently
+    #     letterless. Applies on the 2.0 live path and with
+    #     AI_REVIEW_REPLACES_HOLD on (deliberately NOT chained: this is
+    #     the founder's exception to that directive; the AI checker
+    #     still runs first). Established customers (>=2 sent digests)
+    #     are untouched. SUNSET: permanent founder-choice switch — it
+    #     retires only if Alix stops wanting first letters hand-read,
+    #     never on a clean-weeks timer.
+    ('FIRST_TWO_DIGESTS_HAND_REVIEW', 'bool', None),
     #   AI_OUTAGE_GUARD_ENABLED — during a hard spend-cap/quota outage
     #     (ai_health.is_hard_capped): classifier defers failed batches
     #     instead of failing open into junk, parser drops are logged as

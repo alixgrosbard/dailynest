@@ -2181,6 +2181,20 @@ def signed_release_url(base_url: str, hold_id, user_id: str) -> str:
     return f"{base_url.rstrip('/')}/digest-gate/release/{hold_id}?t={sig}"
 
 
+def signed_preview_url(base_url: str, hold_id, user_id: str) -> str:
+    """Read-only counterpart of signed_release_url for the
+    FIRST_TWO_DIGESTS_HAND_REVIEW doorbell: shows the EXACT parked HTML
+    without sending. Same token as the release link on purpose — both ride
+    in the same founder email, the token binds (hold_id, user_id), and a
+    leaked link exposes only THIS letter."""
+    if not hold_id or not user_id:
+        return ''
+    secret = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-prod').encode('utf-8')
+    payload = f"gate_release:{hold_id}:{user_id}".encode('utf-8')
+    sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
+    return f"{base_url.rstrip('/')}/digest-gate/preview/{hold_id}?t={sig}"
+
+
 def verify_release_token(hold_id, user_id: str, token: str) -> bool:
     """Counterpart used by GET /digest-gate/release/<hold_id>. Constant-time
     compare; False on any missing piece (fail closed)."""
