@@ -2036,6 +2036,14 @@ def _lede_claims_quiet(text: str) -> bool:
     return bool(text) and bool(_QUIET_LEDE_RE.search(text))
 
 
+def _item_preview_title(item) -> str:
+    """The words a parent would recognize for this row, or ''."""
+    if not isinstance(item, dict):
+        return ''
+    return (item.get('title') or item.get('task') or item.get('change')
+            or '').strip()
+
+
 def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
     """True if this row is dated today, or an in-progress range covering today."""
     start = (item.get(date_key) or '')[:10]
@@ -5589,9 +5597,10 @@ class DigestSender:
             print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
         try:
             if (_lede_claims_quiet(_text_intro)
-                    and _lists_have_today_items(
-                        today_str=self._v2_now_local().strftime('%Y-%m-%d'),
-                        parsed_data=parsed_data)):
+                    and (self._v2_letter_has_visible_work(parsed_data)
+                         or _lists_have_today_items(
+                             today_str=self._v2_now_local().strftime('%Y-%m-%d'),
+                             parsed_data=parsed_data))):
                 _text_intro = ''
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
@@ -9258,6 +9267,51 @@ class DigestSender:
         except Exception:
             pass
         return ids
+
+    def _v2_letter_has_visible_work(self, parsed_data=None) -> bool:
+        """True when the letter still has to-dos or coming-up rows.
+
+        Heather 2026-08-25: Gmail's hidden preview said Enjoy the quiet
+        while five open to-dos sat in the body. Same class as Betty's
+        fake calm line. Not a hide-list — the rows stay; the copy
+        has to match them. Prefers the rendered body (what she will
+        actually see). Falls back to parsed_data when this is called
+        before HTML render (the text/plain intro)."""
+        try:
+            for _kind, it in (getattr(self, '_v2_rendered_op_items', None)
+                              or []):
+                if _item_preview_title(it):
+                    return True
+        except Exception:
+            pass
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        if pd:
+            for k in ('action_items', 'events', 'coming_up',
+                      'schedule_changes'):
+                for it in pd.get(k) or []:
+                    if _item_preview_title(it):
+                        return True
+        return False
+
+    def _v2_busy_preview_line(self, parsed_data=None) -> str:
+        """First visible to-do or coming-up title, for the inbox snippet."""
+        try:
+            for _kind, it in (getattr(self, '_v2_rendered_op_items', None)
+                              or []):
+                title = _item_preview_title(it)
+                if title:
+                    return title
+        except Exception:
+            pass
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        if pd:
+            for k in ('action_items', 'events', 'coming_up',
+                      'schedule_changes'):
+                for it in pd.get(k) or []:
+                    title = _item_preview_title(it)
+                    if title:
+                        return title
+        return ''
 
     def _v2_rendered_today_actions(self, today_str: str) -> list:
         """HIDE_AUTHORITY_ENABLED helper: the ACTION dicts whose deadline is
@@ -25108,6 +25162,24 @@ class DigestSender:
         except Exception as _voice_e:
             print(f"[subject-voice] preheader-step compose skipped "
                   f"(non-fatal): {_voice_e}")
+
+        # Heather 2026-08-25: inbox preview said "Enjoy the quiet" while
+        # five open to-dos sat in the letter. Same class as Betty's fake
+        # calm line. The earlier veto only looked at TODAY rows, so a
+        # coming-up / on-your-list morning still shipped a quiet snippet.
+        # Floor: a quiet-claiming preview never ships when the body still
+        # has work. Not a hide-list — we keep the rows and tell the truth.
+        try:
+            if (_lede_claims_quiet(preheader)
+                    and self._v2_letter_has_visible_work(parsed_data)):
+                alt = self._v2_busy_preview_line(parsed_data)
+                preheader = ((preheader_clean(alt, 120) if alt else '')
+                             or self._v2_greeting())
+                print('[quiet-preview] swapped quiet inbox snippet for a '
+                      'real row — letter still has work')
+        except Exception as _phq_e:
+            print(f'[quiet-preview] busy-letter veto skipped (non-fatal): '
+                  f'{_phq_e}')
 
         # FOUR-SET CONTRACT: record the final preheader surface (the string the
         # inbox preview shows). Output-neutral; read only by the contract check.

@@ -65,6 +65,7 @@ def test_lede_claims_quiet_catches_betty_and_founder_phrases():
     assert _lede_claims_quiet('Nothing on your plate today. Relax.')
     assert _lede_claims_quiet("It's a lighter day — enjoy the downtime.")
     assert _lede_claims_quiet('All clear. Nothing pressing.')
+    assert _lede_claims_quiet('Enjoy the quiet.')
     assert not _lede_claims_quiet('Cancel the KSD spot before the fee hits.')
     assert not _lede_claims_quiet('Picture day is Friday. Pack the uniform.')
 
