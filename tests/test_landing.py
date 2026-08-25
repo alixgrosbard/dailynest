@@ -459,6 +459,8 @@ class TestLandingCompanyLine:
         assert 'lp-co-sothebys' in body
         # Ralph Lauren 10% smaller than the quiet-row first pass (18px).
         assert 'height: 16.2px' in body
+        # Mobile: all marks 20% smaller than that pass.
+        assert 'height: 19.2px' in body
 
     def test_mothers_day_v2_renders_the_same_logos(self, client, app):
         body = client.get('/mothers-day-v2').get_data(as_text=True)
