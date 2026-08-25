@@ -33,6 +33,7 @@
     .lp-companies-marquee {
         overflow: hidden;
         width: 100%;
+        max-width: 100%;
         -webkit-mask-image: linear-gradient(
             to right,
             transparent,
@@ -51,7 +52,8 @@
     .lp-companies-track {
         display: flex;
         width: max-content;
-        animation: lp-co-scroll 32s linear infinite;
+        will-change: transform;
+        animation: lp-co-scroll 18s linear infinite;
     }
     .lp-companies-logos {
         list-style: none;
@@ -87,8 +89,8 @@
         max-width: 176px;
     }
     @keyframes lp-co-scroll {
-        from { transform: translateX(0); }
-        to { transform: translateX(-50%); }
+        from { transform: translate3d(0, 0, 0); }
+        to { transform: translate3d(-50%, 0, 0); }
     }
     @media (max-width: 960px) {
         .lp-companies { padding: 18px 0 20px; }

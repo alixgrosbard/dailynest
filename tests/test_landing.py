@@ -454,7 +454,7 @@ class TestLandingCompanyLine:
         assert 'lp-companies-track' in body
         assert 'animation: lp-co-scroll' in body
         assert '@keyframes lp-co-scroll' in body
-        assert 'translateX(-50%)' in body
+        assert 'translate3d(-50%' in body
         assert 'aria-hidden="true"' in body
         for name in self.NAMES:
             # Apostrophes in alt text are HTML-escaped (Sotheby&#39;s).
