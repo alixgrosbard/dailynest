@@ -13943,6 +13943,121 @@ _UNSUB_HOLDER_BAD_LINK = (
     "your emails by replying to any DailyNest message and we'll help.</p>"
 )
 
+# Bare /unsubscribe (no token) used to be a dead error page. Partners
+# clicking the briefing footer landed here (akafenbaum, 2026-08-25).
+# GET is a form. POST emails a working link. Always the same "check
+# your inbox" copy so we do not confirm whether an address is on file.
+_UNSUB_RESCUE_BY_IP = {}
+_UNSUB_RESCUE_BY_EMAIL = {}
+_UNSUB_RESCUE_LOCK = threading.Lock()
+_UNSUB_RESCUE_EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+
+def _unsub_rescue_allowed(ip, email):
+    """5 / IP / hour, 3 / address / hour. Check before allocate."""
+    import time as _time
+    now = _time.time()
+    hour = 3600
+    ip = (ip or '')[:64] or 'unknown'
+    email = (email or '').strip().lower()
+    with _UNSUB_RESCUE_LOCK:
+        for bucket in (_UNSUB_RESCUE_BY_IP, _UNSUB_RESCUE_BY_EMAIL):
+            for key in list(bucket):
+                bucket[key] = [t for t in bucket[key] if now - t < hour]
+                if not bucket[key]:
+                    del bucket[key]
+        ip_hits = _UNSUB_RESCUE_BY_IP.get(ip) or []
+        em_hits = _UNSUB_RESCUE_BY_EMAIL.get(email) or []
+        if len(ip_hits) >= 5 or (email and len(em_hits) >= 3):
+            return False
+        _UNSUB_RESCUE_BY_IP.setdefault(ip, []).append(now)
+        if email:
+            _UNSUB_RESCUE_BY_EMAIL.setdefault(email, []).append(now)
+        return True
+
+
+def _unsub_rescue_done_page():
+    return _unsub_holder_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">Check your inbox</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">If that address gets DailyNest "
+        "mail, we sent a link to stop it. Nothing changes until you tap "
+        "the button in that note.</p>"
+    )
+
+
+def _unsub_rescue_form_page():
+    return _unsub_holder_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">Stop DailyNest emails</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">This link is missing a piece, "
+        "so we cannot tell which inbox you mean. Type the email that "
+        "gets the briefing. We will send a working stop link there.</p>"
+        "<form method=\"post\" action=\"/unsubscribe\" style=\"margin:24px 0 0;\">"
+        "<input type=\"hidden\" name=\"rescue\" value=\"1\">"
+        "<input type=\"email\" name=\"rescue_email\" required "
+        "placeholder=\"you@email.com\" "
+        "style=\"font-family:'Nunito',sans-serif;font-size:16px;"
+        "width:100%;box-sizing:border-box;padding:12px 14px;"
+        "border:1px solid #E4DCD0;border-radius:10px;margin:0 0 14px;\">"
+        "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+        "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+        "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+        "Send me the link</button></form>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+        "font-size:14px;padding-top:18px;\">Or reply to any DailyNest "
+        "email and we will take you off.</p>"
+    )
+
+
+def _unsubscribe_rescue():
+    """GET-safe form + POST that emails a working unsubscribe link."""
+    if request.method != 'POST' or not (request.form.get('rescue') or '').strip():
+        return _unsub_rescue_form_page()
+
+    raw = (request.form.get('rescue_email') or '').strip()
+    email = raw.lower()
+    if not _UNSUB_RESCUE_EMAIL_RE.match(email):
+        return _unsub_rescue_form_page()
+
+    ip = request.remote_addr or ''
+    if not _unsub_rescue_allowed(ip, email):
+        return _unsub_rescue_done_page()
+
+    try:
+        from email_service import (
+            signed_unsubscribe_url, signed_recipient_unsubscribe_url,
+            send_unsubscribe_rescue_email,
+        )
+        db = Database()
+        holder = db.get_user_by_email_ci(email)
+        holder_url = ''
+        if holder and holder.get('id'):
+            holder_url = signed_unsubscribe_url(holder['id'])
+        recipient_links = []
+        for row in (db.get_active_recipients_by_email(email) or [])[:5]:
+            rid = row.get('id')
+            if not rid:
+                continue
+            if holder and row.get('user_id') == holder.get('id'):
+                continue
+            url = signed_recipient_unsubscribe_url(rid)
+            if not url:
+                continue
+            parent = db.get_user(row.get('user_id') or '') or {}
+            first = (parent.get('display_name') or '').strip().split()[:1]
+            recipient_links.append({
+                'url': url,
+                'label': first[0] if first else '',
+            })
+        send_unsubscribe_rescue_email(
+            email, holder_url=holder_url, recipient_links=recipient_links)
+    except Exception as e:
+        print(f"[unsub-rescue] lookup/send failed (non-fatal): {e}")
+    return _unsub_rescue_done_page()
+
 
 def _unsub_holder_h1(text: str) -> str:
     return ("<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
@@ -14068,6 +14183,9 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     query = html.escape(request.full_path, quote=True)
     action = (request.form.get('action') or '').strip()
 
+    if (request.form.get('rescue') or '').strip():
+        return _unsubscribe_rescue()
+
     # ---- RFC 8058 one-click: bare POST, no form body, wants a bare 2xx. ----
     if request.method == 'POST' and not action:
         if not valid:
@@ -14097,7 +14215,7 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         return ('', 200)
 
     if not valid:
-        return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
+        return _unsubscribe_rescue()
 
     db = Database()
     user = db.get_user(user_id)
@@ -14438,6 +14556,9 @@ def unsubscribe():
     if holder_unsubscribe_fix_enabled():
         return _unsubscribe_holder_v2(user_id, valid)
 
+    if (request.form.get('rescue') or '').strip():
+        return _unsubscribe_rescue()
+
     if valid:
         try:
             Database().mark_user_unsubscribed(user_id)
@@ -14449,13 +14570,7 @@ def unsubscribe():
         return ('', 200) if valid else ('', 400)
 
     if not valid:
-        body = (
-            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
-            "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
-            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
-            "It may have expired or been copied incorrectly. You can manage "
-            "your emails by replying to any DailyNest message and we'll help.</p>"
-        )
+        return _unsubscribe_rescue()
     else:
         body = (
             "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
@@ -14584,7 +14699,7 @@ def unsubscribe_recipient():
     # ---- GET: confirmation only, never a write. ----
     if request.method == 'GET':
         if not valid:
-            return _unsub_recipient_page(_UNSUB_RECIPIENT_BAD_LINK)
+            return _unsubscribe_rescue()
         confirm_body = (
             "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
             "color:#E8726A;font-size:28px;\">Stop receiving this digest?</h1>"
@@ -43083,6 +43198,12 @@ _KNOWN_FLAGS = (
     # SCOPES are unchanged. SUNSET: delete once she picks new-signup vs
     # optional, or if the Google screen is a no.
     ('CALENDAR_CONNECT_ENABLED', 'killsw', None),
+    # 2026-08-25: partner footer was a dead /unsubscribe (Jordan /
+    # akafenbaum). Unset = ON so a co-parent's briefing gets a working
+    # stop link. Set 0 to restore the old footer. SUNSET: delete once
+    # this is the only footer, or keep as a never-rewrite kill switch.
+    ('RECIPIENT_UNSUBSCRIBE_ENABLED', 'killsw', None),
+    ('HOLDER_UNSUBSCRIBE_FIX', 'bool', None),
 )
 
 

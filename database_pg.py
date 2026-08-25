@@ -208,6 +208,19 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email_ci(self, email: str) -> Optional[Dict]:
+        """Get a user by email, ignoring case. SQLite parity."""
+        email = (email or '').strip().lower()
+        if not email:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM users WHERE lower(email) = %s", (email,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_user_by_phone(self, phone: str) -> Optional[Dict]:
         phone = (phone or '').strip()
         if not phone:
@@ -5036,6 +5049,22 @@ class PostgresDatabase:
         except Exception as e:
             print(f"[OnDeck] ensure_recipient_parent on add_recipient failed: {e}")
         return recipient_id
+
+    def get_active_recipients_by_email(self, email: str) -> List[Dict]:
+        """Active digest_recipients rows for this address (any household).
+        SQLite parity: database.py:get_active_recipients_by_email."""
+        email = (email or '').strip().lower()
+        if not email:
+            return []
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM digest_recipients "
+                "WHERE lower(email) = %s AND is_active = 1 "
+                "ORDER BY created_at DESC",
+                (email,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def get_user_recipients(self, user_id: str) -> List[Dict]:
         """Get all active digest recipients for a user."""

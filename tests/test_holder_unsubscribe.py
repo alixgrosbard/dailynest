@@ -334,7 +334,8 @@ class TestGetNeverMutates:
         with app.test_request_context(f'/unsubscribe?u={uid}&t=nope',
                                       method='GET'):
             page = unsubscribe()
-        assert "This link didn't work" in page
+        assert "Stop DailyNest emails" in page
+        assert 'name="rescue_email"' in page
         assert temp_db.get_user(uid)['is_active'] == 1
         assert temp_db.get_user(uid).get('email_unsubscribed_at') is None
 
@@ -342,7 +343,9 @@ class TestGetNeverMutates:
         monkeypatch.setenv('HOLDER_UNSUBSCRIBE_FIX', '1')
         from web_server import unsubscribe
         with app.test_request_context('/unsubscribe', method='GET'):
-            assert "This link didn't work" in unsubscribe()
+            page = unsubscribe()
+        assert "Stop DailyNest emails" in page
+        assert 'name="rescue_email"' in page
 
     def test_valid_token_for_a_deleted_account_shows_bad_link(
             self, app, temp_db, monkeypatch):
@@ -506,7 +509,7 @@ class TestPostActions:
                                       method='POST',
                                       data={'action': 'stop_digest'}):
             page = unsubscribe()
-        assert "This link didn't work" in page
+        assert "Stop DailyNest emails" in page
         assert temp_db.get_user(uid)['is_active'] == 1
         assert temp_db.digests_stopped(uid) is False
 
