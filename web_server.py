@@ -32832,6 +32832,48 @@ def admin_camp_unhide_sweep():
     })
 
 
+@app.route('/admin/pantry-cleanse')
+def admin_pantry_cleanse():
+    """One-time pantry pass: stale 1.0 leftover store rows, Hidden footer.
+
+    Dry-run by default. Reuses Digest 2.0 leftover-catalog titles. Only
+    families already on 2.0 (oneshot_live_at). One tap back from Hidden.
+
+      /admin/pantry-cleanse?key=...
+      /admin/pantry-cleanse?key=...&user=a@b.com
+      /admin/pantry-cleanse?key=...&execute=1
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import pantry_cleanse as _pantry
+    user_email = (request.args.get('user') or '').strip().lower()
+    execute = (request.args.get('execute') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+    db = Database()
+    matches = _pantry.plan(db, user_email=user_email or None)
+    hidden, refused = (0, [])
+    if execute:
+        hidden, refused = _pantry.execute(db, matches)
+    per_user = {}
+    for m in matches:
+        per_user[m['user']] = per_user.get(m['user'], 0) + 1
+    return jsonify({
+        'dry_run': not execute,
+        'scope': user_email or '2.0 families',
+        'matched': len(matches),
+        'per_user': per_user,
+        'rows': matches,
+        'hidden': hidden,
+        'refused': refused,
+        'note': ('add &execute=1 to hide these recoverably (Hidden footer)'
+                 if not execute else
+                 'hidden with reason pantry_leftover; recoverable from '
+                 'the digest Hidden footer'),
+    })
+
+
 @app.route('/admin/civic-sweep')
 def admin_civic_sweep():
     """RETROACTIVE cleanup for adult civic / electoral content (2026-08-11).
