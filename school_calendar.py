@@ -902,6 +902,8 @@ def merge_published_school_days(parsed, children, today_iso):
                 'source_subject': 'published school calendar',
                 'source_email_num': None,
                 'gmail_id': '',
+                'source': 'school_calendar',
+                '_school_calendar': True,
                 '_school_calendar_kind': kind,
             }
             if row.get('end_date') and str(row.get('end_date'))[:10] != date:

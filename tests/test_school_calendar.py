@@ -143,6 +143,8 @@ def test_merge_adds_yom_kippur_skips_first_day():
     yom = [e for e in out['events'] if 'Yom Kippur' in (e.get('title') or '')]
     assert len(yom) == 1
     assert yom[0]['child'] == 'Family'
+    assert yom[0].get('_school_calendar') is True
+    assert yom[0].get('source') == 'school_calendar'
     firsts = [e for e in out['events']
               if 'first day' in (e.get('title') or '').lower()]
     assert len(firsts) == 1
