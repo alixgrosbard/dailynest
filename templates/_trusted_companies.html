@@ -1,0 +1,73 @@
+{# Company marks for public landing pages only.
+   Not a ticker. Not "trusted by Google." Logged-in home
+   (home_v4.html) must not include this.
+
+   Names are real working parents Alix named or confirmed 2026-08-24.
+   "Working parents at" so we never claim the company itself
+   endorses DailyNest. #}
+<style>
+    .lp-companies {
+        padding: 20px 48px 24px;
+        text-align: center;
+        border-top: 1px solid var(--line);
+    }
+    .lp-companies-label {
+        font-family: Nunito, sans-serif;
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: 2.2px;
+        text-transform: uppercase;
+        color: var(--text-mute);
+        margin: 0 0 16px;
+    }
+    .lp-companies-logos {
+        list-style: none;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 18px 32px;
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 0;
+    }
+    .lp-companies-logos img {
+        display: block;
+        height: 28px;
+        width: auto;
+        max-width: 160px;
+        object-fit: contain;
+        opacity: 0.82;
+    }
+    /* Ralph Lauren's wordmark is extremely wide (~14:1). Founder:
+       10% smaller than the quiet-row first pass. */
+    .lp-companies-logos img.lp-co-wide {
+        height: 16.2px;
+        max-width: 198px;
+    }
+    /* Thin serif. Founder: 10% smaller than the quiet-row bump. */
+    .lp-companies-logos img.lp-co-sothebys {
+        height: 28.8px;
+        max-width: 162px;
+    }
+    @media (max-width: 960px) {
+        .lp-companies { padding: 18px 20px 20px; }
+        .lp-companies-logos { gap: 16px 24px; }
+        /* Founder: mobile marks were still too big. 20% smaller. */
+        .lp-companies-logos img { height: 19.2px; max-width: 112px; }
+        .lp-companies-logos img.lp-co-wide { height: 11.52px; max-width: 129.6px; }
+        .lp-companies-logos img.lp-co-sothebys { height: 20.16px; max-width: 108px; }
+    }
+</style>
+<div class="lp-companies">
+    <p class="lp-companies-label">Working parents at</p>
+    <ul class="lp-companies-logos">
+        <li><img src="/static/brand/companies/uber.svg" alt="Uber"></li>
+        <li><img src="/static/brand/companies/google.svg" alt="Google"></li>
+        <li><img class="lp-co-sothebys" src="/static/brand/companies/sothebys.svg" alt="Sotheby's"></li>
+        <li><img src="/static/brand/companies/stubhub.svg" alt="StubHub"></li>
+        <li><img class="lp-co-wide" src="/static/brand/companies/ralph-lauren.svg" alt="Ralph Lauren"></li>
+        <li><img src="/static/brand/companies/barclays.svg" alt="Barclays"></li>
+        <li><img src="/static/brand/companies/unitedhealthcare.svg" alt="UnitedHealthcare"></li>
+    </ul>
+</div>

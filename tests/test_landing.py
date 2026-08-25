@@ -1,5 +1,7 @@
 """Tests for the landing-page tier toggle (Phase 6.1)."""
 
+import os
+
 import pytest
 
 
@@ -406,3 +408,83 @@ class TestSecurityTrustBlock:
         resp = client.get('/')
         body = resp.get_data(as_text=True)
         assert 'certified' not in body.lower()
+
+
+class TestLandingCompanyLine:
+    """Company marks under the hero. Not a ticker, not "trusted by
+    Google." Founder confirmed the names 2026-08-24 (Sotheby's,
+    StubHub, Barclays, UnitedHealthcare) and asked for logos after
+    a type-only preview read too small."""
+
+    NAMES = (
+        'Uber',
+        'Google',
+        "Sotheby's",
+        'StubHub',
+        'Ralph Lauren',
+        'Barclays',
+        'UnitedHealthcare',
+    )
+    LOGO_FILES = (
+        'uber.svg',
+        'google.svg',
+        'sothebys.svg',
+        'stubhub.svg',
+        'ralph-lauren.svg',
+        'barclays.svg',
+        'unitedhealthcare.svg',
+    )
+
+    def test_logo_files_are_real_svgs(self):
+        from xml.etree import ElementTree as ET
+        for name in self.LOGO_FILES:
+            path = os.path.join('static', 'brand', 'companies', name)
+            assert os.path.isfile(path), path
+            with open(path, encoding='utf-8') as fh:
+                body = fh.read()
+            assert '<svg' in body.lower(), name
+            ET.fromstring(body)
+
+    def test_homepage_renders_the_working_parents_logos(self, client, app):
+        body = client.get('/').get_data(as_text=True)
+        assert 'Working parents at' in body
+        assert 'lp-companies-logos' in body
+        for name in self.NAMES:
+            assert name in body, name
+        for filename in self.LOGO_FILES:
+            assert '/static/brand/companies/' + filename in body, filename
+        assert 'trusted by' not in body.lower()
+        # Founder: 64px ate the hero ("way too big"). Quiet bar, still logos.
+        assert 'height: 28px' in body
+        assert 'lp-co-sothebys' in body
+        # Ralph Lauren 10% smaller than the quiet-row first pass (18px).
+        assert 'height: 16.2px' in body
+        # Mobile: all marks 20% smaller than that pass.
+        assert 'height: 19.2px' in body
+        # Sotheby's 10% smaller than the quiet-row bump (32px / 22.4px).
+        assert 'height: 28.8px' in body
+        assert 'height: 20.16px' in body
+
+    def test_mothers_day_v2_renders_the_same_logos(self, client, app):
+        body = client.get('/mothers-day-v2').get_data(as_text=True)
+        assert 'Working parents at' in body
+        for filename in self.LOGO_FILES:
+            assert '/static/brand/companies/' + filename in body, filename
+        assert 'trusted by' not in body.lower()
+
+    def test_line_sits_after_the_hero_not_inside_it(self):
+        """A company bar nested in .lp-hero would land in the phone column
+        on desktop (same class of bug as the 2026-07-29 unclosed hero)."""
+        with open('templates/landing.html', encoding='utf-8') as fh:
+            html = fh.read()
+        hero = html.index('<section class="lp-hero">')
+        close = html.index('</section>', hero)
+        include = html.index('{% include "_trusted_companies.html" %}')
+        assert include > close
+
+    def test_logged_in_home_does_not_include_the_line(self):
+        with open('templates/home_v4.html', encoding='utf-8') as fh:
+            html = fh.read()
+        assert '_trusted_companies' not in html
+        assert 'lp-companies' not in html
+        assert 'Working parents at' not in html
