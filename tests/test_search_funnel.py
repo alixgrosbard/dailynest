@@ -279,6 +279,10 @@ class TestAdLandings:
         assert 'shot-imessage.png' in html
         assert 'shot-flyer.png' in html
         assert 'dnx-ph--send' in html
+        # DailyNest reply type: SF on Apple, self-hosted Inter everywhere else.
+        # Nunito (the site font) in the bubble is the rounded fake tell.
+        assert 'Inter-latin.woff2' in html
+        assert 'font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, Inter' in html
         assert 'dnx-wa' in html
         assert 'dnx-im' in html
         assert 'dnx-im-out' in html

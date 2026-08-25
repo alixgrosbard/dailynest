@@ -1,0 +1,31 @@
+---
+description: Grade the letter the parent actually got — Resend HTML, never the text dump.
+alwaysApply: true
+---
+
+# What a parent got is the Resend HTML
+
+Alix has had to say this over and over. Do not make her say it again.
+
+When you judge a digest (quality, cancel, “how was her letter,” a punch list, a first-2.0 review), the source of truth is the **HTML body of the email Resend actually sent**. That is what Gmail shows. That is the letter.
+
+## Do this
+
+1. Pull the sent email from **Resend** (`list-emails` then `get-email` for that id).
+2. Read the **HTML**. Headlines, rows, pills, “Left out,” subject. That is the grade.
+3. The **subject line** counts (she sees it in the inbox). The **HTML body** counts.
+
+## Never grade these as “the letter”
+
+- The **plain-text** part of the same Resend payload (`--- Plain Text Content ---`). Different renderer. It dumps the store. It can list junk the HTML left out and brag “found 98 things” when the HTML never said that.
+- `digest_history` snapshots
+- A local preview, `persist=False` run, admin preview, or `parsed_data` JSON
+- The writer’s short draft before leftover-homework pour / copy-back — unless you are debugging plumbing, and then you still do not call it what she got
+
+If Resend is down or the HTML is missing, **say you could not see what shipped**. Do not fall back to the text dump and call it the letter.
+
+## Why this exists
+
+Erin Bone, Saturday 2026-08-22, Resend `9ecb4b42`. A session graded the text dump (“DailyNest found 98 things,” Safari sign-in, April library books). The HTML she opened was “Your daily briefing,” tomorrow’s snack, Picture Day in Later, and “Left out: 7 items.” Mixing those two is how we invent the wrong fix.
+
+Plain text is a fallback for clients that cannot show HTML. It is not the product.

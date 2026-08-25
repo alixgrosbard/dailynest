@@ -7,6 +7,8 @@
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
 > **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
+>
+> **Grade the letter she actually got (2026-08-25):** Resend **HTML** (Gmail). Never the plain-text part of the same send, never `digest_history`, never a local preview. If Resend HTML is missing, say you could not see what shipped. Founder has had to repeat this. Rule file: `.cursor/rules/grade-shipped-letters.mdc`. Same line in `AGENTS.md`.
 
 ## What DailyNest is
 
@@ -465,6 +467,13 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 **If you forget at end-of-session:** Alix's recovery move is `git log --since="N days"`, cross-reference with a Notion query for that date range, fill the gaps. Better not to make her do that.
 
 ## Conventions worth knowing
+
+- **Grade the Resend HTML, never the text dump** (founder 2026-08-25, after
+  a session judged Erin Bone’s Saturday letter from `--- Plain Text Content ---`).
+  Gmail shows HTML. The text part is a different renderer and can dump the
+  store (“found 98 things”) while the HTML is a real briefing. Pull Resend
+  `get-email` and read HTML. If you cannot, say unmeasured. Copies:
+  `AGENTS.md`, `.cursor/rules/grade-shipped-letters.mdc`.
 
 - **NO `git stash`, `git reset`, or tree-wide `git checkout --` in this shared
   checkout, ever** (house rule 2026-07-19, after a stash-stack shift briefly
