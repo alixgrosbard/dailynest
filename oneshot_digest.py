@@ -1372,23 +1372,32 @@ _PDF_TRAILER_RE = re.compile(
     r'(?:[. ]+)?(?:note:\s*)?pdf references\s*$', re.I)
 _LIVESTREAM_LEFTOVER_RE = re.compile(
     r'\blivestreaming\b|\blivebarn\b', re.I)
+_RECEIPT_LEFTOVER_RE = re.compile(
+    r'\btotal\s+charg(?:e|ed)\b|'
+    r'\bamerican express ending\b|'
+    r'\b(?:visa|mastercard|amex)\s+ending\b|'
+    r'\bbilled to\b',
+    re.I)
 _HOMEWORK_IN_WHY_RE = re.compile(
     r'\b(?:register|rsvp|pay|form|packet|deadline|drop[- ]off)\b', re.I)
 
 
 def _strip_leftover_why(text):
-    """Drop a why-line that is leftover livestream chrome, not a fact.
+    """Drop a why-line that is leftover chrome, not a fact about the row.
 
     Betty 2026-08-25: 'First day of hockey' sat under '19, 2026
     **LIVESTREAMING:** Choice League is on LiveBarn'. The row stays.
-    A why-line that is still homework (pay / RSVP / register) stays.
-    Callers pass description only — never a title.
+    Jordan 2026-08-25: Dribbl preschool soccer sat under 'Total charged
+    $825 (American Express ending 1002)'. That is a receipt, not a
+    why. A why-line that is still homework (pay / RSVP / register)
+    stays. Callers pass description only — never a title.
     """
     t = ' '.join((text or '').split()).strip()
     if not t:
         return t
-    if (_LIVESTREAM_LEFTOVER_RE.search(t)
-            and not _HOMEWORK_IN_WHY_RE.search(t)):
+    leftover = (_LIVESTREAM_LEFTOVER_RE.search(t)
+                or _RECEIPT_LEFTOVER_RE.search(t))
+    if leftover and not _HOMEWORK_IN_WHY_RE.search(t):
         return ''
     return t
 

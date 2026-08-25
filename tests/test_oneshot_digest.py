@@ -529,6 +529,34 @@ def test_livestream_why_line_drops_first_day_stays():
         'Pay the LiveBarn invoice for the season') != ''
 
 
+def test_receipt_why_line_drops_soccer_start_stays():
+    """Jordan 2026-08-25: Dribbl soccer start sat under a card
+    receipt. Drop the why-line. Keep the row. A real pay-the-fee
+    why-line stays."""
+    kids = [{'name': 'Julian'}]
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': 'Dribbl Preschool Soccer (Age 3+) begins, '
+                     'Sundays 10:30–11:20 AM',
+            'date': '2026-09-07',
+            'child': 'Julian',
+            'description': 'Total charged: $825.00 (American Express '
+                           'ending 1002) plus $3.99 Sawyer Booking Fee',
+        }],
+        'action_items': [],
+    }, kids)
+    row = parsed['events'][0]
+    assert 'Dribbl Preschool Soccer' in row['title']
+    assert row['child'] == 'Julian'
+    assert '825' not in (row['description'] or '')
+    assert 'Express' not in (row['description'] or '')
+    assert oneshot_digest._strip_leftover_why(
+        'Pay $35 lice check fee at the PTA mailbox') != ''
+    betty = oneshot_digest._strip_leftover_why(
+        'Total charge: $1,495.00 billed to Elizabeth Fox.')
+    assert betty == ''
+
+
 def test_grade_label_does_not_drop_prek_or_kindergarten():
     assert oneshot_digest._grade_label({'grade': -1}) == 'pre-k'
     assert oneshot_digest._grade_label({'grade': 0}) == 'kindergarten'
