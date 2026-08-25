@@ -336,7 +336,12 @@ def handle_calendar_connect_callback(callback_args: dict) -> dict:
     user_info = user_info_service.userinfo().get().execute()
     google_email = (user_info.get('email') or '').strip().lower()
     account_email = (user.get('email') or '').strip().lower()
-    if google_email and account_email and google_email != account_email:
+    if not google_email or not account_email:
+        raise ValueError(
+            "Google didn't confirm which account this is. "
+            "Please try again and leave email checked."
+        )
+    if not cc.google_account_matches_login(google_email, account_email):
         raise ValueError(
             "That Google account doesn't match this DailyNest login. "
             "Pick the same Gmail you already connected."

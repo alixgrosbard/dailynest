@@ -100,6 +100,18 @@ def should_persist_calendar_tokens(granted):
     return has_calendar_grant(granted) and grant_includes_gmail(granted)
 
 
+def google_account_matches_login(google_email, account_email):
+    """Both addresses must be present and the same. Missing is a no.
+
+    The Calendar hop is already logged in. If Google does not name
+    the account (she unchecked email on the consent screen), we
+    cannot tell this grant belongs to her DailyNest login.
+    """
+    google = (google_email or '').strip().lower()
+    account = (account_email or '').strip().lower()
+    return bool(google and account and google == account)
+
+
 def place_guinea_pig_event(credentials, timezone='America/New_York'):
     """Drop one all-day test event on primary, tomorrow, so she can
     find it, drag it, and delete it. Returns the Google event dict.

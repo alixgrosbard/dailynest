@@ -74,6 +74,22 @@ class TestGrantParsing(unittest.TestCase):
         self.assertTrue(cc.should_persist_calendar_tokens(union))
 
 
+class TestGoogleAccountMatch(unittest.TestCase):
+    def test_same_address_matches(self):
+        self.assertTrue(cc.google_account_matches_login(
+            'AlixGrosbard@gmail.com', 'alixgrosbard@gmail.com'))
+
+    def test_missing_google_email_is_a_no(self):
+        self.assertFalse(cc.google_account_matches_login(
+            '', 'alixgrosbard@gmail.com'))
+        self.assertFalse(cc.google_account_matches_login(
+            None, 'alixgrosbard@gmail.com'))
+
+    def test_other_account_is_a_no(self):
+        self.assertFalse(cc.google_account_matches_login(
+            'other@gmail.com', 'alixgrosbard@gmail.com'))
+
+
 class TestGuineaPigEmail(unittest.TestCase):
     def test_copy_says_google_calendar_and_one_tap(self):
         built = cc.build_guinea_pig_email(first_name='Alix')
@@ -348,6 +364,37 @@ def test_union_grant_does_persist_calendar_tokens(
     assert cc.has_calendar_grant(stored[0]['scopes'])
     assert cc.grant_includes_gmail(stored[0]['scopes'])
     assert result['calendar_connected'] is True
+
+
+def test_missing_google_email_does_not_store_tokens(
+        app, temp_db, monkeypatch):
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-noemail', 'Alix Grosbard')
+    temp_db.upsert_user_tokens(
+        uid, access_token='old-gmail-access', refresh_token='old-gmail-refresh',
+        scopes=json.dumps(list(auth.SCOPES)))
+    with pytest.raises(ValueError, match="didn't confirm which account"):
+        _calendar_callback_result(
+            app, monkeypatch, uid, '',
+            ' '.join(cc.calendar_connect_scopes(auth.SCOPES)))
+    tokens = temp_db.get_user_tokens(uid)
+    assert tokens['access_token'] == 'old-gmail-access'
+    assert tokens['refresh_token'] == 'old-gmail-refresh'
+
+
+def test_other_google_account_does_not_store_tokens(
+        app, temp_db, monkeypatch):
+    uid = temp_db.create_user(
+        'alixgrosbard@gmail.com', 'g-mismatch', 'Alix Grosbard')
+    temp_db.upsert_user_tokens(
+        uid, access_token='old-gmail-access', refresh_token='old-gmail-refresh',
+        scopes=json.dumps(list(auth.SCOPES)))
+    with pytest.raises(ValueError, match="doesn't match"):
+        _calendar_callback_result(
+            app, monkeypatch, uid, 'other@gmail.com',
+            ' '.join(cc.calendar_connect_scopes(auth.SCOPES)))
+    tokens = temp_db.get_user_tokens(uid)
+    assert tokens['access_token'] == 'old-gmail-access'
 
 
 def test_connect_page_still_says_already_after_scopeless_upsert(client, temp_db):
