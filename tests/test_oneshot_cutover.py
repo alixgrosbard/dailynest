@@ -392,6 +392,59 @@ def test_conservation_keeps_late_form_that_names_its_due_day():
     assert any('handbook' in t.lower() for t in tasks)
 
 
+def test_conservation_keeps_late_camp_health_form():
+    """A camp health form that names a due day is paperwork, not a
+    leftover week listing — even though the title says camp."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[{
+            'task': 'Submit camp health form due August 20',
+            'deadline': '2026-08-20',
+            'child_name': 'Jack',
+        }],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Jack'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('health form' in t.lower() for t in tasks)
+
+
+def test_seed_coming_up_keeps_january_camp_on_december_letter():
+    """Month-name dates roll across New Year. A December letter that
+    says January 5 is next winter, not leftover last January."""
+    title = 'Winter Camp week of January 5'
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2027-01-05',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-12-20',
+    )
+    assert title in [e['title'] for e in out['coming_up']]
+
+
+def test_seed_coming_up_drops_december_camp_on_january_letter():
+    """The inverse wrap: a January letter that says December 15 is
+    last month, not next December. Store date is dragged into the
+    Coming Up window so horizon alone would keep it."""
+    title = 'Holiday Camp week of December 15'
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2027-01-20',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2027-01-05',
+    )
+    assert out['coming_up'] == []
+
+
 def test_stub_render_urls_strips_live_ids():
     parsed = {
         'events': [{'title': 'Picture day', 'id': 'real-event-id'}],

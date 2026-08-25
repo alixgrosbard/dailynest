@@ -4509,13 +4509,42 @@ _SOFT_LEFTOVER_CATALOG_RE = re.compile(
 )
 
 
+def _month_day_near_as_of(as_of_day, month, day):
+    """Stamp a month-name date onto the letter year.
+
+    A December letter that says January 5 is next winter, not last
+    January. A January letter that says December 15 is last month, not
+    next December. Roll only when this year's copy is more than ~6
+    months away — June chess camp on an August letter stays last June
+    (Frances), not next June.
+    """
+    try:
+        this = as_of_day.replace(month=month, day=day)
+    except ValueError:
+        return None
+    delta = (this - as_of_day).days
+    if delta < -180:
+        try:
+            return this.replace(year=this.year + 1)
+        except ValueError:
+            return this
+    if delta > 180:
+        try:
+            return this.replace(year=this.year - 1)
+        except ValueError:
+            return this
+    return this
+
+
 def _title_stated_days(title, as_of, include_spans=False):
     """Dates printed in the title itself.
 
-    Slash and ISO dates always. Month-name dates use the letter's year.
-    Span wording ('week of', 'starting') is skipped unless
-    include_spans — leftover camp catalogs print a week that already
-    happened; a still-running 'starting June 1' class is not that.
+    Slash and ISO dates always (they carry a year). Month-name dates
+    use the letter's year, rolling across New Year when this year's
+    copy is more than ~6 months away. Span wording ('week of',
+    'starting') is skipped unless include_spans — leftover camp
+    catalogs print a week that already happened; a still-running
+    'starting June 1' class is not that.
     """
     as_of_day = _parse_iso_day(as_of)
     if as_of_day is None:
@@ -4536,27 +4565,50 @@ def _title_stated_days(title, as_of, include_spans=False):
     if include_spans or not _TITLED_DATE_SPAN_RE.search(text):
         for m in _TITLED_DATE_RE.finditer(text):
             month = _TITLED_DATE_MONTHS[m.group(1)[:3].lower()]
-            try:
-                days.append(as_of_day.replace(
-                    month=month, day=int(m.group(2))))
-            except ValueError:
-                continue
+            stamped = _month_day_near_as_of(
+                as_of_day, month, int(m.group(2)))
+            if stamped is not None:
+                days.append(stamped)
     return days
+
+
+# A camp *form* is paperwork, not a leftover week listing. Bare
+# "register for chess camp" is not this — that still drops when the
+# titled week is past (Frances). Do not reuse _OPEN_HOMEWORK_RE here;
+# that regex matches register+chess and would un-drop her dump.
+_CAMP_PAPERWORK_RE = re.compile(
+    r'(?:'
+    r'\bform\b|'
+    r'\bsubmit\b|'
+    r'\bwaiver\b|'
+    r'\bhandbook\b|'
+    r'permission slip|'
+    r'\bphysical\b|'
+    r'\bimmuniz|'
+    r'\bpacket\b|'
+    r'\bgratuity\b'
+    r')',
+    re.I,
+)
 
 
 def _title_is_past_camp_catalog(title, as_of):
     """Camp/tournament whose own title dates are already past.
 
     Frances 2026-08-24: June chess-camp week stored with a fall date.
-    Not homework. A form that names a due day ('due August 20') is
-    paperwork, not camp, and stays on the late-paperwork rule.
+    Not homework. A camp health / gratuity form that names a due day
+    is paperwork, not a week listing, and stays on the late-paperwork
+    rule. A handbook with no 'camp' word never reaches this check.
     """
-    if not _CAMP_KIND_RE.search(title or ''):
+    t = title or ''
+    if not _CAMP_KIND_RE.search(t):
+        return False
+    if _CAMP_PAPERWORK_RE.search(t):
         return False
     as_of_day = _parse_iso_day(as_of)
     if as_of_day is None:
         return False
-    days = _title_stated_days(title, as_of, include_spans=True)
+    days = _title_stated_days(t, as_of, include_spans=True)
     if not days:
         return False
     return all(d < as_of_day for d in days)
