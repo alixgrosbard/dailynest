@@ -917,12 +917,20 @@ _FWD_PREFIX_RE = re.compile(r'^(?:(?:fwd|fw|re)\s*:\s*)+', re.I)
 # already in description (live 2026-08-24: eight families had "Setup
 # steps" over a real form / payment / enrollment line). Promote the
 # description. Never hide. Never invent words.
+#
+# Confirmation wrappers: a SportsEngine / SignUpGenius leftover sitting
+# on the real snack (live 2026-08-23: "Sign Up Confirmation" led the
+# inbox over "bring the halftime snack"). Exact title only.
 _BLOB_TITLES = frozenset({
     'setup steps',
     'setup',
     'first meeting',
     'docusign setup',
     'steps',
+    'sign up confirmation',
+    'signup confirmation',
+    'sign-up confirmation',
+    'registration confirmation',
 })
 
 

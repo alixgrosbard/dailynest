@@ -6482,6 +6482,15 @@ class DigestSender:
                     return True
             except Exception:
                 pass
+            # Wrapper headlines ("Sign Up Confirmation", "Setup steps") never
+            # lead the inbox. The row still renders; the next real title
+            # (snack, Picture Day) gets the subject. Fail-open.
+            try:
+                from oneshot_digest import _is_blob_title as _blob_lead
+                if _blob_lead(t):
+                    return True
+            except Exception:
+                pass
             try:
                 import os as _os
                 if _os.environ.get('MARKETING_CONTENT_GUARD', '1').strip().lower() \

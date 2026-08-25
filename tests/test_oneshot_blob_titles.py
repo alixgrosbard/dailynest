@@ -120,6 +120,52 @@ def test_after_persist_pass_lifts_store_floor():
     assert out['action_items'][0]['task'] != 'Setup steps'
 
 
+def test_sign_up_confirmation_takes_the_snack_sentence():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation',
+        'Parent signed up via SignUpGenius; bring the halftime snack to the game.',
+    )
+    assert changed is True
+    assert 'sign up confirmation' not in title.lower()
+    assert 'snack' in title.lower()
+
+
+def test_signup_confirmation_one_word_is_a_blob():
+    assert oneshot_digest._is_blob_title('Signup Confirmation') is True
+    assert oneshot_digest._is_blob_title('Sign-up confirmation') is True
+    assert oneshot_digest._is_blob_title('Registration confirmation') is True
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Signup Confirmation',
+        'Bring the halftime snack for the 8U Green game.',
+    )
+    assert changed is True
+    assert 'halftime snack' in title.lower()
+
+
+def test_confirm_the_field_trip_is_not_a_blob():
+    title, desc, changed = oneshot_digest._promote_blob_title(
+        'Confirm the field-trip form',
+        'Submit the zoo permission slip by Friday.',
+    )
+    assert changed is False
+    assert title == 'Confirm the field-trip form'
+
+
+def test_event_row_promotes_sign_up_confirmation():
+    parsed = {
+        'events': [{
+            'title': 'Sign Up Confirmation',
+            'description': 'Bring the halftime snack to the game on Sunday.',
+            'date': '2026-08-23',
+        }],
+        'action_items': [],
+    }
+    out = oneshot_digest._promote_blob_titles(
+        parsed, include_store_floor=True)
+    assert 'Sign Up Confirmation' not in out['events'][0]['title']
+    assert 'snack' in out['events'][0]['title'].lower()
+
+
 def test_fwd_prefix_stripped_from_short_headline():
     assert oneshot_digest._shorten_oneshot_line(
         "Fwd: There's Still Time to Join Us This Summer"
