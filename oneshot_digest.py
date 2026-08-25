@@ -980,17 +980,25 @@ def _looks_like_signup_leftover(text):
     return bool(_SIGNUP_LEFTOVER_RE.search(t))
 
 
+# Never comma: "chips, juice, snack" is one duty, not leftover vs real.
+_CONFIRMATION_SPLIT_SEPS = ('; ', ';', ' — ', ' – ')
+_LEFTOVER_PRODUCT_PREFIX_RE = re.compile(
+    r'^(?:signupgenius|sportsengine)\b[\s,;:–—-]*',
+    re.I,
+)
+
+
 def _confirmation_real_sentence(desc):
     """Keep the half after leftover confirmation boilerplate.
 
-    SignUpGenius leftover; snack. Never invents words. Returns ''
-    when there is no leftover/real split, so the caller uses the
-    whole description.
+    Prefer semicolon / dash, then leftover-pattern match. Never comma
+    (chips, juice, snack). Never invents words. Returns '' when there
+    is no leftover/real split, so the caller uses the whole description.
     """
     raw = ' '.join((desc or '').split())
     if not raw:
         return ''
-    for sep in ('; ', ';', ' — ', ' – '):
+    for sep in _CONFIRMATION_SPLIT_SEPS:
         i = raw.find(sep)
         if i < 0:
             continue
@@ -999,6 +1007,14 @@ def _confirmation_real_sentence(desc):
         if len(tail.split()) < 3:
             continue
         if _looks_like_signup_leftover(head) and not _looks_like_signup_leftover(tail):
+            return tail
+    m = _SIGNUP_LEFTOVER_RE.search(raw)
+    if m:
+        tail = raw[m.end():].strip()
+        tail = _LEFTOVER_PRODUCT_PREFIX_RE.sub('', tail).strip()
+        tail = tail.lstrip(',;:–—- ').strip()
+        if (len(tail.split()) >= 3
+                and not _looks_like_signup_leftover(tail)):
             return tail
     return ''
 
@@ -1022,11 +1038,14 @@ def _promote_blob_title(title, description):
     if len(desc.split()) < 3:
         return title, description, False
     source = desc
+    shorten_seps = None
     if _is_confirmation_blob_title(title):
         real = _confirmation_real_sentence(desc)
         if real:
             source = real
-    new_title = _shorten_oneshot_line(source)
+        # Comma is a snack list, not a leftover/duty cut.
+        shorten_seps = _SHORTEN_SEPS_NO_COMMA
+    new_title = _shorten_oneshot_line(source, seps=shorten_seps)
     if not new_title or _is_blob_title(new_title):
         return title, description, False
     new_desc = desc
@@ -1108,14 +1127,19 @@ def _clean_oneshot_title(text):
     return t
 
 
-def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS):
+_SHORTEN_SEPS = (', ', '; ', ' (', ' and ', ' — ', ' - ', ' ')
+# Confirmation duties list items with commas. Do not cut there.
+_SHORTEN_SEPS_NO_COMMA = ('; ', ' (', ' and ', ' — ', ' - ', ' ')
+
+
+def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS, seps=None):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
     t = _strip_fwd_prefix(' '.join((text or '').split()))
     if len(t) <= int(limit):
         return _clean_oneshot_title(t)
     cut = t[:int(limit)]
     picked = None
-    for sep in (', ', '; ', ' (', ' and ', ' — ', ' - ', ' '):
+    for sep in seps if seps is not None else _SHORTEN_SEPS:
         i = cut.rfind(sep)
         if i >= 40:
             picked = cut[:i].rstrip(' ,;')

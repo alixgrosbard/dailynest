@@ -159,6 +159,28 @@ def test_long_signup_leftover_keeps_the_snack():
     assert title != chopped
 
 
+def test_comma_list_duty_keeps_chips_juice_snack():
+    """Bugbot: comma must not cut leftover vs duty. chips, juice, slices
+    is one snack list. A first-comma split would keep only the tail.
+    """
+    desc = (
+        'You signed up via SignUpGenius to bring chips, juice, orange slices '
+        'for the 8U Green halftime snack duty.'
+    )
+    title, new_desc, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    assert changed is True
+    low = title.lower()
+    assert 'chips' in low
+    assert 'juice' in low
+    assert 'orange' in low or 'slices' in low
+    assert 'signupgenius' not in low
+    assert 'sign up confirmation' not in low
+    from digest_sender import DigestSender
+    ds = DigestSender.__new__(DigestSender)
+    assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
+
+
 def test_setup_steps_semicolon_keeps_the_homework():
     """A real two-part homework line is not leftover. Keep the first sentence."""
     title, desc, changed = oneshot_digest._promote_blob_title(
