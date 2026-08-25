@@ -250,7 +250,7 @@ class TestNotificationFiring:
             self, app, temp_db, monkeypatch):
         """The opt-out is the obligation; the notice is the courtesy. Dark
         flag must never hold up the obligation."""
-        monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '')
+        monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '0')
         sent = _capture_notices(monkeypatch)
         uid = _holder(temp_db)
         rid = temp_db.add_recipient(uid, 'ricky@example.com', 'Ricky')
@@ -379,7 +379,7 @@ class TestSettingsSurface:
         assert 'Removed themselves' not in html
 
     def test_flag_off_page_is_unchanged(self, app, temp_db, monkeypatch):
-        monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '')
+        monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '0')
         uid = _holder(temp_db)
         rid = temp_db.add_recipient(uid, 'ricky@example.com', 'Ricky')
         temp_db.deactivate_recipient(rid, source='self')
@@ -461,7 +461,7 @@ class TestReAddRequiresConfirm:
 
     def test_flag_off_readd_has_no_confirm_step(self, app, temp_db,
                                                 monkeypatch):
-        monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '')
+        monkeypatch.setenv('RECIPIENT_UNSUBSCRIBE_ENABLED', '0')
         import email_service
         monkeypatch.setattr(email_service, 'send_partner_invite',
                             lambda *a, **kw: None)
