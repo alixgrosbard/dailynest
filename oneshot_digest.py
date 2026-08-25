@@ -2782,6 +2782,159 @@ def exact_duplicate_findings(parsed):
     return findings
 
 
+def cross_shape_twins_enabled():
+    """ONESHOT_CROSS_SHAPE_TWINS (unset = ON). Fold same-day, same-kid
+    twins the shape-blind folds cannot see: an event and an action with
+    the same title, a title that only echoes another row's own text, and
+    two rows with the same description. Set 0 to restore the previous
+    letter. SUNSET: retire (make unconditional) once ON two clean weeks
+    with no wrong fold recovered from the Hidden footer, or keep as a
+    kill switch."""
+    raw = (os.environ.get('ONESHOT_CROSS_SHAPE_TWINS') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _twin_kid_key(child):
+    """First name off a kid label; '' for generic (Family/Unknown/blank)."""
+    c = str(child or '').strip().lower()
+    if c in _GHOST_GENERIC:
+        return ''
+    return (c.split() or [''])[0]
+
+
+def _norm_desc(row):
+    t = re.sub(r'[^a-z0-9]+', ' ', (row.get('description') or '').lower())
+    return ' '.join(t.split())
+
+
+def cross_shape_twin_findings(parsed):
+    """Fold the twins that slip past exact/near-dup because they cross
+    shapes or share too few title words. Live anchors, all 2026-08-24:
+
+    - Erica: 'Confirm or reschedule Dr. Kalnicki appointment' rendered
+      twice back to back (event + action) and leaked into her subject
+      line twice. Exact title across kinds = one thing.
+    - Samantha: action 'Register before summer semester registration
+      closes' next to event 'Summer Semester Registration Closes' — the
+      event's every word already sits inside the action row.
+    - Samantha/Rachel: a fragment row ('Summer Camp Weeks Run Through',
+      'Orientation @ 5:30pm') whose whole title is contained in another
+      same-day row's title + description.
+    - Jordan: 'Family Camp, Michigan: last day' and 'Family Camp,
+      Michigan ends (YMCA Storer Camps...)' — same kid, same day,
+      byte-identical description.
+
+    Three rules, all requiring the SAME day and the SAME kid key (a
+    named kid never folds into a different named kid — Carter vs Quinn):
+
+    A. Cross-kind exact: same normalized title on an event and an
+       action. (Same-kind exacts are exact_duplicate_findings' job.)
+    B. Echo: one title's significant tokens (>=2) are a PROPER subset
+       of the other row's title+description tokens. The echo carries no
+       information the host row does not already display. Two different
+       title clocks block it (two real slots). Cross-kind, only the
+       EVENT may be the echo — a to-do is never silently folded into a
+       calendar row.
+    C. Same description: byte-identical normalized description of >=4
+       words on both rows, plus at least one shared significant title
+       token. Boilerplate like 'Published school calendar' (3 words)
+       stays below the floor.
+
+    The most informative row survives (store-floor first, then longest
+    description, then longest title); the twin routes to the Hidden
+    footer, one tap back. Store-floor rows are never folded. A row
+    folded once cannot fold anything else. Off = no findings.
+    """
+    if not cross_shape_twins_enabled():
+        return []
+    rows = []
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            day = str(row.get(date_key) or '')[:10]
+            if not title or not day:
+                continue
+            rows.append({
+                'kind': kind, 'idx': idx, 'row': row, 'title': title,
+                'day': day, 'kid': _twin_kid_key(row.get('child')),
+                'tkey': _dup_title_key(title),
+                'toks': _significant_tokens(title),
+                'full': (_significant_tokens(title)
+                         | _significant_tokens(row.get('description'))),
+                'desc': _norm_desc(row),
+                'clock': _title_clock_key(title),
+                'floor': _is_store_floor(row),
+            })
+
+    def _score(r):
+        return (1 if r['floor'] else 0,
+                len((r['row'].get('description') or '').strip()),
+                len(r['title']))
+
+    def _pair_twin(a, b):
+        """(rule, twin, survivor) when a and b are the same thing;
+        (None, None, None) otherwise. The twin is the row that folds."""
+        by_score = (b, a) if _score(a) >= _score(b) else (a, b)
+        if a['kind'] != b['kind'] and len(a['tkey']) >= 6 \
+                and a['tkey'] == b['tkey']:
+            return ('exact title across shapes',) + by_score
+        if a['desc'] and a['desc'] == b['desc'] \
+                and len(a['desc'].split()) >= 4 \
+                and (a['toks'] & b['toks']):
+            return ('same description',) + by_score
+        if a['clock'] and b['clock'] and a['clock'] != b['clock']:
+            return (None, None, None)
+        a_echo = len(a['toks']) >= 2 and a['toks'] < b['full']
+        b_echo = len(b['toks']) >= 2 and b['toks'] < a['full']
+        if a_echo and b_echo:
+            # Each contains the other's title — a plain twin; score picks.
+            echo, host = by_score
+        elif a_echo:
+            echo, host = a, b
+        elif b_echo:
+            echo, host = b, a
+        else:
+            return (None, None, None)
+        if echo['kind'] != host['kind'] and echo['kind'] != 'event':
+            # Never fold a to-do into a calendar row.
+            return (None, None, None)
+        return ('title echoes another row', echo, host)
+
+    findings = []
+    folded = set()
+    for i in range(len(rows)):
+        a = rows[i]
+        if (a['kind'], a['idx']) in folded:
+            continue
+        for j in range(i + 1, len(rows)):
+            b = rows[j]
+            if (b['kind'], b['idx']) in folded:
+                continue
+            if a['day'] != b['day'] or a['kid'] != b['kid']:
+                continue
+            rule, twin, survivor = _pair_twin(a, b)
+            if not rule or twin['floor']:
+                continue
+            findings.append({
+                'kind': twin['kind'],
+                'idx': twin['idx'],
+                'title': twin['title'],
+                'cls': 'exact_duplicate',
+                'action': 'fold',
+                'severity': 'fixable',
+                'reason': '%s: same kid and day as another row' % rule,
+                'keep': survivor['title'],
+            })
+            folded.add((twin['kind'], twin['idx']))
+            if twin is a:
+                break
+    return findings
+
+
 def run_check(parsed, children, today_iso, client, model, user_id=None,
               caller='oneshot_digest.check', force_rubric=False):
     """Cheap second call over the whole briefing. Fail-open (empty flag
@@ -4305,6 +4458,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
+            _detected += cross_shape_twin_findings(parsed)
             if _detected:
                 _dcounts = {}
                 for _f in _detected:
