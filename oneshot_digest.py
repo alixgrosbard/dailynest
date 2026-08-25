@@ -1017,6 +1017,16 @@ _CONFIRMATION_PLATITUDE_RE = re.compile(
     r')\b',
     re.I,
 )
+# Tails that ride a nicety and are still not homework
+# ("you're all set for the season").
+_PLATITUDE_FILLER_TAIL_RE = re.compile(
+    r'^(?:'
+    r'for (?:the )?(?:season|year|weekend|day|morning|afternoon|night)'
+    r'|for (?:signing up|your signup|sign[- ]up|registering)'
+    r'|for (?:your )?(?:help|time)'
+    r')$',
+    re.I,
+)
 
 
 def _strip_leading_leftover_punct(text):
@@ -1074,10 +1084,23 @@ def _head_is_leftover_wrapper(head):
 
 
 def _is_confirmation_platitude(text):
+    """True only when the whole clause is a nicety, not a duty.
+
+    Prefix match alone is not enough: "Thank you for bringing the
+    snack" starts with thanks and is still the homework.
+    """
     t = (text or '').strip().rstrip('.')
     if not t:
         return True
-    return bool(_CONFIRMATION_PLATITUDE_RE.match(t))
+    m = _CONFIRMATION_PLATITUDE_RE.match(t)
+    if not m:
+        return False
+    rest = _strip_leading_leftover_punct(t[m.end():].strip())
+    if not rest or _PLATITUDE_FILLER_TAIL_RE.match(rest):
+        return True
+    if _is_real_confirmation_duty(rest) or _is_real_confirmation_duty(t):
+        return False
+    return True
 
 
 def _duty_text_is_platitude_only(text):

@@ -192,6 +192,34 @@ def test_semicolon_then_period_keeps_snack_not_platitude():
     assert ds._subject_lead_blocked('Sign Up Confirmation', {}) is True
 
 
+def test_thank_you_for_bringing_snack_is_not_a_platitude():
+    """Bugbot: nicety prefix must not skip a clause that still has
+    the homework. 'Thank you for bringing the snack' is the snack.
+    """
+    assert oneshot_digest._is_confirmation_platitude(
+        'you are all set for the season') is True
+    assert oneshot_digest._is_confirmation_platitude(
+        "You're all set") is True
+    assert oneshot_digest._is_confirmation_platitude(
+        'Thank you for signing up') is True
+    assert oneshot_digest._is_confirmation_platitude(
+        'Thank you for bringing the snack') is False
+    assert oneshot_digest._is_confirmation_platitude(
+        'thanks for bringing chips and juice') is False
+
+    desc = (
+        'You signed up via SignUpGenius; thank you for bringing the snack. '
+        'The game is at 2pm at the field.'
+    )
+    title, new_desc, changed = oneshot_digest._promote_blob_title(
+        'Sign Up Confirmation', desc)
+    assert changed is True
+    blob = f'{title} {new_desc or ""}'.lower()
+    assert 'snack' in blob
+    assert 'sign up confirmation' not in title.lower()
+    assert 'signupgenius' not in title.lower()
+
+
 def test_nicety_before_snack_keeps_the_snack():
     """Bugbot: first '. ' clause that looks real (you're all set)
     became the headline, then description clear wiped the snack.
