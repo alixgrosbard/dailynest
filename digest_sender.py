@@ -3590,16 +3590,42 @@ _FOLD_GENERIC_SUBJECT_WORDS = frozenset({
 })
 
 
+# App-status subjects addressed to the READER ("You have no events
+# scheduled today", "No games scheduled this week") — a scheduling app's
+# empty-agenda notification, not school content. Rendered verbatim as a
+# source banner it reads as OUR sentence and contradicts the letter
+# around it (Alix's live letter 2026-08-24 printed "You have no events
+# scheduled today" between two September rows). Word-boundaried so
+# "rescheduled" subjects never match.
+_FOLD_STATUS_SUBJECT_RE = re.compile(
+    r'^(?:you\s+(?:have\s+no|don.?t\s+have)|no|nothing)\b'
+    r'.{0,40}\bscheduled\b', re.IGNORECASE)
+
+
+def _fold_status_guard_enabled() -> bool:
+    """FOLD_STATUS_SUBJECT_GUARD (unset = ON). An app's empty-agenda
+    notification subject never becomes a banner or fold title; the label
+    falls back to "From {org}: {N} items". Set 0 to restore the previous
+    letter. SUNSET: retire (make unconditional) once ON two clean weeks
+    with no banner regressions — it is a precision rule on one label."""
+    raw = (os.environ.get('FOLD_STATUS_SUBJECT_GUARD') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 def _clean_fold_subject(subject, max_len: int = _FOLD_SUBJECT_MAX_LEN) -> str:
     """An email subject -> a presentable fold-parent row title: entities
     decoded, emoji stripped (house rule), dashes softened (house rule),
     Re:/Fwd: prefixes dropped, whitespace collapsed, word-boundary
-    truncated around `max_len`."""
+    truncated around `max_len`. An app-status subject ("You have no
+    events scheduled today") returns '' — every caller then falls back
+    to its org/count label, which is the honest banner for that email."""
     s = _unescape_entities(subject)
     s = _EMOJI_RE.sub('', s)
     s = _soften_dashes(s) or ''
     s = _FOLD_SUBJECT_PREFIX_RE.sub('', s)
     s = re.sub(r'\s{2,}', ' ', s).strip().strip(' .,;:-')
+    if _fold_status_guard_enabled() and _FOLD_STATUS_SUBJECT_RE.match(s):
+        return ''
     if len(s) > max_len:
         cut = s[:max_len + 1]
         sp = cut.rfind(' ')
