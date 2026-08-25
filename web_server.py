@@ -20254,9 +20254,11 @@ def admin_preview_drips():
     db = Database()
     user = db.get_user_by_email(email_target)
 
+    preview_user_id = None
     if user:
         user_stats = _get_user_stats(user['id'], db)
         user_name = user.get('display_name', 'there')
+        preview_user_id = user['id']
     else:
         # Sample stats for the no-real-user preview. Kept above the day-14
         # drip-4 grid threshold (>= 30 emails AND >= 3 events) so the preview
@@ -20276,6 +20278,7 @@ def admin_preview_drips():
                 drip_number=drip_number,
                 user_stats=user_stats,
                 user_name=user_name,
+                user_id=preview_user_id,
             )
             if not email_content:
                 results.append({'drip': drip_number, 'status': 'no template'})
