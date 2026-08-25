@@ -160,11 +160,17 @@ def test_helpers_see_rendered_rows_not_hidden_pile():
     assert s._v2_letter_has_visible_work() is True
     assert s._v2_busy_preview_line() == 'Pay soccer invoice'
 
+    # After HTML render the ledger is always a list. Empty = filtered
+    # body. Do not fall back to parsed_data (those rows are not on
+    # the letter).
     s._v2_rendered_op_items = []
-    assert s._v2_letter_has_visible_work() is False
-    assert s._v2_busy_preview_line() == ''
-    # Before HTML render, parsed_data is the fallback.
-    parsed = {'action_items': [{'task': 'RSVP to the picnic'}],
+    hidden = {'action_items': [{'task': 'RSVP to the picnic'}],
               'events': [], 'coming_up': []}
-    assert s._v2_letter_has_visible_work(parsed) is True
-    assert s._v2_busy_preview_line(parsed) == 'RSVP to the picnic'
+    assert s._v2_letter_has_visible_work(hidden) is False
+    assert s._v2_busy_preview_line(hidden) == ''
+
+    # Before HTML render the ledger is missing. parsed_data is the
+    # only signal.
+    del s._v2_rendered_op_items
+    assert s._v2_letter_has_visible_work(hidden) is True
+    assert s._v2_busy_preview_line(hidden) == 'RSVP to the picnic'

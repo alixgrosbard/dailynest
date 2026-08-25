@@ -9274,16 +9274,19 @@ class DigestSender:
         Heather 2026-08-25: Gmail's hidden preview said Enjoy the quiet
         while five open to-dos sat in the body. Same class as Betty's
         fake calm line. Not a hide-list — the rows stay; the copy
-        has to match them. Prefers the rendered body (what she will
-        actually see). Falls back to parsed_data when this is called
-        before HTML render (the text/plain intro)."""
-        try:
-            for _kind, it in (getattr(self, '_v2_rendered_op_items', None)
-                              or []):
-                if _item_preview_title(it):
-                    return True
-        except Exception:
-            pass
+        has to match them.
+
+        After HTML render, `_v2_rendered_op_items` is always a list.
+        Empty means every row was filtered: that is a quiet letter, and
+        we must not name a parsed_data row she will not see. Fall back
+        to parsed_data only when the ledger is missing (called before
+        HTML, e.g. a standalone text/plain path)."""
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                return any(_item_preview_title(it) for _kind, it in rendered)
+            except Exception:
+                return False
         pd = parsed_data if isinstance(parsed_data, dict) else {}
         if pd:
             for k in ('action_items', 'events', 'coming_up',
@@ -9294,15 +9297,21 @@ class DigestSender:
         return False
 
     def _v2_busy_preview_line(self, parsed_data=None) -> str:
-        """First visible to-do or coming-up title, for the inbox snippet."""
-        try:
-            for _kind, it in (getattr(self, '_v2_rendered_op_items', None)
-                              or []):
-                title = _item_preview_title(it)
-                if title:
-                    return title
-        except Exception:
-            pass
+        """First visible to-do or coming-up title, for the inbox snippet.
+
+        Same empty-list vs missing-ledger split as
+        `_v2_letter_has_visible_work`: after a render, an empty list
+        means there is no honest title to put in the preview."""
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                for _kind, it in rendered:
+                    title = _item_preview_title(it)
+                    if title:
+                        return title
+            except Exception:
+                return ''
+            return ''
         pd = parsed_data if isinstance(parsed_data, dict) else {}
         if pd:
             for k in ('action_items', 'events', 'coming_up',
