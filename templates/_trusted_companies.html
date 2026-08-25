@@ -1,13 +1,22 @@
 {# Company marks for public landing pages only.
-   Not a ticker. Not "trusted by Google." Logged-in home
+   Looping scroll. Not "trusted by Google." Logged-in home
    (home_v4.html) must not include this.
 
    Names are real working parents Alix named or confirmed 2026-08-24.
    "Working parents at" so we never claim the company itself
    endorses DailyNest. #}
+{% set _lp_company_marks = [
+  ('uber.svg', 'Uber', ''),
+  ('google.svg', 'Google', ''),
+  ('sothebys.svg', "Sotheby's", 'lp-co-sothebys'),
+  ('stubhub.svg', 'StubHub', ''),
+  ('ralph-lauren.svg', 'Ralph Lauren', 'lp-co-wide'),
+  ('barclays.svg', 'Barclays', 'lp-co-barclays'),
+  ('unitedhealthcare.svg', 'UnitedHealthcare', ''),
+] %}
 <style>
     .lp-companies {
-        padding: 20px 48px 24px;
+        padding: 20px 0 24px;
         text-align: center;
         border-top: 1px solid var(--line);
     }
@@ -19,17 +28,39 @@
         text-transform: uppercase;
         color: var(--text-mute);
         margin: 0 0 16px;
+        padding: 0 48px;
+    }
+    .lp-companies-marquee {
+        overflow: hidden;
+        width: 100%;
+        -webkit-mask-image: linear-gradient(
+            to right,
+            transparent,
+            #000 48px,
+            #000 calc(100% - 48px),
+            transparent
+        );
+        mask-image: linear-gradient(
+            to right,
+            transparent,
+            #000 48px,
+            #000 calc(100% - 48px),
+            transparent
+        );
+    }
+    .lp-companies-track {
+        display: flex;
+        width: max-content;
+        animation: lp-co-scroll 32s linear infinite;
     }
     .lp-companies-logos {
         list-style: none;
         display: flex;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         align-items: center;
-        justify-content: center;
-        gap: 18px 32px;
-        max-width: 960px;
-        margin: 0 auto;
-        padding: 0;
+        gap: 32px;
+        padding: 0 32px 0 0;
+        margin: 0;
     }
     .lp-companies-logos img {
         display: block;
@@ -50,24 +81,68 @@
         height: 28.8px;
         max-width: 162px;
     }
+    /* Founder 2026-08-25: Barclays 10% bigger than the quiet-row default. */
+    .lp-companies-logos img.lp-co-barclays {
+        height: 30.8px;
+        max-width: 176px;
+    }
+    @keyframes lp-co-scroll {
+        from { transform: translateX(0); }
+        to { transform: translateX(-50%); }
+    }
     @media (max-width: 960px) {
-        .lp-companies { padding: 18px 20px 20px; }
-        .lp-companies-logos { gap: 16px 24px; }
+        .lp-companies { padding: 18px 0 20px; }
+        .lp-companies-label { padding: 0 20px; }
+        .lp-companies-marquee {
+            -webkit-mask-image: linear-gradient(
+                to right,
+                transparent,
+                #000 20px,
+                #000 calc(100% - 20px),
+                transparent
+            );
+            mask-image: linear-gradient(
+                to right,
+                transparent,
+                #000 20px,
+                #000 calc(100% - 20px),
+                transparent
+            );
+        }
+        .lp-companies-logos { gap: 24px; padding: 0 24px 0 0; }
         /* Founder: mobile marks were still too big. 20% smaller. */
         .lp-companies-logos img { height: 19.2px; max-width: 112px; }
         .lp-companies-logos img.lp-co-wide { height: 11.52px; max-width: 129.6px; }
         .lp-companies-logos img.lp-co-sothebys { height: 20.16px; max-width: 108px; }
+        .lp-companies-logos img.lp-co-barclays { height: 21.12px; max-width: 123.2px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .lp-companies-track { animation: none; }
+        .lp-companies-marquee {
+            overflow: visible;
+            -webkit-mask-image: none;
+            mask-image: none;
+        }
+        .lp-companies-logos[aria-hidden="true"] { display: none; }
+        .lp-companies-logos {
+            flex-wrap: wrap;
+            justify-content: center;
+            padding: 0 20px;
+            gap: 16px 24px;
+        }
     }
 </style>
 <div class="lp-companies">
     <p class="lp-companies-label">Working parents at</p>
-    <ul class="lp-companies-logos">
-        <li><img src="/static/brand/companies/uber.svg" alt="Uber"></li>
-        <li><img src="/static/brand/companies/google.svg" alt="Google"></li>
-        <li><img class="lp-co-sothebys" src="/static/brand/companies/sothebys.svg" alt="Sotheby's"></li>
-        <li><img src="/static/brand/companies/stubhub.svg" alt="StubHub"></li>
-        <li><img class="lp-co-wide" src="/static/brand/companies/ralph-lauren.svg" alt="Ralph Lauren"></li>
-        <li><img src="/static/brand/companies/barclays.svg" alt="Barclays"></li>
-        <li><img src="/static/brand/companies/unitedhealthcare.svg" alt="UnitedHealthcare"></li>
-    </ul>
+    <div class="lp-companies-marquee">
+        <div class="lp-companies-track">
+            {% for _dup in [0, 1] %}
+            <ul class="lp-companies-logos"{% if _dup %} aria-hidden="true"{% endif %}>
+                {% for file, name, cls in _lp_company_marks %}
+                <li><img{% if cls %} class="{{ cls }}"{% endif %} src="/static/brand/companies/{{ file }}" alt="{{ name if not _dup else '' }}"></li>
+                {% endfor %}
+            </ul>
+            {% endfor %}
+        </div>
+    </div>
 </div>
