@@ -43,6 +43,14 @@ assert NOT_CONSENTED_EMAIL not in CONSENTED_ACCOUNTS
 MAX_FETCH = 400
 
 
+@pytest.fixture(autouse=True)
+def _pin_cap(monkeypatch):
+    """The code's default cap is env-tunable (SCAN_MAX_FETCH, default has
+    moved 400 -> 600 since this file was written). Pin the cap these
+    fixtures were sized against so the truncation actually triggers."""
+    monkeypatch.setenv('SCAN_MAX_FETCH', str(MAX_FETCH))
+
+
 def _db(tmp_path):
     from database import Database
     return Database(db_path=os.path.join(str(tmp_path), 'trunc.db'))

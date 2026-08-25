@@ -79,7 +79,11 @@ def test_report_only_records_but_never_hides(grok_mode, monkeypatch):
 
 
 def test_report_only_off_skips_the_call(grok_mode, monkeypatch):
+    """Report-only unset adds no check call of its own. Safe-act (a later
+    flag, unset = ON) makes its own call, so it is switched off here to
+    keep this test about the report-only flag alone."""
     monkeypatch.delenv('ONESHOT_CHECK_REPORT_ONLY', raising=False)
+    monkeypatch.setenv('ONESHOT_CHECK_SAFE_ACT', '0')
     called = {'n': 0}
 
     def _boom(*a, **k):

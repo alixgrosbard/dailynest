@@ -727,6 +727,18 @@ def _release_expired_review_holds():
 
 
 def _start_scheduler():
+    # Test-environment kill switch (set in tests/conftest.py, same pattern
+    # as CODE_TEST_SENDS_DISABLED): the suite imports this module once, and
+    # without this gate the REAL APScheduler ticks for the whole run — the
+    # 1-minute send_hold_releaser dispatch thread lands inside any test
+    # that patches threading.Thread (polluting its capture list), and every
+    # interval job's `Database()` lands in whichever test's temp DB the
+    # conftest `app` fixture has patched in at that moment (cross-test row
+    # pollution). Never set in production.
+    _kill = (os.environ.get('SCHEDULER_DISABLED') or '').strip().lower()
+    if _kill in ('1', 'true', 'yes', 'on'):
+        print("[Scheduler] disabled via SCHEDULER_DISABLED")
+        return
     # Only start scheduler in the first worker (use a lock file)
     import fcntl
     lock_file = '/tmp/dailynest_scheduler.lock'
@@ -33039,7 +33051,28 @@ def admin_clue_cleanup():
                 'child_name': row.get('cur') or '',
                 'child': row.get('cur') or '',
             }
-            src = _clue.apply_to_item(it, children, first_names=first_names)
+            # Catalog first: it is the explicit founder-read list (raebo,
+            # NORY, Morgan Stanley...), and the generic clue door can now
+            # BLANK a wrongly-labeled catalog row (no unique clue), which
+            # used to swallow the row before the hide was ever considered —
+            # a bar-and-grill ad stayed in the letter with an empty pill
+            # instead of moving to the Hidden footer.
+            hide_why = _clue.catalog_hide_reason(
+                email, label, row.get('cur') or '')
+            src = None
+            if not hide_why:
+                src = _clue.apply_to_item(
+                    it, children, first_names=first_names)
+                if src == 'blank':
+                    # The drawer does three things only: positive
+                    # reattribution on a unique clue, the catalog hides,
+                    # and the GYFL unlabel. A door-blank ("no unique clue")
+                    # is a parse-time behavior, not a retro sweep — applied
+                    # here it stripped the label off correctly-labeled
+                    # stored rows ("Magnus Health physical for Edward" on
+                    # Eddie, whose formal name the roster matcher cannot
+                    # see).
+                    src = None
             if src:
                 new_kid = it.get('child_name') or it.get('child')
                 entry = {
@@ -33065,7 +33098,6 @@ def admin_clue_cleanup():
                     except Exception as e:  # noqa: BLE001
                         entry['error'] = str(e)
                 continue
-            hide_why = _clue.catalog_hide_reason(email, label, row.get('cur') or '')
             if hide_why == 'unlabel':
                 entry = {
                     'kind': kind, 'id': row['sid'], 'title': label[:160],
@@ -41685,7 +41717,7 @@ _KNOWN_FLAGS = (
     # once ON two clean weeks with no wrong blank or wrong sibling-strip
     # reported, then v2 is the only parser and the v1 branch deletes with
     # the flag.
-    ('AUDIENCE_FIT_V2', 'bool', None),
+    ('AUDIENCE_FIT_V2', 'killsw', None),
     # grade-mismatch guard, two independent default-OFF repairs (2026-08-03,
     # measured against 107 rows hidden as grade_mismatch over 30 days / 16
     # users). Each is its own one-flip rollback; neither is chained.
@@ -42619,20 +42651,20 @@ _KNOWN_FLAGS = (
     #     is the proofreader that cannot hide). Set 0 to skip the extra
     #     Grok call. SUNSET: retire when a non-Grok checker restores the
     #     full acting path, or keep as a never-check kill switch.
-    ('ONESHOT_CHECK_SAFE_ACT', 'bool', None),
+    ('ONESHOT_CHECK_SAFE_ACT', 'killsw', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and
     #     shorter bodies instead of sending nothing (Allison R, 2026-08-24,
     #     nine fail-closed runs). Unset = ON. Set 0 to restore fail-closed
     #     immediately. SUNSET: delete once Grok stops timing out on large
     #     windows, or keep as a kill switch.
-    ('ONESHOT_LEAN_FALLBACK', 'bool', None),
+    ('ONESHOT_LEAN_FALLBACK', 'killsw', None),
     #   ONESHOT_JUNK_NEEDLES_FLOOR — hide frozen junk (comedy tickets,
     #     city hall, camp FAQ paste) with code, into the Hidden footer.
     #     Grok still cannot hide. Unset = ON. Set 0 to restore the
     #     previous letter. SUNSET: delete once a non-Grok checker is
     #     allowed to hide, or keep as a kill switch.
-    ('ONESHOT_JUNK_NEEDLES_FLOOR', 'bool', None),
+    ('ONESHOT_JUNK_NEEDLES_FLOOR', 'killsw', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
