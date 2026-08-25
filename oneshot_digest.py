@@ -2723,6 +2723,44 @@ def check_safe_act_enabled():
     return raw not in ('0', 'false', 'no', 'off')
 
 
+def kid_week_editor_scope():
+    """ONESHOT_KID_WEEK_EDITOR for /admin/flags: off / on / auto.
+
+    Three states on purpose. Unset is auto (on while Grok writes, off
+    while Claude writes — Claude already has a full acting check). 0
+    kills it. 1 forces it on. A bool readout would hide auto.
+    """
+    raw = (os.environ.get('ONESHOT_KID_WEEK_EDITOR') or '').strip().lower()
+    if raw in ('0', 'false', 'no', 'off'):
+        return 'off'
+    if raw in ('1', 'true', 'yes', 'on'):
+        return 'on'
+    return 'auto'
+
+
+def kid_week_editor_enabled():
+    """ONESHOT_KID_WEEK_EDITOR — a second pass that EDITS the letter
+    before it sends. Founder 2026-08-24: she does not tap items; a smart
+    AI should. Unset + Grok writing = ON (tomorrow's letters cannot wait
+    on a flag flip). Set to 0/false/off to kill. Set to 1 to force on
+    even if Claude is writing.
+
+    What it may do: blank a wrong kid pill, drop a made-up date, fold a
+    true duplicate, and hide parent-life junk that does NOT name a
+    registered kid and does NOT look like school/camp/class/team/form/
+    childcare. What it may never do: hide a row that names a registered
+    kid (that's how Grok-grades-Grok deleted real items). SUNSET: retire
+    when a non-Grok checker is the acting path, or keep as the kill
+    switch for "AI, not Alix, edits the letter."
+    """
+    scope = kid_week_editor_scope()
+    if scope == 'off':
+        return False
+    if scope == 'on':
+        return True
+    return not model_check_enabled()
+
+
 # Per-class actions. The action is the point: a flag is NOT a synonym for
 # "hide". Hiding a real event because we mislabelled the kid is the
 # cardinal sin (north-star-never-filter-plausible-kid-content), so
@@ -2736,6 +2774,7 @@ CHECK_ACTIONS = {
                                    # never undate-and-keep a fake task
     'adult': 'hide',
     'civic': 'hide',
+    'parent_admin': 'hide',        # parent-life admin, not kid-week
     'stale': 'hide',
     'date_suspect': 'undate',      # COMMUNITY_NEWS_DEADLINE_GUARD: keep row
     'dismissed_returning': 'hide',
@@ -2771,6 +2810,103 @@ def grok_safe_flags(flags):
     return out
 
 
+EDITOR_HIDE_CLASSES = frozenset({
+    'marketing', 'newsletter_prose', 'adult', 'civic', 'parent_admin',
+    'stale',
+})
+
+_KID_WEEK_KEEP_RE = re.compile(
+    r'\b(school|camp|class|lesson|practice|game|team|form|'
+    r'permission|rsvp|pickup|drop[- ]?off|field[- ]?trip|homework|'
+    r'teacher|pta|pto|after[- ]?school|childcare|nanny|babysitter|'
+    r'sports|league|roster|uniform|swim|soccer|preschool|prek|'
+    r'pre-k|kindergarten|grade)\b',
+    re.I)
+
+
+_KID_WEEK_EDITOR_ADDENDUM = (
+    "\nThis letter is only for taking care of THESE registered kids this "
+    "week (school, camp, class, team, a form for them, coverage). Flag "
+    "parent-life admin as `parent_admin`. Do NOT flag school / camp / "
+    "class / team / forms / childcare for a registered kid.\n"
+)
+
+
+def _row_blob(row):
+    if not isinstance(row, dict):
+        return ''
+    return ' '.join(str(row.get(k) or '') for k in (
+        'title', 'task', 'child', 'description', 'location', 'notes'))
+
+
+def row_names_registered_kid(row, children):
+    """True when the row's own text names a registered kid as a person.
+
+    Uses the shared name matcher so ordinary English that is also a
+    first name (Will, May, Grace in "grace period") does not count.
+    The kid pill counts too — Picture day tagged Jack is still Jack's.
+    """
+    if not isinstance(row, dict):
+        return False
+    title = _item_title(row, 'event' if row.get('title') else 'action')
+    child = row.get('child') or row.get('child_name') or ''
+    if _roster_kids_on_row(title, child, children):
+        return True
+    extra = ' '.join(str(row.get(k) or '') for k in (
+        'description', 'location', 'notes'))
+    return _title_names_roster_kid(extra, children)
+
+
+def looks_like_kid_week(row):
+    """School / camp / class / team / form / childcare language."""
+    return bool(_KID_WEEK_KEEP_RE.search(_row_blob(row)))
+
+
+def _flag_row(parsed, flag):
+    events = list((parsed or {}).get('events') or [])
+    actions = list((parsed or {}).get('action_items') or [])
+    idx, kind = flag.get('idx'), (flag.get('kind') or '')
+    seq = events if kind == 'event' else actions if kind == 'action' else None
+    if seq is not None and isinstance(idx, int) and 0 <= idx < len(seq):
+        return seq[idx]
+    want = (flag.get('title') or '').strip()
+    if not want:
+        return None
+    for seq2, k in ((events, 'event'), (actions, 'action')):
+        for row in seq2:
+            if _titles_match(_item_title(row, k), want):
+                return row
+    return None
+
+
+def editor_act_flags(flags, parsed, children):
+    """SAFE_ACT fixes plus hides that cannot eat a kid-week row.
+
+    Hide is refused when the row names a registered kid OR looks like
+    school/camp/class/team/form/childcare. Parent-life junk (card alerts,
+    flights, adult portals) may hide — Hidden footer, recoverable.
+    """
+    out = grok_safe_flags(flags)
+    for f in flags or []:
+        if not isinstance(f, dict):
+            continue
+        cls = (f.get('cls') or '').strip().lower()
+        action = f.get('action') or CHECK_ACTIONS.get(cls, 'report')
+        if action != 'hide' and cls not in EDITOR_HIDE_CLASSES:
+            continue
+        row = _flag_row(parsed, f)
+        if row is None or _is_store_floor(row):
+            continue
+        if row_names_registered_kid(row, children) or looks_like_kid_week(row):
+            print('[kid-week-editor] hide refused — kid-week row: %r' % (
+                f.get('title'),))
+            continue
+        g = dict(f)
+        g['action'] = 'hide'
+        out.append(g)
+    return out
+
+
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
     "                 including a grade or school that fits a different\n"
@@ -2790,6 +2926,11 @@ _CHECK_RUBRIC = (
     "                 school/camp/synagogue name it does not belong to.\n"
     "                 An outage AT these kids' own school, naming that\n"
     "                 school, IS a kid hook — keep it.\n"
+    "  parent_admin — the parent's own life admin, not taking care of\n"
+    "                 THESE kids this week: travel bookings, credit-card\n"
+    "                 alerts, adult medical portals, adult memberships.\n"
+    "                 Childcare / nanny coverage for these kids is NOT\n"
+    "                 parent_admin — keep it.\n"
     "  stale        — already happened and nothing is left to do.\n"
     "  date_suspect — a REAL event or task whose date looks invented or\n"
     "                 contradicts the source.\n"
@@ -3945,6 +4086,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "You are checking one family's daily kid briefing before it "
                 "sends. Report every row that is wrong, by CLASS:\n"
                 + _CHECK_RUBRIC +
+                (_KID_WEEK_EDITOR_ADDENDUM
+                 if kid_week_editor_enabled() else "") +
                 "\nRules: judge the WHOLE briefing at once — duplicates are "
                 "only visible that way. Do NOT report a row merely because "
                 "it is unfamiliar; report it because it is wrong. A row you "
@@ -5343,24 +5486,30 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
         elif check and not model_check_enabled():
+            _editor = kid_week_editor_enabled()
             _safe = check_safe_act_enabled()
             _report = check_report_only_enabled()
-            if (_safe or _report) and client is not None:
-                # Grok wrote this letter. Run the same check. SAFE_ACT lets
-                # it FIX (relabel / undate / fold) and never HIDE. REPORT
-                # ONLY records and changes nothing. REPORT ONLY wins if
-                # both: safe-act is merely the default (unset = ON), while
-                # report-only is an explicit human decision to look and not
-                # touch — the fast brake when the fixer misbehaves.
-                _acting = _safe and not _report
+            if (_editor or _safe or _report) and client is not None:
+                # Grok wrote this letter. Run the same check.
+                # REPORT ONLY is the explicit brake: look, record, touch
+                # nothing — even if the editor or safe-act would act.
+                # EDITOR (unset + Grok writing = ON): fix + hide
+                # parent-life junk that is not a kid-week row.
+                # SAFE_ACT: fix only, never hide.
+                # EDITOR wins over SAFE_ACT when both would act.
+                _acting_editor = _editor and not _report
+                _acting_safe = _safe and not _report and not _acting_editor
                 try:
                     findings = run_check(
                         parsed, children, today_iso, client, model,
                         user_id=user_id,
                         caller=f'{caller_prefix}.check_grok',
-                        force_rubric=_acting)
+                        force_rubric=_acting_editor or _acting_safe)
                     parsed['_check_report_only'] = findings
-                    if _acting:
+                    if _acting_editor:
+                        hide_flags = editor_act_flags(
+                            findings, parsed, children)
+                    elif _acting_safe:
                         hide_flags = grok_safe_flags(findings)
                     if findings:
                         _counts = {}
@@ -5368,7 +5517,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             _c = (_f.get('cls') or _f.get('reason')
                                   or 'unclassified')
                             _counts[_c] = _counts.get(_c, 0) + 1
-                        _mode = 'safe-act' if _acting else 'report-only'
+                        _mode = ('kid-week-editor' if _acting_editor
+                                 else 'safe-act' if _acting_safe
+                                 else 'report-only')
                         print(f'[oneshot-check-grok] uid={user_id} '
                               f'{_mode} findings={_counts} '
                               f'acting={len(hide_flags)}')
@@ -5376,7 +5527,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             import json as _json
                             db.log_quality_event(
                                 user_id=user_id, user_email=user_email,
-                                kind=('check_safe_act' if _acting
+                                kind=('check_kid_week_editor'
+                                      if _acting_editor
+                                      else 'check_safe_act' if _acting_safe
                                       else 'check_report_only'),
                                 detail=_json.dumps(
                                     findings, default=str)[:4000],

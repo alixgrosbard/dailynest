@@ -38,6 +38,9 @@ def _db(email='alixgrosbard@gmail.com'):
 @pytest.fixture
 def grok_mode(monkeypatch):
     monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    # Pin the kid-week editor off so these SAFE_ACT tests stay about
+    # fix-only, never hide.
+    monkeypatch.setenv('ONESHOT_KID_WEEK_EDITOR', '0')
 
 
 def test_flag_default_on(monkeypatch):
