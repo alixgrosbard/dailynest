@@ -19965,6 +19965,16 @@ class DigestSender:
         t_distinct, p_distinct = _distinct(today_words), _distinct(past_words)
         if t_distinct and p_distinct and not (t_distinct & p_distinct):
             return False
+        # Yesterday's "first day" / "week begins" is not today's session
+        # of the same camp. Alix 2026-08-25: Future Stars Basketball Camp
+        # today was dropped because yesterday stored "… first day". Meg:
+        # Swim Team Party dropped by "Saltaire Camp Week 8 begins".
+        # Missing today is worse than a possible duplicate.
+        _SERIES_OPENER = {
+            'first', 'begins', 'begin', 'opening', 'starts', 'start',
+        }
+        if (p_distinct - t_distinct) & _SERIES_OPENER:
+            return False
         return True
 
     def _v2_hero_overlaps_shadowed_title(self, hero_text: str) -> bool:

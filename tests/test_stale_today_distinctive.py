@@ -49,3 +49,25 @@ def test_generic_placeholder_still_shadowed():
     today = _ev("Doctor Appointment", 'Jack')
     past = {'title': "Doctor Appointment", 'child_name': 'Jack'}
     assert s._v2_today_event_is_stale(today, past) is True
+
+
+def test_camp_first_day_does_not_shadow_todays_session():
+    """Alix 2026-08-25: yesterday's Future Stars first-day row ate
+    today's camp session. Same camp, new day — keep it."""
+    s = _s()
+    today = _ev('Future Stars: Basketball Camp', 'Jack')
+    past = {'title': 'Future Stars: Basketball Camp first day',
+            'child_name': 'Jack'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_camp_week_begins_does_not_shadow_todays_named_session():
+    """Meg 2026-08-25: 'Saltaire Camp Week 8 begins' ate today's
+    Swim Team Party and Wild Animal Rescue."""
+    s = _s()
+    past = {'title': 'Saltaire Camp Week 8 begins — Louie',
+            'child_name': 'Louie'}
+    assert s._v2_today_event_is_stale(
+        _ev('Saltaire Camp: Swim Team Party', 'Louie'), past) is False
+    assert s._v2_today_event_is_stale(
+        _ev('Saltaire Camp: Wild Animal Rescue Visit', 'Louie'), past) is False
