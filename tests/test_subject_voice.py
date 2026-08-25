@@ -114,9 +114,15 @@ def test_closure_no_camp():
                          date=FRI)]) == 'No camp Friday'
 
 
-def test_closure_school_closed():
+def test_closure_school_closed_unpublished_does_not_lead():
+    # Newsletter / parser "school closed" is not enough to claim it.
     assert _voice([_item(kind='schedule_change', text='School closed Monday',
-                         date=TODAY)]) == 'School closed today'
+                         date=TODAY)]) is None
+
+
+def test_published_school_closed_may_lead():
+    assert _voice([_item(text='Yom Kippur - school closed', date=TODAY,
+                         _school_calendar=True)]) == 'School closed today'
 
 
 def test_appointment_with_kid():
