@@ -772,6 +772,28 @@ def test_attach_source_matches_paraphrased_subject():
     assert out['events'][0]['gmail_id'] == 'g-funday'
 
 
+def test_conservation_dated_confirmation_blob_stays_out():
+    """Dated leftover mail is not homework. A dated form / RSVP still is."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Sign Up Confirmation',
+             'deadline': '2026-08-24', 'child_name': 'Braden'},
+            {'task': 'Sign camp gratuity form',
+             'deadline': '2026-08-24', 'child_name': 'Jack'},
+            {'task': "RSVP to Mason's after-school soccer",
+             'deadline': '2026-08-26', 'child_name': 'Mason'},
+        ],
+        open_events=[],
+        as_of='2026-08-24',
+        children=[{'name': 'Braden'}, {'name': 'Jack'}, {'name': 'Mason'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert 'Sign camp gratuity form' in tasks
+    assert any('after-school soccer' in t for t in tasks)
+    assert not any('confirmation' in t.lower() for t in tasks)
+
+
 def test_conservation_skips_photo_and_donation_catalog():
     out = oneshot_digest.conserve_open_items(
         {'events': [], 'action_items': []},
@@ -964,6 +986,33 @@ def test_conservation_keeps_named_rec_soccer_drops_spots_fill_and_vote():
     assert 'best of georgia' not in joined
     assert not any('ufa' in t.lower() or 'unitedfa' in t.lower()
                    for t in tasks)
+
+
+def test_conservation_drops_dated_signup_confirmation_keeps_form_and_rsvp():
+    """Dated leftover mail is not homework. A form / named-kid RSVP is."""
+    kids = [{'name': 'Kid'}]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Sign Up Confirmation', 'deadline': '2026-08-25',
+             'child_name': 'Family'},
+            {'task': 'Sign camp gratuity form', 'deadline': '2026-08-26',
+             'child_name': 'Kid'},
+            {'task': "RSVP for Kid's playdate", 'deadline': None,
+             'child_name': 'Kid'},
+        ],
+        open_events=[],
+        as_of='2026-08-25',
+        children=kids,
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    stored = [(a.get('_store_title') or a.get('task') or '')
+              for a in out['action_items']]
+    blob = ' '.join(stored + tasks).lower()
+    assert any('gratuity' in t.lower() for t in stored)
+    assert any('rsvp' in t.lower() and 'kid' in t.lower() for t in stored)
+    assert 'sign up confirmation' not in blob
+    assert 'signup confirmation' not in blob
 
 
 # ---------------------------------------------------------------- persist / shadow

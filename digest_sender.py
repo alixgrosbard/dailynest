@@ -6261,7 +6261,8 @@ class DigestSender:
                         self, '_v2_voice_computed', False):
                     voice, _ph = self._v2_compose_voice(parsed_data)
                 if voice:
-                    return voice
+                    return self._sourced_or_neutral_subject(
+                        voice, parsed_data)
             except Exception as _sve:
                 print(f"[subject voice] failed, using lead lever: {_sve}")
 
@@ -6270,7 +6271,8 @@ class DigestSender:
             try:
                 lead = self._v2_subject_lead(parsed_data)
                 if lead:
-                    return lead
+                    return self._sourced_or_neutral_subject(
+                        lead, parsed_data)
             except Exception as _sle:
                 print(f"[subject lead] failed, using legacy subject: {_sle}")
 
@@ -6878,6 +6880,28 @@ class DigestSender:
         self._kid_stop_tokens_cache = tokens
         return tokens
 
+    def _sourced_or_neutral_subject(self, subject, parsed_data=None):
+        """Hard claims (closed / first-day-today / canceled) need a source.
+        Unsure → Your Tuesday briefing: 3 things. Fail-open to the original."""
+        try:
+            from subject_voice import (
+                should_use_neutral_subject, neutral_briefing_subject,
+                claim_item_for_subject)
+            item = getattr(self, '_v2_voice_lead_item', None)
+            if item is None and parsed_data is not None:
+                try:
+                    item = claim_item_for_subject(
+                        subject,
+                        self._v2_subject_voice_candidates(parsed_data))
+                except Exception:
+                    item = None
+            if should_use_neutral_subject(subject, item):
+                n = int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+                return neutral_briefing_subject(self._v2_now_local(), n)
+        except Exception:
+            pass
+        return subject
+
     def _v2_compose_voice(self, parsed_data: Dict):
         """Compute the assistant-voice subject + preheader companion.
 
@@ -6899,6 +6923,17 @@ class DigestSender:
             if subject and 'all clear' in subject.lower():
                 print('[subject-voice] dropped banned all-clear headline')
                 subject = None
+            if subject:
+                try:
+                    lead_item = _sv.claim_item_for_subject(
+                        subject, candidates)
+                    self._v2_voice_lead_item = lead_item
+                    if _sv.should_use_neutral_subject(subject, lead_item):
+                        n = int(getattr(
+                            self, '_v2_rendered_op_row_count', 0) or 0)
+                        subject = _sv.neutral_briefing_subject(now_local, n)
+                except Exception:
+                    pass
             if not subject:
                 return (None, None)
             # Preheader companion: the next survivors, excluding the one whose

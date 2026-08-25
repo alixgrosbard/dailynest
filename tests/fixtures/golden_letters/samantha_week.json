@@ -1,0 +1,15 @@
+{
+  "id": "samantha_week",
+  "as_of": "2026-08-25",
+  "children": [{"name": "Kid"}],
+  "open_actions": [
+    {"task": "Sign Up Confirmation", "deadline": "2026-08-26", "child_name": "Family"},
+    {"task": "Registration Confirmation", "deadline": "2026-08-27", "child_name": "Family"},
+    {"task": "Sign up before spots fill for recreational soccer", "deadline": "2026-09-01", "child_name": "Family"},
+    {"task": "RSVP for Kid's class picnic", "deadline": "2026-08-28", "child_name": "Kid"},
+    {"task": "Sign camp gratuity form", "deadline": "2026-08-29", "child_name": "Kid"}
+  ],
+  "open_events": [],
+  "must_keep": ["RSVP for Kid", "Sign camp gratuity form"],
+  "must_drop": ["Sign Up Confirmation", "Registration Confirmation", "spots fill"]
+}

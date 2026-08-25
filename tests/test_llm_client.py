@@ -82,6 +82,23 @@ def test_on_make_client_points_at_xai(monkeypatch):
     assert isinstance(client, llm_client._RemapClient)
 
 
+def test_make_check_client_ignores_xai_remap(monkeypatch):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_API_KEY', 'xai-test-key')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-ant-test')
+    captured = {}
+
+    def _anthropic(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    with patch('anthropic.Anthropic', side_effect=_anthropic):
+        client = llm_client.make_check_client(timeout=11)
+    assert captured['api_key'] == 'sk-ant-test'
+    assert 'base_url' not in captured
+    assert not isinstance(client, llm_client._RemapClient)
+
+
 def test_remap_drops_temperature_for_grok(monkeypatch):
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
     inner = MagicMock()

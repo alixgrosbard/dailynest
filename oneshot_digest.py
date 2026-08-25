@@ -214,6 +214,12 @@ LIVE_ALLOWLIST = frozenset({
     'meg.murphy07@gmail.com',
 })
 
+# Claude checks Grok. Default OFF. Founder first; env may only narrow.
+# Widen this frozenset after three clean friendly mornings — not before.
+CLAUDE_CHECK_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
 # Named shadow accounts. 2.0 copies go to the founder ONLY.
 # Founder is on this list as a shadow test (live engine stays off).
 # Founder wrote "samantharappaport"; the account is samanthasrappaport.
@@ -2715,10 +2721,11 @@ def check_rubric_enabled():
 
 
 def model_check_enabled():
-    """Second-model look over the briefing. Off when 2.0 talks to Grok:
+    """Same-vendor look over the briefing. Off when 2.0 talks to Grok:
     Grok does not grade Grok (that hid real kid rows). Deterministic
-    floors still run. SUNSET: restore a non-Grok checker, or keep off
-    once the floors are the checker.
+    floors still run. Claude Check is a separate path
+    (`claude_check_for`). SUNSET: retire this once Claude Check is the
+    only checker, or keep off once the floors are the checker.
     """
     try:
         from llm_client import oneshot_xai_enabled
@@ -2727,6 +2734,30 @@ def model_check_enabled():
     except Exception:
         pass
     return True
+
+
+def claude_check_enabled():
+    """ONESHOT_CLAUDE_CHECK (default OFF). Claude grades the Grok
+    letter and may hide recoverably. Read at call time. Rollback = unset.
+    SUNSET: retire when Check is the only path, or keep as a never-check
+    kill switch."""
+    return (os.environ.get('ONESHOT_CLAUDE_CHECK') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def claude_check_model():
+    raw = (os.environ.get('ONESHOT_CLAUDE_CHECK_MODEL') or '').strip()
+    return raw or 'claude-sonnet-4-6'
+
+
+def claude_check_for(email):
+    """True when this family gets the Claude checker. Flag OFF → nobody.
+    Env ONESHOT_CLAUDE_CHECK_ACCOUNTS may only narrow the frozenset."""
+    if not claude_check_enabled():
+        return False
+    allowed = _narrow_allowlist(
+        CLAUDE_CHECK_ALLOWLIST, 'ONESHOT_CLAUDE_CHECK_ACCOUNTS')
+    return _norm_email(email) in allowed
 
 
 def failclosed_alerts_enabled():
@@ -4199,7 +4230,7 @@ def apply_check_actions(parsed, flags):
             row['_check_hidden'] = flag.get('reason') or 'duplicate'
             flag['_resolved'] = True
         elif action == 'hide':
-            if _is_store_floor(row):
+            if _is_store_floor(row) and not flag.get('store_ok'):
                 print('[check-rubric] hide skipped — store floor')
                 flag['_resolved'] = True
                 continue
@@ -4330,7 +4361,10 @@ _OPEN_HOMEWORK_RE = re.compile(
     r'past[- ]due .{0,50}(?:bill|invoice)|'
     r'overdue .{0,50}(?:bill|invoice)|'
     r'update .{0,60}(?:bill|insurance)|'
-    r'confirm .{0,40}(?:attend|rsvp|coming)'
+    r'confirm .{0,40}(?:attend|rsvp|coming)|'
+    # Snack duty is homework (Erin 2026-08-23). Confirmation wrappers
+    # are rejected before this regex, so leftover mail stays out.
+    r'\bsnack\b'
     r')',
     re.I,
 )
@@ -4351,9 +4385,19 @@ def _looks_like_open_homework(task, children=None, child_name=None):
     medical portal, or therapy slot. A leftover vote / volunteer
     dump is not homework. A still-true named-kid line (Sign Kinsley
     up for lessons) is. A kid-pill row with real to-do wording is
-    too — 1.0 often leaves the name off the headline."""
+    too — 1.0 often leaves the name off the headline.
+
+    Wrapper titles, catalog leftovers, and confirmation blobs are
+    never homework — dated or not. One product rule, not five peelers.
+    """
     t = (task or '').strip()
-    if not t or _conserve_is_catalog_noise(t, children=children):
+    if not t:
+        return False
+    if _is_confirmation_blob_title(t) or _is_blob_title(t):
+        return False
+    if _looks_like_signup_leftover(t):
+        return False
+    if _conserve_is_catalog_noise(t, children=children):
         return False
     if _OPEN_HOMEWORK_RE.search(t):
         return True
@@ -4371,7 +4415,11 @@ def _action_in_conserve_horizon(deadline, as_of, days, task=None,
     acknowledgment due Aug 20 on Aug 23. Older than that window is
     out. Leftover votes stay out even with a date. Undated rows stay
     only when they look like open homework (a missing RSVP is a
-    cardinal sin; a leftover camp-week dump is not)."""
+    cardinal sin; a leftover camp-week dump is not).
+
+    Dated is not enough. A dated "Sign Up Confirmation" is leftover
+    mail, not homework. The same real-homework rule covers both.
+    """
     day = _parse_iso_day(deadline)
     if day is None:
         return _looks_like_open_homework(
@@ -4379,14 +4427,13 @@ def _action_in_conserve_horizon(deadline, as_of, days, task=None,
     start = _parse_iso_day(as_of) or datetime.now().date()
     window = int(days)
     if start <= day <= start + timedelta(days=window):
-        return True
+        return _looks_like_open_homework(
+            task, children=children, child_name=child_name)
     # A few days late is still the parent's to-do if it is paperwork.
     # A leftover vote, or a kickoff register from last month, is not.
     if day < start and (start - day).days <= window:
-        t = (task or '').strip()
-        if not t or _conserve_is_catalog_noise(t, children=children):
-            return False
-        return bool(_OPEN_HOMEWORK_RE.search(t))
+        return _looks_like_open_homework(
+            task, children=children, child_name=child_name)
     return False
 
 
@@ -4482,9 +4529,17 @@ def _is_leftover_catalog_title(task, children=None):
 def _conserve_is_catalog_noise(task, children=None):
     """Conservation is a net for homework, not a dump of the junk
     tables. Photos, donation asks, and optional FYIs are not a missed
-    to-do — the model dropped them on purpose. Oneshot-only."""
+    to-do — the model dropped them on purpose. Oneshot-only.
+
+    Confirmation wrappers and leftover signup chrome are not homework
+    either, even with a date (Erin: Sign Up Confirmation).
+    """
     t = (task or '').strip().lower()
     if not t:
+        return True
+    if _is_confirmation_blob_title(task) or _is_blob_title(task):
+        return True
+    if _looks_like_signup_leftover(task):
         return True
     # Camp albums and tagged-photo portals are leftover. A yearbook
     # or school-picture submit is homework (Eloise 2026-08-23).
@@ -4707,8 +4762,11 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
                        children=None, flags=None):
     """Dumb net for homework. Open to-dos with a deadline in the next
-    14 days cannot vanish because today's call forgot them. Undated
-    store rows only come back when they look like open homework
+    14 days cannot vanish because today's call forgot them — but only
+    when they look like real homework: a dated, named-kid form / RSVP /
+    class, or a clearly open ask (sign / pay / bring / RSVP / reply).
+    Wrapper titles, catalog leftovers, and confirmation blobs stay out.
+    Undated store rows only come back when they look like open homework
     (RSVP, form, reply) — a leftover camp-week dump is not a miss.
     Stored events are Remember candidates the model already judged —
     not re-injected (event_horizon_days default 0), except enrolled
@@ -5428,11 +5486,49 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = attach_source_from_store(parsed, open_events, open_actions)
 
         hide_flags = []
-        if check and client is not None and model_check_enabled():
+        check_client = None
+        check_model = None
+        used_claude_check = False
+        want_claude = claude_check_for(user_email)
+        if want_claude and (check or first_double_check):
+            try:
+                from llm_client import make_check_client
+                check_client = make_check_client(timeout=180.0)
+                check_model = claude_check_model()
+            except Exception as _cc_e:
+                print(f'[oneshot-check-claude] client skipped '
+                      f'(fail-open): {_cc_e}')
+                check_client = None
+
+        if check and check_client is not None:
+            try:
+                hide_flags = run_check(
+                    parsed, children, today_iso, check_client, check_model,
+                    user_id=user_id,
+                    caller=f'{caller_prefix}.check_claude',
+                    force_rubric=True)
+                used_claude_check = True
+                parsed['_check_vendor'] = 'claude'
+                if hide_flags:
+                    _counts = {}
+                    for _f in hide_flags:
+                        _c = (_f.get('cls') or _f.get('reason')
+                              or 'unclassified')
+                        _counts[_c] = _counts.get(_c, 0) + 1
+                    print(f'[oneshot-check-claude] uid={user_id} '
+                          f'findings={_counts} acting={len(hide_flags)}')
+            except Exception as _cr_e:
+                print(f'[oneshot-check-claude] skipped (fail-open): '
+                      f'{_cr_e}')
+                hide_flags = []
+                used_claude_check = False
+
+        if check and not used_claude_check and client is not None \
+                and model_check_enabled():
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
                 caller=f'{caller_prefix}.check')
-        elif check and not model_check_enabled():
+        elif check and not used_claude_check and not model_check_enabled():
             _safe = check_safe_act_enabled()
             _report = check_report_only_enabled()
             if (_safe or _report) and client is not None:
@@ -5480,10 +5576,14 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             else:
                 print('[oneshot] model-check skipped '
                       '(Grok does not grade Grok)')
-        if (first_double_check and client is not None
-                and model_check_enabled()):
+        dc_client, dc_model = None, None
+        if check_client is not None:
+            dc_client, dc_model = check_client, check_model
+        elif client is not None and model_check_enabled():
+            dc_client, dc_model = client, model
+        if first_double_check and dc_client is not None:
             extra = run_first_send_double_check(
-                db, parsed, children, today_iso, client, model,
+                db, parsed, children, today_iso, dc_client, dc_model,
                 user_id=user_id, user_email=user_email)
             if extra:
                 hide_flags = list(hide_flags or []) + extra
@@ -6529,12 +6629,28 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         parsed = recover_published_school_days(parsed, children, today_iso)
 
         hide_flags = []
-        if check and chunks and model_check_enabled():
+        deep_check_client, deep_check_model = client, model
+        if check and chunks and claude_check_for(user_email):
+            try:
+                from llm_client import make_check_client
+                deep_check_client = make_check_client(timeout=180.0)
+                deep_check_model = claude_check_model()
+                parsed['_check_vendor'] = 'claude'
+            except Exception as _cc_e:
+                print(f'[oneshot-check-claude] deep client skipped '
+                      f'(fail-open): {_cc_e}')
+                deep_check_client, deep_check_model = client, model
+        if check and chunks and (
+                claude_check_for(user_email)
+                or model_check_enabled()):
             hide_flags = run_check(
-                parsed, children, today_iso, client, model, user_id=user_id,
-                caller='oneshot_digest.deep_check')
+                parsed, children, today_iso, deep_check_client,
+                deep_check_model, user_id=user_id,
+                caller='oneshot_digest.deep_check',
+                force_rubric=bool(parsed.get('_check_vendor') == 'claude'))
             extra = run_lookback_double_check(
-                parsed, children, today_iso, client, model,
+                parsed, children, today_iso, deep_check_client,
+                deep_check_model,
                 user_id=user_id, user_email=user_email)
             if extra:
                 hide_flags = list(hide_flags or []) + extra

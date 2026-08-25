@@ -906,6 +906,93 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     return None
 
 
+def looks_like_canceled_lead(text: str) -> bool:
+    return bool(re.search(
+        r'\b(canceled|cancelled|called off)\b', text or '', re.I))
+
+
+def looks_like_first_day_today_claim(text: str) -> bool:
+    return bool(re.search(
+        r'first day .{0,40}\btoday\b|\btoday\b.{0,20}first day',
+        text or '', re.I))
+
+
+def claim_item_for_subject(text: str,
+                           candidates: Optional[List[Dict]] = None
+                           ) -> Optional[Dict]:
+    """The candidate that makes a hard claim honest, or None.
+
+    A published closed day, a dated first-day row, or a canceled row
+    with a date / source email can keep the claim. A snack sitting
+    next to an unsourced 'canceled today' does not. Unsure → None,
+    and the caller uses the neutral briefing subject.
+    """
+    if not should_use_neutral_subject(text):
+        return None
+    for it in candidates or []:
+        if isinstance(it, dict) and not should_use_neutral_subject(text, it):
+            return it
+    return None
+
+
+def should_use_neutral_subject(text: str, item: Optional[Dict] = None) -> bool:
+    """True when the subject asserts closed / first-day-today / canceled
+    without a source. The caller then uses `neutral_briefing_subject`.
+
+    School-closed needs the published calendar. First-day-today that is
+    really "before first day" (Charles 2026-08-24) is a lie. Canceled
+    needs a dated row or the source email. Unsure → do not claim.
+    """
+    t = (text or '').strip()
+    if not t:
+        return False
+    if looks_like_school_closure(t) and not is_hard_school_closure(item):
+        return True
+    if looks_like_first_day_today_claim(t):
+        if not isinstance(item, dict):
+            return True
+        raw = (item.get('text') or item.get('title') or '')
+        m = _FIRST_DAY_RE.search(raw or '')
+        if not m:
+            return True
+        if _first_day_is_relative(raw, m.start()):
+            return True
+        date = (item.get('date') or item.get('deadline') or '')[:10]
+        if not date:
+            # Composed "first day ... today" with no dated row is a lie.
+            return True
+    if looks_like_canceled_lead(t):
+        if not isinstance(item, dict):
+            return True
+        raw = (item.get('text') or item.get('title') or '')
+        if not looks_like_canceled_lead(raw):
+            return True
+        has_date = bool((item.get('date') or item.get('deadline') or '')[:10])
+        has_src = bool(item.get('gmail_id') or item.get('source_email_id'))
+        if not has_date and not has_src:
+            return True
+    return False
+
+
+item_that_sources_subject = claim_item_for_subject
+
+
+def neutral_briefing_subject(now_local, n_things: int = 0) -> str:
+    """When a hard claim has no source: Your Tuesday briefing: 3 things."""
+    try:
+        weekday = now_local.strftime('%A')
+    except Exception:
+        weekday = 'daily'
+    try:
+        n = int(n_things or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return f'Your {weekday} briefing'
+    thing = 'thing' if n == 1 else 'things'
+    return f'Your {weekday} briefing: {n} {thing}'
+
+
 def compose_preheader_companion(next_items: List[Dict],
                                 max_len: int = 120) -> Optional[str]:
     """"Also: {next item}, {next item}" from the next 1-2 rendered survivors.

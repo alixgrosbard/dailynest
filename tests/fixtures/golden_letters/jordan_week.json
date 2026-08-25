@@ -1,0 +1,14 @@
+{
+  "id": "jordan_week",
+  "as_of": "2026-08-25",
+  "children": [{"name": "Mason"}, {"name": "Spencer"}],
+  "open_actions": [
+    {"task": "RSVP for Mason's after-school pickup", "deadline": "2026-08-26", "child_name": "Mason"},
+    {"task": "Sign Mason's permission slip", "deadline": null, "child_name": "Mason"},
+    {"task": "Sign Up Confirmation", "deadline": "2026-08-25", "child_name": "Family"},
+    {"task": "If interested, leftover camp spots still filling", "deadline": "2026-08-30", "child_name": "Family"}
+  ],
+  "open_events": [],
+  "must_keep": ["RSVP for Mason", "permission slip"],
+  "must_drop": ["Sign Up Confirmation", "If interested"]
+}

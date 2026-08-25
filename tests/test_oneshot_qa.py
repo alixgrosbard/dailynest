@@ -108,6 +108,31 @@ def test_clean_morning_nothing_needs_you():
     assert '<html' in html
 
 
+def test_cleanliness_one_number_no_junk_word():
+    rows = [
+        _row(name='Alix', status='sent', dirty=False),
+        _row(name='Betty', status='sent', dirty=True),
+    ]
+    line = oneshot_qa.cleanliness_line(rows)
+    assert line == (
+        '1 of 2 letters clean. Still leftover in Today: Betty.')
+    _subject, text, _html, n = oneshot_qa.assemble_report(
+        rows, 'Tuesday Aug 25', engine_on=True)
+    assert n == 0
+    assert '1 of 2 letters clean' in text
+    assert 'Betty' in text
+    assert 'junk' not in text.lower()
+
+
+def test_letter_is_dirty_from_sent_html():
+    assert oneshot_qa.letter_is_dirty(
+        'Sign Up Confirmation', '<p>Bring snack</p>') is True
+    assert oneshot_qa.letter_is_dirty(
+        'Your Tuesday briefing', '<p>School closed today</p>') is True
+    assert oneshot_qa.letter_is_dirty(
+        'Bring snack for 8U', '<p>Halftime snack</p>') is False
+
+
 def test_broken_hold_is_retrying_not_a_tap():
     rows = [
         _row(name='Alix', status='sent'),
