@@ -211,8 +211,9 @@ def test_today_single_event_no_count():
 
 def test_today_deadline_does_not_lead_events_only():
     # Founder rule (2026-06-13): the subject leads with EVENTS ONLY.
-    # A day of nothing-but-to-dos (even a high-urgency today deadline) does
-    # NOT promote a to-do into the lead — it falls to the empty-day voice.
+    # A day of nothing-but-to-dos does NOT promote a to-do into the lead.
+    # Allison 2026-08-25: "Your day's clear" over a Today to-do is a lie.
+    # Neutral briefing names the count, not the task.
     s = _sender(FOUNDER)
     parsed = {
         'events': [],
@@ -226,7 +227,8 @@ def test_today_deadline_does_not_lead_events_only():
     }
     subj = _subj(s, parsed)
     assert 'Camp forms' not in subj
-    assert subj == "Your day's clear"
+    assert "day's clear" not in subj.lower()
+    assert 'briefing' in subj.lower()
 
 
 # --------------------------------------------------------------------------- #

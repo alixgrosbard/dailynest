@@ -42,6 +42,7 @@ def test_rule12_org_on_title_only_when_that_org_runs_the_thing():
     assert 'An org goes on a title only when it RUNS it' in prompt
     assert ("a relayed town/utility notice or another school's row "
             'gets no prefix') in prompt
+    assert 'never stamp one enrolled camp onto a different school' in prompt
 
 
 # ---- check: civic class examples match the class name -----------------------

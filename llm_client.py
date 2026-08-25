@@ -127,3 +127,19 @@ def make_client(timeout=120.0, api_key=None, **kwargs):
         kw['api_key'] = api_key
     kw.update(kwargs)
     return anthropic.Anthropic(**kw)
+
+
+def make_check_client(timeout=180.0, api_key=None, **kwargs):
+    """Stock Anthropic for the letter checker. Never the xAI remap.
+
+    Grok writes. Claude checks. Grok must not grade Grok. A missing
+    ANTHROPIC_API_KEY raises so the caller can fail open and still send.
+    """
+    import anthropic
+    key = (api_key or os.environ.get('ANTHROPIC_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError(
+            'ONESHOT_CLAUDE_CHECK needs ANTHROPIC_API_KEY')
+    kw = {'timeout': timeout, 'api_key': key}
+    kw.update(kwargs)
+    return anthropic.Anthropic(**kw)

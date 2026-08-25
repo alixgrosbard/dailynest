@@ -43,7 +43,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import contextlib
 
 from database import Database
-from digest_qa_checks import CLIP_HTML_WARN_BYTES
+# Incident-era clip line this flag was measured against (2026-08-02).
+# Live CLIP_HTML_WARN_BYTES later tightened to 74,200; this file's
+# high-volume tests pin 78,000 so they still measure "same rows, fewer
+# bytes" instead of tracking every later Gmail-math change.
+INCIDENT_CLIP_WARN_BYTES = 78_000
 from digest_sender import (
     DigestSender, _dn_link_css_rules, _dn_style_attr, _DN_LINK_CLASSES,
     _DN_LINK_STYLES,
@@ -307,7 +311,7 @@ def test_high_volume_household_over_clip_threshold_with_flag_off():
         with _incident_era_budget():
             html = s._generate_html_v2(_high_volume_parsed(s), email_count=45)
         size = len(html.encode('utf-8'))
-        assert size > CLIP_HTML_WARN_BYTES, (
+        assert size > INCIDENT_CLIP_WARN_BYTES, (
             f'fixture too small to reproduce the clip incident ({size} '
             f'bytes) — widen it')
         assert size < 95000, (
@@ -344,10 +348,10 @@ def test_high_volume_household_clears_clip_threshold_with_flag_on():
               f'saved={size_off - size_on} '
               f'({(size_off - size_on) / size_off:.1%})')
 
-        assert size_off > CLIP_HTML_WARN_BYTES, 'precondition: OFF must clip'
-        assert size_on < CLIP_HTML_WARN_BYTES, (
+        assert size_off > INCIDENT_CLIP_WARN_BYTES, 'precondition: OFF must clip'
+        assert size_on < INCIDENT_CLIP_WARN_BYTES, (
             f'ON is still {size_on} bytes -- did not clear the '
-            f'{CLIP_HTML_WARN_BYTES}-byte clip-safety margin')
+            f'{INCIDENT_CLIP_WARN_BYTES}-byte clip-safety margin')
 
         # Zero information loss: the two renders show the exact same text,
         # including whatever a pre-existing (flag-unrelated) section cap

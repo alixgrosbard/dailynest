@@ -332,6 +332,12 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
             title = salvage_confused_title(title)
             if not title or not reads_clean(title):
                 continue
+            try:
+                from subject_voice import should_use_neutral_subject
+                if should_use_neutral_subject(title, it):
+                    continue
+            except Exception:
+                pass
             if date_fn:
                 date = date_fn(it)
             else:

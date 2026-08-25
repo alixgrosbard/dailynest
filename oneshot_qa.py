@@ -36,6 +36,15 @@ _BROKEN_TEXT = (
     'broken email', 'swallowed', 'past the hard-fit',
 )
 
+# One-number letter scoreboard. Grade the sent HTML / subject, never
+# Gmail plaintext. Do not grow this into a hide list — it only COUNTS.
+_LETTER_DIRT_RE = re.compile(
+    r'sign[- ]?up confirmation|signup confirmation|'
+    r'registration confirmation|'
+    r'school closed today|no school today',
+    re.I,
+)
+
 _NICKNAMES = {
     'alixgrosbard@gmail.com': 'Alix',
     'jpkafenbaum@gmail.com': 'Jordan',
@@ -58,6 +67,28 @@ def oneshot_qa_report_enabled():
     ONESHOT_QA_REPORT_ENABLED=1/true/yes/on."""
     v = (os.environ.get('ONESHOT_QA_REPORT_ENABLED') or '').strip().lower()
     return v in ('1', 'true', 'yes', 'on')
+
+
+def letter_is_dirty(subject='', html=''):
+    """True when the sent letter still leads with leftover mail or a
+    closed-day lie. Counts only — never hides a row."""
+    blob = f'{subject or ""}\n{html or ""}'
+    return bool(_LETTER_DIRT_RE.search(blob))
+
+
+def cleanliness_line(rows):
+    """One number: N of M letters clean. Names leftover Today, not a pile."""
+    sent = [r for r in (rows or []) if r.get('status') == 'sent']
+    if not sent:
+        return None
+    dirty = [r for r in sent if r.get('dirty')]
+    clean = len(sent) - len(dirty)
+    if not dirty:
+        return f'{clean} of {len(sent)} letters clean.'
+    names = ', '.join(r.get('name') or r.get('email') or 'someone'
+                      for r in dirty)
+    return (f'{clean} of {len(sent)} letters clean. '
+            f'Still leftover in Today: {names}.')
 
 
 def _norm_email(email):
@@ -235,6 +266,10 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
     if sent:
         row['status'] = 'sent'
         row['subject'] = (sent.get('subject') or '').strip()
+        html = (sent.get('digest_content') or sent.get('html')
+                or sent.get('body') or '')
+        row['html'] = html
+        row['dirty'] = letter_is_dirty(row['subject'], html)
         return row
 
     hold = None
@@ -365,6 +400,9 @@ def assemble_report(rows, today_label, engine_on=True):
                 f"{'' if hid_total == 1 else 's'} on its own"
                 f' ({bits}). You do not need to look at those.'
             )
+    clean_line = cleanliness_line(rows)
+    if clean_line:
+        lines.append(clean_line)
     lines.append('')
     if retrying:
         lines.append(f'RETRYING ({len(retrying)}):')

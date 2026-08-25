@@ -171,8 +171,9 @@ def is_named_kid_item(item, roster_names, children=None):
     return oneshot_digest._title_names_roster_kid(title, kids)
 
 
-def _is_skippable_title(title, children=None):
-    if oneshot_digest._conserve_is_catalog_noise(title, children=children):
+def _is_skippable_title(title, children=None, as_of=None):
+    if oneshot_digest._conserve_is_catalog_noise(
+            title, children=children, as_of=as_of):
         return True
     try:
         if oneshot_digest._CONGREGATION_ADULT_RE.search(title or ''):
@@ -202,7 +203,8 @@ def _collapse_duplicate_misses(missed):
     return kept
 
 
-def _undated_homework_is_a_miss(task, children=None, child_name=None):
+def _undated_homework_is_a_miss(task, children=None, child_name=None,
+                                as_of=None):
     """Allison Hamilton 2026-08-23: every still-true 1.0 to-do was
     undated. Skipping all undated rows let 2.0 drop both Awana forms,
     cafeteria, portraits, the leotard, and the PTO reply and still
@@ -210,7 +212,8 @@ def _undated_homework_is_a_miss(task, children=None, child_name=None):
     "share the schedule / coordinate therapy" leftovers stay not-a-miss
     (Josh 2026-08-21)."""
     t = (task or '').strip()
-    if not t or oneshot_digest._conserve_is_catalog_noise(t, children=children):
+    if not t or oneshot_digest._conserve_is_catalog_noise(
+            t, children=children, as_of=as_of):
         return False
     low = t.lower()
     if 'share ' in low or 'coordinat' in low:
@@ -220,7 +223,7 @@ def _undated_homework_is_a_miss(task, children=None, child_name=None):
     if oneshot_digest._OPEN_HOMEWORK_RE.search(t):
         return True
     return oneshot_digest._looks_like_open_homework(
-        t, children=children, child_name=child_name)
+        t, children=children, child_name=child_name, as_of=as_of)
 
 
 def _in_event_horizon(day, as_of):
@@ -349,7 +352,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('action_items', _in_action_horizon)):
         claimed_ids = set()
         for title in (compared.get(kind) or {}).get('only_in_pipeline') or []:
-            if _is_skippable_title(title, children=children):
+            if _is_skippable_title(title, children=children, as_of=as_of):
                 continue
             conserved_kind = 'action' if kind == 'action_items' else 'event'
             if any(
@@ -392,7 +395,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             if kind == 'action_items' and not day:
                 if not _undated_homework_is_a_miss(
                         title, children=children,
-                        child_name=_item_child(item)):
+                        child_name=_item_child(item), as_of=as_of):
                     continue
             claimed_ids.add(id(item))
             missed.append({
@@ -424,7 +427,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('events', _in_event_horizon),
             ('action_items', _in_action_horizon)):
         for title in (compared.get(kind) or {}).get('only_in_oneshot') or []:
-            if _is_skippable_title(title, children=children):
+            if _is_skippable_title(title, children=children, as_of=as_of):
                 continue
             item = _oneshot_item_for_title(kind, title)
             if not is_named_kid_item(item, roster, children=children):
@@ -450,7 +453,8 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         for item in rows:
             if not is_named_kid_item(item, roster, children=children):
                 continue
-            if _is_skippable_title(_item_title(item), children=children):
+            if _is_skippable_title(
+                    _item_title(item), children=children, as_of=as_of):
                 continue
             if kind == 'events' and not horizon_fn(_item_date(item), as_of):
                 continue
@@ -945,7 +949,7 @@ def pipeline_window_parsed(db, user_id, as_of=None, days=14):
 
 
 def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
-                          children=None):
+                          children=None, as_of=None):
     """If 2.0 dropped a still-true saved kid line, copy it back in.
 
     One pass. Does not invent. Does not touch a crashed letter.
@@ -997,7 +1001,8 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
 
     for miss in missed:
         title = (miss.get('title') or '').strip()
-        if not title or _is_skippable_title(title, children=children):
+        if not title or _is_skippable_title(
+                title, children=children, as_of=as_of):
             continue
         kind = (miss.get('kind') or 'event').strip().lower()
         if kind == 'action':
@@ -1114,7 +1119,7 @@ def copy_back_store_misses(parsed, open_events=None, open_actions=None,
     if not missed:
         return parsed
     repaired, added = repair_cutover_misses(
-        parsed, pipe, missed, children=children)
+        parsed, pipe, missed, children=children, as_of=as_of)
     if not added:
         return parsed
     print('[oneshot] copied %d saved kid item%s back into the letter' % (
@@ -1147,7 +1152,7 @@ def grade_user(db, user, client=None, emails=None, persist_grade=True,
             and not (oneshot_result or {}).get('error')):
         oneshot_result, added = repair_cutover_misses(
             oneshot_result, pipeline_parsed, grade['missed'],
-            children=children)
+            children=children, as_of=as_of)
         if added:
             grade = score_cutover(
                 pipeline_parsed, oneshot_result, children=children,

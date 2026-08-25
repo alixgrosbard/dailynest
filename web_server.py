@@ -42882,6 +42882,15 @@ _KNOWN_FLAGS = (
     #     Grok call. SUNSET: retire when a non-Grok checker restores the
     #     full acting path, or keep as a never-check kill switch.
     ('ONESHOT_CHECK_SAFE_ACT', 'killsw', None),
+    #   ONESHOT_CLAUDE_CHECK — Claude grades the Grok letter and may
+    #     hide recoverably (Hidden footer, one tap back). Default OFF.
+    #     Every 2.0 family (not the named morning list). Env
+    #     ONESHOT_CLAUDE_CHECK_ACCOUNTS, if set, is the only list
+    #     (narrow rollback). Writer stays Grok. Fail-open if Anthropic
+    #     is down — the letter still sends. Grok must not grade Grok.
+    #     First two letters use this same checker. SUNSET: retire when
+    #     Check is the only path, or keep as a never-check kill switch.
+    ('ONESHOT_CLAUDE_CHECK', 'bool', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and
     #     shorter bodies instead of sending nothing (Allison R, 2026-08-24,
