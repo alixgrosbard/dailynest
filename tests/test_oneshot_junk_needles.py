@@ -650,3 +650,125 @@ def test_past_season_camp_without_as_of_is_a_no_op():
         'action_items': [],
     }
     assert oneshot_digest.junk_needle_findings(parsed, FRANCES_KIDS) == []
+
+
+def test_undated_camp_sku_listings_hide_on_an_august_letter():
+    """Frances 2026-08-25: leftover catalog SKUs with no calendar day
+    in the title sat in Later. Hour-priced art camps, available-date,
+    All Week Full Day, undated Week 5, Single Day / End, undated
+    summer training camp, academy Week 10 Start. A week that names
+    its dates is not this class (past-season covers ended weeks). A
+    register that names a roster kid stays. Green School with no SKU
+    is leftover but not this class."""
+    parsed = {
+        'events': [
+            {'title': 'CGPS: 6th Grade Dean call with Brooke Waldman',
+             'date': '2026-08-25'},
+            {'title': '3 Hr AM Art Adventures Camp (UES)',
+             'date': None},
+            {'title': '2.5 Hour Art Adventures Camp - available date '
+                      '(Museum/Park)',
+             'date': None},
+            {'title': 'Manhattan Summer Training Camp at Lukes, '
+                      'Single Day / End',
+             'date': None},
+            {'title': '4 West 93rd Street Summer Camp, Week 5, '
+                      'All Week Full Day (9am-3pm)',
+             'date': None},
+            {'title': "ICN Summer Training Camp at St. Luke's "
+                      '(Manhattan)',
+             'date': None},
+            {'title': 'Elite Club House Academy Week 10 Start',
+             'date': None},
+            {'title': "Summer Chess Camp, Extended Week (Aug 31–Sep 9) "
+                      "at GBC & Luke's",
+             'date': '2026-08-31'},
+            {'title': 'Register Anthony for Bulldog Ball Club Fall '
+                      'Baseball Mini-Camp',
+             'date': '2026-08-31'},
+            {'title': 'The Green School Summer Camp (Sagaponack farm)',
+             'date': None},
+            {'title': 'Hustle Spirit Cheer Camp: Session 2',
+             'date': None},
+            {'title': 'Nike Baseball Camp: last day',
+             'date': None},
+            {'title': '3 Hr AM Art Adventures Camp (UES)',
+             'date': None, '_from_store': True},
+            {'title': 'Register for Mini Camp / Family Camp, rolling '
+                      'registration open through Sep 4',
+             'deadline': '2026-09-04', '_from_store': True},
+        ],
+        'action_items': [
+            {'task': 'RSVP to Lucie picnic', 'deadline': None},
+        ],
+    }
+    findings = oneshot_digest.junk_needle_findings(
+        parsed, FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = {f['title'] for f in findings}
+    assert any('3 Hr AM Art Adventures' in t for t in titles)
+    assert any('available date' in t for t in titles)
+    assert any('Single Day' in t for t in titles)
+    assert any('Week 5' in t and 'All Week Full Day' in t for t in titles)
+    assert any('ICN Summer Training Camp' in t and 'July' not in t
+               for t in titles)
+    assert any('Week 10 Start' in t for t in titles)
+    assert not any('Aug 31' in t and 'Sep 9' in t for t in titles)
+    assert not any('Dean call' in t for t in titles)
+    assert not any('Anthony' in t for t in titles)
+    assert not any('Green School' in t for t in titles)
+    assert not any('Hustle Spirit' in t for t in titles)
+    assert not any('Nike Baseball' in t for t in titles)
+    assert not any('rolling registration' in t for t in titles)
+    assert 'RSVP to Lucie picnic' not in titles
+    acted = oneshot_digest.apply_check_actions(parsed, findings)
+    assert acted.get('hide') >= 6
+    hidden = [
+        (r.get('title') or r.get('task'))
+        for key in ('events', 'action_items')
+        for r in parsed[key]
+        if oneshot_digest._row_marked_hidden(r)
+    ]
+    assert any('3 Hr AM' in (t or '') for t in hidden)
+    assert any('Week 10 Start' in (t or '') for t in hidden)
+    assert any(r.get('_from_store') and '3 Hr AM' in (r.get('title') or '')
+               and oneshot_digest._row_marked_hidden(r)
+               for r in parsed['events'])
+    rolling = [r for r in parsed['events']
+               if 'rolling registration' in (r.get('title') or '')]
+    assert rolling and not oneshot_digest._row_marked_hidden(rolling[0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][0])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][7])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][8])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][9])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][10])
+    assert not oneshot_digest._row_marked_hidden(parsed['events'][11])
+
+
+def test_undated_camp_sku_is_catalog_noise_for_conserve():
+    kids = FRANCES_KIDS
+    assert oneshot_digest._conserve_is_catalog_noise(
+        '3 Hr AM Art Adventures Camp (UES)', children=kids)
+    assert oneshot_digest._conserve_is_catalog_noise(
+        'Elite Club House Academy Week 10 Start', children=kids)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        'Register Anthony for Bulldog Ball Club Fall Baseball Mini-Camp',
+        children=kids)
+    assert not oneshot_digest._conserve_is_catalog_noise(
+        "Summer Chess Camp, Extended Week (Aug 31–Sep 9) at GBC & Luke's",
+        children=kids, as_of=FRANCES_AS_OF)
+
+
+def test_seed_skips_undated_camp_sku_listings():
+    parsed = {'events': [], 'coming_up': []}
+    open_events = [
+        {'title': '3 Hr AM Art Adventures Camp (UES)',
+         'child_name': 'Anthony', 'start_time': '2026-09-04'},
+        {'title': 'Register Anthony for Bulldog Ball Club Fall '
+                  'Baseball Mini-Camp',
+         'child_name': 'Anthony', 'start_time': '2026-08-31'},
+    ]
+    out = oneshot_digest.seed_coming_up_from_store(
+        parsed, open_events, children=FRANCES_KIDS, as_of=FRANCES_AS_OF)
+    titles = [r.get('title') for r in (out.get('coming_up') or [])]
+    assert not any('Art Adventures' in (t or '') for t in titles)
+    assert any('Bulldog Ball Club' in (t or '') for t in titles)

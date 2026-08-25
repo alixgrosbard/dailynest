@@ -2950,13 +2950,34 @@ def _leftover_optional_title_hit(title):
     )
 
 
+def _title_states_a_calendar_day(title):
+    """True when the title names a month-day, range, or numeric date."""
+    text = title or ''
+    return bool(_TITLED_DATE_RE.search(text)
+                or _TITLED_RANGE_RE.search(text)
+                or _parse_title_day(text))
+
+
+_CAMP_SKU_HOUR_RE = re.compile(
+    r'\b\d+(?:\.\d+)?\s*(?:hr|hours?)\b', re.I)
+_CAMP_SKU_AVAILABLE_RE = re.compile(r'\bavailable dates?\b', re.I)
+_CAMP_SKU_SINGLE_DAY_RE = re.compile(r'\bsingle day\s*/\s*end\b', re.I)
+_CAMP_SKU_ALL_WEEK_RE = re.compile(r'\ball week full day\b', re.I)
+_CAMP_WEEK_ANYWHERE_RE = re.compile(r'\bweek\s+\d{1,2}\b', re.I)
+_CAMP_WEEK_START_END_RE = re.compile(
+    r'\bweek\s+\d{1,2}\s+(?:session\s+)?(?:start|end|starts|ends)\b', re.I)
+
+
 def _leftover_camp_dump_hit(title):
     """Leftover camp-catalog dumps the model still prints as a to-do.
 
     Title only. Jess 2026-08-24: weekday Mini/Family/CIT camp rolling
     signup, and lacrosse "before divisions fill". Samantha: leftover
-    Mini/Family/CIT season-end listing. Not in JUNK_NEEDLES — that
-    list is the frozen eval set. Same kill switch as the junk floor.
+    Mini/Family/CIT season-end listing. Frances 2026-08-25: hour-priced
+    art-camp SKUs, "available date", All Week Full Day, undated Week 5
+    listings, undated summer-training-camp rows. A title that names a
+    calendar day is a real session, not a SKU — leave it (past-season
+    hide covers a week that already ended). Not in JUNK_NEEDLES.
     """
     t = (title or '').strip().lower()
     if not t:
@@ -2967,7 +2988,38 @@ def _leftover_camp_dump_hit(title):
         return 'rolling registration'
     if 'before divisions fill' in t:
         return 'before divisions fill'
+    campish = bool(_CAMP_KIND_RE.search(title or '') or 'camp' in t
+                   or 'academy' in t)
+    dated = _title_states_a_calendar_day(title)
+    if campish and not dated:
+        if _CAMP_SKU_HOUR_RE.search(t):
+            return 'hour-duration camp listing'
+        if _CAMP_SKU_AVAILABLE_RE.search(t):
+            return 'available-date camp listing'
+        if _CAMP_SKU_SINGLE_DAY_RE.search(t):
+            return 'single-day camp listing'
+        if _CAMP_SKU_ALL_WEEK_RE.search(t):
+            return 'all-week camp listing'
+        if _CAMP_WEEK_START_END_RE.search(t):
+            return 'undated camp week listing'
+        if _CAMP_WEEK_ANYWHERE_RE.search(t) and (
+                _CAMP_KIND_RE.search(title or '') or 'camp' in t):
+            return 'undated camp week listing'
+        if re.search(r'\bsummer training camp\b', t):
+            return 'undated summer training camp'
     return None
+
+
+# Catalog SKUs, not homework. May hide a store-floor copy (same as a
+# past-season week). Rolling Mini/Family dumps stay store-protected.
+_LEFTOVER_CAMP_SKU_HITS = frozenset((
+    'hour-duration camp listing',
+    'available-date camp listing',
+    'single-day camp listing',
+    'all-week camp listing',
+    'undated camp week listing',
+    'undated summer training camp',
+))
 
 
 # Title-only leftover camp/tournament signup whose own close date is
@@ -3042,11 +3094,13 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
 
     Recoverable (Hidden footer). Never hides a store-floor row UNLESS
     the title itself names a camp session that already ended (June
-    chess camp sitting on a September letter is not homework). Never
-    hides a row whose title names a registered kid. Off = no findings.
-    Title-only leftover camp signups whose close date is already past
-    hide here too (same kill switch). as_of is the letter day; without
-    it the past-close / past-season matchers do nothing.
+    chess camp sitting on a September letter is not homework) or an
+    undated camp-catalog SKU (hour-priced listing, available-date,
+    all-week, undated week N). Never hides a row whose title names a
+    registered kid. Off = no findings. Title-only leftover camp
+    signups whose close date is already past hide here too (same kill
+    switch). as_of is the letter day; without it the past-close /
+    past-season matchers do nothing.
     """
     if not junk_needles_floor_enabled():
         return []
@@ -3070,6 +3124,7 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
             hit = next((n for n in needles if n in blob), None)
             leftover = False
             past_season = False
+            leftover_sku = False
             if not hit:
                 hit = (_leftover_optional_title_hit(title)
                        or _leftover_camp_dump_hit(title)
@@ -3077,9 +3132,10 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                        or _past_season_camp_hit(title, as_of))
                 leftover = bool(hit)
                 past_season = bool(hit) and str(hit).startswith('past session')
+                leftover_sku = leftover and hit in _LEFTOVER_CAMP_SKU_HITS
             if not hit:
                 continue
-            if _is_store_floor(row) and not past_season:
+            if _is_store_floor(row) and not past_season and not leftover_sku:
                 continue
             findings.append({
                 'kind': kind,
@@ -3094,7 +3150,7 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
                     'frozen junk needle: %s' % hit
                 ),
                 'keep': None,
-                'store_ok': past_season,
+                'store_ok': past_season or leftover_sku,
             })
     return findings
 
@@ -4658,6 +4714,8 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None):
         return True
     if adult_errands_floor_enabled() and _adult_errand_hit(task):
         return True
+    if _leftover_camp_dump_hit(task):
+        return True
     if as_of and _past_season_camp_hit(task, as_of):
         return True
     return False
@@ -4701,6 +4759,8 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if not title or _is_leftover_catalog_title(title, children=children):
             continue
         if adult_errands_floor_enabled() and _adult_errand_hit(title):
+            continue
+        if _leftover_camp_dump_hit(title):
             continue
         if _past_season_camp_hit(title, as_of):
             continue
