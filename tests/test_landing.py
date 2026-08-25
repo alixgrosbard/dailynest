@@ -467,6 +467,9 @@ class TestLandingCompanyLine:
         assert 'lp-co-repeat' in body
         assert 'flex: 0 0 auto' in body
         assert 'gap: 96px' in body
+        assert 'max-width: 56rem' in body
+        assert 'transparent 0%' in body
+        assert '#000 22%' in body
         assert 'trusted by' not in body.lower()
         assert 'height: 28px' in body
         assert 'lp-co-sothebys' in body

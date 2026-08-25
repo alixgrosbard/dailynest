@@ -33,21 +33,24 @@
     .lp-companies-marquee {
         overflow: hidden;
         width: 100%;
-        max-width: 100%;
+        /* Narrower than one full set (7 marks), so a wide screen
+           never shows the same logo twice. Fade eats the sides. */
+        max-width: 56rem;
+        margin-inline: auto;
         text-align: left;
         -webkit-mask-image: linear-gradient(
             to right,
-            transparent,
-            #000 96px,
-            #000 calc(100% - 96px),
-            transparent
+            transparent 0%,
+            #000 22%,
+            #000 78%,
+            transparent 100%
         );
         mask-image: linear-gradient(
             to right,
-            transparent,
-            #000 96px,
-            #000 calc(100% - 96px),
-            transparent
+            transparent 0%,
+            #000 22%,
+            #000 78%,
+            transparent 100%
         );
     }
     .lp-companies-track {
@@ -99,22 +102,6 @@
     @media (max-width: 960px) {
         .lp-companies { padding: 24px 0 28px; }
         .lp-companies-label { padding: 0 20px; }
-        .lp-companies-marquee {
-            -webkit-mask-image: linear-gradient(
-                to right,
-                transparent,
-                #000 40px,
-                #000 calc(100% - 40px),
-                transparent
-            );
-            mask-image: linear-gradient(
-                to right,
-                transparent,
-                #000 40px,
-                #000 calc(100% - 40px),
-                transparent
-            );
-        }
         .lp-companies-logos { gap: 56px; padding: 0 56px 0 0; }
         /* Founder: mobile marks were still too big. 20% smaller. */
         .lp-companies-logos img { height: 19.2px; max-width: 112px; }
