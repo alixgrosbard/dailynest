@@ -256,6 +256,110 @@ _CLOSURE_RE = re.compile(
     r'\b(no (?:camp|school|session|classes)|(?:camp|school)s?\s+(?:is\s+|will\s+be\s+)?closed|'
     r'day off|not in session|closed for)\b', re.I)
 
+# "First day of school" (not camp). Used so a Wednesday letter cannot
+# render a guessed "school is closed today" when first day is tomorrow.
+_FIRST_DAY_SCHOOL_RE = re.compile(
+    r'\bfirst day\b(?:\s+\w+){0,8}\s+\bschool\b|'
+    r'\bschool\b(?:\s+\w+){0,8}\s+\bfirst day\b',
+    re.I)
+
+# Published school-calendar rows that mean the child does not go.
+_HARD_SCHOOL_CLOSED_KINDS = frozenset({'no_school', 'pd_day'})
+
+
+def looks_like_school_closure(text: str) -> bool:
+    """True when the words would support a 'school is closed' claim.
+
+    Camp-only closures are excluded so 'No camp today' stays its own
+    template. 'Early dismissal' does not match.
+    """
+    core = (text or '').strip()
+    if not core or not _CLOSURE_RE.search(core):
+        return False
+    low = core.lower()
+    if 'school' not in low:
+        return False
+    return True
+
+
+def _stamped_from_school_calendar(item: Dict) -> bool:
+    if item.get('_school_calendar') or item.get('published_closure'):
+        return True
+    src = (item.get('source') or '').strip().lower()
+    if src == 'school_calendar':
+        return True
+    subj = (item.get('source_subject') or '').strip().lower()
+    return subj == 'published school calendar'
+
+
+def is_hard_school_closure(item: Optional[Dict]) -> bool:
+    """True when a published calendar marked a day the child does not go.
+
+    Newsletter / parser 'no school' text is not enough. A published
+    half-day, conference, or first day is still a school day — stamping
+    it from the calendar must not become 'School closed today'.
+    """
+    if not isinstance(item, dict):
+        return False
+    kind = (item.get('_school_calendar_kind') or '').strip().lower()
+    if kind:
+        return kind in _HARD_SCHOOL_CLOSED_KINDS
+    # Legacy stamp with no kind: still a published closed day.
+    return _stamped_from_school_calendar(item)
+
+
+def should_block_school_closed_lead(text: str, item: Optional[Dict] = None) -> bool:
+    """True when this must not lead the inbox as school-closed."""
+    if not looks_like_school_closure(text):
+        return False
+    return not is_hard_school_closure(item)
+
+
+def has_upcoming_first_day_of_school(items, today_iso: str) -> bool:
+    """True when this letter already has first day of school after today."""
+    today = (today_iso or '')[:10]
+    if not today:
+        return False
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        title = (it.get('title') or it.get('text') or it.get('change')
+                 or it.get('task') or '')
+        if not _FIRST_DAY_SCHOOL_RE.search(title):
+            continue
+        if re.search(r'\bcamp\b', title, re.I):
+            continue
+        date = (it.get('date') or it.get('deadline')
+                or it.get('start_time') or '')[:10]
+        if date and date > today:
+            return True
+    return False
+
+
+def should_hide_guessed_today_school_closed(item, today_iso: str,
+                                           first_day_coming: bool) -> bool:
+    """Hide a guessed 'no school today' row when first day is still ahead.
+
+    Does not hide a published calendar day. Does not hide a first-day row.
+    Future 'No School' dates still render in Coming Up.
+    """
+    if not first_day_coming or not isinstance(item, dict):
+        return False
+    date = (item.get('date') or '')[:10]
+    today = (today_iso or '')[:10]
+    # Undated "No School" banners still sit in the near-term box. Treat
+    # them like today when first day is still ahead.
+    if date and date != today:
+        return False
+    text = (item.get('title') or item.get('change') or item.get('text')
+            or item.get('task') or '')
+    if not looks_like_school_closure(text):
+        return False
+    if is_hard_school_closure(item):
+        return False
+    return True
+
+
 _APPT_RE = re.compile(
     r'\b(parent-?teacher conference|conference|appointment|dentist|dental|'
     r'doctor|pediatrician|orthodontist|check-?up|checkup|physical|'
@@ -504,14 +608,20 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
     when = _when_word(rel)
 
     # --- closure (schedule change or explicit closure text) --------------
-    if kind == 'schedule_change' or _CLOSURE_RE.search(core):
+    # Camp closures may still lead from newsletter text. School-closed
+    # NEVER leads unless a published school calendar marked that day
+    # closed. A schedule change that merely contains the word "school"
+    # (early dismissal, first-day hours) is not a closure.
+    _closure_hit = _CLOSURE_RE.search(core)
+    if _closure_hit or kind == 'schedule_change':
         low = core.lower()
-        if 'camp' in low:
+        sent = None
+        if _closure_hit and 'camp' in low:
             sent = f"No camp {when}"
-        elif 'school' in low:
+        elif looks_like_school_closure(core):
+            if not is_hard_school_closure(item):
+                return None
             sent = f"School closed {when}"
-        else:
-            sent = None
         if sent and len(sent) <= max_len:
             return ('closure', sent)
         # A schedule change that isn't a camp/school closure isn't a

@@ -6435,7 +6435,8 @@ class DigestSender:
         """True when this candidate must NOT lead the subject/headline:
           (a) MARKETING content (reuses the content promo classifier),
           (b) a leading $/payment amount (self-contained regex, no import),
-          (c) a LOW-CONFIDENCE item (parser/validator flagged it).
+          (c) a LOW-CONFIDENCE item (parser/validator flagged it),
+          (d) a wrapper headline (Sign Up Confirmation / Setup steps).
         Pure safety: a blocked lead just falls through to the next eligible
         item, worst case a more generic subject. Fail-open: any error returns
         False (don't block) so the guard can never crash a send."""
@@ -6482,6 +6483,18 @@ class DigestSender:
                     return True
             except Exception:
                 pass
+            # Wrapper headlines ("Sign Up Confirmation", "Setup steps") never
+            # lead the inbox. The row still renders; the next real title
+            # (snack, Picture Day) gets the subject. Fail-open.
+            try:
+                from oneshot_digest import (
+                    _is_blob_title as _blob_lead,
+                    _looks_like_signup_leftover as _signup_leftover,
+                )
+                if _blob_lead(t) or _signup_leftover(t):
+                    return True
+            except Exception:
+                pass
             try:
                 import os as _os
                 if _os.environ.get('MARKETING_CONTENT_GUARD', '1').strip().lower() \
@@ -6493,6 +6506,15 @@ class DigestSender:
                     desc = str(desc) if isinstance(desc, (str, int, float)) else ''
                     if is_promotional_content((t + '  ' + desc[:300])):
                         return True
+            except Exception:
+                pass
+            # Unpublished "school closed" / "no school" never leads the inbox.
+            # Published calendar days still may. Fail-open on import error.
+            try:
+                from subject_voice import should_block_school_closed_lead
+                if should_block_school_closed_lead(
+                        t, item if isinstance(item, dict) else None):
+                    return True
             except Exception:
                 pass
         except Exception:
@@ -6608,6 +6630,29 @@ class DigestSender:
               f"issues={issues} applied_subject={bool(applied)}")
         return new_subject
 
+    @staticmethod
+    def _voice_closure_stamp(src):
+        """Carry published-calendar marks onto a voice candidate.
+
+        Without this, a real closed day from the school calendar looks
+        like a newsletter guess and cannot lead.
+        """
+        if not isinstance(src, dict):
+            return {}
+        out = {}
+        if src.get('_school_calendar'):
+            out['_school_calendar'] = True
+        src_val = (src.get('source') or '').strip()
+        if src_val:
+            out['source'] = src_val
+        kind = (src.get('_school_calendar_kind') or '').strip()
+        if kind:
+            out['_school_calendar_kind'] = kind
+        subj = (src.get('source_subject') or '').strip()
+        if subj.lower() == 'published school calendar':
+            out['source_subject'] = subj
+        return out
+
     def _v2_subject_voice_candidates(self, parsed_data: Dict) -> list:
         """Normalized candidate dicts for subject_voice, drawn from the SAME
         body-truth survivor set the current subject lever uses.
@@ -6653,7 +6698,7 @@ class DigestSender:
                     if not isinstance(it, dict):
                         continue
                     if kind == 'event':
-                        out.append({
+                        _ev = {
                             'kind': 'event',
                             'text': it.get('title') or '',
                             'child_name': (it.get('child')
@@ -6661,9 +6706,11 @@ class DigestSender:
                             'date': it.get('date') or it.get('start_time') or '',
                             'item_type': (it.get('event_type')
                                           or it.get('item_type') or ''),
-                        })
+                        }
+                        _ev.update(self._voice_closure_stamp(it))
+                        out.append(_ev)
                     elif kind == 'action':
-                        out.append({
+                        _ac = {
                             'kind': 'action',
                             'text': it.get('task') or it.get('title') or '',
                             'child_name': (it.get('child')
@@ -6671,7 +6718,9 @@ class DigestSender:
                             'date': it.get('deadline') or it.get('date') or '',
                             'item_type': (it.get('item_type')
                                           or it.get('action_type') or ''),
-                        })
+                        }
+                        _ac.update(self._voice_closure_stamp(it))
+                        out.append(_ac)
             elif _empty_truth:
                 # Body-truth says EMPTY: no operational candidates at all.
                 # Schedule changes (always-rendered block) are still added
@@ -6687,22 +6736,26 @@ class DigestSender:
                 else:
                     _sc, _acts, _tw, _cu = self._v2_bucket_items(parsed_data)
                 for e in list(_tw or []) + list(_cu or []):
-                    out.append({
+                    _ev = {
                         'kind': 'event', 'text': e.get('title') or '',
                         'child_name': (e.get('child')
                                        or e.get('child_name') or ''),
                         'date': e.get('date') or e.get('start_time') or '',
                         'item_type': e.get('event_type') or '',
-                    })
+                    }
+                    _ev.update(self._voice_closure_stamp(e))
+                    out.append(_ev)
                 for a in list(_acts or []):
-                    out.append({
+                    _ac = {
                         'kind': 'action', 'text': a.get('task') or '',
                         'child_name': (a.get('child')
                                        or a.get('child_name') or ''),
                         'date': a.get('deadline') or a.get('date') or '',
                         'item_type': (a.get('item_type')
                                       or a.get('action_type') or ''),
-                    })
+                    }
+                    _ac.update(self._voice_closure_stamp(a))
+                    out.append(_ac)
             # Schedule changes render in their own block (not op-row tracked);
             # add them so a closure can lead the voice subject.
             cached = getattr(self, '_v2_last_buckets', None)
@@ -6710,14 +6763,16 @@ class DigestSender:
             if _sc is None:
                 _sc, _a2, _t2, _c2 = self._v2_bucket_items(parsed_data)
             for s in list(_sc or []):
-                out.append({
+                _sc_item = {
                     'kind': 'schedule_change',
                     'text': s.get('change') or s.get('title') or '',
                     'child_name': (s.get('child')
                                    or s.get('child_name') or ''),
                     'date': s.get('date') or '',
                     'item_type': 'schedule_change',
-                })
+                }
+                _sc_item.update(self._voice_closure_stamp(s))
+                out.append(_sc_item)
         except Exception as _cand_err:
             print(f"[subject-voice] candidate build skipped "
                   f"(non-fatal): {_cand_err}")
@@ -6729,7 +6784,7 @@ class DigestSender:
             for g in (getattr(self, '_v2_general_school_items', None) or []):
                 if not isinstance(g, dict):
                     continue
-                out.append({
+                _g = {
                     'kind': 'event' if (g.get('title')
                                         and not g.get('task')) else 'action',
                     'text': (g.get('title') or g.get('task')
@@ -6740,7 +6795,9 @@ class DigestSender:
                              or g.get('start_time') or ''),
                     'item_type': (g.get('event_type') or g.get('item_type')
                                   or ''),
-                })
+                }
+                _g.update(self._voice_closure_stamp(g))
+                out.append(_g)
         except Exception as _gsc_e:
             print(f"[subject-voice] general-school candidates skipped "
                   f"(non-fatal): {_gsc_e}")
@@ -17098,7 +17155,46 @@ class DigestSender:
         except Exception as _scg_e:
             print(f"[v2 SC near-term gate] skipped (non-fatal): {_scg_e}")
 
+        try:
+            schedule_changes, this_week_events, coming_up_events = (
+                self._v2_drop_guessed_school_closed_before_first_day(
+                    schedule_changes, this_week_events, coming_up_events,
+                    actions, today_str))
+        except Exception as _scd_e:
+            print(f"[school-closed] first-day body guard skipped "
+                  f"(non-fatal): {_scd_e}")
+
         return schedule_changes, actions, this_week_events, coming_up_events
+
+    def _v2_drop_guessed_school_closed_before_first_day(
+            self, schedule_changes, this_week_events, coming_up_events,
+            actions, today_str):
+        """Do not render a guessed 'school closed today' when first day is later.
+
+        Inbox subject is gated separately. This only drops TODAY rows that
+        look like a school closure, are not from the published calendar,
+        and sit in a letter that already has first day of school ahead.
+        A real first-day row is never hidden. Fail-open.
+        """
+        from subject_voice import (
+            has_upcoming_first_day_of_school,
+            should_hide_guessed_today_school_closed,
+        )
+        pool = (list(schedule_changes or [])
+                + list(this_week_events or [])
+                + list(coming_up_events or [])
+                + list(actions or []))
+        first_coming = has_upcoming_first_day_of_school(pool, today_str)
+        if not first_coming:
+            return schedule_changes, this_week_events, coming_up_events
+
+        def _keep(it):
+            return not should_hide_guessed_today_school_closed(
+                it, today_str, True)
+
+        sc = [s for s in (schedule_changes or []) if _keep(s)]
+        tw = [e for e in (this_week_events or []) if _keep(e)]
+        return sc, tw, coming_up_events
 
     @staticmethod
     def _v2_normalize_text(text: str) -> str:

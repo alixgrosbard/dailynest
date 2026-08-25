@@ -13,6 +13,10 @@ is the right format, about 80% excellent. Frozen HTML:
 Copy that. Do not redesign. Do not score against `alix_old_engine.txt`
 (plaintext MIME puts to-dos first; the email she reads does not).
 Do not cut her over until 2.0 matches that HTML.
+**GRADE BAR (founder, 2026-08-25, after Erin Bone):** the letter is the
+Resend **HTML**. Never the plain-text twin in the same send. Erin’s
+Saturday text dump said “found 98 things”; the HTML she opened was
+“Your daily briefing.” Rule: `.cursor/rules/grade-shipped-letters.mdc`.
 **This file wins** for digest architecture. CRM and Postgres stay in
 `docs/GO_FORWARD_2026-08.md`.
 

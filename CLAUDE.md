@@ -7,6 +7,8 @@
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
 > **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
+>
+> **Grade the letter she actually got (2026-08-25):** Resend **HTML** (Gmail). Never the plain-text part of the same send, never `digest_history`, never a local preview. If Resend HTML is missing, say you could not see what shipped. Founder has had to repeat this. Rule file: `.cursor/rules/grade-shipped-letters.mdc`. Same line in `AGENTS.md`.
 
 ## What DailyNest is
 
@@ -301,6 +303,9 @@ Web service:
 **Flag shipped 2026-08-24 (two-rules prompt experiment, default OFF, founder-only, read at call time):**
 - `ONESHOT_PROMPT_VARIANT` (default unset = the current 2.0 writer prompt, byte-identical) — founder 2026-08-24: "we can leave blank unless we know" (deduction from a stated grade/age matching exactly one roster kid is fine, forcing is not), "that baby class should've never been in at all" (a stated band fitting NO roster kid = out of the letter entirely), and "agree on fewer rules — run some tests on variations with my account tonight." Set to `slim` (the rulebook rewritten at half size, her two rules first) or `rules_first` (current prompt + the two rules inserted on top) for accounts in `oneshot_prompt_variants.PROMPT_VARIANT_ALLOWLIST` (founder only); `ONESHOT_PROMPT_VARIANT_ACCOUNTS` may only narrow. Applies at `build_oneshot_prompt`'s tail, so all three writer call sites (daily brief, memory brief, May-1 deep-scan chunks) follow it; fail-open to the current prompt. Benched 2026-08-24 on the founder's real 2-day window (52 emails, 44 must-stay-out incl. planted baby-months + PSAT canaries, 5 must-be-in with known kids) x 2 runs per variant via `scripts/oneshot_prompt_bench.py`: junk 0/44 leaked on every run of every variant, every kid deduction right (2nd-grade→Jack, Pre-K→Lucie, all-families→Family), slim = the 60-line rulebook at half the tokens; the only wobble (a friend's forwarded camp email) flipped run-to-run on all variants equally. Rollback = unset. SUNSET: after two clean founder weeks on `slim`, widen the allowlist to the 2.0 fleet; once fleet-clean, make slim the only prompt and delete the flag, the old rule block, and the dispatch. See `oneshot_prompt_variants.py`, `tests/test_prompt_variants.py`.
 
+**Flag shipped 2026-08-25 (Google Calendar guinea pig, kill switch, unset = ON, founder-only):**
+- `CALENDAR_CONNECT_ENABLED` (kill switch, unset = ON) — extra Google ask so DailyNest can put events on **her** Google Calendar. Allowlisted to `alixgrosbard@gmail.com`. Connect Gmail `SCOPES` stay Gmail-only; new signups do not see Calendar. One-tap letter: `/admin/calendar-connect/send?key=…&email=alixgrosbard@gmail.com` (`&execute=1` to send). The Google screen may say the app is unverified until Calendar is approved — that screen is the test. Rollback = `0`. Sunset: delete once she picks “put it on Connect Gmail” vs keep a second tap, or if the Google screen is a no. See `calendar_connect.py` and `tests/test_calendar_connect.py`.
+
 **Flags shipped 2026-08-22 (card-before-trial test):**
 - `TRIAL_CARD_EXPERIMENT_ENABLED` (default OFF; **ON in prod**) — 50/50 after Gmail connect: `card` (today's flow) vs `no_card` (trial starts, card asked on day 30). Kill switch: unset/0 forces everyone back to card-first, including stored `no_card` arms. Measurement keeps filling in. `/admin/trial-experiment` is the scoreboard (signups + stay-rate after the free month). SUNSET: retire when the founder picks a winner.
 - `TRIAL_NO_CARD_NEXT` (int, default 0, cap 20) — next N *new* subjects skip the card, then the hash resumes. Remaining count is SQLite so a restart does not refill. Same env string = no refill; unset/0 cancels leftover slots. Founder 2026-08-22: set to `5`. SUNSET: delete after this burst, or keep as the "next N" knob.
@@ -465,6 +470,13 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 **If you forget at end-of-session:** Alix's recovery move is `git log --since="N days"`, cross-reference with a Notion query for that date range, fill the gaps. Better not to make her do that.
 
 ## Conventions worth knowing
+
+- **Grade the Resend HTML, never the text dump** (founder 2026-08-25, after
+  a session judged Erin Bone’s Saturday letter from `--- Plain Text Content ---`).
+  Gmail shows HTML. The text part is a different renderer and can dump the
+  store (“found 98 things”) while the HTML is a real briefing. Pull Resend
+  `get-email` and read HTML. If you cannot, say unmeasured. Copies:
+  `AGENTS.md`, `.cursor/rules/grade-shipped-letters.mdc`.
 
 - **NO `git stash`, `git reset`, or tree-wide `git checkout --` in this shared
   checkout, ever** (house rule 2026-07-19, after a stash-stack shift briefly

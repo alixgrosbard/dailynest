@@ -58,3 +58,14 @@ def test_rain_jacket_typed_as_event_still_vetoed():
 
 def test_empty_is_blocked():
     assert _blocked('')  # nothing to lead with
+
+
+def test_sign_up_confirmation_never_leads_the_inbox():
+    assert _blocked('Sign Up Confirmation') is True
+    assert _blocked('Signup Confirmation') is True
+    ev = {'title': 'Sign Up Confirmation',
+          'date': '2026-08-23',
+          'description': 'Bring the halftime snack to the game.'}
+    assert _ds()._subject_lead_blocked(ev['title'], ev) is True
+    assert _blocked('Picture Day') is False
+    assert _blocked('TCC 8U Green: Halftime Snack Duty') is False

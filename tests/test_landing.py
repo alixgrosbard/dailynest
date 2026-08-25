@@ -411,10 +411,11 @@ class TestSecurityTrustBlock:
 
 
 class TestLandingCompanyLine:
-    """Company marks under the hero. Not a ticker, not "trusted by
+    """Company marks under the hero. Looping scroll, not "trusted by
     Google." Founder confirmed the names 2026-08-24 (Sotheby's,
     StubHub, Barclays, UnitedHealthcare) and asked for logos after
-    a type-only preview read too small."""
+    a type-only preview read too small. 2026-08-25: Barclays 10%
+    bigger, and the still row became a repeating horizontal banner."""
 
     NAMES = (
         'Uber',
@@ -449,14 +450,30 @@ class TestLandingCompanyLine:
         body = client.get('/').get_data(as_text=True)
         assert 'Working parents at' in body
         assert 'lp-companies-logos' in body
+        assert 'lp-companies-marquee' in body
+        assert 'lp-companies-track' in body
+        assert 'animation: lp-co-scroll' in body
+        assert '@keyframes lp-co-scroll' in body
+        assert 'translate3d(-50%' in body
+        assert 'aria-hidden="true"' in body
         for name in self.NAMES:
-            assert name in body, name
+            # Apostrophes in alt text are HTML-escaped (Sotheby&#39;s).
+            assert name in body or name.replace("'", '&#39;') in body, name
         for filename in self.LOGO_FILES:
-            assert '/static/brand/companies/' + filename in body, filename
+            src = '/static/brand/companies/' + filename
+            # 4 copies in each of the two loop halves, so a wide screen
+            # never shows a hole after the last mark.
+            assert body.count(src) == 8, filename
+        assert 'lp-co-repeat' in body
+        assert 'flex: 0 0 auto' in body
+        assert 'gap: 96px' in body
+        assert 'max-width: 56rem' in body
+        assert 'transparent 0%' in body
+        assert '#000 22%' in body
         assert 'trusted by' not in body.lower()
-        # Founder: 64px ate the hero ("way too big"). Quiet bar, still logos.
         assert 'height: 28px' in body
         assert 'lp-co-sothebys' in body
+        assert 'lp-co-barclays' in body
         # Ralph Lauren 10% smaller than the quiet-row first pass (18px).
         assert 'height: 16.2px' in body
         # Mobile: all marks 20% smaller than that pass.
@@ -464,18 +481,40 @@ class TestLandingCompanyLine:
         # Sotheby's 10% smaller than the quiet-row bump (32px / 22.4px).
         assert 'height: 28.8px' in body
         assert 'height: 20.16px' in body
+        # Founder 2026-08-25: Barclays 10% bigger (28px / 19.2px).
+        assert 'height: 30.8px' in body
+        assert 'height: 21.12px' in body
 
     def test_mothers_day_v2_renders_the_same_logos(self, client, app):
         body = client.get('/mothers-day-v2').get_data(as_text=True)
         assert 'Working parents at' in body
+        assert 'lp-companies-marquee' in body
         for filename in self.LOGO_FILES:
-            assert '/static/brand/companies/' + filename in body, filename
+            src = '/static/brand/companies/' + filename
+            assert body.count(src) == 8, filename
+        assert 'trusted by' not in body.lower()
+
+    def test_class_chat_renders_the_same_logos(self, client, app):
+        body = client.get('/class-chat').get_data(as_text=True)
+        assert 'Working parents at' in body
+        assert 'lp-companies-marquee' in body
+        for filename in self.LOGO_FILES:
+            src = '/static/brand/companies/' + filename
+            assert body.count(src) == 8, filename
         assert 'trusted by' not in body.lower()
 
     def test_line_sits_after_the_hero_not_inside_it(self):
         """A company bar nested in .lp-hero would land in the phone column
         on desktop (same class of bug as the 2026-07-29 unclosed hero)."""
         with open('templates/landing.html', encoding='utf-8') as fh:
+            html = fh.read()
+        hero = html.index('<section class="lp-hero">')
+        close = html.index('</section>', hero)
+        include = html.index('{% include "_trusted_companies.html" %}')
+        assert include > close
+
+    def test_class_chat_line_sits_after_the_hero_not_inside_it(self):
+        with open('templates/class_chat.html', encoding='utf-8') as fh:
             html = fh.read()
         hero = html.index('<section class="lp-hero">')
         close = html.index('</section>', hero)
