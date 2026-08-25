@@ -338,6 +338,11 @@ class TestAdLandings:
         assert 'https://dailynest.io/class-chat' in html
         assert 'https://dailynest.io/skylight' not in html
         assert 'https://dailynest.io/family-calendar' not in html
+        # Same company marks as the homepage, after the hero (not in it).
+        assert 'Working parents at' in html
+        assert 'lp-companies-marquee' in html
+        assert html.find('Working parents at') > hero_end
+        assert 'trusted by' not in html.lower()
 
     def test_class_chat_stashes_its_own_landing_path(self, client):
         with client:
