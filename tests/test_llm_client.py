@@ -96,7 +96,19 @@ def test_make_check_client_ignores_xai_remap(monkeypatch):
         client = llm_client.make_check_client(timeout=11)
     assert captured['api_key'] == 'sk-ant-test'
     assert 'base_url' not in captured
+    assert captured['timeout'] == 11
     assert not isinstance(client, llm_client._RemapClient)
+
+
+def test_make_check_client_without_key_raises(monkeypatch):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_API_KEY', 'xai-test-key')
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    try:
+        llm_client.make_check_client()
+        assert False, 'should have raised'
+    except RuntimeError as e:
+        assert 'ANTHROPIC_API_KEY' in str(e)
 
 
 def test_remap_drops_temperature_for_grok(monkeypatch):

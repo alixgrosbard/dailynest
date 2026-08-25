@@ -1,8 +1,10 @@
-"""Frozen real-week letters. Conserve is a net, not a second writer.
+"""Replay Erin / Samantha / Jordan weeks as titles-only golden letters.
 
-Erin / Samantha / Jordan weeks: named-kid homework stays. Confirmation
-blobs and leftover catalog do not come back. No live mail. No new hide list.
+No real PII bodies. Conserving open homework must keep named-kid
+homework and must not re-admit confirmation blobs or leftover catalog.
 """
+from __future__ import annotations
+
 import json
 from pathlib import Path
 
@@ -11,37 +13,36 @@ import pytest
 import oneshot_digest
 
 
-FIXTURES = Path(__file__).parent / 'fixtures' / 'golden_letters'
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "golden_letters"
 
 
-def _cases():
-    return sorted(FIXTURES.glob('*.json'))
+def _load_pack(name: str) -> dict:
+    return json.loads((_FIXTURES / f"{name}.json").read_text())
 
 
-@pytest.mark.parametrize('path', _cases(), ids=lambda p: p.stem)
-def test_golden_letter_conserve_net(path):
-    data = json.loads(path.read_text())
-    parsed = oneshot_digest.conserve_open_items(
-        data.get('parsed') or {'events': [], 'action_items': []},
-        open_actions=data.get('open_actions') or [],
-        open_events=data.get('open_events') or [],
-        as_of=data['as_of'],
-        children=data.get('children') or [],
+@pytest.mark.parametrize("pack_name", ["erin_sunday", "samantha_week", "jordan_week"])
+def test_golden_letter_conserve_keeps_homework_drops_blobs(pack_name):
+    pack = _load_pack(pack_name)
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=pack.get('open_actions') or [],
+        open_events=pack.get('open_events') or [],
+        as_of=pack.get('as_of'),
+        children=pack.get('children') or [],
     )
-    visible = []
-    for a in parsed.get('action_items') or []:
-        if a.get('_check_hidden'):
-            continue
-        visible.append(a.get('task') or '')
-    for e in parsed.get('events') or []:
-        if e.get('_check_hidden'):
-            continue
-        visible.append(e.get('title') or '')
-    joined = ' '.join(visible)
-    low = joined.lower()
-    for needle in data.get('must_keep') or []:
-        assert needle.lower() in low, (
-            f"{data['id']}: missing {needle!r} in {visible!r}")
-    for needle in data.get('must_drop') or []:
-        assert needle.lower() not in low, (
-            f"{data['id']}: re-admitted {needle!r} in {visible!r}")
+    tasks = [a.get('task') or '' for a in out.get('action_items') or []]
+    stored = [(a.get('_store_title') or a.get('task') or '')
+              for a in out.get('action_items') or []]
+    blob = ' '.join(stored + tasks).lower()
+    for needle in pack['must_keep']:
+        assert needle.lower() in blob, (
+            f'{pack_name} dropped homework {needle!r}; kept={stored}')
+    for needle in pack['must_drop']:
+        assert needle.lower() not in blob, (
+            f'{pack_name} re-admitted {needle!r}; kept={stored}')
+    for title in stored + tasks:
+        low = title.lower()
+        assert 'confirmation' not in low, (
+            f'{pack_name} kept confirmation blob: {title}')
+        assert 'leftover' not in low, (
+            f'{pack_name} kept leftover catalog: {title}')

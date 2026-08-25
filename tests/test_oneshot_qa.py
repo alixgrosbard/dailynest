@@ -108,6 +108,31 @@ def test_clean_morning_nothing_needs_you():
     assert '<html' in html
 
 
+def test_norm_email_still_works():
+    assert oneshot_qa._norm_email('  AlixGrosbard@Gmail.com ') == (
+        'alixgrosbard@gmail.com')
+    assert oneshot_qa._norm_email(None) == ''
+    assert oneshot_qa._norm_email('') == ''
+
+
+def test_cleanliness_line_none_when_nobody_sent():
+    assert oneshot_qa.cleanliness_line([]) is None
+    assert oneshot_qa.cleanliness_line([
+        _row(name='Lauren', status='waiting')]) is None
+
+
+def test_classify_marks_dirty_from_subject():
+    db = _FakeDB(
+        users=[_user('bettyojones@gmail.com', uid='u-b', name='Betty Jones')],
+        history={'u-b': [{'sent_at': '2026-08-19 11:05:00',
+                          'subject': 'Sign Up Confirmation',
+                          'digest_content': '<p>Bring snack</p>'}]},
+    )
+    row = oneshot_qa.classify_account(db, 'bettyojones@gmail.com', now=NOW)
+    assert row['status'] == 'sent'
+    assert row['dirty'] is True
+
+
 def test_cleanliness_one_number_no_junk_word():
     rows = [
         _row(name='Alix', status='sent', dirty=False),
