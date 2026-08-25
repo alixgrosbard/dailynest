@@ -634,6 +634,76 @@ def _finalize_digest_job(db, job_id, cleanup=False):
                   f"(non-fatal): {type(e).__name__}: {e}")
 
 
+# Trigger sources whose sends the duplicate guard may skip. A watchdog
+# retry inherits its parent's trigger, so a retry of a scheduled job is
+# 'scheduled' here. Manual / direct / initial_scan sends are deliberate
+# and never skipped.
+_DUP_GUARD_TRIGGERS = ('scheduled', 'catch_up')
+_DUP_GUARD_WINDOW_HOURS = 6
+
+
+def duplicate_send_guard_enabled():
+    """DUPLICATE_SEND_GUARD (unset = ON). Right before an AUTOMATED send,
+    re-read digest_history: if a letter already went out in the last 6
+    hours, skip this one. Four families got their letter twice on
+    2026-08-24 (betty, emilyschiller27, erinlorrainebone, lcfreeman)
+    because the watchdog declared slow-but-alive Grok jobs orphans and
+    the retry sent a second copy after the original finished. The
+    25-minute orphan cutoff shrinks the window; this guard makes the
+    second EMAIL structurally impossible whenever the two sends are
+    more than a few seconds apart. Set 0 to disable. SUNSET: permanent
+    kill switch — the guard is a correctness floor on delivery, same
+    category as the fail-closed rule."""
+    raw = (os.environ.get('DUPLICATE_SEND_GUARD') or '')
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _already_sent_recently(db, user_id, job_id, user_email=''):
+    """True when this automated job is about to email a letter the family
+    already received within the guard window — the caller must then skip
+    the send and mark the job 'skipped_duplicate'.
+
+    Reads trigger_source off the job row (retries inherit it) and
+    MAX(sent_at) fresh from digest_history, so a copy sent while THIS
+    job was still rendering is seen. Fail-open: any error sends as
+    before — a missed skip is a duplicate letter, a wrong skip is a
+    missing one.
+    """
+    if not duplicate_send_guard_enabled():
+        return False
+    try:
+        job = db.get_digest_job(job_id) if job_id else None
+        trigger = ((job or {}).get('trigger_source') or '').strip()
+        if trigger not in _DUP_GUARD_TRIGGERS:
+            return False
+        last = db.get_last_digest_sent_at(user_id)
+        if not last:
+            return False
+        try:
+            last_dt = datetime.fromisoformat(
+                str(last).replace('Z', '+00:00'))
+        except ValueError:
+            return False
+        if last_dt.tzinfo is not None:
+            # digest_history.sent_at is stored as naive UTC; normalize.
+            last_dt = last_dt.astimezone(pytz.UTC).replace(tzinfo=None)
+        age = datetime.utcnow() - last_dt
+        if timedelta(0) <= age < timedelta(hours=_DUP_GUARD_WINDOW_HOURS):
+            print(f"[dup-send-guard] SKIP {trigger} send for "
+                  f"{user_email or user_id} — a letter already went out "
+                  f"{int(age.total_seconds() // 60)} min ago (job {job_id})")
+            try:
+                db.complete_digest_job(
+                    job_id, status='skipped_duplicate',
+                    error=f'duplicate send guard: last letter sent {last}')
+            except Exception:
+                pass
+            return True
+    except Exception as e:                                # noqa: BLE001
+        print(f"[dup-send-guard] check skipped (fail-open): {e}")
+    return False
+
+
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                              recipient_emails, config, graded=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
@@ -690,6 +760,9 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                 error=f"oneshot fail-closed: {err}"[:500])
         except Exception:
             pass
+        return None
+
+    if _already_sent_recently(db, user_id, job_id, user_email):
         return None
 
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
@@ -4594,6 +4667,9 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         except Exception as _fdai_err:
             print(f"[first-digest-ai] pre-render pass skipped "
                   f"(non-fatal): {_fdai_err}")
+
+        if _already_sent_recently(db, user_id, job_id, user_email):
+            return
 
         success = sender.generate_and_send(recipient_emails, parsed_data, len(emails))
 
