@@ -16,7 +16,7 @@
 ] %}
 <style>
     .lp-companies {
-        padding: 20px 0 24px;
+        padding: 32px 0 40px;
         text-align: center;
         border-top: 1px solid var(--line);
     }
@@ -38,15 +38,15 @@
         -webkit-mask-image: linear-gradient(
             to right,
             transparent,
-            #000 48px,
-            #000 calc(100% - 48px),
+            #000 96px,
+            #000 calc(100% - 96px),
             transparent
         );
         mask-image: linear-gradient(
             to right,
             transparent,
-            #000 48px,
-            #000 calc(100% - 48px),
+            #000 96px,
+            #000 calc(100% - 96px),
             transparent
         );
     }
@@ -55,8 +55,8 @@
         flex-wrap: nowrap;
         width: max-content;
         will-change: transform;
-        /* 4 sets per half. Same pace as 18s for one set. */
-        animation: lp-co-scroll 72s linear infinite;
+        /* 4 sets per half. Slow like Lovable's designers page. */
+        animation: lp-co-scroll 100s linear infinite;
     }
     .lp-companies-logos {
         list-style: none;
@@ -64,8 +64,8 @@
         flex-wrap: nowrap;
         flex: 0 0 auto;
         align-items: center;
-        gap: 32px;
-        padding: 0 32px 0 0;
+        gap: 96px;
+        padding: 0 96px 0 0;
         margin: 0;
     }
     .lp-companies-logos img {
@@ -97,25 +97,25 @@
         to { transform: translate3d(-50%, 0, 0); }
     }
     @media (max-width: 960px) {
-        .lp-companies { padding: 18px 0 20px; }
+        .lp-companies { padding: 24px 0 28px; }
         .lp-companies-label { padding: 0 20px; }
         .lp-companies-marquee {
             -webkit-mask-image: linear-gradient(
                 to right,
                 transparent,
-                #000 20px,
-                #000 calc(100% - 20px),
+                #000 40px,
+                #000 calc(100% - 40px),
                 transparent
             );
             mask-image: linear-gradient(
                 to right,
                 transparent,
-                #000 20px,
-                #000 calc(100% - 20px),
+                #000 40px,
+                #000 calc(100% - 40px),
                 transparent
             );
         }
-        .lp-companies-logos { gap: 24px; padding: 0 24px 0 0; }
+        .lp-companies-logos { gap: 56px; padding: 0 56px 0 0; }
         /* Founder: mobile marks were still too big. 20% smaller. */
         .lp-companies-logos img { height: 19.2px; max-width: 112px; }
         .lp-companies-logos img.lp-co-wide { height: 11.52px; max-width: 129.6px; }

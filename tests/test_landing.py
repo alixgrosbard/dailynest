@@ -466,6 +466,7 @@ class TestLandingCompanyLine:
             assert body.count(src) == 8, filename
         assert 'lp-co-repeat' in body
         assert 'flex: 0 0 auto' in body
+        assert 'gap: 96px' in body
         assert 'trusted by' not in body.lower()
         assert 'height: 28px' in body
         assert 'lp-co-sothebys' in body
