@@ -922,7 +922,7 @@ def _extract_json_or_nudge(client, model, prompt, resp, user_id, caller):
 
 _DANGLING_ENDS = (
     ' to', ' for', ' with', ' and', ' or', ' of', ' the', ' a', ' an',
-    ' at', ' in', ' on', ' by',
+    ' at', ' in', ' on', ' by', ' after',
 )
 # Leftover from a mid-thought cut: "Reply to Hellen at The Plaza with:"
 _TITLE_TRAIL_JUNK = ' ,;:'
@@ -1289,6 +1289,30 @@ def _strip_dangling_end(text):
     return t
 
 
+def _strip_title_markup(text):
+    """Drop HTML/CSS that leaked into a headline. Never invent words.
+
+    Live 2026-08-25: Lauren's letter showed a chopped mail button:
+    '8px; font-family: arial…">RSVP HERE</span>'. The RSVP stays.
+    """
+    import html as _html
+    t = _html.unescape(text or '')
+    t = re.sub(r'(?is)<script.*?</script>', ' ', t)
+    t = re.sub(r'(?is)<style.*?</style>', ' ', t)
+    t = re.sub(r'<[^>]+>', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    if re.search(r'(?i)font-family:|font-size:|\d+px;', t):
+        if '">' in t:
+            t = t.rsplit('">', 1)[-1]
+        t = re.sub(
+            r'(?i)(?:[\d.]+px\s*;\s*)?(?:font-family|font-size|'
+            r'line-height|color)\s*:[^;>]+;?\s*',
+            ' ', t)
+        t = t.replace('">', ' ').strip(' "\'>;')
+        t = re.sub(r'\s+', ' ', t).strip()
+    return t
+
+
 def _clean_oneshot_title(text):
     """Finish a headline the model cut off. Never invent the missing words.
 
@@ -1300,7 +1324,8 @@ def _clean_oneshot_title(text):
     """
     from title_utils import _drop_unclosed_parenthetical
 
-    t = ' '.join((text or '').split()).rstrip(_TITLE_TRAIL_JUNK)
+    t = _strip_title_markup(text)
+    t = ' '.join(t.split()).rstrip(_TITLE_TRAIL_JUNK)
     if not t:
         return t
     chopped = bool(_TRAILING_ELLIPSIS_RE.search(t))
@@ -1328,7 +1353,7 @@ _SHORTEN_SEPS_NO_COMMA = ('; ', ' (', ' and ', ' — ', ' - ', ' ')
 
 def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS, seps=None):
     """One short line. Cuts a run-on at a natural break. Does not invent words."""
-    t = _strip_fwd_prefix(' '.join((text or '').split()))
+    t = _strip_fwd_prefix(' '.join(_strip_title_markup(text).split()))
     if len(t) <= int(limit):
         return _clean_oneshot_title(t)
     cut = t[:int(limit)]

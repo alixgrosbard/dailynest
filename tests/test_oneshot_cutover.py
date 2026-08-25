@@ -1625,6 +1625,25 @@ def test_clean_oneshot_title_drops_dangling_by_and_colon():
     ) == 'Reply to Hellen Muturi at The Plaza'
 
 
+def test_clean_oneshot_title_strips_leaked_mail_button_html():
+    """Lauren 2026-08-25: a chopped RSVP button leaked CSS into the
+    headline. The RSVP stays. Do not invent the picnic name."""
+    assert oneshot_digest._clean_oneshot_title(
+        '8px; font-family: arial, helvetica, sans-serif;">RSVP HERE'
+        '</span></span>'
+    ) == 'RSVP HERE'
+    assert oneshot_digest._clean_oneshot_title(
+        'Complete the getting-to-know-your-child survey sent home in '
+        "Isabelle's backpack after"
+    ) == (
+        'Complete the getting-to-know-your-child survey sent home in '
+        "Isabelle's backpack"
+    )
+    assert oneshot_digest._clean_oneshot_title(
+        'Wildwood Back-to-School Night'
+    ) == 'Wildwood Back-to-School Night'
+
+
 def test_shorten_oneshot_line_drops_a_dangling_and_under_the_limit():
     title = 'Register Della for Manhasset Booster Club camp today and'
     assert oneshot_digest._shorten_oneshot_line(title) == (
