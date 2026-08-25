@@ -15,6 +15,7 @@ from digest_sender import (
     DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
     DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
     _lede_claims_quiet,
+    _lede_or_summary_claims_quiet,
     _lists_have_today_items,
 )
 
@@ -60,6 +61,15 @@ BETTY_CANCEL = {
 }
 
 
+CAVANAUGH_LEDE = (
+    "No major items found in recent emails. Enjoy the quiet!"
+)
+OPEN_HOUSE = {
+    'title': 'Fall Open House at Forestwood Middle School',
+    'date': '2026-08-25',
+}
+
+
 def test_lede_claims_quiet_catches_betty_and_founder_phrases():
     assert _lede_claims_quiet(BETTY_LEDE)
     assert _lede_claims_quiet('Nothing on your plate today. Relax.')
@@ -67,6 +77,14 @@ def test_lede_claims_quiet_catches_betty_and_founder_phrases():
     assert _lede_claims_quiet('All clear. Nothing pressing.')
     assert not _lede_claims_quiet('Cancel the KSD spot before the fee hits.')
     assert not _lede_claims_quiet('Picture day is Friday. Pack the uniform.')
+
+
+def test_lede_claims_quiet_catches_canned_empty_fallback():
+    assert _lede_claims_quiet(CAVANAUGH_LEDE)
+    assert _lede_claims_quiet('No major items found in recent emails.')
+    assert _lede_claims_quiet('No school emails found. Enjoy the quiet!')
+    assert _lede_or_summary_claims_quiet(
+        'No major items found in recent emails.', CAVANAUGH_LEDE)
 
 
 def test_lists_have_today_items_actions_and_events():
@@ -78,6 +96,13 @@ def test_lists_have_today_items_actions_and_events():
     assert not _lists_have_today_items(
         actions=[{'task': 'Pay camp', 'deadline': '2026-08-16'}],
         today_str='2026-08-15')
+
+
+def test_lists_have_today_items_coming_up_tonight():
+    assert _lists_have_today_items(
+        coming_up=[OPEN_HOUSE], today_str='2026-08-25')
+    assert not _lists_have_today_items(
+        coming_up=[OPEN_HOUSE], today_str='2026-08-24')
 
 
 def test_betty_quiet_lede_cut_over_today_action():
@@ -144,3 +169,56 @@ def test_non_quiet_summary_over_today_items_kept():
         actions=[BETTY_CANCEL])
     assert 'ksd' in text.lower()
     assert 'fee' in text.lower()
+
+
+def test_canned_quiet_lede_cut_over_coming_up_tonight():
+    """Cavanaugh 2026-08-25: parser-empty canned opener over tonight's
+    open house sitting in Coming Up. The form stays; the lie comes off."""
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(s, CAVANAUGH_LEDE, coming_up=[OPEN_HOUSE])
+    low = text.lower()
+    assert 'quiet' not in low
+    assert 'no major items' not in low
+
+
+def test_canned_quiet_first_sentence_cut_over_coming_up_pile():
+    """First-sentence split used to drop 'Enjoy the quiet' and miss."""
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(
+        s, CAVANAUGH_LEDE,
+        coming_up=[{'title': 'Soccer tryouts', 'date': '2026-09-10'}])
+    low = text.lower()
+    assert 'quiet' not in low
+    assert 'no major items' not in low
+
+
+def test_empty_summary_over_tonight_coming_up_does_not_say_quiet_morning():
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(s, '', coming_up=[OPEN_HOUSE])
+    low = text.lower()
+    assert 'quiet' not in low
+    assert 'all clear' not in low
+
+
+def test_oneshot_strips_canned_quiet_over_tonight_coming_up():
+    import oneshot_digest as od
+    parsed = {
+        'summary': CAVANAUGH_LEDE,
+        'events': [], 'action_items': [], 'items_to_bring': [],
+        'coming_up': [OPEN_HOUSE],
+    }
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-25') is True
+    low = (parsed.get('summary') or '').lower()
+    assert 'quiet' not in low
+    assert 'no major items' not in low
+
+
+def test_oneshot_keeps_canned_quiet_when_letter_is_empty():
+    import oneshot_digest as od
+    parsed = {
+        'summary': CAVANAUGH_LEDE,
+        'events': [], 'action_items': [], 'items_to_bring': [],
+        'coming_up': [],
+    }
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-25') is False
+    assert 'quiet' in parsed['summary'].lower()

@@ -9920,8 +9920,10 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
             parts.append(f"{items} thing(s) to bring")
         if parts:
             return "Today's digest includes: " + ", ".join(parts) + "."
-        else:
-            return "No major items found in recent emails. Enjoy the quiet!"
+        # Empty parse is not "the day is quiet." Coming Up can still fill
+        # from the store (Cavanaugh 2026-08-25). Leave the opener blank
+        # and let the renderer speak from the rows it actually has.
+        return ""
 
     def _dedupe_events(self, events: List[Dict],
                        emails: Optional[List[Dict]] = None) -> List[Dict]:

@@ -2021,9 +2021,12 @@ _QUIET_LEDE_RE = re.compile(
     r'lighter day|'
     r'nothing (?:new|came|much|else|pressing|on (?:your|the) (?:plate|list))|'
     r'no (?:new|updates)|'
+    r'no major items|'
+    r'no school emails found|'
+    r'no action items or events found|'
     r'came through|'
     r'slow day|'
-    r'enjoy the (?:downtime|day|morning|evening)|'
+    r'enjoy the (?:downtime|day|morning|evening|quiet)|'
     r"day'?s clear|"
     r'all clear|'
     r'on your plate'
@@ -2036,6 +2039,17 @@ def _lede_claims_quiet(text: str) -> bool:
     return bool(text) and bool(_QUIET_LEDE_RE.search(text))
 
 
+def _lede_or_summary_claims_quiet(first: str, full: str) -> bool:
+    """Quiet-claim on the first sentence OR the whole opener.
+
+    Cavanaugh 2026-08-25: the canned fallback is two sentences, 'No major
+    items found in recent emails. Enjoy the quiet!' The renderer keeps
+    only the first sentence, which never said 'quiet', so the Betty floor
+    never fired while Coming Up still had tonight's open house.
+    """
+    return _lede_claims_quiet(first) or _lede_claims_quiet(full)
+
+
 def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
     """True if this row is dated today, or an in-progress range covering today."""
     start = (item.get(date_key) or '')[:10]
@@ -2046,10 +2060,16 @@ def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
 
 
 def _lists_have_today_items(actions=None, this_week=None, today_str='',
-                            schedule_changes=None, parsed_data=None) -> bool:
+                            schedule_changes=None, parsed_data=None,
+                            coming_up=None) -> bool:
     """True when a Today row will render (action due today, event today,
-    in-progress range, or schedule change today). Also accepts raw
-    parsed_data so the text/plain intro can use the same veto."""
+    in-progress range, schedule change today, or a today-dated Coming Up
+    row). Also accepts raw parsed_data so the text/plain intro can use
+    the same veto.
+
+    Coming Up is a bucket, not a date. Tonight's open house can sit there
+    (Cavanaugh 2026-08-25) and still be today.
+    """
     # Malformed rows are skipped, never raised on: this helper runs inside
     # the narrative renderer, whose contract is that garbage input degrades
     # to a plain summary (tests/test_narrative_grounding.py exception path).
@@ -2059,6 +2079,10 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
                                                          'deadline'):
                 return True
         for e in this_week or []:
+            if isinstance(e, dict) and _item_spans_today(e, today_str,
+                                                         'date'):
+                return True
+        for e in coming_up or []:
             if isinstance(e, dict) and _item_spans_today(e, today_str,
                                                          'date'):
                 return True
@@ -20835,7 +20859,8 @@ class DigestSender:
         _now_nar = self._v2_now_local()
         _today_str_nar = _now_nar.strftime('%Y-%m-%d')
         _today_busy = _lists_have_today_items(
-            actions, this_week, _today_str_nar, schedule_changes)
+            actions, this_week, _today_str_nar, schedule_changes,
+            coming_up=coming_up)
         _lookback_busy = self._v2_first_lookback_busy()
         # COUNTDOWN NARRATIVE (HERO_HORIZON_ENABLED, cohort-gated, fail-open):
         # pair with the countdown hero, computed from the SAME survivor items, so
@@ -20898,14 +20923,16 @@ class DigestSender:
             _fq_has_content = bool(_today_busy or this_week or coming_up) or (
                 _false_quiet_actions_check_enabled() and bool(actions)
             )
-            _false_quiet = (
-                _lede_claims_quiet(first_sentence) and _fq_has_content
-            )
-            # Cut the intro entirely when it claims quiet/relax/nothing-on-
-            # her-plate AND Today has rows. Do not replace it with another
-            # "Quiet morning" sentence — the hero already names the day.
-            if _today_busy and _lede_claims_quiet(
-                    first_sentence or cleaned or raw_summary):
+            _quiet_claim = _lede_or_summary_claims_quiet(
+                first_sentence, cleaned or raw_summary)
+            _false_quiet = _quiet_claim and _fq_has_content
+            # Cut the intro when it claims quiet/relax/nothing-on-her-plate
+            # AND the letter still has rows (Today, this week, or Coming Up).
+            # Do not replace it with another "Quiet morning" sentence — the
+            # hero already names the day. Cavanaugh 2026-08-25: canned
+            # "No major items found... Enjoy the quiet!" over tonight's
+            # open house in Coming Up.
+            if _quiet_claim and _fq_has_content:
                 return ''
             # Evening stale-today guard (2026-06-10): the 9:15 PM digest hero
             # said "Today is a big one -- make sure you're at 79th St." about
@@ -20998,11 +21025,13 @@ class DigestSender:
                     text = ("Schedule change to flag at the top. Worth a look before tomorrow."
                             if _eve else
                             "Schedule change to flag at the top. Skim the alert below before the day gets going.")
-                elif actions_today or events_today:
+                elif actions_today or events_today or _today_busy:
                     # Shortened May 9 2026 to remove count-word
                     # duplication with the coral hero, which already
                     # states the count (e.g. "3 on the calendar today"
                     # or "Jack: Soccer practice").
+                    # `_today_busy` also covers a today-dated Coming Up
+                    # row (tonight's open house bucketed past Today).
                     text = ("Here's everything coming up."
                             if getattr(self, '_is_sunday_send', False)
                             else "Plus a quick look at the rest of your week.")
@@ -25265,10 +25294,13 @@ class DigestSender:
                       f"(non-fatal): {_qs_e}")
             try:
                 if (_lede_claims_quiet(_ph_summary)
-                        and (today_actions or today_events)):
+                        and (today_actions or today_events
+                             or this_week or coming_up)):
                     _ph_summary = (
                         (today_events[0].get('title') or '')
-                        if today_events else '')
+                        if today_events else
+                        ((coming_up[0].get('title') or '')
+                         if coming_up else ''))
             except Exception as _ql_e:
                 print(f"[quiet-lede] preheader veto skipped (non-fatal): {_ql_e}")
             if _summary_truncation_guard_enabled():
