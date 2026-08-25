@@ -1324,6 +1324,35 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 scoreboard started "
               "(daily 12:15 UTC; send gated on ONESHOT_QA_REPORT_ENABLED)")
 
+        # Overnight dress rehearsal — write tomorrow's letters early,
+        # grade them, tell the founder BEFORE the 7am ET wave (11:00 UTC)
+        # instead of at the same moment customers read them. persist=False
+        # throughout; the real sends are untouched. Gated on
+        # DRESS_REHEARSAL_ENABLED (default OFF).
+        def _dress_rehearsal_tick():
+            try:
+                from dress_rehearsal import (
+                    dress_rehearsal_enabled, send_dress_rehearsal)
+                if not dress_rehearsal_enabled():
+                    print("[Scheduler] dress rehearsal skipped "
+                          "(DRESS_REHEARSAL_ENABLED off)")
+                    return
+                result = send_dress_rehearsal(Database())
+                print(f"[Scheduler] dress rehearsal: "
+                      f"{(result or {}).get('subject')}")
+            except Exception as _e:
+                print(f"[Scheduler] dress rehearsal failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_dress_rehearsal_tick, 'dress_rehearsal'),
+            trigger=CronTrigger(hour=8, minute=30, timezone=pytz.utc),
+            id='dress_rehearsal',
+            name='Overnight dress rehearsal (build + grade, never send)',
+            replace_existing=True,
+        )
+        print("[Scheduler] Dress rehearsal started "
+              "(daily 08:30 UTC; gated on DRESS_REHEARSAL_ENABLED)")
+
         def _oneshot_cutover_wave_tick():
             try:
                 from oneshot_cutover import process_cutover_waves
@@ -27735,6 +27764,73 @@ def admin_oneshot_qa():
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
+
+
+@app.route('/admin/dress-rehearsal')
+def admin_dress_rehearsal():
+    """Overnight dress rehearsal, on demand (see dress_rehearsal.py).
+
+    Writes tomorrow's letters for real with persist=False, grades each
+    one with letter_grader, and reports in plain English. No customer
+    send, no customer write.
+
+    Because each rehearsal is a real model call over a real inbox, this
+    runs in a background thread and returns immediately; read the result
+    in the emailed report card (or the saved HTML under
+    /admin/oneshot-shadows).
+
+    Usage: /admin/dress-rehearsal?key=...            (who would rehearse)
+           /admin/dress-rehearsal?key=...&execute=1  (run it, email it)
+           optional &user=EMAIL   rehearse one account only
+                    &days=N       window width (1-7, default 2)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import dress_rehearsal
+
+    db = Database()
+    one = (request.args.get('user') or '').strip().lower()
+    roster = [one] if one else dress_rehearsal.rehearsal_roster(db)
+    try:
+        days = int(request.args.get('days', dress_rehearsal
+                                    .REHEARSAL_WINDOW_DAYS))
+    except (TypeError, ValueError):
+        days = dress_rehearsal.REHEARSAL_WINDOW_DAYS
+    days = max(1, min(days, 7))
+
+    if request.args.get('execute') not in ('1', 'true', 'yes'):
+        return {
+            'status': 'dry',
+            'would_rehearse': roster,
+            'days': days,
+            'scheduled_send_gated_on': 'DRESS_REHEARSAL_ENABLED',
+            'flag_on_now': dress_rehearsal.dress_rehearsal_enabled(),
+            'note': ('add &execute=1 to build these letters now '
+                     '(persist=False, no customer send) and email the '
+                     'report card'),
+        }, 200
+
+    def _run():
+        try:
+            result = dress_rehearsal.send_dress_rehearsal(
+                Database(), emails=roster, days=days)
+            print(f"[dress-rehearsal] {result.get('subject')}")
+        except Exception as e:
+            print(f'[dress-rehearsal] failed: {e}')
+
+    threading.Thread(target=_run, name='dress-rehearsal',
+                     daemon=True).start()
+    return {
+        'status': 'started',
+        'rehearsing': roster,
+        'days': days,
+        'persist': False,
+        'send_to_customers': False,
+        'note': 'report card will be emailed when it finishes',
+    }, 200
 
 
 @app.route('/admin/left-out')
