@@ -245,6 +245,8 @@ _STAFFING_PRIVATE = (
 PREFERENCE_SENTENCES = {
     'alixgrosbard@gmail.com': (
         _STAFFING_PRIVATE,
+        'Ramapo Country Day Camp only prefixes Ramapo rows. Fieldston '
+        'forms, picnics, and school dates stay Fieldston — never Ramapo.',
     ),
     'francesmfontaine@gmail.com': (
         _STAFFING_PRIVATE,
@@ -823,7 +825,7 @@ from. "source_subject" is that email's subject line.
     still for THESE kids, and still a real upcoming date. A May-enrolled September class stays. Do not copy a handbook dump just because it
     was stored.
 12. Put a place in location. An org goes on a title only when it RUNS it;
-    a relayed town/utility notice or another school's row gets no prefix.
+    a relayed town/utility notice or another school's row gets no prefix — never stamp one enrolled camp onto a different school's form or picnic.
 {extra_rules}
 {remember_block}EMAILS ({len(email_blocks)} total, most recent window):
 
@@ -4076,7 +4078,9 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "only visible that way. Do NOT report a row merely because "
                 "it is unfamiliar; report it because it is wrong. A row you "
                 "are unsure about is not a finding. Never use `systemic` for "
-                "one bad row.\n"
+                "one bad row. A real school form, picnic, or class that "
+                "wears the wrong camp's name is still that form — do not "
+                "hide it.\n"
                 "Return STRICT JSON, nothing else:\n"
                 '{"flag": [{"kind": "event"|"action", "idx": int, '
                 '"title": str, "cls": str, "reason": str, '
@@ -4883,6 +4887,119 @@ def apply_other_family_ceremonies(parsed, children):
     return parsed
 
 
+_FOREIGN_ORG_STOP = frozenset({
+    'the', 'and', 'for', 'of', 'at', 'a', 'an', 'school', 'camp',
+    'country', 'day', 'summer', 'winter', 'spring', 'fall', 'academy',
+    'center', 'centre', 'club', 'team', 'studio', 'program', 'inc',
+    'llc', 'new', 'old', 'first', 'last', 'family', 'community',
+    'preparatory', 'grammar', 'elementary', 'middle', 'lower', 'upper',
+    'nursery', 'preschool', 'after', 'before', 'care', 'nature',
+})
+
+
+def _org_name_tokens(name):
+    return {w.lower() for w in re.split(r'[^A-Za-z0-9]+', name or '')
+            if len(w) >= 5 and w.lower() not in _FOREIGN_ORG_STOP}
+
+
+def roster_org_names(children):
+    """School / camp / program names this family typed. Empty if none."""
+    names = []
+    seen = set()
+    for child in children or []:
+        cands = []
+        for field in ('school', 'camp'):
+            raw = child.get(field) or ''
+            if isinstance(raw, str):
+                cands.extend(p.strip() for p in raw.split(',') if p.strip())
+        for prog in child.get('programs') or []:
+            if isinstance(prog, dict):
+                cands.append((prog.get('name') or '').strip())
+            elif isinstance(prog, str) and prog.strip():
+                cands.append(prog.strip())
+        for name in cands:
+            key = name.lower()
+            if name and key not in seen:
+                seen.add(key)
+                names.append(name)
+    return names
+
+
+def strip_foreign_org_prefix(title, children):
+    """Drop 'Camp A:' when the rest of the title names a different
+    registered school or camp. Alix 2026-08-25: 'Ramapo Country Day
+    Camp: Fieldston photo-ID form' is a Fieldston form, not a Ramapo
+    row. Removal-only. Never hides the row. One enrolled program is
+    not enough to guess."""
+    t = (title or '').strip()
+    if ':' not in t:
+        return t
+    prefix, rest = t.split(':', 1)
+    prefix, rest = prefix.strip(), rest.strip()
+    if not prefix or not rest:
+        return t
+    orgs = roster_org_names(children)
+    if len(orgs) < 2:
+        return t
+    prefix_toks = _org_name_tokens(prefix)
+    if not prefix_toks:
+        return t
+    rest_l = rest.lower()
+    prefix_orgs = [o for o in orgs if _org_name_tokens(o) & prefix_toks]
+    rest_orgs = []
+    for org in orgs:
+        toks = _org_name_tokens(org)
+        if any(re.search(r'\b' + re.escape(tok) + r'\b', rest_l) for tok in toks):
+            rest_orgs.append(org)
+    if not prefix_orgs or not rest_orgs:
+        return t
+    prefix_keys = {o.lower() for o in prefix_orgs}
+    if {o.lower() for o in rest_orgs} <= prefix_keys:
+        return t
+    return rest
+
+
+def _set_item_title(item, kind, title):
+    if not isinstance(item, dict):
+        return
+    if kind == 'action':
+        item['task'] = title
+        if item.get('title'):
+            item['title'] = title
+    else:
+        item['title'] = title
+
+
+def apply_foreign_org_prefix_strip(parsed, children):
+    """Rewrite titles that stamp enrolled camp A onto school B's row.
+
+    Does not hide. A photo-ID form stays a photo-ID form."""
+    parsed = parsed or {}
+    stripped = []
+    for kind, key in (
+            ('event', 'events'),
+            ('action', 'action_items'),
+            ('event', 'coming_up')):
+        incoming = parsed.get(key)
+        if incoming is None and key == 'coming_up':
+            continue
+        rows = []
+        for row in incoming or []:
+            if not isinstance(row, dict):
+                rows.append(row)
+                continue
+            before = _item_title(row, kind)
+            after = strip_foreign_org_prefix(before, children)
+            if after != before:
+                row = dict(row)
+                _set_item_title(row, kind, after)
+                stripped.append(before)
+            rows.append(row)
+        parsed[key] = rows
+    parsed['_foreign_org_stripped'] = stripped
+    return parsed
+
+
 def conserve_open_items(parsed, open_actions=None, open_events=None,
                        as_of=None, event_horizon_days=CONSERVE_EVENT_HORIZON_DAYS,
                        action_horizon_days=CONSERVE_ACTION_HORIZON_DAYS,
@@ -5600,6 +5717,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             parsed, open_events, children=children, as_of=today_iso)
         parsed = apply_congregation_adult(parsed)
         parsed = apply_other_family_ceremonies(parsed, children)
+        parsed = apply_foreign_org_prefix_strip(parsed, children)
         parsed = _cap_action_items(parsed)
         n_cons = len(parsed.get('_conserved') or [])
         n_cons_e = sum(1 for c in (parsed.get('_conserved') or [])
@@ -5768,6 +5886,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = seed_coming_up_from_store(
             parsed, open_events, children=children, as_of=today_iso,
             flags=hide_flags)
+        parsed = apply_foreign_org_prefix_strip(parsed, children)
         parsed = _cap_action_items(parsed)
         # Same janitor as 1.0 look-and-fix, no second AI: strip a calm
         # opening over due-today money. Never parks a 2.0 send.
@@ -5793,6 +5912,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         if persist:
             parsed = _copy_back_saved_kid_lines(parsed)
+            parsed = apply_foreign_org_prefix_strip(parsed, children)
             hide_flags = _fold_visible_duplicates(
                 parsed, hide_flags, user_id=user_id,
                 label='oneshot-dup')
