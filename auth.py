@@ -33,6 +33,10 @@ SCOPES = [
     'https://www.googleapis.com/auth/userinfo.email',
     'https://www.googleapis.com/auth/userinfo.profile',
 ]
+# Calendar write is a SECOND ask (calendar_connect.py), founder-only.
+# Do not add it here until she has seen Google's screen and Google has
+# verified the scope. Adding it here puts an unverified warning on
+# every new signup. login.html must change in the same commit.
 
 
 def get_google_client_config():
@@ -216,7 +220,7 @@ def get_current_user_id():
     return session.get('user_id')
 
 
-def create_oauth_flow(redirect_uri: str = None) -> Flow:
+def create_oauth_flow(redirect_uri: str = None, scopes=None) -> Flow:
     """Create a Google OAuth flow."""
     client_config = get_google_client_config()
 
@@ -226,11 +230,133 @@ def create_oauth_flow(redirect_uri: str = None) -> Flow:
 
     flow = Flow.from_client_config(
         client_config,
-        scopes=SCOPES,
+        scopes=list(scopes) if scopes is not None else SCOPES,
         redirect_uri=redirect_uri
     )
 
     return flow
+
+
+def get_calendar_authorization_url(login_hint: str = '') -> tuple:
+    """Second Google ask: Calendar write, on top of the Gmail we already have.
+
+    Connect Gmail (SCOPES) is unchanged. This URL is only used by the
+    founder guinea-pig button. prompt=consent so she actually sees the
+    new permission. We request the union of current SCOPES plus Calendar
+    so a new refresh token cannot wipe Gmail.
+    """
+    import calendar_connect as cc
+
+    flow = create_oauth_flow(scopes=cc.calendar_connect_scopes(SCOPES))
+    state = secrets.token_urlsafe(32)
+    session['oauth_state'] = state
+    session['oauth_intent'] = 'calendar_connect'
+    auth_params = {
+        'access_type': 'offline',
+        'prompt': 'consent',
+        'state': state,
+    }
+    hint = (login_hint or session.get('oauth_login_hint') or '').strip()
+    if hint:
+        auth_params['login_hint'] = hint
+    authorization_url, _ = flow.authorization_url(**auth_params)
+    return authorization_url, state
+
+
+def handle_calendar_connect_callback(callback_args: dict) -> dict:
+    """Finish the Calendar guinea-pig OAuth. Caller must already be logged in.
+
+    Does not create users, fire first digest, or pair households. If Google
+    omits gmail.readonly on a new refresh token, we keep the stored Gmail
+    refresh token instead of overwriting it.
+    """
+    import requests as http_requests
+    import calendar_connect as cc
+    from datetime import timedelta as _td
+
+    if callback_args.get('error'):
+        raise ValueError("Google didn't add Calendar. You can try again.")
+
+    code = callback_args.get('code')
+    if not code:
+        raise ValueError("No authorization code received from Google.")
+
+    expected_state = session.get('oauth_state')
+    callback_state = callback_args.get('state')
+    if not expected_state or not callback_state or callback_state != expected_state:
+        raise ValueError("Session expired. Please try again.")
+
+    user_id = session.get('user_id')
+    if not user_id:
+        raise ValueError("Please log in to DailyNest first.")
+
+    db = Database()
+    user = db.get_user(user_id)
+    if not user:
+        raise ValueError("Please log in to DailyNest first.")
+    if not cc.calendar_connect_enabled(user.get('email')):
+        raise ValueError("This test is not on for this account.")
+
+    client_config = get_google_client_config()
+    web_config = client_config.get('web', client_config.get('installed', {}))
+    token_response = http_requests.post('https://oauth2.googleapis.com/token', data={
+        'code': code,
+        'client_id': web_config['client_id'],
+        'client_secret': web_config['client_secret'],
+        'redirect_uri': os.environ.get('OAUTH_REDIRECT_URI', 'http://localhost:5050/auth/callback'),
+        'grant_type': 'authorization_code',
+    })
+    if token_response.status_code != 200:
+        raise ValueError(f"Token exchange failed: {token_response.text}")
+
+    token_data = token_response.json()
+    access_token = token_data.get('access_token')
+    refresh_token = token_data.get('refresh_token')
+    expires_in = token_data.get('expires_in', 3600)
+    if not access_token:
+        raise ValueError("No access token received from Google.")
+
+    granted = cc.parse_granted_scopes(token_data.get('scope', ''))
+    if not cc.has_calendar_grant(granted):
+        raise ValueError(
+            "Google didn't add Calendar. Please try again and tap Allow."
+        )
+    # A Calendar-only refresh token would replace Gmail. Keep the stored
+    # one if Google did not also return gmail.readonly on this grant.
+    gmail_ok = any('gmail.readonly' in (s or '').lower() for s in granted)
+    if not gmail_ok:
+        refresh_token = None
+
+    credentials = Credentials(
+        token=access_token,
+        refresh_token=refresh_token,
+        token_uri='https://oauth2.googleapis.com/token',
+        client_id=web_config['client_id'],
+        client_secret=web_config['client_secret'],
+        scopes=granted or cc.calendar_connect_scopes(SCOPES),
+        expiry=datetime.utcnow() + _td(seconds=expires_in),
+    )
+
+    user_info_service = build('oauth2', 'v2', credentials=credentials)
+    user_info = user_info_service.userinfo().get().execute()
+    google_email = (user_info.get('email') or '').strip().lower()
+    account_email = (user.get('email') or '').strip().lower()
+    if google_email and account_email and google_email != account_email:
+        raise ValueError(
+            "That Google account doesn't match this DailyNest login. "
+            "Pick the same Gmail you already connected."
+        )
+
+    token_manager = TokenManager(db)
+    token_manager.store_tokens(user_id, credentials)
+    print(f"[Auth] Calendar connect granted for {account_email}")
+    return {
+        'calendar_connected': True,
+        'user_id': user_id,
+        'email': account_email,
+        'credentials': credentials,
+        'timezone': user.get('timezone') or 'America/New_York',
+    }
 
 
 def get_authorization_url(force_consent: bool = False,

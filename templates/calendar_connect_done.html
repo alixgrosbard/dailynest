@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block title %}Google Calendar connected - DailyNest{% endblock %}
+
+{% block content %}
+<style>
+    .upload-page-back {
+        display: inline-block;
+        font-family: Nunito, sans-serif;
+        font-size: 13px; font-weight: 700;
+        color: var(--blue); text-decoration: none;
+        margin-bottom: 16px; letter-spacing: 0.3px;
+    }
+    .upload-page-back:hover { color: var(--coral); }
+
+    .upload-eyebrow {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        color: var(--coral); margin-bottom: 12px;
+    }
+    .upload-hero h1 {
+        font-family: 'Fraunces', Georgia, serif; font-weight: 300;
+        font-size: 36px; line-height: 1.1; letter-spacing: -0.8px;
+        color: var(--coral); margin: 0 0 14px 0;
+    }
+    .upload-hero h1 em {
+        font-style: italic; font-weight: 300; color: var(--blue);
+    }
+    .upload-hero p {
+        font-family: 'Fraunces', Georgia, serif; font-style: italic; font-weight: 400;
+        font-size: 17px; line-height: 1.55; color: var(--text-dim, #4A4A52);
+        margin: 0 0 32px 0; max-width: 560px;
+    }
+
+    .upload-card {
+        background: white; border: 1px solid var(--line, #E4DCD0);
+        border-radius: 14px; padding: 32px;
+        margin-bottom: 24px;
+        font-family: Nunito, sans-serif;
+        font-size: 15px; line-height: 1.6;
+        color: var(--ink, #1A1A1F);
+    }
+    .upload-card a {
+        color: var(--blue); font-weight: 700; text-decoration: none;
+    }
+    .upload-card a:hover { color: var(--coral); }
+    .cal-connect-btn {
+        display: inline-block;
+        background: var(--blue, #4A7AE5); color: white;
+        font-family: Nunito, sans-serif; font-size: 15px; font-weight: 700;
+        padding: 12px 26px; border-radius: 100px;
+        text-decoration: none; margin-top: 8px;
+    }
+    .cal-connect-btn:hover { background: var(--blue-deep, #3565C7); color: white; }
+
+    .how-it-works {
+        background: var(--cream-deep, #F8F0E6);
+        border: 1px solid var(--line, #E4DCD0); border-radius: 14px;
+        padding: 24px 28px;
+    }
+    .how-it-works h2 {
+        font-family: Nunito, sans-serif; font-size: 12px; font-weight: 800;
+        letter-spacing: 2.4px; text-transform: uppercase;
+        color: var(--text-mute, #8A8A94); margin: 0 0 14px 0;
+    }
+    .how-it-works p {
+        font-family: 'Fraunces', Georgia, serif; font-size: 15px; line-height: 1.7;
+        color: var(--ink, #1A1A1F); margin: 0;
+    }
+</style>
+
+<a href="{{ url_for('dashboard') }}" class="upload-page-back">&larr; Back to dashboard</a>
+
+<div class="upload-hero">
+    <div class="upload-eyebrow">Test</div>
+    {% if event_ok %}
+    <h1>Look in Google Calendar. <em>The test day is yours.</em></h1>
+    <p>Title: {{ test_title }}. Tomorrow. All day. Drag it. Delete it.</p>
+    {% elif event_error %}
+    <h1>Google said yes. <em>The test day did not land.</em></h1>
+    <p>The permission screen is still the thing we needed you to see. Tell me how it felt.</p>
+    {% else %}
+    <h1>If you just said yes, <em>check Google Calendar.</em></h1>
+    <p>Look for tomorrow. Title: {{ test_title }}.</p>
+    {% endif %}
+</div>
+
+<div class="upload-card">
+    {% if event_ok and html_link %}
+    <a class="cal-connect-btn" href="{{ html_link }}">Open the test day</a>
+    {% elif event_error %}
+    <p>{{ event_error }}</p>
+    <p><a href="{{ url_for('calendar_connect') }}">Try again</a></p>
+    {% else %}
+    <a class="cal-connect-btn" href="{{ url_for('calendar_connect') }}">Back to the one-tap page</a>
+    {% endif %}
+</div>
+
+<div class="how-it-works">
+    <h2>What we are not doing yet</h2>
+    <p>We are not dropping the whole school year on your calendar tonight. If the Google screen felt okay, next is: you look at the dates first, you fix a wrong Tuesday, then we write the days you kept. We never overwrite a day you already moved.</p>
+</div>
+{% endblock %}
