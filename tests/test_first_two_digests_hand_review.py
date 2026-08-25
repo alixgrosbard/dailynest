@@ -336,6 +336,26 @@ def test_non_first_send_hold_semantics_unchanged(tmp, monkeypatch,
     assert alerts == []
 
 
+def test_clean_gate_pass_never_discards_a_hand_review_park(
+        tmp, monkeypatch, sent_emails):
+    """The gate's clean-pass supersede (a fresh good render released_auto's
+    any open hold) must NOT eat a hand-review park: that is a finished
+    letter waiting for a human, and released_auto never sends it. A later
+    send while digest 1 is still parked leaves the park alone."""
+    sends, _alerts = sent_emails
+    monkeypatch.setenv('FIRST_TWO_DIGESTS_HAND_REVIEW', '1')
+    s, db, uid = _sender_with_real_db(tmp)
+    s.generate_and_send(['newparent@example.com'], _parsed(s), 3)
+    first_hold = _held_rows(db)[0]['id']
+    # A second run fires while digest 1 is still parked (catch-up /
+    # test-send race). The gate's clean pass runs on it.
+    s2 = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                      database=db, user_id=uid)
+    s2.generate_and_send(['newparent@example.com'], _parsed(s2), 3)
+    assert db.get_held_digest(first_hold)['status'] == 'held'
+    assert sends == []
+
+
 def test_gate_runs_before_first_review_park():
     """Source-order pin: safety gate (truly broken letter) first, then the
     first-two park, then the SEND_HOLD waiting room. A broken letter must

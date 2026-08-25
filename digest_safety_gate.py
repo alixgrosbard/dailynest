@@ -2552,12 +2552,27 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
             return result
 
         # Clean pass — a fresh good render supersedes any open hold.
+        # EXCEPT a FIRST_TWO_DIGESTS_HAND_REVIEW park: that is not a broken
+        # render waiting for a better one, it is a FINISHED letter waiting
+        # for a human (or its 4h auto-release valve). Marking it
+        # released_auto here would discard a parked customer letter
+        # without ever sending it — the silent-drop class. No
+        # first_review rows exist while that flag is off, so this guard
+        # is byte-identical for every other hold.
         try:
             open_hold = db.get_open_hold_for_user(user_id)
             if open_hold:
-                db.update_held_digest_status(open_hold['id'], 'released_auto')
-                print(f"[safety-gate] hold_id={open_hold['id']} released_auto "
-                      f'(fresh render passed) user={user_email or user_id}')
+                import first_review as _fr
+                if _fr.is_first_review_hold(open_hold.get('reasons')):
+                    print(f"[safety-gate] hold_id={open_hold['id']} is a "
+                          f"hand-review park — left for the human/valve, "
+                          f"not superseded (user={user_email or user_id})")
+                else:
+                    db.update_held_digest_status(open_hold['id'],
+                                                 'released_auto')
+                    print(f"[safety-gate] hold_id={open_hold['id']} "
+                          f"released_auto (fresh render passed) "
+                          f"user={user_email or user_id}")
         except Exception as e:
             print(f'[safety-gate] auto-release failed (non-fatal): {e}')
         print(f'[safety-gate] PASS user={user_email or user_id}')
