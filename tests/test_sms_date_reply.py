@@ -156,18 +156,26 @@ def test_long_message_is_new_content_not_a_date(temp_db):
     assert result['status'] != 'date_reply_added'
 
 
-def test_yes_on_an_undated_event_persists_nothing(temp_db):
+def test_yes_on_an_undated_event_reasks_and_keeps_the_hold(temp_db):
     """DOCUMENTED LIMITATION (found 2026-07-25): an EVENT with no date can't
     be stored (pending_events needs a start_time), so YES on a dateless
-    event adds nothing. That's why the ask now requests a date instead of
-    offering 'YES to add it without one' — the escape hatch didn't work for
-    events. Undated TO-DOS are different; they persist to 'On your list'."""
+    event adds nothing. QA finding 2026-08-03 changed what happens next:
+    consuming the hold anyway silently burned the item forever while the
+    reply claimed nothing was waiting. Now the hold stays intact and the
+    reply re-asks for the date, so her next text can still rescue it."""
     uid = _park_dateless(temp_db)
     sink = _SmsSink()
     result = sms_inbound.process_inbound_sms(
         _params(body='YES', message_sid='SMyes'), temp_db, send_sms=sink)
-    assert result['status'] == 'yes_nothing_added'
-    assert temp_db.get_newest_pending_confirm(uid) is None
+    assert result['status'] == 'yes_needs_date'
+    assert 'date' in sink.bodies[0].lower()
+    # The hold survives so a date reply can still add it.
+    assert temp_db.get_newest_pending_confirm(uid) is not None
+    # And nothing was persisted by the YES itself.
+    with temp_db._connection() as conn:
+        n = conn.execute("SELECT COUNT(*) FROM pending_events "
+                         "WHERE user_id = ?", (uid,)).fetchone()[0]
+    assert n == 0
 
 
 def test_ask_does_not_promise_a_broken_yes_escape():

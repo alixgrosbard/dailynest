@@ -54,9 +54,12 @@ class TestAuthRoutes:
 
 class TestOnboardingRequiresLogin:
     def test_onboard_redirects_when_not_logged_in(self, client, app):
+        """Kids-first onboarding: a logged-out visitor starts at the kid
+        form, not at Google (the route's own docstring pins this; the old
+        /auth/login redirect predates the kids-first flow)."""
         resp = client.get("/onboard")
         assert resp.status_code == 302
-        assert "/auth/login" in resp.headers["Location"]
+        assert "/onboard/kids" in resp.headers["Location"]
 
     @pytest.mark.xfail(reason="pre-existing: test_web client-fixture environmental (health 503 / session_transaction not sticking)", strict=False)
     def test_onboard_accessible_when_logged_in(self, client, app, temp_db, mock_user):
