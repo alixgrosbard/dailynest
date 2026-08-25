@@ -785,7 +785,7 @@ Rules:
    screening or support groups, and civic/municipal content (elections,
    town water/trash/road closures) unless it names a kid or these kids'
    own school. Newsletter recap prose — no date, no homework, no ask
-   (RSVP, sign, pay, bring) — never becomes a to-do.
+   (RSVP, sign, pay, bring) — never becomes a to-do. A balance statement with no pay-by or add-funds ask is not a to-do.
 4a. This is a KID briefing. Leave out adult activity even when it comes
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
@@ -2946,8 +2946,11 @@ _CHECK_RUBRIC = (
     "  marketing    — a retailer/promotion, not the family's own activity.\n"
     "  newsletter_prose — a row minted from newsletter recap prose: not a\n"
     "                 dated event, not homework, not an ask (RSVP, reply,\n"
-    "                 sign, pay, bring). Use this class, not date_suspect —\n"
-    "                 prose is not a real task with a bad date.\n"
+    "                 sign, pay, bring). An account-balance or remaining-\n"
+    "                 credit statement with no pay-by or add-funds ask is\n"
+    "                 this class. Pay by DATE still is a to-do. Use this\n"
+    "                 class, not date_suspect — prose is not a real task\n"
+    "                 with a bad date.\n"
     "  adult        — adult-only programming: worship services, galas,\n"
     "                 fundraisers, staffing/nanny, parent-only groups.\n"
     "  civic        — municipal content with no kid hook: elections AND\n"
