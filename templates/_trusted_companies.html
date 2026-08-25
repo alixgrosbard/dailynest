@@ -34,6 +34,7 @@
         overflow: hidden;
         width: 100%;
         max-width: 100%;
+        text-align: left;
         -webkit-mask-image: linear-gradient(
             to right,
             transparent,
@@ -51,14 +52,17 @@
     }
     .lp-companies-track {
         display: flex;
+        flex-wrap: nowrap;
         width: max-content;
         will-change: transform;
-        animation: lp-co-scroll 18s linear infinite;
+        /* 4 sets per half. Same pace as 18s for one set. */
+        animation: lp-co-scroll 72s linear infinite;
     }
     .lp-companies-logos {
         list-style: none;
         display: flex;
         flex-wrap: nowrap;
+        flex: 0 0 auto;
         align-items: center;
         gap: 32px;
         padding: 0 32px 0 0;
@@ -126,6 +130,7 @@
             mask-image: none;
         }
         .lp-companies-logos[aria-hidden="true"] { display: none; }
+        .lp-companies-logos li.lp-co-repeat { display: none; }
         .lp-companies-logos {
             flex-wrap: wrap;
             justify-content: center;
@@ -140,8 +145,12 @@
         <div class="lp-companies-track">
             {% for _dup in [0, 1] %}
             <ul class="lp-companies-logos"{% if _dup %} aria-hidden="true"{% endif %}>
+                {# 4 copies per half so a wide screen never shows a hole
+                   after UnitedHealthcare. Two halves = seamless loop. #}
+                {% for _rep in [0, 1, 2, 3] %}
                 {% for file, name, cls in _lp_company_marks %}
-                <li><img{% if cls %} class="{{ cls }}"{% endif %} src="/static/brand/companies/{{ file }}" alt="{{ name if not _dup else '' }}"></li>
+                <li{% if _rep %} class="lp-co-repeat"{% endif %}><img{% if cls %} class="{{ cls }}"{% endif %} src="/static/brand/companies/{{ file }}" alt="{{ name if not _dup and not _rep else '' }}"></li>
+                {% endfor %}
                 {% endfor %}
             </ul>
             {% endfor %}

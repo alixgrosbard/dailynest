@@ -461,9 +461,12 @@ class TestLandingCompanyLine:
             assert name in body or name.replace("'", '&#39;') in body, name
         for filename in self.LOGO_FILES:
             src = '/static/brand/companies/' + filename
-            assert body.count(src) == 2, filename
+            # 4 copies in each of the two loop halves, so a wide screen
+            # never shows a hole after the last mark.
+            assert body.count(src) == 8, filename
+        assert 'lp-co-repeat' in body
+        assert 'flex: 0 0 auto' in body
         assert 'trusted by' not in body.lower()
-        # Founder: 64px ate the hero ("way too big"). Quiet bar, still logos.
         assert 'height: 28px' in body
         assert 'lp-co-sothebys' in body
         assert 'lp-co-barclays' in body
@@ -484,7 +487,7 @@ class TestLandingCompanyLine:
         assert 'lp-companies-marquee' in body
         for filename in self.LOGO_FILES:
             src = '/static/brand/companies/' + filename
-            assert body.count(src) == 2, filename
+            assert body.count(src) == 8, filename
         assert 'trusted by' not in body.lower()
 
     def test_line_sits_after_the_hero_not_inside_it(self):
