@@ -54,7 +54,11 @@ os.environ.setdefault('SCHEDULER_DISABLED', '1')
 # (e.g. test_home_v4) booted web_server first. Honored by the web_server boot
 # hook only; direct tests of process_queued_diagnostics are unaffected.
 # Production never sets it.
-os.environ.setdefault('ACCOUNT_DIAG_DISABLED', '1')
+# Production FIRST_TWO_DIGESTS_AI_REVIEW is a kill switch (unset = ON).
+# Tests that send a digest for a brand-new user would otherwise
+# fail-closed (no referee key in CI). first_two tests delenv / set 1.
+os.environ.setdefault('FIRST_TWO_DIGESTS_AI_REVIEW', '0')
+
 
 # ============ Module-level mocking for uninstalled packages ============
 # These must happen before any project code is imported.

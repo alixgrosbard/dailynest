@@ -593,6 +593,9 @@ def test_real_client_builder_disables_sdk_retries(monkeypatch):
             captured.update(kwargs)
             return object()
 
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
+    monkeypatch.delenv('XAI_API_KEY', raising=False)
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'test-key')
     monkeypatch.setitem(sys.modules, 'anthropic', _FakeAnthropicModule)
     client = gate._build_first_digest_review_client()
@@ -603,6 +606,9 @@ def test_real_client_builder_disables_sdk_retries(monkeypatch):
 
 def test_real_client_builder_returns_none_without_key(monkeypatch):
     monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('XAI_API_KEY', raising=False)
+    monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
     assert gate._build_first_digest_review_client() is None
 
 

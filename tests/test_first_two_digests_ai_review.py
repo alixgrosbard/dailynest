@@ -2,12 +2,13 @@
 reads a family's first two letters. Alix is not in the loop.
 
 Pins:
-  - flag OFF (default) = byte-identical: no extra review, the send happens;
-  - flag ON = 1st and 2nd sent letters are in scope; the 3rd is not;
+  - kill switch unset = ON: 1st and 2nd sent letters are in scope;
+    the 3rd is not. Set 0 to skip;
   - a 1.0→2.0 move is in scope for the first two 2.0 mornings even when
     the family already has a pile of 1.0 letters (the Erin hole);
   - look-and-fix runs on a single flip (the older first-digest flags may
     stay dark);
+  - the review client is the referee (never Grok grading Grok);
   - no founder email with the letter body / READ IT / parent calendar;
   - if the checker cannot run, the letter does not send (catch-up retries);
   - the daily scoreboard line is counts only (no parent email).
@@ -133,15 +134,17 @@ def _set_live_at(db, user_id, live_at):
 
 # --------------------------------------------------- flag + scope
 
-def test_flag_off_by_default(monkeypatch):
+def test_flag_on_by_default_killswitch(monkeypatch):
     monkeypatch.delenv('FIRST_TWO_DIGESTS_AI_REVIEW', raising=False)
+    assert fta.enabled() is True
+    monkeypatch.setenv('FIRST_TWO_DIGESTS_AI_REVIEW', '0')
     assert fta.enabled() is False
     monkeypatch.setenv('FIRST_TWO_DIGESTS_AI_REVIEW', '1')
     assert fta.enabled() is True
 
 
 def test_off_new_family_not_in_scope(tmp, monkeypatch):
-    monkeypatch.delenv('FIRST_TWO_DIGESTS_AI_REVIEW', raising=False)
+    monkeypatch.setenv('FIRST_TWO_DIGESTS_AI_REVIEW', '0')
     _s, db, uid = _sender(tmp)
     assert fta.in_scope(db, uid) is False
 
@@ -187,6 +190,8 @@ def test_should_run_on_first_two_without_old_first_digest_flags(monkeypatch):
     assert gate.should_run_pre_render_review(None, first_two=True) is True
     assert gate.should_run_pre_render_review(None, first_two=False) is False
     monkeypatch.delenv('FIRST_TWO_DIGESTS_AI_REVIEW', raising=False)
+    assert gate.should_run_pre_render_review(None, first_two=True) is True
+    monkeypatch.setenv('FIRST_TWO_DIGESTS_AI_REVIEW', '0')
     assert gate.should_run_pre_render_review(None, first_two=True) is False
 
 
@@ -202,7 +207,7 @@ def test_flag_is_registered_in_admin_flags():
     import web_server
     reg = {name: (kind, chain) for name, kind, chain
            in web_server._KNOWN_FLAGS}
-    assert reg.get('FIRST_TWO_DIGESTS_AI_REVIEW') == ('bool', None)
+    assert reg.get('FIRST_TWO_DIGESTS_AI_REVIEW') == ('killsw', None)
 
 
 # ------------------------------------------ send path
@@ -291,3 +296,58 @@ def test_scoreboard_counts_only_no_parent_email():
     assert '1 waiting on a retry' in line
     assert '@' not in line
     assert 'secret' not in line
+
+
+def test_review_client_is_openai_referee_when_grok_writes(monkeypatch):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-test')
+    monkeypatch.setenv('XAI_API_KEY', 'xai-test')
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    monkeypatch.delenv('REFEREE_VENDOR', raising=False)
+    client = gate._build_first_digest_review_client()
+    from llm_client import OpenAIRefereeClient
+    assert isinstance(client, OpenAIRefereeClient)
+    assert gate._first_digest_review_model(client).startswith('gpt-')
+
+
+def test_review_client_none_when_grok_writes_without_second_brain(monkeypatch):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_API_KEY', 'xai-test')
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    monkeypatch.delenv('REFEREE_VENDOR', raising=False)
+    assert gate._build_first_digest_review_client() is None
+
+
+def test_review_client_never_picks_grok_for_first_two(monkeypatch):
+    """Anthropic is writing; OpenAI missing so referee_vendor would
+    pick Grok. First-two look-and-fix must not use Grok."""
+    from llm_client import _RemapClient
+
+    class _Inner:
+        messages = None
+
+    grok_client = _RemapClient(_Inner())
+    monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-ant-test')
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.setattr(
+        'llm_client.make_referee_client',
+        lambda timeout=120.0, max_retries=None: (grok_client, 'grok-4.6'))
+    monkeypatch.setattr(
+        'llm_client.referee_vendor', lambda: ('grok', 'grok-4.6'))
+    captured = {}
+
+    class _FakeAnthropic:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    import sys
+    monkeypatch.setitem(
+        sys.modules, 'anthropic',
+        type('M', (), {'Anthropic': _FakeAnthropic})())
+    client = gate._build_first_digest_review_client()
+    assert client is not grok_client
+    assert not isinstance(client, _RemapClient)
+    assert captured.get('max_retries') == 0
+    assert captured.get('timeout') == 60.0

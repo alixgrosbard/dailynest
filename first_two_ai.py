@@ -18,9 +18,11 @@ only (cleaned vs waiting on a retry). If the checker cannot run, the
 letter does not ship as a junk pile — the send fails and the next
 catch-up retries. Everyday letters after those two stay on today's path.
 
-Default OFF. Read at call time. Rollback = unset.
-Sunset: retire once ON two clean weeks with no first-letter dump
-cancels, then this is the only first-two path.
+Kill switch: unset = ON (founder 2026-08-25: careful check of each
+family's first two letters). Set 0 to skip. The look-and-fix client
+is the referee (never Grok grading Grok). Read at call time.
+Rollback = 0. Sunset: retire once ON two clean weeks with no
+first-letter dump cancels, then this is the only first-two path.
 """
 
 from __future__ import annotations
@@ -33,9 +35,10 @@ EVENT_KIND = 'first_two_ai'
 
 
 def enabled() -> bool:
-    """Read at call time so a Render env flip needs no redeploy."""
+    """Kill switch. Unset = ON. Read at call time so a Render env
+    flip needs no redeploy."""
     v = (os.environ.get(FLAG) or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
+    return v not in ('0', 'false', 'no', 'off')
 
 
 def _ts_key(val):

@@ -42567,13 +42567,13 @@ _KNOWN_FLAGS = (
     #   FIRST_TWO_DIGESTS_AI_REVIEW — founder 2026-08-25 (after cutting
     #     human holds): a smart checker reads a family's first two
     #     letters and the first two 2.0 mornings after a 1.0→2.0 move.
-    #     Uses the existing look-and-fix (PRESEND_REVIEW_MODEL). Alix
-    #     does not get the letter. Scoreboard counts only. If the
-    #     checker cannot run, the letter does not ship as a dump —
-    #     catch-up retries. Default OFF. Not chained (single flip).
-    #     SUNSET: retire once ON two clean weeks with no first-letter
-    #     dump cancels.
-    ('FIRST_TWO_DIGESTS_AI_REVIEW', 'bool', None),
+    #     Uses the existing look-and-fix on the referee client (never
+    #     Grok grading Grok). Alix does not get the letter. Scoreboard
+    #     counts only. If the checker cannot run, the letter does not
+    #     ship as a dump — catch-up retries. Unset = ON. Set 0 to skip.
+    #     Not chained (single flip). SUNSET: retire once ON two clean
+    #     weeks with no first-letter dump cancels.
+    ('FIRST_TWO_DIGESTS_AI_REVIEW', 'killsw', None),
     #   AI_REVIEW_REPLACES_HOLD — founder 2026-08-16 ("I don't review.
     #     Cut holds from the process."). LOOK AND FIX: numbered
     #     inventory so hide #7 takes out a twin or a fake to-do

@@ -391,7 +391,7 @@ def presend_review_model():
 def first_two_ai_review_enabled() -> bool:
     """FIRST_TWO_DIGESTS_AI_REVIEW — smart checker on a family's first
     two letters (and first two 2.0 mornings after a 1.0→2.0 move).
-    Alix is not in the loop. Default OFF; read at call time."""
+    Alix is not in the loop. Kill switch, unset = ON; read at call time."""
     try:
         from first_two_ai import enabled as _ft_on
         return bool(_ft_on())
@@ -516,13 +516,52 @@ def check_first_digest_camp_coverage(db, user_id, parsed_data, children=None):
         return []
 
 
+def _first_digest_review_model(client=None):
+    """Model for the first-digest / first-two look-and-fix call.
+
+    An OpenAI referee must be called as gpt-*, not as the Claude
+    PRESEND_REVIEW_MODEL default. Tests that inject a fake client keep
+    the PRESEND_REVIEW_MODEL / default Claude name."""
+    if client is not None:
+        try:
+            from llm_client import OpenAIRefereeClient, referee_vendor
+            if isinstance(client, OpenAIRefereeClient):
+                _v, _m = referee_vendor()
+                if _m:
+                    return _m
+        except Exception:
+            pass
+    return presend_review_model()
+
+
 def _build_first_digest_review_client():
-    """Anthropic client for the first-digest AI review, or None (no key /
-    no SDK importable — the check then resolves to zero findings and the
-    send proceeds). max_retries=0: the gate gets exactly ONE model call per
-    first digest, never in-line retries; the timeout bounds how long a hung
-    API can delay one first send (and only a first send — regular sends
-    never reach this). Tests monkeypatch this builder to inject a fake."""
+    """Client for first-digest / first-two look-and-fix.
+
+    Prefer the referee (never the letter writer's vendor). Never Grok
+    for this careful check — that is how Grok grading Grok hid real
+    kid rows. If Grok is writing and no openai/anthropic referee key
+    exists, return None so fail_closed first-two blocks the dump
+    instead of shipping unreviewed. Fall back to Anthropic only when
+    Grok is not the writer. max_retries=0: exactly ONE model call.
+    Tests monkeypatch this builder to inject a fake."""
+    try:
+        from llm_client import make_referee_client, referee_vendor
+        from llm_client import oneshot_xai_enabled
+        ref, _model = make_referee_client(timeout=60.0, max_retries=0)
+        if ref is not None:
+            vendor, _m = referee_vendor()
+            if vendor and vendor != 'grok':
+                return ref
+        if oneshot_xai_enabled():
+            return None
+    except Exception as e:
+        print(f'[first-digest-ai] referee client skipped (non-fatal): {e}')
+        try:
+            from llm_client import oneshot_xai_enabled
+            if oneshot_xai_enabled():
+                return None
+        except Exception:
+            pass
     api_key = os.environ.get('ANTHROPIC_API_KEY')
     if not api_key:
         return None
@@ -1394,7 +1433,7 @@ def run_first_digest_review_with_autofix(db, user_id, sender, parsed_data,
             today_iso = _fd_dt.now().strftime('%Y-%m-%d')
         except Exception:
             today_iso = None
-        _review_model = presend_review_model()
+        _review_model = _first_digest_review_model(client)
         findings, verdicts, usage = review_first_digest(
             client, text, children, parsed_data=parsed_data,
             user=user_email, model=_review_model, today=today_iso)

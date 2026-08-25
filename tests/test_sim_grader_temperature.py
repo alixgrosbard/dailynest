@@ -34,11 +34,14 @@ def test_model_accepts_temperature_rejects_opus_accepts_others():
     assert accepts('claude-opus-4-8') is False
     assert accepts('CLAUDE-OPUS-5') is False
     assert accepts('claude-opus-4-7[1m]') is False
-    # Everything else accepts it.
+    # Everything else that still documents temperature accepts it.
     assert accepts('claude-sonnet-4-6') is True
     assert accepts('claude-haiku-4-5-20251001') is True
     assert accepts(None) is True  # nothing to reject on -> pass through as True
     assert accepts('') is True
+    # Reasoning / Grok / GPT families 400 on temperature too.
+    assert accepts('gpt-5.6-sol') is False
+    assert accepts('grok-4.6') is False
 
 
 # ---------------------------------------------------------------------------

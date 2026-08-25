@@ -155,7 +155,13 @@ def _model_accepts_temperature(model_id):
     band is exactly why the governance number is a median of 3 runs with a
     visible spread (aggregate_multi_run), not a single pinned figure.
     """
-    return 'opus' not in (model_id or '').lower()
+    name = (model_id or '').lower()
+    if 'opus' in name:
+        return False
+    # Reasoning / Grok / GPT families also 400 on temperature.
+    if name.startswith('gpt-') or name.startswith('grok-'):
+        return False
+    return True
 
 
 # ----------------------------------------------------------------------------

@@ -247,9 +247,12 @@ def referee_vendor():
     return (None, None)
 
 
-def make_referee_client(timeout=120.0):
+def make_referee_client(timeout=120.0, max_retries=None):
     """(client, model) for the check call, or (None, None) when no
-    second-vendor key exists. The client is Anthropic-shaped either way."""
+    second-vendor key exists. The client is Anthropic-shaped either way.
+
+    max_retries is honored on Anthropic/Grok SDK clients (first-two
+    look-and-fix wants 0). OpenAI has no SDK retry loop."""
     vendor, model = referee_vendor()
     if not vendor:
         return (None, None)
@@ -257,12 +260,15 @@ def make_referee_client(timeout=120.0):
         key = (os.environ.get('OPENAI_API_KEY') or '').strip()
         return (OpenAIRefereeClient(key, timeout=timeout), model)
     import anthropic
+    kw = {'timeout': timeout}
+    if max_retries is not None:
+        kw['max_retries'] = max_retries
     if vendor == 'anthropic':
         key = (os.environ.get('ANTHROPIC_API_KEY') or '').strip()
-        return (anthropic.Anthropic(api_key=key, timeout=timeout), model)
+        return (anthropic.Anthropic(api_key=key, **kw), model)
     key = (os.environ.get('XAI_API_KEY') or '').strip()
     inner = anthropic.Anthropic(
-        api_key=key, base_url=anthropic_base_url(), timeout=timeout)
+        api_key=key, base_url=anthropic_base_url(), **kw)
     return (_RemapClient(inner), model)
 
 
