@@ -35,6 +35,17 @@ os.environ.setdefault('RENDER_PROBES_DISABLED', '1')
 # process_queued_extract_trials are unaffected. Production never sets it.
 os.environ.setdefault('EXTRACT_TRIALS_DISABLED', '1')
 
+# The REAL APScheduler must never run in the test process: web_server
+# starts it at import time, its 1-minute send_hold_releaser dispatches a
+# thread that lands inside any test patching threading.Thread (capture-list
+# pollution: test_first_digest_needs_onboarding saw
+# '_release_expired_review_holds' in its fired-work list), and every
+# interval job's `Database()` writes into whichever test's temp DB the
+# `app` fixture has patched in at that moment (row pollution:
+# test_orphaned_household_repair counted phantom orphans). Honored by
+# web_server._start_scheduler; production never sets it.
+os.environ.setdefault('SCHEDULER_DISABLED', '1')
+
 # Same again for the account-diagnostics boot lane (account_diagnostics.
 # process_queued_diagnostics): its 'diag:' claim writes race route-test temp
 # DBs, and its default gather_account_diagnostic builds a real Gmail client.

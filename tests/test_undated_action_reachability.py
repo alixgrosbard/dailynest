@@ -486,10 +486,13 @@ class TestFlagsOffAreByteIdentical:
         soon = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
         row = {'task': TASK, 'deadline': soon, 'child': 'Family',
                'source_email_id': 'e1'}
+        # ONE sender for both renders: user ids are random per sender, and
+        # the rendered row carries per-user SIGNED links (open-the-mail /
+        # unhide), so two different senders differ in bytes for identity
+        # reasons that have nothing to do with the flag under test.
+        s = _sender(tmp_path)
         monkeypatch.delenv('UNDATED_ACTION_MINT_INVARIANT', raising=False)
-        a = _sender(tmp_path)._generate_html_v2(_parsed([dict(row)]),
-                                                email_count=1)
+        a = s._generate_html_v2(_parsed([dict(row)]), email_count=1)
         monkeypatch.setenv('UNDATED_ACTION_MINT_INVARIANT', '1')
-        b = _sender(tmp_path)._generate_html_v2(_parsed([dict(row)]),
-                                                email_count=1)
+        b = s._generate_html_v2(_parsed([dict(row)]), email_count=1)
         assert a == b
