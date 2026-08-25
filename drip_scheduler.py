@@ -173,6 +173,7 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
         user_name=user.get('display_name', ''),
         has_recipients=has_recipients,
         digest_time=user.get('digest_time'),
+        user_id=user_id,
     )
 
     if not email:
@@ -180,14 +181,16 @@ def send_drip(user_id: str, drip_number: int, db: Database = None) -> bool:
         return False
 
     try:
-        from email_service import send_email as sendgrid_send
+        from email_service import (send_email as sendgrid_send,
+                                   signed_unsubscribe_url)
+        unsub = signed_unsubscribe_url(user_id)
         sendgrid_send(
             to=user['email'],
             subject=email['subject'],
             html_body=email['html_body'],
             text_body=email['text_body'],
             extra_headers={
-                'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+                'List-Unsubscribe': f'<{unsub}>',
                 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
             }
         )
