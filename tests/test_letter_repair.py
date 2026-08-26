@@ -303,3 +303,52 @@ def test_a_broken_store_is_not_a_crash():
 
     f = _dup(keep_id=A, fold_id='')
     assert letter_repair.resolve_refs(Broken(), 'u1', [f]) == 0
+
+
+# --- against a REAL database, because a mock cannot catch a bad column ---
+
+def test_wrong_kid_relabel_actually_clears_the_name_in_the_db(tmp_path):
+    """Regression, 2026-08-26. The first cut of `_blank_kid` said
+    `WHERE id = ?`, but `pending_events` keys on `event_id` and
+    `action_items` on `item_id`. Every call raised `no such column: id`,
+    `apply_repairs` swallowed it into a note, and the wrong kid's name
+    stayed on the row for a full day of live letters.
+
+    The original tests could not catch it: they used a fake db whose
+    cursor accepted any SQL. This one drives a real SQLite database, so
+    the column names have to be true.
+    """
+    from database import Database
+
+    db = Database(db_path=str(tmp_path / 'dn.db'))
+    db.create_user('u-real@example.com', 'Real')
+    user = db.get_user_by_email('u-real@example.com')
+    uid = user['id']
+
+    ev = 'ev-1111'
+    ac = 'ac-2222'
+    db.add_pending_event(event_id=ev, title='Register Charlie for clinic',
+                         start_time='2026-09-10', child_name='Millie',
+                         user_id=uid)
+    db.add_action_item(item_id=ac, task='Submit Charlie form',
+                       child_name='Millie', user_id=uid)
+
+    findings = [
+        {'check': 'wrong_kid_pill', 'severity': 'fail', 'detail': 'x',
+         'relabel': {'kind': 'event', 'id': ev, 'title': 'Register'}},
+        {'check': 'wrong_kid_pill', 'severity': 'fail', 'detail': 'x',
+         'relabel': {'kind': 'action', 'id': ac, 'title': 'Submit'}},
+    ]
+    out = letter_repair.repair_letter(db, uid, findings, execute=True)
+
+    assert [r['done'] for r in out['results']] == [True, True], (
+        f"the relabel did not run: {[r.get('note') for r in out['results']]}")
+
+    with db._connection() as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT child_name FROM pending_events WHERE event_id = ?',
+                    (ev,))
+        assert cur.fetchone()[0] is None, 'the event kept the wrong name'
+        cur.execute('SELECT child_name FROM action_items WHERE item_id = ?',
+                    (ac,))
+        assert cur.fetchone()[0] is None, 'the to-do kept the wrong name'
