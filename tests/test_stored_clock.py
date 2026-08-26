@@ -216,7 +216,28 @@ def test_off_is_byte_identical_on_her_two_rows():
     assert repr(out) == before
 
 
+def test_her_two_rows_with_the_store_she_actually_has():
+    """The honest prod case. Her Aug 22 briefing printed the orientation as
+    "Wednesday, September 9 · 9:00 AM", so that clock was saved. It printed
+    the picnic as a bare "Tuesday, September 8" on both Aug 22 and Aug 23,
+    so the picnic's 5:00-6:30pm was never captured and there is nothing to
+    give back. One row gains its time; the other stays blank, which is the
+    rule working, not the rule failing."""
+    picnic_no_clock = dict(_stored_picnic())
+    picnic_no_clock['start_time'] = '2026-09-08'
+    parsed = _model_rows_as_shipped()
+    with _FlagOn():
+        out = oneshot_digest.attach_clock_from_store(
+            parsed, [_stored_orientation(), picnic_no_clock])
+    picnic, orient = out['events']
+    assert orient['time'] == '9:00 AM'
+    assert picnic['time'] == ''
+    assert picnic['date'] == '2026-09-08'
+
+
 def test_her_two_rows_get_their_times_back():
+    """Both rows, if both clocks had been saved -- the mechanism, not a
+    claim about what her store holds today (see the test above)."""
     parsed = _model_rows_as_shipped()
     with _FlagOn():
         out = oneshot_digest.attach_clock_from_store(
