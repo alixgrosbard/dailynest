@@ -1341,7 +1341,11 @@ def _start_scheduler():
                 if not dress_rehearsal.dress_rehearsal_enabled():
                     return
                 db = Database()
-                due = dress_rehearsal.due_now(db)
+                if dress_rehearsal.run_now_requested():
+                    due = dress_rehearsal.rehearsal_roster(db)
+                    print(f"[Scheduler] dress rehearsal RUN NOW: {due}")
+                else:
+                    due = dress_rehearsal.due_now(db)
                 if not due:
                     return
                 result = dress_rehearsal.send_dress_rehearsal(
@@ -1354,6 +1358,9 @@ def _start_scheduler():
         scheduler.scheduler.add_job(
             func=_threaded(_dress_rehearsal_tick, 'dress_rehearsal'),
             trigger='interval', minutes=15,
+            # First tick shortly after boot so a fresh DRESS_REHEARSAL_
+            # RUN_NOW token is honoured in seconds, not in 15 minutes.
+            next_run_time=datetime.now(pytz.utc) + timedelta(seconds=30),
             id='dress_rehearsal',
             name='Dress rehearsal (1h before each send: build, grade, fix)',
             replace_existing=True,

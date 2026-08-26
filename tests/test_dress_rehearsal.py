@@ -249,3 +249,24 @@ def test_repairs_off_says_would_fix_and_touches_nothing(monkeypatch):
     assert touched == [], 'nothing may move while fixing is off'
     _s, text = dress_rehearsal.build_report([card])
     assert 'WOULD FIX' in text and 'fixing is still switched off' in text
+
+
+# --- run-now trigger ----------------------------------------------------
+
+def test_run_now_fires_once_per_new_token(monkeypatch, tmp_path):
+    marker = tmp_path / 'marker'
+    monkeypatch.setattr(dress_rehearsal, '_token_marker_path',
+                        lambda: str(marker))
+    monkeypatch.setenv('DRESS_REHEARSAL_RUN_NOW', 'tonight-1')
+    assert dress_rehearsal.run_now_requested() is True
+    # A restart must not spend a second run on the same token.
+    assert dress_rehearsal.run_now_requested() is False
+    monkeypatch.setenv('DRESS_REHEARSAL_RUN_NOW', 'tonight-2')
+    assert dress_rehearsal.run_now_requested() is True
+
+
+def test_no_token_means_no_run_now(monkeypatch, tmp_path):
+    monkeypatch.setattr(dress_rehearsal, '_token_marker_path',
+                        lambda: str(tmp_path / 'm'))
+    monkeypatch.delenv('DRESS_REHEARSAL_RUN_NOW', raising=False)
+    assert dress_rehearsal.run_now_requested() is False

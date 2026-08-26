@@ -89,6 +89,50 @@ def rehearsal_roster(db=None) -> list:
     return pool[:_max_families()]
 
 
+def _token_marker_path():
+    """Where we remember the last honoured run-now token. On the Render
+    disk when we have one, /tmp otherwise."""
+    folder = '/tmp'
+    try:
+        import oneshot_digest
+        folder = oneshot_digest.shadow_artifact_dir()
+    except Exception:
+        pass
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except Exception:
+        folder = '/tmp'
+    return os.path.join(folder, '.dress_rehearsal_run_now')
+
+
+def run_now_requested() -> bool:
+    """Did someone ask for a run right now?
+
+    DRESS_REHEARSAL_RUN_NOW is a free-text token. Change it to any new
+    value in the Render dashboard and the next tick rehearses the whole
+    roster immediately, whatever the clock says. The token we honoured is
+    remembered on disk, so the SAME value never fires twice — a restart
+    does not spend a second run.
+    """
+    token = (os.environ.get('DRESS_REHEARSAL_RUN_NOW') or '').strip()
+    if not token:
+        return False
+    path = _token_marker_path()
+    try:
+        with open(path, encoding='utf-8') as f:
+            if f.read().strip() == token:
+                return False
+    except Exception:
+        pass
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(token)
+    except Exception:
+        # If we cannot remember it, refuse rather than loop on every tick.
+        return False
+    return True
+
+
 def minutes_until_send(user, now=None):
     """How many minutes until this account's next scheduled letter.
 
