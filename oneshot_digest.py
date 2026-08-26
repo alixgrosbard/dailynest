@@ -3628,25 +3628,27 @@ def camp_week_stale_findings(parsed):
     return findings
 
 
-def camp_milestone_unevidenced_findings(parsed, children):
-    """A camp session-END row whose named camp appears nowhere on the row.
+def camp_milestone_unevidenced_findings(parsed, children, emails=None):
+    """A camp session-END row whose cited email never names that camp.
 
     Alix 2026-08-26: "Ramapo Country Day Camp: last day" dated Fri Sep 4
-    with a + Calendar button. Ramapo ended Aug 21; Sep 4 was Future
-    Stars' final day, and the row's own source email named neither. The
-    org and the date came from two different places, so the date is not
-    a claim we can make. Undate, keep the row. Logic lives in
-    camp_milestone_evidence so the comparators stay shared. Off = no
-    findings; fail-open.
+    with a + Calendar button. The email the row points its own "See
+    email" link at says "Ramapo" zero times; its only Sep 4 is an ECFS
+    photo-ID deadline. Ramapo really ended Aug 21.
+
+    Undate, keep the row. Evidence is the EMAIL text, never the row's
+    own fields — the description ("Last day of Summer Camp 2026.") is as
+    invented as the date, which is why ghost_name_findings reads the
+    corpus too. Logic lives in camp_milestone_evidence so the org
+    comparator stays shared. Off = no findings; fail-open.
     """
     try:
         import camp_milestone_evidence as _cme
         return _cme.findings(
-            parsed, children, text_names_org, _is_store_floor)
+            parsed, children, emails, text_names_org, _is_store_floor)
     except Exception as _cme_e:
         print(f'[camp-milestone] skipped (non-fatal): {_cme_e}')
         return []
-
 
 
 _GHOST_GENERIC = frozenset({
@@ -6162,7 +6164,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += camp_week_stale_findings(parsed)
-            _detected += camp_milestone_unevidenced_findings(parsed, children)
+            _detected += camp_milestone_unevidenced_findings(
+                parsed, children, emails)
             _detected += titled_date_stale_findings(parsed)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(
