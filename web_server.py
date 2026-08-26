@@ -43392,9 +43392,13 @@ _KNOWN_FLAGS = (
     #     shared all-school detector has known "last day of school"
     #     since it was written and never knew "first day" — so the row
     #     was never a school-wide title and the existing demote could
-    #     not fire; this adds the first-day family of phrases (first
-    #     day, back-to-school night, picture day, curriculum night, meet
-    #     the teacher). Second, 2.0 returns at main.py:2183, BEFORE both
+    #     not fire; the first-day family of phrases (first day,
+    #     back-to-school night, picture day, curriculum night, meet the
+    #     teacher) is taught to the FLOOR only, never to the shared
+    #     detector, whose ~20 callers do not ask whether siblings share
+    #     a school — widening there would take a sole enrollee's picture
+    #     day off that kid and move bytes for families this bug never
+    #     touched. Second, 2.0 returns at main.py:2183, BEFORE both
     #     guards that own this question (the parser's own demote, and
     #     the pre-send sanity check — which anyway only looks when one
     #     kid holds 95% of the letter, so a normal two-kid week never

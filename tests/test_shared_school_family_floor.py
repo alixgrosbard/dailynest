@@ -19,6 +19,12 @@ Two independent defects produced it:
      and has never known 'first day of school'. The first day was never
      recognised as a whole-school title at all, so the existing
      `apply_attribution_rules` demote-to-Family rule could not fire.
+     The missing vocabulary is taught to the FLOOR only
+     (`is_whole_school_title_for_floor`), never to the shared detector:
+     ~20 callers read that one and none of them asks whether siblings
+     share the school, so widening it there would take a sole enrollee's
+     picture day off that kid and move bytes in letters this bug never
+     touched.
 
   2. Digest 2.0 returns at `main.py:2183`, BEFORE both deterministic
      guards that would otherwise have caught it — the parse-time
@@ -68,37 +74,49 @@ def _clear(monkeypatch):
 # ---------------------------------------------------------------------------
 # Defect 1 — the first/last day asymmetry in the shared detector.
 # ---------------------------------------------------------------------------
+NEW_VOCABULARY = (
+    'First day of school',
+    'First day of classes',
+    'First day of the 2026-27 school year',
+    'First day of the school year',
+    'Opening day of school',
+    'Back-to-School Night',
+    'Back to School Night for parents',
+    'Picture Day',
+    'School photo day',
+    'Curriculum Night',
+    'Meet the Teacher',
+)
+
+
 class TestFirstDayVocabulary:
     def test_last_day_was_already_recognised(self):
         # Pre-existing behavior, flag irrelevant: this is why 'last day of
         # school' has always routed to Family and 'first day' never did.
         assert ar.is_all_school_title('Last day of school')
+        assert ar.is_whole_school_title_for_floor('Last day of school')
 
     def test_first_day_recognised_when_on(self, on):
-        assert ar.is_all_school_title(REAL_TITLE)
-        assert ar.is_all_school_title('First day of school')
-        assert ar.is_all_school_title('First day of classes')
-        assert ar.is_all_school_title('First day of the 2026-27 school year')
+        assert ar.is_whole_school_title_for_floor(REAL_TITLE)
+        for t in NEW_VOCABULARY:
+            assert ar.is_whole_school_title_for_floor(t), t
 
     def test_first_day_not_recognised_when_off(self):
-        # OFF must be byte-identical to the shipped detector, which is the
-        # whole point of the flag: `is_all_school_title` feeds ~15 callers.
-        assert not ar.is_all_school_title(REAL_TITLE)
-        assert not ar.is_all_school_title('First day of school')
+        assert not ar.is_whole_school_title_for_floor(REAL_TITLE)
+        for t in NEW_VOCABULARY:
+            assert not ar.is_whole_school_title_for_floor(t), t
 
-    def test_rest_of_the_first_day_family_when_on(self, on):
-        for t in ('Back-to-School Night',
-                  'Back to School Night for parents',
-                  'Picture Day',
-                  'School photo day',
-                  'Curriculum Night',
-                  'Meet the Teacher',
-                  'Opening day of school',
-                  'First day of the school year'):
-            assert ar.is_all_school_title(t), t
+    def test_shared_detector_never_learns_the_new_vocabulary(self, on):
+        # The ~20 callers of is_all_school_title must not move in EITHER flag
+        # state. Step 6c of the parser relabels an all-school title to Family
+        # with no sibling test, and _v2_is_general_school demotes one into the
+        # compact block — both would fire for families this bug never touched.
+        assert not ar.is_all_school_title(REAL_TITLE)
+        for t in NEW_VOCABULARY:
+            assert not ar.is_all_school_title(t), t
 
     def test_widening_does_not_swallow_a_kids_own_row(self, on):
-        # These must stay OFF the whole-school list in BOTH flag states, or
+        # These must stay off the whole-school list in BOTH flag states, or
         # the floor would eat a real kid's row.
         for t in ('Pre-K Transition, Whole Group (8:45-11:00 AM)',
                   'Pre-K Orientation for Parents',
@@ -106,12 +124,7 @@ class TestFirstDayVocabulary:
                   'Ellis Island Field Trip',
                   'First day of camp',
                   'Chess club first session'):
-            assert not ar.is_all_school_title(t), t
-
-    def test_off_is_byte_identical_across_the_new_vocabulary(self):
-        for t in ('First day of school', 'Back-to-School Night', 'Picture Day',
-                  'Curriculum Night', 'Meet the Teacher',
-                  'Opening day of school'):
+            assert not ar.is_whole_school_title_for_floor(t), t
             assert not ar.is_all_school_title(t), t
 
 

@@ -130,13 +130,16 @@ _ALL_SCHOOL_PATTERNS = [
 # 8:16am letter put "Ethical Culture Fieldston School: First day of school" on
 # Lucie alone, and both Jack and Lucie are registered at that school.
 #
-# Kept in its own flag-gated list rather than appended above because
-# is_all_school_title has ~15 callers. Every one of them treats a match as
-# PROTECTIVE — a keep fence (family_filters, membership_org_filter), an
-# abstain (the source-coherence and school-routing passes), or a compact-not-
-# hidden demote (digest_sender._v2_is_general_school) — so widening is
-# conservative in every direction. It is still flagged so OFF is byte-identical
-# and the rollback is one unset.
+# Kept in its own list, read ONLY by the shared-school floor, rather than
+# appended to _ALL_SCHOOL_PATTERNS. is_all_school_title has ~20 callers and none
+# of them asks the shared-school question: step 6c of the parser
+# (apply_attribution_rules) relabels an all-school title to Family with no
+# sibling test, which would take a sole enrollee's picture day off that kid and
+# break the "one kid at that school keeps their name" half of the bar; and
+# digest_sender._v2_is_general_school would move first-day and picture-day rows
+# into the compact General School block for every family. Widening the shared
+# detector would buy nothing the floor does not already do and would move bytes
+# in letters this bug never touched.
 #
 # Deliberately NOT here: bare "orientation" (her own "Pre-K Orientation for
 # Parents" is genuinely Lucie's), and "half day" / "early dismissal" (a
@@ -155,11 +158,26 @@ _FIRST_DAY_PATTERNS = [
 
 
 def shared_school_family_floor_enabled() -> bool:
-    """Gate for the first-day vocabulary AND the shared-school Family floor.
-    One flag so a single unset rolls both back. Read at call time."""
+    """Gate for the shared-school Family floor, vocabulary included.
+    One flag so a single unset rolls the whole thing back.
+    Read at call time."""
     return os.environ.get(
         'SHARED_SCHOOL_FAMILY_FLOOR', '').strip().lower() in (
             '1', 'true', 'yes', 'on')
+
+
+def is_whole_school_title_for_floor(title: Optional[str]) -> bool:
+    """The floor's own whole-school test: everything the shared detector already
+    knows, PLUS the start-of-year vocabulary it never learned. Only the floor
+    reads this, so a match can do exactly one thing — hand a whole-school date
+    at a shared school to the household."""
+    if is_all_school_title(title):
+        return True
+    if not title or not isinstance(title, str):
+        return False
+    if not shared_school_family_floor_enabled():
+        return False
+    return any(pat.search(title) for pat in _FIRST_DAY_PATTERNS)
 
 
 def is_all_school_title(title: Optional[str]) -> bool:
@@ -171,10 +189,6 @@ def is_all_school_title(title: Optional[str]) -> bool:
     for pat in _ALL_SCHOOL_PATTERNS:
         if pat.search(title):
             return True
-    if shared_school_family_floor_enabled():
-        for pat in _FIRST_DAY_PATTERNS:
-            if pat.search(title):
-                return True
     return False
 
 
@@ -792,7 +806,7 @@ def shared_school_demotes_to_family(title, kid_name, children,
     if len(sharing) < 2:
         return False  # sole enrollee — the date really is this kid's
 
-    if not is_all_school_title(title):
+    if not is_whole_school_title_for_floor(title):
         return False
 
     from grade_utils import title_explicit_grade, _school_named_in_text
