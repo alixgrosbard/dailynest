@@ -221,10 +221,16 @@ class TestAssess:
                          force=True)['recover'] is False
 
     def test_a_running_job_is_not_raced(self, temp_db):
+        # The job keeps the created_at create_digest_job writes rather than
+        # being back-dated. _job_running reads get_latest_digest_job, which
+        # runs the stale sweep first, and that sweep reads the REAL clock —
+        # so a back-dated 'running' row silently becomes 'failed' whenever
+        # the suite happens to run more than 25 minutes past the hour the
+        # test picked, and the assertion below flips. A fresh row is
+        # 'running' at every hour of the day.
         uid, _ = _mk_user(temp_db, 'alix@example.com')
-        _add_job(temp_db, uid, 'running',
-                 _local_today_at('America/New_York', 8, 55))
-        now = _utc(_local_today_at('America/New_York', 9))
+        temp_db.create_digest_job(uid, trigger_source='scheduled')
+        now = _utc(_local_today_at('America/New_York', 12))
         verdict = dr.assess(temp_db, 'alix@example.com', now=now)
         assert verdict['recover'] is False
         assert 'running' in verdict['skip']
