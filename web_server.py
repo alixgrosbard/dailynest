@@ -479,6 +479,22 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] missed-digest check error (non-fatal): {e}")
             out['missed_digest_check'] = {'error': str(e)}
+
+        # Recovery pass (2026-08-26). The retry sweep above only ever
+        # looks at rows still marked 'running', so a letter whose retry
+        # was ALSO killed leaves nothing behind for it to find — that is
+        # how the founder lost her 26 Aug briefing. This asks the
+        # question that survives a restart: is this named family past
+        # their send time with no letter today? Named accounts only,
+        # gated on DIGEST_RECOVERY_ENABLED (default OFF = shadow, names
+        # who would be recovered and sends nothing). Its own try/except
+        # so it can never block the sweep.
+        try:
+            import digest_recovery as _drec
+            out['recovery'] = _drec.recovery_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] recovery pass error (non-fatal): {e}")
+            out['recovery'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -13990,6 +14006,28 @@ def health():
         checks['status'] = 'degraded'
     status_code = 200 if checks['status'] == 'ok' else 503
     return checks, status_code
+
+
+@app.route('/deploy-safety')
+def deploy_safety():
+    """Is it safe to restart the box right now?
+
+    Deliberately keyless, like /health. Three deploys landed inside the
+    7am ET send wave on 2026-08-26 and killed the founder's briefing
+    twice over; the person shipping them could not have known, because
+    nothing would tell them. An admin route would not have helped —
+    whoever is about to deploy usually has no ADMIN_KEY to hand.
+
+    Counts and clock only, no addresses and no letter content, so this
+    is safe to leave open.
+    """
+    try:
+        import send_window
+        db = Database()
+        return send_window.restart_safety(db), 200
+    except Exception as e:
+        return {'safe_to_restart': False,
+                'verdict': f'Could not tell ({e}). Assume it is not safe.'}, 200
 
 
 def _unsub_holder_page(body: str) -> str:
@@ -43101,6 +43139,40 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire once ON two clean weeks with no repaired row
     #     recovered from a Left-out footer.
     ('LETTER_REPAIR_ENABLED', 'bool', 'DRESS_REHEARSAL_ENABLED'),
+    #   DIGEST_RECOVERY_ENABLED — a family whose letter never went out
+    #     today gets it anyway (digest_recovery.py, 2026-08-26). Runs
+    #     inside the existing watchdog sweep, every 10 minutes: is this
+    #     NAMED family past their send time with no letter today? Then
+    #     write and send the real one. Exists because the stale-job
+    #     sweep only watches rows still marked 'running', so a retry
+    #     that is itself killed leaves nothing behind — which is how
+    #     the founder lost her 26 Aug briefing to three deploys landing
+    #     in her send window. DIGEST_RECOVERY_ACCOUNTS names who may be
+    #     recovered; empty means nobody, and there is no fleet-wide
+    #     setting. Safe to run over and over: a letter already in
+    #     digest_history today is an authoritative stop, and the day is
+    #     capped at 3 attempts. DIGEST_RECOVERY_RUN_NOW is a free-text
+    #     token (same idiom as DRESS_REHEARSAL_RUN_NOW, honoured value
+    #     remembered on the disk) that relaxes the has-their-send-time-
+    #     passed test only — every other guard still applies. Default
+    #     OFF = shadow: the sweep names who WOULD be recovered and
+    #     sends nothing. SUNSET: retire when digest work moves off the
+    #     web worker (convergence plan B7) and a restart can no longer
+    #     kill a letter, or keep as the never-recover kill switch.
+    ('DIGEST_RECOVERY_ENABLED', 'bool', None),
+    #   DIGEST_RETRY_LADDER — an orphaned digest job that is ITSELF
+    #     interrupted gets retried again instead of being abandoned
+    #     (digest_recovery.should_retry_orphan, asked by both database
+    #     backends, 2026-08-26). Before this, the watchdog retried once
+    #     and gave up; on 26 Aug the deploy at 11:31 UTC killed the
+    #     retry spawned at 11:29 and the letter was simply dropped.
+    #     Capped by DIGEST_MAX_ORPHAN_RETRIES (default 2, max 4).
+    #     Default OFF = the old give-up-after-one behaviour, byte for
+    #     byte. SUNSET: correctness floor, not a rollout — make the
+    #     ladder unconditional and delete this flag plus the
+    #     give-up-after-one branch in both backends once it has been ON
+    #     two clean weeks with no rise in duplicate-send reports.
+    ('DIGEST_RETRY_LADDER', 'bool', None),
     #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
     #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
     #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do

@@ -14526,10 +14526,21 @@ class Database:
                     )
                     continue
 
-                # Step 2: Auto-retry once. retry_count == 0 means this is
-                # the original orphan. Mark failed (with a non-alerting
-                # message), schedule retry.
-                if retry_count == 0:
+                # Step 2: Respawn. retry_count == 0 is the original
+                # orphan and always retries. A row that already carries a
+                # retry used to be given up on here — which is how the
+                # founder lost her 2026-08-26 letter: the deploy at 11:31
+                # killed the retry the watchdog had spawned two minutes
+                # earlier, and nothing after that watched a 'failed' row.
+                # DIGEST_RETRY_LADDER (default OFF) lets an interrupted
+                # retry be retried again, capped. OFF = the old
+                # give-up-after-one behaviour, byte for byte.
+                try:
+                    import digest_recovery as _dr
+                    _retry_again = _dr.should_retry_orphan(retry_count)
+                except Exception:                 # noqa: BLE001 — fail-safe
+                    _retry_again = (retry_count == 0)
+                if _retry_again:
                     cursor.execute(
                         "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
                         (
@@ -14550,9 +14561,19 @@ class Database:
                     )
                     continue
 
-                # Step 3: Give up + alert. retry_count >= 1 means this
-                # is a second-time stuck job — the retry itself didn't
-                # finish. Probably a real bug, not a deploy interruption.
+                # Step 3: Give up + alert. Every retry this job was
+                # allowed has now also got stuck. Probably a real bug,
+                # not a deploy interruption. The per-failure alert below
+                # is muted by ONESHOT_FAILCLOSED_ALERTS (it storms — see
+                # jenna.p.wood 2026-08-24); the family-level "got no
+                # briefing today" mail that is NOT muted lives in
+                # digest_recovery._alert_exhausted.
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
+                )
                 cursor.execute(
                     "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
                     (

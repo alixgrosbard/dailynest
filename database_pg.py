@@ -3153,8 +3153,18 @@ class PostgresDatabase:
                     )
                     continue
 
-                # Step 2: auto-retry once.
-                if retry_count == 0:
+                # Step 2: respawn. Same predicate the SQLite backend
+                # asks (digest_recovery.should_retry_orphan), imported by
+                # name rather than re-implemented, so the two backends
+                # cannot drift on how many second chances a killed letter
+                # gets. Gated by DIGEST_RETRY_LADDER, default OFF =
+                # give up after one, exactly as before.
+                try:
+                    import digest_recovery as _dr
+                    _retry_again = _dr.should_retry_orphan(retry_count)
+                except Exception:                 # noqa: BLE001 — fail-safe
+                    _retry_again = (retry_count == 0)
+                if _retry_again:
                     cursor.execute(
                         "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
                         (
@@ -3175,7 +3185,16 @@ class PostgresDatabase:
                     )
                     continue
 
-                # Step 3: give up + alert.
+                # Step 3: give up + alert. The per-failure alert below is
+                # muted by ONESHOT_FAILCLOSED_ALERTS; the family-level
+                # "got no briefing today" mail lives in
+                # digest_recovery._alert_exhausted and is not muted.
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
+                )
                 cursor.execute(
                     "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
                     (

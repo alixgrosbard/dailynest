@@ -201,6 +201,42 @@ def _in_window(ts, since, now):
     return since <= dt <= now
 
 
+def retry_is_coming(db, user, job=None, now=None):
+    """Is anything actually going to try again for this family?
+
+    2026-08-26. Two rows in this report said "we retry. You do not tap."
+    whether or not a retry existed. On the morning the founder got no
+    briefing at all, both would have said it: her last job was 'failed',
+    the watchdog had already spent its one retry, and nothing was coming.
+    A scoreboard that says "retrying on its own" over an empty inbox is
+    worse than no scoreboard, so the claim now has to be true.
+
+    True when a digest is running right now, or when the recovery pass
+    is switched on for this family with attempts left. Fails open to
+    True — an unreadable answer must not manufacture a NEEDS YOU.
+    """
+    try:
+        if (str((job or {}).get('status') or '').lower()) == 'running':
+            return True
+        latest = db.get_latest_digest_job(user['id']) or {}
+        if (str(latest.get('status') or '').lower()) == 'running':
+            return True
+    except Exception:
+        return True
+    try:
+        import digest_recovery
+        if not digest_recovery.recovery_enabled():
+            return False
+        email = (user.get('email') or '').strip().lower()
+        if email not in digest_recovery.recovery_accounts():
+            return False
+        spent = digest_recovery.attempts_today(
+            db, user, now or datetime.now(timezone.utc))
+        return spent < digest_recovery.MAX_ATTEMPTS_PER_DAY
+    except Exception:
+        return True
+
+
 def classify_account(db, email, now=None, base_url='https://dailynest.io'):
     """One roster row. Never raises."""
     now = now or datetime.now(timezone.utc)
@@ -302,11 +338,18 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
     if job and _in_window(job.get('created_at') or job.get('completed_at'), since, now):
         status = (job.get('status') or '').lower()
         if status == 'failed':
-            row['status'] = 'failed'
-            row['needs_you'] = False
             err = (job.get('error') or '').strip()
-            row['action'] = 'Send failed — we retry. You do not tap.' + (
-                ' ' + err[:120] if err else '')
+            if retry_is_coming(db, user, job=job, now=now):
+                row['status'] = 'failed'
+                row['needs_you'] = False
+                row['action'] = 'Send failed — we retry. You do not tap.' + (
+                    ' ' + err[:120] if err else '')
+                return row
+            row['status'] = 'no_letter'
+            row['needs_you'] = True
+            row['action'] = (
+                'GOT NO BRIEFING TODAY. The send failed and nothing is '
+                'going to try again.' + (' ' + err[:120] if err else ''))
             return row
         if status == 'paused':
             row['status'] = 'paused'
@@ -320,9 +363,16 @@ def classify_account(db, email, now=None, base_url='https://dailynest.io'):
         row['action'] = 'Not their send time yet.'
         return row
 
-    row['status'] = 'missing_send'
-    row['needs_you'] = False
-    row['action'] = 'No briefing after send time — we retry. You do not tap.'
+    if retry_is_coming(db, user, job=job, now=now):
+        row['status'] = 'missing_send'
+        row['needs_you'] = False
+        row['action'] = 'No briefing after send time — we retry. You do not tap.'
+        return row
+
+    row['status'] = 'no_letter'
+    row['needs_you'] = True
+    row['action'] = ('GOT NO BRIEFING TODAY. Their send time has passed and '
+                     'nothing is going to try again.')
     return row
 
 
@@ -349,8 +399,18 @@ def assemble_report(rows, today_label, engine_on=True):
         )
         return subject, text, _render_html(text), 0
 
+    # A family who ended up with nothing and has nothing coming is the
+    # loudest failure this product has. It owns the subject line — the
+    # founder should never have to open the mail to find that out.
+    nothing = [r for r in rows if r.get('status') == 'no_letter']
+
     n_needs = len(needs)
-    if n_needs:
+    if nothing:
+        n_none = len(nothing)
+        subject = (f"Digest 2.0 — {n_none} famil"
+                   f"{'y' if n_none == 1 else 'ies'} got no briefing "
+                   f"({today_label})")
+    elif n_needs:
         verb = 'needs' if n_needs == 1 else 'need'
         subject = f'Digest 2.0 — {n_needs} {verb} you ({today_label})'
     elif retrying:
@@ -359,7 +419,15 @@ def assemble_report(rows, today_label, engine_on=True):
         subject = f'Digest 2.0 — {len(sent)} of {n} sent ({today_label})'
 
     lines = [f'Digest 2.0 — {today_label}', '']
+    if nothing:
+        names = ', '.join(r['name'] for r in nothing)
+        lines.append(f'{names} got no briefing today and nothing is '
+                     f'going to try again.')
+        lines.append('')
     head = f'{n} on 2.0. {len(sent)} sent.'
+    if nothing:
+        head += (f" {len(nothing)} got nothing at all."
+                 if len(nothing) != 1 else ' 1 got nothing at all.')
     if retrying:
         head += f' {len(retrying)} retrying on its own.' if len(retrying) == 1 \
             else f' {len(retrying)} retrying on their own.'
