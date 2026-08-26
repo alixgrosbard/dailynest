@@ -202,3 +202,104 @@ def test_a_certain_twin_still_folds():
     db = FakeDB()
     out = letter_repair.repair_letter(db, 'u1', [f], execute=True)
     assert len(db.hidden) == 1
+
+
+# --- a refusal is a sentence, never silence ----------------------------
+#
+# Every report line is driven off the plan, so an empty plan printed
+# nothing — which reads exactly like a letter with nothing wrong. That
+# is how the fixer stayed quiet from the day it shipped.
+
+def test_a_finding_with_no_saved_row_is_refused_out_loud():
+    f = _dup(keep_id='', fold_id='')
+    plan, skipped = letter_repair.plan_with_reasons([f])
+    assert plan == []
+    assert len(skipped) == 1
+    assert 'which saved row' in skipped[0]['why']
+
+
+def test_a_loose_twin_says_why_it_was_left_alone():
+    f = _dup(confident=False)
+    plan, skipped = letter_repair.plan_with_reasons([f])
+    assert plan == [] and 'not certain enough' in skipped[0]['why']
+
+
+def test_both_copies_being_one_saved_row_is_refused():
+    """Two rendered rows can share one stored id. Hiding it does not
+    leave a survivor, it deletes the event."""
+    f = _dup(keep_id=A, fold_id=A)
+    db = FakeDB()
+    out = letter_repair.repair_letter(db, 'u1', [f], execute=True,
+                                      resolve=False)
+    assert out['plan'] == [] and db.hidden == []
+    assert 'one saved row' in out['skipped'][0]['why']
+
+
+def test_a_survivor_of_another_pair_says_why_it_stayed():
+    findings = [_dup(keep_id=A, fold_id=B),
+                _dup(keep_id='33333333-3333-3333-3333-333333333333',
+                     fold_id=A)]
+    plan, skipped = letter_repair.plan_with_reasons(findings)
+    assert [s['why'] for s in skipped] == [
+        'the copy it would move is the one we are keeping for another pair']
+
+
+# --- finding the saved row when the letter has no ids ------------------
+
+class Store:
+    def __init__(self, events=(), actions=()):
+        self._e = list(events)
+        self._a = list(actions)
+
+    def get_week_ahead_events(self, user_id):
+        return self._e
+
+    def get_open_action_items(self, user_id):
+        return self._a
+
+
+def test_a_row_is_found_by_its_own_words():
+    """A rehearsal letter carries no ids, so the only handle on a row is
+    what it says."""
+    f = _dup(keep_id='', fold_id='')
+    f['keep']['title'] = 'Submit the skating form for Keza'
+    f['fold']['title'] = 'Skating form for Keza'
+    store = Store(actions=[{'id': A, 'task': 'Submit the skating form '
+                                             'for Keza'}],
+                  events=[{'id': B, 'title': 'Skating form for Keza'}])
+    assert letter_repair.resolve_refs(store, 'u1', [f]) == 2
+    assert f['keep']['id'] == A and f['keep']['kind'] == 'action'
+    assert f['fold']['id'] == B and f['fold']['kind'] == 'event'
+
+
+def test_punctuation_and_case_do_not_stop_a_match():
+    f = _dup(keep_id=A, fold_id='')
+    f['fold']['title'] = 'EES PE Skating Permission Form, Keza'
+    store = Store(events=[{'id': B, 'title': 'ees pe skating permission '
+                                             'form -- keza'}])
+    assert letter_repair.resolve_refs(store, 'u1', [f]) == 1
+    assert f['fold']['id'] == B
+
+
+def test_two_saved_rows_with_the_same_words_resolve_to_nothing():
+    """Hiding the wrong one hides a real event, so an ambiguous title
+    resolves to nothing at all."""
+    f = _dup(keep_id=A, fold_id='')
+    f['fold']['title'] = 'Picture day dress attire'
+    store = Store(events=[{'id': B, 'title': 'Picture day dress attire'},
+                          {'id': '99999999-9999-9999-9999-999999999999',
+                           'title': 'picture day, dress attire'}])
+    assert letter_repair.resolve_refs(store, 'u1', [f]) == 0
+    assert f['fold']['id'] == ''
+
+
+def test_a_broken_store_is_not_a_crash():
+    class Broken:
+        def get_week_ahead_events(self, user_id):
+            raise RuntimeError('db gone')
+
+        def get_open_action_items(self, user_id):
+            raise RuntimeError('db gone')
+
+    f = _dup(keep_id=A, fold_id='')
+    assert letter_repair.resolve_refs(Broken(), 'u1', [f]) == 0
