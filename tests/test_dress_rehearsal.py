@@ -452,3 +452,99 @@ def test_a_stale_outage_is_not_pinned_on_a_healthy_letter(monkeypatch):
                         lambda *a, **k: '/tmp/x.html')
     card = dress_rehearsal.rehearse_one(db, 'a@x.com', repair=False)
     assert not card.get('check_outage')
+
+
+# --- the fixer is never allowed to be silent ---------------------------
+#
+# 2026-08-26. The fixer shipped, LETTER_REPAIR_ENABLED was on, and no
+# report card ever printed a FIXED, WOULD FIX or COULD NOT FIX line —
+# not one, across four runs in a night. The reason: a rehearsal writes
+# its practice letter with persist=False, that render strips every
+# Done/Dismiss/Edit id so a practice letter can never touch a real
+# account, and a repair with no id to point at was skipped in silence.
+# Proved against the letters Resend actually sent: 19 of 19 rows carry
+# an id as sent, 0 of 19 as rehearsed.
+#
+# The class matters more than the case. This is the third silent
+# fail-open in one night (the crashed checker, the model outage, this),
+# so these tests pin the shape: doing nothing must never read the same
+# as having nothing to do.
+
+def _idless_letter():
+    """What the rehearsal actually grades: real rows, no row links."""
+    return _letter(
+        _row('Submit the skating permission form for Keza', 'Keza')
+        + '<a href="#">Hide</a>'
+        + _row('Skating permission form for Keza', 'Keza')
+        + '<a href="#">Hide</a>')
+
+
+def test_a_practice_letter_with_no_row_links_says_so_out_loud(monkeypatch):
+    db = FakeDB(users={'a@x.com': {'id': 'u1'}})
+    import oneshot_digest
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *a, **k: {'events': []})
+    monkeypatch.setattr(oneshot_digest, 'render_oneshot_html',
+                        lambda *a, **k: (_idless_letter(), 't', 'Subject'))
+    monkeypatch.setattr(oneshot_digest, 'save_shadow_artifact',
+                        lambda *a, **k: '/tmp/x.html')
+
+    card = dress_rehearsal.rehearse_one(db, 'a@x.com', repair=True)
+    assert card['fix_planned'] == 0
+    assert card['fix_skipped'], 'a refusal must be recorded, not dropped'
+    _s, text = dress_rehearsal.build_report([card])
+    assert 'COULD NOT FIX' in text
+    assert 'which saved row' in text
+    assert 'Nothing was fixed this run' in text
+
+
+def test_a_fixer_that_crashes_is_visible_even_on_a_clean_letter():
+    card = {'email': 'meg@x.com', 'ok': True, 'rows': 12, 'fails': 0,
+            'warns': 0, 'findings': [], 'error': '', 'fixed': [],
+            'fix_planned': 0, 'fix_done': 0, 'repaired': False,
+            'fix_skipped': [], 'fix_error': 'ImportError: letter_repair'}
+    _s, text = dress_rehearsal.build_report([card])
+    assert 'THE FIXER' in text
+    assert 'COULD NOT FIX ANYTHING: ImportError' in text
+    assert 'That is a bug, not a quiet night.' in text
+
+
+def test_a_refusal_on_an_otherwise_clean_letter_still_prints():
+    card = {'email': 'meg@x.com', 'ok': True, 'rows': 12, 'fails': 0,
+            'warns': 0, 'findings': [], 'error': '', 'fixed': [],
+            'fix_planned': 0, 'fix_done': 0, 'repaired': False,
+            'fix_skipped': [{'check': 'duplicate_rows', 'title': 'Skating',
+                             'why': 'we could not work out which saved row '
+                                    'this is'}]}
+    _s, text = dress_rehearsal.build_report([card])
+    assert 'THE FIXER' in text and 'Skating' in text
+
+
+def test_the_fixer_finds_the_row_by_its_words_when_the_letter_cannot(
+        monkeypatch):
+    """The practice letter has no ids, but the store does. Matching the
+    row's own words is what lets a repair happen at all."""
+    db = FakeDB(users={'a@x.com': {'id': 'u1'}})
+    hidden = []
+    db.get_week_ahead_events = lambda uid: [
+        {'id': '22222222-2222-2222-2222-222222222222',
+         'title': 'Skating permission form for Keza'}]
+    db.get_open_action_items = lambda uid: [
+        {'id': '11111111-1111-1111-1111-111111111111',
+         'task': 'Submit the skating permission form for Keza'}]
+    db.mark_event_hidden = lambda uid, iid, reason: (
+        hidden.append((iid, reason)) or True)
+
+    import oneshot_digest
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *a, **k: {'events': []})
+    monkeypatch.setattr(oneshot_digest, 'render_oneshot_html',
+                        lambda *a, **k: (_idless_letter(), 't', 'Subject'))
+    monkeypatch.setattr(oneshot_digest, 'save_shadow_artifact',
+                        lambda *a, **k: '/tmp/x.html')
+
+    card = dress_rehearsal.rehearse_one(db, 'a@x.com', repair=True)
+    assert card['fix_planned'] == 1 and card['fix_done'] == 1
+    assert len(hidden) == 1, 'one copy moves, the survivor stays'
+    _s, text = dress_rehearsal.build_report([card])
+    assert 'FIXED: moved the extra copy to Left out' in text

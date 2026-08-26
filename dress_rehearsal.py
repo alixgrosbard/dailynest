@@ -359,7 +359,7 @@ def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS, repair=None):
     out = {'email': email, 'ok': False, 'subject': '', 'rows': 0,
            'fails': 0, 'warns': 0, 'findings': [], 'error': '',
            'artifact': '', 'fixed': [], 'fix_planned': 0,
-           'fix_done': 0, 'repaired': False}
+           'fix_done': 0, 'repaired': False, 'fix_skipped': []}
     try:
         user = db.get_user_by_email(email)
     except Exception as e:
@@ -423,6 +423,7 @@ def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS, repair=None):
             out['fix_done'] = sum(1 for r in fix['results'] if r['done'])
             out['repaired'] = fix['executed']
             out['not_fixable'] = fix['not_fixable_here']
+            out['fix_skipped'] = fix.get('skipped') or []
         except Exception as e:
             out['fix_error'] = str(e)[:200]
     except Exception as e:
@@ -436,6 +437,8 @@ _PLAIN = {
     'preheader_matches_body': "the grey preview line promised something the "
                               "letter doesn't show",
     'duplicate_rows': 'the same thing is listed twice',
+    'repeat_row_id': 'one saved thing is printed as two rows',
+    'broken_title': 'a row title has stylesheet text in it',
     'date_contradiction': "one thing is both dated and in 'date to confirm'",
     'wrong_kid_pill': "a row is tagged with the wrong kid",
     'truncated_titles': 'a line is cut off mid-sentence',
@@ -456,6 +459,33 @@ _FIX_WORDS = {
 def _first_name(email):
     local = (email or '').split('@')[0]
     return re.split(r'[._+-]', local)[0].title() or 'this family'
+
+
+def _fixer_lines(card):
+    """Everything the fixer did or could not do, for one family.
+
+    A fixer that plans nothing used to print nothing, which reads
+    exactly like a fixer with nothing to do. It is the same silent
+    fail-open that hid the crashed checker and the model outage, and it
+    hid this one for every run since the fixer shipped. So a refusal is
+    a line, and a crash is a line.
+    """
+    out = []
+    if card.get('fix_error'):
+        out.append(f"COULD NOT FIX ANYTHING: {card['fix_error'][:120]}")
+    for fix in card.get('fixed') or []:
+        did = _FIX_WORDS.get(fix['action'], fix['action'])
+        if fix['done']:
+            out.append(f"FIXED: {did} ({fix['title'][:60]})")
+        elif fix.get('note') == 'dry run':
+            out.append(f"WOULD FIX: {did} ({fix['title'][:60]})")
+        else:
+            out.append(f"COULD NOT FIX: {did} — {fix.get('note', '')}")
+    for miss in card.get('fix_skipped') or []:
+        what = _PLAIN.get(miss.get('check'), miss.get('check', ''))
+        out.append(f"COULD NOT FIX: {what} ({miss.get('title', '')[:50]}) "
+                   f"— {miss.get('why', '')}")
+    return out
 
 
 def build_report(cards, today_label=''):
@@ -523,20 +553,7 @@ def build_report(cards, today_label=''):
                     continue
                 what = _PLAIN.get(f['check'], f['check'])
                 lines.append(f"    - {what} — {f['detail'][:150]}")
-            if c.get('fix_error'):
-                lines.append(f"    COULD NOT FIX ANYTHING: "
-                             f"{c['fix_error'][:120]}")
-            for fix in c.get('fixed') or []:
-                did = _FIX_WORDS.get(fix['action'], fix['action'])
-                if fix['done']:
-                    lines.append(f"    FIXED: {did} "
-                                 f"({fix['title'][:60]})")
-                elif fix.get('note') == 'dry run':
-                    lines.append(f"    WOULD FIX: {did} "
-                                 f"({fix['title'][:60]})")
-                else:
-                    lines.append(f"    COULD NOT FIX: {did} — "
-                                 f"{fix.get('note', '')}")
+            lines += ['    ' + ln for ln in _fixer_lines(c)]
         lines.append('')
 
     if clean:
@@ -559,11 +576,31 @@ def build_report(cards, today_label=''):
                              f"{f['detail'][:120]}")
         lines.append('')
 
+    # A letter with no fails can still have a fixer that crashed or
+    # refused, and that used to print nowhere at all.
+    quiet = [c for c in ran if not c['fails'] and _fixer_lines(c)]
+    if quiet:
+        lines.append('THE FIXER')
+        for c in quiet:
+            lines.append(f"  {_first_name(c['email'])}:")
+            lines += ['    ' + ln for ln in _fixer_lines(c)]
+        lines.append('')
+
     fixed_total = sum(c.get('fix_done', 0) for c in ran)
     planned = sum(c.get('fix_planned', 0) for c in ran)
+    stuck = sum(len(c.get('fix_skipped') or []) for c in ran)
+    crashed = [c for c in ran if c.get('fix_error')]
+    if crashed:
+        lines.append(f'The fixer itself broke on '
+                     f'{len(crashed)} letter(s), so nothing was fixed there. '
+                     'That is a bug, not a quiet night.')
     if planned and not any(c.get('repaired') for c in ran):
         lines.append(f'{planned} thing(s) could be fixed automatically, '
                      'but fixing is still switched off, so nothing moved.')
+    elif not planned and (stuck or crashed):
+        lines.append(f'Nothing was fixed this run. {stuck} thing(s) were '
+                     'found that the fixer would not move on its own; the '
+                     'reason is next to each one above.')
     elif fixed_total:
         lines.append(f'{fixed_total} thing(s) fixed before the real letters '
                      'go out. Each one is still one tap away in '
@@ -625,7 +662,7 @@ def _render_html(text):
         stripped = line.strip()
         esc = _html.escape(line)
         if stripped in ('COULD NOT WRITE A LETTER', 'NEEDS A LOOK',
-                        'LOOKED FINE', 'SMALL STUFF',
+                        'LOOKED FINE', 'SMALL STUFF', 'THE FIXER',
                         'NOBODY DOUBLE-CHECKED THESE LETTERS'):
             rendered.append(
                 f'<div style="font-weight:800;color:#1A1A1F;'
