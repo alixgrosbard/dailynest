@@ -3634,6 +3634,30 @@ def camp_milestone_unevidenced_findings(parsed, children, emails=None):
         return []
 
 
+def roundup_source_findings(parsed, emails=None, user_email=''):
+    """A dated row whose only cited source is another app's daily
+    round-up of her own mail.
+
+    The Sep 4 camp last day came from a Google Labs CC brief sent from
+    `alixgrosbard+cc@gmail.com` — a third-party assistant, not one of
+    our channels. 23 of the 24 source threads that brief cites resolve
+    to mail already in her own mailbox, 22 of them inside the window we
+    fetch, and six of them are our own letters, so a round-up adds no
+    source and can only restate one. Undate, keep the row.
+
+    Upstream and more general than camp_milestone_unevidenced_findings:
+    that asks whether the cited email names the camp, this asks whether
+    the citing email may mint a date at all. Both emit `undate`, so
+    they agree rather than fight. Off = no findings; fail-open.
+    """
+    try:
+        import roundup_source as _rs
+        return _rs.findings(parsed, emails, _is_store_floor, user_email)
+    except Exception as _rs_e:
+        print(f'[roundup-source] skipped (non-fatal): {_rs_e}')
+        return []
+
+
 _GHOST_GENERIC = frozenset({
     '', 'family', 'unknown', 'both', 'all', 'none', 'n/a', 'na',
 })
@@ -6080,6 +6104,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             _detected += camp_week_stale_findings(parsed)
             _detected += camp_milestone_unevidenced_findings(
                 parsed, children, emails)
+            _detected += roundup_source_findings(
+                parsed, emails, user_email)
             _detected += titled_date_stale_findings(parsed)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(
