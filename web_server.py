@@ -43286,21 +43286,6 @@ _KNOWN_FLAGS = (
     #     and the losing branch is deleted, or keep as the vendor switch
     #     for the next time an account goes dark.
     ('CHECK_VENDOR', 'enum', None),
-    #   ONESHOT_CAMP_MILESTONE_EVIDENCE — a camp's last day is only a
-    #     date when an email says so (2026-08-26). Alix's letter carried
-    #     "Ramapo Country Day Camp: last day" on Fri Sep 4 with a
-    #     + Calendar button. Ramapo ended Aug 21; Sep 4 was Future Stars'
-    #     final day, and the row's own source email named neither camp.
-    #     On a session-end row the org and the date are one claim, so a
-    #     camp the row cannot evidence means a day we must not state.
-    #     ON: keep the row, drop the date (undate, the same action as a
-    #     stale camp week). Only camps the parent TYPED, only session
-    #     ENDS ("last day to register" keeps its date), never a school's
-    #     last day of school, and a row with no provenance at all is
-    #     left alone and logged. Default OFF = byte-identical. SUNSET:
-    #     retire (make unconditional, delete the flag) once ON two clean
-    #     weeks with no correct camp last-day row losing its date.
-    ('ONESHOT_CAMP_MILESTONE_EVIDENCE', 'bool', None),
     #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
     #     found (letter_repair.py, 2026-08-26), so a bad row does not
     #     persist into the next letter. Recoverable hides only: a
