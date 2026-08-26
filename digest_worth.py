@@ -326,6 +326,11 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
     def titled(items, date_key, date_fn=None):
         out = []
         for it in items or []:
+            # A row that traces to nothing in this family's kid world is
+            # never the one thing today (Ashley Deitch 2026-08-26). Stamp
+            # exists only when KID_RELEVANCE_ENABLED is on.
+            if isinstance(it, dict) and it.get('_kid_relevance') == 'no_trace':
+                continue
             title = item_title(it)
             if not title or is_shell_title(title):
                 continue

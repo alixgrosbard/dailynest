@@ -571,6 +571,50 @@ def check_adult_content(parsed: dict) -> list:
     return findings
 
 
+def check_untraceable_rows(parsed: dict, kid_world) -> list:
+    """The positive test: does each row point at something in THIS family's
+    kid world?
+
+    `check_adult_content` above delegates to the engine's hand-typed adult
+    needle list, which is why the report card inherited its blind spot on
+    2026-08-26 — nobody had ever typed "volunteer shift", so a letter that
+    LED with two adult Parks shifts graded clean on that check. This asks
+    the inverted question instead (`kid_relevance.trace`): a row that
+    cannot be traced to a registered kid, their school, grade, camp,
+    activity, a sender the family knows, or the shared kid-institution
+    world is reported here whatever words it uses.
+
+    `kid_world` comes from `kid_relevance.build_kid_world`; without one
+    this check is skipped, so every existing caller is unaffected.
+
+    Severity is 'warn', not 'fail', on purpose while the demote action is
+    still off-the-top-only. SUNSET: promote to 'fail' when the demotion
+    itself is promoted to a recoverable hide.
+    """
+    if not kid_world:
+        return []
+    try:
+        import kid_relevance
+    except Exception:
+        return []
+    findings = []
+    for r in parsed["rows"]:
+        row = {"title": r["title"], "description": " ".join(r["details"])}
+        try:
+            kind, _reason = kid_relevance.trace(row, kid_world)
+        except Exception:
+            continue
+        if kind is None:
+            findings.append({
+                "check": "untraceable_row",
+                "severity": "warn",
+                "detail": ("nothing ties this to her kids: "
+                           f"'{r['title'][:80]}'"),
+                "fold": _ref(r),
+            })
+    return findings
+
+
 def _echoes(line: str, title: str) -> bool:
     """Does this detail line tell the reader nothing the title didn't?
 
@@ -648,9 +692,13 @@ def _self_contradiction(row: dict) -> list:
     return []
 
 
-def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict:
+def grade_letter(subject: str, html: str, roster: Optional[list] = None,
+                 kid_world: Optional[dict] = None) -> dict:
     """Run every mechanical check. Returns {'findings': [...], 'fails': n,
-    'warns': n, 'rows': n}."""
+    'warns': n, 'rows': n}.
+
+    `kid_world` (from `kid_relevance.build_kid_world`) turns on the positive
+    trace check. Omit it and the report card is exactly what it was."""
     parsed = parse_letter(html)
     findings = []
     findings += check_subject_matches_body(subject, parsed)
@@ -662,6 +710,7 @@ def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict
     findings += check_wrong_kid_pill(parsed, roster)
     findings += check_truncated_titles(parsed)
     findings += check_adult_content(parsed)
+    findings += check_untraceable_rows(parsed, kid_world)
     findings += check_context_bullets(parsed)
     return {
         "findings": findings,

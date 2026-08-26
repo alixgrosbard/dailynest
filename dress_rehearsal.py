@@ -345,6 +345,25 @@ def _roster_names(db, user_id) -> list:
     return names
 
 
+def _kid_world(db, user_id):
+    """This family's kid world for the grader's positive trace check.
+
+    Same builder the letter itself uses, so the report card and the engine
+    cannot disagree about what counts as kid mail. None on any failure,
+    which skips the check rather than reporting a false finding.
+    """
+    try:
+        import kid_relevance
+        return kid_relevance.build_kid_world(
+            db.get_user_children(user_id) or [],
+            db.get_detected_camps(user_id) or [],
+            db.get_user_watched_senders(user_id) or [],
+        )
+    except Exception as e:
+        print(f'[kid-relevance] rehearsal world skipped (non-fatal): {e}')
+        return None
+
+
 def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS, repair=None):
     """Write one family's letter for real, grade it, repair the store.
 
@@ -398,7 +417,8 @@ def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS, repair=None):
         except Exception:
             pass
         graded = grade_letter(
-            subject or '', html, roster=_roster_names(db, user['id']))
+            subject or '', html, roster=_roster_names(db, user['id']),
+            kid_world=_kid_world(db, user['id']))
         out.update({
             'ok': True,
             'rows': graded['rows'],

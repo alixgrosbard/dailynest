@@ -6551,6 +6551,15 @@ class DigestSender:
                 pass
             if isinstance(item, dict) and item.get('low_confidence'):
                 return True
+            # A row that traces to NOTHING in this family's own kid world
+            # never leads the inbox. Anchor: Ashley Deitch 2026-08-26, whose
+            # letter opened with two adult Parks volunteer shifts on an
+            # account with three kids. The row still renders in the body;
+            # only the subject/preheader PICK skips it. The stamp is written
+            # only when KID_RELEVANCE_ENABLED is on, so this is a true no-op
+            # with the flag off.
+            if isinstance(item, dict) and item.get('_kid_relevance') == 'no_trace':
+                return True
             # PACKING/GEAR/CLOTHING-PREP never leads (FIX 2a). Always-on veto —
             # pure safety, no flag: the item still renders in the body, only the
             # subject/preheader PICK skips it for the next eligible candidate.
@@ -6772,6 +6781,11 @@ class DigestSender:
             if rendered:
                 for kind, it in rendered:
                     if not isinstance(it, dict):
+                        continue
+                    # Untraceable-to-a-kid rows are body-only: they may not
+                    # seed the voice subject or its "Also: ..." preheader.
+                    # Stamp exists only when KID_RELEVANCE_ENABLED is on.
+                    if it.get('_kid_relevance') == 'no_trace':
                         continue
                     if kind == 'event':
                         _ev = {
@@ -25400,6 +25414,24 @@ class DigestSender:
                   f"(non-fatal): {_hae}")
             _ph_today_actions = today_actions
             _ph_today_events = today_events
+
+        # A row that traces to NOTHING in this family's own kid world may
+        # not be the Gmail preview line. Ashley Deitch 2026-08-26: the
+        # preview said "Volunteer shift: Forest Restoration Team" on an
+        # account with three kids. The row still renders in the body; only
+        # this PICK skips it, and if that empties the pool the preheader
+        # falls through to the summary / greeting below. The stamp exists
+        # only when KID_RELEVANCE_ENABLED is on, so OFF is byte-identical.
+        try:
+            def _kid_traced(items):
+                return [it for it in (items or [])
+                        if not (isinstance(it, dict)
+                                and it.get('_kid_relevance') == 'no_trace')]
+            _ph_today_actions = _kid_traced(_ph_today_actions)
+            _ph_today_events = _kid_traced(_ph_today_events)
+        except Exception as _kr_e:
+            print(f"[kid-relevance] preheader filter skipped "
+                  f"(non-fatal): {_kr_e}")
 
         # FIX 2a/2c (2026-07-08): the preheader is the inbox-preview snippet.
         # It must never trail off with an ellipsis or a dangling connector, and

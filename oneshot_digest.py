@@ -3512,6 +3512,103 @@ def adult_only_findings(parsed, children=None):
     return findings
 
 
+def _kid_relevance_rows(parsed, key):
+    """Rows this pass is allowed to judge, as (idx, row) pairs.
+
+    Skips a store-floor row (the family's own saved 1.0 list, which this
+    pass may not touch) and a row an earlier finding already hid.
+    """
+    out = []
+    for idx, row in enumerate((parsed or {}).get(key) or []):
+        if not isinstance(row, dict) or _is_store_floor(row):
+            continue
+        if _row_marked_hidden(row):
+            continue
+        out.append((idx, row))
+    return out
+
+
+def apply_kid_relevance(parsed, children, detected_camps=None,
+                        watched_senders=None, emails=None, user_id=None):
+    """Take rows that trace to nothing in this family's kid world OFF THE
+    TOP of the letter. Never hides one, never deletes one.
+
+    The inverted test lives in `kid_relevance`. This is the only caller and
+    the softest action available, chosen deliberately:
+
+      A HIDE would fix Ashley's letter and would also be the first day of
+      life for a brand-new positive test whose failure mode is losing a
+      real row. Coming off the top fixes the same letter -- the subject
+      line, the Gmail preview line and the lead of Today are all picked
+      from the FIRST eligible row -- and a false positive costs the family
+      nothing at all, because the row is still in the letter.
+
+    Two mechanisms, both reversible by unsetting one env var:
+      1. A stable reorder: untraced rows move to the END of their list.
+         Both bucket sorts downstream are stable and day-precision, so an
+         untraced row lands last within its own day and can no longer lead
+         Today.
+      2. A stamp (`kid_relevance.STAMP_KEY`), which the subject-lead guard,
+         the voice-subject candidate set and the one-thing picker read so
+         an untraced row can never own the subject or the preview line even
+         when it is the only row that day.
+
+    The stamp is written ONLY when the flag is on, so every consumer can
+    honour it unconditionally and OFF is byte-identical. With the flag off
+    this still evaluates and logs the shadow line -- that measurement is
+    the go/no-go, not the design.
+
+    Returns the number of rows demoted (0 when off). Never raises.
+    """
+    import kid_relevance as _kr
+    try:
+        on = _kr.enabled()
+        world = _kr.build_kid_world(children, detected_camps, watched_senders)
+        totals = {'candidates': 0, 'no_trace': 0, 'unclear': 0, 'demoted': 0}
+        titles = []
+        for key, title_key in (('events', 'title'),
+                               ('action_items', 'task')):
+            pairs = _kid_relevance_rows(parsed, key)
+            if not pairs:
+                continue
+            totals['candidates'] += len(pairs)
+            untraced_ids = set()
+            for _idx, row in pairs:
+                kind, reason = _kr.trace(row, world, emails=emails)
+                if kind is None:
+                    totals['no_trace'] += 1
+                    untraced_ids.add(id(row))
+                    titles.append(
+                        (row.get(title_key) or row.get('title') or '')[:70])
+                elif kind == _kr.TRACE_UNCLEAR:
+                    totals['unclear'] += 1
+            if not (on and untraced_ids):
+                continue
+            rows = parsed.get(key) or []
+            for row in rows:
+                if isinstance(row, dict) and id(row) in untraced_ids:
+                    row[_kr.STAMP_KEY] = _kr.STAMP_NO_TRACE
+            # Stable partition: everything else keeps its exact order.
+            parsed[key] = (
+                [r for r in rows
+                 if not (isinstance(r, dict) and id(r) in untraced_ids)]
+                + [r for r in rows
+                   if isinstance(r, dict) and id(r) in untraced_ids]
+            )
+            totals['demoted'] += len(untraced_ids)
+        mode = 'ON' if on else 'SHADOW'
+        would = totals['no_trace']
+        if totals['candidates']:
+            print('[kid-relevance] %s uid=%s candidates=%d would_demote=%d '
+                  'no_trace=%d kept_unclear=%d titles=%s'
+                  % (mode, user_id, totals['candidates'], would,
+                     totals['no_trace'], totals['unclear'], titles[:12]))
+        return totals['demoted']
+    except Exception as e:
+        print(f'[kid-relevance] pass skipped (non-fatal): {e}')
+        return 0
+
+
 def weekday_mismatch_findings(parsed, today_iso=None):
     """A row whose own text names a weekday that contradicts its date
     ("Tuesday 1:30 PM" on a Monday — 43 in one day on live 2.0, 2026-08-21).
@@ -6420,6 +6517,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # Blob headlines ("Setup steps") still sit on conserved 1.0
         # cards. Lift the real sentence now that persist has the IDs.
         parsed = _promote_blob_titles(parsed, include_store_floor=True)
+        # Positive test, last of all because it REORDERS the lists and
+        # every finding above addresses rows by index. Rows that trace to
+        # nothing in this family's kid world come off the top of the
+        # letter. Shadow-logs with the flag off.
+        _detected_camps = _watched_senders = []
+        try:
+            _detected_camps = db.get_detected_camps(user_id) or []
+        except Exception:
+            _detected_camps = []
+        try:
+            _watched_senders = db.get_user_watched_senders(user_id) or []
+        except Exception:
+            _watched_senders = []
+        apply_kid_relevance(
+            parsed, children, detected_camps=_detected_camps,
+            watched_senders=_watched_senders, emails=emails,
+            user_id=user_id)
 
         return parsed
     except Exception as e:

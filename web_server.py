@@ -43260,6 +43260,27 @@ _KNOWN_FLAGS = (
     #     row recovered from a Hidden footer — a parent tapping "add it
     #     back" means the class is wrong, not the flag.
     ('ONESHOT_ADULT_ONLY_FLOOR', 'bool', None),
+    #   KID_RELEVANCE_ENABLED — the inverted test (kid_relevance.py,
+    #     2026-08-26). Every floor above is a BLOCKLIST of grown-up
+    #     things to remove, so it is permanently one mistake behind: the
+    #     Parks volunteer shifts got through because nobody had typed
+    #     "volunteer shift". This asks the positive question instead —
+    #     can this row be traced to a registered kid, their school,
+    #     grade, camp, activity, a sender the family knows, or the
+    #     shared kid-institution world (a no-school day, a permission
+    #     slip, tuition, picture day, a paediatrician, ParentSquare)?
+    #     A row that traces to NOTHING comes off the TOP of the letter:
+    #     it can no longer own the subject line, the Gmail preview line
+    #     or the lead of Today, and it still renders in the body, so a
+    #     false positive costs a parent nothing. Nothing is hidden and
+    #     nothing is deleted. Fails toward keeping on an empty roster,
+    #     thin text or any error. Default OFF; OFF still logs
+    #     [kid-relevance] SHADOW so the demote list can be read before
+    #     anything moves. SUNSET: once ON two clean weeks with the
+    #     measured demote list still reading as junk, promote the action
+    #     to a recoverable hide — at which point the hand-typed adult
+    #     needle lists above are redundant and delete with their flags.
+    ('KID_RELEVANCE_ENABLED', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
