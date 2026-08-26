@@ -778,10 +778,11 @@ Rules:
    'Family' (whole household), or 'Unknown'. Name a kid only when the
    email names them, or a stated grade or age fits exactly one
    registered kid. Otherwise Unknown — blank beats the wrong name. A
-   school- or synagogue-wide event, and a true household task (handbook,
-   volunteer shift, background check), is Family. Never guess from the
-   sender, a camp, or "this family usually." Adult services, High
-   Holidays, and congregation tickets stay Family or skip.
+   school- or synagogue-wide event, and a household task the KIDS cause
+   (handbook, a school volunteer shift, a chaperone background check),
+   is Family. Never guess from the sender, a camp, or
+   "this family usually." Adult services, High Holidays, congregation
+   tickets, and grown-up volunteering unrelated to these kids stay out.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
