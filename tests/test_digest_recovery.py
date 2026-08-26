@@ -412,3 +412,91 @@ class TestTick:
 
     def test_no_token_is_not_a_run(self, temp_db):
         assert dr.run_now_requested() is False
+
+
+# --------------------------------------------------------------------- #
+# End to end: the sweep, and the ladder against a real digest_jobs table  #
+# --------------------------------------------------------------------- #
+
+def _make_stale(db, uid, minutes, retry_count=0, status='running'):
+    """A digest_jobs row that the stale sweep will judge as orphaned."""
+    jid = db.create_digest_job(uid, trigger_source='scheduled',
+                               retry_count=retry_count)
+    conn = sqlite3.connect(str(db.db_path))
+    conn.execute(
+        "UPDATE digest_jobs SET status = ?, created_at = "
+        "datetime('now', ?) WHERE id = ?",
+        (status, f'-{minutes} minutes', jid))
+    conn.commit()
+    conn.close()
+    return jid
+
+
+class TestLadderAgainstTheRealTable:
+    def test_a_first_orphan_is_respawned_either_way(self, temp_db):
+        uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _make_stale(temp_db, uid, 40, retry_count=0)
+        assert len(temp_db.expire_stale_digest_jobs(max_age_minutes=25)) == 1
+
+    def test_an_interrupted_retry_is_abandoned_with_the_flag_off(self,
+                                                                temp_db):
+        uid, _ = _mk_user(temp_db, 'alix@example.com')
+        jid = _make_stale(temp_db, uid, 40, retry_count=1)
+        assert temp_db.expire_stale_digest_jobs(max_age_minutes=25) == []
+        conn = sqlite3.connect(str(temp_db.db_path))
+        status = conn.execute(
+            "SELECT status FROM digest_jobs WHERE id = ?", (jid,)).fetchone()[0]
+        conn.close()
+        assert status == 'failed'
+
+    def test_an_interrupted_retry_is_respawned_with_the_flag_on(
+            self, temp_db, monkeypatch):
+        monkeypatch.setenv('DIGEST_RETRY_LADDER', '1')
+        uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _make_stale(temp_db, uid, 40, retry_count=1)
+        spawned = temp_db.expire_stale_digest_jobs(max_age_minutes=25)
+        assert len(spawned) == 1
+        assert spawned[0]['retry_count'] == 2
+        assert spawned[0]['user_id'] == uid
+
+    def test_the_ladder_still_ends(self, temp_db, monkeypatch):
+        monkeypatch.setenv('DIGEST_RETRY_LADDER', '1')
+        uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _make_stale(temp_db, uid, 40, retry_count=2)
+        assert temp_db.expire_stale_digest_jobs(max_age_minutes=25) == []
+
+    def test_a_letter_that_actually_sent_is_never_respawned(
+            self, temp_db, monkeypatch):
+        monkeypatch.setenv('DIGEST_RETRY_LADDER', '1')
+        uid, _ = _mk_user(temp_db, 'alix@example.com')
+        _make_stale(temp_db, uid, 40, retry_count=1)
+        conn = sqlite3.connect(str(temp_db.db_path))
+        created = conn.execute(
+            "SELECT created_at FROM digest_jobs WHERE user_id = ?",
+            (uid,)).fetchone()[0]
+        conn.execute(
+            "INSERT INTO digest_history (user_id, sent_at, subject) "
+            "VALUES (?, ?, ?)", (uid, created, 'Briefing'))
+        conn.commit()
+        conn.close()
+        assert temp_db.expire_stale_digest_jobs(max_age_minutes=25) == []
+
+
+class TestTheSweepCallsUs:
+    def test_the_watchdog_sweep_reports_the_recovery_pass(self, temp_dir,
+                                                          monkeypatch):
+        monkeypatch.setenv('DATABASE_PATH', str(temp_dir) + '/sweep.db')
+        import web_server
+        out = web_server.run_watchdog_sweep()
+        assert 'recovery' in out
+        assert out['recovery'].get('enabled') is False
+
+    def test_shadow_mode_never_dispatches(self, temp_db, monkeypatch):
+        _mk_user(temp_db, 'alix@example.com')
+        monkeypatch.setenv('DIGEST_RECOVERY_ACCOUNTS', 'alix@example.com')
+        monkeypatch.setattr(dr, '_dispatch', lambda *a, **k: pytest.fail(
+            'shadow mode must never send'))
+        now = _utc(_local_today_at('America/New_York', 9))
+        out = dr.recovery_tick(temp_db, now=now)
+        assert out['enabled'] is False
+        assert out['would_recover'] == ['alix@example.com']
