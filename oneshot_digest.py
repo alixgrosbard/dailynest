@@ -2796,6 +2796,30 @@ def claude_check_model():
     return raw or 'claude-sonnet-4-6'
 
 
+def check_model_name():
+    """Which model actually reads the letter back, per vendor. The spend
+    log and the report card should name the model that ran, not the one
+    we used to call."""
+    try:
+        from llm_client import check_vendor, check_openai_model
+        if check_vendor() == 'openai':
+            return check_openai_model()
+    except Exception:
+        pass
+    return claude_check_model()
+
+
+def check_vendor_label():
+    """'openai' | 'claude' — what goes on `parsed['_check_vendor']`."""
+    try:
+        from llm_client import check_vendor
+        if check_vendor() == 'openai':
+            return 'openai'
+    except Exception:
+        pass
+    return 'claude'
+
+
 def claude_check_for(email):
     """True when this 2.0 family gets Claude Check. Flag OFF → nobody.
     Unset env → every family on the 2.0 path (this function is only
@@ -4193,8 +4217,10 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                   f'by_class={_counts}')
         return flags
     except Exception as e:
-        print(f'[oneshot] check call failed (fail-open): {e}')
-        record_check_outage(str(e))
+        reason = plain_check_error(e)
+        print(f'[oneshot] check call failed (fail-open): {reason} '
+              f':: {str(e)[:200]}')
+        record_check_outage(reason)
         return []
 
 
@@ -4206,6 +4232,16 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
 # outage is kept in memory so the dress rehearsal can say
 # "nobody actually read this letter" out loud.
 _LAST_CHECK_OUTAGE = {}
+
+
+def plain_check_error(exc):
+    """One readable sentence for why the second reader did not read.
+    Falls back to the raw text if the vendor module is unavailable."""
+    try:
+        from llm_client import plain_check_error as _plain
+        return _plain(exc)
+    except Exception:
+        return str(exc or '')[:300]
 
 
 def record_check_outage(reason):
@@ -5868,10 +5904,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             try:
                 from llm_client import make_check_client
                 check_client = make_check_client(timeout=180.0)
-                check_model = claude_check_model()
+                check_model = check_model_name()
             except Exception as _cc_e:
+                # A missing key or an off switch is the same silence as a
+                # failed call: the letter goes out unread. Record it so
+                # the rehearsal can say so out loud.
+                _why = plain_check_error(_cc_e)
                 print(f'[oneshot-check-claude] client skipped '
-                      f'(fail-open): {_cc_e}')
+                      f'(fail-open): {_why} :: {str(_cc_e)[:200]}')
+                record_check_outage(_why)
                 check_client = None
 
         if check and check_client is not None:
@@ -5882,7 +5923,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     caller=f'{caller_prefix}.check_claude',
                     force_rubric=True)
                 used_claude_check = True
-                parsed['_check_vendor'] = 'claude'
+                parsed['_check_vendor'] = check_vendor_label()
                 if hide_flags:
                     _counts = {}
                     for _f in hide_flags:
@@ -7011,11 +7052,13 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
             try:
                 from llm_client import make_check_client
                 deep_check_client = make_check_client(timeout=180.0)
-                deep_check_model = claude_check_model()
-                parsed['_check_vendor'] = 'claude'
+                deep_check_model = check_model_name()
+                parsed['_check_vendor'] = check_vendor_label()
             except Exception as _cc_e:
+                _why = plain_check_error(_cc_e)
                 print(f'[oneshot-check-claude] deep client skipped '
-                      f'(fail-open): {_cc_e}')
+                      f'(fail-open): {_why} :: {str(_cc_e)[:200]}')
+                record_check_outage(_why)
                 deep_check_client, deep_check_model = None, None
         if check and chunks and deep_check_client is not None:
             hide_flags = run_check(

@@ -502,6 +502,11 @@ def build_report(cards, today_label=''):
         lines.append('  The helper that re-reads each letter could not '
                      'run, so these were written and never checked.')
         lines.append(f"  Reason: {outages[0]['check_outage'][:200]}")
+        if 'credit' in (outages[0]['check_outage'] or '').lower() \
+                or 'billing' in (outages[0]['check_outage'] or '').lower():
+            lines.append('  This one is a money errand, not a bug: put '
+                         'credit on the ChatGPT account and the reader '
+                         'starts on the next letter.')
         lines.append(f"  Affected: "
                      f"{', '.join(_first_name(c['email']) for c in outages)}")
         lines.append('  The automatic checks below still ran — they need '

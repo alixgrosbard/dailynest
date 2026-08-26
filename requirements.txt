@@ -8,6 +8,11 @@ google-auth-oauthlib==1.2.0
 # Claude API
 anthropic>=0.49.0
 
+# OpenAI API — the letter CHECKER only (llm_client.make_check_client).
+# The writer is never the checker's vendor, so ChatGPT reads back what
+# Grok wrote. Not wired into the 1.0 parser, scanner or judge.
+openai==3.3.1
+
 # Web framework
 flask==3.0.0
 

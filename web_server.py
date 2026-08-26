@@ -41594,6 +41594,14 @@ _ENUM_FLAGS = {
         'family_filters', 'family_noise_llm_scope', ('on', 'off'), 'on',
         'the model call INSIDE the family-noise guard; only meaningful while '
         'FAMILY_NOISE_FILTER is on'),
+    # Three states, and the unset one depends on which keys exist, so a
+    # bool here would report "off" while ChatGPT is reading every letter.
+    'CHECK_VENDOR': (
+        'llm_client', 'check_vendor', ('openai', 'anthropic', 'off'),
+        'openai-when-a-ChatGPT-key-exists',
+        'who reads each letter back before it sends: openai = ChatGPT '
+        '(CHECK_OPENAI_MODEL, default gpt-5.6-sol), anthropic = Claude, '
+        'off = nobody re-reads it and every letter ships unchecked'),
 }
 
 
@@ -43066,6 +43074,18 @@ _KNOWN_FLAGS = (
     #     rehearsal are the only quality surfaces and the nightly
     #     spot-check is deleted, or keep as a never-run kill switch.
     ('DRESS_REHEARSAL_ENABLED', 'bool', None),
+    #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
+    #     The writer's vendor is never the checker's: a model that grades
+    #     its own letter hid real kid rows. Grok writes; ChatGPT reads it
+    #     back (gpt-5.6-sol, override with CHECK_OPENAI_MODEL). Unset =
+    #     ChatGPT whenever OPENAI_API_KEY exists, else Claude. 'off'
+    #     means nobody re-reads and every letter ships unchecked. The
+    #     read always fails open — a dead checker never blocks a send,
+    #     and the dress rehearsal says out loud that nobody read it.
+    #     SUNSET: retire when one checker has been clean for two weeks
+    #     and the losing branch is deleted, or keep as the vendor switch
+    #     for the next time an account goes dark.
+    ('CHECK_VENDOR', 'enum', None),
     #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
     #     found (letter_repair.py, 2026-08-26), so a bad row does not
     #     persist into the next letter. Recoverable hides only: a
