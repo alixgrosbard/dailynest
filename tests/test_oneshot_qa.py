@@ -294,7 +294,27 @@ def test_classify_waiting_before_send_time():
     assert row['needs_you'] is False
 
 
-def test_classify_missing_send_after_window():
+# These two used to assert "we retry. You do not tap." whether or not a
+# retry existed. On 2026-08-26 the founder got no briefing at all and
+# both branches would still have said it, so the scoreboard would have
+# read "1 retrying. Nothing needs you." over an empty inbox. The claim
+# now has to be true: with nothing coming it is a NEEDS YOU, and with
+# recovery switched on for that family it is honestly a retry.
+
+def test_classify_missing_send_with_nothing_coming_needs_her():
+    db = _FakeDB(users=[_user('lcfreeman@gmail.com', uid='u-l',
+                              digest_time='07:00', name='Lauren')])
+    row = oneshot_qa.classify_account(db, 'lcfreeman@gmail.com', now=NOW)
+    assert row['status'] == 'no_letter'
+    assert row['needs_you'] is True
+    assert 'GOT NO BRIEFING TODAY' in row['action']
+
+
+def test_classify_missing_send_while_recovery_will_try(monkeypatch):
+    monkeypatch.setenv('DIGEST_RECOVERY_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_RECOVERY_ACCOUNTS', 'lcfreeman@gmail.com')
+    monkeypatch.setattr('digest_recovery.attempts_today',
+                        lambda db, user, now: 0)
     db = _FakeDB(users=[_user('lcfreeman@gmail.com', uid='u-l',
                               digest_time='07:00', name='Lauren')])
     row = oneshot_qa.classify_account(db, 'lcfreeman@gmail.com', now=NOW)
@@ -303,7 +323,26 @@ def test_classify_missing_send_after_window():
     assert 'retry' in row['action'].lower()
 
 
-def test_classify_failed_job():
+def test_classify_failed_job_with_nothing_coming_needs_her():
+    db = _FakeDB(
+        users=[_user('meg.murphy07@gmail.com', uid='u-m')],
+        jobs={'u-m': {
+            'status': 'failed',
+            'created_at': '2026-08-19 11:01:00',
+            'error': 'Anthropic 529',
+        }},
+    )
+    row = oneshot_qa.classify_account(db, 'meg.murphy07@gmail.com', now=NOW)
+    assert row['status'] == 'no_letter'
+    assert row['needs_you'] is True
+    assert 'Anthropic 529' in row['action']
+
+
+def test_classify_failed_job_while_recovery_will_try(monkeypatch):
+    monkeypatch.setenv('DIGEST_RECOVERY_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_RECOVERY_ACCOUNTS', 'meg.murphy07@gmail.com')
+    monkeypatch.setattr('digest_recovery.attempts_today',
+                        lambda db, user, now: 0)
     db = _FakeDB(
         users=[_user('meg.murphy07@gmail.com', uid='u-m')],
         jobs={'u-m': {

@@ -360,6 +360,38 @@ The site has a disk, so every deploy stops the live box before the new
 one starts. The site is down for ~90 seconds each time. Don't restart
 after every tiny commit. Pile the work, then one deploy.
 
+**NEVER DEPLOY INSIDE A SEND WINDOW (2026-08-26).** A restart kills every
+digest being written at that moment. Digests run in daemon threads, not
+requests, so gunicorn's `--graceful-timeout 600` does nothing for them —
+they die with the worker, mid-letter, having recorded nothing. That day
+three deploys went out at 11:05, 11:23 and 11:31 UTC; the founder's 7am
+ET briefing was killed, its retry was killed too, and she got no letter.
+
+The windows, from the 2026-08-07 census (every active user's
+`digest_time` through their own timezone to UTC; same numbers as
+`digest_qa.quiet_window_state`, kept in `send_window.SEND_CENSUS_UTC`):
+
+- **11:00-12:00 UTC — 26 families. The 7am ET wave. Never deploy here.**
+- **23:00-00:00 UTC — 20 families. The 7pm ET wave. Never deploy here.**
+- Lighter but real: 10:00, 12:00, 13:00, 14:00, 16:00, 21:00, 00:00,
+  01:00, 09:00 UTC. A letter takes minutes, so the hour AFTER any of
+  these is still busy.
+- Genuinely clear: **02:00-08:00 UTC**, minus 07:15-07:50 (the in-process
+  SQLite backup).
+
+Before you restart anything, `curl https://dailynest.io/deploy-safety`.
+No key needed. It answers with the clock, how many briefings are being
+written this second, and a plain `safe_to_restart`. A briefing in flight
+outranks the clock in both directions — zero in flight in a quiet hour is
+green; one in flight at any hour is red. Saving a Render env var restarts
+the box too, so it is the same check.
+
+If a letter does get killed, `DIGEST_RECOVERY_ENABLED` +
+`DIGEST_RECOVERY_ACCOUNTS` send it within ten minutes and
+`DIGEST_RETRY_LADDER` stops the watchdog giving up after one retry.
+Recovery is scoped to named accounts and is not a substitute for not
+deploying into the wave.
+
 Overnight / nobody-on-the-site is fine to ship a coherent bundle
 yourself, including the Render env flip that belongs with that bundle.
 Do not wait for morning if the pile is ready.
