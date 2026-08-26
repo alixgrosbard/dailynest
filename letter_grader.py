@@ -222,13 +222,27 @@ def parse_letter(html: str) -> dict:
         title = _clean(m.group(1))
         if not title:
             continue
-        # Pills live in the 600 chars around the title cell.
-        window = html[max(0, m.start() - 600): m.start()]
+        # A row's kid pill sits in the cell to the RIGHT of the title, so
+        # in the markup it comes ~54 characters AFTER the title div, not
+        # before it. Reading only backwards picked up the PREVIOUS row's
+        # pill, which is why the wrong-kid check has never once fired on
+        # a real 2.0 letter (2026-08-26). Forward first, then the older
+        # markup generations that really do put pills ahead of the title.
+        stop_pills = (title_spans[i + 1].start()
+                      if i + 1 < len(title_spans) else len(html))
+        ahead = html[m.end(): min(stop_pills, m.end() + 600)]
         pills = [
             _clean(p)
-            for p in _PILL_RE.findall(window)
+            for p in _PILL_RE.findall(ahead)
             if not _clean(p).startswith("+")
         ]
+        if not pills:
+            window = html[max(0, m.start() - 600): m.start()]
+            pills = [
+                _clean(p)
+                for p in _PILL_RE.findall(window)
+                if not _clean(p).startswith("+")
+            ]
         # Detail lines belong to this row: everything between this title
         # and the next one.
         stop = (title_spans[i + 1].start()
@@ -261,7 +275,12 @@ def parse_letter(html: str) -> dict:
         })
 
     undated = [_clean(t) for t in _UNDATED_RE.findall(html)]
-    body_text = _clean(html)
+    # The preheader is not part of the body a parent reads, and leaving
+    # it in means a preheader that quotes a row title verbatim proves
+    # itself. Cut the hidden div, not the words: `body_text.replace(pre,
+    # '')` also deleted the real row and reported a ghost (Allison,
+    # Jason, Julie and Lindsay all failed this way on 2026-08-26).
+    body_text = _clean(_PREHEADER_RE.sub(" ", html, count=1))
     return {
         "preheader": preheader,
         "sections": sections,
@@ -304,7 +323,7 @@ def check_preheader_matches_body(parsed: dict) -> list:
     named = _named_item(parsed["preheader"])
     if not named or _GREETING_RE.match(named) or len(_tokens(named)) < 2:
         return []
-    hay = _tokens(parsed["body_text"] .replace(parsed["preheader"], ""))
+    hay = _tokens(parsed["body_text"])
     need = _tokens(named)
     missing = need - hay
     if len(missing) > max(0, len(need) // 3):
@@ -376,6 +395,61 @@ def check_duplicate_rows(parsed: dict, roster: Optional[list] = None) -> list:
     return findings
 
 
+def check_repeat_row_id(parsed: dict) -> list:
+    """One saved row printed as two rows.
+
+    Allison Hamilton, 2026-08-26: "2nd week in Awana" and "FBC Awana:
+    Cubbies week 2" are one stored event, rendered twice — and the first
+    row already carries the second as its own sub-line, so she reads the
+    same thing three times. The wording is too different for the
+    duplicate check to catch, but the identity is not a judgement call:
+    same kind, same id, same row.
+
+    Deliberately carries NO `fold` target. Both copies come from one
+    saved row, so hiding it takes the real event with it. The fix is in
+    the renderer, and this says so.
+    """
+    seen = {}
+    findings = []
+    for r in parsed["rows"]:
+        if not r.get("id"):
+            continue
+        key = (r["kind"], r["id"])
+        if key in seen:
+            findings.append({
+                "check": "repeat_row_id",
+                "severity": "fail",
+                "detail": (f"one saved row printed twice: "
+                           f"'{seen[key][:60]}' and '{r['title'][:60]}'"),
+            })
+        else:
+            seen[key] = r["title"]
+    return findings
+
+
+# Style text that escaped into a title. Anchor: Allison Hamilton,
+# 2026-08-26, a to-do that read "border-radius: background- RSVP now".
+_STYLE_LEAK_RE = re.compile(
+    r"\b(border-radius|font-family|font-size|line-height|background|"
+    r"letter-spacing|padding|margin|vertical-align|white-space)\b\s*[:-]",
+    re.I,
+)
+
+
+def check_broken_title(parsed: dict) -> list:
+    """A title that is partly stylesheet is not a title."""
+    findings = []
+    for r in parsed["rows"]:
+        if _STYLE_LEAK_RE.search(r["title"]):
+            findings.append({
+                "check": "broken_title",
+                "severity": "fail",
+                "detail": (f"style text ended up in the title a parent "
+                           f"reads: '{r['title'][:80]}'"),
+            })
+    return findings
+
+
 def check_date_contradiction(parsed: dict) -> list:
     """An item can't have a date row AND sit in 'Date to confirm'."""
     findings = []
@@ -414,6 +488,12 @@ def check_wrong_kid_pill(parsed: dict, roster: Optional[list]) -> list:
             continue
         pill = kid_pills[0].lower()
         title_words = set(re.findall(r"[a-z']+", r["title"].lower()))
+        # A row naming two of your kids and pilled with one of them is a
+        # row about both, not a mislabel. Blanking that pill would throw
+        # away something true. Only fire when the pilled child is not in
+        # the row at all and a different registered child is.
+        if pill in title_words:
+            continue
         others = (names - {pill}) & title_words
         if others:
             findings.append({
@@ -576,6 +656,8 @@ def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict
     findings += check_subject_matches_body(subject, parsed)
     findings += check_preheader_matches_body(parsed)
     findings += check_duplicate_rows(parsed, roster)
+    findings += check_repeat_row_id(parsed)
+    findings += check_broken_title(parsed)
     findings += check_date_contradiction(parsed)
     findings += check_wrong_kid_pill(parsed, roster)
     findings += check_truncated_titles(parsed)

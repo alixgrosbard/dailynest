@@ -41598,10 +41598,12 @@ _ENUM_FLAGS = {
     # bool here would report "off" while ChatGPT is reading every letter.
     'CHECK_VENDOR': (
         'llm_client', 'check_vendor', ('openai', 'anthropic', 'off'),
-        'openai-when-a-ChatGPT-key-exists',
+        'anthropic',
         'who reads each letter back before it sends: openai = ChatGPT '
         '(CHECK_OPENAI_MODEL, default gpt-5.6-sol), anthropic = Claude, '
-        'off = nobody re-reads it and every letter ships unchecked'),
+        'off = nobody re-reads it and every letter ships unchecked. Unset '
+        'resolves to openai whenever OPENAI_API_KEY exists, because the '
+        "writer's vendor is never the checker's"),
 }
 
 
