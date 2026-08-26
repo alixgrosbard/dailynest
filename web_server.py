@@ -1384,6 +1384,52 @@ def _start_scheduler():
         print("[Scheduler] Dress rehearsal started (every 15 min, acts "
               "~1h before each send; gated on DRESS_REHEARSAL_ENABLED)")
 
+        # Coverage sweep — answer the "we may be missing that provider's
+        # mail" alerts by looking in the family's own inbox. Nightly at
+        # 02:20 UTC, the bottom of the counted-empty band, because this
+        # is a Gmail-and-database job on the one gunicorn worker that
+        # serves the site. The token is PEEKED before the clock test and
+        # only spent after it passes, so a token set during the morning
+        # wave survives the refusal and fires overnight instead of being
+        # silently consumed by a run that never happened.
+        def _coverage_sweep_tick():
+            try:
+                import coverage_sweep
+                token = coverage_sweep.pending_run_now_token()
+                if not token and not coverage_sweep.coverage_sweep_enabled():
+                    return
+                allowed, reason = coverage_sweep._quiet_window(
+                    datetime.utcnow())
+                if not allowed:
+                    if token:
+                        print(f"[Scheduler] coverage sweep waiting: {reason}")
+                    return
+                if token:
+                    if not coverage_sweep.consume_run_now(token):
+                        print("[Scheduler] coverage sweep: cannot remember "
+                              "the run-now token, refusing to loop")
+                        return
+                elif not coverage_sweep.claim_today():
+                    return
+                result = coverage_sweep.send_coverage_sweep(Database())
+                print(f"[Scheduler] coverage sweep: "
+                      f"{(result or {}).get('subject')}")
+            except Exception as _e:
+                print(f"[Scheduler] coverage sweep failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_coverage_sweep_tick, 'coverage_sweep'),
+            trigger='interval', minutes=20,
+            # Soon after boot so a fresh COVERAGE_SWEEP_RUN_NOW token is
+            # honoured in seconds rather than in twenty minutes.
+            next_run_time=datetime.now(pytz.utc) + timedelta(seconds=45),
+            id='coverage_sweep',
+            name='Coverage sweep (are we really missing that provider?)',
+            replace_existing=True,
+        )
+        print("[Scheduler] Coverage sweep started (every 20 min, runs only "
+              "inside the quiet band; gated on COVERAGE_SWEEP_ENABLED)")
+
         def _oneshot_cutover_wave_tick():
             try:
                 from oneshot_cutover import process_cutover_waves
@@ -27904,6 +27950,75 @@ def admin_dress_rehearsal():
     }, 200
 
 
+@app.route('/admin/coverage-sweep')
+def admin_coverage_sweep():
+    """Coverage sweep, on demand (see coverage_sweep.py).
+
+    Answers "is that provider's mail actually missing?" by searching the
+    family's own Gmail over a year, one family at a time.
+
+    Usage: /admin/coverage-sweep?key=...             (who would be swept)
+           /admin/coverage-sweep?key=...&run=1       (search, report, act
+                                                      only if the execute
+                                                      flag is on)
+           optional &execute=1  act on this run whatever the flag says
+                    &days=N     inbox window (30-730, default 365)
+                    &force=1    ignore the quiet-window refusal
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import coverage_sweep
+
+    db = Database()
+    try:
+        days = int(request.args.get('days', coverage_sweep
+                                    .DEFAULT_LOOKBACK_DAYS))
+    except (TypeError, ValueError):
+        days = coverage_sweep.DEFAULT_LOOKBACK_DAYS
+    days = max(30, min(days, 730))
+    force = request.args.get('force') in ('1', 'true', 'yes')
+    execute = (True if request.args.get('execute') in ('1', 'true', 'yes')
+               else None)
+
+    if request.args.get('run') not in ('1', 'true', 'yes'):
+        allowed, reason = coverage_sweep._quiet_window(datetime.utcnow())
+        return {
+            'status': 'dry',
+            'would_sweep': coverage_sweep.sweep_targets(db),
+            'days': days,
+            'scheduled_run_gated_on': 'COVERAGE_SWEEP_ENABLED',
+            'sweep_flag_on_now': coverage_sweep.coverage_sweep_enabled(),
+            'acts_gated_on': 'COVERAGE_SWEEP_EXECUTE',
+            'execute_flag_on_now': coverage_sweep.execute_enabled(),
+            'quiet_window_ok_now': allowed,
+            'quiet_window_reason': reason,
+            'note': ('add &run=1 to search those inboxes now and email the '
+                     'report. Without &execute=1 it reports what it would '
+                     'do and changes nothing. &force=1 ignores the '
+                     'quiet-window refusal.'),
+        }, 200
+
+    def _run():
+        try:
+            result = coverage_sweep.send_coverage_sweep(
+                Database(), days=days, execute=execute, force=force)
+            print(f"[coverage-sweep] {result.get('subject')}")
+        except Exception as e:
+            print(f'[coverage-sweep] failed: {e}')
+
+    threading.Thread(target=_run, name='coverage-sweep',
+                     daemon=True).start()
+    return {
+        'status': 'started',
+        'days': days,
+        'will_act': bool(execute) or coverage_sweep.execute_enabled(),
+        'note': 'the report will be emailed when it finishes',
+    }, 200
+
+
 @app.route('/admin/left-out')
 def admin_left_out():
     """Quality OS: recorded hides by reason. Read-only.
@@ -43173,6 +43288,74 @@ _KNOWN_FLAGS = (
     #     give-up-after-one branch in both backends once it has been ON
     #     two clean weeks with no rise in duplicate-send reports.
     ('DIGEST_RETRY_LADDER', 'bool', None),
+    #   FINDING_RESOLUTION_ENABLED — a QA finding someone has ANSWERED
+    #     stops being reported (digest_qa.coverage_ack_enabled, 2026-08-26).
+    #     Two arms, one idea. In the morning report, a finding carrying
+    #     its own repair mark retires as a repeat offender; that mark has
+    #     existed since 29 Jul and nothing ever read it, so the only way
+    #     out was a positive fix signal anywhere on that CUSTOMER's
+    #     account — which made "is this in the alarm section" a question
+    #     about whether anyone touched that customer, not about whether
+    #     the finding was still true. In the coverage check, a stored
+    #     acknowledgement ("we looked in her inbox, there is no Kappa
+    #     Delta mail") suppresses that one question for 120 days. It never
+    #     touches children.camp: the kid really does the thing. Eight of
+    #     these ran 9-15 consecutive days with nobody able to act on
+    #     them. Default OFF = both reads skipped, byte-identical.
+    #     SUNSET: retire once ON two clean weeks with the repeat-offender
+    #     section showing only real unresolved work, then make both reads
+    #     unconditional — a finding with no way to be answered is a
+    #     defect, not a policy.
+    ('FINDING_RESOLUTION_ENABLED', 'bool', None),
+    #   COVERAGE_ACTIVITY_MATCH_FIX — the activity-coverage check can
+    #     actually clear for a non-camp activity
+    #     (digest_qa_checks.check_camp_coverage, 2026-08-26). It filters
+    #     candidate rows down to camp-SHAPED ones, so a typed "Milton
+    #     Eagles Football" or "Robotics" has no row that can ever match
+    #     it and its gap cannot close however correctly the pipeline
+    #     behaves. ON, a non-camp activity is matched against every
+    #     ingested row, and its sentence stops asserting that no mail
+    #     arrived — nothing in that module reads an inbox, so that was
+    #     never something the check could know. Rewording changes the
+    #     finding's fingerprint, so those alerts restart at day one;
+    #     run the sweep before flipping this, or set
+    #     COVERAGE_SWEEP_MIN_DAYS=0 for that run. Default OFF =
+    #     byte-identical. SUNSET: pure correctness fix. Once ON two clean
+    #     weeks with non-camp activities clearing when their mail
+    #     arrives, delete the flag and the camp-shape-only branch.
+    ('COVERAGE_ACTIVITY_MATCH_FIX', 'bool', None),
+    #   COVERAGE_SWEEP_ENABLED — the scheduled run of the coverage sweep
+    #     (coverage_sweep.py, 2026-08-26), which establishes the TRUTH
+    #     behind "we may be missing that provider's mail": for each
+    #     flagged (family, kid, activity) it searches that family's own
+    #     Gmail over a year and says which of four states it is in — we
+    #     read the mail and got nothing out of it, the mail arrived and
+    #     we dropped it, the mail predates anything we scanned, or there
+    #     is nothing there and the alert is wrong. One family at a time
+    #     and never a thread fan-out, a hard Gmail-call cap and a hard
+    #     wall-clock bound checked before every call, and it refuses to
+    #     start outside digest_qa.quiet_window_state — this shape of job
+    #     took the site down on the morning of 26 Aug. A refusal does not
+    #     spend the COVERAGE_SWEEP_RUN_NOW token, so a token set at noon
+    #     fires overnight. COVERAGE_SWEEP_ACCOUNTS may only narrow.
+    #     Default OFF. SUNSET: this is remediation for one fortnight of
+    #     alerts, not a standing job. Delete it once the coverage check
+    #     has run two clean weeks with no alert older than two days — a
+    #     permanent sweep would mean the check is still lying.
+    ('COVERAGE_SWEEP_ENABLED', 'bool', None),
+    #   COVERAGE_SWEEP_EXECUTE — the sweep is allowed to ACT. Two
+    #     actions, and only two: clear our read-receipts for mail we
+    #     stored but got nothing out of, so the next scan re-reads it;
+    #     and record "there is nothing in this inbox to find" so that one
+    #     question stops being asked. Nothing is ever deleted and the
+    #     parent's typed activity is never touched. Default OFF = the
+    #     sweep reports every verdict and every action it would take and
+    #     changes nothing, which is the report to read first.
+    #     Deliberately NOT chained to COVERAGE_SWEEP_ENABLED: the
+    #     on-demand hatch honours this flag on its own, so chaining would
+    #     have this page report effective:false for a switch that still
+    #     acts. SUNSET: dies with COVERAGE_SWEEP_ENABLED.
+    ('COVERAGE_SWEEP_EXECUTE', 'bool', None),
     #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
     #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
     #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
