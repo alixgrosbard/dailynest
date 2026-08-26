@@ -31,10 +31,13 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 
-# A rehearsal is a full model call per family, so it is capped and
-# ordered founder-first. Env may narrow, never widen.
+# A rehearsal is a full model call per family, so each batch is capped
+# and ordered founder-first. The cap sizes ONE batch — it is applied
+# after the who-is-due filter, never before it. Env may narrow, never
+# widen.
 DEFAULT_MAX_FAMILIES = 6
 REHEARSAL_WINDOW_DAYS = 2
 
@@ -60,11 +63,16 @@ def _max_families() -> int:
     return max(1, min(n, 25))
 
 
-def rehearsal_roster(db=None) -> list:
-    """Who we rehearse, founder first, capped.
+def rehearsal_pool(db=None) -> list:
+    """Every family we may rehearse, founder first. NOT capped.
 
-    The pool is whoever is really on 2.0 tomorrow morning. Env
-    DRESS_REHEARSAL_ACCOUNTS may only NARROW that pool.
+    The pool is whoever is really on 2.0. Env DRESS_REHEARSAL_ACCOUNTS
+    may only NARROW it.
+
+    This is what `due_now` scans. Capping here instead would mean only
+    the alphabetically-first few families were ever candidates for the
+    clock check, so everyone below them in the alphabet could never be
+    found due however close their send was.
     """
     pool = []
     try:
@@ -85,13 +93,19 @@ def rehearsal_roster(db=None) -> list:
         pool = [e for e in pool if (e or '').lower() in wanted]
 
     founder = 'alixgrosbard@gmail.com'
-    pool = sorted(pool, key=lambda e: ((e or '').lower() != founder, e))
-    return pool[:_max_families()]
+    return sorted(pool, key=lambda e: ((e or '').lower() != founder, e))
 
 
-def _token_marker_path():
-    """Where we remember the last honoured run-now token. On the Render
-    disk when we have one, /tmp otherwise."""
+def rehearsal_roster(db=None) -> list:
+    """One batch of the pool, founder first. Used by the run-now trigger
+    and the on-demand hatch, which rehearse whoever they are handed
+    rather than whoever is close to their send."""
+    return rehearsal_pool(db)[:_max_families()]
+
+
+def _marker_dir():
+    """Where we remember what we have already done. On the Render disk
+    when we have one, /tmp otherwise."""
     folder = '/tmp'
     try:
         import oneshot_digest
@@ -102,7 +116,17 @@ def _token_marker_path():
         os.makedirs(folder, exist_ok=True)
     except Exception:
         folder = '/tmp'
-    return os.path.join(folder, '.dress_rehearsal_run_now')
+    return folder
+
+
+def _token_marker_path():
+    """Where we remember the last honoured run-now token."""
+    return os.path.join(_marker_dir(), '.dress_rehearsal_run_now')
+
+
+def _claim_marker_path():
+    """Where we remember which sends we have already rehearsed."""
+    return os.path.join(_marker_dir(), '.dress_rehearsal_claimed')
 
 
 def run_now_requested() -> bool:
@@ -133,20 +157,61 @@ def run_now_requested() -> bool:
     return True
 
 
-def minutes_until_send(user, now=None):
-    """How many minutes until this account's next scheduled letter.
+_WEEKDAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 
-    Reads `digest_time` in the account's own `timezone`, same as the
-    scheduler. Returns None when we cannot tell — and an unknown time is
-    never treated as due.
+
+def send_schedule_for(db, user):
+    """The clock the real send actually reads.
+
+    `scheduler._schedule_household_digest` builds every digest cron off
+    the HOUSEHOLD row, not the user row. The two can disagree — a
+    partner's own row is never synced to the household, and only the
+    primary's is copied across on boot. Timing a rehearsal off the user
+    row can therefore be hours wrong for the letter it is rehearsing.
+
+    Returns (digest_time, timezone, frequency, days), falling back to the
+    user row whenever the household is missing or unreadable.
+    """
+    user = user or {}
+    household = None
+    hh_id = user.get('household_id')
+    if db is not None and hh_id:
+        try:
+            household = db.fetch_household(hh_id)
+        except Exception:
+            household = None
+    src = household or user
+    return (
+        src.get('digest_time') or user.get('digest_time') or '',
+        src.get('timezone') or user.get('timezone') or 'America/New_York',
+        src.get('digest_frequency') or 'daily',
+        src.get('digest_days') or 'everyday',
+    )
+
+
+def _sends_on(day, frequency, days):
+    key = _WEEKDAYS[day.weekday()]
+    if frequency == 'weekly':
+        return key == (days if days in _WEEKDAYS else 'mon')
+    if days == 'weekdays':
+        return key in ('mon', 'tue', 'wed', 'thu', 'fri')
+    return True
+
+
+def next_send_at(user, now=None, db=None):
+    """When this account's next letter actually goes out, in their own
+    timezone. None when we cannot tell — and an unknown time is never
+    treated as due.
     """
     now = now or datetime.now(timezone.utc)
-    raw = ((user or {}).get('digest_time') or '').split(',')[0].strip()
+    raw_time, tz_name, frequency, days = send_schedule_for(db, user)
+    # Twice-daily stores "07:00,19:00"; the cron's primary job is the first.
+    raw = (raw_time or '').split(',')[0].strip()
     if not raw:
         return None
     try:
         import pytz
-        tz = pytz.timezone((user.get('timezone') or 'America/New_York'))
+        tz = pytz.timezone(tz_name)
     except Exception:
         return None
     try:
@@ -159,28 +224,111 @@ def minutes_until_send(user, now=None):
                                    microsecond=0)
         if target < local_now:
             target = target + timedelta(days=1)
-        return int((target - local_now).total_seconds() // 60)
+        # A weekday-only or weekly household gets no letter on the days
+        # in between, so there is nothing there to rehearse.
+        for _ in range(7):
+            if _sends_on(target, frequency, days):
+                return target
+            target = target + timedelta(days=1)
+        return None
     except Exception:
         return None
 
 
-def due_now(db, emails=None, now=None, lead=LEAD_MINUTES,
-            band=LEAD_BAND_MINUTES):
-    """Who is about an hour out from their letter right now."""
+def minutes_until_send(user, now=None, db=None):
+    """How many minutes until this account's next scheduled letter."""
     now = now or datetime.now(timezone.utc)
+    target = next_send_at(user, now=now, db=db)
+    if target is None:
+        return None
+    try:
+        return int((target - now).total_seconds() // 60)
+    except Exception:
+        return None
+
+
+def _claim_key(email, target):
+    return f"{(email or '').strip().lower()}|{target.strftime('%Y-%m-%dT%H:%M')}"
+
+
+def _read_claims():
+    try:
+        with open(_claim_marker_path(), encoding='utf-8') as f:
+            return [line.strip() for line in f if line.strip()]
+    except Exception:
+        return []
+
+
+def claim_rehearsal(email, target):
+    """Take this family's next send, once. False if it is already taken.
+
+    A 40-minute band and a 15-minute tick means the same family sits in
+    the band for three ticks in a row, and a batch of rehearsals runs
+    longer than the gap between ticks — so without this the same letter
+    is written three times and three report cards go out. Claimed when
+    handed out rather than when finished, because a rehearsal still
+    running is exactly what the next tick must not start again.
+    """
+    key = _claim_key(email, target)
+    claims = _read_claims()
+    if key in claims:
+        return False
+    # A key is dead weight once its send has passed; keep the tail only.
+    claims = (claims + [key])[-500:]
+    try:
+        with open(_claim_marker_path(), 'w', encoding='utf-8') as f:
+            f.write('\n'.join(claims) + '\n')
+    except Exception:
+        # Cannot remember it, so cannot promise it runs once. Refusing
+        # here would mean never rehearsing at all, which is worse.
+        pass
+    return True
+
+
+_in_flight = threading.Event()
+
+
+def rehearsal_in_flight() -> bool:
+    return _in_flight.is_set()
+
+
+def due_now(db, emails=None, now=None, lead=LEAD_MINUTES,
+            band=LEAD_BAND_MINUTES, claim=True):
+    """Who is about an hour out from their letter right now.
+
+    Scans the WHOLE pool and caps afterwards. The cap sizes one batch;
+    it must never decide who is a candidate, or families further down the
+    alphabet can never be found due.
+
+    `claim=False` for a read-only look: the default takes each family's
+    send so the next tick cannot start it a second time.
+    """
+    now = now or datetime.now(timezone.utc)
+    # Every tick runs in its own thread and a batch outlasts the gap
+    # between ticks, so without this the batches stack on top of each
+    # other and compete for the same one worker.
+    if claim and rehearsal_in_flight():
+        return []
+    pool = emails if emails is not None else rehearsal_pool(db)
     out = []
-    for em in (emails if emails is not None else rehearsal_roster(db)):
+    for em in pool:
+        if len(out) >= _max_families():
+            break
         try:
             user = db.get_user_by_email(em)
         except Exception:
             continue
         if not user:
             continue
-        mins = minutes_until_send(user, now=now)
-        if mins is None:
+        target = next_send_at(user, now=now, db=db)
+        if target is None:
             continue
-        if lead - band <= mins <= lead + band:
-            out.append(em)
+        mins = int((target - now).total_seconds() // 60)
+        if not (lead - band <= mins <= lead + band):
+            continue
+        if claim and not claim_rehearsal(em, target):
+            continue
+        out.append(em)
     return out
 
 
@@ -430,14 +578,18 @@ def run_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
     # end of the roster, so without this a single slow family leaves no
     # evidence that the earlier ones were fine.
     cards = []
-    for em in roster:
-        card = rehearse_one(db, em, days=days, repair=repair)
-        cards.append(card)
-        print(f"[dress-rehearsal] {_first_name(em)}: "
-              f"{'ok' if card['ok'] else 'FAILED ' + card['error']} "
-              f"rows={card['rows']} fails={card['fails']} "
-              f"warns={card['warns']} fixed={card['fix_done']}"
-              f"{' CHECK-DOWN' if card.get('check_outage') else ''}")
+    _in_flight.set()
+    try:
+        for em in roster:
+            card = rehearse_one(db, em, days=days, repair=repair)
+            cards.append(card)
+            print(f"[dress-rehearsal] {_first_name(em)}: "
+                  f"{'ok' if card['ok'] else 'FAILED ' + card['error']} "
+                  f"rows={card['rows']} fails={card['fails']} "
+                  f"warns={card['warns']} fixed={card['fix_done']}"
+                  f"{' CHECK-DOWN' if card.get('check_outage') else ''}")
+    finally:
+        _in_flight.clear()
     subject, text = build_report(cards, now.strftime('%A, %B %-d')
                                 if hasattr(now, 'strftime') else '')
     return {'subject': subject, 'text': text, 'cards': cards}

@@ -3,10 +3,21 @@ and never touches a customer."""
 
 import os
 import sys
+import uuid
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import dress_rehearsal  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _markers(tmp_path, monkeypatch):
+    """Claim + run-now markers live on the Render disk in production.
+    Point them at a fresh temp folder so one test never decides another
+    one's outcome, or the next run of this file."""
+    monkeypatch.setattr(dress_rehearsal, '_marker_dir', lambda: str(tmp_path))
 
 
 class FakeDB:
@@ -196,6 +207,130 @@ def test_due_now_picks_the_family_an_hour_out():
         db, emails=['morning@x.com', 'evening@x.com', 'nodate@x.com'],
         now=now)
     assert due == ['morning@x.com']
+
+
+# --- against a REAL account row, not a dict we made up ------------------
+#
+# 2026-08-26: the morning wave was never rehearsed. Every test above
+# hands `due_now` a dict typed out by hand, so nothing here could tell
+# whether the real path finds a real family. These build accounts through
+# the same Database calls signup uses, and read them back the same way
+# the scheduler tick does.
+
+def _live_db(tmp_path, monkeypatch, emails, digest_time='07:00',
+             tz='America/New_York', frequency='daily', days='everyday'):
+    """A real SQLite Database with real accounts on the 2.0 roster."""
+    monkeypatch.setenv('DATABASE_PATH', str(tmp_path / 'dn.db'))
+    monkeypatch.setenv('ONESHOT_DIGEST_ENABLED', '1')
+    monkeypatch.setenv('ONESHOT_FLEET_ENABLED', '1')
+    monkeypatch.delenv('DRESS_REHEARSAL_ACCOUNTS', raising=False)
+    from database import Database
+    db = Database()
+    for email in emails:
+        uid = db.create_user(email=email, google_id=uuid.uuid4().hex,
+                             display_name=email)
+        db.update_user(uid, digest_time=digest_time, timezone=tz,
+                       digest_frequency=frequency, digest_days=days,
+                       is_active=1)
+        db.sync_household_schedule_from_primary(uid)
+    return db
+
+
+def test_a_real_account_row_is_found_due(tmp_path, monkeypatch):
+    """No hand-typed user dict: whatever get_user_by_email really returns
+    must still be readable as a send time an hour out."""
+    from datetime import datetime, timezone
+    db = _live_db(tmp_path, monkeypatch, ['parent@example.com'])
+    now = datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc)  # 6am ET
+    user = db.get_user_by_email('parent@example.com')
+    assert dress_rehearsal.minutes_until_send(user, now=now, db=db) == 60
+    assert dress_rehearsal.due_now(db, now=now) == ['parent@example.com']
+
+
+def test_the_whole_roster_is_scanned_before_the_batch_is_capped(
+        tmp_path, monkeypatch):
+    """The bug: the cap was applied to the roster BEFORE the clock check,
+    so only the alphabetically-first few families were ever candidates
+    and everybody after them was never rehearsed at any hour."""
+    from datetime import datetime, timezone
+    emails = [f'{c}parent@example.com' for c in 'abcdefghijkl']
+    db = _live_db(tmp_path, monkeypatch, emails)
+    monkeypatch.setenv('DRESS_REHEARSAL_MAX', '3')
+    now = datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc)
+
+    assert len(dress_rehearsal.rehearsal_pool(db)) >= len(emails)
+
+    seen = []
+    for _ in range(len(emails)):
+        batch = dress_rehearsal.due_now(db, now=now)
+        assert len(batch) <= 3, 'a batch is still capped'
+        if not batch:
+            break
+        seen.extend(batch)
+
+    # Everyone due gets there, including the far end of the alphabet.
+    assert set(emails) <= set(seen)
+    assert 'lparent@example.com' in seen
+
+
+def test_the_same_send_is_never_rehearsed_twice(tmp_path, monkeypatch):
+    """A 40-minute band and a 15-minute tick puts the same family in the
+    band three ticks running. Each rehearsal is a real model call and its
+    own report card, so the second and third are pure waste."""
+    from datetime import datetime, timezone
+    db = _live_db(tmp_path, monkeypatch, ['parent@example.com'])
+    ticks = [datetime(2026, 8, 26, h, m, tzinfo=timezone.utc)
+             for h, m in ((9, 45), (10, 0), (10, 15))]
+    got = [dress_rehearsal.due_now(db, now=t) for t in ticks]
+    assert got[0] == ['parent@example.com']
+    assert got[1] == [] and got[2] == []
+
+
+def test_it_reads_the_clock_the_send_reads(tmp_path, monkeypatch):
+    """The digest cron is built off the household row. When the two rows
+    disagree, an hour before the household's time is the only hour that
+    means anything."""
+    from datetime import datetime, timezone
+    db = _live_db(tmp_path, monkeypatch, ['parent@example.com'])
+    user = db.get_user_by_email('parent@example.com')
+    # The household sends at 7am. The user row still says 7pm.
+    db.update_user(user['id'], digest_time='19:00')
+    user = db.get_user_by_email('parent@example.com')
+    assert user['digest_time'] == '19:00'
+    assert db.fetch_household(user['household_id'])['digest_time'] == '07:00'
+
+    now = datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc)
+    assert dress_rehearsal.minutes_until_send(user, now=now, db=db) == 60
+    assert dress_rehearsal.due_now(db, now=now) == ['parent@example.com']
+
+
+def test_a_running_batch_is_not_started_again(tmp_path, monkeypatch):
+    """Ticks are 15 minutes apart, a batch runs longer than that, and
+    each tick gets its own thread — so a batch already in flight has to
+    turn the next tick away."""
+    from datetime import datetime, timezone
+    db = _live_db(tmp_path, monkeypatch, ['parent@example.com'])
+    now = datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc)
+    dress_rehearsal._in_flight.set()
+    try:
+        assert dress_rehearsal.due_now(db, now=now) == []
+    finally:
+        dress_rehearsal._in_flight.clear()
+    # Nothing was claimed while we were busy, so it still runs after.
+    assert dress_rehearsal.due_now(db, now=now) == ['parent@example.com']
+
+
+def test_no_letter_that_morning_means_nothing_to_rehearse(
+        tmp_path, monkeypatch):
+    """A weekdays-only household gets no Saturday letter, so there is no
+    Saturday letter to practise."""
+    from datetime import datetime, timezone
+    db = _live_db(tmp_path, monkeypatch, ['parent@example.com'],
+                  days='weekdays')
+    saturday = datetime(2026, 8, 29, 10, 0, tzinfo=timezone.utc)
+    friday = datetime(2026, 8, 28, 10, 0, tzinfo=timezone.utc)
+    assert dress_rehearsal.due_now(db, now=saturday) == []
+    assert dress_rehearsal.due_now(db, now=friday) == ['parent@example.com']
 
 
 # --- the fix happens, and the card says so ------------------------------
