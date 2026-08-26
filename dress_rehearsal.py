@@ -553,7 +553,12 @@ def build_report(cards, today_label=''):
                     continue
                 what = _PLAIN.get(f['check'], f['check'])
                 lines.append(f"    - {what} — {f['detail'][:150]}")
-            lines += ['    ' + ln for ln in _fixer_lines(c)]
+            fixer = _fixer_lines(c)
+            if not fixer:
+                # A bad letter with no fixer line reads like the fixer was
+                # never asked. Say which it is.
+                fixer = ['NOTHING THE FIXER CAN MOVE: these need a person.']
+            lines += ['    ' + ln for ln in fixer]
         lines.append('')
 
     if clean:

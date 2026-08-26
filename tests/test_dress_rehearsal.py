@@ -520,6 +520,19 @@ def test_a_refusal_on_an_otherwise_clean_letter_still_prints():
     assert 'THE FIXER' in text and 'Skating' in text
 
 
+def test_a_bad_letter_the_fixer_cannot_touch_says_so():
+    """Allison, 2026-08-26: two real fails, both report-only. With no
+    fixer line the card read as if the fixer had never been asked."""
+    card = {'email': 'allison.hamilton33@gmail.com', 'ok': True, 'rows': 10,
+            'fails': 1, 'warns': 0, 'error': '', 'fixed': [],
+            'fix_planned': 0, 'fix_done': 0, 'repaired': False,
+            'fix_skipped': [],
+            'findings': [{'check': 'broken_title', 'severity': 'fail',
+                          'detail': "style text in a title: 'border-radius:'"}]}
+    _s, text = dress_rehearsal.build_report([card])
+    assert 'NOTHING THE FIXER CAN MOVE' in text
+
+
 def test_the_fixer_finds_the_row_by_its_words_when_the_letter_cannot(
         monkeypatch):
     """The practice letter has no ids, but the store does. Matching the
