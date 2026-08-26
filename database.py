@@ -2219,6 +2219,25 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals(referred_user_id)")
 
+            # Named partner invite credits (Lindsay 2026-08-26). One row
+            # per (partner, new user) so a retried signup cannot give her
+            # two free months for the same person.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS partner_rewards (
+                    id TEXT PRIMARY KEY,
+                    partner_slug TEXT NOT NULL,
+                    referred_user_id TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    granted_at TIMESTAMP,
+                    grant_kind TEXT,
+                    grant_ref TEXT,
+                    UNIQUE (partner_slug, referred_user_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_partner_rewards_slug "
+                "ON partner_rewards(partner_slug)")
+
             # Child history timeline (permanent — not cleaned up)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS child_history (
@@ -5467,6 +5486,12 @@ class Database:
                 cursor.execute(
                     "DELETE FROM referrals WHERE referrer_user_id = ? OR referred_user_id = ?",
                     (user_id, user_id)
+                )
+
+            if 'partner_rewards' in existing:
+                cursor.execute(
+                    "DELETE FROM partner_rewards WHERE referred_user_id = ?",
+                    (user_id,),
                 )
 
             # sms_pending_confirms has TWO user columns that can legitimately
@@ -14374,6 +14399,44 @@ class Database:
                 "UPDATE referrals SET status = 'converted' WHERE id = ? AND status = 'pending'",
                 (referral_id,)
             )
+
+    def claim_partner_reward(self, partner_slug: str, referred_user_id: str) -> bool:
+        """Reserve the one credit slot for this partner + new user.
+
+        Returns True if this call won the insert (caller should grant).
+        Returns False if that pair already exists (retry / double fire).
+        """
+        reward_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT OR IGNORE INTO partner_rewards
+                   (id, partner_slug, referred_user_id)
+                   VALUES (?, ?, ?)""",
+                (reward_id, partner_slug, referred_user_id),
+            )
+            return cursor.rowcount == 1
+
+    def mark_partner_reward_granted(self, partner_slug: str, referred_user_id: str,
+                                    grant_kind: str, grant_ref: str) -> None:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE partner_rewards
+                   SET granted_at = CURRENT_TIMESTAMP,
+                       grant_kind = ?, grant_ref = ?
+                   WHERE partner_slug = ? AND referred_user_id = ?""",
+                (grant_kind, grant_ref, partner_slug, referred_user_id),
+            )
+
+    def count_partner_rewards(self, partner_slug: str, granted_only: bool = False) -> int:
+        sql = "SELECT COUNT(*) FROM partner_rewards WHERE partner_slug = ?"
+        if granted_only:
+            sql += " AND granted_at IS NOT NULL"
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (partner_slug,))
+            return cursor.fetchone()[0]
 
     # ============ DIGEST JOBS (error tracking) ============
 

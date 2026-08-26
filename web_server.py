@@ -20,6 +20,7 @@ from digest_qa_checks import GMAIL_CLIP_HTML_BYTES
 from digest_schedule import (
     normalize_digest_time, normalize_timezone, is_same_time)
 import referral_codes
+import partner_deals
 import inapp_browser
 import signup_link
 import kids_first
@@ -1722,6 +1723,7 @@ def _capture_attribution(landing_path: str = None):
     """
     if 'user_id' in session:
         return  # already a user; don't overwrite original attribution
+    partner_deals.restore_into_session(session, request)
     for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content'):
         v = (request.args.get(key) or '').strip()
         if v:
@@ -2095,13 +2097,18 @@ def admin_paste_demo_mint_samples():
 
 @app.route('/r/<code>')
 def referral_link(code):
-    """Referral redirect: resolves a per-user code, drops the dn_ref
-    attribution cookie (30-day, apex-scoped so it survives the join.
-    subdomain hop), then sends the visitor on to the landing page.
+    """Referral redirect.
 
-    Dark until REFERRAL_FLOW_ENABLED is set (referral_codes.referral_flow_enabled) —
-    until then this is a plain no-op redirect that drops no cookie, so an
-    early/leaked link can't attribute a signup."""
+    Named partner slugs (/r/lindsay) are live now: they stash the deal on
+    the session, drop a 30-day cookie, and send the visitor home. The
+    fleet /r/<signed-code> path stays dark until REFERRAL_FLOW_ENABLED.
+    """
+    partner = partner_deals.partner_for_slug(code)
+    if partner:
+        partner_deals.stash_in_session(session, partner)
+        resp = redirect(partner_deals.landing_path(partner))
+        partner_deals.set_cookie(resp, partner)
+        return resp
     if not referral_codes.referral_flow_enabled():
         return redirect('/')
     referrer_id = referral_codes.user_id_for_referral_code(code)
@@ -8603,6 +8610,7 @@ def signup_start():
     # (c) New. Attribution comes off the session the landing page filled in,
     # exactly as auth.handle_oauth_callback does it for the OAuth path, so an
     # ad-sourced signup is still attributable through the new entrance.
+    partner_deals.restore_into_session(session, request)
     try:
         user_id = db.create_user(
             email=email,
@@ -8631,6 +8639,8 @@ def signup_start():
         db.update_user_billing(
             user_id,
             trial_ends_at=(datetime.now() + _td(days=trial_days)).isoformat())
+        partner_deals.on_new_user(
+            db, user_id, email, cohort=session.get('signup_cohort'))
     except Exception as e:
         print(f"[Signup] trial stamp failed for {user_id}: {e!r}")
 
@@ -9381,6 +9391,36 @@ def billing_checkout():
         else:
             flash('Could not start checkout. Please try again.', 'error')
         return redirect(url_for('dashboard'))
+
+
+@app.route('/admin/partner-link')
+def admin_partner_link():
+    """Reprint a named partner invite URL. Admin-key protected.
+
+    /admin/partner-link?key=...&slug=lindsay
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    slug = (request.args.get('slug') or 'lindsay').strip()
+    partner = partner_deals.partner_for_slug(slug)
+    if not partner:
+        return {'error': f'no partner for slug {slug}',
+                'known': sorted(partner_deals.PARTNERS.keys())}, 404
+    db = Database()
+    return {
+        'slug': partner['slug'],
+        'name': partner['display_name'],
+        'email': partner['email'],
+        'link': partner_deals.public_url(partner),
+        'new_user_trial_days': (
+            __import__('billing').trial_days_for_cohort(partner['cohort'])),
+        'new_user_annual_percent_off': partner['annual_percent_off'],
+        'referrer_gets': 'one free month per new signup',
+        'signups_credited': db.count_partner_rewards(partner['slug'], granted_only=True),
+        'signups_pending_credit': partner_deals.pending_grant_count(db, partner['slug']),
+    }
 
 
 @app.route('/admin/stripe-status')
