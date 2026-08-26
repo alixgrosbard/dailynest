@@ -3518,6 +3518,20 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # distribution looks lopsided. Fail-open.
         parsed_data = _pre_send_sanity_check(parsed_data, db, user_id)
 
+        # A whole-school date at a school 2+ registered kids attend never
+        # carries one kid's name. The sanity check above only looks when one
+        # kid holds >=95% of the letter, which a two-kid household with a busy
+        # week never trips. Relabel only, fail-open.
+        try:
+            from attribution_rules import apply_shared_school_floor
+            _floor_moved = apply_shared_school_floor(
+                parsed_data, db.get_user_children(user_id) or [])
+            if _floor_moved:
+                print(f"[shared-school-floor] uid={user_id} moved "
+                      f"{_floor_moved} row(s) to Family")
+        except Exception as _floor_err:
+            print(f"[shared-school-floor] skipped (non-fatal): {_floor_err}")
+
         # ── Canonical assembly (founder-gated): the SINGLE path that resolves
         # the "one real thing across three sources" problem. On the UNIFIED set
         # (this-run parse + DB-resurfaced Coming Up + schedule-changes) it:

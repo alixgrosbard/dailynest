@@ -43380,6 +43380,44 @@ _KNOWN_FLAGS = (
     #     have this page report effective:false for a switch that still
     #     acts. SUNSET: dies with COVERAGE_SWEEP_ENABLED.
     ('COVERAGE_SWEEP_EXECUTE', 'bool', None),
+    #   SHARED_SCHOOL_FAMILY_FLOOR — a whole-school date at a school two
+    #     or more registered kids attend never carries one kid's name
+    #     (attribution_rules.py, 2026-08-26). Founder on her own 8:16am
+    #     briefing: "both lucie and jack go to ECFS. that is registered
+    #     in my account so the brain should know that by the information
+    #     i've entered." Her Sep 10 "Ethical Culture Fieldston School:
+    #     First day of school" shipped tagged Lucie, which reads as Jack
+    #     not going, on the biggest school date of the year. Two
+    #     independent defects, both closed by this one flag. First, the
+    #     shared all-school detector has known "last day of school"
+    #     since it was written and never knew "first day" — so the row
+    #     was never a school-wide title and the existing demote could
+    #     not fire; the first-day family of phrases (first day,
+    #     back-to-school night, picture day, curriculum night, meet the
+    #     teacher) is taught to the FLOOR only, never to the shared
+    #     detector, whose ~20 callers do not ask whether siblings share
+    #     a school — widening there would take a sole enrollee's picture
+    #     day off that kid and move bytes for families this bug never
+    #     touched. Second, 2.0 returns at main.py:2183, BEFORE both
+    #     guards that own this question (the parser's own demote, and
+    #     the pre-send sanity check — which anyway only looks when one
+    #     kid holds 95% of the letter, so a normal two-kid week never
+    #     trips it), leaving a prompt sentence as the only defence; this
+    #     adds a deterministic floor on the 2.0 producer, the 1.0
+    #     pre-send path, and the render pill, so a row resurfaced from
+    #     the store is covered too. RELABEL ONLY — never hides, drops or
+    #     re-dates a row, and never fills a blank. Abstains wherever one
+    #     name could still be right: a sole enrollee at that school, a
+    #     row naming a kid, a row carrying a grade band (Lucie's Pre-K
+    #     transition grid), a row a different org owns (Becky's Temple
+    #     Sholom bulletin relaying another school's first day), and a
+    #     row we cannot tell is about school at all. Default OFF =
+    #     byte-identical. SUNSET: retire (make unconditional, delete the
+    #     flag and the flag-gated pattern list) once ON two clean weeks
+    #     with no report of a real single-kid school row losing its kid
+    #     — a kid's name wrongly replaced by Family would mean the
+    #     abstains are too loose, not that the floor is wrong.
+    ('SHARED_SCHOOL_FAMILY_FLOOR', 'bool', None),
     #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
     #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
     #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
