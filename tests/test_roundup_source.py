@@ -77,7 +77,8 @@ ROUNDUP_BODY = (
     "    * **Amazon:** Order #114-1946271-3010634 (Team Pin and Patch) for "
     "Stephanie is scheduled to arrive today.\n"
     "    * **Manus AI:** Data restoration for your subscription and task "
-    f"data was scheduled to begin today [\U0001f517 View status]({_BACKLINK})\n"
+    "data was scheduled to begin today "
+    f"[\U0001f517 View status]({_BACKLINK})\n"
     "\nFYI\n\n"
     "  * Wed, Aug 26 \u2022 Activities and deliveries for the day "
     f"[\U0001f4c5 See camp event]({_BACKLINK})\n"
@@ -282,6 +283,71 @@ def test_the_roundup_cannot_corroborate_itself(guard_on):
            'date': '2026-09-01', 'gmail_id': '1a0394d6f9da83b0'}
     out = _findings({'events': [row]})
     assert len(out) == 1, 'a derivative source cannot vouch for itself'
+
+
+# ------------------------- which class a row is in, for the flip read
+
+def test_the_camp_row_is_not_even_mentioned_by_its_own_source():
+    """The fabricated class. 'camp' and 'day' are all over a round-up, so
+    the furniture has to come out or every row reads as named."""
+    assert rs.distinctive_tokens('Ramapo Country Day Camp: last day') == {
+        'ramapo', 'country'}
+    assert rs.source_names_row(ROUNDUP_BODY,
+                               'Ramapo Country Day Camp: last day') is False
+
+
+def test_a_row_the_roundup_does_mention_reads_as_named():
+    assert rs.source_names_row(
+        ROUNDUP_BODY, 'NYC Elite Gymnastics: summer session ends') is True
+    assert rs.source_names_row(ROUNDUP_BODY, 'Lucie & Jennie Playdate') is True
+
+
+def test_two_classes_counted_separately_in_the_shadow(guard_off, capsys):
+    """Measured on the real 08/25 body against the six rows in her sent
+    letter that cite it: four are not named in it at all (Ramapo, chess,
+    Mattheo's birthday, Rising Ballers), two are (baseball practice, the
+    Sunday Club League). The shadow has to tell those apart, because
+    'would_undate=6' and 'four of these are pure fabrication' are very
+    different flip decisions."""
+    parsed = {'events': [
+        _shipped_row(),                                  # unnamed
+        {'title': 'NYC Elite Gymnastics: summer session ends',
+         'date': '2026-09-04', 'gmail_id': '1a0394d6f9da83b0'},   # named
+    ]}
+    assert _findings(parsed) == []
+    out = capsys.readouterr().out
+    assert 'would_undate=2' in out
+    assert 'unnamed_in_source=1' in out
+
+
+def test_the_finding_carries_which_class_it_is(guard_on):
+    out = _findings({'events': [_shipped_row()]})
+    assert out[0]['source_named_row'] is False
+    assert 'never mentions this' in out[0]['reason']
+
+
+def test_a_named_row_says_so_in_its_reason(guard_on):
+    out = _findings({'events': [{
+        'title': 'NYC Elite Gymnastics: summer session ends',
+        'date': '2026-09-04', 'gmail_id': '1a0394d6f9da83b0'}]})
+    assert out[0]['source_named_row'] is True
+    assert 'never mentions this' not in out[0]['reason']
+
+
+def test_the_class_split_never_changes_what_the_guard_does(guard_on):
+    """Telemetry only. Both classes undate, so the split cannot become a
+    silent second policy."""
+    parsed = {'events': [
+        _shipped_row(),
+        {'title': 'NYC Elite Gymnastics: summer session ends',
+         'date': '2026-09-04', 'gmail_id': '1a0394d6f9da83b0'},
+    ]}
+    out = _findings(parsed)
+    assert len(out) == 2
+    assert {f['action'] for f in out} == {'undate'}
+    oneshot_digest.apply_check_actions(parsed, out)
+    assert len(parsed['events']) == 2, 'neither row may be removed'
+    assert not any(r.get('date') for r in parsed['events'])
 
 
 # -------------------------------- the channel she chose, still trusted
