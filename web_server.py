@@ -43203,6 +43203,23 @@ _KNOWN_FLAGS = (
     #     letter. SUNSET: delete once a non-Grok checker is allowed
     #     to hide, or keep as a kill switch.
     ('ONESHOT_ADULT_ERRANDS_FLOOR', 'killsw', None),
+    #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
+    #     volunteer/stewardship shifts, caregiver hiring) with code,
+    #     into the Hidden footer. Companion to the errands floor above,
+    #     separate flag so it rolls back on its own. Ashley Deitch's
+    #     live letter 2026-08-26 08:17 ET led with two NYC Parks
+    #     volunteer shifts in the subject, the Gmail preview line and
+    #     the whole Today section, on an account with three kids — the
+    #     writer is only ASKED to leave that out and the read-back is a
+    #     second model that missed it the same way. Never hides a row
+    #     naming a registered kid. School vocabulary (volunteer,
+    #     orientation, staff day) is deliberately NOT in the needles: a
+    #     staff-only day at her kid's school is childcare news.
+    #     Default OFF. SUNSET: retire (fold the needles into the errands
+    #     floor, delete this flag) once ON two clean weeks with no adult
+    #     row recovered from a Hidden footer — a parent tapping "add it
+    #     back" means the class is wrong, not the flag.
+    ('ONESHOT_ADULT_ONLY_FLOOR', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a

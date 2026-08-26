@@ -2121,6 +2121,32 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
     return False
 
 
+def _row_is_live(row) -> bool:
+    """A parsed row that will still be somewhere in the letter.
+
+    Hidden and dismissed rows do not count: a letter whose only rows were
+    filtered out IS quiet, and may still say so.
+    """
+    return (isinstance(row, dict)
+            and not row.get('hidden_at')
+            and not row.get('dismissed_at'))
+
+
+def _parsed_has_open_rows(parsed_data) -> bool:
+    """True when the letter still carries a live to-do or dated row.
+
+    The companion to `_lists_have_today_items`, which answers the narrower
+    "is anything due TODAY". A quiet claim is a lie over ANY open row, not
+    only a today-dated one — Heather 2026-08-26 previewed "Enjoy the quiet"
+    over five open to-dos, none of which were due that day.
+    """
+    pd = parsed_data if isinstance(parsed_data, dict) else {}
+    for key in ('action_items', 'events', 'coming_up', 'schedule_changes'):
+        if any(_row_is_live(r) for r in (pd.get(key) or [])):
+            return True
+    return False
+
+
 def _horizon_action_poss_fix_enabled() -> bool:
     """HORIZON_ACTION_POSS_FIX (default OFF). Fixes the 'Next up' countdown
     narrative in _v2_hero_horizon: when the soonest item is an action whose
@@ -5612,6 +5638,11 @@ class DigestSender:
         # the HTML narrative anchored Thursday. One user-tz anchor.
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         _text_intro = parsed_data.get('summary', 'No updates today.')
+        # Same salutation strip the HTML narrative and the preheader apply.
+        # This part shipped it raw, so the text/plain copy read "Hey ypearse,"
+        # even after the HTML stopped. Strip only — an intro that was ONLY a
+        # salutation empties out, which the branches below already handle.
+        _text_intro = _strip_salutation(_text_intro)
         if _summary_truncation_guard_enabled() and _text_intro:
             try:
                 _txt_clean = _drop_trailing_incomplete_sentence(_text_intro)
@@ -5626,10 +5657,15 @@ class DigestSender:
         except Exception as _qs_e:
             print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
         try:
-            if (_lede_claims_quiet(_text_intro)
-                    and _lists_have_today_items(
+            # _lists_have_today_items only answers "is anything due TODAY".
+            # An open to-do dated later, or with no date at all, left the
+            # claim standing (Heather 2026-08-26). Any live row contradicts
+            # a quiet intro, so ask the wider question here too.
+            if _lede_claims_quiet(_text_intro) and (
+                    _lists_have_today_items(
                         today_str=self._v2_now_local().strftime('%Y-%m-%d'),
-                        parsed_data=parsed_data)):
+                        parsed_data=parsed_data)
+                    or _parsed_has_open_rows(parsed_data)):
                 _text_intro = ''
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
@@ -25397,7 +25433,14 @@ class DigestSender:
             preheader = preheader_clean(
                 (_ph_today_events[0].get('title') or ''), 120)
         elif parsed_data.get('summary'):
-            _ph_summary = parsed_data.get('summary') or ''
+            # The AI summary is written with a salutation the HTML narrative
+            # already strips. The preheader is the Gmail preview line, so an
+            # unstripped one is the first thing she reads: ypearse@gmail.com
+            # has no Google profile name, `auth.py` stores the email localpart
+            # as display_name, and the prompt then addressed her as "ypearse"
+            # — real sends 2026-08-11/12 previewed "Hey ypearse, ...". Same
+            # helper, same surface contract, pick/complete-only (FIX 2a).
+            _ph_summary = _strip_salutation(parsed_data.get('summary') or '')
             try:
                 if (_quiet_summary_coherence_enabled()
                         and _digest_is_empty(parsed_data)):
@@ -25406,9 +25449,14 @@ class DigestSender:
                 print(f"[quiet-summary] preheader guard skipped "
                       f"(non-fatal): {_qs_e}")
             try:
+                # `actions` is the WHOLE open to-do list, not just today's.
+                # Heather 2026-08-26: the preview said "Enjoy the quiet" over
+                # five open to-dos, none of them dated today, so every term
+                # below except this one was empty and the claim shipped.
+                # A to-do she still owes is not a quiet morning.
                 if (_lede_claims_quiet(_ph_summary)
                         and (today_actions or today_events
-                             or this_week or coming_up)):
+                             or this_week or coming_up or actions)):
                     _ph_summary = (
                         (_ph_today_events[0].get('title') or '')
                         if _ph_today_events else

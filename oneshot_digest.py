@@ -3410,6 +3410,108 @@ def adult_errand_findings(parsed, children=None):
     return findings
 
 
+# Grown-up-only content that keeps reaching the letter because the writer
+# is only ASKED to leave it out (prompt rule 4a) and the read-back is a
+# second model that can miss it the same way. Ashley Deitch's live letter
+# 2026-08-26 08:17 ET led -- subject line, Gmail preview line AND the whole
+# Today section -- with two NYC Parks volunteer stewardship shifts, on an
+# account whose kids are Cody, Oliver and Teddy. A floor is the shape that
+# survives a model ignoring a prompt.
+#
+# Deliberately narrow. Every needle below has to be a thing no child does.
+# Vocabulary that a school also uses ("volunteer", "orientation", "staff
+# day") is NOT here: a staff-only day at her kid's school means no school
+# for her kid, which is childcare news she needs, not adult noise.
+ADULT_ONLY_NEEDLES = (
+    'placepartner',
+    'parktenders',
+    'volunteer stewardship',
+    'stewardship opportunity',
+)
+
+# Hiring help is the parent's own errand. "The nanny does pickup Tuesday"
+# is not -- so a caregiver word alone is never enough; it has to sit beside
+# hiring language.
+_CAREGIVER = r'(?:nanny|nannies|babysitter|baby-?sitter|au\s?pair|sitter|caregiver|housekeeper)'
+_HIRING = (r'(?:hir(?:e|ing)|interview|candidate|applicant|r[eé]sum[eé]|'
+           r'cv|agency|placement|screening|trial\s+day|trial\s+shift|'
+           r'background\s+check|reference\s+check|payroll|job\s+post|'
+           r'search|onboard)')
+_NANNY_HIRING_RE = re.compile(
+    r'\b%s\b.{0,60}\b%s\b|\b%s\b.{0,60}\b%s\b'
+    % (_CAREGIVER, _HIRING, _HIRING, _CAREGIVER),
+    re.I | re.S,
+)
+
+
+def _adult_only_hit(blob):
+    """Needle or nanny-hiring regex. Returns the hit label or None."""
+    text = blob or ''
+    low = text.lower()
+    for n in ADULT_ONLY_NEEDLES:
+        if n in low:
+            return n
+    if _NANNY_HIRING_RE.search(text):
+        return 'caregiver hiring'
+    return None
+
+
+def adult_only_floor_enabled():
+    """ONESHOT_ADULT_ONLY_FLOOR (default OFF). Hide grown-up-only rows
+    (adult volunteer/stewardship shifts, caregiver hiring) with code
+    rather than trusting the writer's prompt and a second model to both
+    get it right. Companion to ONESHOT_ADULT_ERRANDS_FLOOR, separate flag
+    so this one can be rolled back on its own. Read at call time; OFF is
+    byte-identical. SUNSET: retire (fold these needles into the adult
+    errand floor and delete this flag) once ON two clean weeks with no
+    adult row recovered from a Hidden footer -- a parent tapping "add it
+    back" means the class is wrong, not the flag."""
+    raw = (os.environ.get('ONESHOT_ADULT_ONLY_FLOOR') or '')
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def adult_only_findings(parsed, children=None):
+    """Hide rows that are grown-up-only content.
+
+    Recoverable (Hidden footer, one tap back). Never hides a store-floor
+    row, an already-hidden row, or a row whose title names a registered
+    kid -- "Interview a nanny for Oliver's afternoons" is about Oliver and
+    stays. Off = no findings.
+    """
+    if not adult_only_floor_enabled():
+        return []
+    findings = []
+    for kind, key, title_key in (
+            ('event', 'events', 'title'),
+            ('action', 'action_items', 'task')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or _is_store_floor(row):
+                continue
+            if _row_marked_hidden(row):
+                continue
+            title = (row.get(title_key) or '').strip()
+            if _title_names_roster_kid(title, children):
+                continue
+            blob = ' '.join(
+                str(row.get(k) or '')
+                for k in (title_key, 'description', 'title', 'task')
+            )
+            hit = _adult_only_hit(blob)
+            if not hit:
+                continue
+            findings.append({
+                'kind': kind,
+                'idx': idx,
+                'title': title,
+                'cls': 'adult_only',
+                'action': 'hide',
+                'severity': 'fixable',
+                'reason': 'grown-up only: %s' % hit,
+                'keep': None,
+            })
+    return findings
+
+
 def weekday_mismatch_findings(parsed, today_iso=None):
     """A row whose own text names a weekday that contradicts its date
     ("Tuesday 1:30 PM" on a Monday — 43 in one day on live 2.0, 2026-08-21).
@@ -6205,6 +6307,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, children, as_of=today_iso)
             _detected += billing_activity_mash_findings(parsed, children)
             _detected += adult_errand_findings(parsed, children)
+            _detected += adult_only_findings(parsed, children)
             _detected += exact_duplicate_findings(parsed)
             _detected += session_marker_twin_findings(parsed)
 
