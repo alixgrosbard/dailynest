@@ -278,13 +278,21 @@ def unfixable(findings) -> list:
 
 
 def _blank_kid(db, kind, item_id, user_id):
-    """Clear the child label. Never writes a different child."""
-    table = 'pending_events' if kind == 'event' else 'action_items'
+    """Clear the child label. Never writes a different child.
+
+    Neither table keys on `id`: `pending_events` keys on `event_id` and
+    `action_items` on `item_id`. The 2026-08-26 first cut said `id` and
+    so raised `no such column: id` on every single call — the wrong name
+    stayed on the row all day, and the failure was invisible because
+    `apply_repairs` catches the exception into a note nobody reads.
+    """
+    table, key = (('pending_events', 'event_id') if kind == 'event'
+                  else ('action_items', 'item_id'))
     with db._connection() as conn:
         cur = conn.cursor()
         cur.execute(
             f"UPDATE {table} SET child_name = NULL "
-            f"WHERE id = ? AND user_id = ?", (item_id, user_id))
+            f"WHERE {key} = ? AND user_id = ?", (item_id, user_id))
         conn.commit()
         return cur.rowcount > 0
 
