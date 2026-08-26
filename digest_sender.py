@@ -11279,6 +11279,24 @@ class DigestSender:
         # This is the same `child or child_name` fallback used throughout the
         # renderer. Byte-identical when `child` is set.
         raw = (item.get('child') or item.get('child_name') or '').strip()
+        # SHARED_SCHOOL_FAMILY_FLOOR (default OFF): last stop for a whole-school
+        # date wearing one sibling's name. The producers are floored upstream,
+        # but a row resurfaced from the store was labelled on an earlier day and
+        # never passes through them again — this is the only place every rendered
+        # row is guaranteed to arrive. Relabel only; the stored value is
+        # untouched, exactly like the adult-unlabel branch below. Fail-open.
+        try:
+            from attribution_rules import shared_school_demotes_to_family
+            if raw and shared_school_demotes_to_family(
+                    title or item.get('title') or item.get('task') or '',
+                    raw, self._general_school_children(),
+                    item.get('description') or ''):
+                print(f"[shared-school-floor] pill {raw!r} -> Family "
+                      f"(sibling shares that school)")
+                raw = 'Family'
+        except Exception as _ssf_e:
+            print(f"[shared-school-floor] pill branch skipped "
+                  f"(non-fatal): {_ssf_e}")
         # ADULT_GUESS_UNLABEL (default OFF, judge_consumer): the judge ruled an
         # ADULT is the subject of this row and the row's kid label is a guess
         # ('inferred'), so the PILL is suppressed here — at the one chokepoint

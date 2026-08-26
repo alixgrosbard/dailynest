@@ -1,0 +1,294 @@
+"""SHARED_SCHOOL_FAMILY_FLOOR — a whole-school date at a school two or more
+registered kids attend must never carry one kid's name.
+
+Anchor (Alix, 2026-08-26): her 8:16am ET letter carried
+
+    THU, SEP 10
+    Ethical Culture Fieldston School: First day of school
+    First day of the 2026-27 school year.                    [Lucie]
+
+Both Jack and Lucie are registered at Ethical Culture Fieldston School.
+Tagging one kid says the other one is not going, on the single most
+important school date of the year. Founder: "both lucie and jack go to
+ECFS. that is registered in my account so the brain should know that by
+the information i've entered."
+
+Two independent defects produced it:
+
+  1. `attribution_rules.is_all_school_title` knows 'last day of school'
+     and has never known 'first day of school'. The first day was never
+     recognised as a whole-school title at all, so the existing
+     `apply_attribution_rules` demote-to-Family rule could not fire.
+
+  2. Digest 2.0 returns at `main.py:2183`, BEFORE both deterministic
+     guards that would otherwise have caught it — the parse-time
+     `apply_attribution_rules` (parser is skipped entirely on 2.0) and
+     the pre-send `_pre_send_sanity_check` at `main.py:3519`. On 2.0
+     nothing but a prompt sentence stood between the writer and the pill.
+
+The floor is relabel-only and never guesses the other way: a sole
+enrollee keeps their name, a row naming a kid keeps that kid, and a row
+carrying a grade band that fits fewer than all the same-school siblings
+keeps its kid (Lucie's Pre-K transition days must stay Lucie).
+"""
+
+import pytest
+
+import attribution_rules as ar
+
+
+# The real roster, as registered in her account.
+JACK_LUCIE_SAME_SCHOOL = [
+    {'name': 'Jack', 'school': 'Ethical Culture Fieldston School', 'grade': 1},
+    {'name': 'Lucie', 'school': 'Ethical Culture Fieldston School', 'grade': -1},
+]
+
+# Inverse case: siblings at DIFFERENT schools. A school-named event must stay
+# on the kid who actually attends that school.
+JACK_LUCIE_DIFFERENT_SCHOOLS = [
+    {'name': 'Jack', 'school': 'Ethical Culture Fieldston School', 'grade': 1},
+    {'name': 'Lucie', 'school': 'Brooklyn Friends School', 'grade': -1},
+]
+
+# The row exactly as it shipped.
+REAL_TITLE = 'Ethical Culture Fieldston School: First day of school'
+REAL_DETAIL = 'First day of the 2026\u201327 school year.'
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv('SHARED_SCHOOL_FAMILY_FLOOR', '1')
+
+
+@pytest.fixture(autouse=True)
+def _clear(monkeypatch):
+    monkeypatch.delenv('SHARED_SCHOOL_FAMILY_FLOOR', raising=False)
+
+
+# ---------------------------------------------------------------------------
+# Defect 1 — the first/last day asymmetry in the shared detector.
+# ---------------------------------------------------------------------------
+class TestFirstDayVocabulary:
+    def test_last_day_was_already_recognised(self):
+        # Pre-existing behavior, flag irrelevant: this is why 'last day of
+        # school' has always routed to Family and 'first day' never did.
+        assert ar.is_all_school_title('Last day of school')
+
+    def test_first_day_recognised_when_on(self, on):
+        assert ar.is_all_school_title(REAL_TITLE)
+        assert ar.is_all_school_title('First day of school')
+        assert ar.is_all_school_title('First day of classes')
+        assert ar.is_all_school_title('First day of the 2026-27 school year')
+
+    def test_first_day_not_recognised_when_off(self):
+        # OFF must be byte-identical to the shipped detector, which is the
+        # whole point of the flag: `is_all_school_title` feeds ~15 callers.
+        assert not ar.is_all_school_title(REAL_TITLE)
+        assert not ar.is_all_school_title('First day of school')
+
+    def test_rest_of_the_first_day_family_when_on(self, on):
+        for t in ('Back-to-School Night',
+                  'Back to School Night for parents',
+                  'Picture Day',
+                  'School photo day',
+                  'Curriculum Night',
+                  'Meet the Teacher',
+                  'Opening day of school',
+                  'First day of the school year'):
+            assert ar.is_all_school_title(t), t
+
+    def test_widening_does_not_swallow_a_kids_own_row(self, on):
+        # These must stay OFF the whole-school list in BOTH flag states, or
+        # the floor would eat a real kid's row.
+        for t in ('Pre-K Transition, Whole Group (8:45-11:00 AM)',
+                  'Pre-K Orientation for Parents',
+                  "Jack's first swim lesson",
+                  'Ellis Island Field Trip',
+                  'First day of camp',
+                  'Chess club first session'):
+            assert not ar.is_all_school_title(t), t
+
+    def test_off_is_byte_identical_across_the_new_vocabulary(self):
+        for t in ('First day of school', 'Back-to-School Night', 'Picture Day',
+                  'Curriculum Night', 'Meet the Teacher',
+                  'Opening day of school'):
+            assert not ar.is_all_school_title(t), t
+
+
+# ---------------------------------------------------------------------------
+# Defect 2 — the floor itself. Relabel only, never a drop.
+# ---------------------------------------------------------------------------
+class TestSharedSchoolFloor:
+    def test_the_real_row_becomes_family(self, on):
+        parsed = {'events': [{
+            'title': REAL_TITLE,
+            'description': REAL_DETAIL,
+            'date': '2026-09-10',
+            'child': 'Lucie',
+        }]}
+        n = ar.apply_shared_school_floor(parsed, JACK_LUCIE_SAME_SCHOOL)
+        assert n == 1
+        ev = parsed['events'][0]
+        assert ev['child'] == 'Family'
+        assert ev['_routing_source'] == 'shared_school_family_floor'
+        # Relabel only — the row, its date and its words are untouched.
+        assert ev['title'] == REAL_TITLE
+        assert ev['description'] == REAL_DETAIL
+        assert ev['date'] == '2026-09-10'
+
+    def test_the_real_row_is_untouched_when_off(self):
+        parsed = {'events': [{
+            'title': REAL_TITLE, 'description': REAL_DETAIL,
+            'date': '2026-09-10', 'child': 'Lucie',
+        }]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert parsed['events'][0]['child'] == 'Lucie'
+        assert '_routing_source' not in parsed['events'][0]
+
+    def test_sole_enrollee_keeps_their_name(self, on):
+        # The other direction of the bar. Only Jack is at Fieldston, so
+        # Fieldston's first day IS Jack's day.
+        parsed = {'events': [{
+            'title': REAL_TITLE, 'date': '2026-09-10', 'child': 'Jack',
+        }]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_DIFFERENT_SCHOOLS) == 0
+        assert parsed['events'][0]['child'] == 'Jack'
+
+    def test_single_kid_household_keeps_their_name(self, on):
+        parsed = {'events': [{
+            'title': REAL_TITLE, 'date': '2026-09-10', 'child': 'Jack',
+        }]}
+        assert ar.apply_shared_school_floor(parsed, [
+            {'name': 'Jack', 'school': 'Ethical Culture Fieldston School',
+             'grade': 1}]) == 0
+        assert parsed['events'][0]['child'] == 'Jack'
+
+    def test_a_grade_band_that_fits_one_kid_keeps_that_kid(self, on):
+        # Lucie is the only Pre-K kid. A Pre-K first day is hers, even
+        # though both siblings are at that school.
+        parsed = {'events': [{
+            'title': 'Fieldston: First day of school for Pre-K',
+            'date': '2026-09-10', 'child': 'Lucie',
+        }]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert parsed['events'][0]['child'] == 'Lucie'
+
+    def test_a_title_naming_the_kid_keeps_the_kid(self, on):
+        parsed = {'events': [{
+            'title': "Jack's first day of school", 'date': '2026-09-10',
+            'child': 'Jack',
+        }]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert parsed['events'][0]['child'] == 'Jack'
+
+    def test_already_family_is_not_counted_twice(self, on):
+        parsed = {'events': [{
+            'title': REAL_TITLE, 'date': '2026-09-10', 'child': 'Family',
+        }]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert parsed['events'][0]['child'] == 'Family'
+
+    def test_blank_and_unknown_are_left_alone(self, on):
+        # The floor only ever REMOVES a wrong name. It never fills a blank —
+        # that is the door's job, and blank beats a guess.
+        for val in ('', 'Unknown', None):
+            parsed = {'events': [{'title': REAL_TITLE, 'child': val}]}
+            assert ar.apply_shared_school_floor(
+                parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+            assert parsed['events'][0]['child'] == val
+
+    def test_a_non_school_row_is_untouched(self, on):
+        parsed = {'events': [{
+            'title': 'New York Empire Baseball: fall season begins',
+            'date': '2026-09-02', 'child': 'Jack',
+        }]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert parsed['events'][0]['child'] == 'Jack'
+
+    def test_covers_actions_brings_and_schedule_changes(self, on):
+        parsed = {
+            'events': [{'title': REAL_TITLE, 'child': 'Lucie'}],
+            'action_items': [{'task': 'Sign the school Back-to-School Night form',
+                              'child': 'Lucie'}],
+            'items_to_bring': [{'item': 'School Picture Day order form',
+                                'child': 'Jack'}],
+            'schedule_changes': [{'change': 'First day of school is Sep 10',
+                                  'child': 'Lucie'}],
+        }
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 4
+        assert parsed['events'][0]['child'] == 'Family'
+        assert parsed['action_items'][0]['child'] == 'Family'
+        assert parsed['items_to_bring'][0]['child'] == 'Family'
+        assert parsed['schedule_changes'][0]['child'] == 'Family'
+
+    def test_child_name_key_is_honored(self, on):
+        # action_items loaded from the DB carry the kid in child_name.
+        parsed = {'action_items': [{
+            'task': 'Sign the school Picture Day form', 'child_name': 'Lucie'}]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 1
+        assert parsed['action_items'][0]['child_name'] == 'Family'
+
+    def test_a_row_we_cannot_tell_is_school_abstains(self, on):
+        # "Picture Day" is whole-school vocabulary, but a camp has picture day
+        # too. With neither the shared school's name nor the word 'school'
+        # anywhere on the row, we cannot tell, so the kid keeps their name.
+        parsed = {'events': [{
+            'title': 'Camp Ramapo: Picture Day', 'child': 'Lucie'}]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert parsed['events'][0]['child'] == 'Lucie'
+
+    def test_another_schools_first_day_relayed_by_our_org_abstains(self, on):
+        # Becky 2026-08-14: a Temple Sholom bulletin relayed North Mianus's
+        # first day. That is not the shared school's date, so the floor keeps
+        # its hands off it.
+        parsed = {'events': [{
+            'title': 'Temple Sholom: First Day of School, North Mianus School',
+            'child': 'Lucie'}]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert parsed['events'][0]['child'] == 'Lucie'
+
+    def test_bare_first_day_with_no_org_prefix_still_fires(self, on):
+        parsed = {'events': [{
+            'title': 'First day of school', 'child': 'Lucie'}]}
+        assert ar.apply_shared_school_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL) == 1
+        assert parsed['events'][0]['child'] == 'Family'
+
+    def test_no_roster_is_a_no_op(self, on):
+        parsed = {'events': [{'title': REAL_TITLE, 'child': 'Lucie'}]}
+        assert ar.apply_shared_school_floor(parsed, []) == 0
+        assert parsed['events'][0]['child'] == 'Lucie'
+
+    def test_kid_with_no_school_on_file_is_a_no_op(self, on):
+        # We cannot know whether they share a school, so we do not act.
+        roster = [{'name': 'Jack', 'school': '', 'grade': 1},
+                  {'name': 'Lucie', 'school': '', 'grade': -1}]
+        parsed = {'events': [{'title': REAL_TITLE, 'child': 'Lucie'}]}
+        assert ar.apply_shared_school_floor(parsed, roster) == 0
+        assert parsed['events'][0]['child'] == 'Lucie'
+
+    def test_school_name_matching_ignores_case_and_padding(self, on):
+        roster = [
+            {'name': 'Jack', 'school': '  Ethical Culture Fieldston School '},
+            {'name': 'Lucie', 'school': 'ethical culture fieldston school'},
+        ]
+        parsed = {'events': [{'title': REAL_TITLE, 'child': 'lucie'}]}
+        assert ar.apply_shared_school_floor(parsed, roster) == 1
+        assert parsed['events'][0]['child'] == 'Family'
+
+    def test_bad_input_never_raises(self, on):
+        assert ar.apply_shared_school_floor(None, JACK_LUCIE_SAME_SCHOOL) == 0
+        assert ar.apply_shared_school_floor({}, None) == 0
+        assert ar.apply_shared_school_floor(
+            {'events': [None, 'not a dict', {}]},
+            JACK_LUCIE_SAME_SCHOOL) == 0
