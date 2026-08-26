@@ -265,3 +265,62 @@ def test_flag_is_registered_for_admin_flags():
             os.path.abspath(__file__))), 'web_server.py'),
         encoding='utf-8').read()
     assert "('ONESHOT_CAMP_MILESTONE_EVIDENCE', 'bool', None)" in src
+
+
+# ------------------------------------- the payoff, in rendered HTML bytes
+
+def test_rendered_html_loses_the_friday_and_the_calendar_button(guard_on):
+    """The whole point: no fake Friday, and no + Calendar next to it.
+    Renders through the real DigestSender the 2.0 letter uses."""
+    import shutil
+    import sys
+    import tempfile
+    from datetime import datetime
+    from unittest.mock import MagicMock
+
+    sys.path.insert(0, os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    from database import Database
+    from digest_sender import DigestSender
+
+    tmp = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(tmp, 'camp_milestone.db'))
+        uid = db.create_user('alixgrosbard@gmail.com', 'g-cm', 'Alix')
+        s = DigestSender(gmail_client=MagicMock(),
+                         base_url='https://dailynest.io',
+                         database=db, user_id=uid)
+        s._use_v2_layout = True
+        s._oneshot_read_only = True
+        s._render_variant = 'new'
+        s._force_layout_refresh = True
+        s._force_todo_surface = True
+        s._force_static_digest_body = True
+        s._v2_local_now_cache = datetime(2026, 8, 26, 7, 0)
+
+        def _html(parsed):
+            return s._generate_html_v2(parsed, 'Alix')
+
+        before = _html({'summary': '', 'events': [_shipped_row()],
+                        'action_items': [], 'coming_up': []})
+        assert 'Ramapo Country Day Camp: last day' in before
+        assert 'Sep 4' in before
+        assert '+ Calendar' in before, 'this is the button she could tap'
+
+        parsed = {'summary': '', 'events': [_shipped_row()],
+                  'action_items': [], 'coming_up': []}
+        oneshot_digest.apply_check_actions(parsed, _findings(parsed))
+        after = _html(parsed)
+
+        assert 'Ramapo Country Day Camp: last day' in after, \
+            'the row must still be in the letter'
+        assert 'Sep 4' not in after, 'the invented Friday must be gone'
+        # The button stays (every undated row keeps one, same as a stale
+        # camp week) but it can no longer carry a day. Before, its href
+        # ended `dates=20260904%2F20260905`, which is what put a made-up
+        # Friday one tap from her real calendar.
+        assert 'dates=2026' in before
+        assert 'dates=2026' not in after, \
+            'the calendar link must not prefill a date no email states'
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
