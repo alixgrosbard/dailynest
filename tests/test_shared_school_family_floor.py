@@ -365,3 +365,36 @@ class TestRenderedPill:
         row = {'title': 'Camp Ramapo: Picture Day', 'child': 'Jack'}
         pill, _ = sender._v2_resolve_pill(row, row['title'])
         assert pill == 'Jack'
+
+
+class TestFlooredRowSurvivesDedup:
+    """The floor must never cost her a row.
+
+    Sep 10 arrived twice in the real letter: the whole-school first day and
+    Lucie's own Pre-K phase-in morning. `_v2_dedup_events` only compares rows
+    with the same effective kid, so while both said Lucie the phase-in morning
+    was folded away (prod log 2026-08-26T12:15:56Z). Once the first day reads
+    Family the two stop looking like one row, and `_v2_drop_dup_family` cannot
+    delete the Family copy either, because a whole-school title and a phase-in
+    title do not overlap enough.
+    """
+
+    REAL_PREK = ('Ethical Culture Fieldston School: '
+                 'Pre-K Transition, Whole Group (8:45\u201311:00 AM)')
+
+    def _rows(self, first_day_kid):
+        return [
+            {'title': REAL_TITLE, 'date': '2026-09-10',
+             'description': REAL_DETAIL, 'child': first_day_kid},
+            {'title': self.REAL_PREK, 'date': '2026-09-10', 'child': 'Lucie'},
+        ]
+
+    def test_both_days_survive_once_the_first_day_is_family(self, sender):
+        kept = sender._v2_dedup_events(self._rows('Family'))
+        assert len(kept) == 2
+        assert {e['title'] for e in kept} == {REAL_TITLE, self.REAL_PREK}
+
+    def test_this_is_the_fold_that_shipped(self, sender):
+        # Both on Lucie is what prod did, and one of the two rows went away.
+        kept = sender._v2_dedup_events(self._rows('Lucie'))
+        assert len(kept) == 1
