@@ -51,6 +51,19 @@ WHY THIS CLASS IS UNIQUELY DANGEROUS
    "dailynest" precisely to stop that feedback loop, and a round-up
    launders our own output straight back past the guard.
 
+4. It is not one row. Reading the HTML Resend actually sent her at
+   8:15am (id `139696e4`), SIX of the 16 sourced rows in that letter
+   cite `1a0394d6f9da83b0`, and prod logs show the same source-fold
+   grouping 4 rows onto 2026-09-10 and 3 onto 2026-09-14. Worse, on
+   FOUR of those six the round-up never mentions the row's subject
+   anywhere: Ramapo, chess lessons, Mattheo's birthday, Rising
+   Ballers. Only baseball practice and the Sunday Club League are
+   named in it. So the citation is often not even about the row it is
+   attached to — either the row was minted from the email's other
+   items, or the row is real and the attribution is simply wrong. The
+   guard is right under both readings, and the corroboration pass
+   below is what keeps the second kind of row's date.
+
 WHAT THIS DOES
 
 A dated row whose only cited source is a round-up loses its DATE and
@@ -140,6 +153,27 @@ MIN_MAILBOX_BACKLINKS = 3
 # before it may corroborate a date. One word is too easy a coincidence.
 MIN_CORROBORATING_TOKENS = 2
 
+# Calendar and programme furniture. Every row has some; none of it
+# identifies WHICH thing the row is about, so it is subtracted before
+# asking whether the cited email named this row at all. Without the
+# subtraction "Ramapo Country Day Camp" reads as named on the strength
+# of "camp" and "day", which the anchor round-up says constantly.
+_GENERIC_ROW_TOKENS = frozenset({
+    'camp', 'camps', 'class', 'classes', 'club', 'league', 'season',
+    'seasons', 'session', 'sessions', 'program', 'programs', 'programme',
+    'practice', 'practices', 'lesson', 'lessons', 'game', 'games',
+    'party', 'birthday', 'playdate', 'meeting', 'event', 'events',
+    'begin', 'begins', 'start', 'starts', 'starting', 'ends', 'ending',
+    'last', 'first', 'final', 'summer', 'fall', 'winter', 'spring',
+    'autumn', 'weekly', 'daily', 'monthly', 'annual', 'morning',
+    'afternoon', 'evening', 'night', 'today', 'tomorrow', 'week',
+    'weekend', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+    'saturday', 'sunday', 'school', 'grade', 'family', 'families',
+    'parent', 'parents', 'kids', 'child', 'children', 'after',
+    'school-year', 'registration', 'register', 'signup', 'form',
+    'forms', 'deadline', 'reminder', 'update', 'updates',
+})
+
 # Recurring personal-brief titles. Deliberately excludes a bare
 # "digest" / "newsletter", which is what school platforms call primary
 # delivery ("Aug 24, 2026 Digest: 1 new message from ...").
@@ -188,9 +222,10 @@ _ASSISTANT_MARKER_RE = re.compile(
 # so reading raw text alone would see zero items. `_normalize` strips
 # the bullets and emphasis first; get that wrong and the fan-out signal
 # silently reads 0 on every real round-up.
+_WORD = r'[A-Z][A-Za-z0-9&\'’.\-]{1,24}'
 _LABELLED_ITEM_RE = re.compile(
     r'^[\s>*+•·▪\-–—]*'
-    r'([A-Z][A-Za-z0-9&\'’.\-]{1,24}(?:\s+[A-Z][A-Za-z0-9&\'’.\-]{1,24}){0,3})'
+    r'(' + _WORD + r'(?:\s+' + _WORD + r'){0,3})'
     r':\s',
     re.MULTILINE
 )
@@ -205,7 +240,8 @@ _MAILBOX_LINK_RE = re.compile(
     r'\bview email\b|\bsource email\b|\bview message\b|\bopen in gmail\b'
 )
 
-_FWD_SUBJECT_RE = re.compile(r'^\s*(?:re\s*:\s*)?(?:fwd?|fw)\s*:', re.IGNORECASE)
+_FWD_SUBJECT_RE = re.compile(
+    r'^\s*(?:re\s*:\s*)?(?:fwd?|fw)\s*:', re.IGNORECASE)
 
 # Provenance prefixes for content the parent handed us on purpose
 # (forward_in.FWD_PREFIX, and the SMS webhook's sms-<MessageSid>).
@@ -398,6 +434,41 @@ def roundup_source_ids(emails, self_email=''):
     return out
 
 
+def distinctive_tokens(title):
+    """The words that say WHICH thing a row is about, calendar furniture
+    removed. 'Ramapo Country Day Camp: last day' -> {ramapo, country}."""
+    try:
+        from oneshot_digest import _significant_tokens
+    except Exception:
+        return set()
+    return _significant_tokens(title) - _GENERIC_ROW_TOKENS
+
+
+def source_names_row(source_text, title):
+    """Does the cited email name this row at all?
+
+    Pure telemetry: it does not change what the guard does, it splits
+    the shadow count so the flip is decidable. Measured against the real
+    08/25 round-up and the six rows in her sent letter that cite it,
+    FOUR are not named in it anywhere -- Ramapo, chess lessons,
+    Mattheo's birthday, Rising Ballers -- and only baseball practice and
+    the Sunday Club League are. So a round-up citation is not merely a
+    weak date, it is often not even about the row it is attached to. Two
+    readings, and the guard is right under both: either the row was
+    minted out of this email's other items (Ramapo), or the row is real
+    and the citation is simply wrong, in which case the corroboration
+    pass finds the true source and keeps the date.
+    """
+    want = distinctive_tokens(title)
+    if not want or not source_text:
+        return False
+    try:
+        from oneshot_digest import _significant_tokens
+    except Exception:
+        return False
+    return bool(want & _significant_tokens(source_text))
+
+
 def _corroborating_email(row_date, title, emails, roundup_ids):
     """An ORIGINAL email in the window that states this exact date and
     names the row's own distinctive words, or None.
@@ -452,9 +523,16 @@ def findings(parsed, emails, is_store_floor, self_email=''):
     if not roundup_ids:
         return []
 
+    try:
+        from camp_milestone_evidence import source_text_index
+        index = source_text_index(emails)
+    except Exception:
+        index = {}
+
     out = []
     candidates = 0
     corroborated = 0
+    unnamed = 0
     for kind, key, title_key, date_key in (
             ('event', 'events', 'title', 'date'),
             ('action', 'action_items', 'task', 'deadline')):
@@ -475,6 +553,9 @@ def findings(parsed, emails, is_store_floor, self_email=''):
                 print('[roundup-source] date kept, an original email states '
                       f'it: {title[:60]!r} ({row_date}, src {src!r})')
                 continue
+            named = source_names_row(index.get(gid) or '', title)
+            if not named:
+                unnamed += 1
             out.append({
                 'kind': kind,
                 'idx': idx,
@@ -483,18 +564,31 @@ def findings(parsed, emails, is_store_floor, self_email=''):
                 'action': 'undate',
                 'severity': 'fixable',
                 'reason': ("this date comes from another app's daily "
-                           'round-up of your mail, and no email states it'),
+                           'round-up of your mail, and no email states it'
+                           if named else
+                           "this date comes from another app's daily "
+                           'round-up of your mail, which never mentions '
+                           'this, and no email states it'),
                 'keep': None,
+                'source_named_row': named,
             })
+    # `unnamed` is the read that decides the flip. A round-up-cited row
+    # the round-up never mentions is the fabricated class (Ramapo). One
+    # it does mention, with no original stating the day, is the weaker
+    # class: real thing, unverifiable date. If a morning comes back with
+    # a big named count and those rows look right, narrow to unnamed
+    # before flipping rather than flipping and undating real days.
     if not guard_enabled():
         if candidates:
             print('[roundup-source] SHADOW roundups=%d candidates=%d '
-                  'would_undate=%d corroborated=%d titles=%s'
-                  % (len(roundup_ids), candidates, len(out), corroborated,
-                     [f['title'][:60] for f in out]))
+                  'would_undate=%d unnamed_in_source=%d corroborated=%d '
+                  'titles=%s'
+                  % (len(roundup_ids), candidates, len(out), unnamed,
+                     corroborated, [f['title'][:60] for f in out]))
         return []
     if candidates:
         print('[roundup-source] roundups=%d candidates=%d undate=%d '
-              'corroborated=%d' % (len(roundup_ids), candidates, len(out),
-                                   corroborated))
+              'unnamed_in_source=%d corroborated=%d'
+              % (len(roundup_ids), candidates, len(out), unnamed,
+                 corroborated))
     return out

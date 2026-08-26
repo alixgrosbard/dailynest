@@ -43277,10 +43277,19 @@ _KNOWN_FLAGS = (
     #     her own inbox. A forward, anything texted or sent to save@,
     #     and school platforms (ParentSquare, Remind, CampMinder) are
     #     exempt before any test runs — a school-platform digest IS the
-    #     school's message. Default OFF is byte-identical but still
-    #     scans and logs one `[roundup-source] SHADOW roundups=
-    #     candidates= would_undate= corroborated=` line, so the class
-    #     can be sized from real mornings before the flip. SUNSET:
+    #     school's message. NOT one row: in the HTML Resend sent her at
+    #     8:15am, SIX of 16 sourced rows cite that one round-up, and on
+    #     FOUR of the six the round-up never mentions the row's subject
+    #     at all (Ramapo, chess lessons, Mattheo's birthday, Rising
+    #     Ballers) — only baseball practice and the Sunday Club League
+    #     are named in it. Default OFF is byte-identical but still scans
+    #     and logs one `[roundup-source] SHADOW roundups= candidates=
+    #     would_undate= unnamed_in_source= corroborated=` line. READ
+    #     THAT BEFORE FLIPPING: `unnamed_in_source` is the fabricated
+    #     class and is always safe to undate; the remainder is "real
+    #     thing, unverifiable day". If a morning shows a big named
+    #     remainder and those rows look right, narrow to the unnamed
+    #     class rather than flipping and undating real days. SUNSET:
     #     retire (make unconditional, delete the flag) once ON two
     #     clean weeks with no real dated row losing its date — a parent
     #     asking where a date went means the shape test is too wide.
