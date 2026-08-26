@@ -150,11 +150,12 @@ def unfixable(findings) -> list:
 def _blank_kid(db, kind, item_id, user_id):
     """Clear the child label. Never writes a different child."""
     table = 'pending_events' if kind == 'event' else 'action_items'
+    pk = 'event_id' if kind == 'event' else 'item_id'
     with db._connection() as conn:
         cur = conn.cursor()
         cur.execute(
             f"UPDATE {table} SET child_name = NULL "
-            f"WHERE id = ? AND user_id = ?", (item_id, user_id))
+            f"WHERE {pk} = ? AND user_id = ?", (item_id, user_id))
         conn.commit()
         return cur.rowcount > 0
 

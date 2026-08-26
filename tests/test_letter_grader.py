@@ -57,6 +57,37 @@ def test_parse_extracts_rows_pills_preheader():
     assert p['preheader'] == 'MAP Math Test tomorrow'
 
 
+ACTION_ID = '11111111-1111-1111-1111-111111111111'
+EVENT_ID = '22222222-2222-2222-2222-222222222222'
+
+
+def test_parse_reads_done_link_as_action_id():
+    """digest_sender writes /done/<id>. Repair needs that id or the
+    fold/relabel is a no-op."""
+    html = _letter(_row('Submit the skating form')
+                   + f'<a href="https://dailynest.io/done/{ACTION_ID}">Done</a>')
+    p = parse_letter(html)
+    assert p['rows'][0]['kind'] == 'action'
+    assert p['rows'][0]['id'] == ACTION_ID
+
+
+def test_parse_reads_event_dismiss_link():
+    html = _letter(_row('Welcome Picnic')
+                   + f'<a href="https://dailynest.io/event/{EVENT_ID}/dismiss">x</a>')
+    p = parse_letter(html)
+    assert p['rows'][0]['kind'] == 'event'
+    assert p['rows'][0]['id'] == EVENT_ID
+
+
+def test_parse_reads_html_escaped_kind_id_query():
+    html = _letter(
+        _row('Submit the skating form')
+        + f'<a href="/unhide?kind=action&amp;id={ACTION_ID}">Add</a>')
+    p = parse_letter(html)
+    assert p['rows'][0]['kind'] == 'action'
+    assert p['rows'][0]['id'] == ACTION_ID
+
+
 def test_real_fixture_parses_and_grades():
     with open(FIXTURE, encoding='utf-8') as f:
         html = f.read()

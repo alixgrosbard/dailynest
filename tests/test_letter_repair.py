@@ -154,8 +154,55 @@ def test_wrong_kid_blanks_the_label_and_names_no_one():
     assert out['results'][0]['done'] is True
     sql, params = db.updated[0]
     assert 'child_name = NULL' in sql
+    assert 'item_id' in sql and 'WHERE id =' not in sql
     assert params == (A, 'u1')
     assert db.hidden == [], 'a wrong label is not a reason to hide a row'
+
+
+def test_wrong_kid_blank_hits_the_real_primary_key(temp_db):
+    """pending_events / action_items have no `id` column. A WHERE id =
+    clause raises, the rehearsal reports 'failed', and the wrong pill
+    stays on tomorrow's letter. Use the real primary keys."""
+    uid = 'user-repair-blank'
+    action_id = A
+    event_id = B
+    temp_db.add_action_item(
+        item_id=action_id, task='Register Charlie for the clinic',
+        user_id=uid, child_name='Millie')
+    temp_db.add_pending_event(
+        event_id=event_id, title='Register Charlie for the clinic',
+        start_time='2026-09-08', user_id=uid, child_name='Millie')
+
+    out = letter_repair.repair_letter(temp_db, uid, [
+        {'check': 'wrong_kid_pill', 'severity': 'fail', 'detail': 'x',
+         'relabel': {'kind': 'action', 'id': action_id,
+                     'title': 'Register Charlie'}},
+        {'check': 'wrong_kid_pill', 'severity': 'fail', 'detail': 'x',
+         'relabel': {'kind': 'event', 'id': event_id,
+                     'title': 'Register Charlie'}},
+    ], execute=True)
+    assert all(r['done'] for r in out['results'])
+
+    with temp_db._connection() as conn:
+        action = conn.execute(
+            'SELECT child_name FROM action_items WHERE item_id = ?',
+            (action_id,)).fetchone()
+        event = conn.execute(
+            'SELECT child_name FROM pending_events WHERE event_id = ?',
+            (event_id,)).fetchone()
+    assert action[0] is None
+    assert event[0] is None
+
+
+def test_date_contradiction_without_row_ids_is_not_repaired():
+    """The grader can spot a dated row also sitting in Date to confirm,
+    but that finding currently carries no store id. Pretending to fix it
+    would hide a real item."""
+    findings = [{'check': 'date_contradiction', 'severity': 'fail',
+                 'detail': "Spirit Night is dated and undated"}]
+    db = FakeDB()
+    out = letter_repair.repair_letter(db, 'u1', findings, execute=True)
+    assert out['plan'] == [] and db.hidden == []
 
 
 # --- render-time bugs are reported, never "repaired" -------------------
