@@ -423,8 +423,18 @@ def run_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
     """Rehearse the roster and return {'subject','text','cards'}."""
     now = now or datetime.now(timezone.utc)
     roster = emails if emails is not None else rehearsal_roster(db)
-    cards = [rehearse_one(db, em, days=days, repair=repair)
-             for em in roster]
+    # Log each card as it lands. The report card is emailed once, at the
+    # end of the roster, so without this a single slow family leaves no
+    # evidence that the earlier ones were fine.
+    cards = []
+    for em in roster:
+        card = rehearse_one(db, em, days=days, repair=repair)
+        cards.append(card)
+        print(f"[dress-rehearsal] {_first_name(em)}: "
+              f"{'ok' if card['ok'] else 'FAILED ' + card['error']} "
+              f"rows={card['rows']} fails={card['fails']} "
+              f"warns={card['warns']} fixed={card['fix_done']}"
+              f"{' CHECK-DOWN' if card.get('check_outage') else ''}")
     subject, text = build_report(cards, now.strftime('%A, %B %-d')
                                 if hasattr(now, 'strftime') else '')
     return {'subject': subject, 'text': text, 'cards': cards}
