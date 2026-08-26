@@ -43229,6 +43229,25 @@ _KNOWN_FLAGS = (
     #     rehearsal are the only quality surfaces and the nightly
     #     spot-check is deleted, or keep as a never-run kill switch.
     ('DRESS_REHEARSAL_ENABLED', 'bool', None),
+    #   ONESHOT_CAMP_MILESTONE_EVIDENCE — a camp's last day is only a
+    #     date when an email says so (camp_milestone_evidence.py,
+    #     2026-08-26). Her 8:16am letter carried "Ramapo Country Day
+    #     Camp: last day" on Fri Sep 4 with a + Calendar button, so a
+    #     made-up Friday was one tap from her real calendar. The email
+    #     that row cites says "Ramapo" zero times; its only Sep 4 is an
+    #     ECFS photo-ID deadline, and the end language came from two
+    #     other lines in the same round-up. Ramapo really ended Aug 21.
+    #     ON: keep the row, drop the date (undate, the same action as a
+    #     stale camp week). Evidence is the EMAIL text, never the row's
+    #     own title/description — those are written by the model that
+    #     minted the claim. Only camps the parent TYPED, only session
+    #     ENDS ("last day to register" keeps its date), never a school's
+    #     last day of school, and a row we cannot trace to an email in
+    #     the window is left alone and logged. Default OFF =
+    #     byte-identical. SUNSET: retire (make unconditional, delete the
+    #     flag) once ON two clean weeks with no correct camp last-day
+    #     row losing its date.
+    ('ONESHOT_CAMP_MILESTONE_EVIDENCE', 'bool', None),
     #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
     #     The writer's vendor is never the checker's: a model that grades
     #     its own letter hid real kid rows. Grok writes; ChatGPT reads it
