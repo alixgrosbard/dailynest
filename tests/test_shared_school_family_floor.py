@@ -305,3 +305,63 @@ class TestSharedSchoolFloor:
         assert ar.apply_shared_school_floor(
             {'events': [None, 'not a dict', {}]},
             JACK_LUCIE_SAME_SCHOOL) == 0
+
+
+# ---------------------------------------------------------------------------
+# The pill she actually reads. A row resurfaced from the store was labelled on
+# an earlier day and never passes the producers again, so the renderer is the
+# only place every rendered row is guaranteed to arrive.
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def sender():
+    import shutil
+    import tempfile
+    from unittest.mock import MagicMock
+
+    from database import Database
+    from digest_sender import DigestSender
+
+    d = tempfile.mkdtemp()
+    db = Database(db_path=d + '/shared_school.db')
+    uid = db.create_user('sharedschool@example.com', 'g-ss', 'Shared School')
+    for kid in JACK_LUCIE_SAME_SCHOOL:
+        db.add_child(uid, kid['name'], school=kid['school'])
+    s = DigestSender(gmail_client=MagicMock(),
+                     base_url='http://localhost:5000',
+                     database=db, user_id=uid)
+    yield s
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _clear_render_flags(monkeypatch):
+    for f in ('PROGRAM_PREFIX_ENABLED', 'BLANK_ATTRIBUTION_ENABLED',
+              'ENROLLMENT_PILL_ENABLED', 'CLUE_ATTRIBUTION_ENABLED',
+              'UNKNOWN_LABEL_BLANK_ENABLED'):
+        monkeypatch.delenv(f, raising=False)
+
+
+class TestRenderedPill:
+    def _row(self):
+        return {'title': REAL_TITLE, 'description': REAL_DETAIL,
+                'child': 'Lucie'}
+
+    def test_the_row_she_read_prints_family_when_on(self, sender, on):
+        pill, title = sender._v2_resolve_pill(self._row(), REAL_TITLE)
+        assert pill == 'Family'
+        assert title == REAL_TITLE
+
+    def test_the_row_she_read_still_prints_lucie_when_off(self, sender):
+        pill, _ = sender._v2_resolve_pill(self._row(), REAL_TITLE)
+        assert pill == 'Lucie'
+
+    def test_a_grade_banded_row_keeps_its_kid_when_on(self, sender, on):
+        row = {'title': 'Pre-K Transition, Whole Group (8:45-11:00 AM)',
+               'child': 'Lucie'}
+        pill, _ = sender._v2_resolve_pill(row, row['title'])
+        assert pill == 'Lucie'
+
+    def test_a_camp_row_keeps_its_kid_when_on(self, sender, on):
+        row = {'title': 'Camp Ramapo: Picture Day', 'child': 'Jack'}
+        pill, _ = sender._v2_resolve_pill(row, row['title'])
+        assert pill == 'Jack'
