@@ -43229,6 +43229,35 @@ _KNOWN_FLAGS = (
     #     rehearsal are the only quality surfaces and the nightly
     #     spot-check is deleted, or keep as a never-run kill switch.
     ('DRESS_REHEARSAL_ENABLED', 'bool', None),
+    #   STORED_CLOCK_RESTORE — keep a stated start time on a row after
+    #     its email leaves the window (stored_clock.py, 2026-08-26).
+    #     Founder on her own briefing: "these events should really have
+    #     times. they are very clearly labeled in the emails." Her Sep 9
+    #     Pre-K orientation shipped with no time; the email says 9:00am.
+    #     2.0 reads a two-day window, so a row three weeks out is only
+    #     visible to the writer as a MEMORY line — and that line was
+    #     built day-only, so the clock the first extraction saved was
+    #     never shown back. Told never to invent a time, the model
+    #     rightly returned none. 16 of 97 dated rows across the nine
+    #     letters sent 2026-08-26 carried a time. ON: the memory line
+    #     carries the stored clock, and a deterministic pass copies that
+    #     clock back onto a dated row the writer returned without one
+    #     (title + same day, the pair attach_source_from_store already
+    #     trusts). Never invents: the only clock printed is one already
+    #     saved on that same event, read out of the family's own email.
+    #     All-day rows and rows with no stored clock stay untimed. NOT a
+    #     prompt change — benched on her real Aug 11 window the writer
+    #     already states a clock it can see (6/6 runs), and a rule
+    #     insisting on it dropped the picnic row in 2 of 3 runs. Her Sep
+    #     8 picnic is still untimed and is a different defect: that row
+    #     is a merge of the picnic email with a same-morning pairing
+    #     email that has no clock, and the merge kept the wrong twin's
+    #     wording. Default OFF, byte-identical. SUNSET: retire (make
+    #     unconditional, delete the
+    #     flag) once ON two clean weeks with times on dated rows and no
+    #     report of a WRONG time — a wrong clock would mean the stored
+    #     value is untrustworthy, not that the flag is.
+    ('STORED_CLOCK_RESTORE', 'bool', None),
     #   ONESHOT_CAMP_MILESTONE_EVIDENCE — a camp's last day is only a
     #     date when an email says so (camp_milestone_evidence.py,
     #     2026-08-26). Her 8:16am letter carried "Ramapo Country Day
