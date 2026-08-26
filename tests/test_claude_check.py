@@ -215,3 +215,36 @@ def test_flag_registered():
     import web_server
     names = [n for (n, _k, _c) in web_server._KNOWN_FLAGS]
     assert 'ONESHOT_CLAUDE_CHECK' in names
+
+
+def test_numeric_grade_does_not_crash_the_checker():
+    """Regression, 2026-08-26: `children.grade` is a NUMBER for most
+    families (Jack is 1). The roster builder called a text-only method on
+    it, run_check raised, and because run_check fails open the second
+    reader silently checked NOTHING for every family with a numeric
+    grade. Found by the dress rehearsal reading the live logs.
+    """
+    client = MagicMock()
+    msg = MagicMock()
+    msg.content = [MagicMock(text='{"flag": [{"kind": "event", "idx": 0, '
+                                  '"title": "X", "cls": "duplicate", '
+                                  '"reason": "twin", "keep": null}]}')]
+    client.messages.create.return_value = msg
+
+    children = [
+        {'name': 'Jack', 'grade': 1, 'school': 'ECFS'},
+        {'name': 'Lucie', 'grade': 'Pre-K', 'school': 'ECFS'},
+        {'name': 'Nameless', 'grade': None, 'school': None},
+    ]
+    parsed = {'summary': '', 'events': [{'title': 'X', 'child': 'Jack',
+                                         'date': '2026-08-26'}],
+              'action_items': []}
+
+    flags = oneshot_digest.run_check(
+        parsed, children, '2026-08-26', client, 'model', user_id='u1',
+        force_rubric=True)
+
+    assert flags, 'the checker must actually return findings'
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'Jack — grade 1 — school ECFS' in prompt
+    assert 'Lucie — grade Pre-K — school ECFS' in prompt

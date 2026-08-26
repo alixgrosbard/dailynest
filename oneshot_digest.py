@@ -4102,12 +4102,18 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             # a 1st grader; a sibling's school on the other sibling's row).
             roster = []
             for c in (children or []):
-                nm = (c.get('name') or '').strip()
+                # `grade` is a NUMBER for most families (Jack is 1), so
+                # every value here is coerced before it is stripped. The
+                # 2026-08-25 shape of this loop raised on the first
+                # numeric grade it saw, and run_check fails open, so the
+                # second reader silently checked nothing for those
+                # families. Found by the dress rehearsal 2026-08-26.
+                nm = str(c.get('name') or '').strip()
                 if not nm:
                     continue
                 bits = [nm]
                 for key, label in (('grade', 'grade'), ('school', 'school')):
-                    val = (c.get(key) or '').strip()
+                    val = str(c.get(key) or '').strip()
                     if val:
                         bits.append(f'{label} {val}')
                 roster.append(' — '.join(bits))
