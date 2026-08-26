@@ -43296,11 +43296,13 @@ _KNOWN_FLAGS = (
     #     fetch, and SIX are our own letters — so it adds no source and
     #     launders our own output past the "skip dailynest senders"
     #     guard. ON: a dated row whose only cited source is a round-up
-    #     keeps the row and loses the date (undate, same action as a
-    #     stale camp week). An original email in the window that spells
-    #     that exact date out and names the row's own words overrides
-    #     the verdict, so a real item cited to the wrong messenger
-    #     keeps its day. Detection is about SHAPE, never one address: a
+    #     THAT NEVER MENTIONS THE ROW keeps the row and loses the date
+    #     (undate, same action as a stale camp week) — and only after a
+    #     search of the WHOLE mailbox comes back empty. A round-up that
+    #     does name the thing keeps its date and is only counted
+    #     (founder call 2026-08-26: real thing / unverifiable day is not
+    #     a strip on this ship). Detection is about SHAPE, never one
+    #     address: a
     #     recurring brief subject with a rolling date, or an assistant
     #     marker, PLUS many labelled items or repeated links back into
     #     her own inbox. A forward, anything texted or sent to save@,
@@ -43311,17 +43313,35 @@ _KNOWN_FLAGS = (
     #     FOUR of the six the round-up never mentions the row's subject
     #     at all (Ramapo, chess lessons, Mattheo's birthday, Rising
     #     Ballers) — only baseball practice and the Sunday Club League
-    #     are named in it. Default OFF is byte-identical but still scans
-    #     and logs one `[roundup-source] SHADOW roundups= candidates=
-    #     would_undate= unnamed_in_source= corroborated=` line. READ
-    #     THAT BEFORE FLIPPING: `unnamed_in_source` is the fabricated
-    #     class and is always safe to undate; the remainder is "real
-    #     thing, unverifiable day". If a morning shows a big named
-    #     remainder and those rows look right, narrow to the unnamed
-    #     class rather than flipping and undating real days. SUNSET:
-    #     retire (make unconditional, delete the flag) once ON two
-    #     clean weeks with no real dated row losing its date — a parent
-    #     asking where a date went means the shape test is too wide.
+    #     are named in it. THE ESCAPE HATCH IS THE POINT (Alix: "we need
+    #     to be very careful to make sure we're not deleting a date that
+    #     is buried somewhere, even if trash"). roundup_corroboration.py
+    #     issues its OWN Gmail query, not the pipeline's: it passes
+    #     `includeSpamTrash=True` AND `in:anywhere` (nothing else in this
+    #     repo passes either, so every other lookup is blind to Trash and
+    #     Spam), searches by CONTENT with no date bound at all (a camp
+    #     announces its last day in June), and carries none of the
+    #     scanner's category filters. It fails toward KEEPING: a stale
+    #     token, a 429, a timeout, a dead client or an exhausted budget
+    #     all keep the date, so a date is only removed after a search
+    #     actually ran and found nothing. Matching is lopsided the same
+    #     way — one distinctive word, a name hiding in a sending domain,
+    #     an acronym against its spelled-out form in both directions, and
+    #     any day within a week of the row's. Default OFF is
+    #     byte-identical but still scans and logs one `[roundup-source]
+    #     SHADOW roundups= candidates= unnamed_in_source= named_kept=
+    #     supported_kept= unsearchable_kept= would_undate=` line. OFF
+    #     does spend a bounded number of Gmail calls (12 searches / 60
+    #     hydrations per run, only when a round-up is present and only
+    #     for unnamed rows) — that is the price of an honest shadow
+    #     count. READ IT BEFORE FLIPPING, and watch `unsearchable_kept`
+    #     most: a rising one means the escape hatch is degrading rather
+    #     than passing, and the counts stop meaning what they say.
+    #     SUNSET: retire (make unconditional, delete the flag) once ON
+    #     two clean weeks with no real dated row losing its date — a
+    #     parent asking where a date went means the shape test is too
+    #     wide. Revisit the named-but-unconfirmed class separately, on
+    #     the shadow numbers, never by loosening this one.
     ('ROUNDUP_NOT_A_SOURCE', 'bool', None),
     #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
     #     The writer's vendor is never the checker's: a model that grades

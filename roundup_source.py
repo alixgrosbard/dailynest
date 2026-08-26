@@ -149,9 +149,14 @@ MIN_FANOUT_ITEMS = 6
 # else. The anchor message has 37.
 MIN_MAILBOX_BACKLINKS = 3
 
-# Distinctive title words that must also appear in an original email
-# before it may corroborate a date. One word is too easy a coincidence.
-MIN_CORROBORATING_TOKENS = 2
+# Corroboration used to live here and needed TWO matching title words.
+# It now lives in `roundup_corroboration`, searches the whole mailbox
+# (Trash and Spam included) instead of the letter's window, and needs
+# only ONE word. The threshold moved DOWN on purpose: a stricter test
+# for keeping a date is a looser test for deleting one, and this side of
+# the trade has to be generous (Alix, 2026-08-26 — "we need to be very
+# careful to make sure we're not deleting a date that is buried
+# somewhere, even if trash").
 
 # Calendar and programme furniture. Every row has some; none of it
 # identifies WHICH thing the row is about, so it is subtracted before
