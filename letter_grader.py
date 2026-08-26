@@ -120,20 +120,85 @@ def _tokens(text: str) -> frozenset:
     )
 
 
-def _similar(a: str, b: str) -> bool:
+def _strip_shared_lead(a: str, b: str):
+    """Drop the prefix two titles share, because the identity is in what
+    comes after it.
+
+    Every row from one school starts with that school's name ("Ethical
+    Culture Fieldston School: ..."), and on 2026-08-26 that shared lead
+    was enough to make Pre-K Orientation and the first day of school look
+    like the same event. Only strips when both sides keep two or more
+    words, so a genuinely short title is never reduced to nothing.
+    """
+    ta, tb = a.split(), b.split()
+    i = 0
+    while (i < min(len(ta), len(tb))
+           and ta[i].lower().strip(':,;-') == tb[i].lower().strip(':,;-')):
+        i += 1
+    if i and len(ta) - i >= 2 and len(tb) - i >= 2:
+        return ' '.join(ta[i:]), ' '.join(tb[i:])
+    return a, b
+
+
+def _different_orgs(a: str, b: str) -> bool:
+    """True when each title names its own organisation up front.
+
+    "Endless Summer Camp: last day" and "Central Synagogue Summer Camp
+    Session 13: last day" share every generic word and are two different
+    camps. Two orgs doing the same kind of thing is two rows.
+    """
+    ha, hb = a.split(':', 1), b.split(':', 1)
+    if len(ha) < 2 or len(hb) < 2:
+        return False
+    oa, ob = _tokens(ha[0]), _tokens(hb[0])
+    if not (oa and ob):
+        return False
+    # Sharing a generic word is not being the same organisation:
+    # "Endless Summer Camp" and "Central Synagogue Summer Camp Session 13"
+    # both say "summer camp" and are two different camps. Same org means
+    # one name contains the other.
+    return not (oa <= ob or ob <= oa)
+
+
+def _names_different_kids(a: str, b: str, roster) -> bool:
+    """True when the two titles are about different registered kids.
+
+    Anne's letter, 2026-08-26: "Complete Imagine Swimming registration
+    for Sam..." and "...for Caroline..." are word-for-word identical
+    apart from the child. Two kids' registrations are never one row.
+    """
+    if not roster:
+        return False
+    names = {n.strip().lower() for n in roster if n and n.strip()}
+    in_a = names & set(re.findall(r"[a-z']+", a.lower()))
+    in_b = names & set(re.findall(r"[a-z']+", b.lower()))
+    return bool(in_a and in_b and in_a != in_b)
+
+
+def _similar(a: str, b: str, roster=None) -> bool:
     """Same item in different words.
 
     Rule: the smaller title's tokens are almost all contained in the
     bigger one (a short event title inside a long to-do phrasing is the
-    real duplicate shape). Guard: when both titles carry numbers and the
-    numbers differ ($50 vs $65 fines, Lesson 1 vs Lesson 2), they are
-    different items even if every word matches.
+    real duplicate shape), compared AFTER any shared prefix is removed.
+
+    Three refusals, each from a real false positive: differing numbers
+    ($50 vs $65 fines, Pack 6 vs Pack 3), a shared org-name lead, and two
+    different registered kids.
     """
     na = set(re.findall(r"\d+", a))
     nb = set(re.findall(r"\d+", b))
     if na and nb and na != nb:
         return False
-    ta, tb = _tokens(a), _tokens(b)
+    if _names_different_kids(a, b, roster):
+        return False
+    # Word-for-word the same is the same row, however short the title.
+    if _tokens(a) and _tokens(a) == _tokens(b):
+        return True
+    if _different_orgs(a, b):
+        return False
+    sa, sb = _strip_shared_lead(a, b)
+    ta, tb = _tokens(sa), _tokens(sb)
     if len(ta) > len(tb):
         ta, tb = tb, ta
     if len(ta) < 3:
@@ -251,12 +316,29 @@ def check_preheader_matches_body(parsed: dict) -> list:
     return []
 
 
+def _confident_twin(a: str, b: str) -> bool:
+    """Certain enough to hide one copy without a human looking.
+
+    Two shapes only: the titles say exactly the same words, or one
+    title's words are entirely inside the other (the "Practice Due"
+    event sitting inside the "Ensure Bodie completes the Practice"
+    to-do). Anything looser is reported, never folded.
+    """
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return False
+    if ta == tb:
+        return True
+    small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    return len(small) >= 3 and small <= big
+
+
 def _ref(row: dict) -> dict:
     return {"kind": row.get("kind", ""), "id": row.get("id", ""),
             "title": row.get("title", "")}
 
 
-def check_duplicate_rows(parsed: dict) -> list:
+def check_duplicate_rows(parsed: dict, roster: Optional[list] = None) -> list:
     """The same item should not render twice, even reworded.
 
     `keep`/`fold` name which copy is worth keeping: the one with more to
@@ -268,7 +350,7 @@ def check_duplicate_rows(parsed: dict) -> list:
     for i in range(len(rows)):
         for j in range(i + 1, len(rows)):
             a, b = rows[i], rows[j]
-            if not _similar(a["title"], b["title"]):
+            if not _similar(a["title"], b["title"], roster=roster):
                 continue
             key = tuple(sorted((a["title"][:60], b["title"][:60])))
             if key in seen_pairs:
@@ -285,6 +367,11 @@ def check_duplicate_rows(parsed: dict) -> list:
                            f"'{b['title'][:80]}'"),
                 "keep": _ref(keep),
                 "fold": _ref(fold),
+                # Only a high-confidence twin may be folded automatically.
+                # The two errors are not equal: a wrong fold HIDES a real
+                # event, a missed one leaves a duplicate in the letter. So
+                # a looser match is reported and left alone.
+                "confident": _confident_twin(a["title"], b["title"]),
             })
     return findings
 
@@ -488,7 +575,7 @@ def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict
     findings = []
     findings += check_subject_matches_body(subject, parsed)
     findings += check_preheader_matches_body(parsed)
-    findings += check_duplicate_rows(parsed)
+    findings += check_duplicate_rows(parsed, roster)
     findings += check_date_contradiction(parsed)
     findings += check_wrong_kid_pill(parsed, roster)
     findings += check_truncated_titles(parsed)

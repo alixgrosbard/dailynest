@@ -273,3 +273,110 @@ def test_same_subject_in_title_and_detail_is_fine():
     r = grade_letter('x', html)
     assert not any(f['check'] == 'row_contradicts_itself'
                    for f in r['findings'])
+
+
+# --- duplicate precision: the 2026-08-26 false alarms ------------------
+# The first real report card cried duplicate 14 times on one letter. With
+# repairs switched on, those folds would have HIDDEN real school events
+# and merged two kids' registrations. Each case below is from that card.
+
+def test_two_events_at_the_same_school_are_not_twins():
+    html = _letter(
+        _row('Ethical Culture Fieldston School: Pre-K Orientation for Parents')
+        + _row('Ethical Culture Fieldston School: First day of school')
+    )
+    r = grade_letter('x', html)
+    assert not any(f['check'] == 'duplicate_rows' for f in r['findings'])
+
+
+def test_a_long_shared_school_prefix_cannot_create_a_twin():
+    html = _letter(
+        _row('Ethical Culture Fieldston School: Pre-K Transition, Whole '
+             'Group 8:45 am')
+        + _row('Ethical Culture Fieldston School: Fall After School '
+               'Programming Begins')
+    )
+    r = grade_letter('x', html)
+    assert not any(f['check'] == 'duplicate_rows' for f in r['findings'])
+
+
+def test_the_same_task_for_two_different_kids_is_two_rows():
+    html = _letter(
+        _row('Complete Imagine Swimming registration for Sam: log into '
+             'the Parent Portal to access forms', 'Sam')
+        + _row('Complete Imagine Swimming registration for Caroline: log '
+               'into the Parent Portal to access forms', 'Caroline')
+    )
+    r = grade_letter('x', html, roster=['Sam', 'Caroline'])
+    assert not any(f['check'] == 'duplicate_rows' for f in r['findings'])
+
+
+def test_the_real_twins_still_get_caught():
+    # Andrea's skating form, and an exact repeat from Allison's letter.
+    html = _letter(
+        _row('Submit Ees Pe skating permission form for Keza', 'Keza')
+        + _row('Ees Pe Skating Permission Form deadline, Keza', 'Keza')
+    )
+    r = grade_letter('x', html, roster=['Keza'])
+    assert any(f['check'] == 'duplicate_rows' for f in r['findings'])
+
+    same = _letter(
+        _row('Complete Awana 2026-2027 Attendee Info Form online')
+        + _row('Complete Awana 2026-2027 Attendee Info Form online')
+    )
+    r2 = grade_letter('x', same)
+    assert any(f['check'] == 'duplicate_rows' for f in r2['findings'])
+
+
+def test_a_short_title_is_never_stripped_to_nothing():
+    html = _letter(_row('Picture Day') + _row('Picture Day'))
+    r = grade_letter('x', html)
+    assert any(f['check'] == 'duplicate_rows' for f in r['findings'])
+
+
+# --- rows carry their stored identity so a repair can act -------------
+
+def test_rows_carry_kind_and_id_from_their_own_links():
+    html = _letter(
+        _row('Submit the form')
+        + '<a href="https://dailynest.io/track?u=abc&kind=action&id='
+          '4cd33ffe-1111-2222-3333-444455556666&aff=dismiss">Hide</a>'
+    )
+    p = parse_letter(html)
+    assert p['rows'][0]['kind'] == 'action'
+    assert p['rows'][0]['id'] == '4cd33ffe-1111-2222-3333-444455556666'
+
+
+def test_two_different_camps_sharing_a_phrase_are_not_twins():
+    html = _letter(
+        _row('Endless Summer Camp: last day')
+        + _row('Central Synagogue Summer Camp Session 13: last day')
+    )
+    r = grade_letter('x', html)
+    assert not any(f['check'] == 'duplicate_rows' for f in r['findings'])
+
+
+def test_only_a_certain_twin_is_marked_confident():
+    # One title's words entirely inside the other: certain.
+    sure = _letter(
+        _row('Ensure Bodie completes the Unit 1 Latitude and Longitude '
+             'Practice assignment in World Cultures')
+        + _row('Unit 1 Latitude and Longitude Practice'))
+    got = [f for f in grade_letter('x', sure)['findings']
+           if f['check'] == 'duplicate_rows']
+    assert got and got[0]['confident'] is True
+
+    # Overlapping but each side carries its own facts: report only.
+    loose = _letter(
+        _row('Complete any rain-date make-ups')
+        + _row('Complete any rain-date make-ups by Aug 28 deadline'))
+    got2 = [f for f in grade_letter('x', loose)['findings']
+            if f['check'] == 'duplicate_rows']
+    assert got2 and got2[0]['confident'] is True  # subset: still certain
+
+    partial = _letter(
+        _row('Confirm USCF membership before chess camp')
+        + _row('USCF membership deadline before chess camp signup week'))
+    got3 = [f for f in grade_letter('x', partial)['findings']
+            if f['check'] == 'duplicate_rows']
+    assert got3 and got3[0]['confident'] is False

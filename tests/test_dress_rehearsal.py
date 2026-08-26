@@ -210,7 +210,7 @@ def test_rehearsal_repairs_the_store_and_reports_it(monkeypatch):
     import oneshot_digest
     dup = (_row('Submit the skating permission form for Keza', 'Keza')
            + '<a href="/done/11111111-1111-1111-1111-111111111111">x</a>'
-           + _row('Skating permission form deadline, Keza', 'Keza')
+           + _row('Submit the skating permission form', 'Keza')
            + '<a href="/done/22222222-2222-2222-2222-222222222222">x</a>')
     monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
                         lambda *a, **k: {'events': []})
@@ -235,7 +235,7 @@ def test_repairs_off_says_would_fix_and_touches_nothing(monkeypatch):
     import oneshot_digest
     dup = (_row('Submit the skating permission form')
            + '<a href="/done/11111111-1111-1111-1111-111111111111">x</a>'
-           + _row('Skating permission form deadline')
+           + _row('Submit the skating permission form')
            + '<a href="/done/22222222-2222-2222-2222-222222222222">x</a>')
     monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
                         lambda *a, **k: {'events': []})

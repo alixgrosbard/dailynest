@@ -370,6 +370,9 @@ def build_report(cards, today_label=''):
                     continue
                 what = _PLAIN.get(f['check'], f['check'])
                 lines.append(f"    - {what} — {f['detail'][:150]}")
+            if c.get('fix_error'):
+                lines.append(f"    COULD NOT FIX ANYTHING: "
+                             f"{c['fix_error'][:120]}")
             for fix in c.get('fixed') or []:
                 did = _FIX_WORDS.get(fix['action'], fix['action'])
                 if fix['done']:

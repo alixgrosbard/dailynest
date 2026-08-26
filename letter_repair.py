@@ -83,6 +83,12 @@ def plan_repairs(findings) -> list:
             # Rule 2: a fold needs a named survivor AND a named victim.
             if not (fold.get('id') and keep.get('id')):
                 continue
+            # Rule 4, added 2026-08-26 after the first real report card:
+            # only a high-confidence twin folds itself. A loose match is
+            # reported and left in the letter, because a wrong fold hides
+            # a real event and a missed one is merely a duplicate.
+            if check == 'duplicate_rows' and not f.get('confident'):
+                continue
             key = ('fold', fold['kind'], fold['id'])
             if key in seen or (fold['kind'], fold['id']) in survivors:
                 continue

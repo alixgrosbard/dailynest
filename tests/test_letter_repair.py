@@ -12,11 +12,12 @@ A = '11111111-1111-1111-1111-111111111111'
 B = '22222222-2222-2222-2222-222222222222'
 
 
-def _dup(keep_id=A, fold_id=B, kind='action'):
+def _dup(keep_id=A, fold_id=B, kind='action', confident=True):
     return {
         'check': 'duplicate_rows', 'severity': 'fail', 'detail': 'x',
         'keep': {'kind': kind, 'id': keep_id, 'title': 'the good copy'},
         'fold': {'kind': kind, 'id': fold_id, 'title': 'the twin'},
+        'confident': confident,
     }
 
 
@@ -179,3 +180,25 @@ def test_a_sales_ask_is_reported_not_hidden():
     out = letter_repair.repair_letter(FakeDB(), 'u1', findings,
                                       execute=True)
     assert out['plan'] == []
+
+
+# --- rule 4: only a certain twin folds itself --------------------------
+
+def test_a_loose_duplicate_is_reported_but_never_folded():
+    """2026-08-26: the first report card matched 'Endless Summer Camp:
+    last day' with 'Central Synagogue Summer Camp Session 13: last day'.
+    A wrong fold hides a real event; a missed one leaves a duplicate. So
+    anything short of certain is reported and left alone."""
+    f = _dup()
+    f['confident'] = False
+    db = FakeDB()
+    out = letter_repair.repair_letter(db, 'u1', [f], execute=True)
+    assert out['plan'] == [] and db.hidden == []
+
+
+def test_a_certain_twin_still_folds():
+    f = _dup()
+    f['confident'] = True
+    db = FakeDB()
+    out = letter_repair.repair_letter(db, 'u1', [f], execute=True)
+    assert len(db.hidden) == 1
