@@ -25,11 +25,16 @@ The inverse is pinned too: a parent forwarding one genuine school
 email is the channel she chose, and it still produces its dated event.
 """
 import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, os.path.dirname(__file__))
 
 import pytest
 
 import roundup_source as rs
 import oneshot_digest
+from test_roundup_corroboration import FakeGmail
 
 
 SELF = 'alixgrosbard@gmail.com'
@@ -138,9 +143,16 @@ def _shipped_row():
     }
 
 
-def _findings(parsed, emails=(ROUNDUP_EMAIL,), self_email=SELF):
+def _findings(parsed, emails=(ROUNDUP_EMAIL,), self_email=SELF,
+              mailbox=None, gmail=None):
+    """`mailbox` is the WHOLE mailbox the corroboration search can reach,
+    Trash and Spam included — a different thing from `emails`, which is
+    only the slice the letter was written from. The default is an empty
+    mailbox: a search that ran, completed, and found nothing, which is
+    the one and only state in which a date may be removed."""
     return rs.findings(parsed, list(emails),
-                       oneshot_digest._is_store_floor, self_email)
+                       oneshot_digest._is_store_floor, self_email,
+                       gmail=gmail or FakeGmail(mailbox or {}))
 
 
 @pytest.fixture
@@ -243,45 +255,57 @@ def test_both_mornings_roundups_are_caught():
 
 # ----------------------------------------- corroboration keeps real dates
 
-def test_a_real_date_the_original_states_is_kept(guard_on, capsys):
-    """Jennie's playdate is real and Jennie's own email says Sep 14, so
-    the round-up citing it must not cost the row its date."""
+def test_a_real_date_an_original_states_is_kept(guard_on, capsys):
+    """A camp email in the window that spells the day out overrides the
+    verdict, so a real item cited to the wrong messenger keeps its day."""
     original = {
-        'gmail_id': 'jennie-01',
-        'sender': 'jenniemkd@gmail.com',
-        'subject': 'playdates',
-        'body': 'Lucie and Jennie playdate on September 14 at 3:30pm, '
-                'then the 21st and the 28th.',
+        'gmail_id': 'ramapo-01',
+        'sender': 'info@ramapocountydaycamp.com',
+        'subject': 'Final week',
+        'body': 'Our last day of camp is Friday, September 4. Buses run '
+                'as usual.',
     }
-    row = {'title': 'Lucie & Jennie Playdate', 'date': '2026-09-14',
-           'gmail_id': '1a0394d6f9da83b0'}
-    out = _findings({'events': [row]}, emails=(ROUNDUP_EMAIL, original))
+    out = _findings({'events': [_shipped_row()]},
+                    emails=(ROUNDUP_EMAIL, original))
     assert out == []
     assert 'date kept' in capsys.readouterr().out
 
 
+def test_a_date_buried_in_trash_keeps_the_row_dated(guard_on, capsys):
+    """The founder's sentence, end to end through the guard. The camp
+    email is in TRASH and nowhere else, and it still saves the date."""
+    out = _findings({'events': [_shipped_row()]}, mailbox={'t-1': {
+        'sender': 'info@ramapocountydaycamp.com',
+        'subject': 'Final week',
+        'body': 'Last day of camp is Friday, September 4.',
+        'labels': ['TRASH'],
+    }})
+    assert out == [], 'a date in the trash is still a date'
+    assert 'date kept' in capsys.readouterr().out
+
+
 def test_corroboration_needs_the_date_spelled_out(guard_on):
-    """An original that names the same thing but never states the day
-    does not rescue the day. A weekday or proximity guess is what
-    produced the wrong date, so it may not be what vouches for it."""
+    """Mail that names the same thing but never states the day does not
+    rescue the day. A weekday or proximity guess is what produced the
+    wrong date, so it may not be what vouches for it."""
     vague = {
-        'gmail_id': 'jennie-02',
-        'sender': 'jenniemkd@gmail.com',
-        'subject': 'playdates',
-        'body': 'Lucie and Jennie playdate sometime soon, will confirm.',
+        'gmail_id': 'ramapo-02',
+        'sender': 'info@ramapocountydaycamp.com',
+        'subject': 'Photo gallery',
+        'body': 'The Ramapo Country Day Camp photo gallery is up.',
     }
-    row = {'title': 'Lucie & Jennie Playdate', 'date': '2026-09-14',
-           'gmail_id': '1a0394d6f9da83b0'}
-    out = _findings({'events': [row]}, emails=(ROUNDUP_EMAIL, vague))
+    out = _findings({'events': [_shipped_row()]},
+                   emails=(ROUNDUP_EMAIL, vague))
     assert len(out) == 1 and out[0]['action'] == 'undate'
 
 
 def test_the_roundup_cannot_corroborate_itself(guard_on):
-    """Sep 1 IS in the round-up ("Tue, Sep 1 slot"). A round-up is not
-    allowed to be its own second witness."""
-    row = {'title': 'Shining Starz waitlist at NYC Elite UWS',
-           'date': '2026-09-01', 'gmail_id': '1a0394d6f9da83b0'}
-    out = _findings({'events': [row]})
+    """Sep 4 IS in the round-up — it is the ECFS photo-ID line. Even
+    reachable by the search, a derivative source may not be its own
+    second witness for a row it never mentions."""
+    out = _findings({'events': [_shipped_row()]},
+                    mailbox={'1a0394d6f9da83b0': dict(ROUNDUP_EMAIL,
+                                                      labels=['INBOX'])})
     assert len(out) == 1, 'a derivative source cannot vouch for itself'
 
 
@@ -302,22 +326,27 @@ def test_a_row_the_roundup_does_mention_reads_as_named():
     assert rs.source_names_row(ROUNDUP_BODY, 'Lucie & Jennie Playdate') is True
 
 
+def _named_row():
+    """A round-up-cited row the round-up DOES name. The weaker class:
+    real thing, unverifiable day."""
+    return {'title': 'NYC Elite Gymnastics: summer session ends',
+            'date': '2026-09-04', 'gmail_id': '1a0394d6f9da83b0'}
+
+
 def test_two_classes_counted_separately_in_the_shadow(guard_off, capsys):
     """Measured on the real 08/25 body against the six rows in her sent
     letter that cite it: four are not named in it at all (Ramapo, chess,
     Mattheo's birthday, Rising Ballers), two are (baseball practice, the
     Sunday Club League). The shadow has to tell those apart, because
     'would_undate=6' and 'four of these are pure fabrication' are very
-    different flip decisions."""
-    parsed = {'events': [
-        _shipped_row(),                                  # unnamed
-        {'title': 'NYC Elite Gymnastics: summer session ends',
-         'date': '2026-09-04', 'gmail_id': '1a0394d6f9da83b0'},   # named
-    ]}
+    different decisions."""
+    parsed = {'events': [_shipped_row(), _named_row()]}
     assert _findings(parsed) == []
     out = capsys.readouterr().out
-    assert 'would_undate=2' in out
+    assert 'candidates=2' in out
     assert 'unnamed_in_source=1' in out
+    assert 'named_kept=1' in out
+    assert 'would_undate=1' in out, 'only the unnamed class is at risk'
 
 
 def test_the_finding_carries_which_class_it_is(guard_on):
@@ -326,28 +355,50 @@ def test_the_finding_carries_which_class_it_is(guard_on):
     assert 'never mentions this' in out[0]['reason']
 
 
-def test_a_named_row_says_so_in_its_reason(guard_on):
-    out = _findings({'events': [{
-        'title': 'NYC Elite Gymnastics: summer session ends',
-        'date': '2026-09-04', 'gmail_id': '1a0394d6f9da83b0'}]})
-    assert out[0]['source_named_row'] is True
-    assert 'never mentions this' not in out[0]['reason']
+def test_the_named_but_unconfirmed_class_keeps_its_date(guard_on):
+    """Founder call, 2026-08-26: do not strip this class on this ship.
+    The round-up names the thing, we just cannot confirm the day — so we
+    report it and leave the date alone."""
+    parsed = {'events': [_named_row()]}
+    assert _findings(parsed) == []
+    assert parsed['events'][0]['date'] == '2026-09-04'
 
 
-def test_the_class_split_never_changes_what_the_guard_does(guard_on):
-    """Telemetry only. Both classes undate, so the split cannot become a
-    silent second policy."""
-    parsed = {'events': [
-        _shipped_row(),
-        {'title': 'NYC Elite Gymnastics: summer session ends',
-         'date': '2026-09-04', 'gmail_id': '1a0394d6f9da83b0'},
-    ]}
+def test_only_the_unnamed_class_can_lose_a_date(guard_on):
+    """Structural, not a threshold: a named row never reaches the
+    append, so no future tuning of the search can start eating them."""
+    parsed = {'events': [_shipped_row(), _named_row()]}
     out = _findings(parsed)
-    assert len(out) == 2
-    assert {f['action'] for f in out} == {'undate'}
+    assert len(out) == 1
+    assert out[0]['title'] == 'Ramapo Country Day Camp: last day'
+    assert all(f['source_named_row'] is False for f in out)
     oneshot_digest.apply_check_actions(parsed, out)
     assert len(parsed['events']) == 2, 'neither row may be removed'
-    assert not any(r.get('date') for r in parsed['events'])
+    assert not parsed['events'][0].get('date'), 'the fabricated one goes'
+    assert parsed['events'][1]['date'] == '2026-09-04', 'the named one stays'
+
+
+def test_a_search_failure_keeps_even_the_unnamed_class(guard_on, capsys):
+    """The last line of defence. Ramapo is the fabricated class and would
+    otherwise be undated, but a search that could not run must not be
+    read as a search that found nothing."""
+    parsed = {'events': [_shipped_row()]}
+    out = _findings(parsed, gmail=FakeGmail(
+        {}, fail_list=RuntimeError('token has been expired or revoked')))
+    assert out == []
+    assert parsed['events'][0]['date'] == '2026-09-04'
+    log = capsys.readouterr().out
+    assert 'KEPT unverified' in log
+    assert 'unsearchable_kept=1' in log
+
+
+def test_no_gmail_connection_keeps_every_date(guard_on):
+    """A caller that cannot open Gmail loses the guard, never a date."""
+    parsed = {'events': [_shipped_row()]}
+    assert rs.findings(parsed, [ROUNDUP_EMAIL],
+                       oneshot_digest._is_store_floor, SELF,
+                       user_id=None) == []
+    assert parsed['events'][0]['date'] == '2026-09-04'
 
 
 # -------------------------------- the channel she chose, still trusted
@@ -552,10 +603,33 @@ def test_off_is_silent_when_there_is_nothing_to_say(guard_off, capsys):
 
 # ------------------------------------------------------------- plumbing
 
-def test_wired_into_the_detector_registry(guard_on):
+@pytest.fixture
+def searchable(monkeypatch):
+    """Let the guard reach a mailbox through the same door production
+    uses — `roundup_corroboration.open_gmail(user_id)` — so these tests
+    prove the wiring, not a bypass of it."""
+    import roundup_corroboration as rc
+    monkeypatch.setattr(rc, 'open_gmail', lambda _uid: FakeGmail({}))
+
+
+def test_wired_into_the_detector_registry(guard_on, searchable):
     out = oneshot_digest.roundup_source_findings(
-        {'events': [_shipped_row()]}, [ROUNDUP_EMAIL], SELF)
+        {'events': [_shipped_row()]}, [ROUNDUP_EMAIL], SELF,
+        user_id='u-1')
     assert len(out) == 1 and out[0]['action'] == 'undate'
+
+
+def test_the_registry_passes_the_user_through(guard_on, monkeypatch):
+    """Without a user id the search cannot open Gmail, so the wiring at
+    the call site is load-bearing. Pinned because dropping it degrades
+    silently into "never strips anything"."""
+    import roundup_corroboration as rc
+    seen = {}
+    monkeypatch.setattr(rc, 'open_gmail',
+                        lambda uid: seen.setdefault('uid', uid) and None)
+    oneshot_digest.roundup_source_findings(
+        {'events': [_shipped_row()]}, [ROUNDUP_EMAIL], SELF, user_id='u-42')
+    assert seen.get('uid') == 'u-42'
 
 
 def test_wrapper_fails_open_on_bad_input(guard_on):
@@ -567,7 +641,8 @@ def test_undate_is_a_safe_action():
     assert 'undate' in oneshot_digest.CHECK_SAFE_ACTIONS
 
 
-def test_it_does_not_fight_the_camp_milestone_guard(guard_on, monkeypatch):
+def test_it_does_not_fight_the_camp_milestone_guard(guard_on, monkeypatch,
+                                                   searchable):
     """Both guards see the anchor row and both say undate. Applying
     both leaves one row with no date — no double action, no argument."""
     monkeypatch.setenv('ONESHOT_CAMP_MILESTONE_EVIDENCE', '1')
@@ -576,7 +651,7 @@ def test_it_does_not_fight_the_camp_milestone_guard(guard_on, monkeypatch):
     flags = oneshot_digest.camp_milestone_unevidenced_findings(
         parsed, children, [ROUNDUP_EMAIL])
     flags += oneshot_digest.roundup_source_findings(
-        parsed, [ROUNDUP_EMAIL], SELF)
+        parsed, [ROUNDUP_EMAIL], SELF, user_id='u-1')
     assert len(flags) == 2
     assert {f['action'] for f in flags} == {'undate'}
     oneshot_digest.apply_check_actions(parsed, flags)
