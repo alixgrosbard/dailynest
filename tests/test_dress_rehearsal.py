@@ -270,3 +270,50 @@ def test_no_token_means_no_run_now(monkeypatch, tmp_path):
                         lambda: str(tmp_path / 'm'))
     monkeypatch.delenv('DRESS_REHEARSAL_RUN_NOW', raising=False)
     assert dress_rehearsal.run_now_requested() is False
+
+
+# --- a dead second reader must be loud, not a log line ------------------
+
+def test_check_outage_leads_the_report(monkeypatch):
+    """2026-08-26: the Anthropic org was disabled, so run_check failed
+    open and every letter shipped unread. A failed check and a clean
+    check are both an empty flag list, so the outage has to be reported
+    explicitly or it is invisible."""
+    db = FakeDB(users={'a@x.com': {'id': 'u1'}})
+    import oneshot_digest
+
+    def fake_run(*a, **k):
+        oneshot_digest.record_check_outage(
+            'Error code: 400 - This organization has been disabled.')
+        return {'events': []}
+
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest', fake_run)
+    monkeypatch.setattr(oneshot_digest, 'render_oneshot_html',
+                        lambda *a, **k: (_letter(_row('A real thing')),
+                                         't', 'Subject'))
+    monkeypatch.setattr(oneshot_digest, 'save_shadow_artifact',
+                        lambda *a, **k: '/tmp/x.html')
+
+    card = dress_rehearsal.rehearse_one(db, 'a@x.com', repair=False)
+    assert 'disabled' in card['check_outage']
+    subject, text = dress_rehearsal.build_report([card])
+    assert 'nobody double-checked' in subject.lower()
+    assert 'NOBODY DOUBLE-CHECKED THESE LETTERS' in text
+    assert 'need no AI at all' in text
+
+
+def test_a_stale_outage_is_not_pinned_on_a_healthy_letter(monkeypatch):
+    """The marker is cleared before each letter, so yesterday's outage
+    never gets blamed on today's."""
+    import oneshot_digest
+    oneshot_digest.record_check_outage('an old failure')
+    db = FakeDB(users={'a@x.com': {'id': 'u1'}})
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *a, **k: {'events': []})
+    monkeypatch.setattr(oneshot_digest, 'render_oneshot_html',
+                        lambda *a, **k: (_letter(_row('A real thing')),
+                                         't', 'Subject'))
+    monkeypatch.setattr(oneshot_digest, 'save_shadow_artifact',
+                        lambda *a, **k: '/tmp/x.html')
+    card = dress_rehearsal.rehearse_one(db, 'a@x.com', repair=False)
+    assert not card.get('check_outage')

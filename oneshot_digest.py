@@ -4194,7 +4194,34 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
         return flags
     except Exception as e:
         print(f'[oneshot] check call failed (fail-open): {e}')
+        record_check_outage(str(e))
         return []
+
+
+# A failed second reading is indistinguishable from a clean one: both
+# are an empty flag list. That is correct for sending (the letter should
+# still go) and terrible for knowing, and on 2026-08-26 it hid a real
+# outage — the Anthropic organisation was disabled, so nothing was
+# checked at all and the only evidence was one log line. The last
+# outage is kept in memory so the dress rehearsal can say
+# "nobody actually read this letter" out loud.
+_LAST_CHECK_OUTAGE = {}
+
+
+def record_check_outage(reason):
+    _LAST_CHECK_OUTAGE.clear()
+    _LAST_CHECK_OUTAGE['reason'] = (reason or '')[:300]
+    _LAST_CHECK_OUTAGE['at'] = datetime.now().isoformat(timespec='seconds')
+
+
+def clear_check_outage():
+    _LAST_CHECK_OUTAGE.clear()
+
+
+def last_check_outage():
+    """The most recent second-reader failure, or None. Plain reason text
+    so a report can quote it without a stack trace."""
+    return dict(_LAST_CHECK_OUTAGE) or None
 
 
 def check_verdict(flags):

@@ -225,6 +225,13 @@ def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS, repair=None):
         import oneshot_digest
         from letter_grader import grade_letter
 
+        # A second reading that failed looks exactly like a clean one, so
+        # clear the marker first and read it after: whatever is there
+        # belongs to THIS letter.
+        try:
+            oneshot_digest.clear_check_outage()
+        except Exception:
+            pass
         parsed = oneshot_digest.run_oneshot_digest(
             db, user['id'], days=days, persist=False,
             caller_prefix='oneshot_digest.rehearsal')
@@ -251,6 +258,12 @@ def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS, repair=None):
             'warns': graded['warns'],
             'findings': graded['findings'],
         })
+        try:
+            outage = oneshot_digest.last_check_outage()
+        except Exception:
+            outage = None
+        if outage:
+            out['check_outage'] = outage.get('reason', '')
 
         # Fix it now, so the real send an hour later reads clean rows.
         try:
@@ -305,7 +318,10 @@ def build_report(cards, today_label=''):
         [c for c in ran if c['fails']], key=lambda c: -c['fails'])
     clean = [c for c in ran if not c['fails']]
 
-    if broke:
+    if any(c.get('check_outage') for c in cards):
+        subject = ("Tomorrow's letters: nobody double-checked them "
+                   "(the helper is down)")
+    elif broke:
         subject = (f"Tomorrow's letters: {len(broke)} would not write"
                    f"{' · ' + str(len(dirty)) + ' need a look' if dirty else ''}")
     elif dirty:
@@ -328,6 +344,20 @@ def build_report(cards, today_label=''):
         lines.append('COULD NOT WRITE A LETTER')
         for c in broke:
             lines.append(f"  {_first_name(c['email'])}: {c['error']}")
+        lines.append('')
+
+    # A dead second reader is not a per-letter nit; it means nobody read
+    # any of these letters. It leads, above the individual findings.
+    outages = [c for c in cards if c.get('check_outage')]
+    if outages:
+        lines.append('NOBODY DOUBLE-CHECKED THESE LETTERS')
+        lines.append('  The helper that re-reads each letter could not '
+                     'run, so these were written and never checked.')
+        lines.append(f"  Reason: {outages[0]['check_outage'][:200]}")
+        lines.append(f"  Affected: "
+                     f"{', '.join(_first_name(c['email']) for c in outages)}")
+        lines.append('  The automatic checks below still ran — they need '
+                     'no AI at all.')
         lines.append('')
 
     if dirty:
@@ -425,7 +455,8 @@ def _render_html(text):
         stripped = line.strip()
         esc = _html.escape(line)
         if stripped in ('COULD NOT WRITE A LETTER', 'NEEDS A LOOK',
-                        'LOOKED FINE', 'SMALL STUFF'):
+                        'LOOKED FINE', 'SMALL STUFF',
+                        'NOBODY DOUBLE-CHECKED THESE LETTERS'):
             rendered.append(
                 f'<div style="font-weight:800;color:#1A1A1F;'
                 f'margin-top:16px;letter-spacing:0.4px;">{esc}</div>')
