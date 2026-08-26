@@ -31,6 +31,8 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import stored_clock
+
 # Keep the most recent N emails when the window is bigger than one call can
 # reasonably carry. ~120 emails x ~2500 chars of body is ~75k tokens of
 # input — comfortably inside the model's context, generous enough that a
@@ -1800,6 +1802,27 @@ def recover_published_school_days(parsed, children, today_iso):
         return parsed or {}
 
 
+def apply_shared_school_family_floor(parsed, children):
+    """A whole-school date at a school two or more of these kids attend must
+    not carry one kid's name.
+
+    2.0 skips the parser and returns before the pre-send sanity check, so the
+    two deterministic guards that own this question never ran here — only a
+    prompt sentence did, and on 2026-08-26 it lost: the founder's first day of
+    school came off a Pre-K email and shipped as Lucie's while both her kids
+    attend that school. Relabel only. Fail-open.
+    """
+    try:
+        from attribution_rules import apply_shared_school_floor
+        moved = apply_shared_school_floor(parsed, children)
+        if moved:
+            print('[oneshot] shared-school floor moved %s row(s) to Family'
+                  % moved)
+    except Exception as e:
+        print('[oneshot] shared-school floor skipped (non-fatal): %s' % e)
+    return parsed or {}
+
+
 def recover_unfinished_signups(parsed, emails, children):
     """Keep a trailing 'register if you have not' line the brief skipped.
 
@@ -2301,6 +2324,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
         parsed = recover_published_school_days(parsed, children, today_iso)
+        parsed = apply_shared_school_family_floor(parsed, children)
         parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
@@ -2673,7 +2697,16 @@ def build_remember_block(db, user_id, user_email, today_iso,
     except Exception as e:
         print(f'[oneshot] week-ahead read failed (non-fatal): {e}')
     if open_events:
-        lines.append('FUTURE STORED ITEMS (candidate facts — re-judge, do not copy blindly):')
+        # With the clock in the line below, say what it is for. Rule 2
+        # forbids inventing a time, and a stored clock is not an
+        # invention -- it was read out of this family's own email.
+        _stored_header = (
+            'FUTURE STORED ITEMS (candidate facts — re-judge, do not copy '
+            'blindly). A clock time in a line below came from her own '
+            'email: keep it in that row\'s "time". Never invent one:'
+            if stored_clock.enabled() else
+            'FUTURE STORED ITEMS (candidate facts — re-judge, do not copy blindly):')
+        lines.append(_stored_header)
         shown = 0
         for ev in open_events:
             title = (ev.get('title') or '').strip()
@@ -2683,7 +2716,13 @@ def build_remember_block(db, user_id, user_email, today_iso,
             if not _date_within_horizon(date, as_of, remember_horizon):
                 continue
             kid = (ev.get('child_name') or '').strip()
-            extra = ' '.join(x for x in (date, kid) if x)
+            # The clock this row already holds. Without it the writer
+            # sees a bare day, and a writer told never to invent a time
+            # correctly returns none -- which is how a 9:00am
+            # orientation shipped with no time on it for a week.
+            clock = (stored_clock.remember_clock_suffix(ev)
+                     if stored_clock.enabled() else '')
+            extra = ' '.join(x for x in (date, clock, kid) if x)
             lines.append(f'- {title}' + (f' ({extra})' if extra else ''))
             shown += 1
             if shown >= REMEMBER_OPEN_CAP:
@@ -3587,6 +3626,26 @@ def camp_week_stale_findings(parsed):
             })
             break
     return findings
+
+
+def camp_milestone_unevidenced_findings(parsed, children):
+    """A camp session-END row whose named camp appears nowhere on the row.
+
+    Alix 2026-08-26: "Ramapo Country Day Camp: last day" dated Fri Sep 4
+    with a + Calendar button. Ramapo ended Aug 21; Sep 4 was Future
+    Stars' final day, and the row's own source email named neither. The
+    org and the date came from two different places, so the date is not
+    a claim we can make. Undate, keep the row. Logic lives in
+    camp_milestone_evidence so the comparators stay shared. Off = no
+    findings; fail-open.
+    """
+    try:
+        import camp_milestone_evidence as _cme
+        return _cme.findings(
+            parsed, children, text_names_org, _is_store_floor)
+    except Exception as _cme_e:
+        print(f'[camp-milestone] skipped (non-fatal): {_cme_e}')
+        return []
 
 
 
@@ -4872,10 +4931,17 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
                 title, existing, children=children,
                 stored_child=kid, existing_children=existing_kids):
             continue
+        # This row is copied straight out of the store, so its clock is
+        # right here -- slicing the day off it (as this builder always
+        # did) threw away a time nothing downstream could get back.
+        _clock = (stored_clock.clock_for_row(row)
+                  if stored_clock.enabled() else '')
+        _stamped_day = f'{day} {_clock}' if (day and _clock) else day
         coming.append({
             'title': title,
-            'date': day,
-            'start_time': day,
+            'date': _stamped_day,
+            'time': stored_clock.spoken(_clock) if _clock else '',
+            'start_time': _stamped_day,
             'child': row.get('child_name') or row.get('child') or '',
             'child_name': row.get('child_name') or row.get('child') or '',
             'location': (row.get('location') or '').strip(),
@@ -5457,6 +5523,68 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None):
     return parsed
 
 
+def attach_clock_from_store(parsed, open_events=None):
+    """Give a dated row back the clock its own stored row already holds.
+
+    Same shape as attach_source_from_store above, and for the same
+    reason: once the source email ages out of the two-day window the
+    model can only see the event as a MEMORY line, so it restates the
+    day and leaves `time` empty (correctly -- it is told never to
+    invent one). The stored row still carries the clock the first
+    extraction read out of that email. Copy it back.
+
+    Match is title + same day, the same pair attach_source_from_store
+    trusts to move a gmail_id. Never overwrites a clock the model did
+    state, never touches an all-day row, and never fills from a stored
+    row that has no clock -- an untimed event stays untimed.
+    """
+    if not stored_clock.enabled():
+        return parsed
+    parsed = parsed or {}
+    filled = 0
+
+    def _lend(item):
+        nonlocal filled
+        if not isinstance(item, dict):
+            return
+        if stored_clock.row_is_all_day(item) or stored_clock.row_has_clock(item):
+            return
+        day = _normalize_date(item.get('date'))
+        if not day:
+            return
+        title = _item_title(item, 'event')
+        if not title:
+            return
+        for row in open_events or []:
+            if not isinstance(row, dict):
+                continue
+            rt = (row.get('title') or '').strip()
+            if not rt or not _titles_match(title, rt):
+                continue
+            rd = _normalize_date(
+                str(row.get('start_time') or row.get('date') or '')[:10])
+            if not rd or rd != day:
+                continue
+            hhmm = stored_clock.clock_for_row(row)
+            if not hhmm:
+                continue
+            item['time'] = stored_clock.spoken(hhmm)
+            item['date'] = f'{day} {hhmm}'
+            filled += 1
+            print(f'[stored-clock] restored {item["time"]} on '
+                  f'{title[:70]!r} ({day})')
+            return
+
+    for e in parsed.get('events') or []:
+        _lend(e)
+    # Coming Up rows the store seeded render through the same event row.
+    for e in parsed.get('coming_up') or []:
+        _lend(e)
+    if filled:
+        print(f'[stored-clock] filled={filled}')
+    return parsed
+
+
 def _hides_only(flags):
     """Flags whose action actually REMOVES the row.
 
@@ -6034,6 +6162,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         try:
             _detected = weekday_mismatch_findings(parsed, today_iso)
             _detected += camp_week_stale_findings(parsed)
+            _detected += camp_milestone_unevidenced_findings(parsed, children)
             _detected += titled_date_stale_findings(parsed)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(
@@ -6139,6 +6268,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     if not _row_is_hidden(a, 'action', hide_flags)]
             parsed = _stub_render_urls(parsed)
 
+        # Last stop before the renderer, so it also covers rows the
+        # post-check conserve passes just copied in. A dated row whose
+        # source email has aged out of the window gets back the clock
+        # its own stored row still holds. Never invents one.
+        parsed = attach_clock_from_store(parsed, open_events)
         # After persist so conserved rows keep their stored IDs (a title
         # rewrite before add_action_item would miss Stage-1 dedup and mint
         # a second to-do). The briefing HTML reads this mutated parsed.

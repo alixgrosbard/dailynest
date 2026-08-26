@@ -43229,6 +43229,27 @@ _KNOWN_FLAGS = (
     #     rehearsal are the only quality surfaces and the nightly
     #     spot-check is deleted, or keep as a never-run kill switch.
     ('DRESS_REHEARSAL_ENABLED', 'bool', None),
+    #   STORED_CLOCK_RESTORE — keep a stated start time on a row after
+    #     its email leaves the window (stored_clock.py, 2026-08-26).
+    #     Founder on her own briefing: "these events should really have
+    #     times. they are very clearly labeled in the emails." Her Sep 9
+    #     Pre-K orientation shipped with no time; the email says 9:00am.
+    #     2.0 reads a two-day window, so a row three weeks out is only
+    #     visible to the writer as a MEMORY line — and that line was
+    #     built day-only, so the clock the first extraction saved was
+    #     never shown back. Told never to invent a time, the model
+    #     rightly returned none. ON: the memory line carries the stored
+    #     clock, and a deterministic pass copies that clock back onto a
+    #     dated row the writer returned without one (title + same day,
+    #     the pair attach_source_from_store already trusts). Never
+    #     invents: the only clock printed is one already saved on that
+    #     same event, read out of the family's own email. All-day rows
+    #     and rows with no stored clock stay untimed. Default OFF,
+    #     byte-identical. SUNSET: retire (make unconditional, delete the
+    #     flag) once ON two clean weeks with times on dated rows and no
+    #     report of a WRONG time — a wrong clock would mean the stored
+    #     value is untrustworthy, not that the flag is.
+    ('STORED_CLOCK_RESTORE', 'bool', None),
     #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
     #     The writer's vendor is never the checker's: a model that grades
     #     its own letter hid real kid rows. Grok writes; ChatGPT reads it
@@ -43241,6 +43262,21 @@ _KNOWN_FLAGS = (
     #     and the losing branch is deleted, or keep as the vendor switch
     #     for the next time an account goes dark.
     ('CHECK_VENDOR', 'enum', None),
+    #   ONESHOT_CAMP_MILESTONE_EVIDENCE — a camp's last day is only a
+    #     date when an email says so (2026-08-26). Alix's letter carried
+    #     "Ramapo Country Day Camp: last day" on Fri Sep 4 with a
+    #     + Calendar button. Ramapo ended Aug 21; Sep 4 was Future Stars'
+    #     final day, and the row's own source email named neither camp.
+    #     On a session-end row the org and the date are one claim, so a
+    #     camp the row cannot evidence means a day we must not state.
+    #     ON: keep the row, drop the date (undate, the same action as a
+    #     stale camp week). Only camps the parent TYPED, only session
+    #     ENDS ("last day to register" keeps its date), never a school's
+    #     last day of school, and a row with no provenance at all is
+    #     left alone and logged. Default OFF = byte-identical. SUNSET:
+    #     retire (make unconditional, delete the flag) once ON two clean
+    #     weeks with no correct camp last-day row losing its date.
+    ('ONESHOT_CAMP_MILESTONE_EVIDENCE', 'bool', None),
     #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
     #     found (letter_repair.py, 2026-08-26), so a bad row does not
     #     persist into the next letter. Recoverable hides only: a
