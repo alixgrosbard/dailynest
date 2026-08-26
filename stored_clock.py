@@ -25,12 +25,32 @@ So the clock is not lost in the database and not lost in the
 renderer. It is lost in the one place the writer looks.
 
 Two halves, both flagged together:
-  1. the memory line carries the stored clock, so the writer can
-     restate it (`remember_clock_suffix`);
+  1. the memory line carries the stored clock, so a row whose email
+     has aged out can still be restated (`remember_clock_suffix`);
   2. a deterministic pass copies the stored clock back onto a row the
      writer returned without one (`clock_for_row` + the matcher in
      oneshot_digest.attach_clock_from_store), so a row is right even
      when the model skips the hint.
+
+Not the prompt. The obvious other suspect was that the writer is
+never told to carry a stated clock -- the only mention of a time in
+the whole prompt is the schema's `"time": "e.g. 3:30 PM or ''"`, and
+`or ''` reads as optional. Benched on her real 2026-08-11 window (58
+emails, the real picnic and camp-barbecue bodies, gpt-4o, temp 0):
+the writer already returns 5:00 PM and 4:30 PM without being asked,
+6 runs out of 6. Adding a rule that insisted on it made things WORSE
+-- 2 of 3 runs dropped the picnic row altogether -- so the rule was
+taken back out. A 60-rule prompt does not get a 61st on a hunch.
+
+Which leaves the picnic itself unfixed, and names its real cause: her
+Sep 8 row is titled "Link Family Program picnic", a merge of the
+picnic email with a Link-Family pairing email sent 3.5 hours earlier
+that has no date and no clock. Rule 6 tells the writer to merge that
+exact pair ("Welcome Picnic + Link Family picnic"). The merge kept the
+pairing email's wording and the picnic's date, and dropped the
+picnic's time. A merge that loses a stated fact is its own defect,
+upstream of anything here, and no stored clock can give back a clock
+that was never stored.
 
 This never invents a time. The only clock it will ever print is one
 already saved on that same event, which got there by being read out

@@ -403,3 +403,39 @@ def test_the_source_email_really_did_state_the_time():
     assert '9:00am' in ORIENT_EMAIL
     assert '9:30am' in ORIENT_EMAIL
     assert stored_clock.clock_hhmm('9:00am') == '09:00'
+
+
+# ---------------------------------------------- the prompt does not move
+#
+# The obvious other suspect was that the writer is never told to carry a
+# stated clock. Benched on her real 2026-08-11 window (58 emails, the
+# real picnic body, gpt-4o at temp 0) it already returns 5:00 PM without
+# being asked, 6 runs of 6 — and a rule insisting on it dropped the
+# picnic row entirely in 2 of 3 runs. So this fix is store-side only,
+# and this test is what stops a later session "helpfully" adding the
+# rule back without re-running that bench.
+
+def _prompt():
+    return oneshot_digest.build_oneshot_prompt(
+        {'email': 'alixgrosbard@gmail.com', 'first_name': 'Alix'},
+        [{'name': 'Lucie', 'grade': 'Pre-K'}],
+        [{'subject': 'Incoming Family Welcome Picnic - September 8th!',
+          'sender': 'ecwelcomecommittee@gmail.com',
+          'body': 'a casual back-to-school meet-up on Tuesday, September '
+                  '8th from 5:00\u20136:30pm at Sheeps Meadow.',
+          'gmail_id': '19ff1a20190e76ea'}],
+        '2026-08-26')
+
+
+def test_the_flag_does_not_touch_the_writer_prompt():
+    with _FlagOff():
+        off = _prompt()
+    with _FlagOn():
+        on = _prompt()
+    assert off == on, (
+        'STORED_CLOCK_RESTORE is store-side. A prompt rule telling the '
+        'writer to state times was benched on her real inbox and made '
+        'the picnic row disappear; do not add one back without redoing '
+        'that bench.')
+    # The field was never missing, which is why asking harder did not help.
+    assert '"time": "e.g. 3:30 PM or \'\'"' in off
