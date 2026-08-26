@@ -9,6 +9,47 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi",
+        "title": "Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours)",
+        "date": "2026-08-26",
+        "meta_description": "Working headline: The Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours, Which We Put First) Every August, a new crop of...",
+        "content": """
+<p><strong>Working headline:</strong> The Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours, Which We Put First) Every August, a new crop of "best family organizer" lists shows up, usually written by whichever app is ranking itself first. We're not going to pretend to be different. DailyNest is ours, so it's first on this list. Everything after it is still reviewed straight, real prices, real limitations, including a look at where DailyNest itself doesn't try to be everything.</p>
+
+<h3>DailyNest (dailynest.io) — $[X]/month</h3>
+
+<p>Reads the inbox and sorts every email by what’s coming up soonest and by kid. So a parent running three kids through three schools gets one briefing organized the way her actual week is organized, not one shared stream she still has to untangle herself. The honest limitation: it does one job. No meal planning, no chore charts, no wall display. Just the school, camp, and activity email, triaged by kid, every morning. It has a text feature, so you can text it something on the go or screenshot the WhatsApp conversation and text it to DailyNest and the dates will be in the Digest.</p>
+
+<h3>Skylight Calendar 2 (skylight.frame.io) — hardware from roughly $380, plus a paid Magic Import subscription</h3>
+
+<p>[Verify hardware price directly on Skylight's site before publish; figure sourced from a competitor's comparison, not checked firsthand.] A physical wall display, and the best-looking option here by a wide margin. Automation is a subscription feature layered on top of hardware you have to buy first, and it still relies on you forwarding the emails that matter.</p>
+
+<h3>Sense (getsense.ai) — free tier, Premium at $59.99/year</h3>
+
+<p>The most aggressive player in the category on SEO, and the most complete free tier. Forward a school email and it lands on a shared family calendar automatically, plus meal planning and a kid rewards system. Everything lands on one calendar for the whole household. If you're trying to find out which of your three kids has the field trip Thursday, you're still the one doing the sorting.</p>
+
+<h3>Kinmory (kinmory.ai) — free tier, $6.99/month, $16.99/month</h3>
+
+<p>The newest entrant, built by a Hangzhou-based team. Sells automated "Email AI Listening" as a paid upgrade, while its own blog content pitches typing updates in by hand, or photographing a flyer, as the more responsible choice. Worth knowing which pitch you're getting before you pick a tier.</p>
+
+<h3>Ohai (ohai.ai) — free tier, Premium from $9.99/month</h3>
+
+<p>A text-first AI assistant, not an app you open. Backed by Care.com's founder, with a school-calendar database covering more than 67,000 US schools. Built for people who'd rather text an assistant than tap through screens. Doesn't organize by child; it's one running conversation for the whole household.</p>
+
+<h3>Cozi (cozi.com) — free with ads, Cozi Gold at $39/year</h3>
+
+<p>The app most families already have. Cozi Gold removes the ads and adds a month view and birthday tracker. It does not read, sort, or automate anything from your inbox. You are still the one opening every school email and typing the event in yourself.</p>
+
+<h3>Nori (heynori.com) — hardware, launch pricing advertised as $110 off</h3>
+
+<p>[Verify current price before publish.] Another smart display, this one voice-controlled, with pay-per-use AI after a trial. It does not read or process school email at all. Closer to a family whiteboard with a voice assistant bolted on than an inbox solution.</p>
+
+<h3>Fambot (fambot.com) — free while in beta, price unannounced</h3>
+
+<p>Gmail and Google Calendar based, turns school email into a daily plan sent by text. Every ad it runs leads with "free while in beta," and its own FAQ doesn't say what happens to the price once beta ends. Worth trying now if you don't mind a number that isn't set yet. None of these apps are wrong to use. Most of them are solving a real version of the same problem. The honest difference is whether the app treats your family as one undifferentiated inbox, or as the specific kids whose names are actually on the emails, which is why DailyNest is at the top of this list and not an afterthought at the bottom of it. <strong>CTA (placeholder, confirm before publish):</strong> Try DailyNest free for [X] days. No screenshots, no forwarding, sorted by kid from the first briefing. [Verify before publish: DailyNest's actual price and trial terms, Skylight and Nori hardware prices against their own current sites, and reconfirm none of the seven competitor prices above have changed since Aug 4.]</p>
+""",
+    },
+    {
         "slug": "milo-shut-down",
         "title": "Milo shut down",
         "date": "2026-08-25",
