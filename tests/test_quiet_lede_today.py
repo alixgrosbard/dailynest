@@ -106,6 +106,45 @@ def test_lists_have_today_items_coming_up_tonight():
         coming_up=[OPEN_HOUSE], today_str='2026-08-24')
 
 
+def test_lists_have_today_items_survives_malformed_rows():
+    """A row that is not a dict must be SKIPPED, never raised on.
+
+    This veto runs inside the narrative renderer. An AttributeError here
+    does not just lose the veto -- it takes the whole morning send down for
+    that household. The guards exist; this pins them, because nothing else
+    in the suite would notice if they were refactored away.
+    """
+    for kwargs in (
+            {'actions': [42]},
+            {'this_week': ['junk']},
+            {'coming_up': [None]},
+            {'schedule_changes': [42]},
+            {'parsed_data': {'action_items': [42]}},
+            {'parsed_data': {'events': [None]}},
+            {'parsed_data': {'coming_up': ['junk']}},
+            {'parsed_data': {'schedule_changes': [42]}},
+            {'parsed_data': 'not-a-dict'},
+    ):
+        assert _lists_have_today_items(today_str='2026-08-15', **kwargs) \
+            is False, kwargs
+
+
+def test_a_readable_today_row_beside_junk_still_vetoes():
+    """Skipping garbage must not skip the real row sitting next to it."""
+    assert _lists_have_today_items(
+        actions=[42, BETTY_CANCEL], today_str='2026-08-15')
+    assert _lists_have_today_items(
+        parsed_data={'events': ['junk', {'title': 'Soccer',
+                                         'date': '2026-08-15'}]},
+        today_str='2026-08-15')
+
+
+def test_malformed_row_does_not_crash_the_narrative_render():
+    """The end-to-end shape: one bad row, the letter still gets written."""
+    out = _narr(_sender(), BETTY_LEDE, actions=[42, BETTY_CANCEL])
+    assert isinstance(out, str)
+
+
 def test_betty_quiet_lede_cut_over_today_action():
     text = _narr(_sender(), BETTY_LEDE, actions=[BETTY_CANCEL])
     low = text.lower()
