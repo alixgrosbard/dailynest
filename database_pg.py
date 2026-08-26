@@ -7165,6 +7165,76 @@ class PostgresDatabase:
             print(f"[finding-fingerprint] history read skipped: {e}")
             return {}
 
+    # -- Coverage acknowledgements (2026-08-26) --
+
+    COVERAGE_ACK_TTL_DAYS = 120
+
+    def record_coverage_ack(self, user_email: str, kid_name: str,
+                            activity: str, reason: str = None,
+                            days_checked: int = None) -> bool:
+        """Stamp "we looked in the inbox and there is nothing about this".
+        Fail-soft. SQLite twin: database.Database.record_coverage_ack."""
+        try:
+            from digest_qa_checks import coverage_ack_key
+            key = coverage_ack_key(user_email, kid_name, activity)
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] key build skipped: {e}")
+            return False
+        if not key:
+            return False
+        try:
+            detail = json.dumps({
+                'key': key,
+                'kid': (kid_name or '')[:120],
+                'activity': (activity or '')[:200],
+                'reason': (reason or '')[:300],
+                'days_checked': int(days_checked or 0),
+            }, default=str, separators=(',', ':'))[:2000]
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_email, kind, detail, severity) "
+                    "VALUES (%s, 'coverage_ack', %s, 'info')",
+                    (user_email, detail))
+            return True
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] record skipped: {e}")
+            return False
+
+    def get_coverage_acks(self, lookback_days: int = None) -> Dict:
+        """{coverage_ack_key: {'acked_on','reason'}} inside the TTL.
+        Read-only; fail-soft to {}."""
+        days = int(lookback_days or self.COVERAGE_ACK_TTL_DAYS)
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT detail, created_at::date AS d "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'coverage_ack' "
+                    "AND created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval",
+                    (f'-{days} days',))
+                rows = cursor.fetchall()
+            out = {}
+            for detail, d in rows:
+                try:
+                    payload = json.loads(detail or '') or {}
+                except (ValueError, TypeError):
+                    continue
+                key = (payload.get('key') or '').strip()
+                if not key:
+                    continue
+                prev = out.get(key)
+                if prev and str(prev.get('acked_on') or '') >= str(d or ''):
+                    continue
+                out[key] = {'acked_on': str(d) if d else '',
+                            'reason': payload.get('reason') or ''}
+            return out
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] read skipped: {e}")
+            return {}
+
     def finding_fix_signals_since(self, lookback_days: int = 45) -> List[Dict]:
         """Return positive 'this got worked on' signals per user in the
         window. Read-only; fail-soft to [].

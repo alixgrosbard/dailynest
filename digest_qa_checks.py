@@ -373,6 +373,35 @@ def _event_haystack_tokens(event):
     return {t for t in raw if len(t) >= 3 and t not in _CAMP_STOPWORDS}
 
 
+def coverage_ack_key(user_email, kid_name, activity):
+    """The one identity for "we already answered this coverage question".
+
+    Shared by the check that suppresses a finding, the sweep that records the
+    answer, and the DB accessor that stores it — a key derived independently in
+    three places would drift and the suppression would silently stop matching.
+    Lowercased, whitespace-collapsed, pipe-joined. Empty when any part is blank
+    (an un-keyable finding is never suppressed).
+    """
+    parts = []
+    for raw in (user_email, kid_name, activity):
+        s = re.sub(r'\s+', ' ', str(raw or '')).strip().lower()
+        if not s:
+            return ''
+        parts.append(s)
+    return '|'.join(parts)
+
+
+def activity_is_camp_shaped(activity):
+    """Does this typed activity name read like a camp?
+
+    The coverage check filters candidate events down to camp-SHAPED ones, which
+    is right for "Camp Ramapo" and structurally wrong for "Milton Eagles
+    Football": a football event carries no camp word, so no ingested row can
+    ever match it and the gap can never close. This tells the two apart.
+    """
+    return bool(re.search(r'\bcamp(?:er)?s?\b', str(activity or ''), re.I))
+
+
 def _captured_mail_tokens(captured_camp_mail):
     """Distinctive tokens present in the sender/subject of camp-tier CAPTURED
     mail. Used to tell 'no mail at all' from 'mail captured, nothing extracted'
@@ -387,7 +416,8 @@ def _captured_mail_tokens(captured_camp_mail):
 
 
 def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=None,
-                        captured_camp_mail=None):
+                        captured_camp_mail=None, acked=None,
+                        activity_match_fix=False):
     """Coverage check: for every kid with a camp on file, did we ingest
     anything about that camp?
 
@@ -411,14 +441,39 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
     Kids with no camp on file are counted by count_kids_without_camp(), not
     flagged per-kid here. Bias: when unsure, flag missing — a false "covered"
     would defeat the point.
+
+    `acked` — keys (coverage_ack_key) whose coverage question has already been
+    answered "there is nothing in the inbox to find". A finding with no
+    resolution path repeats until someone deletes the parent's data, which is
+    why eight of these ran for a fortnight; an answered question is dropped
+    here, at source, rather than filtered downstream.
+
+    `activity_match_fix` — COVERAGE_ACTIVITY_MATCH_FIX. Two corrections, both
+    scoped to a typed activity that is not camp-shaped:
+      * candidates are the whole ingested list, not just camp-shaped rows.
+        Filtering to camp shape is the guard that stops an unrelated event
+        covering a camp it shares a word with, and for "Rockets Baseball" it
+        instead guarantees no row can EVER match, so the gap cannot close by
+        any amount of correct behaviour. Distinctive-token overlap is already
+        the guard doing that work.
+      * the message stops claiming no mail arrived. Nothing here reads the
+        inbox — it reads extracted rows — so "no emails have come through" is
+        an overclaim, and it is the sentence that made eight alerts unactionable.
+    OFF, both arms are skipped and every message is byte-identical.
     """
     findings = []
-    events = [e for e in (ingested_events or [])
-              if is_camp_candidate_event(e, camp_sender_domains)]
+    acked = acked or set()
+    camp_events = [e for e in (ingested_events or [])
+                   if is_camp_candidate_event(e, camp_sender_domains)]
     # Pre-compute each event's tokens + which kid it's attributed to.
     event_tokens = [(_event_haystack_tokens(e),
                      (e.get("kid_name") or e.get("child") or "").strip())
-                    for e in events]
+                    for e in camp_events]
+    all_event_tokens = event_tokens
+    if activity_match_fix:
+        all_event_tokens = [(_event_haystack_tokens(e),
+                             (e.get("kid_name") or e.get("child") or "").strip())
+                            for e in (ingested_events or [])]
     captured_tokens = _captured_mail_tokens(captured_camp_mail)
 
     for c in (children or []):
@@ -434,9 +489,16 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
             continue
 
         for camp in camps:
+            if coverage_ack_key(user, name, camp) in acked:
+                continue
             wanted = _camp_tokens(camp)
             covered = False
-            for toks, kid in event_tokens:
+            candidates = event_tokens
+            non_camp_activity = (activity_match_fix
+                                 and not activity_is_camp_shaped(camp))
+            if non_camp_activity:
+                candidates = all_event_tokens
+            for toks, kid in candidates:
                 kid_l = kid.lower()
                 # An event claimed by a DIFFERENT registered kid doesn't cover
                 # this one — that's the multi-kid camp bug (both kids on one
@@ -464,6 +526,18 @@ def check_camp_coverage(children, ingested_events, user="", camp_sender_domains=
                                  "receiving them, but none of its dates made it into the "
                                  "digest — we're reading the mail but not pulling the dates "
                                  "out."),
+                        user=user,
+                        bucket="known",
+                        can_pre_send=False,
+                    ))
+                elif non_camp_activity:
+                    findings.append(Finding(
+                        check_id="camp_coverage_missing",
+                        layer="coverage",
+                        severity="high",
+                        message=(f"{name} does \"{camp}\", and nothing about it has "
+                                 "reached a briefing yet — either we are missing that "
+                                 "provider's mail, or there is none to find."),
                         user=user,
                         bucket="known",
                         can_pre_send=False,

@@ -14384,8 +14384,10 @@ class Database:
         retry_count + parent_job_id are set by the watchdog auto-retry
         path (expire_stale_digest_jobs) when re-spawning an orphaned
         job that was killed mid-flight by a deploy. retry_count caps
-        retry loops so a chronically failing job doesn't retry forever
-        (current cap: retry once, then mark failed + alert).
+        retry loops so a chronically failing job doesn't retry forever.
+        How many is digest_recovery.should_retry_orphan's answer, not a
+        constant here: one with DIGEST_RETRY_LADDER off, up to
+        DIGEST_MAX_ORPHAN_RETRIES with it on.
         """
         job_id = str(uuid.uuid4())
         with self._connection() as conn:
@@ -20275,6 +20277,86 @@ class Database:
             return out
         except Exception as e:                       # noqa: BLE001 — fail-soft
             print(f"[qa-repair] repairs read skipped: {e}")
+            return {}
+
+    # -- Coverage acknowledgements (2026-08-26) --
+    # The camp/activity coverage check reads EXTRACTED rows, so when a parent
+    # types an activity we will never see mail for ("tennis", "Kappa Delta"),
+    # the finding is true forever and repeats every morning. Eight of them ran
+    # 9-15 days. An acknowledgement is the missing answer: someone looked in
+    # the inbox, there was nothing there, and the question is settled for a
+    # season. It never touches children.camp — the kid really does the thing.
+    # Lives in digest_quality_events (kind='coverage_ack'); no new table.
+
+    COVERAGE_ACK_TTL_DAYS = 120
+
+    def record_coverage_ack(self, user_email: str, kid_name: str,
+                            activity: str, reason: str = None,
+                            days_checked: int = None) -> bool:
+        """Stamp "we looked in the inbox and there is nothing about this".
+        Fail-soft: an append-only note must never block the sweep."""
+        try:
+            from digest_qa_checks import coverage_ack_key
+            key = coverage_ack_key(user_email, kid_name, activity)
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] key build skipped: {e}")
+            return False
+        if not key:
+            return False
+        try:
+            import json as _json
+            detail = _json.dumps({
+                'key': key,
+                'kid': (kid_name or '')[:120],
+                'activity': (activity or '')[:200],
+                'reason': (reason or '')[:300],
+                'days_checked': int(days_checked or 0),
+            }, default=str, separators=(',', ':'))[:2000]
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_email, kind, detail, severity) "
+                    "VALUES (?, 'coverage_ack', ?, 'info')",
+                    (user_email, detail))
+                conn.commit()
+            return True
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] record skipped: {e}")
+            return False
+
+    def get_coverage_acks(self, lookback_days: int = None) -> Dict:
+        """{coverage_ack_key: {'acked_on','reason'}} inside the TTL.
+
+        A TTL, not forever: a family that signs up for a real provider next
+        season must be able to trip the alert again, so an unanswered question
+        comes back rather than being permanently silenced. Read-only;
+        fail-soft to {}."""
+        days = int(lookback_days or self.COVERAGE_ACK_TTL_DAYS)
+        try:
+            import json as _json
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT detail, date(created_at) AS d "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'coverage_ack' "
+                    "AND created_at >= datetime('now', ?)",
+                    (f'-{days} days',)).fetchall()
+            out = {}
+            for detail, d in rows:
+                try:
+                    payload = _json.loads(detail or '') or {}
+                except (ValueError, TypeError):
+                    continue
+                key = (payload.get('key') or '').strip()
+                if not key:
+                    continue
+                prev = out.get(key)
+                if prev and str(prev.get('acked_on') or '') >= str(d or ''):
+                    continue
+                out[key] = {'acked_on': d, 'reason': payload.get('reason') or ''}
+            return out
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] read skipped: {e}")
             return {}
 
     def finding_fix_signals_since(self, lookback_days: int = 45) -> List[Dict]:
