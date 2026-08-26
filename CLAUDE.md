@@ -91,6 +91,7 @@ Open `static/brand/BRAND.md` first, then ask the user. Don't guess.
 | `drip_emails.py` + `drip_scheduler.py` | 4-email trial nurture sequence + co-parent / customization nudges. **Editable copy mirrored in the `Email drips` Notion database** (data source `4cb17bc4-08a7-4195-9422-66e2db625b30`). Alix flips a row's Sync Status to `Edited - needs sync` → asks Claude "sync the email drips" → Claude reads Notion, updates string literals here, pushes. Notion is editorial surface only; sends still use these files. |
 | `billing.py` | Stripe checkout, subscription status, webhook handler. |
 | `referral_codes.py` | Deterministic, HMAC-signed per-user referral codes for the `/r/<code>` link (no schema change, no backfill: the code round-trips back to the user_id). Also owns `REFERRAL_FLOW_ENABLED`, the kill switch for that flow. Separate from the older session-based `?ref=` mechanism used by the Mother's Day referral email, which is unaffected by this flag. |
+| `partner_deals.py` | Named partner invite links (not the fleet referral program). `/r/lindsay` is live without flipping `REFERRAL_FLOW_ENABLED`. Lindsay Britt 2026-08-26: she gets a free month per new signup; they get 30+30 trial days and 20% off annual (or the cheaper public promo if one is on). SUNSET: delete her row in `PARTNERS` when the deal ends. |
 | `auth.py` | Google OAuth flow. |
 | `token_manager.py` | Encrypts + refreshes per-user OAuth tokens. |
 | `blog_posts.py` | Blog content as Python list (no CMS). |

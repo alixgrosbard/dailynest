@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from database import Database
 import referral_codes
 import meta_capi
+import partner_deals
 
 
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
@@ -67,7 +68,8 @@ def card_free_trial_enabled() -> bool:
 
 
 def trial_days_for_cohort(cohort) -> int:
-    """Single source of truth for trial length. 30 days for everyone.
+    """Single source of truth for trial length. 30 days for everyone,
+    plus any extra days a named partner deal adds (Lindsay: +30).
 
     Every place that states or grants a trial length must call this so the
     number can never drift between the Stripe grant (billing), the
@@ -79,8 +81,10 @@ def trial_days_for_cohort(cohort) -> int:
     Static marketing pages cannot call a Python function, so they carry the
     literal. tests/test_trial_length_consistency.py asserts none of them says
     14 while this returns 30, which is the same drift guard by another means.
+    Partner extra days live in partner_deals so this file does not grow a
+    second cohort list.
     """
-    return TRIAL_DAYS
+    return TRIAL_DAYS + partner_deals.extra_trial_days(cohort)
 
 
 # ---------------------------------------------------------------------------
@@ -391,8 +395,16 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     # inputs _resolve_price_id used, so the coupon can never apply to a
     # price other than the one just resolved.
     _promo_coupon_id = None
-    if back_to_school_promo_active():
-        _promo_cadence = 'monthly' if (plan == 'monthly' or cadence == 'monthly') else 'annual'
+    _promo_cadence = 'monthly' if (plan == 'monthly' or cadence == 'monthly') else 'annual'
+    # Named partner invite (Lindsay): 20% off, unless the public
+    # back-to-school price is cheaper — that compare lives in
+    # partner_deals.checkout_coupon_id and returns None to fall through.
+    try:
+        _promo_coupon_id = partner_deals.checkout_coupon_id(cohort, _promo_cadence)
+    except Exception as e:                            # noqa: BLE001
+        print(f"[partner-deal] coupon lookup failed, falling through: {e}")
+        _promo_coupon_id = None
+    if _promo_coupon_id is None and back_to_school_promo_active():
         try:
             _promo_coupon_id = ensure_back_to_school_coupon(_promo_cadence)
         except Exception as e:                        # noqa: BLE001
