@@ -287,7 +287,13 @@ def has_letter_today(db, user, now):
 
 
 def attempts_today(db, user, now):
-    """How many recovery jobs we already spent on this family today."""
+    """How many recovery jobs we already spent on this family today.
+
+    Raw SQL because there is one caller and no reason for a database.py
+    method. SQLite placeholders, which is the live backend; on the dark
+    Postgres twin this raises and the except below fails CLOSED (the cap,
+    so no recovery), which is the right way round.
+    """
     since = local_day_start_utc(user, now)
     try:
         with db._connection() as conn:
@@ -328,7 +334,6 @@ def _intentionally_quiet(db, user):
     except Exception:
         pass
     try:
-        import pytz
         today = datetime.now(_tz(user)).strftime('%Y-%m-%d')
         if db.is_paused(user['id'], today_iso=today):
             return 'vacation pause'
