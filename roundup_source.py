@@ -469,42 +469,25 @@ def source_names_row(source_text, title):
     return bool(want & _significant_tokens(source_text))
 
 
-def _corroborating_email(row_date, title, emails, roundup_ids):
-    """An ORIGINAL email in the window that states this exact date and
-    names the row's own distinctive words, or None.
-
-    Explicit dates only: a proximity or weekday guess is what put the
-    wrong Friday on the row in the first place, so it may not be what
-    rescues it. `date_provenance.states_date_explicitly` is the shared
-    comparator — no second date matcher lives here.
-    """
-    try:
-        import date_provenance as dp
-        from oneshot_digest import _significant_tokens
-    except Exception:
-        return None
-    want = _significant_tokens(title)
-    if not want:
-        return None
-    need = min(MIN_CORROBORATING_TOKENS, len(want))
-    for em in emails or []:
-        if not isinstance(em, dict):
-            continue
-        gid = str(em.get('gmail_id') or em.get('id') or '').strip()
-        if gid and gid in roundup_ids:
-            continue
-        text = _text_of(em)
-        if not text:
-            continue
-        if len(want & _significant_tokens(text)) < need:
-            continue
-        if dp.states_date_explicitly(row_date, text):
-            return gid or (em.get('subject') or '')
-    return None
-
-
-def findings(parsed, emails, is_store_floor, self_email=''):
+def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
+             gmail=None, hydrate=None):
     """Undate findings in the shape the 2.0 detector registry expects.
+
+    TWO CLASSES, AND ONLY ONE OF THEM CAN EVER LOSE A DATE.
+
+    `unnamed_in_source` — the round-up is the only cited source AND it
+    does not name the row's subject anywhere in its body. This is the
+    Ramapo case: the brief mentions Ramapo zero times, so even the one
+    source we have never says the thing exists on that day. This class
+    is eligible, and still only loses its date after an exhaustive
+    search of the whole mailbox comes back empty.
+
+    the remainder — the round-up does name the thing, but no independent
+    email confirms the day. Real thing, unverifiable date. This class
+    KEEPS its date and is only counted (founder call, 2026-08-26: do not
+    strip this on this ship; if the shadow counts later show the
+    remainder is mostly wrong, revisit with evidence). It is structural,
+    not a threshold: a named row never reaches the append.
 
     OFF still SCANS and logs one `[roundup-source] SHADOW` line naming
     the counts and the titles, then returns nothing. The rendered
@@ -529,10 +512,10 @@ def findings(parsed, emails, is_store_floor, self_email=''):
     except Exception:
         index = {}
 
-    out = []
-    candidates = 0
-    corroborated = 0
-    unnamed = 0
+    # Pass 1: every dated row whose only cited source is a round-up,
+    # split by whether that round-up names it. No searching yet — the
+    # search costs Gmail calls and only the unnamed class needs one.
+    cands = []
     for kind, key, title_key, date_key in (
             ('event', 'events', 'title', 'date'),
             ('action', 'action_items', 'task', 'deadline')):
@@ -545,50 +528,87 @@ def findings(parsed, emails, is_store_floor, self_email=''):
             gid = cited_source_id(row)
             if not gid or gid not in roundup_ids:
                 continue
-            candidates += 1
             title = (row.get(title_key) or '').strip()
-            src = _corroborating_email(row_date, title, emails, roundup_ids)
-            if src:
-                corroborated += 1
-                print('[roundup-source] date kept, an original email states '
-                      f'it: {title[:60]!r} ({row_date}, src {src!r})')
-                continue
-            named = source_names_row(index.get(gid) or '', title)
-            if not named:
-                unnamed += 1
-            out.append({
-                'kind': kind,
-                'idx': idx,
-                'title': title,
-                'cls': 'roundup_source_not_evidence',
-                'action': 'undate',
-                'severity': 'fixable',
-                'reason': ("this date comes from another app's daily "
-                           'round-up of your mail, and no email states it'
-                           if named else
-                           "this date comes from another app's daily "
-                           'round-up of your mail, which never mentions '
-                           'this, and no email states it'),
-                'keep': None,
-                'source_named_row': named,
+            cands.append({
+                'kind': kind, 'idx': idx, 'title': title, 'date': row_date,
+                'named': source_names_row(index.get(gid) or '', title),
             })
-    # `unnamed` is the read that decides the flip. A round-up-cited row
-    # the round-up never mentions is the fabricated class (Ramapo). One
-    # it does mention, with no original stating the day, is the weaker
-    # class: real thing, unverifiable date. If a morning comes back with
-    # a big named count and those rows look right, narrow to unnamed
-    # before flipping rather than flipping and undating real days.
+
+    candidates = len(cands)
+    eligible = [c for c in cands if not c['named']]
+    unnamed_total = len(eligible)
+    named_kept = candidates - unnamed_total
+
+    # Pass 2: the eligible class, each one asked of the WHOLE mailbox —
+    # Trash and Spam included, no date bound, none of the scanner's
+    # filters. See roundup_corroboration for why none of the pipeline's
+    # own fetch path is reused. Every ambiguous answer keeps the date.
+    out = []
+    kept_supported = 0
+    kept_unsearchable = 0
+    if eligible:
+        try:
+            import roundup_corroboration as corro
+        except Exception:
+            corro = None
+        if corro is None:
+            # Cannot search at all -> keep every date. Never strip on a
+            # missing module.
+            print('[roundup-source] corroboration unavailable, keeping %d '
+                  'date(s)' % len(eligible))
+            eligible = []
+        else:
+            if gmail is None and hydrate is None:
+                gmail = corro.open_gmail(user_id)
+            budget = corro.Budget()
+            for c in eligible:
+                supported, how = corro.find_support(
+                    c['date'], c['title'], in_hand=emails,
+                    skip_ids=roundup_ids, gmail=gmail, budget=budget,
+                    hydrate=hydrate)
+                if supported:
+                    if how.startswith('search_error') or how in (
+                            'budget', 'no_query', 'no_date_or_title'):
+                        kept_unsearchable += 1
+                        print('[roundup-source] date KEPT unverified (could '
+                              'not search: %s): %r (%s)'
+                              % (how, c['title'][:60], c['date']))
+                    else:
+                        kept_supported += 1
+                        print('[roundup-source] date kept, mail supports it '
+                              '(%s): %r (%s)'
+                              % (how, c['title'][:60], c['date']))
+                    continue
+                out.append({
+                    'kind': c['kind'],
+                    'idx': c['idx'],
+                    'title': c['title'],
+                    'cls': 'roundup_source_not_evidence',
+                    'action': 'undate',
+                    'severity': 'fixable',
+                    'reason': ("this date comes from another app's daily "
+                               'round-up of your mail, which never mentions '
+                               'this, and no email anywhere states it'),
+                    'keep': None,
+                    'source_named_row': False,
+                })
+
+    # `unnamed_in_source` is the read that decides how far this goes.
+    # A round-up-cited row the round-up never mentions is the fabricated
+    # class (Ramapo) and is the only class that can lose a date.
+    # `named_kept` is the weaker class we are deliberately not touching;
+    # `kept_unsearchable` is how often we could not look, which is the
+    # number to watch, because a rising one means the escape hatch is
+    # degrading rather than passing.
+    counts = ('roundups=%d candidates=%d unnamed_in_source=%d '
+              'named_kept=%d supported_kept=%d unsearchable_kept=%d'
+              % (len(roundup_ids), candidates, unnamed_total, named_kept,
+                 kept_supported, kept_unsearchable))
     if not guard_enabled():
         if candidates:
-            print('[roundup-source] SHADOW roundups=%d candidates=%d '
-                  'would_undate=%d unnamed_in_source=%d corroborated=%d '
-                  'titles=%s'
-                  % (len(roundup_ids), candidates, len(out), unnamed,
-                     corroborated, [f['title'][:60] for f in out]))
+            print('[roundup-source] SHADOW %s would_undate=%d titles=%s'
+                  % (counts, len(out), [f['title'][:60] for f in out]))
         return []
     if candidates:
-        print('[roundup-source] roundups=%d candidates=%d undate=%d '
-              'unnamed_in_source=%d corroborated=%d'
-              % (len(roundup_ids), candidates, len(out), unnamed,
-                 corroborated))
+        print('[roundup-source] %s undate=%d' % (counts, len(out)))
     return out

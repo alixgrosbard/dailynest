@@ -3651,7 +3651,8 @@ def camp_milestone_unevidenced_findings(parsed, children, emails=None):
         return []
 
 
-def roundup_source_findings(parsed, emails=None, user_email=''):
+def roundup_source_findings(parsed, emails=None, user_email='',
+                            user_id=None):
     """A dated row whose only cited source is another app's daily
     round-up of her own mail.
 
@@ -3666,10 +3667,16 @@ def roundup_source_findings(parsed, emails=None, user_email=''):
     that asks whether the cited email names the camp, this asks whether
     the citing email may mint a date at all. Both emit `undate`, so
     they agree rather than fight. Off = no findings; fail-open.
+
+    `user_id` is what lets the corroboration search open its OWN Gmail
+    connection and look through Trash and Spam. Without it the search
+    cannot run, and a search that cannot run KEEPS every date — so a
+    caller that forgets it loses the guard, never a real date.
     """
     try:
         import roundup_source as _rs
-        return _rs.findings(parsed, emails, _is_store_floor, user_email)
+        return _rs.findings(parsed, emails, _is_store_floor, user_email,
+                            user_id=user_id)
     except Exception as _rs_e:
         print(f'[roundup-source] skipped (non-fatal): {_rs_e}')
         return []
@@ -6191,7 +6198,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             _detected += camp_milestone_unevidenced_findings(
                 parsed, children, emails)
             _detected += roundup_source_findings(
-                parsed, emails, user_email)
+                parsed, emails, user_email, user_id=user_id)
             _detected += titled_date_stale_findings(parsed)
             _detected += ghost_name_findings(parsed, children, emails)
             _detected += junk_needle_findings(
