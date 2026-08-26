@@ -755,12 +755,29 @@ def _stamp(now_utc=None):
             f"{dt.strftime('%p')} ET")
 
 
+def _quiet_band_et(now_utc=None):
+    """The allowed band in HER clock. Derived from the one set of hours in
+    digest_qa rather than written out, because the offset moves twice a year
+    and a sentence typed in August is wrong in November."""
+    try:
+        from digest_qa import (QUIET_WINDOW_START_HOUR_UTC,
+                               QUIET_WINDOW_END_HOUR_UTC)
+        base = (now_utc or datetime.utcnow()).replace(minute=0, second=0,
+                                                      microsecond=0)
+        lo = _et(base.replace(hour=QUIET_WINDOW_START_HOUR_UTC))
+        hi = _et(base.replace(hour=QUIET_WINDOW_END_HOUR_UTC % 24))
+        fmt = lambda d: f"{d.hour % 12 or 12} {d.strftime('%p').lower()}"
+        return f"between {fmt(lo)} and {fmt(hi)} ET"
+    except Exception:
+        return 'overnight'
+
+
 def _short(email):
     return (email or '').split('@')[0]
 
 
 _VERDICT_LINE = {
-    'absent': 'nothing about it in a year of her inbox',
+    'absent': 'nothing about it in a year of that inbox',
     'found_and_ingested': 'we read that mail and got nothing out of it',
     'found_and_dropped': 'that mail arrived and we threw it away',
     'found_never_seen': 'that mail is older than anything we ever scanned',
@@ -780,12 +797,17 @@ def build_report(result, now_utc=None):
     when = _stamp(now_utc)
 
     if skipped:
+        # The helper's own reason is written in UTC for a cron log. She reads
+        # her own clock, so it is said again here rather than echoed.
+        print(f"[coverage-sweep] refused: {skipped}")
         subject = 'Activity-alert sweep: waited for a quiet hour'
         return subject, '\n'.join([
             f'Activity-alert sweep - {when}', '',
-            'I did not run. ' + skipped, '',
-            'The request is still queued, so it will run in the next quiet '
-            'hour overnight. Nothing changed.'])
+            'I did not run. Letters were going out to families, and this job '
+            'reads inboxes on the same machine that sends them.', '',
+            f'It only runs {_quiet_band_et(now_utc)}, when nobody is getting '
+            'a letter. The request is still queued, so it goes tonight. '
+            'Nothing changed.'])
 
     missing = [c for c in cards
                if c.get('verdict') in ('found_and_ingested',

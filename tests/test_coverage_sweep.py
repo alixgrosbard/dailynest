@@ -452,11 +452,21 @@ class TestTargets:
 
 class TestReport:
     def test_a_refusal_says_so_and_promises_a_retry(self):
-        subject, text = build = cs.build_report(
+        subject, text = cs.build_report(
             {'cards': [], 'skipped': 'it is 11:30 UTC, a send window',
              'executed': False}, now_utc=BUSY)
         assert 'quiet hour' in subject
         assert 'Nothing changed' in text
+        # The helper's reason is written in UTC for a cron log; she reads her
+        # own clock, so it must not be echoed into the mail.
+        assert 'UTC' not in text
+        assert 'ET' in text
+
+    def test_the_allowed_band_follows_daylight_saving(self):
+        assert cs._quiet_band_et(datetime(2026, 8, 26, 11, 30)) \
+            == 'between 10 pm and 4 am ET'
+        assert cs._quiet_band_et(datetime(2026, 12, 26, 11, 30)) \
+            == 'between 9 pm and 3 am ET'
 
     def test_dry_run_says_it_changed_nothing(self):
         result = {'cards': [{'user_email': 'mom@example.com', 'kid': 'Aria',
