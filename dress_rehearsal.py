@@ -1,36 +1,50 @@
-"""Overnight dress rehearsal: build tomorrow's letters early, grade them,
-tell Alix before the real send.
+"""Dress rehearsal: build each family's letter an hour early, grade it,
+fix what's wrong, then let the real send read the fixed store.
 
-Founder, 2026-08-25: "I want you to test it after it ships so we're not
-surprised by letter quality at the same time customers see it. Overnight,
-we can build tomorrow morning's letters using the new harness and check
-the quality. We won't send right away but it will allow us to preview on
-something real."
+Founder, 2026-08-25: "test it after it ships so we're not surprised by
+letter quality at the same time customers see it." Then 2026-08-26: "we
+need a way for it to fix items so they don't persist into the next
+Digest. Better yet it should be fixed before the Digest goes out. You can
+start building an hour before send time so you have time."
 
-So this runs in the quiet hours, writes each family's letter for real
-(same engine, same inbox, same model) with `persist=False`, hands the
-finished HTML to `letter_grader`, and emails ONE plain-English report
-card. Nothing goes to a customer, nothing is written to their tables,
-and the real 7am send happens later exactly as it would have. If the
-rehearsal finds something ugly, we know hours before she does.
+So the rehearsal runs on each family's OWN clock, roughly an hour before
+their send: write the letter for real (same engine, same inbox, same
+model) with `persist=False`, grade the finished HTML with
+`letter_grader`, repair the stored rows the findings point at
+(`letter_repair` — recoverable hides only, never a delete), and email one
+plain-English report card. The real send an hour later reads the repaired
+store, so the fix lands in the letter the parent actually opens.
 
-Flag: DRESS_REHEARSAL_ENABLED (default OFF). OFF, the tick logs and
-returns; the admin endpoint still previews on demand.
-SUNSET: retire when the ship gate (frozen-inbox exam) plus this
-rehearsal are the only quality surfaces and the nightly spot-check is
-deleted — or keep as the never-run kill switch.
+Nothing here sends to a customer. The rehearsal letter is thrown away;
+only the repairs persist, and every repair is one tap recoverable from
+the letter's own "Left out" footer.
+
+Flag: DRESS_REHEARSAL_ENABLED (default OFF) for the scheduled run. The
+repairs are separately gated on LETTER_REPAIR_ENABLED, so a rehearsal can
+report proposed fixes for a while before it is allowed to make them.
+SUNSET: retire when the ship gate (frozen-inbox exam) plus this rehearsal
+are the only quality surfaces and the nightly spot-check is deleted — or
+keep as the never-run kill switch.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # A rehearsal is a full model call per family, so it is capped and
 # ordered founder-first. Env may narrow, never widen.
 DEFAULT_MAX_FAMILIES = 6
 REHEARSAL_WINDOW_DAYS = 2
+
+# How long before a family's own send time we rehearse. An hour is the
+# founder's number: enough time to write the letter, grade it, repair the
+# store, and have the real send read the repaired rows.
+LEAD_MINUTES = 60
+# The tick runs every 15 minutes, so accept a send landing anywhere in
+# this band to avoid missing one between ticks.
+LEAD_BAND_MINUTES = 20
 
 
 def dress_rehearsal_enabled() -> bool:
@@ -75,6 +89,57 @@ def rehearsal_roster(db=None) -> list:
     return pool[:_max_families()]
 
 
+def minutes_until_send(user, now=None):
+    """How many minutes until this account's next scheduled letter.
+
+    Reads `digest_time` in the account's own `timezone`, same as the
+    scheduler. Returns None when we cannot tell — and an unknown time is
+    never treated as due.
+    """
+    now = now or datetime.now(timezone.utc)
+    raw = ((user or {}).get('digest_time') or '').split(',')[0].strip()
+    if not raw:
+        return None
+    try:
+        import pytz
+        tz = pytz.timezone((user.get('timezone') or 'America/New_York'))
+    except Exception:
+        return None
+    try:
+        hh, mm = (int(x) for x in raw.split(':')[:2])
+    except (TypeError, ValueError):
+        return None
+    try:
+        local_now = now.astimezone(tz)
+        target = local_now.replace(hour=hh, minute=mm, second=0,
+                                   microsecond=0)
+        if target < local_now:
+            target = target + timedelta(days=1)
+        return int((target - local_now).total_seconds() // 60)
+    except Exception:
+        return None
+
+
+def due_now(db, emails=None, now=None, lead=LEAD_MINUTES,
+            band=LEAD_BAND_MINUTES):
+    """Who is about an hour out from their letter right now."""
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for em in (emails if emails is not None else rehearsal_roster(db)):
+        try:
+            user = db.get_user_by_email(em)
+        except Exception:
+            continue
+        if not user:
+            continue
+        mins = minutes_until_send(user, now=now)
+        if mins is None:
+            continue
+        if lead - band <= mins <= lead + band:
+            out.append(em)
+    return out
+
+
 def _roster_names(db, user_id) -> list:
     try:
         kids = db.get_user_children(user_id) or []
@@ -88,14 +153,21 @@ def _roster_names(db, user_id) -> list:
     return names
 
 
-def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS):
-    """Write one family's letter for real, grade it, return the card.
+def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS, repair=None):
+    """Write one family's letter for real, grade it, repair the store.
 
-    persist=False, no send, no customer write. Never raises.
+    The rehearsal letter itself is thrown away (`persist=False`, never
+    sent). What persists is the repairs — recoverable hides and cleared
+    kid labels on the stored rows the findings point at — so the real
+    send an hour later builds from a fixed store.
+
+    `repair=None` follows LETTER_REPAIR_ENABLED; pass False to grade
+    without touching anything. Never raises.
     """
     out = {'email': email, 'ok': False, 'subject': '', 'rows': 0,
            'fails': 0, 'warns': 0, 'findings': [], 'error': '',
-           'artifact': ''}
+           'artifact': '', 'fixed': [], 'fix_planned': 0,
+           'fix_done': 0, 'repaired': False}
     try:
         user = db.get_user_by_email(email)
     except Exception as e:
@@ -135,6 +207,19 @@ def rehearse_one(db, email, days=REHEARSAL_WINDOW_DAYS):
             'warns': graded['warns'],
             'findings': graded['findings'],
         })
+
+        # Fix it now, so the real send an hour later reads clean rows.
+        try:
+            import letter_repair
+            fix = letter_repair.repair_letter(
+                db, user['id'], graded['findings'], execute=repair)
+            out['fixed'] = fix['results']
+            out['fix_planned'] = len(fix['plan'])
+            out['fix_done'] = sum(1 for r in fix['results'] if r['done'])
+            out['repaired'] = fix['executed']
+            out['not_fixable'] = fix['not_fixable_here']
+        except Exception as e:
+            out['fix_error'] = str(e)[:200]
     except Exception as e:
         out['error'] = str(e)[:300]
     return out
@@ -149,6 +234,17 @@ _PLAIN = {
     'date_contradiction': "one thing is both dated and in 'date to confirm'",
     'wrong_kid_pill': "a row is tagged with the wrong kid",
     'truncated_titles': 'a line is cut off mid-sentence',
+    'adult_content': 'a grown-up item got in',
+    'sales_ask': 'an ask to buy or donate, listed like a task',
+    'bullet_repeats_title': 'a line under a row just says the title again',
+    'bullets_repeat_each_other': 'two lines under a row say the same thing',
+    'row_contradicts_itself': 'a row argues with itself',
+}
+
+_FIX_WORDS = {
+    'fold': 'moved the extra copy to Left out',
+    'hide': 'moved it to Left out',
+    'relabel': "cleared the kid's name (blank beats wrong)",
 }
 
 
@@ -200,6 +296,17 @@ def build_report(cards, today_label=''):
                     continue
                 what = _PLAIN.get(f['check'], f['check'])
                 lines.append(f"    - {what} — {f['detail'][:150]}")
+            for fix in c.get('fixed') or []:
+                did = _FIX_WORDS.get(fix['action'], fix['action'])
+                if fix['done']:
+                    lines.append(f"    FIXED: {did} "
+                                 f"({fix['title'][:60]})")
+                elif fix.get('note') == 'dry run':
+                    lines.append(f"    WOULD FIX: {did} "
+                                 f"({fix['title'][:60]})")
+                else:
+                    lines.append(f"    COULD NOT FIX: {did} — "
+                                 f"{fix.get('note', '')}")
         lines.append('')
 
     if clean:
@@ -210,26 +317,50 @@ def build_report(cards, today_label=''):
                          f"{c['rows']} things{warn}")
         lines.append('')
 
-    lines.append('This is a rehearsal, not the real send. The real '
+    small = [c for c in ran if c['warns'] and not c['fails']]
+    if small:
+        lines.append('SMALL STUFF')
+        for c in small:
+            for f in c['findings']:
+                if f['severity'] == 'fail':
+                    continue
+                what = _PLAIN.get(f['check'], f['check'])
+                lines.append(f"  {_first_name(c['email'])}: {what} — "
+                             f"{f['detail'][:120]}")
+        lines.append('')
+
+    fixed_total = sum(c.get('fix_done', 0) for c in ran)
+    planned = sum(c.get('fix_planned', 0) for c in ran)
+    if planned and not any(c.get('repaired') for c in ran):
+        lines.append(f'{planned} thing(s) could be fixed automatically, '
+                     'but fixing is still switched off, so nothing moved.')
+    elif fixed_total:
+        lines.append(f'{fixed_total} thing(s) fixed before the real letters '
+                     'go out. Each one is still one tap away in '
+                     '"Left out" if we got it wrong.')
+
+    lines.append('This is a practice run, not the real send. The real '
                  'letters go out at their usual time.')
     return subject, '\n'.join(lines)
 
 
 def run_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
-                        now=None):
+                        now=None, repair=None):
     """Rehearse the roster and return {'subject','text','cards'}."""
     now = now or datetime.now(timezone.utc)
     roster = emails if emails is not None else rehearsal_roster(db)
-    cards = [rehearse_one(db, em, days=days) for em in roster]
+    cards = [rehearse_one(db, em, days=days, repair=repair)
+             for em in roster]
     subject, text = build_report(cards, now.strftime('%A, %B %-d')
                                 if hasattr(now, 'strftime') else '')
     return {'subject': subject, 'text': text, 'cards': cards}
 
 
 def send_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
-                         now=None):
+                         now=None, repair=None):
     """Rehearse, then email the founder the report card. Fail-open."""
-    result = run_dress_rehearsal(db, emails=emails, days=days, now=now)
+    result = run_dress_rehearsal(db, emails=emails, days=days, now=now,
+                                 repair=repair)
     to = (os.environ.get('NOTIFY_EMAIL')
           or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
     try:
@@ -250,7 +381,7 @@ def _render_html(text):
         stripped = line.strip()
         esc = _html.escape(line)
         if stripped in ('COULD NOT WRITE A LETTER', 'NEEDS A LOOK',
-                        'LOOKED FINE'):
+                        'LOOKED FINE', 'SMALL STUFF'):
             rendered.append(
                 f'<div style="font-weight:800;color:#1A1A1F;'
                 f'margin-top:16px;letter-spacing:0.4px;">{esc}</div>')

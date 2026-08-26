@@ -175,3 +175,101 @@ def test_complete_title_does_not_warn():
     html = _letter(_row('Register Brooks for the tournament', 'Brooks'))
     r = grade_letter('x', html)
     assert not any(f['check'] == 'truncated_titles' for f in r['findings'])
+
+
+# --- adult / sales leaking through (Heather, 2026-08-25) ---------------
+
+def _detail(text):
+    return ('<div style="font-family:Nunito,-apple-system,sans-serif;'
+            f'font-size:13px;line-height:1.45;color:#6b6b73;">{text}</div>')
+
+
+def _bullets(items):
+    lis = ''.join(f'<li>{i}</li>' for i in items)
+    return ('<ul style="font-family:Nunito,-apple-system,sans-serif;'
+            f'font-size:13px;line-height:1.45;color:#6b6b73;">{lis}</ul>')
+
+
+def test_college_consulting_webinar_in_preview_line_fails():
+    html = _letter(
+        _row('Biochemistry Unit Test', 'Family'),
+        preheader='Empowerly Webinar: Stand Out, Fall Projects &amp; Internships',
+    )
+    r = grade_letter('Tomorrow: Biochemistry Unit Test', html)
+    adult = [f for f in r['findings'] if f['check'] == 'adult_content']
+    assert adult and 'preview line' in adult[0]['detail']
+
+
+def test_grown_up_row_fails():
+    html = _letter(_row('United: Newark to Bozeman flights'))
+    r = grade_letter('x', html)
+    assert any(f['check'] == 'adult_content' and f['severity'] == 'fail'
+               for f in r['findings'])
+
+
+def test_donation_ask_warns_not_fails():
+    html = _letter(_row('Join Cambridge Athletic Association as a family '
+                        'member to support Cambridge sports programs'))
+    r = grade_letter('x', html)
+    sales = [f for f in r['findings'] if f['check'] == 'sales_ask']
+    assert sales and sales[0]['severity'] == 'warn'
+
+
+def test_money_a_parent_really_owes_is_not_a_sales_ask():
+    html = _letter(
+        _row("Pay outstanding Heritage Library fines totaling $65.00")
+        + _row('Pay outstanding balance to Elite U for camp transfer')
+        + _row('Complete Presto Registration and required band forms')
+    )
+    r = grade_letter('x', html)
+    assert not [f for f in r['findings']
+                if f['check'] in ('sales_ask', 'adult_content')]
+
+
+# --- context bullets: helpful and not repetitive -----------------------
+
+def test_bullet_that_just_repeats_the_title_warns():
+    html = _letter(_row('Spirit Night at Willy&#x27;s Mexicana Grill')
+                   + _detail("Spirit Night at Willy's Mexicana Grill"))
+    r = grade_letter('x', html)
+    assert any(f['check'] == 'bullet_repeats_title' for f in r['findings'])
+
+
+def test_two_bullets_saying_the_same_thing_warn():
+    html = _letter(_row('Welcome Picnic') + _bullets([
+        'Tuesday September 8, 5-6:30pm',
+        'Picnic on Tuesday September 8 from 5 to 6:30pm',
+    ]))
+    r = grade_letter('x', html)
+    assert any(f['check'] == 'bullets_repeat_each_other'
+               for f in r['findings'])
+
+
+def test_good_bullets_are_left_alone():
+    html = _letter(_row('Welcome Picnic') + _bullets([
+        'Tuesday September 8, 5-6:30pm',
+        'Sheep Meadow',
+        'Pre-K and Kindergarten families',
+    ]))
+    r = grade_letter('x', html)
+    assert not [f for f in r['findings']
+                if f['check'].startswith('bullet')]
+
+
+def test_row_that_argues_with_itself_fails():
+    # Venditti 2026-08-25: spelling test in the title, math test below.
+    html = _letter(
+        _row("Ms. Olvera&#x27;s Class, First Practice Spelling Test")
+        + _detail('First math test for Ms. Olvera&#x27;s second grade class '
+                  'on August 26.')
+    )
+    r = grade_letter('x', html)
+    assert any(f['check'] == 'row_contradicts_itself' for f in r['findings'])
+
+
+def test_same_subject_in_title_and_detail_is_fine():
+    html = _letter(_row('Unit 1 Math Test')
+                   + _detail('Math test covering integer operations.'))
+    r = grade_letter('x', html)
+    assert not any(f['check'] == 'row_contradicts_itself'
+                   for f in r['findings'])

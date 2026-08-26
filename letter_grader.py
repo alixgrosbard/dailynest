@@ -17,6 +17,12 @@ Every check here corresponds to a real defect seen in shipped letters on
 - a row naming one registered kid in its text but pilled with another
   (Becky's SAT/internship on her four-year-old)
 - titles cut off mid-thought
+- grown-up items in a kid letter (Heather's Empowerly college-consulting
+  webinar in the preview line; flight itineraries), and buy/donate asks
+  rendered as homework (Heather's $80 all-sports pass)
+- the lines under a row saying nothing new, repeating each other, or
+  contradicting the title (Venditti's "spelling test" with "math test"
+  written underneath)
 
 Findings are dicts: {check, severity, detail}. severity 'fail' means a
 parent would notice and object; 'warn' means worth a look.
@@ -53,6 +59,35 @@ _UNDATED_RE = re.compile(
 
 _GREETING_RE = re.compile(
     r"^(good (morning|evening|afternoon)|your (day|morning|week))", re.I
+)
+
+# A row's detail lines: the paragraph <div> under the title, or the
+# bullet <li>s when CONTEXT_BULLETS_ENABLED / CAMP_LOGISTICS_BULLETS
+# split them out. Same 13px Nunito grey in both shapes.
+_DETAIL_BLOCK_RE = re.compile(
+    r"<(ul|div) style=\"font-family:Nunito,-apple-system,sans-serif;"
+    r"font-size:13px;[^\"]*\">(.*?)</\1>",
+    re.S,
+)
+_LI_RE = re.compile(r"<li[^>]*>(.*?)</li>", re.S)
+
+# The row's own stored identity, taken off its action links. This is what
+# lets a finding point at a real row instead of a title, so a repair can
+# act on the item that is actually coming back tomorrow.
+_ITEM_REF_RE = re.compile(r"kind=(event|action)&(?:amp;)?id=([0-9a-f-]{36})")
+_BARE_ACTION_REF_RE = re.compile(r"/(?:done|action)/([0-9a-f-]{36})")
+_BARE_EVENT_REF_RE = re.compile(r"/event/([0-9a-f-]{36})")
+
+# Optional purchases and donation asks dressed up as homework. Narrow on
+# purpose: an owed balance (library fine, camp balance, band fee) is a
+# real obligation and must never be flagged. What we catch is the ASK —
+# join to support, donate, sponsor, a storefront, a discount.
+_SOLICITATION_RE = re.compile(
+    r"\b(join|become a member|membership)\b[^.]{0,60}\b(support|booster)\b"
+    r"|\b(donate|donation|sponsorship|sponsor a )\b"
+    r"|\b(spirit ?wear|apparel) store\b"
+    r"|\b\d{1,2}% off\b|\bshop now\b|\bsitewide\b|\blimited time\b",
+    re.I,
 )
 
 # Words that end a title only when something was cut off.
@@ -116,8 +151,9 @@ def parse_letter(html: str) -> dict:
 
     sections = [_clean(s) for s in _EYEBROW_RE.findall(html)]
 
-    rows = []  # (title, pills) in document order
-    for m in _TITLE_RE.finditer(html):
+    title_spans = list(_TITLE_RE.finditer(html))
+    rows = []  # (title, pills, details) in document order
+    for i, m in enumerate(title_spans):
         title = _clean(m.group(1))
         if not title:
             continue
@@ -128,7 +164,36 @@ def parse_letter(html: str) -> dict:
             for p in _PILL_RE.findall(window)
             if not _clean(p).startswith("+")
         ]
-        rows.append({"title": title, "pills": pills})
+        # Detail lines belong to this row: everything between this title
+        # and the next one.
+        stop = (title_spans[i + 1].start()
+                if i + 1 < len(title_spans) else len(html))
+        details = []
+        for tag, inner in _DETAIL_BLOCK_RE.findall(html[m.end():stop]):
+            if tag == "ul":
+                details += [_clean(li) for li in _LI_RE.findall(inner)]
+            else:
+                details.append(_clean(inner))
+        chunk = html[m.end():stop]
+        kind = item_id = ""
+        ref = _ITEM_REF_RE.search(chunk)
+        if ref:
+            kind, item_id = ref.group(1), ref.group(2)
+        else:
+            bare = _BARE_ACTION_REF_RE.search(chunk)
+            if bare:
+                kind, item_id = "action", bare.group(1)
+            else:
+                bare = _BARE_EVENT_REF_RE.search(chunk)
+                if bare:
+                    kind, item_id = "event", bare.group(1)
+        rows.append({
+            "title": title,
+            "pills": pills,
+            "details": [d for d in details if d],
+            "kind": kind,
+            "id": item_id,
+        })
 
     undated = [_clean(t) for t in _UNDATED_RE.findall(html)]
     body_text = _clean(html)
@@ -186,23 +251,41 @@ def check_preheader_matches_body(parsed: dict) -> list:
     return []
 
 
+def _ref(row: dict) -> dict:
+    return {"kind": row.get("kind", ""), "id": row.get("id", ""),
+            "title": row.get("title", "")}
+
+
 def check_duplicate_rows(parsed: dict) -> list:
-    """The same item should not render twice, even reworded."""
+    """The same item should not render twice, even reworded.
+
+    `keep`/`fold` name which copy is worth keeping: the one with more to
+    say (longer title, more detail lines). A repair folds the other.
+    """
     findings = []
-    titles = [r["title"] for r in parsed["rows"]]
+    rows = parsed["rows"]
     seen_pairs = set()
-    for i in range(len(titles)):
-        for j in range(i + 1, len(titles)):
-            if _similar(titles[i], titles[j]):
-                key = tuple(sorted((titles[i][:60], titles[j][:60])))
-                if key in seen_pairs:
-                    continue
-                seen_pairs.add(key)
-                findings.append({
-                    "check": "duplicate_rows",
-                    "severity": "fail",
-                    "detail": f"same item twice: '{titles[i][:80]}' / '{titles[j][:80]}'",
-                })
+    for i in range(len(rows)):
+        for j in range(i + 1, len(rows)):
+            a, b = rows[i], rows[j]
+            if not _similar(a["title"], b["title"]):
+                continue
+            key = tuple(sorted((a["title"][:60], b["title"][:60])))
+            if key in seen_pairs:
+                continue
+            seen_pairs.add(key)
+
+            def _weight(r):
+                return (len(r["details"]), len(r["title"]))
+            keep, fold = ((a, b) if _weight(a) >= _weight(b) else (b, a))
+            findings.append({
+                "check": "duplicate_rows",
+                "severity": "fail",
+                "detail": (f"same item twice: '{a['title'][:80]}' / "
+                           f"'{b['title'][:80]}'"),
+                "keep": _ref(keep),
+                "fold": _ref(fold),
+            })
     return findings
 
 
@@ -253,6 +336,7 @@ def check_wrong_kid_pill(parsed: dict, roster: Optional[list]) -> list:
                     f"row names {sorted(others)} in its text but is "
                     f"pilled '{kid_pills[0]}': '{r['title'][:80]}'"
                 ),
+                "relabel": _ref(r),
             })
     return findings
 
@@ -270,6 +354,133 @@ def check_truncated_titles(parsed: dict) -> list:
     return findings
 
 
+def _adult_hit(text: str):
+    """Delegate to the engine's own adult-errand detector so the grader and
+    the letter agree on what 'grown-up' means. Fail-open."""
+    try:
+        from oneshot_digest import _adult_errand_hit
+        return _adult_errand_hit(text or "")
+    except Exception:
+        return None
+
+
+def check_adult_content(parsed: dict) -> list:
+    """Did a grown-up item get through — in a row, or in the preview line?
+
+    Two severities on purpose. A flight itinerary or a college-admissions
+    webinar is not kid content at all: fail. A school fundraiser or
+    storefront ask is real school mail a parent may want, just not a
+    to-do: warn.
+    """
+    findings = []
+    for r in parsed["rows"]:
+        blob = " ".join([r["title"]] + r["details"])
+        hit = _adult_hit(blob)
+        if hit:
+            findings.append({
+                "check": "adult_content",
+                "severity": "fail",
+                "detail": f"grown-up item ({hit}): '{r['title'][:80]}'",
+                "fold": _ref(r),
+            })
+            continue
+        if _SOLICITATION_RE.search(blob):
+            findings.append({
+                "check": "sales_ask",
+                "severity": "warn",
+                "detail": f"an ask to buy or donate, not a task: "
+                          f"'{r['title'][:80]}'",
+            })
+    pre = parsed["preheader"]
+    if pre and not _GREETING_RE.match(pre):
+        hit = _adult_hit(pre)
+        if hit:
+            findings.append({
+                "check": "adult_content",
+                "severity": "fail",
+                "detail": f"grown-up item ({hit}) in the inbox preview "
+                          f"line: '{pre[:80]}'",
+            })
+    return findings
+
+
+def _echoes(line: str, title: str) -> bool:
+    """Does this detail line tell the reader nothing the title didn't?
+
+    Uses the engine's own comparator so the grader and the renderer's
+    title-echo suppression agree. Falls back to plain containment.
+    """
+    try:
+        from description_hygiene import restates_title
+        return bool(restates_title(line, title))
+    except Exception:
+        a = re.sub(r"[^a-z0-9 ]+", "", (line or "").lower()).strip()
+        b = re.sub(r"[^a-z0-9 ]+", "", (title or "").lower()).strip()
+        return bool(a) and (a == b or a in b)
+
+
+def check_context_bullets(parsed: dict) -> list:
+    """Are the lines under a row worth reading?
+
+    Three ways they are not: the line just restates the title, two lines
+    say the same thing as each other, or a line contradicts the title
+    (the row arguing with itself — 'First Practice Spelling Test' with
+    'First math test' underneath).
+    """
+    findings = []
+    for r in parsed["rows"]:
+        details = r["details"]
+        for d in details:
+            if _echoes(d, r["title"]):
+                findings.append({
+                    "check": "bullet_repeats_title",
+                    "severity": "warn",
+                    "detail": f"line under '{r['title'][:50]}' just says it "
+                              f"again: '{d[:70]}'",
+                })
+        for i in range(len(details)):
+            for j in range(i + 1, len(details)):
+                if _similar(details[i], details[j]):
+                    findings.append({
+                        "check": "bullets_repeat_each_other",
+                        "severity": "warn",
+                        "detail": f"two lines under '{r['title'][:50]}' say "
+                                  f"the same thing: '{details[i][:60]}'",
+                    })
+        findings += _self_contradiction(r)
+    return findings
+
+
+# A row that names one kind of thing in its title and a different kind
+# underneath is arguing with itself. Anchor: Venditti 2026-08-25,
+# "First Practice Spelling Test" with "First math test" as the detail.
+_SUBJECT_WORDS = ('spelling', 'math', 'science', 'reading', 'history',
+                  'geography')
+
+
+def _self_contradiction(row: dict) -> list:
+    title_low = row["title"].lower()
+    in_title = {w for w in _SUBJECT_WORDS if w in title_low}
+    if not in_title:
+        return []
+    for d in row["details"]:
+        low = d.lower()
+        # Only when the detail is talking about the same kind of thing
+        # (a test/quiz) but names a different subject.
+        if not re.search(r"\b(test|quiz|exam)\b", low):
+            continue
+        in_detail = {w for w in _SUBJECT_WORDS if w in low}
+        if in_detail and not (in_detail & in_title):
+            return [{
+                "check": "row_contradicts_itself",
+                "severity": "fail",
+                "detail": (f"title says {sorted(in_title)} but the line "
+                           f"under it says {sorted(in_detail)}: "
+                           f"'{row['title'][:60]}'"),
+            }]
+    return []
+
+
 def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict:
     """Run every mechanical check. Returns {'findings': [...], 'fails': n,
     'warns': n, 'rows': n}."""
@@ -281,6 +492,8 @@ def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict
     findings += check_date_contradiction(parsed)
     findings += check_wrong_kid_pill(parsed, roster)
     findings += check_truncated_titles(parsed)
+    findings += check_adult_content(parsed)
+    findings += check_context_bullets(parsed)
     return {
         "findings": findings,
         "fails": sum(1 for f in findings if f["severity"] == "fail"),

@@ -157,4 +157,95 @@ def test_broken_letter_leads_the_report():
               'findings': []}]
     subject, text = dress_rehearsal.build_report(cards)
     assert 'would not write' in subject
-    assert text.index('COULD NOT WRITE A LETTER') < text.index('rehearsal, not the real send')
+    assert (text.index('COULD NOT WRITE A LETTER')
+            < text.index('practice run, not the real send'))
+
+
+# --- an hour before each family's own send time -------------------------
+
+def test_minutes_until_send_reads_their_own_clock():
+    from datetime import datetime, timezone
+    # 10:00 UTC = 6am New York. A 7am ET sender is 60 minutes out.
+    now = datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc)
+    user = {'digest_time': '07:00', 'timezone': 'America/New_York'}
+    assert dress_rehearsal.minutes_until_send(user, now=now) == 60
+
+
+def test_unknown_send_time_is_never_due():
+    from datetime import datetime, timezone
+    now = datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc)
+    assert dress_rehearsal.minutes_until_send(
+        {'digest_time': '', 'timezone': 'America/New_York'}, now=now) is None
+    assert dress_rehearsal.minutes_until_send(
+        {'digest_time': 'lunchtime',
+         'timezone': 'America/New_York'}, now=now) is None
+
+
+def test_due_now_picks_the_family_an_hour_out():
+    from datetime import datetime, timezone
+    now = datetime(2026, 8, 26, 10, 0, tzinfo=timezone.utc)
+    db = FakeDB(users={
+        'morning@x.com': {'id': 'u1', 'digest_time': '07:00',
+                          'timezone': 'America/New_York'},
+        'evening@x.com': {'id': 'u2', 'digest_time': '19:00',
+                          'timezone': 'America/New_York'},
+        'nodate@x.com': {'id': 'u3', 'digest_time': '',
+                         'timezone': 'America/New_York'},
+    })
+    due = dress_rehearsal.due_now(
+        db, emails=['morning@x.com', 'evening@x.com', 'nodate@x.com'],
+        now=now)
+    assert due == ['morning@x.com']
+
+
+# --- the fix happens, and the card says so ------------------------------
+
+def test_rehearsal_repairs_the_store_and_reports_it(monkeypatch):
+    db = FakeDB(users={'a@x.com': {'id': 'u1'}},
+                kids={'u1': [{'name': 'Charlie K'}, {'name': 'Millie K'}]})
+    hidden = []
+    db.mark_action_hidden = lambda uid, iid, reason: (
+        hidden.append((uid, iid, reason)) or True)
+
+    import oneshot_digest
+    dup = (_row('Submit the skating permission form for Keza', 'Keza')
+           + '<a href="/done/11111111-1111-1111-1111-111111111111">x</a>'
+           + _row('Skating permission form deadline, Keza', 'Keza')
+           + '<a href="/done/22222222-2222-2222-2222-222222222222">x</a>')
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *a, **k: {'events': []})
+    monkeypatch.setattr(oneshot_digest, 'render_oneshot_html',
+                        lambda *a, **k: (_letter(dup), 't', 'Subject'))
+    monkeypatch.setattr(oneshot_digest, 'save_shadow_artifact',
+                        lambda *a, **k: '/tmp/x.html')
+
+    card = dress_rehearsal.rehearse_one(db, 'a@x.com', repair=True)
+    assert card['fix_planned'] == 1, 'one copy folded, one survivor kept'
+    assert card['fix_done'] == 1 and len(hidden) == 1
+    subject, text = dress_rehearsal.build_report([card])
+    assert 'FIXED: moved the extra copy to Left out' in text
+    assert 'one tap away in "Left out"' in text
+
+
+def test_repairs_off_says_would_fix_and_touches_nothing(monkeypatch):
+    db = FakeDB(users={'a@x.com': {'id': 'u1'}})
+    touched = []
+    db.mark_action_hidden = lambda *a: touched.append(a) or True
+
+    import oneshot_digest
+    dup = (_row('Submit the skating permission form')
+           + '<a href="/done/11111111-1111-1111-1111-111111111111">x</a>'
+           + _row('Skating permission form deadline')
+           + '<a href="/done/22222222-2222-2222-2222-222222222222">x</a>')
+    monkeypatch.setattr(oneshot_digest, 'run_oneshot_digest',
+                        lambda *a, **k: {'events': []})
+    monkeypatch.setattr(oneshot_digest, 'render_oneshot_html',
+                        lambda *a, **k: (_letter(dup), 't', 'Subject'))
+    monkeypatch.setattr(oneshot_digest, 'save_shadow_artifact',
+                        lambda *a, **k: '/tmp/x.html')
+
+    card = dress_rehearsal.rehearse_one(db, 'a@x.com', repair=False)
+    assert card['fix_planned'] == 1 and card['fix_done'] == 0
+    assert touched == [], 'nothing may move while fixing is off'
+    _s, text = dress_rehearsal.build_report([card])
+    assert 'WOULD FIX' in text and 'fixing is still switched off' in text

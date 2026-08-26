@@ -1324,34 +1324,42 @@ def _start_scheduler():
         print("[Scheduler] Digest 2.0 scoreboard started "
               "(daily 12:15 UTC; send gated on ONESHOT_QA_REPORT_ENABLED)")
 
-        # Overnight dress rehearsal — write tomorrow's letters early,
-        # grade them, tell the founder BEFORE the 7am ET wave (11:00 UTC)
-        # instead of at the same moment customers read them. persist=False
-        # throughout; the real sends are untouched. Gated on
-        # DRESS_REHEARSAL_ENABLED (default OFF).
+        # Dress rehearsal — an hour before each family's OWN send time,
+        # write their letter early, grade it, and repair the stored rows
+        # the findings point at, so the real send reads a fixed store
+        # instead of the same broken one (founder 2026-08-26: "it should
+        # be fixed before the Digest goes out. You can start building an
+        # hour before send time so you have time."). The rehearsal letter
+        # is thrown away (persist=False) and never sent. Every repair is a
+        # recoverable hide, one tap back from the Left-out footer.
+        # Ticks every 15 minutes and acts only on who is ~1h out, so one
+        # job covers every timezone. Gated on DRESS_REHEARSAL_ENABLED;
+        # the repairs are separately gated on LETTER_REPAIR_ENABLED.
         def _dress_rehearsal_tick():
             try:
-                from dress_rehearsal import (
-                    dress_rehearsal_enabled, send_dress_rehearsal)
-                if not dress_rehearsal_enabled():
-                    print("[Scheduler] dress rehearsal skipped "
-                          "(DRESS_REHEARSAL_ENABLED off)")
+                import dress_rehearsal
+                if not dress_rehearsal.dress_rehearsal_enabled():
                     return
-                result = send_dress_rehearsal(Database())
-                print(f"[Scheduler] dress rehearsal: "
+                db = Database()
+                due = dress_rehearsal.due_now(db)
+                if not due:
+                    return
+                result = dress_rehearsal.send_dress_rehearsal(
+                    db, emails=due)
+                print(f"[Scheduler] dress rehearsal for {due}: "
                       f"{(result or {}).get('subject')}")
             except Exception as _e:
                 print(f"[Scheduler] dress rehearsal failed: {_e}")
 
         scheduler.scheduler.add_job(
             func=_threaded(_dress_rehearsal_tick, 'dress_rehearsal'),
-            trigger=CronTrigger(hour=8, minute=30, timezone=pytz.utc),
+            trigger='interval', minutes=15,
             id='dress_rehearsal',
-            name='Overnight dress rehearsal (build + grade, never send)',
+            name='Dress rehearsal (1h before each send: build, grade, fix)',
             replace_existing=True,
         )
-        print("[Scheduler] Dress rehearsal started "
-              "(daily 08:30 UTC; gated on DRESS_REHEARSAL_ENABLED)")
+        print("[Scheduler] Dress rehearsal started (every 15 min, acts "
+              "~1h before each send; gated on DRESS_REHEARSAL_ENABLED)")
 
         def _oneshot_cutover_wave_tick():
             try:
@@ -27793,7 +27801,17 @@ def admin_dress_rehearsal():
 
     db = Database()
     one = (request.args.get('user') or '').strip().lower()
-    roster = [one] if one else dress_rehearsal.rehearsal_roster(db)
+    if one:
+        roster = [one]
+    elif request.args.get('due') in ('1', 'true', 'yes'):
+        roster = dress_rehearsal.due_now(db)
+    else:
+        roster = dress_rehearsal.rehearsal_roster(db)
+    # &fix=1 forces the repairs on for this run even while the flag is
+    # off; &fix=0 forces them off. Default follows LETTER_REPAIR_ENABLED.
+    fix_arg = request.args.get('fix')
+    repair = (None if fix_arg is None
+              else fix_arg in ('1', 'true', 'yes'))
     try:
         days = int(request.args.get('days', dress_rehearsal
                                     .REHEARSAL_WINDOW_DAYS))
@@ -27802,21 +27820,27 @@ def admin_dress_rehearsal():
     days = max(1, min(days, 7))
 
     if request.args.get('execute') not in ('1', 'true', 'yes'):
+        import letter_repair
         return {
             'status': 'dry',
             'would_rehearse': roster,
             'days': days,
-            'scheduled_send_gated_on': 'DRESS_REHEARSAL_ENABLED',
-            'flag_on_now': dress_rehearsal.dress_rehearsal_enabled(),
+            'scheduled_run_gated_on': 'DRESS_REHEARSAL_ENABLED',
+            'rehearsal_flag_on_now':
+                dress_rehearsal.dress_rehearsal_enabled(),
+            'repairs_gated_on': 'LETTER_REPAIR_ENABLED',
+            'repair_flag_on_now': letter_repair.letter_repair_enabled(),
             'note': ('add &execute=1 to build these letters now '
                      '(persist=False, no customer send) and email the '
-                     'report card'),
+                     'report card. &fix=1 forces repairs on for this run, '
+                     '&fix=0 forces them off, &due=1 limits to whoever is '
+                     'about an hour from their send.'),
         }, 200
 
     def _run():
         try:
             result = dress_rehearsal.send_dress_rehearsal(
-                Database(), emails=roster, days=days)
+                Database(), emails=roster, days=days, repair=repair)
             print(f"[dress-rehearsal] {result.get('subject')}")
         except Exception as e:
             print(f'[dress-rehearsal] failed: {e}')
@@ -27829,6 +27853,8 @@ def admin_dress_rehearsal():
         'days': days,
         'persist': False,
         'send_to_customers': False,
+        'repairs': ('flag' if repair is None else
+                    ('forced on' if repair else 'forced off')),
         'note': 'report card will be emailed when it finishes',
     }, 200
 
@@ -43033,6 +43059,19 @@ _KNOWN_FLAGS = (
     #     rehearsal are the only quality surfaces and the nightly
     #     spot-check is deleted, or keep as a never-run kill switch.
     ('DRESS_REHEARSAL_ENABLED', 'bool', None),
+    #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
+    #     found (letter_repair.py, 2026-08-26), so a bad row does not
+    #     persist into the next letter. Recoverable hides only: a
+    #     duplicate folds (exactly one copy, and only when the survivor
+    #     is a named row), a grown-up item hides, a wrong kid label is
+    #     BLANKED (never re-guessed). Nothing is ever deleted, and the
+    #     store's own dismiss / user-kept refusals still stand. A lying
+    #     subject or a truncated title is reported, never "repaired" —
+    #     hiding a row to cover a formatting bug would delete a real
+    #     item. Default OFF: the rehearsal reports what it WOULD fix.
+    #     SUNSET: retire once ON two clean weeks with no repaired row
+    #     recovered from a Left-out footer.
+    ('LETTER_REPAIR_ENABLED', 'bool', 'DRESS_REHEARSAL_ENABLED'),
     #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
     #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
     #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
