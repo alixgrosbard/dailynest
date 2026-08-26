@@ -2805,6 +2805,20 @@ def check_rubric_enabled():
         '1', 'true', 'yes', 'on')
 
 
+def check_row_evidence_enabled():
+    """CHECK_ROW_EVIDENCE (default OFF). The rubric check payload also
+    carries each row's own description and the sender's verbatim
+    source_subject, so wrong_kid / adult / marketing / date_suspect are
+    judged against the sender's words instead of the cleaned title
+    alone. The Ashley class: 'Volunteer at Field Day' reads kid-adjacent
+    as a title; the subject 'Adult volunteers needed' settles it. OFF =
+    byte-identical payload and prompt. Read at call time. SUNSET: retire
+    (make the evidence unconditional, delete the flag) once ON two clean
+    weeks with no rise in wrong hides on /admin/oneshot-qa."""
+    return (os.environ.get('CHECK_ROW_EVIDENCE') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def model_check_enabled():
     """Same-vendor look over the briefing. Off when 2.0 talks to Grok:
     Grok does not grade Grok (that hid real kid rows). Deterministic
@@ -4314,6 +4328,21 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                               'deadline': a.get('deadline')}
                              for i, a in enumerate(actions)],
         }
+        evidence = rubric and check_row_evidence_enabled()
+        if evidence:
+            # The row's own words, not more model output: description is
+            # the detail line the parent will read, source_subject is the
+            # sender's subject verbatim (writer schema carries both).
+            # Bounded so a newsletter dump cannot blow up the check call.
+            for raws, rows in ((events, payload['events']),
+                               (actions, payload['action_items'])):
+                for raw, row in zip(raws, rows):
+                    desc = (str(raw.get('description') or '')).strip()
+                    subj = (str(raw.get('source_subject') or '')).strip()
+                    if desc:
+                        row['description'] = desc[:200]
+                    if subj:
+                        row['source_subject'] = subj[:140]
         if not rubric:
             payload['events'] = [
                 {k: v for k, v in e.items() if k != 'idx'}
@@ -4358,7 +4387,14 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "one bad row. A real school form, picnic, or class that "
                 "wears the wrong camp's name is still that form — do not "
                 "hide it.\n"
-                "Return STRICT JSON, nothing else:\n"
+                + ("Each row's `source_subject` is the sender's own "
+                   "subject line, verbatim, and `description` is the "
+                   "detail text the parent will read. When they "
+                   "contradict the title, trust them — a cleaned title "
+                   "can read kid-related while the sender's own words "
+                   "show an adult ask, a promotion, or a different "
+                   "kid.\n" if evidence else "")
+                + "Return STRICT JSON, nothing else:\n"
                 '{"flag": [{"kind": "event"|"action", "idx": int, '
                 '"title": str, "cls": str, "reason": str, '
                 '"keep": str|null}]}\n'

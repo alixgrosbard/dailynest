@@ -43626,6 +43626,17 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire once ON 2 clean weeks with no rise in
     #     Hidden-footer recoveries, then delete the pre-rubric branch.
     ('CHECK_RUBRIC_ENABLED', 'bool', None),
+    #   CHECK_ROW_EVIDENCE — the rubric check payload also carries each
+    #     row's own description and the sender's verbatim source_subject,
+    #     so wrong_kid / adult / marketing / date_suspect are judged
+    #     against the sender's words instead of the cleaned title alone
+    #     (the Ashley class: 'Volunteer at Field Day' reads kid-adjacent
+    #     as a title; the subject 'Adult volunteers needed' settles it).
+    #     Default OFF = byte-identical check payload and prompt. SUNSET:
+    #     retire (make the evidence unconditional, delete the flag) once
+    #     ON two clean weeks with no rise in wrong hides on
+    #     /admin/oneshot-qa.
+    ('CHECK_ROW_EVIDENCE', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.
