@@ -205,30 +205,58 @@ def _acronym_expanded_in(text, token):
 def text_names_row(text, title):
     """Generous: ONE distinctive word is enough, and a prefix, an
     acronym, or an acronym the text expands all count."""
-    low = str(text or '').lower()
+    return _names_in_low(str(text or '').lower(), title)
+
+
+def _names_in_low(low, title):
+    """`text_names_row` on text that is ALREADY lowercased.
+
+    Split out for cost, not taste: a 2.0 window is a few hundred emails
+    of tens of KB each, and lowercasing all of it once per candidate row
+    was most of the time this module spent. Callers that hold a prepared
+    index use this; everyone else uses the public wrapper.
+    """
     if not low:
         return False
     words = distinctive_words(title)
     if not words:
         return False
+    # Every regex below is gated on a plain substring test first. The
+    # gate is not an optimisation detail, it is what makes this module
+    # affordable: a 2.0 window is a few hundred emails of tens of KB, so
+    # an ungated `\bstem[a-z]{0,6}\b` per word per email scanned ~76MB
+    # per row and cost about a second of a single sync worker. A stem
+    # that is not present as a substring cannot match a pattern that
+    # contains it literally, so the gate changes no answer.
     for w in words:
         # Whole word, or the row's word as the stem of a longer one
         # ('gymnastics' <- 'gymnastic'), or vice versa.
-        stem = re.escape(w[:5]) if len(w) > 5 else re.escape(w)
-        if re.search(r'\b' + stem + r'[a-z]{0,6}\b', low):
-            return True
-        # Run-on text, which is where the name usually hides: a sending
-        # domain (`info@ramapocountydaycamp.com`), a hashtag, a slug. A
-        # bare substring is too loose for a short word, so it is only
-        # allowed from five characters up.
-        if len(w) >= 5 and w in low:
-            return True
-        if _acronym_expanded_in(low, w):
+        stem = w[:5] if len(w) > 5 else w
+        if stem in low:
+            if re.search(r'\b' + re.escape(stem) + r'[a-z]{0,6}\b', low):
+                return True
+            # Run-on text, which is where the name usually hides: a
+            # sending domain (`info@ramapocountydaycamp.com`), a
+            # hashtag, a slug. A bare substring is too loose for a short
+            # word, so it is only allowed from five characters up.
+            if len(w) >= 5 and w in low:
+                return True
+        # Only a token that could BE an acronym is worth expanding:
+        # written in caps in the title, or short enough to pass for one.
+        if (len(w) <= 5 or w in _caps_tokens(title)) \
+                and _acronym_expanded_in(low, w):
             return True
     for form in _acronym_forms(title):
-        if re.search(r'\b' + re.escape(form) + r'\b', low):
+        if form in low and re.search(r'\b' + re.escape(form) + r'\b', low):
             return True
     return False
+
+
+def _caps_tokens(title):
+    """Tokens the parent wrote in CAPS — 'ECFS', 'JCC', 'PTA'. A strong
+    hint the row carries an acronym that mail may spell out."""
+    return {w.lower()
+            for w in re.findall(r'\b[A-Z0-9]{2,6}\b', str(title or ''))}
 
 
 def text_states_date_near(row_date, text, near_days=NEAR_DAYS):
@@ -240,7 +268,11 @@ def text_states_date_near(row_date, text, near_days=NEAR_DAYS):
     there is still exactly one date matcher in the codebase. The one
     form it does not carry -- "Friday the 4th" -- is added here.
     """
-    low = str(text or '').lower()
+    return _states_in_low(row_date, str(text or '').lower(), near_days)
+
+
+def _states_in_low(row_date, low, near_days=NEAR_DAYS):
+    """`text_states_date_near` on already-lowercased text."""
     if not low:
         return False
     try:
@@ -305,10 +337,33 @@ def _text_of(email):
         'sender', 'subject', 'body', 'snippet', 'raw_html', 'html'))
 
 
+def build_index(emails, skip_ids=()):
+    """[(gmail_id, lowercased_text)] for a set of emails, built ONCE.
+
+    The whole window gets walked again for every candidate row, so
+    joining and lowercasing each email per row is the difference between
+    this module costing milliseconds and costing seconds on a heavy
+    inbox. Ids in `skip_ids` are dropped here rather than at every
+    comparison.
+    """
+    skip = {str(s) for s in (skip_ids or ())}
+    out = []
+    for em in emails or ():
+        if not isinstance(em, dict):
+            continue
+        gid = str(em.get('gmail_id') or em.get('id') or '')
+        if gid and gid in skip:
+            continue
+        text = _text_of(em)
+        if text:
+            out.append((gid, text.lower()))
+    return out
+
+
 def _supports(email, row_date, title, near_days):
-    text = _text_of(email)
-    return bool(text and text_names_row(text, title)
-                and text_states_date_near(row_date, text, near_days))
+    low = _text_of(email).lower()
+    return bool(low and _names_in_low(low, title)
+                and _states_in_low(row_date, low, near_days))
 
 
 class Budget:
@@ -334,7 +389,8 @@ class Budget:
 
 
 def find_support(row_date, title, in_hand=(), skip_ids=(), gmail=None,
-                 budget=None, near_days=NEAR_DAYS, hydrate=None):
+                 budget=None, near_days=NEAR_DAYS, hydrate=None,
+                 in_hand_index=None):
     """Is this date supported by any mail anywhere?
 
     Returns `(supported, how)`. `supported` is what the caller acts on
@@ -348,7 +404,9 @@ def find_support(row_date, title, in_hand=(), skip_ids=(), gmail=None,
         ('strip_ok', 'searched_none')   the ONLY answer that permits a strip
 
     `hydrate` is injectable so tests can drive Trash-only mail through
-    the real code path without a live Gmail.
+    the real code path without a live Gmail. `in_hand_index` is a
+    `build_index` result reused across rows; pass it when checking more
+    than one row against the same window.
     """
     if not str(row_date or '').strip() or not str(title or '').strip():
         return True, 'no_date_or_title'
@@ -357,13 +415,11 @@ def find_support(row_date, title, in_hand=(), skip_ids=(), gmail=None,
 
     # Stage 1: the mail already in memory. Free, and often enough.
     try:
-        for em in in_hand or ():
-            if not isinstance(em, dict):
-                continue
-            gid = str(em.get('gmail_id') or em.get('id') or '')
-            if gid and gid in skip:
-                continue
-            if _supports(em, row_date, title, near_days):
+        if in_hand_index is None:
+            in_hand_index = build_index(in_hand, skip)
+        for gid, low in in_hand_index:
+            if _names_in_low(low, title) and _states_in_low(
+                    row_date, low, near_days):
                 return True, 'in_hand:%s' % (gid or 'unknown')
     except Exception as e:
         return True, 'search_error:in_hand:%s' % type(e).__name__

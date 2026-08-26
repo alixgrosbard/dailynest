@@ -364,22 +364,33 @@ def is_submitted_by_parent(email):
     return gid.startswith(_SUBMITTED_ID_PREFIXES)
 
 
+def _machine_signals(email, self_email=''):
+    """The three CHEAP signals — a brief-shaped subject, an assistant
+    marker, the parent's own address. Split out because the verdict is
+    impossible without at least one of them, and the shape signals below
+    are the expensive half (two whole-body regex substitutions plus two
+    whole-body scans, per email, over a window of a few hundred)."""
+    subject = str(email.get('subject') or '')
+    sender = str(email.get('sender') or email.get('from') or '')
+    text = _text_of(email)
+    own = _norm_addr(self_email)
+    return (
+        bool(_BRIEF_TITLE_RE.search(subject)
+             and _ROLLING_DATE_RE.search(subject)),
+        bool(_ASSISTANT_MARKER_RE.search(text)),
+        bool(own and _norm_addr(sender) == own),
+        text,
+    )
+
+
 def roundup_signals(email, self_email=''):
     """The named shape signals for one email, plus their counts. Kept
     separate from the verdict so the shadow log can say WHY, and so a
     tuning argument is had over numbers instead of vibes."""
     if not isinstance(email, dict):
         return {}
-    subject = str(email.get('subject') or '')
-    sender = str(email.get('sender') or email.get('from') or '')
-    text = _text_of(email)
-
-    brief_subject = bool(_BRIEF_TITLE_RE.search(subject)
-                         and _ROLLING_DATE_RE.search(subject))
-    assistant_marker = bool(_ASSISTANT_MARKER_RE.search(text))
-
-    own = _norm_addr(self_email)
-    self_alias = bool(own and _norm_addr(sender) == own)
+    brief_subject, assistant_marker, self_alias, text = _machine_signals(
+        email, self_email)
 
     labels = {m.group(1).strip().lower()
               for m in _LABELLED_ITEM_RE.finditer(_normalize(text))}
@@ -412,6 +423,14 @@ def is_roundup(email, self_email=''):
     if 'dailynest' in sender.lower():
         return False
     if _is_primary_platform(sender):
+        return False
+
+    # No machine signal at all means no verdict is reachable, whatever
+    # the shape is, so the expensive shape scan is skipped for the
+    # ordinary mail that makes up the whole window bar one or two.
+    brief_subject, assistant_marker, self_alias, _ = _machine_signals(
+        email, self_email)
+    if not (brief_subject or assistant_marker or self_alias):
         return False
 
     s = roundup_signals(email, self_email)
@@ -566,11 +585,18 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
             if gmail is None and hydrate is None:
                 gmail = corro.open_gmail(user_id)
             budget = corro.Budget()
+            # Built once, walked by every row: joining and lowercasing a
+            # few hundred emails per row was seconds of a single sync
+            # worker, which is site-wide latency on this box.
+            try:
+                index = corro.build_index(emails, roundup_ids)
+            except Exception:
+                index = None
             for c in eligible:
                 supported, how = corro.find_support(
                     c['date'], c['title'], in_hand=emails,
                     skip_ids=roundup_ids, gmail=gmail, budget=budget,
-                    hydrate=hydrate)
+                    hydrate=hydrate, in_hand_index=index)
                 if supported:
                     if how.startswith('search_error') or how in (
                             'budget', 'no_query', 'no_date_or_title'):

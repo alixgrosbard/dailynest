@@ -248,6 +248,31 @@ def test_an_action_row_undates_too(guard_on):
     assert not parsed['action_items'][0].get('deadline')
 
 
+def test_the_cheap_pre_gate_cannot_change_a_verdict():
+    """`is_roundup` skips the expensive shape scan when no cheap machine
+    signal fires, because the verdict needs one either way. Pinned
+    against the slow path on a spread of shapes so the shortcut can never
+    quietly start disagreeing with the rule it is standing in for."""
+    school_newsletter = {
+        'gmail_id': 'n-1', 'sender': 'news@ecfs.org',
+        'subject': 'Fieldston Weekly',
+        'body': '**Monday:** assembly\n**Tuesday:** trip\n'
+                '**Wednesday:** picture day\n**Thursday:** early close\n'
+                '**Friday:** field day\n**Saturday:** open house\n',
+    }
+    for em in (ROUNDUP_EMAIL, ROUNDUP_EMAIL_2, school_newsletter,
+               {'gmail_id': 'e', 'sender': 'a@b.com', 'subject': 'hi'},
+               {'gmail_id': 'f', 'sender': SELF, 'subject': 'notes'}):
+        s = rs.roundup_signals(em, SELF)
+        machine = s['brief_subject'] or s['assistant_marker']
+        slow = bool((machine and (s['fanout'] or s['backlinks']))
+                    or (s['self_alias'] and s['fanout'] and s['backlinks']))
+        if rs.is_submitted_by_parent(em) or rs._is_primary_platform(
+                str(em.get('sender') or '')):
+            continue
+        assert rs.is_roundup(em, SELF) is slow, em.get('gmail_id')
+
+
 def test_both_mornings_roundups_are_caught():
     ids = rs.roundup_source_ids([ROUNDUP_EMAIL, ROUNDUP_EMAIL_2], SELF)
     assert set(ids) == {'1a0394d6f9da83b0', '1a03dbb887aa3191'}
