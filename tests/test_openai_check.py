@@ -311,6 +311,28 @@ def test_checker_model_name_follows_the_vendor(monkeypatch):
     assert oneshot_digest.check_vendor_label() == 'claude'
 
 
+def test_the_log_line_names_who_read_it(monkeypatch):
+    """The label was the fixed string 'claude' through the switch, so the
+    live logs could not answer which vendor ran."""
+    monkeypatch.setenv('OPENAI_API_KEY', 'sk-proj-test')
+    assert oneshot_digest.check_log_tag() == '[oneshot-check-openai]'
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    assert oneshot_digest.check_log_tag() == '[oneshot-check-claude]'
+
+
+def test_a_failed_read_names_the_model_it_tried(capsys):
+    comp = _Completions(errors=[Exception('insufficient_quota')])
+    oneshot_digest.clear_check_outage()
+    oneshot_digest.run_check(
+        {'summary': '', 'events': [], 'action_items': []},
+        [{'name': 'Jack', 'grade': 1}], '2026-08-26',
+        _client(comp), 'gpt-5.6-sol', user_id='u1', force_rubric=True)
+    out = capsys.readouterr().out
+    assert 'check call failed' in out
+    assert 'model=gpt-5.6-sol' in out
+    oneshot_digest.clear_check_outage()
+
+
 def test_flag_registered():
     from pathlib import Path
     src = Path(__file__).resolve().parents[1] / 'web_server.py'
