@@ -229,15 +229,45 @@ def _annotate_findings(findings, history=None, fixed_lookup=None):
     return out
 
 
-def split_repeat_offenders(annotated):
+def repaired_lookup(repairs, history=None):
+    """{fingerprint} whose repair mark is NEWER than its first sighting.
+
+    `db.record_finding_repaired` has existed since 2026-07-29 and this report
+    never read it, so the only way a repeat offender could retire was a
+    positive fix signal somewhere on that USER's account. A per-finding mark is
+    the direct answer to "this one is resolved". Later re-occurrence still
+    re-opens it: a repair stamped BEFORE the finding's first sighting proves
+    nothing about it, so it is ignored.
+    """
+    history = history or {}
+    out = set()
+    for fp, repaired_at in (repairs or {}).items():
+        fp = (fp or '').strip()
+        if not fp:
+            continue
+        rep_dt = _parse_dt(repaired_at)
+        if rep_dt is None:
+            continue
+        first_seen = _parse_dt((history.get(fp) or {}).get('first_seen'))
+        if first_seen is None or rep_dt >= first_seen:
+            out.add(fp)
+    return out
+
+
+def split_repeat_offenders(annotated, repaired=None):
     """Partition annotated findings into (repeat_offenders, fresh). A finding is
     a repeat offender once it's been seen on >= _REPEAT_OFFENDER_DAYS distinct
     days AND has not been marked fixed. Fixed findings never repeat-offend — the
-    disposition retires them. Repeat offenders sort oldest-first (most days
-    unfixed leads)."""
+    disposition retires them. `repaired` is the set of fingerprints carrying
+    their own repair mark (FINDING_RESOLUTION_ENABLED); they retire too.
+    Repeat offenders sort oldest-first (most days unfixed leads)."""
+    repaired = repaired or set()
     repeats, fresh = [], []
     for item in annotated:
         row, fp, days, fixed = item
+        if fp in repaired and not fixed:
+            fixed = True
+            item = (row, fp, days, True)
         if not fixed and days >= _REPEAT_OFFENDER_DAYS:
             repeats.append(item)
         else:
@@ -993,9 +1023,22 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         except Exception as e:                        # noqa: BLE001 — fail-open
             print(f"[morning-report] fix-signal read failed: {e}")
 
+    # A finding can carry its OWN repair mark (record_finding_repaired). That
+    # mark existed for a month before anything here read it, which left a
+    # per-user fix signal as the only retirement path — see
+    # digest_qa.coverage_ack_enabled for why that is not a resolution.
+    repaired = set()
+    try:
+        from digest_qa import coverage_ack_enabled as _resolution_enabled
+        if _resolution_enabled() and hasattr(db, 'get_finding_repairs'):
+            repaired = repaired_lookup(db.get_finding_repairs() or {},
+                                       history=history)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] repair-mark read failed (fail-open): {e}")
+
     annotated = _annotate_findings(findings, history=history,
                                    fixed_lookup=_fixed_lookup(fix_signals))
-    repeats, fresh = split_repeat_offenders(annotated)
+    repeats, fresh = split_repeat_offenders(annotated, repaired=repaired)
     repeat_lines = repeat_offenders_lines(repeats)
     found_lines = found_last_night_lines(fresh)
 
