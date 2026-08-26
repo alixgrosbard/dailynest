@@ -106,6 +106,24 @@ def test_lists_have_today_items_coming_up_tonight():
         coming_up=[OPEN_HOUSE], today_str='2026-08-24')
 
 
+def test_lists_have_today_items_skips_malformed_rows():
+    """2026-08-25: a non-dict in any of the six lists raised
+    AttributeError out of the veto, so a garbage briefing crashed
+    instead of degrading to a plain summary."""
+    assert _lists_have_today_items(
+        actions=['not a dict', None, BETTY_CANCEL],
+        this_week=[42, {'title': 'Later', 'date': '2026-08-16'}],
+        schedule_changes=['nope'],
+        parsed_data='also not a dict',
+        today_str='2026-08-15') is True
+    assert _lists_have_today_items(
+        actions=['nope', None],
+        this_week=[42],
+        schedule_changes=['x'],
+        parsed_data=['still', 'nope'],
+        today_str='2026-08-15') is False
+
+
 def test_betty_quiet_lede_cut_over_today_action():
     text = _narr(_sender(), BETTY_LEDE, actions=[BETTY_CANCEL])
     low = text.lower()
