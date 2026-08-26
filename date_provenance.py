@@ -84,6 +84,25 @@ def _explicit_date_present(d, text):
     return any(re.search(p, text) for p in pats)
 
 
+def states_date_explicitly(event_iso, text):
+    """Does `text` spell this date out — no proximity, no weekday guess?
+
+    Public because a second caller needs the strict half of
+    date_in_source and must not reach into a private API (same reason
+    `parse_dt` exists). roundup_source uses it to ask whether an
+    ORIGINAL email states a date a derivative round-up claimed: a
+    proximity or weekday inference is what produced the wrong date in
+    the first place, so it may not be what vouches for it.
+
+    False when there is no date or nothing to read — the caller is
+    looking for positive evidence, so absence is not support.
+    """
+    d = _parse(event_iso)
+    if d is None or not text:
+        return False
+    return _explicit_date_present(d, str(text).lower())
+
+
 def date_in_source(event_iso, email_iso, text, proximity_days=PROXIMITY_DAYS):
     """True iff the event's date is plausibly grounded in the source email text.
 

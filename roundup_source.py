@@ -1,0 +1,500 @@
+"""Another app's daily round-up of her mail is not a source of record.
+
+Alix 2026-08-26, on a row in her own 8:16am letter: "this is wrong. it
+is made up. the last day of camp was last week and I don't know where
+you would have gotten this sept 4 date."
+
+    FRI, SEP 4
+    Ramapo Country Day Camp: last day          [Jack]
+    + Calendar
+
+That row's "See email" link resolves to Gmail `1a0394d6f9da83b0`.
+Pulled from her mailbox, the message is:
+
+    From:    alixgrosbard+cc@gmail.com
+    To:      alixgrosbard@gmail.com
+    Subject: 💌 Your Day Ahead 08/25/2026
+    Labels:  SENT, INBOX
+    Footer:  "CC is an experimental AI productivity agent and can make
+              mistakes, so double-check it. For support/feedback,
+              contact labs-cc-support@google.com"
+
+So `+cc` is not a DailyNest channel. It is **Google Labs "CC"**, a
+third-party AI assistant she connected to Gmail, which writes her a
+daily brief of her own mailbox and sends it from a plus-alias of her
+own address. Our own deliberate hand-off channels are `save@` forwards
+(`forward_in.py`) and the SMS number; both are `user_submitted` and
+neither is a plus-alias. Nothing here may touch them.
+
+WHY THIS CLASS IS UNIQUELY DANGEROUS
+
+1. It packs the whole day into one body. That message carried ~35
+   independent items across Dr. Klein, Fiverr, Amazon, Zara, Manus AI,
+   an Oregon health webinar, a Texas staff training, three kid camps
+   and a synagogue. A model pairing a thing with a date has maximum
+   opportunity to cross-wire, and it did: the END language came from
+   "Jack: Basketball League season ends today" and "Lucie & Jack:
+   Summer session ends for NYC Elite Gymnastics", the DATE came from
+   "ECFS: Submit mandatory Parent ID photos by Fri, Sep 4", and the
+   CAMP NAME came from `children.camp`. The word "Ramapo" appears in
+   that email zero times.
+
+2. It is DERIVATIVE, and that is measured, not assumed. The body cites
+   24 distinct source threads by Gmail thread id. 23 resolve (one is
+   permission-denied); every one is a message in her own mailbox, and
+   22 of the 23 are inside the 30-day window we already fetch. So a
+   round-up adds no source. It re-states mail we read ourselves, one
+   remove further from the words.
+
+3. Six of those 24 citations are `digest@dailynest.io` — our own
+   letters. `_fetch_window_emails` skips senders containing
+   "dailynest" precisely to stop that feedback loop, and a round-up
+   launders our own output straight back past the guard.
+
+WHAT THIS DOES
+
+A dated row whose only cited source is a round-up loses its DATE and
+keeps its row. Undate, never hide — the same action and precedent as
+`camp_milestone_evidence`, `camp_week_stale`, `titled_date_stale` and
+`COMMUNITY_NEWS_DEADLINE_GUARD`. A dateless line is honest; a Friday
+one tap from her real calendar is not.
+
+It is upstream of `camp_milestone_evidence` and the general case of
+it: that module asks whether a camp last-day row's email names that
+camp, this one asks whether the citing email is allowed to mint a date
+at all. Both emit `undate`, so they agree on the anchor row and
+neither has to know about the other. Shared plumbing is imported, not
+re-implemented (`camp_milestone_evidence.source_text_index` /
+`cited_source_id`, `date_provenance.states_date_explicitly`).
+
+CORROBORATION IS AN ESCAPE HATCH, NOT THE MECHANISM
+
+Before undating, we look for an ORIGINAL (non-round-up) email in the
+same window that states this exact date and names the row's own
+distinctive words. If one does, the date is real and the row is left
+alone — the model just cited the wrong messenger. That is where "a
+round-up may corroborate but not originate" lives, and it can only
+ever reduce what this guard touches. It saves the true case: the
+Sep 14 Lucie & Jennie playdate in the same body came from Jennie's
+own emails, sent the same day, and keeps its date.
+
+DETECTION IS ABOUT SHAPE, NOT ONE ADDRESS
+
+Other families get this mail too. On 2026-08-26 the scanner logged
+`Excluded own email: from='Lesnick Family Digest <tlesnick@gmail.com>'
+subject='☾ School Digest — Tuesday Aug 25 ...' reason=sent_label` for
+a different household. Motion, Reclaim, Shortwave and "Daily Brief"
+products all send the same animal. So a round-up is recognised by:
+
+  MACHINE  a recurring brief subject carrying a rolling date, or an
+           assistant marker (an AI "can make mistakes" disclaimer, a
+           known assistant vendor)
+  SHAPE    many independent labelled items, or repeated links back
+           into the parent's OWN mailbox
+
+and a round-up needs one of each. The self-alias sender alone is only
+enough when BOTH shape signals fire, because an email from your own
+address is also what a deliberate forward looks like.
+
+Kept conservative on purpose, because a false positive here quietly
+demotes a real source. Three hard exemptions are checked first and any
+one of them ends the question:
+
+  * A forward (`Fwd:`/`FW:`) or an item she texted / sent to `save@`.
+    That is the channel she chose, and `SMS_DEDICATED_EXTRACTION_PROMPT`
+    exists because deliberate submissions get MORE trust, not less.
+  * A school / activity comms platform (ParentSquare, Remind,
+    Konstella, ClassDojo, CampMinder, iClassPro...). Their digests
+    look multi-item but are PRIMARY delivery — the school's message
+    arrives that way and nowhere else. Real example the same morning:
+    "Aug 24, 2026 Digest: 1 new message from South Salem Elementary".
+  * Our own sends.
+
+WHY 1.0 NEVER HAD THIS BUG
+
+`smart_scanner._exclude_own_emails` drops a SENT/self-sender email
+unless its subject starts `Fwd:`, and that message is labelled SENT
+with no Fwd: prefix — 1.0 would have excluded it as `self_sender`.
+2.0's `_fetch_window_emails` deliberately skips the scanner's
+classification (the one call decides what matters) and only filters
+senders containing "dailynest", so the round-up walks in. This module
+is the 2.0-shaped answer, narrower than the 1.0 exclusion: the letter
+may still READ the round-up, it just may not date a row from it.
+"""
+import os
+import re
+
+# A round-up needs at least this many DISTINCT labelled items before its
+# body counts as a multi-item fan-out. The anchor message has ~17
+# ("Playdate:", "Medical:", "Amazon:", "ECFS:", "Zara:", "Jack:" ...).
+# A school newsletter with day-of-week or section headings can reach 6,
+# which is why fan-out alone never condemns anything.
+MIN_FANOUT_ITEMS = 6
+
+# Repeated links back into the parent's own mailbox. A school does not
+# link you to your own inbox; an assistant summarising it does nothing
+# else. The anchor message has 37.
+MIN_MAILBOX_BACKLINKS = 3
+
+# Distinctive title words that must also appear in an original email
+# before it may corroborate a date. One word is too easy a coincidence.
+MIN_CORROBORATING_TOKENS = 2
+
+# Recurring personal-brief titles. Deliberately excludes a bare
+# "digest" / "newsletter", which is what school platforms call primary
+# delivery ("Aug 24, 2026 Digest: 1 new message from ...").
+_BRIEF_TITLE_RE = re.compile(
+    r'(?i)\b('
+    r'your day ahead|day ahead|'
+    r'daily brief(?:ing)?|your daily brief|'
+    r'morning brief(?:ing)?|evening brief(?:ing)?|'
+    r'day at a glance|today at a glance|'
+    r'daily (?:agenda|rundown|round[\s-]?up|summary|recap)|'
+    r'your agenda for'
+    r')\b'
+)
+
+# The rolling part: a brief subject re-uses one title every day and
+# tells them apart with a date. A one-off subject is not this class.
+_ROLLING_DATE_RE = re.compile(
+    r'(?i)\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b'
+    r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+'
+    r'\d{1,2}\b'
+    r'|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b'
+)
+
+# The disclaimer every assistant ships, and the vendors we know by name.
+# Vendor-neutral phrases come first on purpose: they are what makes this
+# generalise past the products we happen to have seen.
+_ASSISTANT_MARKER_RE = re.compile(
+    r'(?i)('
+    r'can make mistakes|double[\s-]?check it|'
+    r'experimental ai|ai (?:productivity )?(?:agent|assistant)|'
+    r'ai[\s-]generated|generated by ai|'
+    r'labs-cc-support@google\.com|cc - google labs|'
+    r'usemotion\.com|reclaim\.ai|shortwave\.com|sunsama\.com|'
+    r'superhuman\.com|mem\.ai|spoke\.ai|friday\.app'
+    r')'
+)
+
+# "Label: sentence" items, one per line. Bounded to 1-4 capitalised
+# words so a whole sentence containing a colon is not read as a label.
+#
+# Matched against MARKDOWN, because that is what the pipeline actually
+# hands us: gmail_client._extract_body prefers the richer part and runs
+# the HTML through html2text, so the anchor message arrives as
+# "    * **ECFS:** Submit mandatory Parent ID photos by Fri, Sep 4 ...".
+# The plain-text part of that same message is the literal string "...",
+# so reading raw text alone would see zero items. `_normalize` strips
+# the bullets and emphasis first; get that wrong and the fan-out signal
+# silently reads 0 on every real round-up.
+_LABELLED_ITEM_RE = re.compile(
+    r'^[\s>*+•·▪\-–—]*'
+    r'([A-Z][A-Za-z0-9&\'’.\-]{1,24}(?:\s+[A-Z][A-Za-z0-9&\'’.\-]{1,24}){0,3})'
+    r':\s',
+    re.MULTILINE
+)
+
+# Markdown emphasis and link syntax, dropped before the item scan.
+_MD_EMPHASIS_RE = re.compile(r'\*\*|__|(?<![A-Za-z0-9])\*(?![\s*])')
+_MD_LINK_RE = re.compile(r'\[([^\]]{0,120})\]\((?:[^)]*)\)')
+
+_MAILBOX_LINK_RE = re.compile(
+    r'(?i)mail\.google\.com|gmail\.app\.goo\.gl|'
+    r'outlook\.(?:office|live)\.com/mail|mail\.yahoo\.com|'
+    r'\bview email\b|\bsource email\b|\bview message\b|\bopen in gmail\b'
+)
+
+_FWD_SUBJECT_RE = re.compile(r'^\s*(?:re\s*:\s*)?(?:fwd?|fw)\s*:', re.IGNORECASE)
+
+# Provenance prefixes for content the parent handed us on purpose
+# (forward_in.FWD_PREFIX, and the SMS webhook's sms-<MessageSid>).
+_SUBMITTED_ID_PREFIXES = ('fwd-', 'sms-')
+
+# School / activity comms platforms, where a multi-item digest IS the
+# school's message and not a copy of one. Read from sender_utils so
+# there is one list of multi-tenant platforms, plus the school-comms
+# names that list does not carry.
+_EXTRA_PRIMARY_PLATFORMS = (
+    'parentsquare.com', 'konstella.com', 'bloomz.net',
+    'talkingpoints.org', 'classtag.com', 'band.us',
+    'myschoolanywhere.com', 'schoology.com', 'blackbaud.com',
+    'veracross.com', 'finalsite.com', 'smore.com',
+)
+
+
+def guard_enabled():
+    """ROUNDUP_NOT_A_SOURCE (default OFF). A dated row whose only cited
+    source is another app's daily round-up of her own mail loses its
+    date and keeps its row — the Sep 4 "Ramapo Country Day Camp: last
+    day" that came from a Google Labs CC brief which never says Ramapo
+    (Alix 2026-08-26). OFF is byte-identical but still scans and logs
+    what it would have done, so the flip is a read and not a guess.
+    Read at call time so a Render flip needs no redeploy. SUNSET:
+    retire (make unconditional, delete the flag) once ON two clean
+    weeks with no real dated row losing its date to a round-up
+    verdict — a parent asking where a date went means the shape test
+    is too wide, not that the flag is wrong."""
+    raw = (os.environ.get('ROUNDUP_NOT_A_SOURCE') or '')
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _text_of(email):
+    """Everything the shape test may read: subject, body, and the raw
+    HTML when we kept it (the anchor message's plain-text part is a
+    literal '...' — its items only exist in the HTML).
+
+    Joined with newlines, not spaces, so a first line stays a first
+    line — the item scan is line-anchored.
+    """
+    if not isinstance(email, dict):
+        return ''
+    return '\n'.join(str(email.get(k) or '') for k in (
+        'subject', 'body', 'snippet', 'raw_html', 'html'))
+
+
+def _normalize(text):
+    """Markdown emphasis and link syntax out, line structure kept, so
+    "    * **ECFS:** Submit ..." reads as the item "ECFS:" that it is."""
+    t = _MD_LINK_RE.sub(r'\1', str(text or ''))
+    t = _MD_EMPHASIS_RE.sub('', t)
+    # html2text writes "**Label:**", so the colon lands inside the
+    # emphasis and a bare strip leaves "Label:" — but a label written
+    # "**Label**:" leaves "Label :". Close that gap.
+    return re.sub(r'\s+:', ':', t)
+
+
+def _norm_addr(value):
+    """Bare lowercase address out of a possibly display-formatted From,
+    plus-tag stripped. Same normalization as
+    smart_scanner.SmartScanner._normalize_email, which is how
+    `alixgrosbard+cc@gmail.com` and `alixgrosbard@gmail.com` are known
+    to be one mailbox."""
+    s = str(value or '').strip()
+    if '<' in s and '>' in s:
+        try:
+            s = s.split('<', 1)[1].rsplit('>', 1)[0]
+        except Exception:
+            pass
+    s = s.strip().lower()
+    if '@' not in s:
+        return ''
+    local, _, domain = s.partition('@')
+    if '+' in local:
+        local = local.split('+', 1)[0]
+    return f'{local}@{domain}'
+
+
+def _is_primary_platform(sender):
+    """A school / activity platform whose digest is the school's own
+    message. Never a round-up, however multi-item it looks."""
+    try:
+        import sender_utils
+        domain = sender_utils.extract_domain(sender)
+    except Exception:
+        domain = ''
+        m = re.search(r'@([\w.-]+)', str(sender or '').lower())
+        if m:
+            domain = m.group(1).strip('>').rstrip('.')
+    if not domain:
+        return False
+    roots = list(_EXTRA_PRIMARY_PLATFORMS)
+    try:
+        import sender_utils
+        roots += list(sender_utils.ACTIVITY_PLATFORM_DOMAINS)
+    except Exception:
+        pass
+    return any(domain == r or domain.endswith('.' + r) for r in roots)
+
+
+def is_submitted_by_parent(email):
+    """Content the parent deliberately handed us: a forward, or an item
+    that arrived through `save@` / the SMS number. Exempt before any
+    other test runs — `SMS_DEDICATED_EXTRACTION_PROMPT` and the
+    `user_submitted` parser path exist because a deliberate submission
+    earns MORE trust, and quietly demoting that channel would be a
+    worse bug than the one this module fixes."""
+    if not isinstance(email, dict):
+        return False
+    if _FWD_SUBJECT_RE.match(str(email.get('subject') or '')):
+        return True
+    gid = str(email.get('gmail_id') or email.get('id')
+              or email.get('source_email_id') or '').strip().lower()
+    return gid.startswith(_SUBMITTED_ID_PREFIXES)
+
+
+def roundup_signals(email, self_email=''):
+    """The named shape signals for one email, plus their counts. Kept
+    separate from the verdict so the shadow log can say WHY, and so a
+    tuning argument is had over numbers instead of vibes."""
+    if not isinstance(email, dict):
+        return {}
+    subject = str(email.get('subject') or '')
+    sender = str(email.get('sender') or email.get('from') or '')
+    text = _text_of(email)
+
+    brief_subject = bool(_BRIEF_TITLE_RE.search(subject)
+                         and _ROLLING_DATE_RE.search(subject))
+    assistant_marker = bool(_ASSISTANT_MARKER_RE.search(text))
+
+    own = _norm_addr(self_email)
+    self_alias = bool(own and _norm_addr(sender) == own)
+
+    labels = {m.group(1).strip().lower()
+              for m in _LABELLED_ITEM_RE.finditer(_normalize(text))}
+    backlinks = len(_MAILBOX_LINK_RE.findall(text))
+
+    return {
+        'brief_subject': brief_subject,
+        'assistant_marker': assistant_marker,
+        'self_alias': self_alias,
+        'fanout': len(labels) >= MIN_FANOUT_ITEMS,
+        'backlinks': backlinks >= MIN_MAILBOX_BACKLINKS,
+        'label_count': len(labels),
+        'backlink_count': backlinks,
+    }
+
+
+def is_roundup(email, self_email=''):
+    """True when this email is a machine-generated multi-item round-up
+    of the parent's own mail.
+
+    One MACHINE signal plus one SHAPE signal. The self-alias sender is
+    only a machine signal when BOTH shape signals fire, because an
+    email from your own address is also exactly what a deliberate
+    forward looks like."""
+    if not isinstance(email, dict):
+        return False
+    if is_submitted_by_parent(email):
+        return False
+    sender = str(email.get('sender') or email.get('from') or '')
+    if 'dailynest' in sender.lower():
+        return False
+    if _is_primary_platform(sender):
+        return False
+
+    s = roundup_signals(email, self_email)
+    if not s:
+        return False
+    machine = s['brief_subject'] or s['assistant_marker']
+    if machine and (s['fanout'] or s['backlinks']):
+        return True
+    return bool(s['self_alias'] and s['fanout'] and s['backlinks'])
+
+
+def roundup_source_ids(emails, self_email=''):
+    """gmail_id -> the signals that condemned it, for every round-up in
+    the gathered window."""
+    out = {}
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        gid = str(em.get('gmail_id') or em.get('id') or '').strip()
+        if not gid or gid in out:
+            continue
+        if is_roundup(em, self_email):
+            sig = roundup_signals(em, self_email)
+            out[gid] = {k: v for k, v in sig.items() if v}
+    return out
+
+
+def _corroborating_email(row_date, title, emails, roundup_ids):
+    """An ORIGINAL email in the window that states this exact date and
+    names the row's own distinctive words, or None.
+
+    Explicit dates only: a proximity or weekday guess is what put the
+    wrong Friday on the row in the first place, so it may not be what
+    rescues it. `date_provenance.states_date_explicitly` is the shared
+    comparator — no second date matcher lives here.
+    """
+    try:
+        import date_provenance as dp
+        from oneshot_digest import _significant_tokens
+    except Exception:
+        return None
+    want = _significant_tokens(title)
+    if not want:
+        return None
+    need = min(MIN_CORROBORATING_TOKENS, len(want))
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        gid = str(em.get('gmail_id') or em.get('id') or '').strip()
+        if gid and gid in roundup_ids:
+            continue
+        text = _text_of(em)
+        if not text:
+            continue
+        if len(want & _significant_tokens(text)) < need:
+            continue
+        if dp.states_date_explicitly(row_date, text):
+            return gid or (em.get('subject') or '')
+    return None
+
+
+def findings(parsed, emails, is_store_floor, self_email=''):
+    """Undate findings in the shape the 2.0 detector registry expects.
+
+    OFF still SCANS and logs one `[roundup-source] SHADOW` line naming
+    the counts and the titles, then returns nothing. The rendered
+    letter is byte-identical either way, and the shadow is the only
+    honest way to size this before flipping — how many rows a family's
+    round-up is actually dating can only be answered inside that
+    family's own run. Same read-before-you-flip move as
+    `[camp-milestone] SHADOW` and `[membership-org] SHADOW`.
+    """
+    try:
+        from camp_milestone_evidence import cited_source_id
+    except Exception:
+        return []
+    emails = [em for em in (emails or []) if isinstance(em, dict)]
+    roundup_ids = roundup_source_ids(emails, self_email)
+    if not roundup_ids:
+        return []
+
+    out = []
+    candidates = 0
+    corroborated = 0
+    for kind, key, title_key, date_key in (
+            ('event', 'events', 'title', 'date'),
+            ('action', 'action_items', 'task', 'deadline')):
+        for idx, row in enumerate((parsed or {}).get(key) or []):
+            if not isinstance(row, dict) or is_store_floor(row):
+                continue
+            row_date = str(row.get(date_key) or '').strip()
+            if not row_date:
+                continue
+            gid = cited_source_id(row)
+            if not gid or gid not in roundup_ids:
+                continue
+            candidates += 1
+            title = (row.get(title_key) or '').strip()
+            src = _corroborating_email(row_date, title, emails, roundup_ids)
+            if src:
+                corroborated += 1
+                print('[roundup-source] date kept, an original email states '
+                      f'it: {title[:60]!r} ({row_date}, src {src!r})')
+                continue
+            out.append({
+                'kind': kind,
+                'idx': idx,
+                'title': title,
+                'cls': 'roundup_source_not_evidence',
+                'action': 'undate',
+                'severity': 'fixable',
+                'reason': ("this date comes from another app's daily "
+                           'round-up of your mail, and no email states it'),
+                'keep': None,
+            })
+    if not guard_enabled():
+        if candidates:
+            print('[roundup-source] SHADOW roundups=%d candidates=%d '
+                  'would_undate=%d corroborated=%d titles=%s'
+                  % (len(roundup_ids), candidates, len(out), corroborated,
+                     [f['title'][:60] for f in out]))
+        return []
+    if candidates:
+        print('[roundup-source] roundups=%d candidates=%d undate=%d '
+              'corroborated=%d' % (len(roundup_ids), candidates, len(out),
+                                   corroborated))
+    return out

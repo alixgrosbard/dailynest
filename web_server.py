@@ -43282,6 +43282,38 @@ _KNOWN_FLAGS = (
     #     retire (make unconditional, delete the flag) once ON two clean
     #     weeks with no correct camp last-day row losing its date.
     ('ONESHOT_CAMP_MILESTONE_EVIDENCE', 'bool', None),
+    #   ROUNDUP_NOT_A_SOURCE — another app's daily round-up of her mail
+    #     is not a source of record (roundup_source.py, 2026-08-26).
+    #     The Sep 4 "Ramapo Country Day Camp: last day" traced to a
+    #     Google Labs "CC" brief sent from alixgrosbard+cc@gmail.com —
+    #     a third-party AI assistant she connected to Gmail, NOT one of
+    #     our channels (ours are save@ forwards and the SMS number).
+    #     One body, ~35 unrelated items, so the writer took the ending
+    #     language from a basketball line, the date from an ECFS
+    #     photo-ID deadline, and the camp name from the roster. That
+    #     brief cites 24 source threads; 23 resolve and every one is
+    #     mail already in her own mailbox, 22 inside the window we
+    #     fetch, and SIX are our own letters — so it adds no source and
+    #     launders our own output past the "skip dailynest senders"
+    #     guard. ON: a dated row whose only cited source is a round-up
+    #     keeps the row and loses the date (undate, same action as a
+    #     stale camp week). An original email in the window that spells
+    #     that exact date out and names the row's own words overrides
+    #     the verdict, so a real item cited to the wrong messenger
+    #     keeps its day. Detection is about SHAPE, never one address: a
+    #     recurring brief subject with a rolling date, or an assistant
+    #     marker, PLUS many labelled items or repeated links back into
+    #     her own inbox. A forward, anything texted or sent to save@,
+    #     and school platforms (ParentSquare, Remind, CampMinder) are
+    #     exempt before any test runs — a school-platform digest IS the
+    #     school's message. Default OFF is byte-identical but still
+    #     scans and logs one `[roundup-source] SHADOW roundups=
+    #     candidates= would_undate= corroborated=` line, so the class
+    #     can be sized from real mornings before the flip. SUNSET:
+    #     retire (make unconditional, delete the flag) once ON two
+    #     clean weeks with no real dated row losing its date — a parent
+    #     asking where a date went means the shape test is too wide.
+    ('ROUNDUP_NOT_A_SOURCE', 'bool', None),
     #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
     #     The writer's vendor is never the checker's: a model that grades
     #     its own letter hid real kid rows. Grok writes; ChatGPT reads it
