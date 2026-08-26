@@ -123,6 +123,26 @@ def test_off_finds_nothing(guard_off):
     assert _findings({'events': [_shipped_row()]}) == []
 
 
+def test_off_still_says_what_it_would_have_done(guard_off, capsys):
+    """Read before you flip. OFF changes no letter bytes but sizes the
+    class, the same as the membership-org and promotion-gate shadows."""
+    parsed = {'events': [_shipped_row()]}
+    assert _findings(parsed) == []
+    out = capsys.readouterr().out
+    assert 'SHADOW' in out
+    assert 'candidates=1' in out
+    assert 'would_undate=1' in out
+    assert parsed['events'][0]['date'] == '2026-09-04', \
+        'shadow must not touch the row'
+
+
+def test_off_is_silent_when_there_is_nothing_to_say(guard_off, capsys):
+    row = _shipped_row()
+    row['title'] = 'Ramapo Country Day Camp: Water Day'
+    assert _findings({'events': [row]}) == []
+    assert 'camp-milestone' not in capsys.readouterr().out
+
+
 # ------------------------------------------------- rows that must keep dates
 
 def test_a_real_ramapo_last_day_email_keeps_its_date(guard_on):

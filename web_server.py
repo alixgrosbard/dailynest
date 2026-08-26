@@ -43243,10 +43243,15 @@ _KNOWN_FLAGS = (
     #     minted the claim. Only camps the parent TYPED, only session
     #     ENDS ("last day to register" keeps its date), never a school's
     #     last day of school, and a row we cannot trace to an email in
-    #     the window is left alone and logged. Default OFF =
-    #     byte-identical. SUNSET: retire (make unconditional, delete the
-    #     flag) once ON two clean weeks with no correct camp last-day
-    #     row losing its date.
+    #     the window is left alone and logged. Default OFF is
+    #     byte-identical but still SCANS and logs one
+    #     `[camp-milestone] SHADOW candidates= would_undate=` line, so
+    #     the class can be sized from real mornings before the flip —
+    #     the same shape showed up in four of five letters sampled on
+    #     2026-08-26 and only that family's own run can say whether each
+    #     one is traceable. Read the shadow first, then flip. SUNSET:
+    #     retire (make unconditional, delete the flag) once ON two clean
+    #     weeks with no correct camp last-day row losing its date.
     ('ONESHOT_CAMP_MILESTONE_EVIDENCE', 'bool', None),
     #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
     #     The writer's vendor is never the checker's: a model that grades

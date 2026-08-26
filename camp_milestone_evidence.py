@@ -82,8 +82,10 @@ def guard_enabled():
     Sep 4 "Ramapo Country Day Camp: last day" whose source email said
     "Ramapo" zero times (Alix 2026-08-26). Keeps the row, drops the day,
     so it stops carrying a + Calendar button for a date no email states.
-    SUNSET: retire (make unconditional, delete the flag) once ON two
-    clean weeks with no correct camp last-day row losing its date."""
+    OFF is byte-identical but still logs what it would have done, so the
+    flip is a read and not a guess. SUNSET: retire (make unconditional,
+    delete the flag) once ON two clean weeks with no correct camp
+    last-day row losing its date."""
     raw = (os.environ.get('ONESHOT_CAMP_MILESTONE_EVIDENCE') or '')
     return raw.strip().lower() in ('1', 'true', 'yes', 'on')
 
@@ -164,14 +166,23 @@ def titled_camp(title, camps, names_org):
 
 
 def findings(parsed, children, emails, names_org, is_store_floor):
-    """Undate findings in the shape the 2.0 detector registry expects."""
-    if not guard_enabled():
-        return []
+    """Undate findings in the shape the 2.0 detector registry expects.
+
+    OFF still SCANS and logs one `[camp-milestone] SHADOW` line, then
+    returns nothing. The rendered letter is byte-identical either way,
+    and it is the only way to size this before flipping: the "<Camp>:
+    last day" shape turned up in four of five letters sampled on
+    2026-08-26, and whether each one is traceable can only be answered
+    inside that family's own run. Same read-before-you-flip move as
+    `[membership-org] SHADOW` and `[promotion-gate] would_withhold`.
+    """
     camps = roster_camp_names(children)
     if not camps:
         return []
     index = source_text_index(emails)
     out = []
+    candidates = 0
+    untraceable = 0
     for kind, key, title_key, date_key in (
             ('event', 'events', 'title', 'date'),
             ('action', 'action_items', 'task', 'deadline')):
@@ -184,12 +195,14 @@ def findings(parsed, children, emails, names_org, is_store_floor):
             camp = titled_camp(title, camps, names_org)
             if not camp:
                 continue
+            candidates += 1
             gid = cited_source_id(row)
             source = index.get(gid) or ''
             if not source:
                 # No cited email, or one that has aged out of the
                 # window. We cannot read the silence, so we do not act
                 # on it.
+                untraceable += 1
                 print('[camp-milestone] untraceable, date kept: '
                       f'{title[:70]!r} (camp {camp!r}, src {gid or "none"!r})')
                 continue
@@ -207,4 +220,11 @@ def findings(parsed, children, emails, names_org, is_store_floor):
                            % camp),
                 'keep': None,
             })
+    if not guard_enabled():
+        if candidates:
+            print('[camp-milestone] SHADOW candidates=%d would_undate=%d '
+                  'untraceable=%d titles=%s' % (
+                      candidates, len(out), untraceable,
+                      [f['title'][:60] for f in out]))
+        return []
     return out
