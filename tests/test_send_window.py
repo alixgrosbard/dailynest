@@ -57,8 +57,13 @@ class TestTheClock:
         assert busy and heavy
 
     def test_a_thin_send_hour_is_busy_but_not_heavy(self):
-        busy, heavy, _ = sw.clock_state(_at(16, 30))
+        busy, heavy, why = sw.clock_state(_at(16, 30))
         assert busy is True and heavy is False
+        # Alix reads this sentence. One family "starts", several "start".
+        assert '1 family starts their briefing' in why
+        busy, heavy, why = sw.clock_state(_at(12, 30))
+        assert busy is True and heavy is False
+        assert '5 families start their briefing' in why
 
     def test_an_hour_after_a_send_hour_is_still_busy(self):
         # 15:00 has no sends of its own, but 14:00 has five and a letter

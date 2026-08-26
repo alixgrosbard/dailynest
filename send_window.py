@@ -94,10 +94,11 @@ def clock_state(now=None):
             f"{window_label(hour)} is a heavy send window — {starting} "
             f"families' briefings start in it. Do not restart.")
     if starting:
+        one = starting == 1
         return True, False, (
             f"{window_label(hour)} is a send window — {starting} "
-            f"famil{'y' if starting == 1 else 'ies'} start their briefing "
-            f"in it.")
+            f"famil{'y' if one else 'ies'} "
+            f"{'starts' if one else 'start'} their briefing in it.")
     if busy:
         prev = (hour - 1) % 24
         return True, False, (
