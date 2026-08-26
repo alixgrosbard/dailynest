@@ -380,3 +380,102 @@ def test_only_a_certain_twin_is_marked_confident():
     got3 = [f for f in grade_letter('x', partial)['findings']
             if f['check'] == 'duplicate_rows']
     assert got3 and got3[0]['confident'] is False
+
+
+# --- what the harness could not see on 2026-08-26 ----------------------
+
+def test_a_preheader_quoting_a_row_is_not_a_ghost():
+    """The grey preview line usually repeats the top row word for word.
+    Cutting the preheader's WORDS out of the body cut the real row too,
+    so four of nine letters that morning were reported as promising
+    something they showed."""
+    html = _letter(_row('2nd week in Awana'),
+                   preheader='2nd week in Awana')
+    got = [f for f in grade_letter('Today: 2nd week in Awana', html)
+           ['findings'] if f['check'] == 'preheader_matches_body']
+    assert got == []
+
+
+def test_a_preheader_naming_something_absent_still_fails():
+    html = _letter(_row('2nd week in Awana'),
+                   preheader='Second Day of School, walk-in still allowed')
+    got = [f for f in grade_letter('x', html)['findings']
+           if f['check'] == 'preheader_matches_body']
+    assert len(got) == 1
+
+
+def test_the_kid_pill_is_read_from_the_right_of_the_title():
+    """Live 2.0 markup puts the pill in the cell to the RIGHT of the
+    title, so reading only backwards attached the previous row's kid to
+    this row — and the wrong-kid check never once fired on a real
+    letter."""
+    html = _letter(
+        '<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+        'line-height:1.35;color:#1a1a1f;">Skating form for Keza</div>'
+        '<span style="display:inline-block;background:#DCE7FB;'
+        'border-radius:100px;padding:3px 11px;">Zoe</span>')
+    parsed = parse_letter(html)
+    assert parsed['rows'][0]['pills'] == ['Zoe']
+    got = [f for f in grade_letter('x', html, roster=['Keza', 'Zoe'])
+           ['findings'] if f['check'] == 'wrong_kid_pill']
+    assert len(got) == 1
+
+
+def test_a_row_naming_both_kids_and_pilled_one_is_not_a_mislabel():
+    """'Basketball Camp (Charles) & Multi Sports Camp (Luca) ends'
+    pilled Charles is a row about both, not a wrong kid. Blanking that
+    pill would throw away something true."""
+    html = _letter(
+        '<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+        'line-height:1.35;color:#1a1a1f;">Camp (Charles) and Camp (Luca) '
+        'ends</div>'
+        '<span style="display:inline-block;background:#DCE7FB;'
+        'border-radius:100px;padding:3px 11px;">Charles</span>')
+    got = [f for f in grade_letter('x', html, roster=['Charles', 'Luca'])
+           ['findings'] if f['check'] == 'wrong_kid_pill']
+    assert got == []
+
+
+def test_one_saved_row_printed_twice_is_caught():
+    """Allison Hamilton, 2026-08-26: '2nd week in Awana' and 'FBC Awana:
+    Cubbies week 2' are one stored event rendered as two rows. The
+    wording is too different for the duplicate check; the id is not a
+    judgement call."""
+    same = '11111111-1111-1111-1111-111111111111'
+    html = _letter(
+        _row('2nd week in Awana') + f'<a href="/event/{same}">x</a>'
+        + _row('FBC Awana: Cubbies week 2') + f'<a href="/event/{same}">x</a>')
+    got = [f for f in grade_letter('x', html)['findings']
+           if f['check'] == 'repeat_row_id']
+    assert len(got) == 1
+    assert 'fold' not in got[0], (
+        'both copies are one saved row: hiding it would take the real '
+        'event with it')
+
+
+def test_two_different_rows_are_not_a_repeat():
+    html = _letter(
+        _row('Picture day') + '<a href="/event/11111111-1111-1111-1111-'
+                              '111111111111">x</a>'
+        + _row('Spirit week') + '<a href="/event/22222222-2222-2222-2222-'
+                                '222222222222">x</a>')
+    got = [f for f in grade_letter('x', html)['findings']
+           if f['check'] == 'repeat_row_id']
+    assert got == []
+
+
+def test_stylesheet_text_in_a_title_is_caught():
+    """Allison Hamilton got a to-do that read 'border-radius:
+    background- RSVP now'."""
+    html = _letter(_row('border-radius: background- RSVP now'))
+    got = [f for f in grade_letter('x', html)['findings']
+           if f['check'] == 'broken_title']
+    assert len(got) == 1 and got[0]['severity'] == 'fail'
+
+
+def test_an_ordinary_title_is_not_called_broken():
+    html = _letter(_row('Return media center books')
+                   + _row('Pick up the leotard from the ADA office'))
+    got = [f for f in grade_letter('x', html)['findings']
+           if f['check'] == 'broken_title']
+    assert got == []
