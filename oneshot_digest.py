@@ -1800,6 +1800,27 @@ def recover_published_school_days(parsed, children, today_iso):
         return parsed or {}
 
 
+def apply_shared_school_family_floor(parsed, children):
+    """A whole-school date at a school two or more of these kids attend must
+    not carry one kid's name.
+
+    2.0 skips the parser and returns before the pre-send sanity check, so the
+    two deterministic guards that own this question never ran here — only a
+    prompt sentence did, and on 2026-08-26 it lost: the founder's first day of
+    school came off a Pre-K email and shipped as Lucie's while both her kids
+    attend that school. Relabel only. Fail-open.
+    """
+    try:
+        from attribution_rules import apply_shared_school_floor
+        moved = apply_shared_school_floor(parsed, children)
+        if moved:
+            print('[oneshot] shared-school floor moved %s row(s) to Family'
+                  % moved)
+    except Exception as e:
+        print('[oneshot] shared-school floor skipped (non-fatal): %s' % e)
+    return parsed or {}
+
+
 def recover_unfinished_signups(parsed, emails, children):
     """Keep a trailing 'register if you have not' line the brief skipped.
 
@@ -2301,6 +2322,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
         parsed = recover_published_school_days(parsed, children, today_iso)
+        parsed = apply_shared_school_family_floor(parsed, children)
         parsed = attach_source_from_emails(parsed, emails)
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
