@@ -2820,6 +2820,14 @@ def check_vendor_label():
     return 'claude'
 
 
+def check_log_tag():
+    """The log prefix names the vendor that actually ran. It was the fixed
+    string `[oneshot-check-claude]` through the 2026-08-26 switch to
+    ChatGPT, which made the live logs unable to answer the only question
+    being asked of them — who read the letter."""
+    return f'[oneshot-check-{check_vendor_label()}]'
+
+
 def claude_check_for(email):
     """True when this 2.0 family gets Claude Check. Flag OFF → nobody.
     Unset env → every family on the 2.0 path (this function is only
@@ -4218,8 +4226,11 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
         return flags
     except Exception as e:
         reason = plain_check_error(e)
-        print(f'[oneshot] check call failed (fail-open): {reason} '
-              f':: {str(e)[:200]}')
+        # The model name is the only thing in this line that answers
+        # "which vendor did we actually reach" — the reason text alone
+        # reads the same whether Anthropic or OpenAI turned us away.
+        print(f'[oneshot] check call failed (fail-open) model={model}: '
+              f'{reason} :: {str(e)[:200]}')
         record_check_outage(reason)
         return []
 
@@ -5910,7 +5921,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 # failed call: the letter goes out unread. Record it so
                 # the rehearsal can say so out loud.
                 _why = plain_check_error(_cc_e)
-                print(f'[oneshot-check-claude] client skipped '
+                print(f'{check_log_tag()} client skipped '
                       f'(fail-open): {_why} :: {str(_cc_e)[:200]}')
                 record_check_outage(_why)
                 check_client = None
@@ -5930,10 +5941,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         _c = (_f.get('cls') or _f.get('reason')
                               or 'unclassified')
                         _counts[_c] = _counts.get(_c, 0) + 1
-                    print(f'[oneshot-check-claude] uid={user_id} '
-                          f'findings={_counts} acting={len(hide_flags)}')
+                    print(f'{check_log_tag()} uid={user_id} '
+                          f'model={check_model} findings={_counts} '
+                          f'acting={len(hide_flags)}')
             except Exception as _cr_e:
-                print(f'[oneshot-check-claude] skipped (fail-open): '
+                print(f'{check_log_tag()} skipped (fail-open): '
                       f'{_cr_e}')
                 hide_flags = []
                 used_claude_check = False
@@ -7056,7 +7068,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
                 parsed['_check_vendor'] = check_vendor_label()
             except Exception as _cc_e:
                 _why = plain_check_error(_cc_e)
-                print(f'[oneshot-check-claude] deep client skipped '
+                print(f'{check_log_tag()} deep client skipped '
                       f'(fail-open): {_why} :: {str(_cc_e)[:200]}')
                 record_check_outage(_why)
                 deep_check_client, deep_check_model = None, None
