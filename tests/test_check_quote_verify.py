@@ -230,8 +230,13 @@ def test_uncertain_demotes_and_row_survives(monkeypatch):
 def test_uncertain_off_is_report_only(monkeypatch):
     flags, prompt = _run(_UNCERTAIN)
     assert 'Exception to the unsure rule' not in prompt
-    assert flags[0]['cls'] == 'unknown'
+    # The class name survives (that is what the pre-flag code returned
+    # for an unrecognised class, so OFF stays byte-identical, and the
+    # ledger still shows the model reached for it); only the ACTION is
+    # neutralised, so no row can be marked.
+    assert flags[0]['cls'] == 'uncertain'
     assert flags[0]['action'] == 'report'
+    assert flags[0]['severity'] == 'report'
     parsed = _parsed()
     oneshot_digest.apply_check_actions(parsed, flags)
     assert '_check_uncertain' not in parsed['events'][0]
