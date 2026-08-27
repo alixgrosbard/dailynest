@@ -695,11 +695,58 @@ def check_markup_in_title(parsed: dict) -> list:
     return out
 
 
+# A letter with no rows is not a clean letter — it is an ungraded one.
+# On 2026-08-27 the held-letter run saved a 200-byte artifact reading
+# `<pre>Preview failed: Expecting value: line 1 column 1</pre>` for
+# emily.silnicki, and grade_letter returned fails=0 warns=0 rows=0 —
+# a perfect scorecard for a letter that was never written.
+#
+# That is the same defect as the [check-evidence] counter that only
+# logged on a cap, and the check outage that returned an empty flag
+# list: absence reading as success. A grader that cannot tell "nothing
+# wrong" from "nothing to check" will certify every broken build.
+_BUILD_FAILURE_RE = re.compile(
+    r'preview failed|2\.0 preview failed|traceback \(most recent call last\)',
+    re.I,
+)
+
+
+def check_letter_was_built(subject: str, html: str, parsed: dict) -> list:
+    """Fail loudly when there is nothing to grade.
+
+    Severity 'fail' on purpose: a caller reading fails==0 as "safe to
+    send" must not get that answer for a letter that does not exist.
+    """
+    body = html or ''
+    hit = _BUILD_FAILURE_RE.search(body) or _BUILD_FAILURE_RE.search(subject or '')
+    if hit:
+        return [{
+            "check": "letter_not_built",
+            "severity": "fail",
+            "detail": "not a letter — the build failed (%r). Nothing was "
+                      "graded; this is not a clean result." % hit.group(0)[:60],
+        }]
+    if not (parsed.get("rows") or []):
+        return [{
+            "check": "letter_not_built",
+            "severity": "fail",
+            "detail": "no rows to grade (%d bytes). Nothing was checked; "
+                      "this is not a clean result." % len(body),
+        }]
+    return []
+
+
 def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict:
     """Run every mechanical check. Returns {'findings': [...], 'fails': n,
     'warns': n, 'rows': n}."""
     parsed = parse_letter(html)
     findings = []
+    # First: is there anything here at all? Everything below assumes a
+    # letter exists, and silently returns nothing when one does not.
+    _unbuilt = check_letter_was_built(subject, html, parsed)
+    if _unbuilt:
+        return {"findings": _unbuilt, "fails": 1, "warns": 0,
+                "rows": len(parsed["rows"])}
     findings += check_subject_matches_body(subject, parsed)
     findings += check_preheader_matches_body(parsed)
     findings += check_duplicate_rows(parsed, roster)

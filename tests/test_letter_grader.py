@@ -521,3 +521,42 @@ def test_markup_check_is_wired_into_grade_letter():
     assert 'mechanical' in src
     import inspect
     assert 'check_markup_in_title' in inspect.getsource(lg.grade_letter)
+
+
+# --- a letter that was never built must not grade as clean ---
+# 2026-08-27: the held-letter run saved a 200-byte artifact reading
+# "Preview failed: Expecting value: line 1 column 1" for emily.silnicki,
+# and grade_letter returned fails=0 warns=0 — a perfect scorecard for a
+# letter that does not exist. Same shape as the [check-evidence] counter
+# that only logged on a cap and the check outage that returned an empty
+# flag list: absence reading as success.
+
+FAILED_BUILD = (
+    '<!-- subject: [2.0 preview failed - x] -->\n'
+    '<pre>Preview failed: Expecting value: line 1 column 1 (char 0)</pre>'
+)
+
+
+def test_a_failed_build_is_a_fail_not_a_clean_letter():
+    import letter_grader as lg
+    g = lg.grade_letter('', FAILED_BUILD)
+    assert g['fails'] == 1
+    assert g['findings'][0]['check'] == 'letter_not_built'
+    assert 'not a clean result' in g['findings'][0]['detail']
+
+
+def test_an_empty_body_is_also_not_clean():
+    import letter_grader as lg
+    g = lg.grade_letter('', '<html><body></body></html>')
+    assert g['fails'] == 1
+    assert g['findings'][0]['check'] == 'letter_not_built'
+
+
+def test_a_real_letter_still_grades_normally():
+    """The guard must not swallow real grading."""
+    import letter_grader as lg
+    body = (_row('Picture day') + '<a href="#">x</a>'
+            + _row('Spirit week') + '<a href="#">y</a>')
+    g = lg.grade_letter('', body)
+    assert g['rows'] == 2
+    assert not any(f['check'] == 'letter_not_built' for f in g['findings'])
