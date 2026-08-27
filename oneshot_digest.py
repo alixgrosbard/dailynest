@@ -458,14 +458,47 @@ def first_letters_deep_scope():
     return str(first_letters_deep_count())
 
 
+def _model_vendor(name):
+    """Which house a model name belongs to, or None when we cannot tell."""
+    low = (name or '').strip().lower()
+    if low.startswith('claude'):
+        return 'anthropic'
+    if low.startswith(('gpt', 'o1', 'o3', 'o4')):
+        return 'openai'
+    if low.startswith('grok'):
+        return 'xai'
+    return None
+
+
 def deep_review_model(fallback=None):
     """The model for the opening-letters deep read. `FIRST_LETTERS_DEEP_MODEL`
     buys a stronger (pricier) reader for exactly these letters without
-    touching the every-morning check, which stays on its own model."""
+    touching the every-morning check, which stays on its own model.
+
+    The reader is built by `make_check_client`, so it speaks to whichever
+    house `CHECK_VENDOR` resolves to. A model name from a DIFFERENT house
+    is refused here rather than sent: the call would fail, the review
+    would fail open, and a deep read that never actually ran would look
+    exactly like a clean one — the failure this whole change exists to
+    stop. Say so loudly and read with the vendor's own model instead."""
     raw = (os.environ.get('FIRST_LETTERS_DEEP_MODEL') or '').strip()
-    if raw:
+    house_model = fallback or check_model_name()
+    if not raw:
+        return house_model
+    try:
+        from llm_client import check_vendor
+        vendor = check_vendor()
+    except Exception:
         return raw
-    return fallback or check_model_name()
+    wanted = _model_vendor(raw)
+    if wanted is not None and vendor in ('openai', 'anthropic') \
+            and wanted != vendor:
+        print(f'[oneshot] FIRST_LETTERS_DEEP_MODEL={raw} is a {wanted} '
+              f'model but the second reader is {vendor} (CHECK_VENDOR) — '
+              f'reading with {house_model} instead. Set a {vendor} model, '
+              f'or move CHECK_VENDOR to {wanted}.')
+        return house_model
+    return raw
 
 
 def user_on_live_path(email, user=None, db=None):

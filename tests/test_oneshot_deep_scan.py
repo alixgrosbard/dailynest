@@ -361,12 +361,36 @@ def test_deep_read_reports_even_a_clean_letter(monkeypatch):
 
 
 def test_deep_read_can_use_a_stronger_model(monkeypatch):
+    monkeypatch.setenv('CHECK_VENDOR', 'anthropic')
     monkeypatch.delenv('FIRST_LETTERS_DEEP_MODEL', raising=False)
     assert oneshot_digest.deep_review_model('claude-sonnet-4-6') == \
         'claude-sonnet-4-6'
     monkeypatch.setenv('FIRST_LETTERS_DEEP_MODEL', 'claude-opus-4-7')
     assert oneshot_digest.deep_review_model('claude-sonnet-4-6') == \
         'claude-opus-4-7'
+
+
+def test_deep_model_from_the_wrong_house_is_refused(monkeypatch):
+    """The reader is built for CHECK_VENDOR's house. A model from the other
+    house would error, the review would fail open, and a deep read that
+    never ran would look exactly like a clean one."""
+    monkeypatch.setenv('CHECK_VENDOR', 'openai')
+    monkeypatch.setenv('CHECK_OPENAI_MODEL', 'gpt-5.6-sol')
+    monkeypatch.setenv('FIRST_LETTERS_DEEP_MODEL', 'claude-opus-4-7')
+    assert oneshot_digest.deep_review_model() == 'gpt-5.6-sol'
+
+    monkeypatch.setenv('CHECK_VENDOR', 'anthropic')
+    monkeypatch.setenv('FIRST_LETTERS_DEEP_MODEL', 'gpt-5.6-sol')
+    assert oneshot_digest.deep_review_model('claude-sonnet-4-6') == \
+        'claude-sonnet-4-6'
+
+
+def test_deep_model_unknown_name_is_trusted(monkeypatch):
+    """An unrecognised name is a new model, not a mistake — pass it."""
+    monkeypatch.setenv('CHECK_VENDOR', 'anthropic')
+    monkeypatch.setenv('FIRST_LETTERS_DEEP_MODEL', 'some-new-reader-9')
+    assert oneshot_digest.deep_review_model('claude-sonnet-4-6') == \
+        'some-new-reader-9'
 
 
 def test_graded_first_letter_still_gets_the_deep_read():
