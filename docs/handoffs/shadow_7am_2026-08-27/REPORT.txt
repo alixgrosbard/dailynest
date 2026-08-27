@@ -7,7 +7,8 @@ result here cannot pass the gate.
 
 Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33
 In flight: bfzaretsky
-Not started: bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+Not started: blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+Claude KEEP 7AM: first four, then both Ashleys. We did not pause.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
 
@@ -51,11 +52,18 @@ ashleykrusso
 
 ashleywdeitch
   newly disappear vs yesterday HTML: Dribbl camp register; Eden/Rayah birthday
-  stop removing: PlacePartner adult volunteer still first Today row
+  stop removing: PlacePartner adult volunteer still first Today row (adult floor ON; store floor skipped it)
   treatment changed: undate 14, fold 11, hide 1, relabel 1
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 14, fold 11, hide 1, relabel 1  acting=37
-  note: Oliver Metro United last day KEPT
+  note: Oliver Metro United last day KEPT. Claude KEEP 7AM.
+
+allison.hamilton33
+  newly disappear vs yesterday HTML: Roswell Pediatrics 3231 form (kid medical); class newsletter; PTO ask
+  stop removing: CSS junk "RSVP now" title still in (store-floor ratchet)
+  treatment changed: UFA Family→Carter + undated (sentence still says due Friday); relabel 2, fold 1, undate 1, hide 4
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: relabel 2, fold 1, undate 1, hide 4  acting=11
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown

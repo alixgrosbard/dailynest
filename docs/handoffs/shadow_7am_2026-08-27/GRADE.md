@@ -8,7 +8,11 @@ No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7p
 
 Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on line (`rows= excerpts= no_source= roundup= over_cap=`) and `/admin/shadow-flag-ab` live on `claude/dailynest-accuracy-plan-review-8sb99z`, not on live and not on this PR. Do not merge that here overnight.
 
-Claude Code on this PR (1:40am ET): `KEEP 7AM` for Alix, Andrea, Betty, Meg. We did not pause.
+Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, then Ashley Russo and Ashley Deitch. We did not pause.
+
+**Store-floor ratchet (Claude, 1:55am ET, confirmed):** junk that ships once is saved as an open item. Next morning, conserve re-adds it and the adult / marketing floors skip anything `_from_store` or `_conserved`. `ONESHOT_ADULT_ONLY_FLOOR` is **on** in prod (`/admin/flags`). That is why Ashley D's PlacePartner Parks shift is still the whole Today section, why Meg's Nordy Club came back after a marketing hide, and why Ashley Russo's DRESSES alt-text and Allison's CSS `RSVP now` row will not die. We are not changing conserve overnight. That is Alix's call.
+
+**See-email tokens in git history:** HEAD is stripped. Older SHAs on this branch still have the blobs. Rotating `SECRET_KEY` is the only thing that invalidates them, and it signs every customer out and restarts the box. We are **not** rotating it while she is asleep.
 
 ## How to read "missing" rows
 
@@ -284,9 +288,9 @@ Built: 1:38–1:47am ET.
 
 ### Parent read
 
-Not paused. **Oliver's Metro United Academy last day is still in.** That is a real last-day that named the program; keep that distinct from Ramapo-shaped fabrications.
+Not paused. Claude: `KEEP 7AM` — Cody's tuition, Oliver's forms, Teddy's appointment are real and holding would cost them. **Oliver's Metro United Academy last day is still in.** That is a real last-day that named the program; keep that distinct from Ramapo-shaped fabrications.
 
-**Still in, shouldn't be a kid to-do:** PlacePartner volunteer shift is the first Today row (adult park stewardship). Checker marked adult:1; store floor kept it. Same class as Alix's dunk tank.
+**Still in, shouldn't be a kid to-do:** PlacePartner volunteer shift is the first Today row (adult park stewardship). Adult-only floor is **on** in prod. Checker marked adult:1; store floor skipped the hide. Claude confirmed the cycle: once it shipped 8/26 it is `_from_store` / `_conserved`, so the floor is blind. Same ratchet as Meg's Nordy Club and Russo's DRESSES.
 
 **Missing vs yesterday HTML** (`9d1bdd0c`, no Left-out): Register Oliver for Dribbl End of Summer Camp; Eden and Rayah birthday party. Hide=1 so at most one of those is a checker hide.
 
@@ -309,16 +313,18 @@ Built: 1:48–1:54am ET.
 - findings=11 `{wrong_kid: 2, duplicate: 1, newsletter_prose: 4, marketing: 1, date_suspect: 1, adult: 1, stale: 1}` acting=11
 - applied `{relabel: 2, fold: 1, undate: 1, hide: 4}`
 - hide skipped store floor ×3
-- No `[check-evidence]` cap.
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
 
 ### Parent read
 
-Not paused. Awana week 2 was Wednesday — gone is fine. Fun Day is new and real.
+Not paused. Awana week 2 was Wednesday — gone is fine. Fun Day (Tue Sep 22) is new and real.
 
-**Missing vs yesterday HTML** (`12d9ee03`, no Left-out): Review the 3231 form from Roswell Pediatrics (kid medical). Week 1 class newsletter. PTO volunteer ask. Hide=4 on an 8-row letter — the medical form is the one that matters.
+**Missing vs yesterday HTML** (`12d9ee03`, no Left-out): Review the 3231 form from Roswell Pediatrics (kid medical — the one that matters). Week 1 class newsletter (newsletter_prose). Whitlow PTO volunteer ask. Hide=4 on an 8-row letter. Conserve logged re-adds for the PTO ask, MySchoolBucks, and Reply-to-Laura; none of those three rendered.
 
-**Still in, junk:** the CSS `RSVP now` row was in yesterday too. Store floor kept it.
+**Pill / date vs yesterday:** UFA Arsenal spring-break trip was **Family** and dated Fri Aug 28. Tonight it is pilled **Carter** and undated, while the sentence still says "Registration is due Friday" (that is tomorrow). Relabel is specified to blank, never swap. Third family with a pill move (Meg Charlie→Louie, Russo Charley Jo→Jace, here Family→Carter).
+
+**Still in, junk:** CSS title `border-radius: background- RSVP now` was in yesterday's shipped HTML too. Store-floor ratchet. Same class as Russo DRESSES / Meg Nordy / Deitch Parks.
 
 ### Gate-shaped
 
-Not a pass. Four hides. Medical form missing vs yesterday.
+Not a pass. Four hides. Medical form missing vs yesterday. Excerpts unmeasured.
