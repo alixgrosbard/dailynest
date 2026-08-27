@@ -5,10 +5,10 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer
-Claude KEEP (running total): fifteen KEEP, no holds. Heather last-day is IN. Erica/Heather not yet called by Claude.
-In flight: jenna.p.wood
-Not started: mark.anfang, zrousou
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood
+Claude KEEP (running total): fifteen KEEP, no holds. Heather last-day is IN. Jenna first-day-of-school row is gone vs yesterday.
+In flight: mark.anfang
+Not started: zrousou
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
@@ -145,7 +145,16 @@ heather.n.soffer
   treatment changed: hide 7, relabel 2, undate 1  acting=20
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 7, relabel 2, undate 1  acting=20
-  note: Graded vs Resend HTML. Jenna already spawned by a sibling; do not start a second.
+  note: Graded vs Resend HTML. Jenna letter saved; Mark is in flight.
+
+jenna.p.wood
+  newly disappear vs yesterday stored HTML: Munsey Park first day of school; Vibe Coding last day; field hockey season/PlayDay; theCoderSchool remaining weeks
+  last days KEPT: Rally & Pep last day, Hoops Week 9 end (Ongoing)
+  stop removing: CYO basketball, Girl Scouts, volleyball still in
+  treatment changed: undate 3, hide 3, fold 1, relabel 1  acting=10
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 3, hide 3, fold 1, relabel 1  acting=10
+  note: Youth T&F still says tonight (was also Wednesday's tonight). Watch stale.
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown

@@ -683,8 +683,40 @@ Yesterday's Wednesday letter already called Session 13 last day **that day**. To
 
 Kindergarten transition later dates (extended day, first full day) are in. Birthday RSVPs are in.
 
-A sibling started Jenna at 3:10am ET. We will not start a second.
+A sibling started Jenna at 3:10am ET. That letter saved. Mark is next.
 
 ### Gate-shaped
 
 Not a pass. Seven hides. Last day kept. Excerpts unmeasured.
+
+---
+
+## jenna.p.wood@gmail.com
+
+File: `letters/2026-08-27T071915_jenna.p.wood.html`
+Built: 3:10–3:19am ET.
+
+**Subject:** Today: Youth T&F: Speed & Agility Session + 19 more
+**Kids:** Della, Graham. Mechanical: fail **1** (Rally & Pep last day listed twice), rows **20**.
+
+### Checker logs (uid d994067e)
+
+- findings=10 `{date_suspect: 3, marketing: 3, newsletter_prose: 2, duplicate: 1, wrong_kid: 1}` acting=10
+- applied `{undate: 3, hide: 3, fold: 1, relabel: 1}`
+- hide skipped store floor ×2
+- `[audience-fit]` blanked Della/Graham on Girl Scouts and CYO gendered titles (HTML still shows Della on CYO Girls — persist=false)
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read vs yesterday stored HTML
+
+Not a pause. **Rally & Pep last day and Hoops Week 9 end are in** (Ongoing). Youth T&F is Today.
+
+**Stale Today?** Yesterday's Wednesday letter also said "tonight's Youth T&F." Thursday still says tonight. Recurring or leftover — watch.
+
+**Gone vs yesterday:** Munsey Park Elementary first day of school; Vibe Coding Venture Lab last day; Field Hockey season start; Field Hockey PlayDay; remaining theCoderSchool weeks. Hide=3. First-day-of-school missing from Coming Up is the loud one. Meal funds for Sep 1 are still in.
+
+**Still in:** CYO Girls Basketball (Della), Girl Scouts first meeting, Spike Set volleyball, Yellow Jackets uniform.
+
+### Gate-shaped
+
+Not a pass. Three hides, three undates. First day of school gone vs yesterday. Excerpts unmeasured.
