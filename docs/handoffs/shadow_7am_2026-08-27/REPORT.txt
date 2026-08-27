@@ -7,7 +7,9 @@ result here cannot pass the gate.
 
 Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
 Claude KEEP: 19/19, no holds. Morning call: send the 7am wave. Roster done.
-LIVE: Silnicki 7am delivered 7:14am ET (Resend 9a283be6, subject Simon's appointment tomorrow). Not fail-closed.
+LIVE: Silnicki 7am delivered 7:14am ET (Resend 9a283be6). Not fail-closed.
+LIVE: zrousou delivered HTML (92dee1e2) HAS the TeamSnap row the shadow lacked. Preview can be worse than the real letter.
+LIVE: Jenna first-day miss DID ship (abb0bcce). Your day's clear + Setup steps shipped on zrousou.
 In flight: (none)
 Not started: (none)
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
@@ -31,6 +33,7 @@ andrea.mana2
   treatment changed: 10 undates / 3 hides / 16 folds this render
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 10, hide 3, fold 16  acting=35
+  note: not in today's 7am Resend window. Yesterday landed 8:07am ET (4c8291c2). Looks 8am, not missing 7am.
 
 bettyojones
   gone vs yesterday HTML: Camp Illahee watch-for (not a dated obligation)
@@ -51,6 +54,7 @@ ashleykrusso
   treatment changed: undate 5, hide 3, fold 5; PBIS Store Charley Jo→Jace
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 5, hide 3, fold 5  acting=22
+  note: 10am ET. Yesterday 14:06 UTC. Today's letter still ahead at 7am check.
 
 ashleywdeitch
   newly disappear vs yesterday HTML: Dribbl camp register; Eden/Rayah birthday
@@ -92,6 +96,7 @@ courtney.glickman
   treatment changed: undate 6, fold 8, relabel 1
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 6, fold 8, relabel 1  acting=16
+  note: 10am ET. Yesterday 14:07 UTC. Today's letter still ahead at 7am check.
 
 danielehoffman97
   newly disappear vs yesterday HTML: none
@@ -99,6 +104,7 @@ danielehoffman97
   extra vs yesterday: review newly installed apps
   excerpt_rows: unmeasured (no cap line)
   checker applied: acting=1 newsletter_prose hide skipped store floor
+  note: not in today's 7am Resend window. Yesterday landed 8:02am ET (538c192f). Looks 8am, not missing 7am.
 
 danielle.alexandra.aaron
   newly disappear vs yesterday HTML: Packer Fall Conference Sep 22; Family FriYAYs Sep 25; after-school forms/fees; pick-up contacts
@@ -156,7 +162,7 @@ jenna.p.wood
   treatment changed: undate 3, hide 3, fold 1, relabel 1  acting=10
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 3, hide 3, fold 1, relabel 1  acting=10
-  note: Claude KEEP 7AM (5435701545). Munsey appears once, in meal-funds prose ("before the first day"); no first-day row. Cites-an-event-it-did-not-render class (same as zrousou TeamSnap). Still KEEP.
+  note: Claude KEEP 7AM (5435701545). LIVE HTML abb0bcce: first-day miss DID ship. Meal funds still say "before the first day"; no first-day row.
 
 mark.anfang
   Labor Day no-school KEPT (opposite of Andrea)
@@ -172,12 +178,12 @@ zrousou
   quiet letter, same shape as yesterday HTML e147e24f
   all six yesterday rows still represented (Urgent Care + Flying Deer folded under Setup)
   leftover-summary preheader names a TeamSnap invite the body does not show
-  TeamSnap and Karina each appear once, both in the preheader, neither in a row
+  TeamSnap and Karina each appear once, both in the preheader, neither in a row  [HELD FILE]
   subject "Your day's clear" over unpaid urgent care (guard only fires on a to-do dated today)
   treatment changed: hide 1  acting=2
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 1  acting=2
-  note: Claude KEEP 7AM (5435920341). Same cites-but-did-not-render class as Jenna. Do not grade the plain-text CREA dump. Roster done.
+  note: Claude KEEP 7AM (5435920341). LIVE HTML 92dee1e2 HAS the TeamSnap row (Elias pill, Karina in the detail). Urgent care is its own first title. Setup steps still a title over immunization + RFID. Subject still Your day's clear. Preview was worse than delivered.
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
@@ -189,15 +195,14 @@ Rows carrying source_excerpt: unmeasured on live
 
 VERDICT: do not flip further switches. Evidence is already on. Quote-verify
 and uncertain-class stay off. This rehearsal is not a safe-to-flip A/B.
-Claude: SEND the 7am wave. 19 KEEP, no holds. Do not pause over Ramapo,
-Week 11, or Jenna's first day. Labor Day is the confirmed loss. A sibling
-paused anyway; pause is set back to off.
-New class: the letter cites an event it did not render (Jenna first day
-in meal-funds prose; zrousou TeamSnap in the preheader only).
+Claude: SEND the 7am wave. 19 KEEP, no holds. Wave sent.
+Post-wave: a held preview can be worse than delivered mail (zrousou TeamSnap).
+Confirm defects on Resend HTML. Jenna first-day miss DID ship.
+Labor Day is still the confirmed held-file loss (Andrea; she is 8am not 7am).
 Loudest signal: dates stripped (undates in the teens on several families).
 Excerpts unmeasured on live.
 
 See GRADE.md for per-family letters.
 
-Roster done. 19/19 held. Last file 2026-08-27T073452_zrousou.html.
-Nothing emailed. Pause off. Do not merge. Do not deploy this branch.
+Roster done. 19/19 held. Live 7am checked for Silnicki, zrousou, Jenna.
+Nothing merged. Pause off. Do not merge. Do not deploy this branch.

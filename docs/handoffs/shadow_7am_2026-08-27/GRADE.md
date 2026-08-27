@@ -4,6 +4,10 @@ Live: `8c4418f8`. Checker evidence **on**. Quote-verify **off**. Uncertain-class
 
 **Live 7am did send.** Site still `8c4418f8`. Emily Silnicki got a real letter (Resend `9a283be6`, delivered 7:14am ET). Overnight preview fail-closed once; the live send did not. This file started ~1:05am ET before the wave. Last night's 7pm wave is not a 7am evidence test.
 
+**Method limit (Claude post-wave, comment 5438512364, confirmed here on Resend HTML):** a held preview can be *worse* than the letter that shipped. zrousou's overnight file had TeamSnap only in the grey inbox line. The letter she received (`92dee1e2`, 7:06am ET) has a real row: *Download TeamSnap ONE and accept the invite for Elias*, Karina in the detail, Open on the source email. Same inbox, same code, different run. **A preview-only miss is not a delivered miss.** Confirming a defect means the Resend HTML.
+
+The class is still real where the live HTML still has it: Jenna (`abb0bcce`) mentions Munsey Park first day only inside meal funds. No first-day row.
+
 `persist=false` previews do **not** write Hidden-footer rows, so "Left out" on these files is not comparable to a real send. Compare titles to yesterday's **Resend HTML** instead.
 
 Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on counter lives on Claude's review branch. The A/B helper with excerpt-counting (`shadow_flag_ab.py`) **is on this PR**. It is **not on live**. Do not deploy this branch overnight.
@@ -41,8 +45,8 @@ Do **not** treat every gone-vs-yesterday title as a reason to pause. These are n
 - **Same shape as Ramapo, not proven real:** Meg — All-Sports Summer Camp season end. Suspect until an email names that camp and that date.
 - **Watch-for, not a dated obligation:** Betty — Camp Illahee acceptance notification. Untidy if gone, not a missed form.
 - **Unlabeled tomorrow camp last-day (watch, not pause):** Ben — Summer camp Week 11 ends Fri Aug 28. Preheader still names it. Body does not. Not Labor Day. Not a reason to hold the whole 7am wave.
-- **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day; Danielle Aaron — Packer+ after-school forms/fees; zrousou — TeamSnap invite from Karina. Same leftover-summary class. Fix is not overnight.
-- **The letter cites an event it did not render (watch, not pause):** one class, two families. Jenna — `Munsey` appears **exactly once**, inside the meal-funds to-do ("add funds before the first day"); there is no first-day-of-school row. zrousou — `TeamSnap` and `Karina` each appear **exactly once**, both in the preheader, neither in any row. The writer had the fact, used it to justify another line, and never made a row she can act on or add to a calendar. The citation is buried where nobody looks for a date. Still KEEP: holding Jenna does not give her the first day; it takes away the bus watch, meal funds, Sep 1 CYO, and the allergy form. The first day of school is also the date a parent already knows.
+- **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day; Danielle Aaron — Packer+ after-school forms/fees. zrousou TeamSnap was this class **in the held file only**. Live HTML has the row. Same leftover-summary class for the others. Fix is not overnight.
+- **The letter cites an event it did not render (watch, not pause):** confirmed **live** on Jenna (`abb0bcce`). `Munsey` is in meal funds ("add funds before the first day") and the bus-watch row. There is no first-day-of-school row. zrousou's TeamSnap was this class in the **preview**, not in the letter she got. Still KEEP on Jenna: holding does not give her the first day.
 - **Ramapo-shaped, still not a pause:** Ben — Summer camp season end Fri Sep 4. Same date as Alix's fabricated Ramapo last day.
 - **Dated Coming Up vanished (watch, not pause):** Danielle Aaron — Packer Fall Conference (Tue Sep 22) and Family FriYAYs (Fri Sep 25) were Later in yesterday's HTML. Tonight there is no Later section. Checker only folded two duplicate to-dos. Writer, not hide.
 - **First day of school row gone (watch, not pause):** Jenna — Munsey Park Elementary first day. Same as the cites-but-did-not-render class above. Meal funds for that day are still in.
@@ -766,7 +770,13 @@ Not a pause. **Rally & Pep last day and Hoops Week 9 end are in.** Youth T&F is 
 
 **Gone vs yesterday HTML:** Munsey Park Elementary first day of school; Vibe Coding Venture Lab last day (as a row); Field Hockey season start; Field Hockey PlayDay; remaining theCoderSchool weeks. Hide=3. First-day-of-school missing from Coming Up is the loud one — same *shape* as Andrea's Labor Day (childcare planning), not proven the same class. Meal funds for the first day are still in.
 
-Claude KEEP (comment 5435701545). **Cites an event it did not render:** `Munsey` appears **exactly once** in the whole letter — inside the meal-funds to-do, *“add funds before the first day.”* There is no first-day-of-school row. Same class as zrousou's TeamSnap (fact used to justify another item; never its own row). Still KEEP: holding does not give her the first day; it takes away the bus-assignment watch, meal funds, Sep 1 CYO, and the allergy form. The first day of school is also the date a parent already knows.
+Claude KEEP (comment 5435701545). **Cites an event it did not render** — true of this held file, and **true of the live letter too**.
+
+### Live 7am (the letter she actually got)
+
+Resend `abb0bcce-9e2c-4f3d-9efc-48d67abe852a`, delivered 7:10am ET. Subject *Today: Youth T&F: Speed & Agility Session + 15 more*. Graded HTML.
+
+**The first-day miss shipped.** HTML titles include bus assignments and *Add Munsey Park meal funds on MySchoolBucks* with “add funds before the first day.” No row titled first day of school. 16 visible rows. This one is not a preview-only scare.
 
 **Still in:** CYO Girls Basketball (Della), Girl Scouts first meeting, Spike Set volleyball, Yellow Jackets uniform.
 
@@ -839,11 +849,30 @@ Not a pause. Quiet letter, same as yesterday. Strep watch, PS 102 orientation, C
 
 Claude KEEP (comment 5435920341). `TeamSnap` and `Karina` each appear **exactly once**, both in the preheader, neither in any row. Same **cites-an-event-it-did-not-render** class as Jenna's first day. Subject says *“Your day's clear”* over an unpaid urgent care balance because the suppress-that-line guard only fires for a to-do **dated today**; hers are all undated. Urgent care + immunization are folded under **Setup steps**.
 
-Do not start another preview. Roster is done.
+That TeamSnap miss is **true of this held file**. It is **not** true of the letter she received.
+
+### Live 7am (the letter she actually got)
+
+Resend `92dee1e2-d32e-4355-ad35-8ad7937b82b8`, delivered 7:06am ET. Subject *Your day's clear · Aug 27*. Graded HTML. Co-parent Karina got the same subject (`395100c0`).
+
+**TeamSnap is a row.** Title *Download TeamSnap ONE and accept the invite for Elias* (Elias pill). Detail: *Karina added you as a contact; sign in with zrousou@gmail.com to get his schedule.* Open on the source email. Preheader still names Karina / TeamSnap — now it matches the body.
+
+HTML to-dos (6 open):
+
+1. Pay Centers Urgent Care outstanding balance (Family) — **its own title**, first on the list. Shadow had this buried under Setup steps.
+2. Setup steps (Family) — immunization + Andreas Catamount RFID as sub-lines. A parent scanning titles still sees only “Setup steps.”
+3. Monitor Elias (and Andreas) for strep
+4. Reply to Muddy Paws
+5. Watch PS 102 kindergarten virtual orientation
+6. Download TeamSnap ONE…
+
+**Shipped as graded:** subject *Your day's clear* over an unpaid bill (every to-do undated). Setup steps as a row title. **Did not ship as graded:** the missing TeamSnap row.
+
+Claude: 6 rows / 7 tasks vs the shadow's 5. Confirmed. The extra one is the thing the preview said was gone.
 
 ### Gate-shaped
 
-Not a pass. Excerpts unmeasured. Preheader mismatch.
+Not a pass. Excerpts unmeasured. Preview ≠ delivered.
 
 ---
 
@@ -851,6 +880,8 @@ Not a pass. Excerpts unmeasured. Preheader mismatch.
 
 All 19 letters are in. Live still `8c4418f8`. Pause off. Quote-verify and uncertain-class still off. Excerpts unmeasured on every family (`[check-evidence]` only logs the 40-row cap; no cap line tonight). A/B endpoint is on this PR, not live — do not deploy to run it.
 
-**Claude: send the 7am wave. 19 KEEP, no holds.** Confirmed real miss remains Andrea's Labor Day (Mon Sep 7). Mark's Labor Day row stayed. Alix's Ramapo last-day gone is a fabrication we wanted gone. Jenna's Munsey Park first day is the cites-but-did-not-render class (still KEEP). Silnicki fail-closed once overnight; **live 7am delivered** (Resend `9a283be6`, subject Simon's appointment tomorrow, 7:14am ET). Not flipping fail-closed alerts.
+**Claude: send the 7am wave. 19 KEEP, no holds.** Then post-wave (comment 5438512364): the wave sent; Silnicki got a letter; **zrousou's delivered HTML is better than the shadow** (TeamSnap is a row). Confirmed here on Resend HTML `92dee1e2`. Jenna's first-day miss **did** ship (`abb0bcce`). Subject *Your day's clear* and the Setup steps title also shipped.
+
+Andrea Labor Day no-school remains the confirmed *held-file* loss vs yesterday HTML. Not re-graded on today's live send — she is not 7am. Yesterday she landed 8:07am ET (`4c8291c2`). Danielle Hoffman yesterday 8:02am ET (`538c192f`). Courtney and Ashley Russo are 10am ET (yesterday 14:06–14:07 UTC). Not misses.
 
 Nothing merged. Nothing deployed. Do not merge PR 181.
