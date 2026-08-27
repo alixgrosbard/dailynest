@@ -129,12 +129,18 @@ def restore_into_session(session, request) -> None:
         stash_in_session(session, partner)
 
 
-def checkout_coupon_id(cohort, cadence: str = 'annual'):
+def checkout_coupon_id(cohort, cadence: str = 'annual',
+                       public_promo_active=None):
     """Coupon to auto-apply at checkout, or None to let other promos run.
 
     Returns the 20% partner coupon when this is a partner signup AND the
     public back-to-school price is not cheaper. Returning None is
     deliberate: billing then applies the public promo (or list price).
+
+    `public_promo_active` lets the caller supply the answer it already
+    computed. billing does, because on a no-card trial "is the promo live
+    right now" and "was she promised it" are different questions and only
+    the caller knows her signup date. None means ask for today.
     """
     partner = partner_for_cohort(cohort)
     if not partner:
@@ -143,8 +149,10 @@ def checkout_coupon_id(cohort, cadence: str = 'annual'):
     if percent <= 0:
         return None
     try:
-        import billing
-        if billing.back_to_school_promo_active():
+        if public_promo_active is None:
+            import billing
+            public_promo_active = billing.back_to_school_promo_active()
+        if public_promo_active:
             # $119/yr (BTS) beats 20% off $240. Do not make her people
             # pay more than a stranger. Extra trial days still apply.
             print(f"[partner-deal] {partner['slug']}: public promo is "

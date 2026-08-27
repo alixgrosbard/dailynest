@@ -352,3 +352,173 @@ def test_preview_checkout_fails_closed_without_the_key(app, monkeypatch):
     r = app.test_client().get('/admin/back-to-school/preview-checkout')
     assert r.status_code == 404
 
+
+# ---------------------------------------------------------------------------
+# THE NO-CARD GAP (2026-08-27). The card arm attaches the coupon at signup,
+# so its price is locked and duration='forever' keeps it. The no-card arm has
+# no checkout until the trial ENDS, and a 30-day (or Lindsay's 60-day) trial
+# started during the promo finishes AFTER the cutoff. Evaluating the promo at
+# that later moment bills her a price she was never shown.
+#
+# These drive the REAL date logic, not BACK_TO_SCHOOL_PROMO_FORCE: that env is
+# a kill switch checked before any date, so forcing it off also forces the
+# signup-date answer off and the test would prove nothing. Instead the cutoff
+# is moved into the past, which is exactly the state these customers hit.
+# ---------------------------------------------------------------------------
+
+PROMO_WINDOW_SIGNUP = '2026-08-10 12:00:00'   # inside the real campaign
+PRE_CAMPAIGN_SIGNUP = '2026-07-02 12:00:00'   # account predates the campaign
+
+
+def _after_the_cutoff(monkeypatch):
+    """Put today past the campaign without touching the kill switch."""
+    import billing
+    monkeypatch.delenv('BACK_TO_SCHOOL_PROMO_FORCE', raising=False)
+    monkeypatch.setattr(billing, 'BACK_TO_SCHOOL_PROMO_CUTOFF', '2026-08-20')
+    monkeypatch.setattr(billing, 'BACK_TO_SCHOOL_PROMO_START', '2026-08-01')
+    assert billing.back_to_school_promo_active() is False, (
+        'precondition: the campaign must be over for these tests to mean '
+        'anything (has the system clock moved?)')
+
+
+def _capture_session(monkeypatch):
+    import billing
+    captured = {}
+    monkeypatch.setattr(billing, 'STRIPE_PRICE_ID', 'price_annual_test')
+    monkeypatch.setattr(billing, 'ensure_back_to_school_coupon',
+                        lambda cadence: f'coupon-{cadence}')
+    monkeypatch.setattr(billing.stripe.checkout.Session, 'create',
+                        lambda **kw: captured.update(kw) or
+                        type('S', (), {'url': 'x'})())
+    return captured
+
+
+def test_no_card_customer_loses_the_promo_she_was_shown_when_flag_is_off(
+        monkeypatch):
+    """Documents the live defect. She signed up during back-to-school and is
+    billed full price because her checkout happens after the cutoff."""
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.delenv('PROMO_HONORS_SIGNUP_DATE', raising=False)
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert 'discounts' not in captured
+    assert captured['allow_promotion_codes'] is True
+
+
+def test_no_card_customer_keeps_the_promo_she_was_shown_when_flag_is_on(
+        monkeypatch):
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert captured['discounts'] == [{'coupon': 'coupon-annual'}]
+    assert 'allow_promotion_codes' not in captured
+
+
+def test_flag_on_does_not_reprice_the_back_catalogue(monkeypatch):
+    """The other half, and the reason this needs a START date: an account
+    created before the campaign existed was never promised $119, and it also
+    satisfies "before the cutoff". Without the lower bound every legacy
+    customer adding a card would silently get the discount."""
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        signed_up_at=PRE_CAMPAIGN_SIGNUP)
+    assert 'discounts' not in captured
+    assert billing.promo_locked_at_signup(PRE_CAMPAIGN_SIGNUP) is False
+    assert billing.promo_locked_at_signup(PROMO_WINDOW_SIGNUP) is True
+
+
+def test_flag_on_with_no_signup_date_changes_nothing(monkeypatch):
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/')
+    assert 'discounts' not in captured
+
+
+def test_unparseable_signup_date_falls_back_and_never_raises(monkeypatch):
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        signed_up_at='not-a-date')
+    assert 'discounts' not in captured
+    assert billing.promo_locked_at_signup('not-a-date') is False
+    assert billing.promo_locked_at_signup(None) is False
+
+
+def test_kill_switch_still_wins_over_a_signup_date(monkeypatch):
+    """BACK_TO_SCHOOL_PROMO_FORCE=0 has to mean off, everywhere."""
+    import billing
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert 'discounts' not in captured
+
+
+def test_partner_signup_keeps_the_cheaper_public_price_after_the_cutoff(
+        monkeypatch):
+    """Lindsay's people, the whole point of the compare: a no-card friend who
+    joined during back-to-school must still get $119, not 20% off $240."""
+    import billing
+    import partner_deals
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    monkeypatch.setattr(partner_deals, 'ensure_partner_percent_coupon',
+                        lambda percent: 'coupon-20pct')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        cohort='partner_lindsay', signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert captured['discounts'] == [{'coupon': 'coupon-annual'}]
+    # The extra month is hers either way.
+    assert captured['subscription_data']['trial_period_days'] == 60
+
+
+def test_partner_signup_after_the_promo_gets_twenty_percent_off(monkeypatch):
+    """And Alix's read is right for anyone joining from here on: no public
+    promo left to beat, so 20% off the $240."""
+    import billing
+    import partner_deals
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    monkeypatch.setattr(partner_deals, 'ensure_partner_percent_coupon',
+                        lambda percent: 'coupon-20pct')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        cohort='partner_lindsay', signed_up_at='2026-08-25 12:00:00')
+    assert captured['discounts'] == [{'coupon': 'coupon-20pct'}]
+
+
+def test_only_one_coupon_is_ever_sent_so_nothing_stacks(monkeypatch):
+    """Stripe takes one coupon per subscription. $119 and 20%-off do not
+    combine into $95 — it is the better of the two, by design."""
+    import billing
+    import partner_deals
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    monkeypatch.setattr(partner_deals, 'ensure_partner_percent_coupon',
+                        lambda percent: 'coupon-20pct')
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        cohort='partner_lindsay', signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert len(captured['discounts']) == 1
