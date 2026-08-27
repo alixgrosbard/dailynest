@@ -290,6 +290,36 @@ class TestAssess:
         assert verdict['recover'] is False, \
             'an unreadable history must never authorise a second letter'
 
+    def test_unreadable_attempt_count_fails_closed(self, temp_db, monkeypatch):
+        # The live count uses SQLite `?` placeholders. On the dark Postgres
+        # twin that raises, and the except must return the daily cap so a
+        # broken counter cannot authorise another recovery send.
+        uid, _ = _mk_user(temp_db, 'alix@example.com')
+        user = temp_db.get_user(uid)
+        now = _utc(_local_today_at('America/New_York', 9))
+
+        class _BoomConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, *a, **k):
+                raise RuntimeError('Postgres rejected SQLite placeholders')
+
+        monkeypatch.setattr(temp_db, '_connection', lambda: _BoomConn())
+        assert dr.attempts_today(temp_db, user, now) == dr.MAX_ATTEMPTS_PER_DAY
+
+    def test_unreadable_attempt_count_blocks_assess(self, temp_db, monkeypatch):
+        _mk_user(temp_db, 'alix@example.com')
+        now = _utc(_local_today_at('America/New_York', 9))
+        monkeypatch.setattr(dr, 'attempts_today',
+                            lambda *a, **k: dr.MAX_ATTEMPTS_PER_DAY)
+        verdict = dr.assess(temp_db, 'alix@example.com', now=now)
+        assert verdict['recover'] is False
+        assert verdict['exhausted'] is True
+
 
 # --------------------------------------------------------------------- #
 # Doing it                                                               #

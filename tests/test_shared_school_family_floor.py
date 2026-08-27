@@ -38,9 +38,12 @@ carrying a grade band that fits fewer than all the same-school siblings
 keeps its kid (Lucie's Pre-K transition days must stay Lucie).
 """
 
+import json
+
 import pytest
 
 import attribution_rules as ar
+import oneshot_digest
 
 
 # The real roster, as registered in her account.
@@ -398,3 +401,103 @@ class TestFlooredRowSurvivesDedup:
         # Both on Lucie is what prod did, and one of the two rows went away.
         kept = sender._v2_dedup_events(self._rows('Lucie'))
         assert len(kept) == 1
+
+
+# ---------------------------------------------------------------------------
+# Defect 2's 2.0 hook — the floor only helps if run_oneshot actually calls it.
+# 5111283a wired the wrapper; the unit tests above never walked that path.
+# ---------------------------------------------------------------------------
+def _oneshot_client(reply_text):
+    from unittest.mock import MagicMock
+    client = MagicMock()
+    block = MagicMock()
+    block.text = reply_text
+    resp = MagicMock()
+    resp.content = [block]
+    resp.usage.input_tokens = 10
+    resp.usage.output_tokens = 10
+    client.messages.create.return_value = resp
+    return client
+
+
+def _oneshot_db(children):
+    from unittest.mock import MagicMock
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': 'alixgrosbard@gmail.com',
+        'display_name': 'Alix'}
+    db.get_user_children.return_value = children
+    return db
+
+
+FIRST_DAY_EMAIL = [{
+    'sender': 'ECFS <news@ecfs.org>',
+    'subject': 'First day of school',
+    'date': 'Wed, 26 Aug 2026 08:00:00 -0400',
+    'body': 'First day of the 2026-27 school year is Thursday September 10.',
+}]
+
+FIRST_DAY_JSON = json.dumps({
+    'summary': 'First day of school is September 10.',
+    'events': [{
+        'title': REAL_TITLE, 'date': '2026-09-10', 'time': '',
+        'child': 'Lucie', 'location': '',
+        'source_subject': 'First day of school',
+    }],
+    'action_items': [],
+})
+
+
+class TestOneshotWiring:
+    """Digest 2.0 skips the parser. This wrapper is the only floor on that path."""
+
+    def test_run_oneshot_still_calls_the_wrapper(self):
+        import inspect
+        src = inspect.getsource(oneshot_digest.run_oneshot)
+        assert 'apply_shared_school_family_floor' in src
+
+    def test_wrapper_relabels_the_real_row(self, on):
+        parsed = {'events': [{
+            'title': REAL_TITLE, 'description': REAL_DETAIL,
+            'date': '2026-09-10', 'child': 'Lucie',
+        }]}
+        out = oneshot_digest.apply_shared_school_family_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL)
+        assert out['events'][0]['child'] == 'Family'
+        assert out is parsed
+
+    def test_wrapper_is_untouched_when_off(self):
+        parsed = {'events': [{
+            'title': REAL_TITLE, 'date': '2026-09-10', 'child': 'Lucie',
+        }]}
+        oneshot_digest.apply_shared_school_family_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL)
+        assert parsed['events'][0]['child'] == 'Lucie'
+
+    def test_wrapper_fail_open_leaves_the_row(self, on, monkeypatch):
+        def boom(*_a, **_k):
+            raise RuntimeError('floor exploded')
+
+        monkeypatch.setattr(ar, 'apply_shared_school_floor', boom)
+        parsed = {'events': [{
+            'title': REAL_TITLE, 'date': '2026-09-10', 'child': 'Lucie',
+        }]}
+        out = oneshot_digest.apply_shared_school_family_floor(
+            parsed, JACK_LUCIE_SAME_SCHOOL)
+        assert out['events'][0]['child'] == 'Lucie'
+
+    def test_run_oneshot_relabels_after_the_writer(self, on):
+        result = oneshot_digest.run_oneshot(
+            _oneshot_db(JACK_LUCIE_SAME_SCHOOL), 'u1',
+            client=_oneshot_client(FIRST_DAY_JSON), emails=FIRST_DAY_EMAIL)
+        assert 'error' not in result
+        assert result['events'][0]['title'] == REAL_TITLE
+        assert result['events'][0]['child'] == 'Family'
+        assert result['events'][0]['date'] == '2026-09-10'
+
+    def test_run_oneshot_keeps_lucie_when_off(self):
+        result = oneshot_digest.run_oneshot(
+            _oneshot_db(JACK_LUCIE_SAME_SCHOOL), 'u1',
+            client=_oneshot_client(FIRST_DAY_JSON), emails=FIRST_DAY_EMAIL)
+        assert 'error' not in result
+        assert result['events'][0]['child'] == 'Lucie'

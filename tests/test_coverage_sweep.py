@@ -499,3 +499,66 @@ class TestReport:
         assert 'ET' in text
         assert '2:20 AM' in text
         assert 'UTC' not in text
+
+
+# ---------------------------------------------------------------------------
+# real SQLite persistence — FakeDB only proved the sweep would CALL these
+# ---------------------------------------------------------------------------
+
+class TestCoverageAckPersistence:
+    def _db(self, tmp_path):
+        import uuid
+        from database import Database
+        return Database(str(tmp_path / f"ack_{uuid.uuid4().hex}.db"))
+
+    def test_round_trip(self, tmp_path):
+        db = self._db(tmp_path)
+        assert db.record_coverage_ack(
+            'mom@example.com', 'Aria', 'tennis',
+            reason='absent', days_checked=365)
+        key = coverage_ack_key('mom@example.com', 'Aria', 'tennis')
+        acks = db.get_coverage_acks()
+        assert key in acks
+        assert acks[key]['reason'] == 'absent'
+        assert acks[key]['acked_on']
+
+    def test_blank_parts_store_nothing(self, tmp_path):
+        db = self._db(tmp_path)
+        assert db.record_coverage_ack('mom@example.com', '', 'tennis') is False
+        assert db.record_coverage_ack('', 'Aria', 'tennis') is False
+        assert db.record_coverage_ack('mom@example.com', 'Aria', '') is False
+        assert db.get_coverage_acks() == {}
+
+    def test_newer_ack_wins(self, tmp_path):
+        db = self._db(tmp_path)
+        assert db.record_coverage_ack(
+            'mom@example.com', 'Aria', 'tennis', reason='first look')
+        with db._connection() as conn:
+            conn.execute(
+                "UPDATE digest_quality_events SET created_at = "
+                "datetime('now', '-3 days') WHERE kind = 'coverage_ack'")
+            conn.commit()
+        assert db.record_coverage_ack(
+            'mom@example.com', 'Aria', 'tennis', reason='looked again')
+        key = coverage_ack_key('mom@example.com', 'Aria', 'tennis')
+        assert db.get_coverage_acks()[key]['reason'] == 'looked again'
+
+    def test_ttl_drops_a_stale_season(self, tmp_path):
+        db = self._db(tmp_path)
+        assert db.record_coverage_ack(
+            'mom@example.com', 'Aria', 'tennis', reason='last season')
+        with db._connection() as conn:
+            conn.execute(
+                "UPDATE digest_quality_events SET created_at = "
+                "datetime('now', '-200 days') WHERE kind = 'coverage_ack'")
+            conn.commit()
+        assert db.get_coverage_acks() == {}
+
+    def test_check_reads_a_real_ack(self, tmp_path):
+        db = self._db(tmp_path)
+        user = 'carissa@example.com'
+        kids = [{'name': 'Aria', 'camp': 'tennis'}]
+        assert check_camp_coverage(kids, [], user=user)
+        assert db.record_coverage_ack(user, 'Aria', 'tennis', reason='absent')
+        acked = set(db.get_coverage_acks().keys())
+        assert check_camp_coverage(kids, [], user=user, acked=acked) == []
