@@ -4340,7 +4340,41 @@ def cross_shape_twin_findings(parsed):
 
 
 _EXCERPT_CHARS = 280
-_QUOTE_MIN_CHARS = 8
+# At most this many rows get a body excerpt per check call. 40 covers
+# every normal letter; a fat uncapped first letter degrades gracefully
+# to description/subject-only rows instead of a 12k-token check prompt.
+_EVIDENCE_ROW_CAP = 40
+# Floor on the NORMALIZED quote. 5 admits the decisive short proofs
+# ("pre k", "grade 5", "monday"); the digit clause admits "gr 5"-shaped
+# date/grade fragments at 3-4 chars. Anything shorter matches almost
+# any text by accident and proves nothing. The floor is anti-accident,
+# not anti-adversary — whether a present quote is RELEVANT stays the
+# model's job, audited through the split [check-quote] log.
+_QUOTE_MIN_CHARS = 5
+_QUOTE_MIN_WITH_DIGIT = 3
+
+# One predicate, imported by name (measurement-parity rule — same idiom
+# as database_pg importing _dedup_scope_asymmetry_blocks): "is this
+# email a machine round-up" has exactly one definition, in
+# roundup_source. A round-up body must never become a row's evidence —
+# quoting a robot summary to justify touching a row is the laundering
+# the round-up guard exists to stop. This exclusion is deliberately
+# independent of ROUNDUP_NOT_A_SOURCE (which governs undating): it only
+# ever makes the checker MORE conservative. Fail-open to "not a
+# round-up" if the module is unavailable.
+try:
+    from roundup_source import is_roundup as _roundup_predicate
+except Exception:
+    _roundup_predicate = None
+
+
+def _is_roundup_email(email):
+    try:
+        if _roundup_predicate is None:
+            return False
+        return bool(_roundup_predicate(email))
+    except Exception:
+        return False
 
 
 def _evidence_excerpt(body, title):
@@ -4372,17 +4406,51 @@ def _norm_quote_text(text):
     return re.sub(r'\s+', ' ', t).strip()
 
 
+def _norm_subject(text):
+    return re.sub(r'\s+', ' ', str(text or '')).strip().lower()
+
+
 def _source_email_for(raw_row, email_list):
-    """The email this row came from, or None. Coerces the writer's
-    source_email_num the way attach_source_from_emails does — the model
-    returns it as a STRING often enough that isinstance(int) alone
-    silently dropped the evidence (Cursor review, 2026-08-27)."""
-    try:
-        num = int((raw_row or {}).get('source_email_num'))
-    except (TypeError, ValueError):
+    """The email this row came from, or None — resolved by index HINT
+    plus subject PROOF, never by index alone.
+
+    source_email_num is NOT a global index on every path: the chunked
+    May-1 first letter and the school lookback both number emails within
+    their own slice, and nothing renumbers on merge — index-only
+    resolution handed a real school row an unrelated adults-only email
+    as its evidence (Cursor review, 2026-08-27). So the numbered email
+    counts only when its subject matches the row's own source_subject;
+    otherwise a UNIQUE exact-subject match across the window is
+    accepted; otherwise None. No excerpt beats wrong-email evidence,
+    and this holds for any future producer without that producer having
+    to remember anything. Coerces string numbers (the model returns
+    '1' often enough that isinstance(int) silently dropped evidence)."""
+    raw_row = raw_row or {}
+    if not email_list:
         return None
-    if email_list and 1 <= num <= len(email_list):
-        return email_list[num - 1] or {}
+    want = _norm_subject(raw_row.get('source_subject'))
+    if not want:
+        # Without the row's own subject there is nothing to verify the
+        # index against, and an unverified index is the exact bug.
+        return None
+    try:
+        num = int(raw_row.get('source_email_num'))
+    except (TypeError, ValueError):
+        num = None
+    if num is not None and 1 <= num <= len(email_list):
+        cand = email_list[num - 1] or {}
+        have = _norm_subject(cand.get('subject'))
+        # The index already narrows to one candidate, so containment
+        # (≥12 chars, for a model-truncated subject) is proof enough.
+        if have == want or (min(len(have), len(want)) >= 12
+                            and (want in have or have in want)):
+            return cand
+    # No trusted index: only an exact, UNIQUE subject match will do.
+    matches = [em for em in email_list
+               if isinstance(em, dict)
+               and _norm_subject(em.get('subject')) == want]
+    if len(matches) == 1:
+        return matches[0]
     return None
 
 
@@ -4390,7 +4458,9 @@ def _quote_verified(quote, hay_parts):
     """True when the finding's quote appears verbatim (normalized) in
     any of the row's own evidence texts."""
     q = _norm_quote_text(quote)
-    if len(q) < _QUOTE_MIN_CHARS:
+    floor = (_QUOTE_MIN_WITH_DIGIT if any(c.isdigit() for c in q)
+             else _QUOTE_MIN_CHARS)
+    if len(q) < floor:
         return False
     for part in hay_parts:
         if part and q in _norm_quote_text(part):
@@ -4437,7 +4507,15 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             # the detail line the parent will read, source_subject is the
             # sender's subject verbatim (writer schema carries both), and
             # source_excerpt is a bounded slice of the email the row came
-            # from. Bounded so a newsletter dump cannot blow up the call.
+            # from — resolved by _source_email_for (subject-proof, never
+            # index alone), run through the SAME trim_body hygiene the
+            # writer got (so a quoted reply tail or base64 blob the
+            # writer was deliberately never shown cannot become the
+            # checker's evidence), and never attached from a machine
+            # round-up (a robot summary is not the sender's words).
+            # Capped per run so a fat first letter cannot balloon the
+            # check call.
+            enriched = 0
             for raws, rows in ((events, payload['events']),
                                (actions, payload['action_items'])):
                 for raw, row in zip(raws, rows):
@@ -4447,13 +4525,20 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                         row['description'] = desc[:200]
                     if subj:
                         row['source_subject'] = subj[:140]
+                    if enriched >= _EVIDENCE_ROW_CAP:
+                        continue
                     src = _source_email_for(raw, email_list)
-                    if src is not None:
+                    if src is not None and not _is_roundup_email(src):
                         excerpt = _evidence_excerpt(
-                            src.get('body'),
+                            trim_body(src.get('body') or ''),
                             raw.get('title') or raw.get('task'))
                         if excerpt:
                             row['source_excerpt'] = excerpt
+                            enriched += 1
+            if enriched >= _EVIDENCE_ROW_CAP:
+                print(f'[check-evidence] uid={user_id} excerpt cap '
+                      f'{_EVIDENCE_ROW_CAP} reached — later rows carry '
+                      f'description/subject only')
         if not rubric:
             payload['events'] = [
                 {k: v for k, v in e.items() if k != 'idx'}
@@ -4545,29 +4630,30 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             client, **_oneshot_create_kwargs(
                 model, prompt,
                 # Quotes ride back in every finding, so give the answer
-                # room; without quote-verify the budget is unchanged.
-                max_tokens=2048 if quote_verify else 1024),
+                # room (a truncated JSON fails open to flags=[], the
+                # whole check silently no-ops); without quote-verify the
+                # budget is unchanged.
+                max_tokens=4096 if quote_verify else 1024),
         )
         _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
         data = _extract_json(_response_text(resp))
 
         def _quote_hay(flag):
-            """Every text that counts as this row's own evidence: the
-            payload row's fields plus the full subject/body of the email
-            it came from. The quote must live in one of these."""
+            """The verification universe is EXACTLY what the checker was
+            shown: the payload row's own fields, truncations, excerpt
+            and all. Nothing wider — verifying against the raw email let
+            a quote from text the checker never saw (a quoted reply
+            tail, the wrong email, a round-up body) count as proof."""
             kind = flag.get('kind')
             idx = flag.get('idx')
-            raws = events if kind == 'event' else (
-                actions if kind == 'action' else [])
-            if not (isinstance(idx, int) and 0 <= idx < len(raws)):
+            rows = payload['events'] if kind == 'event' else (
+                payload['action_items'] if kind == 'action' else [])
+            if not (isinstance(idx, int) and 0 <= idx < len(rows)):
                 return []
-            raw = raws[idx]
-            hay = [raw.get('title'), raw.get('task'),
-                   raw.get('description'), raw.get('source_subject')]
-            src = _source_email_for(raw, email_list)
-            if src is not None:
-                hay.extend([src.get('subject'), src.get('body')])
-            return hay
+            row = rows[idx]
+            return [row.get('title'), row.get('task'),
+                    row.get('description'), row.get('source_subject'),
+                    row.get('source_excerpt')]
 
         flags = []
         for item in (data.get('flag') or []):
@@ -4607,16 +4693,38 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                     # The model's opinion alone is not enough to touch a
                     # row: no quote, or a quote that does not appear in
                     # this row's own evidence, downgrades the finding to
-                    # report-only. The row stays exactly as written.
-                    if not _quote_verified(quote, _quote_hay(flag)):
+                    # report-only. The row stays exactly as written. The
+                    # two failures are logged apart on purpose: a model
+                    # that stops emitting `quote` at all would disable
+                    # every acting finding, and that must never read
+                    # like a clean day.
+                    if not quote:
+                        why = 'missing'
+                    elif not _quote_verified(quote, _quote_hay(flag)):
+                        why = 'unfound'
+                    else:
+                        why = None
+                    if why:
                         print(f'[check-quote] uid={user_id} downgraded '
                               f'{flag["cls"]}/{flag["action"]} on '
-                              f'{title[:60]!r} — quote not found in row '
-                              f'evidence')
+                              f'{title[:60]!r} — quote {why}'
+                              + (f' ({quote[:80]!r})' if quote else ''))
                         flag['action'] = 'report'
                         flag['severity'] = 'report'
-                        flag['quote_unverified'] = True
+                        flag['quote_unverified'] = why
             flags.append(flag)
+        if quote_verify:
+            _acted = sum(1 for f in flags
+                         if f.get('action') in ('relabel', 'undate',
+                                                'hide', 'fold'))
+            _miss = sum(1 for f in flags
+                        if f.get('quote_unverified') == 'missing')
+            _unf = sum(1 for f in flags
+                       if f.get('quote_unverified') == 'unfound')
+            if flags:
+                print(f'[check-quote] uid={user_id} acted={_acted} '
+                      f'downgraded_missing={_miss} '
+                      f'downgraded_unfound={_unf}')
         if rubric and flags:
             _counts = {}
             for f in flags:
@@ -4741,7 +4849,20 @@ def apply_check_actions(parsed, flags):
             # CHECK_UNCERTAIN_CLASS: the row stays exactly as written —
             # this marker only steers the subject/preview pickers away
             # from it, so an unplaceable row can never lead the letter.
+            # Idx-resolved rows ONLY: _row's title fallback could mark a
+            # same-title sibling, and demoting the wrong row of a twin
+            # pair is a wrong headline, not a harmless miss.
+            idx, kind = flag.get('idx'), (flag.get('kind') or '')
+            seq = events if kind == 'event' else (
+                actions if kind == 'action' else None)
+            if seq is None or not (isinstance(idx, int)
+                                   and 0 <= idx < len(seq)
+                                   and seq[idx] is row):
+                print('[check-rubric] demote skipped — needs an '
+                      'idx-resolved row')
+                continue
             row['_check_uncertain'] = flag.get('reason') or 'uncertain'
+            flag['_resolved'] = True
         elif action == 'relabel':
             # Blank, never guess a replacement. A wrong pill becomes no
             # pill; the row itself always survives.

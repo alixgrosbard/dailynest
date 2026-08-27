@@ -174,7 +174,7 @@ def test_fabricated_quote_downgrades_to_report(monkeypatch):
     flags, _p = _run(_HIDE_BAD_QUOTE, emails=EMAILS)
     assert flags[0]['action'] == 'report'
     assert flags[0]['severity'] == 'report'
-    assert flags[0]['quote_unverified'] is True
+    assert flags[0]['quote_unverified'] == 'unfound'
     # And the row is untouched by apply_check_actions.
     parsed = _parsed()
     oneshot_digest.apply_check_actions(parsed, flags)
@@ -186,6 +186,9 @@ def test_missing_quote_downgrades(monkeypatch):
     monkeypatch.setenv('CHECK_QUOTE_VERIFY', '1')
     flags, _p = _run(_HIDE_NO_QUOTE, emails=EMAILS)
     assert flags[0]['action'] == 'report'
+    # 'missing' and 'unfound' are different failures: a model that
+    # stops emitting quotes must not read like junk findings withheld.
+    assert flags[0]['quote_unverified'] == 'missing'
 
 
 def test_quote_verify_off_never_downgrades(monkeypatch):

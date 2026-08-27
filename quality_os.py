@@ -62,6 +62,7 @@ POLICY = {
     'size_over_ceiling': 'send_oversized',
     'calm_lede': 'strip',
     'systemic': 'report',
+    'uncertain': 'demote',
     'unclassified': 'report',
 }
 
@@ -380,11 +381,21 @@ def record_check_flags(db, user_id, user_email, flags):
             outcome = 'applied'
         elif action == 'report':
             outcome = 'report_only'
-        elif action in ('relabel', 'undate', 'hide', 'fold', 'strip'):
+        elif action in ('relabel', 'undate', 'hide', 'fold', 'strip',
+                        'demote'):
+            # demote (CHECK_UNCERTAIN_CLASS) marks the row for the
+            # subject pickers; booking it 'refused' made the flag's own
+            # sunset ledger lie (Cursor review, 2026-08-27).
             outcome = 'applied'
         else:
             outcome = 'refused'
         extra = {'title': (flag.get('title') or '')[:120]}
+        # CHECK_QUOTE_VERIFY: carry WHY a finding was downgraded
+        # ('missing' = model sent no quote at all — the failure that
+        # would otherwise read as a clean day; 'unfound' = quote not in
+        # the row's evidence), so the sunset read is possible.
+        if flag.get('quote_unverified'):
+            extra['quote_unverified'] = str(flag['quote_unverified'])[:20]
         if record(db, user_id, user_email, cls, action, outcome,
                   extra=extra):
             n += 1

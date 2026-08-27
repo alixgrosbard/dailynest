@@ -43632,19 +43632,28 @@ _KNOWN_FLAGS = (
     #     against the sender's words instead of the cleaned title alone
     #     (the Ashley class: 'Volunteer at Field Day' reads kid-adjacent
     #     as a title; the subject 'Adult volunteers needed' settles it).
-    #     Default OFF = byte-identical check payload and prompt. SUNSET:
-    #     retire (make the evidence unconditional, delete the flag) once
-    #     ON two clean weeks with no rise in wrong hides on
+    #     Default OFF = byte-identical check payload and prompt. NOTE:
+    #     also gated in code on rubric mode (CHECK_RUBRIC_ENABLED or the
+    #     force_rubric call paths), which this one-parent registry
+    #     cannot express — effective:true here does not alone mean live.
+    #     SUNSET: retire (make the evidence unconditional, delete the
+    #     flag) once ON two clean weeks with no rise in wrong hides on
     #     /admin/oneshot-qa.
     ('CHECK_ROW_EVIDENCE', 'bool', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
-    #     evidence, and code verifies the quote actually appears there
-    #     (normalized substring; row fields plus the source email when
-    #     the window is in hand) before the action runs. No quote or an
-    #     unfound quote = the finding downgrades to report-only and the
-    #     row stays exactly as written — the model's opinion alone stops
-    #     being enough to touch a row. Chained to CHECK_ROW_EVIDENCE.
+    #     evidence, and code verifies the quote actually appears in
+    #     EXACTLY what the checker was shown (the payload row's fields
+    #     including its source_excerpt — never the raw email, whose
+    #     quoted-reply tails and wrong-email resolutions the checker
+    #     never saw). No quote or an unfound quote = the finding
+    #     downgrades to report-only ([check-quote] logs 'missing' vs
+    #     'unfound' apart — a model that stops emitting quotes must not
+    #     read as a clean day) and the row stays exactly as written.
+    #     Round-up bodies are excluded from evidence upstream (see
+    #     CHECK_ROW_EVIDENCE), independent of ROUNDUP_NOT_A_SOURCE —
+    #     that flag governs undating; this exclusion only ever makes the
+    #     checker more conservative. Chained to CHECK_ROW_EVIDENCE.
     #     SUNSET: retire with CHECK_ROW_EVIDENCE once ON two clean weeks
     #     with the [check-quote] downgrade log showing only junk
     #     findings withheld.
@@ -43656,7 +43665,9 @@ _KNOWN_FLAGS = (
     #     stays in the letter but never leads it. Default OFF = the
     #     class is never offered, nothing marked, byte-identical; a
     #     model volunteering the class while OFF is coerced to report-
-    #     only. SUNSET: retire (fold the class into the standing
+    #     only. NOTE: also gated in code on rubric mode, which this
+    #     registry cannot express — effective:true here does not alone
+    #     mean live. SUNSET: retire (fold the class into the standing
     #     rubric) once ON two clean weeks with no real kid item demoted
     #     out of a headline it deserved.
     ('CHECK_UNCERTAIN_CLASS', 'bool', None),
