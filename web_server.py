@@ -43823,6 +43823,26 @@ _KNOWN_FLAGS = (
     # — it retires only if the wrong-hide rate is driven to ~0 and stays
     # there; otherwise keep as the never-run kill switch.
     ('WRONG_HIDE_AUDIT_ENABLED', 'bool', None),
+    # JUNK_FLOOR_BEATS_STORE (2026-08-27). Junk that reaches the store
+    # stops being immortal. Proven on Ashley Deitch's held 7am letter:
+    # her PlacePartner/ParkTenders row shipped 8/26, entered the store as
+    # an open item, and the next morning conserve re-added it stamped
+    # `_conserved` while `adult_only_findings` skipped it for being a
+    # store-floor row -- so the same adult row led her whole Today
+    # section two mornings running, the day AFTER the floor for it
+    # shipped. Two halves: (a) conserve does not re-add a row a junk
+    # floor would hide on sight; (b) a NEEDLE-matched junk floor
+    # (adult_only_findings + junk_needle_findings) may act on a stored
+    # row. Scoped to needles on the row's OWN text, never a model
+    # verdict -- the same line apply_check_actions already draws for its
+    # twin guard. A parent's real conserved to-do is untouched, and a
+    # stored row naming a registered kid still survives. Hides stay
+    # recoverable via the Hidden footer. OFF = byte-identical. SUNSET:
+    # retire (make both halves unconditional, delete the flag) once ON
+    # two clean weeks with no real conserved to-do lost -- a parent
+    # re-adding a hidden item means the needle list is wrong, not the
+    # precedence.
+    ('JUNK_FLOOR_BEATS_STORE', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.

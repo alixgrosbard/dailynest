@@ -3255,7 +3255,13 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
             ('event', 'events', 'title'),
             ('action', 'action_items', 'task')):
         for idx, row in enumerate((parsed or {}).get(key) or []):
-            if not isinstance(row, dict) or _is_store_floor(row):
+            if not isinstance(row, dict):
+                continue
+            # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
+            # narrows that to "untouchable by a GUESS": a needle matching
+            # this row's own words is not a guess, and without this the
+            # row is immune forever (see junk_floor_beats_store_enabled).
+            if _is_store_floor(row) and not junk_floor_beats_store_enabled():
                 continue
             if _row_marked_hidden(row):
                 continue
@@ -3521,6 +3527,49 @@ def adult_only_floor_enabled():
     return raw.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def junk_floor_beats_store_enabled():
+    """JUNK_FLOOR_BEATS_STORE (default OFF). A needle-matched junk floor
+    may act on a CONSERVED / stored row, and conserve stops re-adding a
+    row a junk floor would immediately hide.
+
+    Why: proven on Ashley Deitch's held 7am letter 2026-08-27. Her
+    PlacePartner/ParkTenders row shipped 8/26, so it entered the store as
+    an open item. The next morning conserve re-added it stamped
+    `_conserved` (its only gate, `_conserve_is_catalog_noise`, drops
+    photos/donations/optional and has never heard of the adult needles),
+    and `adult_only_findings` then SKIPPED it because `_is_store_floor`
+    was true. So the same adult row led her letter two days running,
+    the day after the floor for it shipped. Once junk survives one
+    letter it becomes permanent and immune, because being in the store
+    is what protects it.
+
+    Deliberately scoped to NEEDLE matches on the row's OWN text, never to
+    a model verdict. That is the same line `apply_check_actions` already
+    draws for its twin guard -- "each copy matched a junk needle in its
+    OWN text, so every copy is junk". The store floor exists to protect a
+    parent's real saved to-dos from speculative removal, not to make a
+    literal `PlacePartner` immortal.
+
+    Read at call time. OFF is byte-identical. SUNSET: retire (make both
+    halves unconditional, delete the flag) once ON two clean weeks with
+    no real conserved to-do lost -- a parent re-adding a hidden item from
+    the footer means the needle list is wrong, not the precedence."""
+    raw = (os.environ.get('JUNK_FLOOR_BEATS_STORE') or '')
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def junk_floor_blocks_conserve(text):
+    """Half (a): would a junk floor immediately hide this row? Then
+    conserve must not re-add it. Returns the needle label or None.
+    Fail-open to None so a broken predicate never blocks a real to-do."""
+    if not junk_floor_beats_store_enabled():
+        return None
+    try:
+        return _adult_only_hit(text or '')
+    except Exception:
+        return None
+
+
 def adult_only_findings(parsed, children=None):
     """Hide rows that are grown-up-only content.
 
@@ -3536,7 +3585,13 @@ def adult_only_findings(parsed, children=None):
             ('event', 'events', 'title'),
             ('action', 'action_items', 'task')):
         for idx, row in enumerate((parsed or {}).get(key) or []):
-            if not isinstance(row, dict) or _is_store_floor(row):
+            if not isinstance(row, dict):
+                continue
+            # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
+            # narrows that to "untouchable by a GUESS": a needle matching
+            # this row's own words is not a guess, and without this the
+            # row is immune forever (see junk_floor_beats_store_enabled).
+            if _is_store_floor(row) and not junk_floor_beats_store_enabled():
                 continue
             if _row_marked_hidden(row):
                 continue
@@ -5404,6 +5459,13 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if not title or _conserve_is_catalog_noise(
                 title, children=children, as_of=as_of):
             continue
+        # Half (a), event side. Same reason as the action gate above.
+        _jf = junk_floor_blocks_conserve(
+            '%s %s' % (title, row.get('source_subject') or ''))
+        if _jf:
+            print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
+                  f'{str(title)[:80]!r}')
+            continue
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
             'family', 'unknown', 'both', 'all', '', 'none'))
@@ -5786,6 +5848,16 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 stored_child=kid, children=children):
             continue
         if _conserve_is_catalog_noise(task, children=children, as_of=as_of):
+            continue
+        # Half (a): never re-add a row a junk floor would hide on sight.
+        # Conserve's own noise test drops photos/donations/optional and
+        # does not know the adult needles, which is how a PlacePartner
+        # shift re-entered the letter every morning.
+        _jf = junk_floor_blocks_conserve(
+            '%s %s' % (task, row.get('source_subject') or ''))
+        if _jf:
+            print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
+                  f'{str(task)[:80]!r}')
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
