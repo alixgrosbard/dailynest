@@ -7604,6 +7604,11 @@ def _hide_flags_from_first_digest_review(parsed, children, today_iso, client,
         return flags
     except Exception as e:
         print(f'[oneshot] {caller} failed (fail-open): {e}')
+        try:
+            parsed['_double_check_usage'] = {'call_failed': True}
+            parsed.setdefault('_double_check_findings', [])
+        except Exception:
+            pass
         return []
 
 
@@ -7627,12 +7632,13 @@ def _apply_first_two_deep_review(db, parsed, children, today_iso, user_id,
 
 
 def _email_first_two_result(user_email, user_id, letter_n, flags, findings,
-                            model, call_failed=False):
-    """Alix hears every time — clean or not. Never raises."""
+                            model, did_not_run=False):
+    """Alix hears every time — clean or not. A pass that could not
+    finish is never called clean (brownout lesson). Never raises."""
     try:
         from notifications import send_alert_email
         msgs = [m for m in (findings or []) if m]
-        if call_failed:
+        if did_not_run:
             verdict = 'could not run (letter still sent)'
         elif flags or msgs:
             verdict = 'found something'
@@ -7672,29 +7678,29 @@ def run_first_send_double_check(db, parsed, children, today_iso, client,
     letter_n = (_prior_letter_count(db, user_id) or 0) + 1
     review_model = model or first_two_review_model()
     review_client = client
-    call_failed = False
     if review_client is None:
         review_client = _build_first_two_review_client()
     if review_client is None:
-        call_failed = True
         print(f'[oneshot] first-two deep review skipped: no client '
               f'letter={letter_n} uid={user_id}')
         _email_first_two_result(
             user_email, user_id, letter_n, flags,
             parsed.get('_double_check_findings') or [],
-            review_model, call_failed=True)
+            review_model, did_not_run=True)
         return flags
     flags = _hide_flags_from_first_digest_review(
         parsed, children, today_iso, review_client, review_model,
         user_id=user_id, user_email=user_email,
         caller='oneshot_digest.first_double_check')
     usage = parsed.get('_double_check_usage') or {}
-    if usage.get('call_failed'):
-        call_failed = True
+    # call_failed (API down) AND parse_failed (truncated / unreadable
+    # reply) are the same brownout: the pass did not finish. An except
+    # in the hide helper stamps call_failed before returning [].
+    did_not_run = bool(usage.get('call_failed') or usage.get('parse_failed'))
     _email_first_two_result(
         user_email, user_id, letter_n, flags,
         parsed.get('_double_check_findings') or [],
-        review_model, call_failed=call_failed)
+        review_model, did_not_run=did_not_run)
     return flags
 
 

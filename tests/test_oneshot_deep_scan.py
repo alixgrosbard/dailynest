@@ -317,6 +317,58 @@ def test_deep_review_emails_alix_when_clean():
     assert 'clean' in alerts[0][0]
 
 
+def test_deep_review_parse_failed_is_not_emailed_as_clean():
+    """Truncated / unreadable reply used to mail 'clean'. Same brownout
+    as call_failed: the pass did not finish."""
+    db = _cutover_db()
+    db.get_user_digest_history.return_value = []
+    parsed = {'events': [], 'action_items': []}
+    client = MagicMock()
+    alerts = []
+
+    def _alert(subject, body, recipient=None):
+        alerts.append(subject)
+
+    def _hide(parsed_arg, *a, **k):
+        parsed_arg['_double_check_usage'] = {'parse_failed': True}
+        parsed_arg['_double_check_findings'] = []
+        return []
+
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      side_effect=_hide), \
+            patch('notifications.send_alert_email', _alert):
+        flags = oneshot_digest.run_first_send_double_check(
+            db, parsed, CHILDREN, AS_OF, client, 'claude-opus-4-7',
+            user_id='u1', user_email='alixgrosbard@gmail.com')
+    assert flags == []
+    assert alerts and 'could not run' in alerts[0]
+    assert 'clean' not in alerts[0]
+
+
+def test_deep_review_crash_is_not_emailed_as_clean():
+    db = _cutover_db()
+    db.get_user_digest_history.return_value = []
+    parsed = {'events': [{'title': 'Gymnastics', 'date': '2026-09-02',
+                          'child': 'Lucie'}],
+              'action_items': []}
+    client = MagicMock()
+    alerts = []
+
+    def _alert(subject, body, recipient=None):
+        alerts.append(subject)
+
+    with patch('digest_spotcheck.review_first_digest',
+               side_effect=RuntimeError('boom')), \
+            patch('notifications.send_alert_email', _alert):
+        flags = oneshot_digest.run_first_send_double_check(
+            db, parsed, CHILDREN, AS_OF, client, 'claude-opus-4-7',
+            user_id='u1', user_email='alixgrosbard@gmail.com')
+    assert flags == []
+    assert (parsed.get('_double_check_usage') or {}).get('call_failed')
+    assert alerts and 'could not run' in alerts[0]
+    assert 'clean' not in alerts[0]
+
+
 def test_graded_first_letter_still_gets_the_deep_review():
     """Dual-trial ships with parsed=. That used to skip the extra-careful
     read, so letter 1 never got it."""
