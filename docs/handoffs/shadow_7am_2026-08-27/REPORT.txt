@@ -35,6 +35,13 @@ bettyojones
   excerpt_rows: unmeasured (no cap line)
   checker applied: relabel 6, undate 11, hide 1  acting=18
 
+meg.murphy07
+  newly disappear vs yesterday HTML: Charlie All-Sports camp last day; Keren Adler tutor reply
+  stop removing: Nordy Club marketing (conserve re-added after a marketing hide)
+  treatment changed: hide 3, relabel 3, fold 3, undate 1; Weenie Roast Charlie→Louie
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: hide 3, relabel 3, fold 3, undate 1  acting=13
+
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
 Rows whose treatment changed: unknown
