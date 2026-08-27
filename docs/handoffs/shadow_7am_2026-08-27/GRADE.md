@@ -16,6 +16,41 @@ Claude Code on this PR: **19 graded, 19 `KEEP 7AM`, no holds.** Morning summary 
 
 **Roster is done.** All 19 of tonight's 7am letters are in `letters/` and graded here. Last file 3:34am ET (`zrousou`). Nothing emailed. Do not start another preview. Do not merge this as a product change. Do not deploy this branch. 7am at 11:00 UTC will send unless someone else pauses.
 
+## Live Alix letter vs the three screenshots (8:00am ET, 2026-08-27)
+
+Graded **Resend HTML** only (`df73786c`, to `alixgrosbard@gmail.com`, subject *Lucie has Theme Day today*, sent 7:09am ET, status clicked). Co-parents got the same subject. Site `/health` `8c4418f8`. Whole-school floor **on**. Times-keep **on** (including the honest picnic pin). Camp last-day guard **off** (watching only). Do not grade the plain-text dump in the same Resend payload — it lists picture day, harvest festival, and extra to-dos the HTML never showed.
+
+### 1. Whole-school attribution — improved
+
+- **First day of school** (Thu Sep 10): **Jack · Lucie**, not Lucie alone. Detail: "First day of the 2026–27 school year." The word **Family** is not on this row; both kids are. Closures (Yom Kippur, Indigenous Peoples' Day) do say **Family**.
+- Logs at send time: `[shared-school-floor] pill 'Lucie' -> Family (sibling shares that school)` many times during her render.
+- Picnic (Tue Sep 8) is also **Jack · Lucie**. Pre-K Orientation (Wed Sep 9) is **Lucie only** — Pre-K is hers; that is not a whole-school miss.
+- Picture day / curriculum night / back-to-school night: **not in this HTML** (22 visible rows + "+4 more coming up"; those titles are 0). Unmeasured for those rows.
+- **Side effect landed:** Lucie's Pre-K Transition, Whole Group (8:45–11:00 AM) · 8:45 am is its **own row** on Thu Sep 10 (Lucie). Yesterday it was deleted. Still there this morning. (Same stored id as first-day in the HTML links — parent still sees two rows.)
+
+### 2. Made-up camp last day — gone, not still showing
+
+Timer expected *Ramapo Country Day Camp: last day* to **still** show Friday Sep 4 because the guard is off. **HTML has 0 "last day".** Fri Sep 4 is the parent photo-ID form (Jack · Lucie). Ramapo appears only as Theme Day today (Lucie).
+
+Guard confirmed **off** on `/admin/flags`. `[camp-milestone] SHADOW …` line: **none** on this run. That print only fires when there is at least one last-day candidate. Writer never put the row in the brief (`[oneshot] brief events=24 … uid=f6c53b4b` at 11:08 UTC), so there was nothing to watch. Overnight held file already had it gone. Right for her letter. **Do not credit the off guard.** Shadow counts for this row: unmeasured (candidates=0, no line). Neighbor log at 11:09:02 UTC: `[roundup-source] SHADOW … would_undate=0 titles=[]`.
+
+### 3. Missing times — times-keep was live; picnic and orientation still have no clock
+
+`e56fe222` / `c62dff9d` are in live `8c4418f8`. This is **measured**, not unmeasured.
+
+- Picnic Tue Sep 8: "ECFS Link Family welcome picnic." **No** 5–6:30pm. **No** Sheep Meadow. The honest pin said the picnic stays blank — that is what she got.
+- Pre-K Orientation Wed Sep 9: "Orientation for Pre-K parents on Wednesday, September 9th." **No 9am** on the row. Future Stars today/tomorrow do have · 9 am. The pin said orientation gets 9am; this letter does not.
+
+### Mechanical (`letter_grader`, roster Jack / Lucie)
+
+fails **3**, warns **0**, rows **22**.
+
+- `duplicate_rows` Future Stars Basketball Camp 9 am today vs tomorrow — **false positive** (two days, two ids).
+- `duplicate_rows` Pre-K Transition Whole Group 8:45 am — **false positive** (separate days; same class as overnight).
+- `repeat_row_id` first day of school and Sep 10 Pre-K Transition share one saved id — plumbing, not a parent-facing miss. Both rows rendered.
+
+Subject matches Theme Day. One thing: Theme Day. Receipt: We read 101 emails. 3 need you. No Left-out footer. Checker on her live run: findings=10, applied hide=5 fold=3 relabel=1.
+
 Claude does **not** have yesterday's Resend HTML. Their last-five notes check whether a thing is absent from **today's** letter. Day-over-day comparisons in this file are ours (Resend HTML IDs in each family). They are reporting absence, not endorsing the comparison.
 
 **Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), Courtney (yesterday's Adventure Day), Danielle Aaron (Packer+ after-school forms), and **zrousou (TeamSnap / Karina)** all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
@@ -106,6 +141,10 @@ Not a pause. No wrong-kid pill on a named row (First day of school is Family, wh
 
 Yesterday Resend HTML: no "Left out" line (count **0**).
 This preview: no "Left out" line. **Not a fair comparison** — persist=false does not write the footer. Checker still hid 4 and folded 5 in this render.
+
+### LIVE send (Resend HTML, 7:09am ET)
+
+Graded at the top of this file ("Live Alix letter vs the three screenshots"). Subject *Lucie has Theme Day today*. First day is Jack · Lucie. Lucie Sep 10 phase-in survived. Ramapo last day is gone. Picnic and orientation still have no clock. Mechanical fails=3, two FPs plus shared id on first-day / phase-in.
 
 ### Gate-shaped (this family only)
 
