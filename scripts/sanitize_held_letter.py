@@ -12,17 +12,25 @@ from __future__ import annotations
 
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 # href="https://dailynest.io/email/ID?u=UUID&t=HEX" or relative, & or &amp;
+# Also /track?...&next=https%3A%2F%2Fdailynest.io%2Femail%2F... (old fixture)
 _HREF = re.compile(r'href="([^"]*)"', re.I)
+
+
+def _is_see_email_login(href: str) -> bool:
+    raw = href.replace('&amp;', '&')
+    decoded = urllib.parse.unquote(raw)
+    if '/email/' not in decoded:
+        return False
+    return ('t=' in decoded) or ('u=' in decoded)
 
 
 def sanitize_held_letter(html: str) -> str:
     def _repl(match: re.Match) -> str:
-        href = match.group(1)
-        raw = href.replace('&amp;', '&')
-        if '/email/' in raw and ('t=' in raw or 'u=' in raw):
+        if _is_see_email_login(match.group(1)):
             return 'href="#"'
         return match.group(0)
 
