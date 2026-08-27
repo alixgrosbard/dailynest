@@ -32,10 +32,28 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Assembled from parts so this file can never match its own pattern.
-_TOKEN_RE = re.compile(
+#
+# Two shapes, both HMACs derived from SECRET_KEY:
+#   /email/<id>?u=&t=   opens that parent's real Gmail message, no session.
+#   /track?u=…&t=       telemetry only — the token gates the click LOG and a
+#                       failed token still redirects, so a leak costs one
+#                       bogus click record, not data.
+# The second is far less severe and is still a secret-derived value sitting
+# in a repo, and rotating SECRET_KEY is the remedy for both. Catching only
+# the scary shape means reasoning about severity per URL, which is how the
+# second one got missed in the first place.
+_EMAIL_TOKEN_RE = re.compile(
     r'/email/[0-9a-f]{6,}\?' + 'u=' + r'[0-9a-f-]{20,}&(?:amp;)?' + 't=' +
     r'[0-9a-f]{8,}'
 )
+_SIGNED_URL_RE = re.compile(
+    r'[?&]' + 'u=' + r'[0-9a-f]{8}-[0-9a-f-]{20,}'      # a real user UUID
+    r'[^"\'\s]{0,200}?[?&]' + 't=' + r'[0-9a-f]{16,}'  # ...plus an HMAC
+)
+
+
+def _token_hits(body):
+    return _EMAIL_TOKEN_RE.findall(body) + _SIGNED_URL_RE.findall(body)
 
 # Text-ish files worth scanning. A token can only leak through something
 # rendered or written down.
@@ -62,7 +80,7 @@ def test_no_tracked_file_carries_a_live_email_login_token():
                 body = fh.read()
         except (OSError, ValueError):
             continue
-        hits = _TOKEN_RE.findall(body)
+        hits = _token_hits(body)
         if hits:
             offenders.append(f'{rel} ({len(hits)} link(s))')
 
@@ -85,9 +103,24 @@ def test_the_guard_actually_catches_the_real_shape(tmp_path):
         + 'u=' + '00000000-0000-4000-8000-000000000000&'
         + 't=' + '6ca25abc416a31a2">See email</a>'
     )
-    assert _TOKEN_RE.search(sample)
+    assert _EMAIL_TOKEN_RE.search(sample)
     # and the sanitized shape passes
-    assert not _TOKEN_RE.search('<a href="#">See email</a>')
+    assert not _EMAIL_TOKEN_RE.search('<a href="#">See email</a>')
+    assert not _token_hits('<a href="#">See email</a>')
     # html-escaped ampersand, which is how it renders in a letter
     escaped = sample.replace('&' + 't=', '&amp;' + 't=')
-    assert _TOKEN_RE.search(escaped)
+    assert _EMAIL_TOKEN_RE.search(escaped)
+
+
+def test_the_guard_also_catches_signed_track_links():
+    """The shape that got missed: /track carries a SECRET_KEY HMAC too.
+    Lower severity — the token gates only the click log — but it is still
+    a secret-derived value in a committed file, and the same rotation is
+    the remedy."""
+    track = ('/track?' + 'u=' + 'f6c53b4b-5615-4f1e-8928-294b45eebce5'
+             '&kind=event&id=f8064fd9-e9e8-4404-8507-60a3ff70bba3'
+             '&aff=add_to_calendar&src=digest&'
+             + 't=' + '43c1962305c2ccac5f4142441e27dc33')
+    assert _token_hits(track)
+    # An unsigned link with a user id is not a token and must not trip it.
+    assert not _token_hits('/dashboard?' + 'u=' + 'not-a-uuid')
