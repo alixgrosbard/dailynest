@@ -9372,11 +9372,15 @@ def billing_checkout():
         # CARD-FREE TRIAL: this route is the "add a card" path, so the user may
         # already be mid-trial on users.trial_ends_at. Pass that clock through
         # so Stripe pins to it instead of granting a second full trial on top.
+        # And her signup date for the same reason: this route can run months
+        # after she agreed to a promo price, and the promo may have ended in
+        # between. Without it she is billed a price she was never shown.
         url = create_checkout_session(user_id, user.get('email', ''), request.host_url,
                                       plan=plan_choice or None,
                                       cadence=cadence_choice or None,
                                       cohort=user.get('signup_cohort') or session.get('signup_cohort'),
-                                      existing_trial_ends_at=user.get('trial_ends_at'))
+                                      existing_trial_ends_at=user.get('trial_ends_at'),
+                                      signed_up_at=user.get('created_at'))
         return redirect(url)
     except Exception as e:
         # Log full Stripe error to server logs (visible in Render dashboard)
@@ -9420,6 +9424,59 @@ def admin_partner_link():
         'referrer_gets': 'one free month per new signup',
         'signups_credited': db.count_partner_rewards(partner['slug'], granted_only=True),
         'signups_pending_credit': partner_deals.pending_grant_count(db, partner['slug']),
+        # Who, not just how many. Counts come off partner_rewards, which is
+        # the credit ledger; this list comes off the cohort stamped on the
+        # account, so a signup whose credit failed still shows up here.
+        'signups': db.list_partner_signups(
+            partner['cohort'], partner_slug=partner['slug']),
+    }
+
+
+@app.route('/admin/promo-exposure')
+def admin_promo_exposure():
+    """Who was promised a promo price they are on track NOT to get.
+
+    Read-only. Answers one question with real rows instead of an estimate:
+    which accounts signed up inside the back-to-school window, have no Stripe
+    subscription yet (so nothing has locked their price), and have a trial
+    clock that runs past the cutoff — the exact shape that reaches checkout
+    after the campaign closed and gets billed list price.
+
+    Nobody is overcharged until the cutoff passes, so while the campaign is
+    still live this is a forecast and the fix has time to land. The endpoint
+    says which of those two situations it is rather than leaving it implied.
+
+    /admin/promo-exposure?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import billing as _billing
+    rows = Database().list_promo_price_exposure(
+        _billing.BACK_TO_SCHOOL_PROMO_START,
+        _billing.BACK_TO_SCHOOL_PROMO_CUTOFF)
+    partner_rows = [r for r in rows if r['cohort'].startswith('partner_')]
+    fix_on = _billing.promo_honors_signup_date()
+    return {
+        'promo_window': {
+            'start': _billing.BACK_TO_SCHOOL_PROMO_START,
+            'cutoff': _billing.BACK_TO_SCHOOL_PROMO_CUTOFF,
+            'still_live_now': _billing.back_to_school_promo_active(),
+        },
+        'fix_enabled': fix_on,
+        'status': ('protected' if fix_on else
+                   ('forecast — campaign still live, no money moved yet'
+                    if _billing.back_to_school_promo_active()
+                    else 'ACTIVE HARM — cutoff has passed and the fix is off')),
+        'at_risk_total': len(rows),
+        'at_risk_partner_invites': len(partner_rows),
+        'they_were_shown': '$119/yr (annual back-to-school)',
+        'they_would_be_billed_without_the_fix': {
+            'ordinary_signup': '$240/yr (list price, no coupon)',
+            'partner_invite': '$192/yr (20% off list, worse than $119)',
+        },
+        'at_risk': rows,
     }
 
 
@@ -42795,6 +42852,23 @@ _KNOWN_FLAGS = (
     # cancels leftover slots. Cap 20 in trial_experiment.force_next_n.
     # SUNSET: delete after this burst (or keep as the "next N" knob).
     ('TRIAL_NO_CARD_NEXT', 'int', None),
+    # KILL SWITCH, unset = ON (2026-08-27, billing.promo_honors_signup_date:
+    # `not in ('0','false','no','off')`). The card arm attaches the promo
+    # coupon at signup, so its price is locked and duration='forever' keeps
+    # it. The no-card arm has NO checkout until the trial ends, and
+    # create_checkout_session then asks "is the promo live now?" — months
+    # later, after the campaign closed. A back-to-school signup on the
+    # no-card arm is therefore billed $240 instead of the $119 she was shown,
+    # and a partner invite loses $119 to a worse 20%-off-$240. Honors a promo
+    # live at users.created_at, bounded on BOTH sides by
+    # BACK_TO_SCHOOL_PROMO_{START,CUTOFF} so it can never reprice the back
+    # catalogue. BACK_TO_SCHOOL_PROMO_FORCE=0 still wins over it.
+    # NOT default-OFF on purpose: off means "keep charging a price she was
+    # never shown", so an unflipped flag would BE the defect. Set 0 to revert.
+    # SUNSET: make unconditional and delete the flag once it has been on
+    # through one full promo close with no customer billed a price they were
+    # not shown.
+    ('PROMO_HONORS_SIGNUP_DATE', 'killsw', None),
     ('MISSED_DIGEST_ALERT_ENABLED', 'bool', None),
     # KILL SWITCH, and an INVERTED-SENSE one: on/unset means CRM email is
     # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it
