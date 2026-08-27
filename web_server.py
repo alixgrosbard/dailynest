@@ -43636,6 +43636,15 @@ _KNOWN_FLAGS = (
     #     retire (make the evidence unconditional, delete the flag) once
     #     ON two clean weeks with no rise in wrong hides on
     #     /admin/oneshot-qa.
+    #     READ THE `effective` COLUMN CAREFULLY for the two flags below.
+    #     In code they are gated `rubric and <flag>`, where `rubric` is
+    #     CHECK_RUBRIC_ENABLED **or** the caller's force_rubric=True. The
+    #     registry has one parent slot and cannot express "either of
+    #     these", so chaining to CHECK_RUBRIC_ENABLED would under-report
+    #     on the force_rubric callers (the Grok safe-act path and the
+    #     Claude second reader, i.e. the paths that actually ship). Left
+    #     unchained on purpose: `effective: true` here means "this env
+    #     var is set", NOT "this behaviour is live on a real digest".
     ('CHECK_ROW_EVIDENCE', 'bool', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
