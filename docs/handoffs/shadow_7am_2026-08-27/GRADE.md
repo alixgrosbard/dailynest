@@ -127,3 +127,52 @@ This preview: no "Left out" line. **Not a fair comparison** — persist=false. C
 Checker **did** act, a lot. Newly-disappear vs a true off-side brief is **unknown**. Excerpts **unmeasured**. **Not a pass.** Labor Day missing is the row to watch if more families lose real school-closed days.
 
 `DIGESTS_PAUSED` still **not** set — not sure enough that the checker ate Labor Day, same bar as Ramapo.
+
+---
+
+## bettyojones@gmail.com
+
+File: `letters/2026-08-27T052426_bettyojones.html`
+Built: 1:15–1:24am ET. persist=false, send=false, days=2, memory=1.
+
+**Subject:** Today: Glengowla Tours: Sheepdog herding + 30 more
+**Kids:** Anne, John, Mary.
+**One thing / receipt:** not in this letter.
+
+### Mechanical (`letter_grader`)
+
+fails **1**, warns **0**, rows **31**
+
+- fail `duplicate_rows`: Submit overdue health enrollment to Breck School (Anne + John in Later; Mary still has a third copy in To do)
+
+Sections: Today, Tomorrow, Later, To do 3 open.
+
+### Checker logs (uid 5e68b0c6)
+
+- findings=18 `{wrong_kid: 6, date_suspect: 11, newsletter_prose: 1}` acting=18
+- applied `{relabel: 6, undate: 11, hide: 1}`
+- `[oneshot-detect] exact_duplicate=3` applied fold 3
+- `[oneshot-conserve] re-added action "Submit Anne's overdue health enrollment to Breck School"`
+- **No** `[check-evidence]` cap line. Excerpt **count unmeasured**.
+
+### Parent read
+
+Not paused. Relabel blanked the tennis eval pill (row still there: "Mary and Anne confirmed…"). That is the intended wrong-kid move — keep the row, don't guess a kid.
+
+**Missing vs yesterday Resend HTML** (`fb7aa502`, no Left-out line):
+
+- U10 team/parent meeting, PEAK RSVP — those were Wednesday. Fine.
+- **Watch for Camp Illahee acceptance notification for Anne and Mary — GONE.** Real kid wait. Checker hid 1. Same uncertainty class as Ramapo / Labor Day.
+- OWSC Practices Begin — gone (may have been Wednesday's start).
+
+**Still in, messy:** "Fwd: There's Still Time to Join Us This Summer" as a dated John row on Mon Sep 7. Adult-ish leftover. Health enrollment still listed three times. Volunteer DIBS ($200) still in. First day of school is pilled John while the line under it talks about Mary.
+
+Sheepdog herding today matches the subject. Kindergarten open house and first day of school are still there.
+
+### Left-out vs yesterday
+
+Yesterday HTML: **0**. This preview: none. persist=false. Checker hid 1, undated 11, relabeled 6.
+
+### Gate-shaped
+
+Not a pass. Excerpts unmeasured. One hide. Relabels kept the tennis row.
