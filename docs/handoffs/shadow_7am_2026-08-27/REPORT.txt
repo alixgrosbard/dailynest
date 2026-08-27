@@ -7,6 +7,7 @@ result here cannot pass the gate.
 
 Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
 Claude KEEP: 19/19, no holds. Morning call: send the 7am wave. Roster done.
+LIVE: Silnicki 7am delivered 7:14am ET (Resend 9a283be6, subject Simon's appointment tomorrow). Not fail-closed.
 In flight: (none)
 Not started: (none)
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
@@ -111,12 +112,13 @@ danielle.alexandra.aaron
 
 emily.silnicki
   first attempt FAIL-CLOSED (empty JSON); retry 064311 is a real letter
+  LIVE 7am DID SEND: Resend 9a283be6 delivered 7:14am ET, subject Simon's appointment tomorrow. Graded HTML. Not fail-closed.
   newly disappear vs yesterday HTML: piano books Sep 9; Margot ballet; Laurie Berkner concert; directory/supplies forms; A-Z contact update
   stop removing: Friday POC appointment, phase-in, swim, Operoo interview still in
   treatment changed: undate 1, hide 6 (adult), fold 5, relabel 1  acting=14
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 1, hide 6, fold 5, relabel 1  acting=14
-  note: Claude KEEP 7AM on the retry. Ballet/piano books are real kid rows. Watch adult-hide. Not a pause. Not flipping fail-closed alerts overnight.
+  note: Claude KEEP 7AM on the retry. Live HTML same subject. Two phase-in days stacked on one Thu Sep 10 with 8:40 am. Arts and Athletics not in the 14 visible live rows (Show 3 more; unmeasured). Ballet/piano books are real kid rows. Watch adult-hide. Not a pause.
 
 emilyschiller27
   newly disappear vs yesterday HTML: Ski Ward End-of-Summer Bash Friday tickets (watch — Friday is tomorrow); Mass Premier tryout Wed 5pm (expected)

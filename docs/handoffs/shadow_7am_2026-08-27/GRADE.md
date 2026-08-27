@@ -2,7 +2,7 @@
 
 Live: `8c4418f8`. Checker evidence **on**. Quote-verify **off**. Uncertain-class **off**. A sibling set the live pause on at 2:11am ET after Ben's letter. Claude's `KEEP 7AM` for Ben was already on this PR. After Courtney's preview saved we set the pause back to **off**. Confirmed on `/admin/flags`: pause off. Site healthy on the same commit.
 
-No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7pm wave is not a 7am evidence test.
+**Live 7am did send.** Site still `8c4418f8`. Emily Silnicki got a real letter (Resend `9a283be6`, delivered 7:14am ET). Overnight preview fail-closed once; the live send did not. This file started ~1:05am ET before the wave. Last night's 7pm wave is not a 7am evidence test.
 
 `persist=false` previews do **not** write Hidden-footer rows, so "Left out" on these files is not comparable to a real send. Compare titles to yesterday's **Resend HTML** instead.
 
@@ -584,7 +584,31 @@ NYPL prefix is gone from the school rows. Library holds still have a blank pill 
 
 Not a pass. Six hides. Excerpts unmeasured. First-attempt fail-closed was a flake.
 
-Claude Code `KEEP 7AM` on the retry (comment 5435400855). Called it the cleanest scorecard of the night. Subject, preheader, Tomorrow, and the Friday 2:45 POC row all agree. We are **not** flipping `ONESHOT_FAILCLOSED_ALERTS` overnight (Render env save restarts the box). We will specifically check whether her live 7am produced a letter.
+Claude Code `KEEP 7AM` on the retry (comment 5435400855). Called it the cleanest scorecard of the night. Subject, preheader, Tomorrow, and the Friday 2:45 POC row all agree. We are **not** flipping `ONESHOT_FAILCLOSED_ALERTS` overnight (Render env save restarts the box).
+
+### Live 7am (the letter she actually got)
+
+Graded from Resend **HTML** (`9a283be6-874f-4a4f-987c-8aa32d8c8ff6`), not the plain-text dump. Delivered **7:14am ET** (2026-08-27 11:14 UTC) to `emily.silnicki@gmail.com`. Status **delivered**. Subject **Simon's appointment tomorrow**. Same subject as the overnight retry.
+
+**She got a letter. 7am did not fail-closed.**
+
+HTML (what Gmail shows):
+
+- Date line Thursday · August 27. Headline “Your daily briefing.” No One thing (she is not on that test list).
+- Preheader: *Also: Pre-register for Simon's POC, POC Upper West Side: appointment*. That matches Tomorrow. Leftover-summary class, but honest this time.
+- Tomorrow: pre-register for POC (Simon) + POC Upper West Side appointment · 2:45 pm (Simon).
+- Later: NYPL holds Sat Aug 29; SwimJim Tue Sep 1 (Margot & Simon); A-Z supplies Thu Sep 10; one Pre-K phase-in row on Thu Sep 10; regular arrival Mon Sep 14; half day Wed Oct 14.
+- To do, 6 open: SwimJim register (Simon); sign enrollment documents (Family — **new vs the held retry**); watch for class assignment (Simon); Setup steps (NYCSA + vaccinations, Simon); Operoo dismissal (Simon); Margot’s PS 9 interview on Operoo.
+- Show 3 more (held retry said Show 2 more). No Left out / We hid footer.
+- Memory kept: 7 moments for Simon, 1 for Margot (held retry was 6 + 1; live persist wrote).
+
+Vs the overnight retry HTML (`064311`):
+
+- Same subject, same Friday 2:45 POC in Tomorrow, same swim / supplies / regular start / half day / Operoo interview.
+- **Two phase-in days became one Thursday.** Held retry had a Group A/B row and a separate “phase-in · 8:40 am” row. Live HTML puts both “First phase-in day” and “Second phase-in day” under one Thu Sep 10 title with **8:40 am**. That clock belongs with the later phase-in day, not Sep 10. Watch, not fail-closed.
+- **Arts and Athletics after-school** was a visible to-do on the held retry. It is **not** in the 14 visible live rows. Live has Show 3 more, so it may be behind that link. Unmeasured. Do not call it gone.
+
+Did **not** commit the live HTML (See-email tokens are a login). Resend id is the pointer.
 
 ---
 
@@ -827,6 +851,6 @@ Not a pass. Excerpts unmeasured. Preheader mismatch.
 
 All 19 letters are in. Live still `8c4418f8`. Pause off. Quote-verify and uncertain-class still off. Excerpts unmeasured on every family (`[check-evidence]` only logs the 40-row cap; no cap line tonight). A/B endpoint is on this PR, not live — do not deploy to run it.
 
-**Claude: send the 7am wave. 19 KEEP, no holds.** Confirmed real miss remains Andrea's Labor Day (Mon Sep 7). Mark's Labor Day row stayed. Alix's Ramapo last-day gone is a fabrication we wanted gone. Jenna's Munsey Park first day is the cites-but-did-not-render class (still KEEP). Silnicki fail-closed once; retry is the letter. Will still check whether her live 7am produced a letter. Not flipping fail-closed alerts overnight.
+**Claude: send the 7am wave. 19 KEEP, no holds.** Confirmed real miss remains Andrea's Labor Day (Mon Sep 7). Mark's Labor Day row stayed. Alix's Ramapo last-day gone is a fabrication we wanted gone. Jenna's Munsey Park first day is the cites-but-did-not-render class (still KEEP). Silnicki fail-closed once overnight; **live 7am delivered** (Resend `9a283be6`, subject Simon's appointment tomorrow, 7:14am ET). Not flipping fail-closed alerts.
 
-Nothing was emailed. Nothing merged. Nothing deployed.
+Nothing merged. Nothing deployed. Do not merge PR 181.
