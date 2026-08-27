@@ -380,7 +380,14 @@ def record_check_flags(db, user_id, user_email, flags):
             outcome = 'applied'
         elif action == 'report':
             outcome = 'report_only'
-        elif action in ('relabel', 'undate', 'hide', 'fold', 'strip'):
+        elif action in ('relabel', 'undate', 'hide', 'fold', 'strip',
+                        # `demote` marks a row so the subject pickers
+                        # skip it. apply_check_actions never stamps
+                        # _resolved for it (nothing to resolve — the row
+                        # is not hidden), so without it here an APPLIED
+                        # demote was booked as `refused`, and the flag's
+                        # sunset condition reads this ledger.
+                        'demote'):
             outcome = 'applied'
         else:
             outcome = 'refused'

@@ -155,6 +155,22 @@ def test_record_check_flags_reports_systemic():
     assert detail['action'] == 'report'
 
 
+def test_record_check_flags_books_an_applied_demote_as_applied():
+    """A demote marks a row so the subject pickers skip it — that is a
+    thing we DID. apply_check_actions never stamps `_resolved` for it
+    (there is nothing to resolve; the row is not hidden), so `demote`
+    used to fall through to `refused`, and the flag's stated sunset
+    condition reads this ledger."""
+    db = MagicMock()
+    n = quality_os.record_check_flags(
+        db, 'u1', 'parent@example.com',
+        [{'cls': 'uncertain', 'action': 'demote', 'title': 'Field Day'}])
+    assert n == 1
+    detail = json.loads(db.log_quality_event.call_args.kwargs['detail'])
+    assert detail['outcome'] == 'applied'
+    assert detail['action'] == 'demote'
+
+
 def test_note_size_emergency_records_drop_decision():
     db = MagicMock()
     html = 'x' * 80090
