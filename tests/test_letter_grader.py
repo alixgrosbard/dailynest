@@ -479,3 +479,45 @@ def test_an_ordinary_title_is_not_called_broken():
     got = [f for f in grade_letter('x', html)['findings']
            if f['check'] == 'broken_title']
     assert got == []
+
+
+# --- markup leaking into a row title (2026-08-27 held 7am letters) ---
+# Two of seven families shipped a to-do whose TITLE was HTML/CSS. No
+# content filter can rescue that; it is the writer reading style and
+# image attributes as content. Narrow needles: every one only ever
+# appears in markup, never in a sentence a school sends.
+
+def _markup_rows(*titles):
+    return {'rows': [{'title': t} for t in titles]}
+
+
+def test_flags_the_two_real_markup_leaks():
+    import letter_grader as lg
+    russo = ('jpg" alt="DRESSES For Every Rsvp" width="134" '
+             'style="display:block; height:auto')
+    allison = 'border-radius: background- RSVP now'
+    out = lg.check_markup_in_title(_markup_rows(russo, allison))
+    assert len(out) == 2
+    assert all(f['severity'] == 'fail' for f in out)
+    assert all(f['check'] == 'markup_in_title' for f in out)
+
+
+def test_real_titles_that_merely_sound_like_markup_are_clean():
+    """A background CHECK is not `background-`; $200 is not 200px."""
+    import letter_grader as lg
+    assert lg.check_markup_in_title(_markup_rows(
+        'Complete chaperone background check',
+        'Pay $200 volunteer DIBS requirement',
+        "Submit Oliver's health form",
+        'Picture day — wear uniform',
+        'Register for the UFA Arsenal spring-break trip',
+    )) == []
+
+
+def test_markup_check_is_wired_into_grade_letter():
+    """A check nobody calls is a check nobody has."""
+    import letter_grader as lg
+    src = lg.grade_letter.__doc__ or ''
+    assert 'mechanical' in src
+    import inspect
+    assert 'check_markup_in_title' in inspect.getsource(lg.grade_letter)

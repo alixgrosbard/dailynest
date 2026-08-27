@@ -648,6 +648,53 @@ def _self_contradiction(row: dict) -> list:
     return []
 
 
+# Markup that leaked into a row title. Two of the seven held 7am letters
+# on 2026-08-27 carried one: Ashley Russo shipped a to-do reading
+# `jpg" alt="DRESSES For Every Rsvp" width="134" style="display:block;
+# height:auto`, and Allison Hamilton shipped `border-radius: background-
+# RSVP now`. The writer is reading style and image attributes as if they
+# were content. Narrow on purpose — every needle here is a thing that
+# only ever appears in markup, never in a sentence a school sends. A row
+# about a "background check" says `background check`, not `background-`.
+_MARKUP_LEAK_RE = re.compile(
+    r'\balt\s*=\s*["\']'
+    r'|\bstyle\s*=\s*["\']'
+    r'|\b(?:width|height)\s*=\s*["\']?\d'
+    r'|border-radius'
+    r'|\bbackground-(?:color|image)?\b\s*[:;]?'
+    r'|display\s*:\s*(?:block|none|inline)'
+    r'|\b\d+px\b'
+    r'|&(?:nbsp|amp|quot|#\d+);',
+    re.I,
+)
+
+
+def check_markup_in_title(parsed: dict) -> list:
+    """A row title carrying HTML/CSS fragments is never a real to-do.
+
+    This is a WRITER defect surfaced, not a classification call: no
+    filter can rescue a row whose title is a style attribute, and a
+    parent seeing `border-radius: background- RSVP now` on her list
+    learns nothing except that we are broken.
+    """
+    out = []
+    for row in parsed.get("rows") or []:
+        title = (row.get("title") or "").strip()
+        if not title:
+            continue
+        hit = _MARKUP_LEAK_RE.search(title)
+        if not hit:
+            continue
+        out.append({
+            "check": "markup_in_title",
+            "severity": "fail",
+            "detail": "row title carries markup (%r): %s" % (
+                hit.group(0).strip(), title[:90]),
+            **_ref(row),
+        })
+    return out
+
+
 def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict:
     """Run every mechanical check. Returns {'findings': [...], 'fails': n,
     'warns': n, 'rows': n}."""
@@ -663,6 +710,7 @@ def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict
     findings += check_truncated_titles(parsed)
     findings += check_adult_content(parsed)
     findings += check_context_bullets(parsed)
+    findings += check_markup_in_title(parsed)
     return {
         "findings": findings,
         "fails": sum(1 for f in findings if f["severity"] == "fail"),
