@@ -3180,6 +3180,20 @@ JUNK_NEEDLES = (
     'join us this summer',
 )
 
+# Retailer-loyalty marketing that reached a letter as a kid to-do.
+# Meg (came back after a marketing hide, store-immune) and then Heather
+# 2026-08-27: "As a Nordy Club member, you're first in line to RSVP for
+# events during A Month of Beauty" shipped as an open to-do PILLED ON A
+# FIVE-YEAR-OLD. JUNK_NEEDLES above is the frozen eval set, so observed
+# retail needles accrete here instead and ride the same kill switch.
+# Every entry must be text that only ever appears in retailer marketing,
+# never in a school or activity email — "nordy club" is Nordstrom's
+# loyalty brand and nothing else.
+RETAIL_MARKETING_NEEDLES = (
+    'nordy club',
+    'a month of beauty',
+)
+
 
 # Leftover optional / leftover-summer ads that the model still prints
 # as a headline. Matched on the TITLE only so a real to-do whose body
@@ -3304,7 +3318,7 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
     """
     if not junk_needles_floor_enabled():
         return []
-    needles = needles or JUNK_NEEDLES
+    needles = needles or (JUNK_NEEDLES + RETAIL_MARKETING_NEEDLES)
     findings = []
     for kind, key, title_key in (
             ('event', 'events', 'title'),
