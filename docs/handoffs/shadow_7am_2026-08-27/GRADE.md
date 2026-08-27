@@ -30,7 +30,7 @@ Cherry-picks onto this PR now that previews are done (still do **not** deploy): 
 
 ## How to read "missing" rows
 
-Do **not** treat every gone-vs-yesterday title as a reason to pause. These four are not one risk class.
+Do **not** treat every gone-vs-yesterday title as a reason to pause. These are not one risk class.
 
 - **Confirmed loss:** Andrea — Edmondson Elementary Labor Day (no school), Mon Sep 7. A published school-closure day is childcare planning. This is the one to chase.
 - **Proven fabrication (gone is the system working):** Alix — Ramapo last day Fri Sep 4. Ramapo ended **August 21**. The Sep 4 came off an ECFS photo-ID deadline in a round-up that never says "Ramapo" (`6c79e53`). Designed behaviour was **undate** (keep the row, drop the date). Tonight it vanished entirely. Right direction, unconfirmed mechanism. **Not a reason to pause.**
