@@ -27919,6 +27919,68 @@ def admin_qa_morning_report():
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
 
 
+@app.route('/admin/shadow-flag-ab')
+def admin_shadow_flag_ab():
+    """Prove a switch is safe on REAL mail before a customer sees it.
+
+    Founder 2026-08-27: "customers shouldn't be testing ground."
+
+    Builds each family's real letter with persist=False and check=False,
+    then runs the pre-send checker over that same briefing TWICE —
+    switches off (today's behaviour) then on — and diffs what the checker
+    DID to the rows. The writer is not re-run, so any difference is the
+    switch's doing and nothing else.
+
+    SENDS NOTHING. Emails nobody, writes no customer state. The result
+    is returned as JSON and written to the shadow artifact folder.
+
+    The number that decides a flip is rows_newly_acted: rows the new
+    setting would hide/relabel/undate that today's setting leaves alone.
+    An inconclusive family does NOT pass the gate — an absent answer is
+    not a clean one.
+
+    Usage: /admin/shadow-flag-ab?key=...
+           &email=a@b.com          one family (repeatable, comma-sep)
+           &flags=CHECK_QUOTE_VERIFY   test a subset, default all three
+           &limit=6  &days=2
+           &text=1                 plain-English report instead of JSON
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        abort(404)
+    import shadow_flag_ab
+
+    emails = [e.strip() for e in (request.args.get('email') or '').split(',')
+              if e.strip()]
+    flags = [f.strip() for f in (request.args.get('flags') or '').split(',')
+             if f.strip()] or None
+    try:
+        limit = int(request.args.get('limit') or
+                    shadow_flag_ab.DEFAULT_MAX_FAMILIES)
+    except (TypeError, ValueError):
+        limit = shadow_flag_ab.DEFAULT_MAX_FAMILIES
+    try:
+        days = int(request.args.get('days') or shadow_flag_ab.DEFAULT_DAYS)
+    except (TypeError, ValueError):
+        days = shadow_flag_ab.DEFAULT_DAYS
+
+    report = shadow_flag_ab.run_batch(
+        db, emails=emails or None, days=days, limit=limit, flags_on=flags)
+    text = shadow_flag_ab.render_plain(report)
+    try:
+        import oneshot_digest
+        report['artifact'] = oneshot_digest.save_shadow_artifact(
+            'shadow-flag-ab', '[shadow-ab] switch test',
+            '<pre>' + html.escape(text) + '</pre>') or ''
+    except Exception as _art_e:
+        print(f'[shadow-ab] artifact save skipped: {_art_e}')
+
+    if request.args.get('text'):
+        return Response(text, mimetype='text/plain')
+    return jsonify(report)
+
+
 @app.route('/admin/oneshot-qa')
 def admin_oneshot_qa():
     """Digest 2.0 daily scoreboard (see oneshot_qa.py).

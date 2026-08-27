@@ -201,3 +201,163 @@ def summarize(results):
         'safe_to_flip': bool(conclusive) and risk == 0
         and len(conclusive) == len(results),
     }
+
+
+# --------------------------------------------------------------------------
+# Runner. Needs the DB and the network; the pure core above does not, so
+# the decision logic stays offline-testable and this part stays thin.
+# --------------------------------------------------------------------------
+
+DEFAULT_DAYS = 2
+DEFAULT_MAX_FAMILIES = 6
+
+
+def roster(db=None, env_value=None):
+    """Who to shadow. The live 2.0 roster, founder-first, narrowable.
+
+    Deliberately the SAME roster the dress rehearsal uses — a switch
+    proven on a different population than it ships to has proven
+    nothing.
+    """
+    names = []
+    try:
+        import oneshot_qa
+        names = list(oneshot_qa.live_roster_emails(db) or [])
+    except Exception as e:
+        print(f'[shadow-ab] roster unavailable: {e}')
+        return []
+    raw = env_value if env_value is not None else os.environ.get(
+        'SHADOW_FLAG_AB_ACCOUNTS')
+    asked = [p.strip().lower() for p in str(raw or '').split(',') if p.strip()]
+    if asked:
+        # Narrow only. An address not on the live roster is not shadowed
+        # — we do not reach into an account this rollout will not touch.
+        names = [n for n in names if (n or '').lower() in asked]
+    return names
+
+
+def run_for_email(db, email, days=DEFAULT_DAYS, flags_on=None,
+                  today_iso=None):
+    """Build this family's real letter WITHOUT sending or saving it, then
+    check it twice and diff.
+
+    persist=False and check=False: we want the briefing exactly as the
+    writer produced it, before any checker has touched it, so both sides
+    of the A/B start from the same rows. Nothing here writes customer
+    state and nothing is emailed.
+    """
+    import oneshot_digest
+
+    out = {'email': email, 'sends_nothing': True, 'conclusive': False}
+    try:
+        user = db.get_user_by_email(email)
+    except Exception as e:
+        out['error'] = f'no user: {e}'
+        return out
+    if not user:
+        out['error'] = 'no account'
+        return out
+    user_id = user.get('id')
+    out['user_id'] = user_id
+
+    try:
+        # Fetch the window ONCE and hand the same list to both the
+        # writer and the checker, so the evidence excerpts resolve
+        # against exactly the mail the letter was written from.
+        emails = oneshot_digest._fetch_window_emails(user_id, days)
+    except Exception as e:
+        out['error'] = f'gather failed: {type(e).__name__}: {str(e)[:160]}'
+        return out
+
+    try:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, user_id, days=days, persist=False, check=False,
+            emails=emails, caller_prefix='oneshot_digest.shadow_ab')
+    except Exception as e:
+        out['error'] = f'brief failed: {type(e).__name__}: {str(e)[:160]}'
+        return out
+    if not parsed or parsed.get('error'):
+        out['error'] = str((parsed or {}).get('error') or 'no letter')
+        return out
+
+    out['rows'] = (len(parsed.get('events') or [])
+                   + len(parsed.get('action_items') or []))
+    try:
+        children = [c for c in (db.get_user_children(user_id) or [])
+                    if (c or {}).get('name')]
+    except Exception:
+        children = []
+
+    try:
+        from llm_client import make_check_client
+        client = make_check_client(timeout=180.0)
+        model = oneshot_digest.check_model_name()
+    except Exception as e:
+        # No checker means no A/B. Say so — an absent result must not
+        # read as "the switch changed nothing".
+        out['error'] = f'no check client: {str(e)[:160]}'
+        return out
+
+    today = today_iso or __import__('datetime').date.today().isoformat()
+    result = run_ab(parsed, children, today, client, model, emails=emails,
+                    user_id=user_id, flags_on=flags_on)
+    result['email'] = email
+    result['rows'] = out['rows']
+    return result
+
+
+def run_batch(db, emails=None, days=DEFAULT_DAYS, limit=DEFAULT_MAX_FAMILIES,
+              flags_on=None):
+    """Shadow several families and roll up. One at a time, never a thread
+    fan-out: this runs a Gmail fetch plus two model calls per family on
+    the same single web worker that serves the site, and a job of this
+    shape took the site down on the morning of 2026-08-26."""
+    names = list(emails or roster(db))[:max(1, int(limit or 1))]
+    results = []
+    for name in names:
+        try:
+            results.append(run_for_email(db, name, days=days,
+                                         flags_on=flags_on))
+        except Exception as e:  # one family must not sink the batch
+            results.append({'email': name, 'conclusive': False,
+                            'error': f'{type(e).__name__}: {str(e)[:160]}'})
+    summary = summarize(results)
+    summary['flags_on'] = list(flags_on or AB_FLAGS)
+    return {'summary': summary, 'results': results}
+
+
+def render_plain(report) -> str:
+    """The batch in words. Leads with the risk number, because that is
+    the one that decides whether a switch may flip."""
+    s = (report or {}).get('summary') or {}
+    lines = ['SHADOW A/B — switches tested on real mail, nothing sent', '']
+    lines.append(f"Switches under test: {', '.join(s.get('flags_on') or [])}")
+    lines.append(f"Families: {s.get('families')} "
+                 f"({s.get('conclusive')} conclusive, "
+                 f"{s.get('inconclusive')} inconclusive)")
+    lines.append('')
+    lines.append(f"Rows that would NEWLY disappear: {s.get('rows_newly_acted')}")
+    lines.append(f"Rows the switch would STOP removing: "
+                 f"{s.get('rows_no_longer_acted')}")
+    lines.append(f"Rows whose treatment changed: {s.get('rows_changed_action')}")
+    lines.append('')
+    if s.get('safe_to_flip'):
+        lines.append('VERDICT: safe to flip — no row a parent can see '
+                     'would newly disappear, and every family gave a '
+                     'conclusive answer.')
+    elif s.get('inconclusive'):
+        lines.append('VERDICT: do not flip — some families gave no answer, '
+                     'and an absent answer is not a clean one.')
+    else:
+        lines.append('VERDICT: do not flip — rows would newly disappear. '
+                     'Read them below before doing anything.')
+    for r in (report or {}).get('results') or []:
+        if r.get('error'):
+            lines.append(f"\n  {r.get('email')}: NO ANSWER — {r['error']}")
+            continue
+        if r.get('newly_acted'):
+            lines.append(f"\n  {r.get('email')} — would newly lose:")
+            for row in r['newly_acted']:
+                lines.append(f"    - [{row.get('cls')}/{row.get('action')}] "
+                             f"{row.get('title')}")
+    return '\n'.join(lines)
