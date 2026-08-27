@@ -522,3 +522,76 @@ def test_only_one_coupon_is_ever_sent_so_nothing_stacks(monkeypatch):
         'u1', 'p@example.com', 'https://dailynest.io/',
         cohort='partner_lindsay', signed_up_at=PROMO_WINDOW_SIGNUP)
     assert len(captured['discounts']) == 1
+
+
+# ---------------------------------------------------------------------------
+# /admin/promo-exposure — the "who exactly" report. Runs real SQL against the
+# real schema, which is the only way a remembered column name gets caught.
+# ---------------------------------------------------------------------------
+
+def _mk_user(db, email, created, trial_ends, sub=None, cohort=None,
+             grandfathered=0, arm='no_card'):
+    uid = db.create_user(email=email, google_id=f'g-{email}',
+                         display_name=email.split('@')[0],
+                         signup_cohort=cohort)
+    with db._connection() as conn:
+        conn.cursor().execute(
+            """UPDATE users SET created_at = ?, trial_ends_at = ?,
+                                stripe_subscription_id = ?, grandfathered = ?,
+                                trial_card_arm = ?
+               WHERE id = ?""",
+            (created, trial_ends, sub, grandfathered, arm, uid))
+    return uid
+
+
+def test_exposure_report_names_only_the_genuinely_exposed(temp_db):
+    db = temp_db
+    # Exposed: signed up in the window, no subscription, free time ends after.
+    _mk_user(db, 'exposed@example.com', '2026-08-20', '2026-09-19')
+    _mk_user(db, 'exposed-partner@example.com', '2026-08-26', '2026-10-25',
+             cohort='partner_lindsay')
+    # Safe: already has a subscription, so a coupon is attached and priced.
+    _mk_user(db, 'haspaid@example.com', '2026-08-20', '2026-09-19',
+             sub='sub_live')
+    # Safe: free time ends before the cutoff, checkout still sees the promo.
+    _mk_user(db, 'endsearly@example.com', '2026-08-02', '2026-09-01')
+    # Safe: predates the campaign, was never promised the promo price.
+    _mk_user(db, 'legacy@example.com', '2026-07-01', '2026-09-30')
+    # Safe: grandfathered, pays nothing.
+    _mk_user(db, 'grand@example.com', '2026-08-20', '2026-09-19',
+             grandfathered=1)
+
+    rows = db.list_promo_price_exposure('2026-08-01', '2026-09-15')
+    emails = sorted(r['email'] for r in rows)
+    assert emails == ['exposed-partner@example.com', 'exposed@example.com']
+    # Soonest harm first, so the top of the list is who to fix first.
+    assert rows[0]['email'] == 'exposed@example.com'
+    assert rows[1]['cohort'] == 'partner_lindsay'
+
+
+def test_exposure_endpoint_reports_forecast_vs_active_harm(app, monkeypatch):
+    import billing
+    monkeypatch.setenv('ADMIN_KEY', 'test-key')
+    monkeypatch.delenv('PROMO_HONORS_SIGNUP_DATE', raising=False)
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
+    body = app.test_client().get(
+        '/admin/promo-exposure?key=test-key').get_json()
+    assert body['fix_enabled'] is False
+    assert 'no money moved yet' in body['status']
+
+    monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '0')
+    body = app.test_client().get(
+        '/admin/promo-exposure?key=test-key').get_json()
+    assert 'ACTIVE HARM' in body['status']
+
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    body = app.test_client().get(
+        '/admin/promo-exposure?key=test-key').get_json()
+    assert body['fix_enabled'] is True
+    assert body['status'] == 'protected'
+
+
+def test_exposure_endpoint_fails_closed_without_the_key(app, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-key')
+    assert app.test_client().get(
+        '/admin/promo-exposure').status_code == 404

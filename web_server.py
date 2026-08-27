@@ -9432,6 +9432,54 @@ def admin_partner_link():
     }
 
 
+@app.route('/admin/promo-exposure')
+def admin_promo_exposure():
+    """Who was promised a promo price they are on track NOT to get.
+
+    Read-only. Answers one question with real rows instead of an estimate:
+    which accounts signed up inside the back-to-school window, have no Stripe
+    subscription yet (so nothing has locked their price), and have a trial
+    clock that runs past the cutoff — the exact shape that reaches checkout
+    after the campaign closed and gets billed list price.
+
+    Nobody is overcharged until the cutoff passes, so while the campaign is
+    still live this is a forecast and the fix has time to land. The endpoint
+    says which of those two situations it is rather than leaving it implied.
+
+    /admin/promo-exposure?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import billing as _billing
+    rows = Database().list_promo_price_exposure(
+        _billing.BACK_TO_SCHOOL_PROMO_START,
+        _billing.BACK_TO_SCHOOL_PROMO_CUTOFF)
+    partner_rows = [r for r in rows if r['cohort'].startswith('partner_')]
+    fix_on = _billing.promo_honors_signup_date()
+    return {
+        'promo_window': {
+            'start': _billing.BACK_TO_SCHOOL_PROMO_START,
+            'cutoff': _billing.BACK_TO_SCHOOL_PROMO_CUTOFF,
+            'still_live_now': _billing.back_to_school_promo_active(),
+        },
+        'fix_enabled': fix_on,
+        'status': ('protected' if fix_on else
+                   ('forecast — campaign still live, no money moved yet'
+                    if _billing.back_to_school_promo_active()
+                    else 'ACTIVE HARM — cutoff has passed and the fix is off')),
+        'at_risk_total': len(rows),
+        'at_risk_partner_invites': len(partner_rows),
+        'they_were_shown': '$119/yr (annual back-to-school)',
+        'they_would_be_billed_without_the_fix': {
+            'ordinary_signup': '$240/yr (list price, no coupon)',
+            'partner_invite': '$192/yr (20% off list, worse than $119)',
+        },
+        'at_risk': rows,
+    }
+
+
 @app.route('/admin/stripe-status')
 def admin_stripe_status():
     """Diagnose the Stripe configuration. Admin-key protected.

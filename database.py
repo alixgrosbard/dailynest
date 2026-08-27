@@ -14438,6 +14438,50 @@ class Database:
             cursor.execute(sql, (partner_slug,))
             return cursor.fetchone()[0]
 
+    def list_promo_price_exposure(self, promo_start: str, promo_cutoff: str,
+                                  limit: int = 500) -> list:
+        """Accounts promised a promo price whose checkout lands after it ends.
+
+        The exposed shape is narrow and specific: signed up inside the promo
+        window, still has NO Stripe subscription (so no coupon is attached and
+        nothing has locked their price), and a trial clock that runs past the
+        cutoff — which is when create_checkout_session finally asks about the
+        promo and finds it gone.
+
+        An account WITH a subscription is already priced and safe. A
+        grandfathered account pays nothing. Both are excluded here rather
+        than reported and explained away.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT email, created_at, trial_ends_at, trial_card_arm,
+                          signup_cohort, is_active, stripe_customer_id
+                   FROM users
+                   WHERE COALESCE(grandfathered, 0) = 0
+                     AND (stripe_subscription_id IS NULL
+                          OR stripe_subscription_id = '')
+                     AND DATE(created_at) >= DATE(?)
+                     AND DATE(created_at) <= DATE(?)
+                     AND trial_ends_at IS NOT NULL
+                     AND DATE(trial_ends_at) > DATE(?)
+                   ORDER BY trial_ends_at ASC
+                   LIMIT ?""",
+                (promo_start, promo_cutoff, promo_cutoff, max(1, int(limit))),
+            )
+            out = []
+            for row in cursor.fetchall():
+                out.append({
+                    'email': row[0],
+                    'signed_up': row[1],
+                    'free_time_ends': row[2],
+                    'arm': row[3] or 'unassigned',
+                    'cohort': row[4] or '',
+                    'active': bool(row[5]),
+                    'started_checkout': bool(row[6]),
+                })
+            return out
+
     def list_partner_signups(self, cohort: str, partner_slug: str = None,
                              limit: int = 200) -> list:
         """Who actually came through a partner's link.
