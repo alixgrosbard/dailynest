@@ -7099,20 +7099,26 @@ class DigestSender:
                 and not _subject_demoted(it)
             ]
             coming_up = []
+            # NOT demote-filtered, on purpose. The only thing `actions`
+            # does in this function is answer "is there a to-do due
+            # today", which decides between the neutral briefing subject
+            # and "Your day's clear" — it never NAMES the row. A demoted
+            # row still RENDERS in the body, so filtering it here made
+            # the subject claim the day was clear over a to-do the
+            # parent can see under Today: exactly the Allison 2026-08-25
+            # lie this branch exists to prevent.
             actions = [
                 it for kind, it in _rendered_ops
                 if kind == 'action' and isinstance(it, dict)
-                and not _subject_demoted(it)
             ]
         else:
             # Bucket path (no prior render): same rule — an uncertain-
-            # marked row may not lead the subject.
+            # marked row may not lead the subject. `actions` is left
+            # unfiltered for the reason above.
             this_week = [e for e in (this_week or [])
                          if not _subject_demoted(e)]
             coming_up = [e for e in (coming_up or [])
                          if not _subject_demoted(e)]
-            actions = [a for a in (actions or [])
-                       if not _subject_demoted(a)]
 
         _now = self._v2_now_local()
         today_str = _now.strftime('%Y-%m-%d')

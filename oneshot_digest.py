@@ -4819,11 +4819,17 @@ def apply_check_actions(parsed, flags):
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
 
-    def _row(flag):
+    def _row(flag, exact_only=False):
         idx, kind = flag.get('idx'), (flag.get('kind') or '')
         seq = events if kind == 'event' else actions if kind == 'action' else None
         if seq is not None and isinstance(idx, int) and 0 <= idx < len(seq):
             return seq[idx]
+        if exact_only:
+            # A demote steers the subject away from a row. Title
+            # matching would let a missing idx/kind mark a same-title
+            # SIBLING instead — wrong row, and the marked one loses
+            # billing it may well deserve. No idx, no marker.
+            return None
         want = (flag.get('title') or '').strip()
         for seq2, k in ((events, 'event'), (actions, 'action')):
             for row in seq2:
@@ -4851,7 +4857,7 @@ def apply_check_actions(parsed, flags):
         action = (flag or {}).get('action')
         if action not in ('relabel', 'undate', 'hide', 'fold', 'demote'):
             continue
-        row = _row(flag)
+        row = _row(flag, exact_only=(action == 'demote'))
         if row is None:
             continue
         if action == 'demote':
