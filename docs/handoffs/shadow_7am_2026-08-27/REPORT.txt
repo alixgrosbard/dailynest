@@ -5,10 +5,10 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn
-Claude KEEP (running total): fifteen KEEP, no holds. Silnicki retry KEEP; first stub was NO VERDICT. Erica not yet called.
-In flight: heather.n.soffer
-Not started: jenna.p.wood, mark.anfang, zrousou
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer
+Claude KEEP (running total): fifteen KEEP, no holds. Heather last-day is IN. Erica/Heather not yet called by Claude.
+In flight: jenna.p.wood
+Not started: mark.anfang, zrousou
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
@@ -135,6 +135,17 @@ erica.s.cohn
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 10, hide 8, relabel 2, fold 3  acting=36
   note: Graded vs Resend HTML 1c18dfff. Chalk the Walk / tumbling / robotics now Ongoing. PAC summer + Smash 101 still in (store floor).
+
+heather.n.soffer
+  last day KEPT: Session 13 ends is Tomorrow (opposite of Ben)
+  date slipped: Wednesday letter said last day Wednesday; tonight says Friday
+  newly disappear vs yesterday HTML e93bdf53: Camp Laurel call (expected); kindergarten drop-off arrange; financial-aid forms
+  half-day first transition morning still in, retitled "First day of camp"
+  stop removing: Nordy Club, Book a tour, RSVP workshop (store floor)
+  treatment changed: hide 7, relabel 2, undate 1  acting=20
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: hide 7, relabel 2, undate 1  acting=20
+  note: Graded vs Resend HTML. Jenna already spawned by a sibling; do not start a second.
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown

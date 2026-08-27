@@ -647,3 +647,44 @@ Not a pause. First day of school (Meyer Wed Sep 2) and ECC first day (Austyn Sep
 ### Gate-shaped
 
 Not a pass. Ten undates, eight hides. Excerpts unmeasured.
+
+---
+
+## heather.n.soffer@gmail.com
+
+File: `letters/2026-08-27T070859_heather.n.soffer.html`
+Built: 3:01–3:08am ET.
+
+**Subject:** Tomorrow: Session 13 / Basketball Camp (Charles) + 16 more
+**Kids:** Charles, Luca. Mechanical: fails **0**, rows **17**.
+
+### Checker logs (uid ea4fa717)
+
+- brief `events=11 actions=19 conserved_actions=7`
+- findings=20 `{marketing: 9, duplicate: 6, wrong_kid: 2, newsletter_prose: 2, date_suspect: 1}` acting=20
+- applied `{hide: 7, relabel: 2, undate: 1}`
+- hide skipped store floor ×4
+- fold skipped last copy of Nordy Club, parent ID form, Fall Friday Club, Book a tour, RSVP workshop, $300 credit
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read vs yesterday HTML (`e93bdf53`)
+
+Graded from Resend **HTML**, not last-digest, not plain text. Preheader names Session 13 last day, which is actually in Tomorrow.
+
+Not a pause. **Session 13 last day is in.** That is the opposite of Ben's missing Week 11.
+
+Yesterday's Wednesday letter already called Session 13 last day **that day**. Tonight the subject says **tomorrow** (Friday Aug 28). Same camp, date slipped two days. Watch, Ramapo-shaped, not a hide.
+
+**Expected gone:** Camp Laurel intro call (Wednesday 11am).
+
+**Gone vs yesterday HTML:** financial-aid forms; Arrange kindergarten transition drop-off/pick-up. Luca's half-day first transition morning is still here, retitled **First day of camp**.
+
+**Still in, junk:** Nordy Club (store floor, same class as Meg); Book a tour; `* RSVP to next workshop on Aug`.
+
+Kindergarten transition later dates (extended day, first full day) are in. Birthday RSVPs are in.
+
+A sibling started Jenna at 3:10am ET. We will not start a second.
+
+### Gate-shaped
+
+Not a pass. Seven hides. Last day kept. Excerpts unmeasured.
