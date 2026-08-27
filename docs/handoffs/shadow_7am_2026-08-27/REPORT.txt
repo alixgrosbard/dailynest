@@ -14,14 +14,15 @@ Inconclusive: every family, for the true A/B
 Per family (held letter + logs — not a real off-side brief):
 
 alixgrosbard
-  newly disappear vs yesterday HTML (not off-side): Ramapo last day Sep 4; Picture retake Oct 22
+  gone vs yesterday HTML: Ramapo last day Sep 4 (PROVEN FABRICATION — not a pause; designed undate, tonight vanished)
+  also gone: Picture retake Oct 22
   stop removing: Dunk tank volunteer (Jack's dad) still in
-  treatment changed: unknown
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 4, fold 5
 
 andrea.mana2
-  newly disappear vs yesterday HTML: Labor Day no school Sep 7; Register Keza for choir Sep 14
+  confirmed loss vs yesterday HTML: Labor Day no school Sep 7 (ONLY confirmed real loss of the first four)
+  also gone: Register Keza for choir Sep 14
   dates stripped (undate 10): Spirit Week, Early Release, science-test twin now Ongoing
   stop removing: IdentoGO adult volunteer fingerprinting still in
   treatment changed: 10 undates / 3 hides / 16 folds this render
@@ -29,16 +30,15 @@ andrea.mana2
   checker applied: undate 10, hide 3, fold 16  acting=35
 
 bettyojones
-  newly disappear vs yesterday HTML: Camp Illahee wait-for (Anne and Mary)
+  gone vs yesterday HTML: Camp Illahee watch-for (not a dated obligation)
   stop removing: DIBS volunteer $200 still in; summer-camp leftover subject as a row
   treatment changed: relabel 6 (tennis eval pill blanked), undate 11, hide 1, fold 3
   excerpt_rows: unmeasured (no cap line)
   checker applied: relabel 6, undate 11, hide 1  acting=18
 
 meg.murphy07
-  newly disappear vs yesterday HTML: Charlie All-Sports camp last day; Keren Adler tutor reply
-  stop removing: Nordy Club marketing (conserve re-added after a marketing hide)
-  treatment changed: hide 3, relabel 3, fold 3, undate 1; Weenie Roast Charlie→Louie
+  live defects (not about missing rows): Weenie Roast Charlie→Louie on today's first row; conserve re-added Nordy Club after a marketing hide
+  gone vs yesterday HTML: All-Sports season end (Ramapo-shaped, suspect not confirmed); Keren Adler tutor reply
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 3, relabel 3, fold 3, undate 1  acting=13
 
@@ -62,8 +62,12 @@ Rows the switch would STOP removing: unknown
 Rows whose treatment changed: unknown
 Rows carrying source_excerpt: unmeasured on live
   ([check-evidence] only logs when the 40-row cap is hit)
+  Always-on counter + /admin/shadow-flag-ab live on
+  claude/dailynest-accuracy-plan-review-8sb99z, not on this PR.
 
 VERDICT: do not flip further switches. Evidence is already on. Quote-verify
 and uncertain-class stay off. This rehearsal is not a safe-to-flip A/B.
+Do not pause 7am over Ramapo. Labor Day is the confirmed loss.
+Loudest signal: 22 undates on the first four families.
 
 See GRADE.md for per-family letters.

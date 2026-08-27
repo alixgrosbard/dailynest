@@ -6,9 +6,20 @@ No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7p
 
 `persist=false` previews do **not** write Hidden-footer rows, so "Left out" on these files is not comparable to a real send. Compare titles to yesterday's **Resend HTML** instead.
 
-Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. Unmeasured unless named below.
+Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on line (`rows= excerpts= no_source= roundup= over_cap=`) and `/admin/shadow-flag-ab` live on `claude/dailynest-accuracy-plan-review-8sb99z`, not on live and not on this PR. Do not merge that here overnight.
 
-Claude Code on this PR (1:40am ET): `KEEP 7AM` for Alix, Andrea, Betty, Meg. We did not pause. The missing camp-last-day rows are still the thing to watch.
+Claude Code on this PR (1:40am ET): `KEEP 7AM` for Alix, Andrea, Betty, Meg. We did not pause.
+
+## How to read "missing" rows
+
+Do **not** treat every gone-vs-yesterday title as a reason to pause. These four are not one risk class.
+
+- **Confirmed loss:** Andrea — Edmondson Elementary Labor Day (no school), Mon Sep 7. A published school-closure day is childcare planning. This is the one to chase.
+- **Proven fabrication (gone is the system working):** Alix — Ramapo last day Fri Sep 4. Ramapo ended **August 21**. The Sep 4 came off an ECFS photo-ID deadline in a round-up that never says "Ramapo" (`6c79e53`). Designed behaviour was **undate** (keep the row, drop the date). Tonight it vanished entirely. Right direction, unconfirmed mechanism. **Not a reason to pause.**
+- **Same shape as Ramapo, not proven real:** Meg — All-Sports Summer Camp season end. Suspect until an email names that camp and that date.
+- **Watch-for, not a dated obligation:** Betty — Camp Illahee acceptance notification. Untidy if gone, not a missed form.
+
+The loudest measured signal is **dates stripped**: 22 undates on those four families (Andrea 10, Betty 11, Meg 1, Alix 0), plus more on the Ashleys. Andrea's Spirit Week and Early Release now say Ongoing while the sentence underneath still names Monday / a pickup time.
 
 ---
 
@@ -44,7 +55,7 @@ Not a pause. No wrong-kid pill on a named row (First day of school is Family, wh
 
 **Missing vs yesterday's Resend HTML** (`139696e4`, Wed 8/26, also no Left-out footer):
 
-- **Ramapo Country Day Camp: last day** (Fri Sep 4) — gone. That is a real kid day. Checker had one `stale` finding and hid 4 rows. This is the one that would make us pause if we were sure the checker ate it. We are not sure: Remember did not re-add it either, so the writer may have dropped it. Still the wrong direction if the checker hid it.
+- **Ramapo Country Day Camp: last day (Fri Sep 4) — gone.** That date is a **proven fabrication**, not a real kid day. Ramapo ended August 21. The Sep 4 came off an ECFS photo-ID deadline in a round-up that never says "Ramapo" (`6c79e53`). **Do not pause on this.** Designed fix was undate (keep the row, drop the date); tonight the whole row vanished. Right direction, unconfirmed whether checker hid it or the writer never wrote it.
 - **Picture retake day moved to Thu Oct 22** — gone.
 
 **Still in, and shouldn't be a kid to-do:** Dunk tank volunteer slot (Jack's dad), Sat Oct 17. Adult volunteer. Evidence-on did **not** hide it (store floor may have protected it). Same row was in yesterday's letter.
@@ -106,7 +117,7 @@ Not paused. No new wrong-kid vs yesterday — the Keza-in-title / Zoe-pill skati
 
 **Missing vs yesterday's Resend HTML** (grade the HTML only; ignore the plain-text dump in the same payload; yesterday also had **no Left-out line**):
 
-- **Edmondson Elementary: Labor Day (no school), Mon Sep 7 — GONE.** Real no-school day. Checker hid 3 rows. Same risk class as Alix's missing Ramapo last day. Not 100% proven as a checker hide (writer could have dropped it), but it is a kid calendar day that was in yesterday's letter and is not in this one.
+- **Edmondson Elementary: Labor Day (no school), Mon Sep 7 — GONE.** **This is the only confirmed real loss in the first four families.** A published school-closure day is childcare planning. Checker hid 3 rows. Not 100% proven as a checker hide (writer could have dropped it), but it was in yesterday's HTML and is not in this one. **Not the same class as Ramapo.**
 - **Register Keza for EES Choir 2026-27 (Mon Sep 14) — GONE.**
 - **Submit Ees Pe skating permission form for Keza** (the correctly pilled Keza action) — GONE. A Keza "Setup steps" line still says the form is due today, so this is not a clean disappearance.
 - Keza to-dos gone from the visible 6: quiet-exit/break plan, independent reading, Press Ganey survey (the survey is adult hospital mail — fine if that one hid).
@@ -126,9 +137,9 @@ This preview: no "Left out" line. **Not a fair comparison** — persist=false. C
 
 ### Gate-shaped (this family only)
 
-Checker **did** act, a lot. Newly-disappear vs a true off-side brief is **unknown**. Excerpts **unmeasured**. **Not a pass.** Labor Day missing is the row to watch if more families lose real school-closed days.
+Checker **did** act, a lot. Newly-disappear vs a true off-side brief is **unknown**. Excerpts **unmeasured**. **Not a pass.** Labor Day is the confirmed loss to chase. The 10 undates (Spirit Week / Early Release now Ongoing while the sentence still names Monday) are the louder signal.
 
-`DIGESTS_PAUSED` still **not** set — not sure enough that the checker ate Labor Day, same bar as Ramapo.
+`DIGESTS_PAUSED` still **not** set. Claude said KEEP 7AM.
 
 ---
 
@@ -164,7 +175,7 @@ Not paused. Relabel blanked the tennis eval pill (row still there: "Mary and Ann
 **Missing vs yesterday Resend HTML** (`fb7aa502`, no Left-out line):
 
 - U10 team/parent meeting, PEAK RSVP — those were Wednesday. Fine.
-- **Watch for Camp Illahee acceptance notification for Anne and Mary — GONE.** Real kid wait. Checker hid 1. Same uncertainty class as Ramapo / Labor Day.
+- **Watch for Camp Illahee acceptance notification for Anne and Mary — GONE.** A watch-for, not a dated obligation. Untidy, not a missed form. **Not the same class as Labor Day.** Checker hid 1.
 - OWSC Practices Begin — gone (may have been Wednesday's start).
 
 **Still in, messy:** "Fwd: There's Still Time to Join Us This Summer" as a dated John row on Mon Sep 7. Adult-ish leftover. Health enrollment still listed three times. Volunteer DIBS ($200) still in. First day of school is pilled John while the line under it talks about Mary.
@@ -200,15 +211,16 @@ Mechanical: **0 fails, 0 warns**, rows **25**. Sections: Today, Tomorrow, Later,
 
 ### Parent read
 
-Not paused. Weenie Roast is today's first row (matches subject) but pilled **Louie**; yesterday's HTML pilled **Charlie**. The line under it says "find Louie's group flag." Relabel is supposed to blank, not swap siblings — if the checker moved Charlie→Louie that is the wrong direction. Could also be the writer.
+Not paused. Two things here matter more than the missing camp-end row:
+
+- **Wrong kid on today's first row.** Weenie Roast · 11:15 am is pilled **Louie**; yesterday's HTML pilled **Charlie**. The line under it says "find Louie's group flag." Relabel is specified to **blank** a pill, never swap a sibling. Either the writer moved it or something is doing what relabel must not.
+- **Conserve undid a marketing hide.** Checker classed Nordy Club "A Month of Beauty" as `marketing`; conserve re-added it; it rendered as a to-do. A hide a later stage silently reverses is worse than no hide — the ledger records a fix that did not happen.
 
 **Missing vs yesterday Resend HTML** (`2699c3fe`, no Left-out line):
 
 - Keren Adler evaluation 9am — that was Wednesday. Fine.
-- **All-Sports Summer Camp season end (Charlie) — GONE.** Last day of camp. Same class as Alix's missing Ramapo last day.
+- **All-Sports Summer Camp season end (Charlie) — GONE.** Same *shape* as Ramapo (camp-session-end). Treat as **suspect**, not a confirmed loss, until an email names that camp and that date.
 - Reply to Keren Adler about the tutor — conserve put it back, then it still did not make the letter. Likely one of the 3 hides.
-
-**Still in, shouldn't be:** Nordy Club "Month of Beauty" RSVP — marketing. Checker tagged marketing; conserve put it back.
 
 Indigenous Peoples' Day is still in (pilled Charlie with a "Fieldston Middle School Office" leftover prefix; yesterday it was Family). Religious school year-begins moved Family→Charlie.
 
@@ -218,7 +230,7 @@ Yesterday HTML: **0**. Preview: none. persist=false. Checker hid 3.
 
 ### Gate-shaped
 
-Not a pass. Excerpts unmeasured. Camp last-day missing again.
+Not a pass. Excerpts unmeasured. Weenie Roast sibling swap and conserve-vs-marketing are the live defects. All-Sports end is Ramapo-shaped, not a pause.
 
 ---
 
@@ -272,7 +284,7 @@ Built: 1:38–1:47am ET.
 
 ### Parent read
 
-Not paused. **Oliver's Metro United Academy last day is still in.** That is the opposite of Alix/Meg losing a camp last day.
+Not paused. **Oliver's Metro United Academy last day is still in.** That is a real last-day that named the program; keep that distinct from Ramapo-shaped fabrications.
 
 **Still in, shouldn't be a kid to-do:** PlacePartner volunteer shift is the first Today row (adult park stewardship). Checker marked adult:1; store floor kept it. Same class as Alix's dunk tank.
 
