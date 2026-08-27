@@ -18,6 +18,7 @@ import pytest
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 
 _TEMPLATES = [
+    'templates/_social_links.html',
     'templates/landing.html',
     'templates/for_parents.html',
     'templates/about.html',

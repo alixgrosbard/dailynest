@@ -527,3 +527,12 @@ class TestLandingCompanyLine:
         assert '_trusted_companies' not in html
         assert 'lp-companies' not in html
         assert 'Working parents at' not in html
+
+    def test_marketing_footers_include_instagram_then_x(self, client, app):
+        for path in ('/', '/class-chat', '/mothers-day-v2'):
+            body = client.get(path).get_data(as_text=True)
+            ig = body.find('instagram.com/dailynest_ai')
+            tw = body.find('x.com/DailyNestDigest')
+            assert ig != -1 and tw != -1 and ig < tw, path
+            assert 'DailyNest on Instagram' in body
+            assert 'DailyNest on X' in body
