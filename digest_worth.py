@@ -326,6 +326,13 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
     def titled(items, date_key, date_fn=None):
         out = []
         for it in items or []:
+            # CHECK_UNCERTAIN_CLASS (oneshot_digest): a row the second
+            # reader could not place stays in the letter but may not be
+            # the opening line either — same rule as the subject
+            # pickers. Marker only exists when that flag was on at
+            # check time, so absence is the OFF state.
+            if isinstance(it, dict) and it.get('_check_uncertain'):
+                continue
             title = item_title(it)
             if not title or is_shell_title(title):
                 continue

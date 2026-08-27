@@ -4372,6 +4372,20 @@ def _norm_quote_text(text):
     return re.sub(r'\s+', ' ', t).strip()
 
 
+def _source_email_for(raw_row, email_list):
+    """The email this row came from, or None. Coerces the writer's
+    source_email_num the way attach_source_from_emails does — the model
+    returns it as a STRING often enough that isinstance(int) alone
+    silently dropped the evidence (Cursor review, 2026-08-27)."""
+    try:
+        num = int((raw_row or {}).get('source_email_num'))
+    except (TypeError, ValueError):
+        return None
+    if email_list and 1 <= num <= len(email_list):
+        return email_list[num - 1] or {}
+    return None
+
+
 def _quote_verified(quote, hay_parts):
     """True when the finding's quote appears verbatim (normalized) in
     any of the row's own evidence texts."""
@@ -4433,10 +4447,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                         row['description'] = desc[:200]
                     if subj:
                         row['source_subject'] = subj[:140]
-                    num = raw.get('source_email_num')
-                    if email_list and isinstance(num, int) \
-                            and 1 <= num <= len(email_list):
-                        src = email_list[num - 1] or {}
+                    src = _source_email_for(raw, email_list)
+                    if src is not None:
                         excerpt = _evidence_excerpt(
                             src.get('body'),
                             raw.get('title') or raw.get('task'))
@@ -4552,10 +4564,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             raw = raws[idx]
             hay = [raw.get('title'), raw.get('task'),
                    raw.get('description'), raw.get('source_subject')]
-            num = raw.get('source_email_num')
-            if email_list and isinstance(num, int) \
-                    and 1 <= num <= len(email_list):
-                src = email_list[num - 1] or {}
+            src = _source_email_for(raw, email_list)
+            if src is not None:
                 hay.extend([src.get('subject'), src.get('body')])
             return hay
 

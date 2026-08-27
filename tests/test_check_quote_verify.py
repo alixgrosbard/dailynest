@@ -240,3 +240,51 @@ def test_uncertain_off_is_report_only(monkeypatch):
 def test_subject_demoted_default_false():
     assert _subject_demoted({'title': 'x'}) is False
     assert _subject_demoted(None) is False
+
+
+# ---- Cursor review holes (2026-08-27) ----
+
+def test_string_email_num_still_gets_excerpt(monkeypatch):
+    """The writer returns source_email_num as a STRING often enough that
+    an isinstance(int) check silently dropped the evidence."""
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    parsed = _parsed()
+    parsed['events'][0]['source_email_num'] = '1'
+    _flags, prompt = _run(emails=EMAILS, parsed=parsed)
+    assert 'stewardship' in _payload(prompt)['events'][0]['source_excerpt']
+
+
+def test_string_email_num_verifies_quote_against_body(monkeypatch):
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    monkeypatch.setenv('CHECK_QUOTE_VERIFY', '1')
+    parsed = _parsed()
+    parsed['events'][0]['source_email_num'] = '1'
+    # Quote lives only in the email BODY, so passing needs the source
+    # lookup to survive the string number.
+    verdict = json.dumps({'flag': [{
+        'kind': 'event', 'idx': 0, 'title': 'Volunteer at Field Day',
+        'cls': 'adult', 'reason': 'adults only',
+        'quote': 'Adults only, gloves provided'}]})
+    flags, _p = _run(verdict, emails=EMAILS, parsed=parsed)
+    assert flags[0]['action'] == 'hide'
+
+
+def test_uncertain_row_never_leads_one_thing(monkeypatch):
+    """The 'One thing today:' opener is the biggest line in the letter —
+    the subject guard alone was not enough (Cursor review)."""
+    import digest_worth
+    uncertain = {'task': 'Volunteer at Field Day', 'deadline': '2026-08-26',
+                 'child': '', 'urgency': 'high',
+                 '_check_uncertain': 'no clear kid connection'}
+    certain = {'task': 'Sign permission slip', 'deadline': '2026-08-26',
+               'child': 'Cody', 'urgency': 'high'}
+    pick = digest_worth.pick_one_thing(
+        actions=[uncertain, certain], this_week=[],
+        schedule_changes=[], coming_up=[], today_iso='2026-08-26')
+    assert pick and 'permission slip' in pick['title'].lower()
+    # And when the only candidate is uncertain, there is no one thing —
+    # better silent than leading with a row we cannot place.
+    pick = digest_worth.pick_one_thing(
+        actions=[uncertain], this_week=[],
+        schedule_changes=[], coming_up=[], today_iso='2026-08-26')
+    assert not pick
