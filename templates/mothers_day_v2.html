@@ -511,6 +511,13 @@
     .lp-footer-links { font-size: 13px; font-weight: 500; }
     .lp-footer-links a { color: var(--text-mute); text-decoration: none; }
     .lp-footer-links a:hover { color: var(--text-dim); }
+    .lp-social { display: flex; align-items: center; gap: 2px; margin-top: 10px; }
+    .lp-footer-links .lp-social a {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 40px; height: 40px; color: var(--text-mute);
+    }
+    .lp-footer-links .lp-social a:hover { color: var(--ink); }
+    .lp-social svg { width: 20px; height: 20px; display: block; fill: currentColor; }
 
     @media (max-width: 960px) {
         .lp-hero { grid-template-columns: 1fr; padding: 32px 24px 32px; gap: 16px; }
@@ -846,6 +853,7 @@
         <a href="{{ url_for('privacy') }}">Privacy</a> ·
         <a href="{{ url_for('terms') }}">Terms</a> ·
         <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
+        {% include "_social_links.html" %}
     </div>
 </div>
 

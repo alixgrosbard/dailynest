@@ -153,6 +153,21 @@ class TestHomepageR2:
         assert 'href="https://dailynest.io"' in body
         assert 'https://dailynest.io/preview' not in body
 
+    def test_homepage_footer_social_icons(self, client, app):
+        """Quiet icon-only links in the footer — Instagram first, then X.
+        Handles live in the URLs, not as visible @text."""
+        body = client.get('/').get_data(as_text=True)
+        ig = body.find('instagram.com/dailynest_ai')
+        tw = body.find('x.com/DailyNestDigest')
+        assert ig != -1
+        assert tw != -1
+        assert ig < tw
+        assert 'DailyNest on Instagram' in body
+        assert 'DailyNest on X' in body
+        assert 'class="lp-social"' in body
+        assert '@dailynest_ai' not in body
+        assert '@DailyNestDigest' not in body
+
 
 class TestHomepageKillSwitch:
     """HOMEPAGE_R2=0 restores the prior (pre-R2) homepage on the next request."""
