@@ -4340,7 +4340,14 @@ def cross_shape_twin_findings(parsed):
 
 
 _EXCERPT_CHARS = 280
-_QUOTE_MIN_CHARS = 8
+# Floor on the normalized quote. 5 admits the canonical short evidence
+# strings for the two classes this check exists to improve — 'Pre-K'
+# (grade band, the B-9 wrong-kid anchor), 'Grade 5', 'Sep 11', 'Monday'
+# — which the old 8-char floor silently disarmed. 4 is allowed only when
+# the quote carries a digit ('9/11'), because a number is decisive where
+# four bare letters are not.
+_QUOTE_MIN_CHARS = 5
+_QUOTE_MIN_CHARS_NUMERIC = 4
 # Ceiling on the total excerpt text one check payload may carry. A first
 # letter has no row cap, and the check runs on the web worker, so a
 # pathological 300-row briefing should not be able to grow the call
@@ -4430,11 +4437,32 @@ def _source_email_for(raw_row, email_list):
     return src
 
 
+def _quote_is_decisive(norm_quote):
+    """Is a normalized quote long and specific enough to prove anything?
+
+    What the floor protects against is accident: a two- or three-
+    character quote appears in almost any text. It was never meant to
+    reject a grade band or a date, and an 8-char floor did exactly that
+    — 'Pre-K' normalizes to 5 characters, 'Sep 11' to 6 — so the most
+    decisive short evidence for `wrong_kid` and `date_suspect` was
+    downgraded and a CORRECT wrong-kid finding left the wrong sibling's
+    pill on the row.
+    """
+    q = norm_quote or ''
+    if len(q) < _QUOTE_MIN_CHARS_NUMERIC:
+        return False
+    has_digit = bool(re.search(r'\d', q))
+    if len(q) < _QUOTE_MIN_CHARS and not has_digit:
+        return False
+    # A real word or a number. Loose initials ('a b c') are neither.
+    return has_digit or bool(re.search(r'[a-z]{3,}', q))
+
+
 def _quote_verified(quote, hay_parts):
     """True when the finding's quote appears verbatim (normalized) in
     any of the row's own evidence texts."""
     q = _norm_quote_text(quote)
-    if len(q) < _QUOTE_MIN_CHARS:
+    if not _quote_is_decisive(q):
         return False
     for part in hay_parts:
         if part and q in _norm_quote_text(part):
