@@ -1,0 +1,21 @@
+SHADOW A/B — switches tested on real mail, nothing sent
+
+Switches under test: CHECK_ROW_EVIDENCE, CHECK_QUOTE_VERIFY, CHECK_UNCERTAIN_CLASS
+Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
+preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
+result here cannot pass the gate.
+
+Families: (filling as letters land)
+Conclusive: see GRADE.md
+Inconclusive: every family, for the true A/B, because the endpoint is not live
+
+Rows that would NEWLY disappear: unknown (no off-side brief)
+Rows the switch would STOP removing: unknown
+Rows whose treatment changed: unknown
+Rows carrying source_excerpt: unmeasured on live
+  ([check-evidence] only logs when the 40-row cap is hit)
+
+VERDICT: do not flip further switches. Evidence is already on. Quote-verify
+and uncertain-class stay off. This rehearsal is not a safe-to-flip A/B.
+
+See GRADE.md for per-family letters.
