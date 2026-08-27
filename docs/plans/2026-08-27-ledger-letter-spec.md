@@ -65,6 +65,25 @@ applies to sender lists equally. Round-up-shaped mail can neither add, date,
 nor corroborate a row. `save@` forwards and SMS stay `user_submitted` and
 are untouched.
 
+## Correction and confidence (added after the founder's "what if we lock in
+## a mistake?" — the two defenses the first draft lacked)
+
+**Parent correction is the highest authority.** Hide and Dismiss both mean
+"go away"; neither means "this is wrong, here is the right answer." A parent
+edit is the ONE thing that may overwrite a FILLED field, it outranks the
+model permanently, and it is never re-litigated by a later op. `/fix-item`
+exists as an affordance today but is not durable, because a correction would
+be forgotten by morning anyway. Under the ledger it becomes load-bearing.
+
+**Not every row freezes — rows carry confidence.** HIGH (cited to a primary
+source, quote verified) freezes and is carried word-for-word. LOW (checker
+said `uncertain`, weak or missing citation) is re-derived daily until
+something confirms it. Freeze what we are sure of; keep re-examining what we
+are not. Named risk, not papered over: a confident-but-wrong, unflagged row
+from a real email that the parent never notices becomes wrong every morning
+instead of once. The shadow go/no-go measures exactly that trade — rows
+saved vs mistakes frozen.
+
 ## Non-email ops (code, not model)
 
 - Parent taps ("did it", Hide, unhide) — provenance: user action.
