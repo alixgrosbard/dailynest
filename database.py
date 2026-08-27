@@ -14438,6 +14438,45 @@ class Database:
             cursor.execute(sql, (partner_slug,))
             return cursor.fetchone()[0]
 
+    def list_partner_signups(self, cohort: str, partner_slug: str = None,
+                             limit: int = 200) -> list:
+        """Who actually came through a partner's link.
+
+        Keyed off users.signup_cohort, not partner_rewards: the cohort is
+        stamped on the row at account creation, so it still answers "who
+        came from her" for a signup whose credit failed or was skipped.
+        """
+        if not cohort:
+            return []
+        slug = partner_slug or ''
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT u.email, u.created_at, u.trial_ends_at,
+                          u.stripe_customer_id, u.stripe_subscription_id,
+                          u.is_active, r.granted_at, r.grant_kind
+                   FROM users u
+                   LEFT JOIN partner_rewards r
+                     ON r.referred_user_id = u.id AND r.partner_slug = ?
+                   WHERE LOWER(COALESCE(u.signup_cohort, '')) = LOWER(?)
+                   ORDER BY u.created_at DESC
+                   LIMIT ?""",
+                (slug, cohort, max(1, int(limit))),
+            )
+            out = []
+            for row in cursor.fetchall():
+                out.append({
+                    'email': row[0],
+                    'signed_up': row[1],
+                    'trial_ends': row[2],
+                    'reached_checkout': bool(row[3]),
+                    'is_paying': bool(row[4]),
+                    'active': bool(row[5]),
+                    'partner_credited': bool(row[6]),
+                    'credit_kind': row[7],
+                })
+            return out
+
     # ============ DIGEST JOBS (error tracking) ============
 
     def create_digest_job(self, user_id: str, trigger_source: str = 'manual',

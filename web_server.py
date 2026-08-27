@@ -9420,6 +9420,11 @@ def admin_partner_link():
         'referrer_gets': 'one free month per new signup',
         'signups_credited': db.count_partner_rewards(partner['slug'], granted_only=True),
         'signups_pending_credit': partner_deals.pending_grant_count(db, partner['slug']),
+        # Who, not just how many. Counts come off partner_rewards, which is
+        # the credit ledger; this list comes off the cohort stamped on the
+        # account, so a signup whose credit failed still shows up here.
+        'signups': db.list_partner_signups(
+            partner['cohort'], partner_slug=partner['slug']),
     }
 
 
