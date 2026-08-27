@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 
-{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}Every school email, one daily summary. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled. DailyNest.{% elif headline_variant == 'remember' %}You don't have to be the family's memory. DailyNest.{% elif preview_r2 %}All the kid chaos. One daily summary. DailyNest.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 
-{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged for 30 days.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 30-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 30-day trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 30-day free trial.{% endif %}{% endblock %}
+{% block meta_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every school, camp, and activity email and sends one daily summary. Mother's Day cohort: 30 days free, card on file, $0 charged for 30 days.{% elif hero_variant == 'picture-day' %}Permission slips, field trips, spirit days, picture day. DailyNest reads every school email and surfaces what matters at the right moment. Start your 30-day free trial.{% elif hero_variant == 'back-to-school' %}Supply lists, forms, pickup changes, first-day logistics. DailyNest reads every school and activity email and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 %}DailyNest reads school, camp, sports and activity emails and sends one briefing with every event and to-do. Start your 30-day free trial.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Start your 30-day free trial.{% endif %}{% endblock %}
 
 {% block canonical_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 
-{% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}Every school email, one daily summary.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block og_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}All the kid chaos. One daily summary.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block og_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free, $0 charged for 30 days.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment, so the things you'd never forgive yourself for don't slip through.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one briefing a day, with the deadlines pulled out for you.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you. No forwarding, nothing to type in.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block og_url %}https://dailynest.io{% if hero_variant == 'mothers-day' %}/mothers-day{% elif hero_variant == 'picture-day' %}/picture-day{% elif hero_variant == 'back-to-school' %}/back-to-school{% elif hero_variant == 'launch' %}/launch{% elif headline_variant == 'remember' %}/remember{% endif %}{% endblock %}
 {% block og_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
-{% block og_image_alt %}{% if not hero_variant and not headline_variant and preview_r2 %}DailyNest, the kid inbox handled, you do nothing{% else %}DailyNest, every kid email, one daily briefing{% endif %}{% endblock %}
+{% block og_image_alt %}{% if not hero_variant and not headline_variant and preview_r2 %}DailyNest, all the kid chaos, one daily summary{% else %}DailyNest, every kid email, one daily briefing{% endif %}{% endblock %}
 
-{% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}Every school email, one daily summary.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
+{% block twitter_title %}{% if hero_variant == 'mothers-day' %}Never forget picture day again. The Mother's Day gift she'll actually use.{% elif hero_variant == 'picture-day' %}Never forget picture day again. DailyNest.{% elif hero_variant == 'back-to-school' %}The first week of school, already handled.{% elif preview_r2 and not headline_variant %}All the kid chaos. One daily summary.{% else %}DailyNest. Every kid email. One daily briefing.{% endif %}{% endblock %}
 {% block twitter_description %}{% if hero_variant == 'mothers-day' %}DailyNest reads every kid email and sends her one daily summary. Mother's Day cohort: 30 days free.{% elif hero_variant == 'picture-day' %}DailyNest reads every school email and surfaces what matters at the right moment.{% elif hero_variant == 'back-to-school' %}Every school and activity email hits at once in September. DailyNest reads all of it and sends you one calm briefing a day.{% elif preview_r2 and not headline_variant %}One daily briefing. Every kid email, read for you.{% else %}DailyNest reads every school, sports, doctor, dance, daycare and camp email and sends one daily briefing. Events, deadlines, and to-dos, pulled out for you.{% endif %}{% endblock %}
 {% block twitter_image %}{% if not hero_variant and not headline_variant and preview_r2 %}https://dailynest.io/static/og-image-r2.png{% else %}https://dailynest.io/static/og-image-v2.png{% endif %}{% endblock %}
 
@@ -780,11 +780,10 @@
         {%- if headline_variant == 'remember' %}
         <h1>You don't have to be the family's memory.</h1>
         {%- elif preview_r2 %}
-        {#- 2026-07-29 founder: "kid inbox" is clever but it is not a
-           category she already has a name for, and comprehension on a
-           phone from an ad has to be near-instant. Explicit beats
-           clever here. #}
-        <h1>Every school email, <em>one daily summary.</em></h1>
+        {#- 2026-08-27 founder: feeling in the H1, mechanism in the
+           subhead. "Kid chaos" is parent language; picture day and
+           permission slips still name the job. #}
+        <h1>All the kid chaos. <em>One daily summary.</em></h1>
         {%- else %}
         <h1>Everything for your kids. Finally in one place.</h1>
         {%- endif %}
@@ -792,7 +791,7 @@
             moved into the bold kicker below — shorter hero, the eight-word
             differentiator lands right above the button. #}
         {%- if preview_r2 %}
-        <p class="lede">Baseball practice schedule, picture day, permission slips. Pulled out of school, camp, and activity emails.</p>
+        <p class="lede">Picture day, permission slips, the practice schedule change. Pulled out of school, camp, and activity emails, delivered in one briefing.</p>
         {%- else %}
         <p class="lede">The dates and deadlines are scattered across school emails, newsletters, camp portals, PDFs, and two parents' inboxes. DailyNest reads it all and sends one clear morning briefing to everyone who runs your week.</p>
         {%- endif %}
@@ -814,7 +813,7 @@
             from the footer, ten screens down. Pattern borrowed from
             /mothers-day, which forks demo-first then "or" to the real trial. #}
         <div class="lp-cta-pair">
-            <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% elif preview_r2 %}Start my 30-day trial{% else %}Start your 30-day free trial{% endif %}</a>
+            <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" class="lp-cta-btn">{% if hero_variant == 'mothers-day' %}Get 30 days free{% elif hero_variant == 'back-to-school' %}Start before the first bell{% elif preview_r2 %}Start my 30-day free trial{% else %}Start your 30-day free trial{% endif %}</a>
             {%- if preview_r2 %}
             <a href="{{ url_for('sample_digest') }}" class="lp-cta-secondary">See a real DailyNest briefing</a>
             {%- endif %}
@@ -1200,10 +1199,11 @@
      badge: real facts only, no Google/TAC logos, no imitation of an official seal. -->
 <section class="lp-block center">
     <div class="lp-section-eyebrow">Security</div>
-    {#- Reworded 2026-07-30 (founder): the original heading read too close
-        to Ollie AI's security copy. My first replacement still didn't land
-        with her; she asked for something simpler. -#}
-    <h2 class="lp-section-h2" style="margin-left:auto; margin-right:auto;">Security to protect your inbox.</h2>
+    {#- 2026-08-27 founder: the heading is ABOUT being secure, then
+        the two facts a parent cares about — we cannot send mail,
+        and Google verified the app. "Google's own audit" overclaims:
+        CASA is run by TAC Security, which the body still says. -#}
+    <h2 class="lp-section-h2" style="margin-left:auto; margin-right:auto;">Secure, read-only, and verified by Google.</h2>
 
     <div class="lp-security-grid">
         <div class="lp-security-card">
@@ -1272,7 +1272,7 @@
 <section class="lp-block">
     <div style="text-align:center; max-width: 720px; margin: 0 auto 40px;">
         <div class="lp-section-eyebrow" style="color: var(--blue);">Capture from anywhere</div>
-        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">We text you first. You send us the rest.</h2>
+        <h2 class="lp-section-h2" style="text-align:center; margin-left:auto; margin-right:auto;">The night before, we text you.</h2>
         <p class="lp-section-body" style="max-width: 640px; margin: 22px auto 0;">The night before something needs you, we text you. And we know information comes at you from everywhere: the class WhatsApp, another parent's text, a flyer taped to the door. Text it over and it lands in tomorrow's digest.</p>
     </div>
     <div class="dnx-stage">
@@ -1298,12 +1298,11 @@
             </div>
         </div>
 
-        {#- Second mockup RESTORED 2026-07-31 (founder). It was cut on
-           2026-07-29 when the section only had to prove the night-before
-           nudge. The section now sells BOTH directions, and the headline
-           promises two of them ("We text you first. You send us the
-           rest."), so a single mockup would show only half of what the
-           copy claims. The reply bubble is the REAL shape produced by
+        {#- Second mockup RESTORED 2026-07-31 (founder). The section
+           still sells BOTH directions (we text her; she texts us). The
+           2026-08-27 heading leads with the night-before promise; the
+           body and this second phone still cover sending a flyer in.
+           The reply bubble is the REAL shape produced by
            sms_inbound._added_reply — homepage must never show a reply the
            product doesn't send. -#}
         <div class="dnx-col">
@@ -1466,12 +1465,12 @@
             <button type="button" id="lp-toggle-annual" class="active" role="tab" aria-selected="true">Annual</button>
             <button type="button" id="lp-toggle-monthly" role="tab" aria-selected="false">Monthly</button>
         </div>
-        {#- $0 BANNER 2026-07-30 (founder): "emphasize pay $0 for the next
-            month", at the top of anywhere we list pricing. Sits above the
-            price, because the price is otherwise the first number a visitor
-            sees and the whole card reads as a bill. -#}
+        {#- $0 BANNER 2026-07-30 (founder): emphasize that the next month
+            is free, at the top of anywhere we list pricing. Reworded
+            2026-08-27 to "Pay nothing for 30 days" so it matches the
+            actual trial length, not a calendar month. -#}
         <div class="lp-zero-banner">
-            <div class="lp-zero-head">You pay $0 for the next month.</div>
+            <div class="lp-zero-head">Pay nothing for 30 days.</div>
             <div class="lp-zero-sub">Free for 30 days. Cancel any time before then and you pay nothing.</div>
         </div>
         {#- Price row + cadence line are ONE combined if/else (not two
@@ -1547,7 +1546,7 @@
             {% endif %}
         </ul>
         {%- endif %}
-        <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start your 30-day free trial{% endif %}</a>
+        <a href="{{ signup_cta_url }}{% if hero_variant == 'mothers-day' %}?cohort=mothersday{% endif %}" id="lp-card-cta" class="cta">{% if hero_variant == 'mothers-day' %}Get 30 days free{% else %}Start my 30-day free trial{% endif %}</a>
         <div class="micro">{% if hero_variant == 'mothers-day' %}30 days free. $0 charged for 30 days. Cancel anytime.{% else %}{% include "_signup_offer_line.html" %}{% endif %}</div>
         {%- if preview_r2 and hero_variant != 'mothers-day' %}
         {#- PRESS (2026-08-01, founder mockup "dailynest-nypost-placements",
@@ -1609,12 +1608,12 @@
         the dashboard that POSTs to the Stripe portal. -#}
     <div class="note">Card on file. $0 charged for 30 days. Cancel anytime from your dashboard.</div>
     {% else %}
-    <h2>Never forward another email.</h2>
-    <a href="{{ signup_cta_url }}" class="cta">Start your 30-day free trial</a>
-    {#- The old h2 carried "free for 30 days" and "cancel in two clicks".
-        Both are conversion facts at the decision point, so they move down
-        here rather than being dropped for the sharper headline. -#}
-    <div class="note">30 days free, cancel in two clicks. Read-only Gmail access.</div>
+    <h2>The chaos, handled.</h2>
+    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day free trial</a>
+    {#- "Never forward another email" was the closer H2. It still kills
+        the forward-to-us competitors, so it moves under the button with
+        the trial facts rather than disappearing. -#}
+    <div class="note">Never forward another email. 30 days free, cancel in two clicks.</div>
     {% endif %}
 </div>
 

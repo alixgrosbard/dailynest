@@ -92,7 +92,7 @@ class TestBackToSchoolR2Layout:
         # 2026-07-29: capture section cut. 2026-07-31: texting PROMOTED
         # above pricing (founder). BTS shares the homepage's blocks, so
         # its order must track the homepage's.
-        order = ['How it works', 'We text you first.',
+        order = ['How it works', 'The night before, we text you.',
                  'CASA VERIFIED', 'Share the load', 'One membership.']
         positions = [body.find(s) for s in order]
         for s, p in zip(order, positions):
