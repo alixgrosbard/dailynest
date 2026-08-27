@@ -105,7 +105,13 @@ DEEP_SCAN_CHUNK = 40
 DEEP_SCAN_CLAIM_PREFIX = 'oneshot-may1'
 DEEP_SCAN_CLAIM_VERSION = 'v1'
 FIRST_CHECK_CLAIM_PREFIX = 'oneshot-first-check'
-FIRST_CHECK_CLAIM_VERSION = 'v1'
+# v2 (2026-08-27): the key gained a per-letter ordinal so the deep review
+# runs on EACH of a new family's first letters, not once per account.
+# Bumping the version also means an account that spent the v1 claim on
+# its second letter is not locked out of the deeper read of letter 1.
+FIRST_CHECK_CLAIM_VERSION = 'v2'
+# How many of a new family's opening letters get the deep read.
+FIRST_LETTERS_DEEP_COUNT = 2
 
 # Older-than-30-days Gmail slice: enrollment / confirmation / known
 # activity platforms. A June newsletter is dead by December; a June
@@ -424,8 +430,75 @@ def deep_scan_claim_key(user_id):
     return f'{DEEP_SCAN_CLAIM_PREFIX}:{user_id}:{DEEP_SCAN_CLAIM_VERSION}'
 
 
-def first_check_claim_key(user_id):
-    return f'{FIRST_CHECK_CLAIM_PREFIX}:{user_id}:{FIRST_CHECK_CLAIM_VERSION}'
+def first_check_claim_key(user_id, ordinal=1):
+    """One claim per opening letter. `ordinal` is 1 for a family's first
+    letter, 2 for their second, so each gets its own deep read exactly
+    once instead of the two sharing a single account-wide claim."""
+    return (f'{FIRST_CHECK_CLAIM_PREFIX}:{user_id}:'
+            f'{FIRST_CHECK_CLAIM_VERSION}:{int(ordinal)}')
+
+
+def first_letters_deep_count():
+    """How many opening letters get the deep read. `FIRST_LETTERS_DEEP_COUNT`
+    may narrow or widen it; 0 turns the deep read off entirely. Clamped to
+    0-5 so a typo cannot bill a model call for every letter a family gets."""
+    raw = (os.environ.get('FIRST_LETTERS_DEEP_COUNT') or '').strip()
+    if not raw:
+        return FIRST_LETTERS_DEEP_COUNT
+    try:
+        return max(0, min(5, int(raw)))
+    except ValueError:
+        return FIRST_LETTERS_DEEP_COUNT
+
+
+def first_letters_deep_scope():
+    """How many opening letters get the deep read, as a string, for
+    /admin/flags. '0' means no letter gets the careful second read — the
+    one state worth being able to see at a glance."""
+    return str(first_letters_deep_count())
+
+
+def _model_vendor(name):
+    """Which house a model name belongs to, or None when we cannot tell."""
+    low = (name or '').strip().lower()
+    if low.startswith('claude'):
+        return 'anthropic'
+    if low.startswith(('gpt', 'o1', 'o3', 'o4')):
+        return 'openai'
+    if low.startswith('grok'):
+        return 'xai'
+    return None
+
+
+def deep_review_model(fallback=None):
+    """The model for the opening-letters deep read. `FIRST_LETTERS_DEEP_MODEL`
+    buys a stronger (pricier) reader for exactly these letters without
+    touching the every-morning check, which stays on its own model.
+
+    The reader is built by `make_check_client`, so it speaks to whichever
+    house `CHECK_VENDOR` resolves to. A model name from a DIFFERENT house
+    is refused here rather than sent: the call would fail, the review
+    would fail open, and a deep read that never actually ran would look
+    exactly like a clean one — the failure this whole change exists to
+    stop. Say so loudly and read with the vendor's own model instead."""
+    raw = (os.environ.get('FIRST_LETTERS_DEEP_MODEL') or '').strip()
+    house_model = fallback or check_model_name()
+    if not raw:
+        return house_model
+    try:
+        from llm_client import check_vendor
+        vendor = check_vendor()
+    except Exception:
+        return raw
+    wanted = _model_vendor(raw)
+    if wanted is not None and vendor in ('openai', 'anthropic') \
+            and wanted != vendor:
+        print(f'[oneshot] FIRST_LETTERS_DEEP_MODEL={raw} is a {wanted} '
+              f'model but the second reader is {vendor} (CHECK_VENDOR) — '
+              f'reading with {house_model} instead. Set a {vendor} model, '
+              f'or move CHECK_VENDOR to {wanted}.')
+        return house_model
+    return raw
 
 
 def user_on_live_path(email, user=None, db=None):
@@ -6500,6 +6573,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = copy.deepcopy(parsed)
             hide_flags = parsed.get('_check_flags') or []
+            # A new family's FIRST letter arrives here already written and
+            # graded (the dual trial ships the letter it scored). That early
+            # return used to skip the deep read entirely, so the careful
+            # pass landed on letter 2 and letter 1 — the one that decides
+            # whether they stay — got only the ordinary check. Run it here,
+            # before persist, so its hides actually apply.
+            if first_double_check and persist:
+                deep_client = _deep_review_client()
+                if deep_client is not None:
+                    extra = run_first_send_double_check(
+                        db, parsed, children, today_iso, deep_client,
+                        deep_review_model(), user_id=user_id,
+                        user_email=user_email)
+                    if extra:
+                        hide_flags = list(hide_flags) + extra
+                    parsed['_check_flags'] = hide_flags
+                    parsed['_first_double_check'] = extra
             if persist:
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
@@ -7563,29 +7653,115 @@ def run_lookback_double_check(parsed, children, today_iso, client, model,
         caller='oneshot_digest.deep_double_check')
 
 
+def _deep_review_client():
+    """A reader for the opening-letters deep pass. None if we cannot build
+    one — the letter still goes out (fail-open), and the outage is recorded
+    so a silent reviewer reads as an outage, not as a clean letter."""
+    try:
+        from llm_client import make_check_client
+        return make_check_client(timeout=180.0)
+    except Exception as e:
+        why = plain_check_error(e)
+        print(f'[oneshot] deep-review client skipped (fail-open): {why}')
+        record_check_outage(why)
+        return None
+
+
+def _letters_already_sent(db, user_id, cap):
+    """How many letters this family has already been sent, counted up to
+    `cap` (that is all the caller needs, and it keeps the read cheap).
+
+    Fails OPEN to 0 — an unreadable history reads as "brand new". A new
+    family losing their careful read is the failure that matters here;
+    an established family getting one extra read costs a model call and
+    harms nobody, and the per-account claim still bounds it."""
+    if db is None or not user_id:
+        return 0
+    try:
+        rows = db.get_user_digest_history(user_id, limit=cap) or []
+        return len(rows)
+    except Exception as e:
+        print(f'[oneshot] opening-letter history unreadable (treating as '
+              f'new): {e}')
+        return 0
+
+
+def _claim_opening_letter(db, user_id, user_email):
+    """Claim the next unspent opening-letter slot for this family.
+
+    Returns its 1-based ordinal, or None when this is not an opening
+    letter. Two independent bounds, because either alone is wrong:
+    the SENT COUNT keeps established families out (they are not new
+    customers, and the fleet should not be re-read on the deploy that
+    ships this), and the CLAIM keeps it exactly-once per letter, so a
+    retried morning cannot spend two slots and letter 2 cannot re-spend
+    letter 1's."""
+    want = first_letters_deep_count()
+    if want <= 0:
+        return None
+    if _letters_already_sent(db, user_id, want) >= want:
+        return None
+    for ordinal in range(1, want + 1):
+        if _claim_once(db, first_check_claim_key(user_id or '', ordinal),
+                       user_email):
+            return ordinal
+    return None
+
+
 def run_first_send_double_check(db, parsed, children, today_iso, client,
                                 model, user_id=None, user_email=''):
-    """Once per account: the first-digest reviewer on top of run_check.
-    Fail-open to []. Hide verdicts become hide flags. Never holds a send."""
+    """The deep read of a new family's OPENING letters — a second, slower
+    pass on top of the every-morning check, on each of their first
+    `FIRST_LETTERS_DEEP_COUNT` letters (2) rather than once per account.
+
+    These are the letters that decide whether a family stays, so they get
+    a reader of their own and may use a stronger model
+    (`FIRST_LETTERS_DEEP_MODEL`). Fail-open to []. Hide verdicts become
+    hide flags. Never holds a send — a slow or dead reviewer must not cost
+    a new family their first letter."""
     flags = []
-    if not _claim_once(db, first_check_claim_key(user_id or ''), user_email):
+    ordinal = _claim_opening_letter(db, user_id, user_email)
+    if ordinal is None:
         return flags
+    review_model = deep_review_model(model)
     flags = _hide_flags_from_first_digest_review(
-        parsed, children, today_iso, client, model,
+        parsed, children, today_iso, client, review_model,
         user_id=user_id, user_email=user_email,
-        caller='oneshot_digest.first_double_check')
-    if flags or parsed.get('_double_check_findings'):
-        try:
-            from notifications import send_alert_email
-            msgs = parsed.get('_double_check_findings') or []
-            send_alert_email(
-                'DailyNest: 2.0 first-send double-check for %s' % (
-                    user_email or user_id),
-                'hide_flags=%s\nfindings:\n%s' % (
-                    len(flags), '\n'.join(msgs) or '(none)'))
-        except Exception as alert_err:
-            print(f'[oneshot] first-check alert skipped: {alert_err}')
+        caller='oneshot_digest.first_double_check#%d' % ordinal)
+    parsed['_deep_review_ordinal'] = ordinal
+    parsed['_deep_review_model'] = review_model
+    _notify_opening_letter_review(
+        parsed, flags, ordinal, review_model, user_id, user_email)
     return flags
+
+
+def _notify_opening_letter_review(parsed, flags, ordinal, review_model,
+                                  user_id, user_email):
+    """Report every opening-letter review to the founder, including a clean
+    one. A reviewer that only writes home when it finds something cannot be
+    told apart from a reviewer that never ran — which is exactly how the
+    letter-1 gap went unnoticed."""
+    who = user_email or user_id or 'a new family'
+    msgs = parsed.get('_double_check_findings') or []
+    try:
+        from notifications import send_alert_email
+        if flags or msgs:
+            subject = ('DailyNest: deep read of letter %d for %s — %d thing(s) '
+                       'to look at' % (ordinal, who, len(msgs) or len(flags)))
+        else:
+            subject = ('DailyNest: deep read of letter %d for %s — clean'
+                       % (ordinal, who))
+        send_alert_email(
+            subject,
+            'This is the extra, careful read we give a new family\'s first '
+            '%d letters.\n\n'
+            'Family: %s\nLetter: %d of %d\nReader: %s\n'
+            'Rows hidden by this read: %d\n\nWhat it found:\n%s\n'
+            % (first_letters_deep_count(), who, ordinal,
+               first_letters_deep_count(), review_model, len(flags),
+               '\n'.join(msgs) or '(nothing — the letter read clean)'))
+    except Exception as alert_err:
+        print(f'[oneshot] opening-letter review alert skipped: {alert_err}')
 
 
 def _merge_window_emails(recent, older):

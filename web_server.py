@@ -41908,6 +41908,15 @@ _ENUM_FLAGS = {
         'FAMILY_NOISE_FILTER is on'),
     # Three states, and the unset one depends on which keys exist, so a
     # bool here would report "off" while ChatGPT is reading every letter.
+    # Not a bool: the question is HOW MANY opening letters get the deep
+    # read, and '0' (nobody does) has to be visible at a glance.
+    'FIRST_LETTERS_DEEP_COUNT': (
+        'oneshot_digest', 'first_letters_deep_scope',
+        ('0', '1', '2', '3', '4', '5'), '2',
+        "how many of a new family's first letters get the extra careful "
+        'read on top of the normal check: 0 = none of them. The reader '
+        'model is FIRST_LETTERS_DEEP_MODEL (unset = the same model that '
+        'does the every-morning check)'),
     'CHECK_VENDOR': (
         'llm_client', 'check_vendor', ('openai', 'anthropic', 'off'),
         'anthropic',
@@ -43548,6 +43557,26 @@ _KNOWN_FLAGS = (
     #     and the losing branch is deleted, or keep as the vendor switch
     #     for the next time an account goes dark.
     ('CHECK_VENDOR', 'enum', None),
+    #   FIRST_LETTERS_DEEP_COUNT — the extra careful read of a new
+    #     family's OPENING letters (2026-08-27, founder: "an
+    #     extraordinarily careful AI review... worth it for the first 2
+    #     digests of a new customer"). The reviewer already existed, but
+    #     one claim per ACCOUNT plus `first_double_check=graded is None`
+    #     meant the graded FIRST letter — the one that decides whether a
+    #     family stays — was the only letter it never saw, and the pass
+    #     landed on letter 2 instead. Now one claim PER LETTER for the
+    #     first N (default 2), on both the graded first-letter path and
+    #     the ordinary one. Companion env FIRST_LETTERS_DEEP_MODEL buys a
+    #     stronger, pricier reader for exactly these letters without
+    #     touching the every-morning check. Every run reports to the
+    #     founder, clean ones included — a reviewer that only writes home
+    #     on findings cannot be told apart from one that never ran, which
+    #     is how this gap hid. Still fail-open and it never holds a send.
+    #     SUNSET: the per-letter claim and the always-report are a
+    #     correctness fix, not a rollout — once ON two clean weeks with
+    #     opening-letter reports arriving for both letters, delete the
+    #     count knob and make 2 unconditional. Keep the model override.
+    ('FIRST_LETTERS_DEEP_COUNT', 'enum', None),
     #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
     #     found (letter_repair.py, 2026-08-26), so a bad row does not
     #     persist into the next letter. Recoverable hides only: a
