@@ -22,6 +22,8 @@ Do **not** treat every gone-vs-yesterday title as a reason to pause. These four 
 - **Proven fabrication (gone is the system working):** Alix — Ramapo last day Fri Sep 4. Ramapo ended **August 21**. The Sep 4 came off an ECFS photo-ID deadline in a round-up that never says "Ramapo" (`6c79e53`). Designed behaviour was **undate** (keep the row, drop the date). Tonight it vanished entirely. Right direction, unconfirmed mechanism. **Not a reason to pause.**
 - **Same shape as Ramapo, not proven real:** Meg — All-Sports Summer Camp season end. Suspect until an email names that camp and that date.
 - **Watch-for, not a dated obligation:** Betty — Camp Illahee acceptance notification. Untidy if gone, not a missed form.
+- **Unlabeled tomorrow camp last-day (watch, not pause):** Ben — Summer camp Week 11 ends Fri Aug 28. Preheader still names it. Body does not. Not Labor Day. Not a reason to hold the whole 7am wave.
+- **Ramapo-shaped, still not a pause:** Ben — Summer camp season end Fri Sep 4. Same date as Alix's fabricated Ramapo last day.
 
 The loudest measured signal is **dates stripped**: 22 undates on those four families (Andrea 10, Betty 11, Meg 1, Alix 0), plus more on the Ashleys. Andrea's Spirit Week and Early Release now say Ongoing while the sentence underneath still names Monday / a pickup time.
 
@@ -327,4 +329,38 @@ Not paused. Awana week 2 was Wednesday — gone is fine. Fun Day (Tue Sep 22) is
 
 ### Gate-shaped
 
-Not a pass. Four hides. Medical form missing vs yesterday. Excerpts unmeasured.
+Not a pass. Four hides. Medical form missing vs yesterday.
+
+---
+
+## bfzaretsky@gmail.com
+
+File: `letters/2026-08-27T060148_bfzaretsky.html`
+Built: 1:55–2:01am ET.
+
+**Subject:** Coming up: CGPS: First Day of School for First Wed + 9 more
+**Kids:** Noa, Romy. Mechanical: fail **1** (preheader talks about summer camp Week 11 ending; the body never shows it), rows **10**.
+
+### Checker logs (uid 6298b921)
+
+- findings=30 `{newsletter_prose: 3, marketing: 4, wrong_kid: 3, adult: 2, duplicate: 14, stale: 1, sensitive_detail: 1, date_suspect: 2}` acting=30
+- applied `{hide: 6, relabel: 3, fold: 14, undate: 2}`
+- hide skipped store floor ×4
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read
+
+Not paused. Claude's KEEP 7AM still stands. **Do not set `DIGESTS_PAUSED`.** Holding the whole 7am wave would also hold Cody's tuition, Oliver's forms, and every other KEEP family.
+
+Yesterday HTML (`80b9b1f8`, no Left-out) led Later with two unlabeled camp rows:
+
+- **Summer camp: Week 11 ends, Fri Aug 28** — that is **tomorrow**. Preheader tonight still names it. Body does not. Loudest miss on this letter. Unlabeled, so not Labor-Day class, but it is a tomorrow last-day the writer knew about.
+- **Summer camp: season end, Fri Sep 4** — **Ramapo-shaped.** Same date Alix's fabricated Ramapo last day used. Claude: that class is not a reason to pause.
+
+Also gone vs yesterday HTML: after-school class register; class-rep meeting; Cocoon fall register; Dance with Miss Rachel; Spirit Wear Sort; AYAM medical invoice. Hide=6 so some of those may be checker hides. First day of school and Back to School Night are in. Good.
+
+**Pills:** Gymnastics season-start was Noa yesterday, tonight Noa+Romy. Welcome breakfast was Noa, tonight Noa+Romy. Relabel 3 — specified to blank, not add a sibling.
+
+### Gate-shaped
+
+Not a pass. Week 11 tomorrow missing is the one to watch on this family. Sep 4 season end is not a pause. Excerpts unmeasured. `DIGESTS_PAUSED` is still **off**.
