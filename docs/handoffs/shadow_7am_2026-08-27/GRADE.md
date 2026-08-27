@@ -621,13 +621,16 @@ Built: 2:53–3:00am ET.
 
 ### Checker logs (uid fa303864)
 
+- brief `events=20 actions=21 conserved_actions=9`
 - findings=36 `{marketing: 16, date_suspect: 10, duplicate: 3, sensitive_detail: 3, wrong_kid: 2, adult: 1, stale: 1}` acting=36
 - applied `{undate: 10, hide: 8, relabel: 2, fold: 3}`
 - hide skipped last copy of Austyn Saturday FAST, Labor Day BBQ, Hoops Saturday/Monday clinics
 - hide skipped store floor ×6
 - No `[check-evidence]` cap. Excerpt **unmeasured**.
 
-### Parent read vs yesterday stored HTML (`1c18dfff` was the Resend prefix; this compare is last-digest HTML)
+### Parent read vs yesterday HTML (`1c18dfff`)
+
+Graded from Resend **HTML**, not last-digest, not plain text. Preheader names the pollinator garden, which is actually in the body.
 
 Not a pause. First day of school (Meyer Wed Sep 2) and ECC first day (Austyn Sep 9) are in. Labor Day BBQ Mon Sep 7 is in.
 

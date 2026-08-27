@@ -134,7 +134,7 @@ erica.s.cohn
   treatment changed: undate 10, hide 8, relabel 2, fold 3  acting=36
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 10, hide 8, relabel 2, fold 3  acting=36
-  note: Chalk the Walk / tumbling / robotics now Ongoing. PAC summer + Smash 101 still in (store floor).
+  note: Graded vs Resend HTML 1c18dfff. Chalk the Walk / tumbling / robotics now Ongoing. PAC summer + Smash 101 still in (store floor).
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
