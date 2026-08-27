@@ -43718,6 +43718,18 @@ _KNOWN_FLAGS = (
     ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
+    #   CUTOVER_REPAIR_VISIBLE_COVERAGE — the cutover repairer measures
+    #     "the letter already has this item" from VISIBLE rows only,
+    #     matching the grader's own coverage (score_cutover). Without it,
+    #     a row the pre-send checker hid still "covers" a stored kid item,
+    #     so the repair refuses the copy-back, the re-grade still reads
+    #     missing, and the family fails a fail no one can fix — the
+    #     2026-08-27 5-of-5 wave signature. Default OFF = the old
+    #     all-rows coverage, byte-identical. SUNSET: pure correctness
+    #     fix — once ON two clean weeks with repaired-then-passed grades
+    #     appearing and no repeat same-title miss-fails, make visible-only
+    #     unconditional and delete the flag with the all-rows branch.
+    ('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:

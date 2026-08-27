@@ -99,6 +99,15 @@ def oneshot_cutover_waves_enabled():
     return _kill_default_on('ONESHOT_CUTOVER_WAVES_ENABLED')
 
 
+def repair_visible_coverage_enabled():
+    """Repair counts only rows the parent will SEE as coverage, matching
+    the grader (score_cutover's visible-only coverage). Default OFF =
+    the old all-rows coverage, byte-identical. Sunset: pure correctness
+    fix — once ON two clean weeks, make visible-only unconditional and
+    delete this flag with the all-rows branch."""
+    return _truthy(os.environ.get('CUTOVER_REPAIR_VISIBLE_COVERAGE'))
+
+
 def wave_size():
     raw = (os.environ.get('ONESHOT_CUTOVER_WAVE_SIZE') or '').strip()
     if not raw:
@@ -949,7 +958,7 @@ def pipeline_window_parsed(db, user_id, as_of=None, days=14):
 
 
 def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
-                          children=None, as_of=None):
+                          children=None, as_of=None, flags=None):
     """If 2.0 dropped a still-true saved kid line, copy it back in.
 
     One pass. Does not invent. Does not touch a crashed letter.
@@ -959,18 +968,30 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
     parsed = oneshot_result or {}
     if parsed.get('error') or not missed:
         return parsed, []
+    if flags is None:
+        flags = list(parsed.get('_check_flags') or [])
     events = list(parsed.get('events') or [])
     coming = list(parsed.get('coming_up') or [])
     actions = list(parsed.get('action_items') or [])
     conserved = list(parsed.get('_conserved') or [])
-    existing_e = [
-        oneshot_digest._item_title(row, 'event')
-        for row in events + coming]
-    existing_e_kids = [
-        _item_child(row) for row in events + coming]
-    existing_a = [
-        oneshot_digest._item_title(row, 'action') for row in actions]
-    existing_a_kids = [_item_child(row) for row in actions]
+    if repair_visible_coverage_enabled():
+        existing_e = oneshot_digest._visible_titles(
+            events + coming, 'event', flags)
+        existing_e_kids = oneshot_digest._visible_kids(
+            events + coming, 'event', flags)
+        existing_a = oneshot_digest._visible_titles(
+            actions, 'action', flags)
+        existing_a_kids = oneshot_digest._visible_kids(
+            actions, 'action', flags)
+    else:
+        existing_e = [
+            oneshot_digest._item_title(row, 'event')
+            for row in events + coming]
+        existing_e_kids = [
+            _item_child(row) for row in events + coming]
+        existing_a = [
+            oneshot_digest._item_title(row, 'action') for row in actions]
+        existing_a_kids = [_item_child(row) for row in actions]
     pipe_events = list((pipeline_parsed or {}).get('events') or [])
     pipe_actions = list((pipeline_parsed or {}).get('action_items') or [])
     added = []
@@ -1119,7 +1140,7 @@ def copy_back_store_misses(parsed, open_events=None, open_actions=None,
     if not missed:
         return parsed
     repaired, added = repair_cutover_misses(
-        parsed, pipe, missed, children=children, as_of=as_of)
+        parsed, pipe, missed, children=children, as_of=as_of, flags=flags)
     if not added:
         return parsed
     print('[oneshot] copied %d saved kid item%s back into the letter' % (
@@ -1152,7 +1173,8 @@ def grade_user(db, user, client=None, emails=None, persist_grade=True,
             and not (oneshot_result or {}).get('error')):
         oneshot_result, added = repair_cutover_misses(
             oneshot_result, pipeline_parsed, grade['missed'],
-            children=children, as_of=as_of)
+            children=children, as_of=as_of,
+            flags=(oneshot_result or {}).get('_check_flags'))
         if added:
             grade = score_cutover(
                 pipeline_parsed, oneshot_result, children=children,
