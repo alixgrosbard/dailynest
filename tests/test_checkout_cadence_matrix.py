@@ -131,15 +131,34 @@ class TestBillingCheckoutRoute:
     def captured(self, monkeypatch):
         seen = {}
 
+        # **kwargs on purpose: this stub stands in for a real signature that
+        # grows, and a rigid copy of it turns "a new argument was added at the
+        # call site" into three failures about cadence, which is not what
+        # broke. Capture the extras instead so they can be asserted.
         def _fake(user_id, email, base_url, plan=None, cadence=None,
-                  cohort=None, existing_trial_ends_at=None):
+                  cohort=None, existing_trial_ends_at=None, **kwargs):
             seen['plan'] = plan
             seen['cadence'] = cadence
             seen['price'] = billing._resolve_price_id(plan, cadence)
+            seen['existing_trial_ends_at'] = existing_trial_ends_at
+            seen.update(kwargs)
             return 'https://checkout.stripe.test/session'
 
         monkeypatch.setattr(billing, 'create_checkout_session', _fake)
         return seen
+
+    def test_add_card_route_forwards_the_signup_date(
+            self, logged_in_client, prices, captured):
+        """The promo-price fix is only as good as the call site: honoring the
+        price she was shown needs users.created_at to actually reach billing.
+        Nothing covered that, so adding the argument broke this file instead."""
+        self._user(logged_in_client)
+        resp = logged_in_client.post('/billing/checkout')
+        assert resp.status_code in (302, 303)
+        assert 'signed_up_at' in captured, (
+            '/billing/checkout must pass the signup date or a no-card '
+            'customer silently loses the promo price she was shown')
+        assert captured['signed_up_at'], 'signup date was passed but empty'
 
     def test_monthly_in_session_reaches_the_monthly_price(
             self, logged_in_client, prices, captured):
@@ -176,10 +195,11 @@ class TestOnboardPlanRoute:
         seen = {}
 
         def _fake(user_id, email, base_url, plan=None, cadence=None,
-                  cohort=None, existing_trial_ends_at=None):
+                  cohort=None, existing_trial_ends_at=None, **kwargs):
             seen['plan'] = plan
             seen['cadence'] = cadence
             seen['price'] = billing._resolve_price_id(plan, cadence)
+            seen.update(kwargs)
             return 'https://checkout.stripe.test/session'
 
         monkeypatch.setattr(billing, 'create_checkout_session', _fake)

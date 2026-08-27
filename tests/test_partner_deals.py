@@ -216,6 +216,137 @@ def test_on_new_user_credits_balance_when_she_is_paying(temp_db, monkeypatch):
     assert db.count_partner_rewards('lindsay', granted_only=True) == 1
 
 
+def _localhost_cookies(app):
+    """The live cookie is apex-scoped, which a localhost test client drops."""
+    app.config['SESSION_COOKIE_DOMAIN'] = None
+    app.config['SESSION_COOKIE_SECURE'] = False
+
+
+def _walk_signup(app, email, monkeypatch, visit_link=True, cookie_only=False):
+    """Walk a stranger from her link to a created account.
+
+    Returns (user_row, granted) so a caller can assert on both the stamp
+    and the credit. Stripe is stubbed; nothing here talks to the network.
+    """
+    granted = {}
+
+    def fake_grant(partner):
+        granted['slug'] = partner['slug']
+        return 'sub_stub', 'trial_extend'
+
+    monkeypatch.setattr(partner_deals, '_grant_referrer_free_month', fake_grant)
+
+    client = app.test_client()
+    if visit_link:
+        client.get('/r/lindsay', follow_redirects=False)
+    if cookie_only:
+        client.set_cookie(partner_deals.PARTNER_COOKIE, 'lindsay',
+                          domain='localhost')
+    client.post('/start', data={'email': email}, follow_redirects=False)
+
+    from database import Database
+    return Database().get_user_by_email(email), granted
+
+
+def test_full_walk_from_her_link_stamps_the_account_and_credits_her(
+        app, monkeypatch):
+    """The question that matters: after a stranger uses her link and makes
+    an account, can we tell it came from Lindsay, and did she get paid?"""
+    prev = (app.config.get('SESSION_COOKIE_DOMAIN'),
+            app.config.get('SESSION_COOKIE_SECURE'))
+    _localhost_cookies(app)
+    try:
+        user, granted = _walk_signup(app, 'walker@example.com', monkeypatch)
+    finally:
+        (app.config['SESSION_COOKIE_DOMAIN'],
+         app.config['SESSION_COOKIE_SECURE']) = prev
+
+    assert user is not None, 'signup did not create an account'
+    # Attribution we can query later: cohort + UTMs on the row itself.
+    assert user['signup_cohort'] == 'partner_lindsay'
+    assert user['utm_campaign'] == 'lindsay'
+    assert user['utm_source'] == 'referral'
+    # 30 usual + her extra 30.
+    trial_ends = datetime.fromisoformat(user['trial_ends_at'])
+    days = (trial_ends - datetime.now()).days
+    assert 58 <= days <= 60, f'expected ~60 trial days, got {days}'
+    # And she was credited exactly once for this person.
+    assert granted.get('slug') == 'lindsay'
+    from database import Database
+    db = Database()
+    assert db.count_partner_rewards('lindsay', granted_only=True) == 1
+    assert partner_deals.pending_grant_count(db, 'lindsay') == 0
+
+
+def test_walk_still_attributes_when_only_the_cookie_survives(
+        app, monkeypatch):
+    """She may land, close the tab, and sign up days later. The cookie is
+    the only thing left, and it has to be enough."""
+    prev = (app.config.get('SESSION_COOKIE_DOMAIN'),
+            app.config.get('SESSION_COOKIE_SECURE'))
+    _localhost_cookies(app)
+    try:
+        user, granted = _walk_signup(
+            app, 'later@example.com', monkeypatch,
+            visit_link=False, cookie_only=True)
+    finally:
+        (app.config['SESSION_COOKIE_DOMAIN'],
+         app.config['SESSION_COOKIE_SECURE']) = prev
+
+    assert user is not None
+    assert user['signup_cohort'] == 'partner_lindsay'
+    assert granted.get('slug') == 'lindsay'
+
+
+def test_a_stranger_who_never_used_her_link_is_not_credited_to_her(
+        app, monkeypatch):
+    """The other half of tracking: her number must not count randoms."""
+    prev = (app.config.get('SESSION_COOKIE_DOMAIN'),
+            app.config.get('SESSION_COOKIE_SECURE'))
+    _localhost_cookies(app)
+    try:
+        user, granted = _walk_signup(
+            app, 'stranger@example.com', monkeypatch, visit_link=False)
+    finally:
+        (app.config['SESSION_COOKIE_DOMAIN'],
+         app.config['SESSION_COOKIE_SECURE']) = prev
+
+    assert user is not None
+    assert not (user['signup_cohort'] or '')
+    assert granted == {}
+    from database import Database
+    assert Database().count_partner_rewards('lindsay') == 0
+
+
+def test_admin_page_names_who_came_through_her_link(app, monkeypatch):
+    """Counts cannot answer "which customers are hers". This list can, and
+    it has to run against the real schema, not remembered column names."""
+    prev = (app.config.get('SESSION_COOKIE_DOMAIN'),
+            app.config.get('SESSION_COOKIE_SECURE'))
+    _localhost_cookies(app)
+    try:
+        _walk_signup(app, 'hers@example.com', monkeypatch)
+        _walk_signup(app, 'nobody@example.com', monkeypatch, visit_link=False)
+    finally:
+        (app.config['SESSION_COOKIE_DOMAIN'],
+         app.config['SESSION_COOKIE_SECURE']) = prev
+
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key')
+    rv = app.test_client().get('/admin/partner-link?key=test-admin-key&slug=lindsay')
+    assert rv.status_code == 200
+    body = rv.get_json()
+    emails = [s['email'] for s in body['signups']]
+    assert emails == ['hers@example.com']
+    assert body['signups'][0]['partner_credited'] is True
+    assert body['new_user_trial_days'] == 60
+    assert body['link'] == 'https://dailynest.io/r/lindsay'
+
+
+def test_admin_page_needs_the_key(app):
+    assert app.test_client().get(
+        '/admin/partner-link?slug=lindsay').status_code == 404
+
+
 def test_restore_from_cookie_does_not_overwrite_another_cohort():
     class _Req:
         cookies = {'dn_partner': 'lindsay'}
