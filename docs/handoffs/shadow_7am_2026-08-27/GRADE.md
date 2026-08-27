@@ -28,6 +28,8 @@ Do **not** treat every gone-vs-yesterday title as a reason to pause. These four 
 - **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day; Danielle Aaron — Packer+ after-school forms/fees. Same class. Claude KEEP for Ben and Blair. Fix is not overnight.
 - **Ramapo-shaped, still not a pause:** Ben — Summer camp season end Fri Sep 4. Same date as Alix's fabricated Ramapo last day.
 - **Dated Coming Up vanished (watch, not pause):** Danielle Aaron — Packer Fall Conference (Tue Sep 22) and Family FriYAYs (Fri Sep 25) were Later in yesterday's HTML. Tonight there is no Later section. Checker only folded two duplicate to-dos. Writer, not hide.
+- **First day of school row gone (watch, not pause):** Jenna — Munsey Park Elementary first day. Meal funds for that day are still in.
+- **Labor Day no-school KEPT:** Mark — "No school, Labor Day" is in. Fenway BBQ/pickleball is gone. Not Andrea's loss repeating.
 
 The loudest measured signal is **dates stripped**: 22 undates on those four families (Andrea 10, Betty 11, Meg 1, Alix 0), plus more on the Ashleys. Andrea's Spirit Week and Early Release now say Ongoing while the sentence underneath still names Monday / a pickup time.
 
@@ -725,3 +727,37 @@ A sibling already started Mark. We will not start a second.
 ### Gate-shaped
 
 Not a pass. Three hides, three undates. First day of school gone vs yesterday. Excerpts unmeasured.
+
+---
+
+## mark.anfang@gmail.com
+
+File: `letters/2026-08-27T072718_mark.anfang.html`
+Built: 3:20–3:27am ET.
+
+**Subject:** Today: Scarsdale High School PTA: New Student + 23 more
+**Kids:** Jay, Taylor. Mechanical: fails **2** (9th Grade Orientation twice; tackle football twice), warn **1**, rows **23**.
+
+### Checker logs (uid b00bb9b6)
+
+- brief `events=11 actions=22 conserved_actions=10`
+- findings=24 `{date_suspect: 11, duplicate: 5, adult: 4, marketing: 2, newsletter_prose: 1, wrong_kid: 1}` acting=24
+- applied `{undate: 11, hide: 7, fold: 5, relabel: 1}`
+- grade veto kept four mismatches on Jay (10th–12th orientation, library babies/PreK, MS 6th orientation, MS 7th/8th sports)
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read vs yesterday HTML (`d43fb7e8`)
+
+Graded from Resend **HTML**. Preheader names the 10th–12th PTA orientation, which is in Today — honest preview of a **wrong-grade** row on a 9th-grader.
+
+Not a pause. **9th Grade Orientation is Today** (was Tomorrow yesterday — correct). **No school, Labor Day is in.** First day of classes is folded under orientation, not gone.
+
+**Gone vs yesterday HTML:** Fenway Labor Day BBQ and pickleball signup; Clothes Corner volunteer. Hide=7. The published school-closure day stayed. That is the opposite of Andrea.
+
+**Wrong kid / wrong grade still in:** PTA New Student Orientation (10th–12th) pilled Jay. MS 6th-grade orientation pilled Jay.
+
+We started zrousou persist=false. Do not start a second.
+
+### Gate-shaped
+
+Not a pass. Eleven undates, seven hides. Labor Day no-school kept. Excerpts unmeasured.
