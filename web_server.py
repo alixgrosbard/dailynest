@@ -43637,6 +43637,29 @@ _KNOWN_FLAGS = (
     #     ON two clean weeks with no rise in wrong hides on
     #     /admin/oneshot-qa.
     ('CHECK_ROW_EVIDENCE', 'bool', None),
+    #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
+    #     / hide / fold) must carry a verbatim quote from that row's own
+    #     evidence, and code verifies the quote actually appears there
+    #     (normalized substring; row fields plus the source email when
+    #     the window is in hand) before the action runs. No quote or an
+    #     unfound quote = the finding downgrades to report-only and the
+    #     row stays exactly as written — the model's opinion alone stops
+    #     being enough to touch a row. Chained to CHECK_ROW_EVIDENCE.
+    #     SUNSET: retire with CHECK_ROW_EVIDENCE once ON two clean weeks
+    #     with the [check-quote] downgrade log showing only junk
+    #     findings withheld.
+    ('CHECK_QUOTE_VERIFY', 'bool', 'CHECK_ROW_EVIDENCE'),
+    #   CHECK_UNCERTAIN_CLASS — the rubric gains `uncertain`: a real-
+    #     looking row the evidence cannot place (not provably junk, not
+    #     provably this family's). Action `demote` marks the row and the
+    #     subject/preview pickers skip marked rows, so an unsure item
+    #     stays in the letter but never leads it. Default OFF = the
+    #     class is never offered, nothing marked, byte-identical; a
+    #     model volunteering the class while OFF is coerced to report-
+    #     only. SUNSET: retire (fold the class into the standing
+    #     rubric) once ON two clean weeks with no real kid item demoted
+    #     out of a headline it deserved.
+    ('CHECK_UNCERTAIN_CLASS', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.

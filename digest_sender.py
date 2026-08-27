@@ -1823,6 +1823,19 @@ def _subject_lead_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _subject_demoted(item) -> bool:
+    """CHECK_UNCERTAIN_CLASS (oneshot_digest): the second reader marked
+    this row `uncertain` — it stays in the body but never leads the
+    subject or preview. The marker is only ever written when that flag
+    is on, so its absence is the OFF state and no flag read is needed
+    here. Bucket copies are dict(row) shallow copies, so the marker
+    survives into every picker this guards."""
+    try:
+        return bool(isinstance(item, dict) and item.get('_check_uncertain'))
+    except Exception:
+        return False
+
+
 # SUBJECT_VOICE (2026-07-06). The "assistant voice" subject-line lever: instead
 # of the mechanical "Today: <title> + N more" lead, compose a hand-written
 # SENTENCE from a fixed template set (see subject_voice.py), filling slots ONLY
@@ -6773,6 +6786,8 @@ class DigestSender:
                 for kind, it in rendered:
                     if not isinstance(it, dict):
                         continue
+                    if _subject_demoted(it):
+                        continue
                     if kind == 'event':
                         _ev = {
                             'kind': 'event',
@@ -6812,6 +6827,8 @@ class DigestSender:
                 else:
                     _sc, _acts, _tw, _cu = self._v2_bucket_items(parsed_data)
                 for e in list(_tw or []) + list(_cu or []):
+                    if _subject_demoted(e):
+                        continue
                     _ev = {
                         'kind': 'event', 'text': e.get('title') or '',
                         'child_name': (e.get('child')
@@ -6822,6 +6839,8 @@ class DigestSender:
                     _ev.update(self._voice_closure_stamp(e))
                     out.append(_ev)
                 for a in list(_acts or []):
+                    if _subject_demoted(a):
+                        continue
                     _ac = {
                         'kind': 'action', 'text': a.get('task') or '',
                         'child_name': (a.get('child')
@@ -7077,12 +7096,23 @@ class DigestSender:
             this_week = [
                 it for kind, it in _rendered_ops
                 if kind == 'event' and isinstance(it, dict)
+                and not _subject_demoted(it)
             ]
             coming_up = []
             actions = [
                 it for kind, it in _rendered_ops
                 if kind == 'action' and isinstance(it, dict)
+                and not _subject_demoted(it)
             ]
+        else:
+            # Bucket path (no prior render): same rule — an uncertain-
+            # marked row may not lead the subject.
+            this_week = [e for e in (this_week or [])
+                         if not _subject_demoted(e)]
+            coming_up = [e for e in (coming_up or [])
+                         if not _subject_demoted(e)]
+            actions = [a for a in (actions or [])
+                       if not _subject_demoted(a)]
 
         _now = self._v2_now_local()
         today_str = _now.strftime('%Y-%m-%d')
