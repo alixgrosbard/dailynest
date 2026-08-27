@@ -3,13 +3,19 @@
 Copies only. `persist=False`. No send to the family. No customer-state
 writes. Live login tokens stripped before anything is committed.
 
-**When:** after the 2pm ET bounce (`/health` SHA `037903c7b67f`, both
-afternoon switches on).
+**When:** after the afternoon bounce. Live `/health` ended at SHA
+`1baeaf634661`. Both afternoon switches were on
+(`ROUNDUP_NOT_A_SOURCE`, `JUNK_FLOOR_BEATS_STORE`).
+
+The box bounced more than once:
+- Wave 1 HTML was written while live was `23f28a52`
+- Wave 2 HTML was written while live was `1baeaf63` (Frances/Andrea
+  first spawn died mid-run on that bounce; files here are the re-spawn)
 
 **How:** `GET /admin/oneshot-preview?memory=1&bg=1&days=2&user=EMAIL`
 on the live box. One or two at a time — this is the one web worker.
 HTML lands on `/admin/oneshot-shadows`. Grade that HTML, never the
-plain-text twin.
+plain-text twin. These never went to Resend.
 
 **Sanitize before git add:**
 
@@ -34,12 +40,12 @@ enough. Rotate `SECRET_KEY`.
 6. francesmfontaine@gmail.com
 7. andrea.mana2@gmail.com
 8. lcfreeman@gmail.com
-9. samanthasrappaport@gmail.com
-10. carraway.heather@gmail.com (still on 1.0; Nordstrom check)
+9. samanthasrappaport@gmail.com (failed — no Gmail tokens; keep the fail page)
+10. carraway.heather@gmail.com (still on 1.0; Nordstrom check — **not in the letter**)
 
-Also run `/admin/shadow-flag-ab` (checker extras off vs on, same
-brief, sends nothing). That is extra, not a substitute for the ten
-full letters.
+Checker A/B (`/admin/shadow-flag-ab`) was **not** run. The one web
+worker already 502'd this afternoon. Scorecard marks
+`rows_newly_acted` inconclusive. That is not a yes.
 
 This PR is for Claude to grade. Do not treat a preview as what the
-family got in Gmail.
+family got in Gmail. Do not merge this PR — results only.
