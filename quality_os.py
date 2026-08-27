@@ -392,10 +392,42 @@ def record_check_flags(db, user_id, user_email, flags):
         else:
             outcome = 'refused'
         extra = {'title': (flag.get('title') or '')[:120]}
+        if flag.get('quote_downgrade_reason'):
+            extra['quote_downgrade_reason'] = flag['quote_downgrade_reason']
         if record(db, user_id, user_email, cls, action, outcome,
                   extra=extra):
             n += 1
     return n
+
+
+def record_quote_verify_run(db, user_id, user_email, parsed):
+    """One ledger row per digest when the quote check actually ruled on
+    something: how many acting findings it trusted, how many it withheld,
+    and WHY it withheld them.
+
+    The split matters more than the total. A model that simply stops
+    emitting `quote` disarms every acting finding and looks exactly like
+    a clean day; only `downgraded_no_quote` tells those apart. Fail-open.
+    """
+    stats = (parsed or {}).get('_check_quote_stats')
+    if not isinstance(stats, dict):
+        return False
+    try:
+        acted = int(stats.get('acted') or 0)
+        no_quote = int(stats.get('no_quote') or 0)
+        not_found = int(stats.get('not_in_evidence') or 0)
+    except (TypeError, ValueError):
+        return False
+    if not (acted or no_quote or not_found):
+        return False
+    return record(
+        db, user_id, user_email, 'quote_verify', 'report', 'measured',
+        extra={
+            'acted': acted,
+            'downgraded': no_quote + not_found,
+            'downgraded_no_quote': no_quote,
+            'downgraded_not_in_evidence': not_found,
+        })
 
 
 def note_size_emergency(db, user_id, user_email, html_out, parsed,

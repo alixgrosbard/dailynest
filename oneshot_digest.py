@@ -4541,12 +4541,18 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "Empty flag list if clean.\n\n"
                 f"{json.dumps(payload)}"
             )
+        if quote_verify:
+            # Quotes ride back in every finding, so give the answer room
+            # — and scale it, because truncated JSON fails open to an
+            # empty flag list, which is a whole check silently no-oping.
+            # A 60-row first letter needs more than a flat 2048.
+            answer_tokens = max(2048, min(
+                8192, 1024 + 40 * (len(events) + len(actions))))
+        else:
+            answer_tokens = 1024
         resp = _messages_create(
             client, **_oneshot_create_kwargs(
-                model, prompt,
-                # Quotes ride back in every finding, so give the answer
-                # room; without quote-verify the budget is unchanged.
-                max_tokens=2048 if quote_verify else 1024),
+                model, prompt, max_tokens=answer_tokens),
         )
         _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
         data = _extract_json(_response_text(resp))
@@ -4569,6 +4575,11 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 hay.extend([src.get('subject'), src.get('body')])
             return hay
 
+        # Split by REASON. "the model sent no quote" and "the quote is not
+        # in the evidence" are different failures: the first, at scale, is
+        # a model that stopped emitting the field and thereby disarmed
+        # every acting finding — which looks exactly like a clean day.
+        quote_stats = {'acted': 0, 'no_quote': 0, 'not_in_evidence': 0}
         flags = []
         for item in (data.get('flag') or []):
             if not isinstance(item, dict):
@@ -4608,15 +4619,36 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                     # row: no quote, or a quote that does not appear in
                     # this row's own evidence, downgrades the finding to
                     # report-only. The row stays exactly as written.
-                    if not _quote_verified(quote, _quote_hay(flag)):
+                    if not quote:
+                        reason_code = 'no_quote'
+                        detail = 'the model returned no quote for it'
+                    elif not _quote_verified(quote, _quote_hay(flag)):
+                        reason_code = 'not_in_evidence'
+                        detail = f'quote={quote[:80]!r} is not in the row'
+                    else:
+                        reason_code = None
+                        quote_stats['acted'] += 1
+                    if reason_code:
+                        quote_stats[reason_code] += 1
                         print(f'[check-quote] uid={user_id} downgraded '
                               f'{flag["cls"]}/{flag["action"]} on '
-                              f'{title[:60]!r} — quote not found in row '
-                              f'evidence')
+                              f'{title[:60]!r} — reason={reason_code}: '
+                              f'{detail}')
                         flag['action'] = 'report'
                         flag['severity'] = 'report'
                         flag['quote_unverified'] = True
+                        flag['quote_downgrade_reason'] = reason_code
             flags.append(flag)
+        if quote_verify and any(quote_stats.values()):
+            # One per-run line, and one ledger row via `parsed`, so the
+            # sunset condition ("only junk findings withheld") is
+            # readable instead of inferred from scattered log lines.
+            parsed['_check_quote_stats'] = dict(quote_stats)
+            print(f'[check-quote] uid={user_id} run acted='
+                  f'{quote_stats["acted"]} downgraded='
+                  f'{quote_stats["no_quote"] + quote_stats["not_in_evidence"]}'
+                  f' (no_quote={quote_stats["no_quote"]} '
+                  f'not_in_evidence={quote_stats["not_in_evidence"]})')
         if rubric and flags:
             _counts = {}
             for f in flags:
@@ -6148,6 +6180,7 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         if hasattr(db, 'get_user'):
             user_email = ((db.get_user(user_id) or {}).get('email') or '')
         quality_os.record_check_flags(db, user_id, user_email, hide_flags)
+        quality_os.record_quote_verify_run(db, user_id, user_email, parsed)
     except Exception as e:
         print(f'[quality-os] persist ledger skipped (non-fatal): {e}')
     return parsed

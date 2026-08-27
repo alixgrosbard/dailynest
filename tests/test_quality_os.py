@@ -171,6 +171,42 @@ def test_record_check_flags_books_an_applied_demote_as_applied():
     assert detail['action'] == 'demote'
 
 
+def test_record_check_flags_carries_the_downgrade_reason():
+    db = MagicMock()
+    quality_os.record_check_flags(
+        db, 'u1', 'parent@example.com',
+        [{'cls': 'adult', 'action': 'report', 'title': 'Wine auction',
+          'quote_unverified': True,
+          'quote_downgrade_reason': 'no_quote'}])
+    detail = json.loads(db.log_quality_event.call_args.kwargs['detail'])
+    assert detail['quote_downgrade_reason'] == 'no_quote'
+
+
+def test_quote_verify_run_splits_acted_from_each_reason():
+    db = MagicMock()
+    ok = quality_os.record_quote_verify_run(
+        db, 'u1', 'parent@example.com',
+        {'_check_quote_stats': {'acted': 4, 'no_quote': 9,
+                                'not_in_evidence': 2}})
+    assert ok is True
+    detail = json.loads(db.log_quality_event.call_args.kwargs['detail'])
+    assert detail['acted'] == 4
+    assert detail['downgraded'] == 11
+    assert detail['downgraded_no_quote'] == 9
+    assert detail['downgraded_not_in_evidence'] == 2
+
+
+def test_quote_verify_run_is_silent_when_nothing_was_ruled_on():
+    db = MagicMock()
+    assert quality_os.record_quote_verify_run(
+        db, 'u1', 'p@example.com', {}) is False
+    assert quality_os.record_quote_verify_run(
+        db, 'u1', 'p@example.com',
+        {'_check_quote_stats': {'acted': 0, 'no_quote': 0,
+                                'not_in_evidence': 0}}) is False
+    db.log_quality_event.assert_not_called()
+
+
 def test_note_size_emergency_records_drop_decision():
     db = MagicMock()
     html = 'x' * 80090
