@@ -15,7 +15,7 @@ Naming: **letter ledger**. Unrelated to the existing `family_ledger`
 
 | Change | Effect |
 |---|---|
-| `ROUNDUP_NOT_A_SOURCE=1` | Another AI's daily brief of her own mailbox can no longer mint a date. Kills the class behind BOTH the fabricated "Ramapo last day Sep 4" (8/26) and the false "Lucie has Theme Day today" subject (8/27). |
+| `ROUNDUP_NOT_A_SOURCE` (state unconfirmed) | **CORRECTED 2026-08-27 18:50 UTC.** Overstated in the first draft. Cursor tested it (PR #184, draft, not merged) and found flipping it would NOT have stopped Theme Day: the undate logic only strips a date when the round-up email does not name the thing, and CC's brief explicitly named "Ramapo Camp Theme Day." Confirmed by diff: `roundup_source.py` has zero lines changed in today's ship, so this was true before today's deploy and remains true. It DOES cover the Sep 4 fabrication (round-up cited an unnamed thing). Theme Day itself is NOT fixed. Real fix still open: PR #183 "Hide the saved row when the letter hides it" (the store/hide split-brain), tested, not merged, not deployed. |
 | `JUNK_FLOOR_BEATS_STORE=1` | Junk that reached the saved list stops being immortal. Heather's Nordstrom "Nordy Club" to-do, pilled on a 5-year-old, dies tomorrow. |
 | `RETAIL_MARKETING_NEEDLES` | Nordstrom loyalty text now matches a needle at all (verified: nothing matched it before, so the flag alone would not have removed it). |
 | New `SECRET_KEY` | Old exposed see-email login links stop working. |
