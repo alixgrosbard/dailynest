@@ -53,9 +53,15 @@ might restore it or might drop the row entirely. Under the ledger, a
 missing date persists until repaired. So:
 
 - Ledger WITHOUT repair makes missing dates permanent. Cursor's catch.
-- Fixing dates first, alone, gets partly undone by nightly re-derivation.
-- **Therefore: build the repair lane and the date fix as ONE piece of
-  work.** They are not sequential; they are the same deliverable.
+- **CORRECTED 2026-08-27 (Cursor was right, Claude was wrong).** The first
+  draft said dates and repair were "one deliverable." That conflated the
+  FIX with the GUARANTEE IT STICKS. The date fix works on today's engine,
+  ships this week, and helps ~10 rows per letter immediately. Only *keeping*
+  it fixed needs the ledger's repair lane. Bundling them held football games
+  undated for extra weeks for no benefit.
+- **Therefore: dates ship NOW on today's engine (W0), independently. The
+  repair lane is built later, inside the ledger (W3), and its job is to stop
+  a fixed date from silently un-fixing itself.** Sequential, not fused.
 
 Today's two flags overlap the ledger too, in the good direction: a
 round-up can never enter the ledger, and a floor verdict becomes a

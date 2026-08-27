@@ -68,12 +68,25 @@ are untouched.
 ## Correction and confidence (added after the founder's "what if we lock in
 ## a mistake?" — the two defenses the first draft lacked)
 
-**Parent correction is the highest authority.** Hide and Dismiss both mean
-"go away"; neither means "this is wrong, here is the right answer." A parent
-edit is the ONE thing that may overwrite a FILLED field, it outranks the
-model permanently, and it is never re-litigated by a later op. `/fix-item`
-exists as an affordance today but is not durable, because a correction would
-be forgotten by morning anyway. Under the ledger it becomes load-bearing.
+**Parent correction outranks the model's inference — but not fresh primary
+mail.** Hide and Dismiss both mean "go away"; neither means "this is wrong,
+here is the right answer." A parent edit is the ONE thing that may overwrite
+a FILLED field on the model's say-so, and no later model op may undo it.
+`/fix-item` exists as an affordance today but is not durable, because a
+correction would be forgotten by morning anyway. Under the ledger it becomes
+load-bearing.
+
+**Precedence, exactly (Cursor 2026-08-27 — "your tap beats a guess, not a new
+letter from school"):**
+
+    parent correction  >  the model's inference
+    NEW primary mail   >  parent correction
+
+If the school emails a NEW date after she corrected one, the school wins:
+the row takes the new date and the letter must SAY it changed and that her
+earlier fix was superseded — a silent overwrite of a human's correction is
+its own betrayal. A repeat of the SAME fact she already corrected is not new
+mail and does not reopen it.
 
 **Not every row freezes — rows carry confidence.** HIGH (cited to a primary
 source, quote verified) freezes and is carried word-for-word. LOW (checker
