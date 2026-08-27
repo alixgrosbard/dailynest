@@ -26,7 +26,7 @@ Claude does **not** have yesterday's Resend HTML. Their last-five notes check wh
 2. **“Setup steps” burying the important thing.** Three families got a to-do titled literally “Setup steps.” On zrousou, unpaid urgent care + missing immunization hide under those two words. Same letter subject **“Your day's clear”** over an unpaid medical bill: `digest_sender.py` only suppresses that line for a to-do **dated today**; hers are all undated.
 3. **Dates dropping off the nearest things.** Mark: football Games 1 and 2 undated, Games 6 and 7 (seven weeks out) have exact dates. Medical imaging has a time (10:45 am) and no day. Subject leads on a 10th–12th grade orientation pinned to a 9th grader whose own description says Class of 2030; a library challenge asserts “Grades 2–5 (Jay's eligible age band)” about the same 9th grader.
 
-Cherry-picks onto this PR now that previews are done (still do **not** deploy): grader stub `67c79064` (a failed build must not grade as clean) and thread-local A/B `62f78638`. Not the junk-floor switch. Not fail-closed alerts (an env save restarts the box).
+Cherry-picks **on this PR** (still do **not** deploy): grader stub `67c79064` (a failed build must not grade as clean — Silnicki's 200-byte stub now fails) and thread-local A/B `62f78638` (the A/B no longer writes `os.environ`). Markup-in-title check stays on Claude's branch. Not the junk-floor switch. Not fail-closed alerts (an env save restarts the box).
 
 ## How to read "missing" rows
 
