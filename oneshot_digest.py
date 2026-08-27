@@ -2806,6 +2806,51 @@ def check_rubric_enabled():
         '1', 'true', 'yes', 'on')
 
 
+def check_row_evidence_enabled():
+    """CHECK_ROW_EVIDENCE (default OFF). The rubric check payload also
+    carries each row's own description and the sender's verbatim
+    source_subject, so wrong_kid / adult / marketing / date_suspect are
+    judged against the sender's words instead of the cleaned title
+    alone. The Ashley class: 'Volunteer at Field Day' reads kid-adjacent
+    as a title; the subject 'Adult volunteers needed' settles it. OFF =
+    byte-identical payload and prompt. Read at call time. SUNSET: retire
+    (make the evidence unconditional, delete the flag) once ON two clean
+    weeks with no rise in wrong hides on /admin/oneshot-qa."""
+    return (os.environ.get('CHECK_ROW_EVIDENCE') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def check_quote_verify_enabled():
+    """CHECK_QUOTE_VERIFY (default OFF, chained to CHECK_ROW_EVIDENCE).
+    Every acting finding (relabel/undate/hide/fold) must include a
+    verbatim quote from the row's own evidence, and code verifies the
+    quote actually appears there before the action runs. An unverifiable
+    quote downgrades the finding to report-only — the model's opinion
+    alone stops being enough to touch a row. Conservative by design:
+    when in doubt the row stays exactly as written. Read at call time.
+    SUNSET: retire with CHECK_ROW_EVIDENCE (make both unconditional)
+    once ON two clean weeks with the downgrade log showing only junk
+    findings withheld."""
+    if not check_row_evidence_enabled():
+        return False
+    return (os.environ.get('CHECK_QUOTE_VERIFY') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+def check_uncertain_class_enabled():
+    """CHECK_UNCERTAIN_CLASS (default OFF). The rubric gains an
+    `uncertain` class: a real-looking row the evidence cannot place —
+    not provably junk, not provably this family's. The row STAYS in the
+    letter (action `demote` only marks it), and the subject/preview
+    pickers skip marked rows, so an unsure item can never lead the
+    letter. OFF = the class is never offered and nothing is marked,
+    byte-identical. Read at call time. SUNSET: retire (fold the class
+    into the standing rubric) once ON two clean weeks with no real
+    kid item demoted out of a headline it deserved."""
+    return (os.environ.get('CHECK_UNCERTAIN_CLASS') or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def model_check_enabled():
     """Same-vendor look over the briefing. Off when 2.0 talks to Grok:
     Grok does not grade Grok (that hid real kid rows). Deterministic
@@ -2984,6 +3029,8 @@ CHECK_ACTIONS = {
     'dismissed_returning': 'hide',
     'sensitive_detail': 'report',  # keep the appointment; do not rewrite
     'systemic': 'report',          # whole briefing looks off — send, log
+    'uncertain': 'demote',         # CHECK_UNCERTAIN_CLASS: row stays in
+                                   # the letter, never leads the subject
 }
 # Severity ladder the send-hold gate reads. 'severe' is the only verdict
 # that must not reach a customer without a human. 'report' is not severe:
@@ -2991,12 +3038,15 @@ CHECK_ACTIONS = {
 CHECK_SEVERITY = {
     'hold': 'severe', 'relabel': 'fixable', 'fold': 'fixable',
     'undate': 'fixable', 'hide': 'fixable', 'report': 'report',
+    # demote keeps the row and only steers the subject pickers away from
+    # it — the letter is fine to send, so it never trips the hold gate.
+    'demote': 'report',
 }
 # What Grok is allowed to do to its own letter. Relabel / undate keep
 # the row. Fold hides only the extra copy of a duplicate (survivor
 # stays, Hidden footer is recoverable). Hide/hold are the original
 # Grok-grades-Grok failure mode and stay report-only.
-CHECK_SAFE_ACTIONS = frozenset({'relabel', 'undate', 'fold'})
+CHECK_SAFE_ACTIONS = frozenset({'relabel', 'undate', 'fold', 'demote'})
 
 
 def grok_safe_flags(flags):
@@ -4289,8 +4339,138 @@ def cross_shape_twin_findings(parsed):
     return findings
 
 
+_EXCERPT_CHARS = 280
+# At most this many rows get a body excerpt per check call. 40 covers
+# every normal letter; a fat uncapped first letter degrades gracefully
+# to description/subject-only rows instead of a 12k-token check prompt.
+_EVIDENCE_ROW_CAP = 40
+# Floor on the NORMALIZED quote. 5 admits the decisive short proofs
+# ("pre k", "grade 5", "monday"); the digit clause admits "gr 5"-shaped
+# date/grade fragments at 3-4 chars. Anything shorter matches almost
+# any text by accident and proves nothing. The floor is anti-accident,
+# not anti-adversary — whether a present quote is RELEVANT stays the
+# model's job, audited through the split [check-quote] log.
+_QUOTE_MIN_CHARS = 5
+_QUOTE_MIN_WITH_DIGIT = 3
+
+# One predicate, imported by name (measurement-parity rule — same idiom
+# as database_pg importing _dedup_scope_asymmetry_blocks): "is this
+# email a machine round-up" has exactly one definition, in
+# roundup_source. A round-up body must never become a row's evidence —
+# quoting a robot summary to justify touching a row is the laundering
+# the round-up guard exists to stop. This exclusion is deliberately
+# independent of ROUNDUP_NOT_A_SOURCE (which governs undating): it only
+# ever makes the checker MORE conservative. Fail-open to "not a
+# round-up" if the module is unavailable.
+try:
+    from roundup_source import is_roundup as _roundup_predicate
+except Exception:
+    _roundup_predicate = None
+
+
+def _is_roundup_email(email):
+    try:
+        if _roundup_predicate is None:
+            return False
+        return bool(_roundup_predicate(email))
+    except Exception:
+        return False
+
+
+def _evidence_excerpt(body, title):
+    """A bounded slice of the source email body, centered on the first
+    distinctive title word when one appears there, else the head. Pure
+    and never raises — an excerpt is a favor to the checker, not a
+    requirement of the send."""
+    text = re.sub(r'\s+', ' ', str(body or '')).strip()
+    if not text:
+        return ''
+    low = text.lower()
+    for tok in re.findall(r"[a-z0-9']+", str(title or '').lower()):
+        if len(tok) < 4:
+            continue
+        at = low.find(tok)
+        if at >= 0:
+            start = max(0, at - _EXCERPT_CHARS // 2)
+            return text[start:start + _EXCERPT_CHARS]
+    return text[:_EXCERPT_CHARS]
+
+
+def _norm_quote_text(text):
+    """Casefolded, whitespace-collapsed, punctuation-light form used for
+    the does-this-quote-actually-appear test. Quotes survive smart
+    quotes, linebreaks, and case drift; they do not survive paraphrase —
+    that is the point."""
+    t = str(text or '').lower()
+    t = re.sub(r"[^a-z0-9$%]+", ' ', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
+
+def _norm_subject(text):
+    return re.sub(r'\s+', ' ', str(text or '')).strip().lower()
+
+
+def _source_email_for(raw_row, email_list):
+    """The email this row came from, or None — resolved by index HINT
+    plus subject PROOF, never by index alone.
+
+    source_email_num is NOT a global index on every path: the chunked
+    May-1 first letter and the school lookback both number emails within
+    their own slice, and nothing renumbers on merge — index-only
+    resolution handed a real school row an unrelated adults-only email
+    as its evidence (Cursor review, 2026-08-27). So the numbered email
+    counts only when its subject matches the row's own source_subject;
+    otherwise a UNIQUE exact-subject match across the window is
+    accepted; otherwise None. No excerpt beats wrong-email evidence,
+    and this holds for any future producer without that producer having
+    to remember anything. Coerces string numbers (the model returns
+    '1' often enough that isinstance(int) silently dropped evidence)."""
+    raw_row = raw_row or {}
+    if not email_list:
+        return None
+    want = _norm_subject(raw_row.get('source_subject'))
+    if not want:
+        # Without the row's own subject there is nothing to verify the
+        # index against, and an unverified index is the exact bug.
+        return None
+    try:
+        num = int(raw_row.get('source_email_num'))
+    except (TypeError, ValueError):
+        num = None
+    if num is not None and 1 <= num <= len(email_list):
+        cand = email_list[num - 1] or {}
+        have = _norm_subject(cand.get('subject'))
+        # The index already narrows to one candidate, so containment
+        # (≥12 chars, for a model-truncated subject) is proof enough.
+        if have == want or (min(len(have), len(want)) >= 12
+                            and (want in have or have in want)):
+            return cand
+    # No trusted index: only an exact, UNIQUE subject match will do.
+    matches = [em for em in email_list
+               if isinstance(em, dict)
+               and _norm_subject(em.get('subject')) == want]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def _quote_verified(quote, hay_parts):
+    """True when the finding's quote appears verbatim (normalized) in
+    any of the row's own evidence texts."""
+    q = _norm_quote_text(quote)
+    floor = (_QUOTE_MIN_WITH_DIGIT if any(c.isdigit() for c in q)
+             else _QUOTE_MIN_CHARS)
+    if len(q) < floor:
+        return False
+    for part in hay_parts:
+        if part and q in _norm_quote_text(part):
+            return True
+    return False
+
+
 def run_check(parsed, children, today_iso, client, model, user_id=None,
-              caller='oneshot_digest.check', force_rubric=False):
+              caller='oneshot_digest.check', force_rubric=False,
+              emails=None):
     """Cheap second call over the whole briefing. Fail-open (empty flag
     list) if the call fails — the brief already exists.
 
@@ -4300,6 +4480,9 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
     title matching alone silently misses paraphrased or repeated titles.
     `force_rubric=True` (Grok safe-act path) uses named classes even when
     CHECK_RUBRIC_ENABLED is off — a classless finding is a hide.
+    `emails` is the gathered window the writer read; with
+    CHECK_ROW_EVIDENCE on it lets each payload row carry a bounded
+    excerpt of its own source email (resolved via source_email_num).
     """
     rubric = bool(force_rubric) or check_rubric_enabled()
     try:
@@ -4315,6 +4498,47 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                               'deadline': a.get('deadline')}
                              for i, a in enumerate(actions)],
         }
+        evidence = rubric and check_row_evidence_enabled()
+        quote_verify = evidence and check_quote_verify_enabled()
+        uncertain_on = rubric and check_uncertain_class_enabled()
+        email_list = list(emails or [])
+        if evidence:
+            # The row's own words, not more model output: description is
+            # the detail line the parent will read, source_subject is the
+            # sender's subject verbatim (writer schema carries both), and
+            # source_excerpt is a bounded slice of the email the row came
+            # from — resolved by _source_email_for (subject-proof, never
+            # index alone), run through the SAME trim_body hygiene the
+            # writer got (so a quoted reply tail or base64 blob the
+            # writer was deliberately never shown cannot become the
+            # checker's evidence), and never attached from a machine
+            # round-up (a robot summary is not the sender's words).
+            # Capped per run so a fat first letter cannot balloon the
+            # check call.
+            enriched = 0
+            for raws, rows in ((events, payload['events']),
+                               (actions, payload['action_items'])):
+                for raw, row in zip(raws, rows):
+                    desc = (str(raw.get('description') or '')).strip()
+                    subj = (str(raw.get('source_subject') or '')).strip()
+                    if desc:
+                        row['description'] = desc[:200]
+                    if subj:
+                        row['source_subject'] = subj[:140]
+                    if enriched >= _EVIDENCE_ROW_CAP:
+                        continue
+                    src = _source_email_for(raw, email_list)
+                    if src is not None and not _is_roundup_email(src):
+                        excerpt = _evidence_excerpt(
+                            trim_body(src.get('body') or ''),
+                            raw.get('title') or raw.get('task'))
+                        if excerpt:
+                            row['source_excerpt'] = excerpt
+                            enriched += 1
+            if enriched >= _EVIDENCE_ROW_CAP:
+                print(f'[check-evidence] uid={user_id} excerpt cap '
+                      f'{_EVIDENCE_ROW_CAP} reached — later rows carry '
+                      f'description/subject only')
         if not rubric:
             payload['events'] = [
                 {k: v for k, v in e.items() if k != 'idx'}
@@ -4359,11 +4583,33 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 "one bad row. A real school form, picnic, or class that "
                 "wears the wrong camp's name is still that form — do not "
                 "hide it.\n"
-                "Return STRICT JSON, nothing else:\n"
-                '{"flag": [{"kind": "event"|"action", "idx": int, '
-                '"title": str, "cls": str, "reason": str, '
-                '"keep": str|null}]}\n'
-                "Empty flag list if clean.\n\n"
+                + ("Each row's `source_subject` is the sender's own "
+                   "subject line, verbatim, and `description` is the "
+                   "detail text the parent will read. When they "
+                   "contradict the title, trust them — a cleaned title "
+                   "can read kid-related while the sender's own words "
+                   "show an adult ask, a promotion, or a different "
+                   "kid.\n" if evidence else "")
+                + ("Exception to the unsure rule: a real-looking row "
+                   "whose kid connection the evidence cannot settle "
+                   "either way is class `uncertain` — it stays in the "
+                   "letter and only loses top billing. A row that is "
+                   "plainly fine is still not a finding.\n"
+                   if uncertain_on else "")
+                + ("Every finding must include `quote`: exact words "
+                   "copied from that row's own payload fields (title, "
+                   "description, source_subject, source_excerpt) that "
+                   "prove the finding. A finding whose quote does not "
+                   "appear verbatim in that row's evidence is "
+                   "ignored.\n" if quote_verify else "")
+                + "Return STRICT JSON, nothing else:\n"
+                + ('{"flag": [{"kind": "event"|"action", "idx": int, '
+                   '"title": str, "cls": str, "reason": str, '
+                   '"quote": str, "keep": str|null}]}\n' if quote_verify
+                   else '{"flag": [{"kind": "event"|"action", "idx": int, '
+                   '"title": str, "cls": str, "reason": str, '
+                   '"keep": str|null}]}\n')
+                + "Empty flag list if clean.\n\n"
                 f"{json.dumps(payload)}"
             )
         else:
@@ -4381,10 +4627,34 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 f"{json.dumps(payload)}"
             )
         resp = _messages_create(
-            client, **_oneshot_create_kwargs(model, prompt, max_tokens=1024),
+            client, **_oneshot_create_kwargs(
+                model, prompt,
+                # Quotes ride back in every finding, so give the answer
+                # room (a truncated JSON fails open to flags=[], the
+                # whole check silently no-ops); without quote-verify the
+                # budget is unchanged.
+                max_tokens=4096 if quote_verify else 1024),
         )
         _log_oneshot_call(resp, caller or 'oneshot_digest.check', model, user_id)
         data = _extract_json(_response_text(resp))
+
+        def _quote_hay(flag):
+            """The verification universe is EXACTLY what the checker was
+            shown: the payload row's own fields, truncations, excerpt
+            and all. Nothing wider — verifying against the raw email let
+            a quote from text the checker never saw (a quoted reply
+            tail, the wrong email, a round-up body) count as proof."""
+            kind = flag.get('kind')
+            idx = flag.get('idx')
+            rows = payload['events'] if kind == 'event' else (
+                payload['action_items'] if kind == 'action' else [])
+            if not (isinstance(idx, int) and 0 <= idx < len(rows)):
+                return []
+            row = rows[idx]
+            return [row.get('title'), row.get('task'),
+                    row.get('description'), row.get('source_subject'),
+                    row.get('source_excerpt')]
+
         flags = []
         for item in (data.get('flag') or []):
             if not isinstance(item, dict):
@@ -4402,6 +4672,15 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 # Unknown -> relabel-free, report-only: it is recorded and
                 # counted, and changes nothing.
                 action = CHECK_ACTIONS.get(cls, 'report')
+                if cls == 'uncertain' and not uncertain_on:
+                    # The class was never offered; a model volunteering
+                    # it anyway must not mark rows while the flag is off.
+                    # Neutralise the ACTION only and keep the model's
+                    # class — byte-identical to pre-flag main (which
+                    # resolved the unrecognised class to report), and
+                    # the ledger honestly records the model reached for
+                    # it, which is signal worth having at flip time.
+                    action = 'report'
                 flag.update({
                     'cls': cls or 'unknown',
                     'action': action,
@@ -4411,7 +4690,49 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                             if isinstance(item.get('idx'), int) else None),
                     'keep': (str(item.get('keep') or '')).strip() or None,
                 })
+                quote = (str(item.get('quote') or '')).strip()
+                # Stamp the quote only under quote-verify: pre-flag main
+                # never carried this key, and a volunteered quote with
+                # the flag off must leave the flag dict byte-identical.
+                if quote_verify and quote:
+                    flag['quote'] = quote
+                if quote_verify and flag['action'] in (
+                        'relabel', 'undate', 'hide', 'fold'):
+                    # The model's opinion alone is not enough to touch a
+                    # row: no quote, or a quote that does not appear in
+                    # this row's own evidence, downgrades the finding to
+                    # report-only. The row stays exactly as written. The
+                    # two failures are logged apart on purpose: a model
+                    # that stops emitting `quote` at all would disable
+                    # every acting finding, and that must never read
+                    # like a clean day.
+                    if not quote:
+                        why = 'missing'
+                    elif not _quote_verified(quote, _quote_hay(flag)):
+                        why = 'unfound'
+                    else:
+                        why = None
+                    if why:
+                        print(f'[check-quote] uid={user_id} downgraded '
+                              f'{flag["cls"]}/{flag["action"]} on '
+                              f'{title[:60]!r} — quote {why}'
+                              + (f' ({quote[:80]!r})' if quote else ''))
+                        flag['action'] = 'report'
+                        flag['severity'] = 'report'
+                        flag['quote_unverified'] = why
             flags.append(flag)
+        if quote_verify:
+            _acted = sum(1 for f in flags
+                         if f.get('action') in ('relabel', 'undate',
+                                                'hide', 'fold'))
+            _miss = sum(1 for f in flags
+                        if f.get('quote_unverified') == 'missing')
+            _unf = sum(1 for f in flags
+                       if f.get('quote_unverified') == 'unfound')
+            if flags:
+                print(f'[check-quote] uid={user_id} acted={_acted} '
+                      f'downgraded_missing={_miss} '
+                      f'downgraded_unfound={_unf}')
         if rubric and flags:
             _counts = {}
             for f in flags:
@@ -4527,12 +4848,30 @@ def apply_check_actions(parsed, flags):
 
     for flag in flags:
         action = (flag or {}).get('action')
-        if action not in ('relabel', 'undate', 'hide', 'fold'):
+        if action not in ('relabel', 'undate', 'hide', 'fold', 'demote'):
             continue
         row = _row(flag)
         if row is None:
             continue
-        if action == 'relabel':
+        if action == 'demote':
+            # CHECK_UNCERTAIN_CLASS: the row stays exactly as written —
+            # this marker only steers the subject/preview pickers away
+            # from it, so an unplaceable row can never lead the letter.
+            # Idx-resolved rows ONLY: _row's title fallback could mark a
+            # same-title sibling, and demoting the wrong row of a twin
+            # pair is a wrong headline, not a harmless miss.
+            idx, kind = flag.get('idx'), (flag.get('kind') or '')
+            seq = events if kind == 'event' else (
+                actions if kind == 'action' else None)
+            if seq is None or not (isinstance(idx, int)
+                                   and 0 <= idx < len(seq)
+                                   and seq[idx] is row):
+                print('[check-rubric] demote skipped — needs an '
+                      'idx-resolved row')
+                continue
+            row['_check_uncertain'] = flag.get('reason') or 'uncertain'
+            flag['_resolved'] = True
+        elif action == 'relabel':
             # Blank, never guess a replacement. A wrong pill becomes no
             # pill; the row itself always survives.
             row['child'] = ''
@@ -6196,7 +6535,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed, children, today_iso, check_client, check_model,
                     user_id=user_id,
                     caller=f'{caller_prefix}.check_claude',
-                    force_rubric=True)
+                    force_rubric=True, emails=emails)
                 used_claude_check = True
                 parsed['_check_vendor'] = check_vendor_label()
                 if hide_flags:
@@ -6218,7 +6557,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 and model_check_enabled() and not want_claude:
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
-                caller=f'{caller_prefix}.check')
+                caller=f'{caller_prefix}.check', emails=emails)
         elif check and not used_claude_check and not model_check_enabled():
             _safe = check_safe_act_enabled()
             _report = check_report_only_enabled()
@@ -6235,7 +6574,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         parsed, children, today_iso, client, model,
                         user_id=user_id,
                         caller=f'{caller_prefix}.check_grok',
-                        force_rubric=_acting)
+                        force_rubric=_acting, emails=emails)
                     parsed['_check_report_only'] = findings
                     if _acting:
                         hide_flags = grok_safe_flags(findings)
