@@ -121,6 +121,21 @@ def test_subject_lead_does_not_lead_with_a_demoted_row_bucket_path():
     assert 'Wine Auction' not in subject
 
 
+def test_subject_lead_does_not_lead_with_a_demoted_coming_up_row():
+    """Coming Up feeds the lead candidates too, and the lead is soonest-
+    first, so the bucket path needs its own filter there. Here the
+    demoted row is the SOONER of the two."""
+    s = _sender()
+    s._v2_rendered_op_items = None
+    s._v2_last_buckets = (
+        [], [], [],
+        [dict(DEMOTED_EVENT, date='2026-09-05'),
+         dict(CERTAIN_EVENT, date='2026-09-20')])
+    subject = s._v2_subject_lead({})
+    assert 'Picture day' in subject
+    assert 'Wine Auction' not in subject
+
+
 def test_subject_lead_still_names_a_demoted_rows_certain_sibling_only():
     """A demoted row is the ONLY event: the subject must fall back to the
     empty-day voice rather than name it."""

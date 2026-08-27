@@ -199,6 +199,16 @@ def test_correctly_numbered_row_still_gets_its_own_excerpt(monkeypatch):
     assert 'Arrival is 8:15' in row['source_excerpt']
 
 
+def test_a_string_typed_number_still_gets_its_evidence(monkeypatch):
+    """The writer sometimes returns `"3"`. The established consumer
+    coerces with `int()`; an `isinstance(num, int)` gate here would have
+    silently skipped the evidence for those rows instead."""
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    _flags, client = _run(_school_row('3'), emails=WINDOW)
+    row = _payload(client.prompts[0])['events'][0]
+    assert 'Arrival is 8:15' in row['source_excerpt']
+
+
 def test_offset_helper_leaves_unreadable_numbers_alone():
     parsed = {'events': [{'source_email_num': None},
                          {'source_email_num': 'abc'},

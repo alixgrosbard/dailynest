@@ -132,6 +132,37 @@ def test_the_reason_reaches_the_ledger(_quote_on):
     assert seen[0]['quote_downgrade_reason'] == 'no_quote'
 
 
+def test_persist_writes_the_quote_verify_row(monkeypatch):
+    """The ledger row has to be WIRED, not merely writable. Nothing else
+    calls `record_quote_verify_run`, so if `persist_parsed` stops doing
+    it the counter exists and is never written."""
+    db = MagicMock()
+    db.get_user.return_value = {'email': 'p@x.com'}
+    parsed = {'summary': '', 'events': [], 'action_items': [],
+              '_check_quote_stats': {'acted': 2, 'no_quote': 3,
+                                     'not_in_evidence': 1}}
+    oneshot_digest.persist_parsed(
+        db, 'u1', parsed, 'https://dailynest.io', hide_flags=[])
+    rows = [json.loads(c.kwargs['detail'])
+            for c in db.log_quality_event.call_args_list]
+    quote_rows = [r for r in rows if r.get('class') == 'quote_verify']
+    assert len(quote_rows) == 1
+    assert quote_rows[0]['acted'] == 2
+    assert quote_rows[0]['downgraded_no_quote'] == 3
+    assert quote_rows[0]['downgraded_not_in_evidence'] == 1
+
+
+def test_persist_is_silent_on_a_digest_the_quote_check_did_not_rule_on():
+    db = MagicMock()
+    db.get_user.return_value = {'email': 'p@x.com'}
+    oneshot_digest.persist_parsed(
+        db, 'u1', {'summary': '', 'events': [], 'action_items': []},
+        'https://dailynest.io', hide_flags=[])
+    rows = [json.loads(c.kwargs['detail'])
+            for c in db.log_quality_event.call_args_list]
+    assert not [r for r in rows if r.get('class') == 'quote_verify']
+
+
 def test_no_run_stats_when_the_quote_check_is_off(monkeypatch):
     monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
     parsed = _row()
