@@ -43671,6 +43671,22 @@ _KNOWN_FLAGS = (
     #     rubric) once ON two clean weeks with no real kid item demoted
     #     out of a headline it deserved.
     ('CHECK_UNCERTAIN_CLASS', 'bool', None),
+    # WRONG-HIDE AUDIT (2026-08-27). The first instrument that measures
+    # what we MISS rather than what is wrong in the letter. In this
+    # system a miss is almost always a HIDE, so it samples the Left-out
+    # pile across CONSENTING accounts (weekly_number.CONSENTED_ACCOUNTS,
+    # imported by name; WRONG_HIDE_AUDIT_ACCOUNTS may only narrow) and
+    # asks a model that did not write the letter whether each hidden row
+    # was genuinely that family's kid content. Reports one number, the
+    # wrong-hide rate, plus the examples behind it. NEVER ACTS: it
+    # cannot unhide, edit or send anything — un-hiding is a
+    # customer-visible change and belongs to a human. Measures RECORDED
+    # hides only; a row the writer never minted leaves no trace, so the
+    # number is a FLOOR on our miss rate, never the whole of it, and the
+    # report says so. SUNSET: a standing instrument, not a rollout flag
+    # — it retires only if the wrong-hide rate is driven to ~0 and stays
+    # there; otherwise keep as the never-run kill switch.
+    ('WRONG_HIDE_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.
