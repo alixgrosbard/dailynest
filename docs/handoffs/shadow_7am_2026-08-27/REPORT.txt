@@ -5,9 +5,9 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso
-In flight: ashleywdeitch (started 05:38:53Z)
-Not started: allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch
+In flight: allison.hamilton33
+Not started: bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
 
@@ -48,6 +48,14 @@ ashleykrusso
   treatment changed: undate 5, hide 3, fold 5; PBIS Store Charley Jo→Jace
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 5, hide 3, fold 5  acting=22
+
+ashleywdeitch
+  newly disappear vs yesterday HTML: Dribbl camp register; Eden/Rayah birthday
+  stop removing: PlacePartner adult volunteer still first Today row
+  treatment changed: undate 14, fold 11, hide 1, relabel 1
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 14, fold 11, hide 1, relabel 1  acting=37
+  note: Oliver Metro United last day KEPT
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown

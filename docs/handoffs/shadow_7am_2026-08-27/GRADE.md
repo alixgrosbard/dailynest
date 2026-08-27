@@ -250,3 +250,32 @@ Not paused. Old Orchard PBIS Store is pilled **Jace**; the other Old Orchard row
 ### Gate-shaped
 
 Not a pass. Excerpts unmeasured. Conserve is fighting marketing hides.
+
+---
+
+## ashleywdeitch@gmail.com
+
+File: `letters/2026-08-27T054718_ashleywdeitch.html`
+Built: 1:38–1:47am ET.
+
+**Subject:** Today: PlacePartner Opportunity: Island Vibes + 26 more
+**Kids:** Cody, Oliver, Teddy. Mechanical: **0 fails**, rows **26**.
+
+### Checker logs (uid 0ddd62f8)
+
+- findings=37 `{date_suspect: 14, duplicate: 11, stale: 2, marketing: 3, dismissed_returning: 4, newsletter_prose: 1, adult: 1, wrong_kid: 1}` acting=37
+- applied `{undate: 14, fold: 11, hide: 1, relabel: 1}`
+- hide skipped store floor ×10
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read
+
+Not paused. **Oliver's Metro United Academy last day is still in.** That is the opposite of Alix/Meg losing a camp last day.
+
+**Still in, shouldn't be a kid to-do:** PlacePartner volunteer shift is the first Today row (adult park stewardship). Checker marked adult:1; store floor kept it. Same class as Alix's dunk tank.
+
+**Missing vs yesterday HTML** (`9d1bdd0c`, no Left-out): Register Oliver for Dribbl End of Summer Camp; Eden and Rayah birthday party. Hide=1 so at most one of those is a checker hide.
+
+### Gate-shaped
+
+Not a pass. 14 undates. Adult volunteer still leading the letter.
