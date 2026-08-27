@@ -701,21 +701,26 @@ Built: 3:10–3:19am ET.
 
 ### Checker logs (uid d994067e)
 
+- brief `events=8 actions=25 conserved_actions=6`
 - findings=10 `{date_suspect: 3, marketing: 3, newsletter_prose: 2, duplicate: 1, wrong_kid: 1}` acting=10
 - applied `{undate: 3, hide: 3, fold: 1, relabel: 1}`
 - hide skipped store floor ×2
 - `[audience-fit]` blanked Della/Graham on Girl Scouts and CYO gendered titles (HTML still shows Della on CYO Girls — persist=false)
 - No `[check-evidence]` cap. Excerpt **unmeasured**.
 
-### Parent read vs yesterday stored HTML
+### Parent read vs yesterday HTML (`00f41108`)
 
-Not a pause. **Rally & Pep last day and Hoops Week 9 end are in** (Ongoing). Youth T&F is Today.
+Graded from Resend **HTML**, not last-digest, not plain text. Preheader names tonight's Youth T&F, which is actually in Today.
 
-**Stale Today?** Yesterday's Wednesday letter also said "tonight's Youth T&F." Thursday still says tonight. Recurring or leftover — watch.
+Not a pause. **Rally & Pep last day and Hoops Week 9 end are in.** Youth T&F is Today.
 
-**Gone vs yesterday:** Munsey Park Elementary first day of school; Vibe Coding Venture Lab last day; Field Hockey season start; Field Hockey PlayDay; remaining theCoderSchool weeks. Hide=3. First-day-of-school missing from Coming Up is the loud one. Meal funds for Sep 1 are still in.
+**Stale Today?** Yesterday's Wednesday letter also said "tonight's Youth T&F." Thursday still says tonight. Recurring Thursday sessions look right; still a watch.
+
+**Gone vs yesterday HTML:** Munsey Park Elementary first day of school; Vibe Coding Venture Lab last day (as a row); Field Hockey season start; Field Hockey PlayDay; remaining theCoderSchool weeks. Hide=3. First-day-of-school missing from Coming Up is the loud one — same *shape* as Andrea's Labor Day (childcare planning), not proven the same class. Meal funds for the first day are still in.
 
 **Still in:** CYO Girls Basketball (Della), Girl Scouts first meeting, Spike Set volleyball, Yellow Jackets uniform.
+
+A sibling already started Mark. We will not start a second.
 
 ### Gate-shaped
 
