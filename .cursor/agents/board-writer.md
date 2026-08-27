@@ -36,12 +36,18 @@ Use Notion `search` on that data source, then `create-pages` or `update-page`. F
 
 Create before code if none exists.
 
-| When | Column | Status | Please do | Where it is |
-|---|---|---|---|---|
-| Start of work | `In progress` | `In progress` | `Build it` (or what she asked) | `Not merged — not tested` |
-| PR exists, not merged | stay `In progress` or `Merge please` | `In progress` | `Merge it` if ready | `Not merged — tested` once tested, else `Not merged — not tested` |
-| On `main`, not on the site | `Ship please` | `In progress` | `Ship it` | `Merged — waiting to ship` |
-| Live (`/health` SHA matches the commit) | `Done` | `Done` | `Nothing yet` | `On the site` |
+**There is no `Please do` property.** The ask-verb lives in `Column`. Verified against the data source 2026-08-27, after a session wasted a write on the old field name.
+
+| When | Column | Status | Where it is |
+|---|---|---|---|
+| Start of work | `In progress` | `In progress` | `Not merged — not tested` |
+| PR exists, not merged | stay `In progress`, or `Review` / `Merge` when it needs her | `In progress` | `Not merged — tested` once tested, else `Not merged — not tested` |
+| On `main`, not on the site | `Ship` | `In progress` | `Merged — waiting to ship` |
+| Live (`/health` SHA matches the commit) | `Done` | `Done` | `On the site` |
+
+`Column` options, in full: `Waiting on you`, `Review`, `Merge`, `Ship`, `Build`, `Test`, `In progress`, `Done`, `Parked`.
+
+`Where it is` options, in full: `On the site`, `Merged — waiting to ship`, `Not merged — tested`, `Not merged — not tested`, `On hold`, `Practice / how-to`. `Not merged — tested` means WE tested it, not that it is bug-free — a branch carrying a known defect is `not tested`.
 
 Other fields:
 
@@ -50,7 +56,9 @@ Other fields:
 - `Name`: words Alix would say
 - Short body with the why is fine
 
-She starts work by dragging a card to **Build please**, **Test please**, **Merge please**, or **Ship please**. Do not treat `Ready for agent` as a start. Do not rewrite her `Name` unless it is wrong or empty.
+She starts work by dragging a card to **Build**, **Test**, **Merge**, or **Ship**. `Waiting on you` is not a start. Do not rewrite her `Name` unless it is wrong or empty.
+
+If a property or option name is not in the list above, fetch the data source and look — do not guess, and do not fall back to a name you remember from an older board.
 
 # Production Log
 
