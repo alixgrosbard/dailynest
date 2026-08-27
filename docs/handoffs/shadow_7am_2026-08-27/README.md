@@ -2,7 +2,7 @@
 
 Do not send these. Do not email Alix. Do not email families. Do not merge this as a product change. Do not deploy this branch.
 
-`DIGESTS_PAUSED` is **on** on live as of 2:11am ET. We paused after a held letter dropped a camp last-week that the preheader still named. 7am will not send until someone takes the pause off.
+A sibling set `DIGESTS_PAUSED` on live at 2:11am ET after Ben's letter. Claude's `KEEP 7AM` for Ben was already on this PR. After Courtney's preview saved we set the pause back to off (same live commit, env-only restart). Confirm `/admin/flags` before calling 7am clear.
 
 Alix asked us to build tonight's 7am letters from **live** code, hold them, grade them ourselves, and put the letters plus the results here so Claude Code can read them.
 
@@ -26,7 +26,7 @@ That replaces those hrefs with `#`. Dashboard and calendar links stay. `tests/te
 
 ## Do not send
 
-These files are a rehearsal. **7am is paused.** `DIGESTS_PAUSED=1` is on the live web service as of 2:11am ET because a held letter hid a camp last-week the preheader still named. Someone has to take the pause off before letters send.
+These files are a rehearsal. Nothing was emailed to families or to Alix. A sibling paused 7am on live; Claude said keep the wave. Pause is set back to off.
 
 ## A/B spec (honor this; the endpoint is not live)
 

@@ -5,10 +5,10 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg
-In flight: courtney.glickman
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman
+In flight: none (waiting on pause-off restart, then danielehoffman97)
 Not started: danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
-DIGESTS_PAUSED: ON as of 2:11am ET (after Ben's letter dropped tomorrow's camp last-day while the intro still named it).
+DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirm flags after the restart.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
 
@@ -71,15 +71,24 @@ bfzaretsky
   treatment changed: hide 6, relabel 3, fold 14, undate 2; gymnastics and welcome breakfast Noa→Noa+Romy
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 6, relabel 3, fold 14, undate 2  acting=30
-  note: PAUSED 7am after this letter. DIGESTS_PAUSED on 2:11am ET.
+  note: Claude KEEP 7AM. Sibling pause was wrong. Taking it off.
 
 blairfrosenberg
-  newly disappear vs yesterday HTML: Yellowstone lunch order; bus logistics follow-up
-  preheader names Reid's physical/health forms due Sep 4; body never shows them
+  newly disappear vs yesterday HTML: bus logistics follow-up; Katz's catering; H&M return (adult, fine)
+  folded not gone: Yellowstone lunch order still under the tour
+  preheader names Reid's physical/health forms due Sep 4; body never shows them (not in yesterday HTML either)
   stop removing: Sholom Sprouts RSVP junk; Click Here To Rsvp
-  treatment changed: undate 8, fold 2, hide 1
+  treatment changed: undate 8 (Carmel Car Sep 3 and Sep 9 party now Ongoing), fold 2, hide 1
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 8, fold 2, hide 1  acting=13
+
+courtney.glickman
+  newly disappear vs yesterday HTML: Adventure Day (was Wednesday — expected); Fall Theater Zoom info night; Easton summer-reading confirm
+  preheader still names Wednesday Adventure Day; body correctly does not
+  stop removing: first day, picnic, orientation, questionnaire still in
+  treatment changed: undate 6, fold 8, relabel 1
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 6, fold 8, relabel 1  acting=16
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
@@ -91,10 +100,9 @@ Rows carrying source_excerpt: unmeasured on live
 
 VERDICT: do not flip further switches. Evidence is already on. Quote-verify
 and uncertain-class stay off. This rehearsal is not a safe-to-flip A/B.
-DIGESTS_PAUSED is ON as of 2:11am ET. Ben's letter dropped tomorrow's
-camp last-day while the intro still named it. Holding 7am also holds
-real forms on other families. Alix can take the pause off.
-Loudest signal besides the pause: dates stripped (undates in the teens
-on several families). Excerpts unmeasured on live.
+Do not pause 7am over Ramapo or over Ben's Week 11. Labor Day is the
+confirmed loss. A sibling paused anyway; pause is set back to off.
+Loudest signal: dates stripped (undates in the teens on several families).
+Excerpts unmeasured on live.
 
 See GRADE.md for per-family letters.

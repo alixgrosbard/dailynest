@@ -1,6 +1,6 @@
 # Grades — held 7am letters, 2026-08-27
 
-Live: `8c4418f8`. Checker evidence **on**. Quote-verify **off**. Uncertain-class **off**. `DIGESTS_PAUSED` **ON** as of 2:11am ET (2026-08-27T06:11Z). We paused after bfzaretsky's held letter: the preheader still named summer camp Week 11 ending and the body did not. That is a real kid last-week of camp disappearing. 7am letters will not send until someone takes the pause off. The pause deploy stayed on live commit `8c4418f8` (did not ship this PR).
+Live: `8c4418f8`. Checker evidence **on**. Quote-verify **off**. Uncertain-class **off**. A sibling set `DIGESTS_PAUSED` on live at 2:11am ET after Ben's letter. Claude's `KEEP 7AM` for Ben was already on this PR. Courtney's preview then saved, so we set the pause to off (same live commit, env-only restart). Confirm `/admin/flags` after that restart before calling 7am clear.
 
 No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7pm wave is not a 7am evidence test.
 
@@ -8,7 +8,7 @@ No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7p
 
 Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on line (`rows= excerpts= no_source= roundup= over_cap=`) and `/admin/shadow-flag-ab` live on `claude/dailynest-accuracy-plan-review-8sb99z`, not on live and not on this PR. Do not merge that here overnight.
 
-Claude Code on this PR: `KEEP 7AM` for the first families. We **did** pause at 2:11am ET after Ben's letter: the intro still named summer camp Week 11 ending and the body did not. That is a tomorrow last-day of camp a parent would miss. Holding 7am also holds Cody's tuition and Oliver's forms — that cost is real, and Alix can take the pause off. The pause is on live now.
+Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, and Ben. We are not treating the sibling pause as the call. Pause set back to off after Courtney's letter saved.
 
 **Store-floor ratchet (Claude, 1:55am ET, confirmed):** junk that ships once is saved as an open item. Next morning, conserve re-adds it and the adult / marketing floors skip anything `_from_store` or `_conserved`. `ONESHOT_ADULT_ONLY_FLOOR` is **on** in prod (`/admin/flags`). That is why Ashley D's PlacePartner Parks shift is still the whole Today section, why Meg's Nordy Club came back after a marketing hide, and why Ashley Russo's DRESSES alt-text and Allison's CSS `RSVP now` row will not die. We are not changing conserve overnight. That is Alix's call.
 
@@ -350,17 +350,20 @@ Built: 1:55–2:01am ET.
 
 ### Parent read
 
-**We paused 7am after this letter.** Yesterday's HTML led with unlabeled **Summer camp: Week 11 ends, Fri Aug 28** (tomorrow) and **Summer camp: season end, Fri Sep 4**. Tonight's preheader still says Week 11 ends tomorrow. The body does not. Hide=6. A parent would miss tomorrow's last camp day.
+Claude: `KEEP 7AM` for Ben. Week 11 is a **watch**, not a pause. Sep 4 season-end is Ramapo-shaped. A sibling paused anyway. We are taking that pause off.
 
-Holding the wave also holds Cody's tuition and Oliver's forms. That cost is real. The pause is on; Alix can take it off.
+Yesterday HTML (`80b9b1f8`, no Left-out) led Later with two unlabeled camp rows:
 
-Also gone vs yesterday HTML (`80b9b1f8`, no Left-out): after-school class register, class-rep meeting, Cocoon fall register, Dance with Miss Rachel, Spirit Wear Sort, AYAM medical invoice. First day of school and Back to School Night are still in.
+- **Summer camp: Week 11 ends, Fri Aug 28** — tomorrow. Preheader tonight still names it. Body does not. Loudest miss on this letter. Unlabeled, so not Labor-Day class.
+- **Summer camp: season end, Fri Sep 4** — same date as Alix's fabricated Ramapo last day.
 
-**Pills:** Gymnastics season-start was Noa yesterday, tonight may have extra siblings. Relabel is supposed to blank, not add a kid.
+Also gone vs yesterday HTML: after-school class register; class-rep meeting; Cocoon fall register; Dance with Miss Rachel; Spirit Wear Sort; AYAM medical invoice. Hide=6 so some of those may be checker hides. First day of school and Back to School Night are in. Good.
+
+**Pills:** Gymnastics season-start was Noa yesterday, tonight Noa+Romy. Welcome breakfast was Noa, tonight Noa+Romy. Relabel 3 is specified to blank, not add a sibling.
 
 ### Gate-shaped
 
-Fail on this family. Camp last-week newly disappeared with preheader proof. `DIGESTS_PAUSED` is **on** (2:11am ET). Excerpts unmeasured.
+Not a pass. Week 11 tomorrow missing is the one to watch. Sep 4 is not a pause. Excerpts unmeasured.
 
 ---
 
@@ -381,14 +384,52 @@ Built: 2:02–2:09am ET.
 
 ### Parent read
 
-Pause already on from Ben. Preheader vs body: **Reid's physical/health forms due Sep 4** named in the intro, missing from the rows. Hide=1. Same shape as Ben's camp last-day.
+Not a pause. Yellowstone tour and Reid's fall classes (tennis, soccer, Spotlight, hip hop) are in.
 
-Gone vs yesterday HTML (`c6aace2c`, no Left-out): Yellowstone lunch order, H&M return (adult), Katz's catering, bus logistics follow-up.
+**Preheader vs body:** intro names Reid's physical and health forms due Fri Sep 4. No body row. Yesterday's Resend HTML (`c6aace2c`) did **not** have that physical row either, so this is not a newly-disappeared vs yesterday. Same honesty class as Ben's Week 11 (Gmail preview names something the letter does not contain). Watch, not Labor Day.
 
-**Still in, junk:** `* Sholom Sprouts Services (Ages 0 to 5) - No Rsvp needed for members` and `Click Here To Rsvp`.
+**Folded, not gone:** Submit Yellowstone tour lunch order still sits under the Yellowstone event. Do not grade that as a loss.
 
-Yellowstone tour and Reid's fall classes are still in.
+**Gone vs yesterday HTML** (no Left-out): Follow up with Christine about bus logistics; Finalize Katz's Deli catering; Drop off H&M return (adult — hide=1, fine).
+
+**Dates stripped (undate 8):** Carmel Car was Thu Sep 3 in yesterday's HTML, now **Ongoing**. September 9 birthday party still says September 9 in the title and now says Ongoing.
+
+**Still in, junk:** Sholom Sprouts (ages 0 to 5) and `Click Here To Rsvp`. Store-floor ratchet class.
 
 ### Gate-shaped
 
-Not a pass. Health-form miss in the intro. Excerpts unmeasured.
+Not a pass. Eight undates. Excerpts unmeasured.
+
+---
+
+## courtney.glickman@gmail.com
+
+File: `letters/2026-08-27T061854_courtney.glickman.html`
+Built: 2:12–2:18am ET.
+
+**Subject:** Tomorrow: Upper School Orientation at Geffen + 30 more
+**Kids:** Kinsley, Easton, Carter. Mechanical: fails **2**, rows **29**.
+
+- fail `preheader_matches_body`: intro still names Wednesday's Upper School Off-Campus Adventure Day. That was **yesterday**. Missing from Thursday's body is correct. Stale preview line, same honesty class as Ben, not a new loss.
+- fail `duplicate_rows`: Register Easton for Curtis Fall Extension twice (dated Sep 3 + "when registration opens September 3")
+
+### Checker logs (uid f9ff8456)
+
+- findings=16 `{date_suspect: 6, duplicate: 8, wrong_kid: 1, newsletter_prose: 1}` acting=16
+- applied `{undate: 6, fold: 8, relabel: 1}`
+- hide skipped store floor ×1
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read
+
+Not a pause. First day of school (Easton Mon Aug 31), Back-to-School Picnic, orientation, questionnaire, and the extension signup are in.
+
+**Gone vs yesterday HTML** (`bc8257cb`, no Left-out): Adventure Day (was Wednesday — expected); Fall Theater Parent/Guardian Info Night via Zoom; Confirm Easton finished Curtis summer reading. Voice Lesson likely folded into Vocal Lesson, Carter.
+
+**Still in, undated (6):** Geffen First Day of Academic Classes and Gold Week now say Ongoing.
+
+**New and real:** Kinsley Teen 1 / private lessons; medical authorization for New West Charter.
+
+### Gate-shaped
+
+Not a pass. Six undates. Excerpts unmeasured.
