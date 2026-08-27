@@ -431,11 +431,13 @@ https://dailynest.io/health` returns the deployed commit SHA — check it
 against `git rev-parse origin/main`. Prod running hours behind `main`
 is the policy working, until someone ships the pile.
 
-One thing not yet established: whether saving an env var in the Render
-dashboard (which restarts the service) redeploys the running commit or
-picks up the branch tip. If you flip a flag, re-check `/health`
-afterward rather than assuming. Prefer flipping flags in the same
-batched deploy as the code that reads them.
+Established 2026-08-27: saving an env var (dashboard or API) triggers a
+FULL DEPLOY of the current `main` tip, not a restart of the running
+commit — the API response names the commit it is building. So an env
+flip SHIPS whatever has piled up on `main` since the last deploy. Treat
+every env-var save as a batched deploy: same send-window rules, and
+know what is sitting on `main` before you save. Re-check `/health`
+afterward if you need certainty about what is running.
 
 Cron services rebuild on their next scheduled run when auto-deploy is
 on for that cron. Cron rebuilds do **not** take dailynest.io down. The
