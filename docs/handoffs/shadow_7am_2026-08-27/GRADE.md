@@ -176,3 +176,44 @@ Yesterday HTML: **0**. This preview: none. persist=false. Checker hid 1, undated
 ### Gate-shaped
 
 Not a pass. Excerpts unmeasured. One hide. Relabels kept the tennis row.
+
+---
+
+## meg.murphy07@gmail.com
+
+File: `letters/2026-08-27T053122_meg.murphy07.html`
+Built: 1:25–1:31am ET. persist=false, send=false, days=2, memory=1.
+
+**Subject:** Today: Saltaire Camp: Weenie Roast + 24 more
+**Kids:** Eddie, Charlie, Louie.
+Mechanical: **0 fails, 0 warns**, rows **25**. Sections: Today, Tomorrow, Later, To do 6 open.
+
+### Checker logs (uid 46bbf7f3)
+
+- findings=13 `{marketing: 6, wrong_kid: 3, duplicate: 3, date_suspect: 1}` acting=13
+- applied `{hide: 3, relabel: 3, fold: 3, undate: 1}`
+- hide skipped last copy of Chelsea Piers Thursday Training, Friday Training, and Louie's DASH fee
+- conserve re-added handbook attestation, Keren Adler tutor reply, Louie flex schedule, transportation forms, David Levy call, financial aid, **and Nordy Club marketing**
+- **No** `[check-evidence]` cap line. Excerpt **count unmeasured**.
+
+### Parent read
+
+Not paused. Weenie Roast is today's first row (matches subject) but pilled **Louie**; yesterday's HTML pilled **Charlie**. The line under it says "find Louie's group flag." Relabel is supposed to blank, not swap siblings — if the checker moved Charlie→Louie that is the wrong direction. Could also be the writer.
+
+**Missing vs yesterday Resend HTML** (`2699c3fe`, no Left-out line):
+
+- Keren Adler evaluation 9am — that was Wednesday. Fine.
+- **All-Sports Summer Camp season end (Charlie) — GONE.** Last day of camp. Same class as Alix's missing Ramapo last day.
+- Reply to Keren Adler about the tutor — conserve put it back, then it still did not make the letter. Likely one of the 3 hides.
+
+**Still in, shouldn't be:** Nordy Club "Month of Beauty" RSVP — marketing. Checker tagged marketing; conserve put it back.
+
+Indigenous Peoples' Day is still in (pilled Charlie with a "Fieldston Middle School Office" leftover prefix; yesterday it was Family). Religious school year-begins moved Family→Charlie.
+
+### Left-out vs yesterday
+
+Yesterday HTML: **0**. Preview: none. persist=false. Checker hid 3.
+
+### Gate-shaped
+
+Not a pass. Excerpts unmeasured. Camp last-day missing again.

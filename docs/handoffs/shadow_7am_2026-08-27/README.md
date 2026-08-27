@@ -10,11 +10,17 @@ Live commit when these were built: `8c4418f8` (`curl https://dailynest.io/health
 
 | File | What it is |
 |---|---|
-| `letters/*.html` | The held preview HTML (admin key stripped). What a parent would have seen. |
+| `letters/*.html` | The held preview HTML (admin key stripped, See-email login tokens stripped). What a parent would have seen. |
 | `GRADE.md` | Per-family mechanical grade + parent read + log notes |
 | `REPORT.txt` | A/B-shaped report even though `/admin/shadow-flag-ab` is **not on live** |
 
 How each letter was built: `GET /admin/oneshot-preview?user=EMAIL&days=2&memory=1&bg=1` on live. `persist=false`, `send=false`. One family at a time. Never `/admin/oneshot-shadows/run?execute=1` (that emails Alix).
+
+**Never commit live See-email links.** The HTML from `/admin/oneshot-shadows/view` includes signed `/email/<id>?u=&t=` URLs. Those tokens are treated as login and do not expire. Before `git add`, run:
+
+`python3 scripts/sanitize_held_letter.py docs/handoffs/shadow_7am_2026-08-27/letters/*.html`
+
+That replaces those hrefs with `#`. Dashboard and calendar links stay. `tests/test_sanitize_held_letter.py` fails if a letter in this folder still has a token.
 
 ## Do not send
 
