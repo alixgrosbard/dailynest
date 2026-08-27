@@ -14,8 +14,15 @@ R2_STRINGS = [
     # "Never miss another school deadline." (2026-07-29, because "kid
     # inbox" is a coined phrase, not a category a visitor arriving from an
     # Instagram ad already has a name for) -> "The mental load, lifted."
-    # (founder, 2026-08-01).
-    'Every school email, one daily summary.',
+    # (founder, 2026-08-01) -> "Every school email, one daily summary."
+    # (2026-08-01) -> "All the kid chaos. One daily summary." (2026-08-27).
+    'All the kid chaos. One daily summary.',
+    'Picture day, permission slips, the practice schedule change.',
+    'Start my 30-day free trial',
+    'Read-only, verified by Google.',
+    'The chaos, handled.',
+    'Never forward another email. 30 days free, cancel in two clicks.',
+    'Pay nothing for 30 days.',
     'No new app. No manual event entry. Never forward another email.',
     'Do nothing. <em>Miss nothing.</em>',
     'sorted in chronological order',   # step 02 copy (founder 2026-08-01)
@@ -37,8 +44,7 @@ R2_STRINGS = [
     # 'Got it. Added:' removed 2026-07-29: it lived in the second texting
     # mockup, which the founder cut. test_no_false_capability_claims keeps a
     # conditional guard so it must be the REAL reply if it ever returns.
-    'We text you first.',
-    'You send us the rest.',
+    'The night before, we text you.',
     'Capture from anywhere',   # texting eyebrow (founder, 2026-07-31)
 ]
 
@@ -52,7 +58,7 @@ R2_SECTION_ORDER = [
     # Texting sits directly after How It Works as of 2026-08-01
     # (founder's explicit section order). How It Works ends on "we read
     # and sort"; texting answers "but some of it never reaches my inbox".
-    'We text you first.',    # Texting demo
+    'The night before, we text you.',    # Texting demo
     'CASA VERIFIED',         # Security block
     'Share the load',        # section eyebrow: stable across copy edits
     'One membership.',       # Pricing
@@ -75,14 +81,16 @@ class TestHomepageR2:
 
     def test_homepage_hero_headline(self, client, app):
         body = client.get('/').get_data(as_text=True)
-        assert 'Every school email, one daily summary.' in body
-        # The accent word is a COLOUR change, not italics (removed
+        assert 'All the kid chaos. One daily summary.' in body
+        # The accent phrase is a COLOUR change, not italics (removed
         # site-wide 2026-08-01), so the two-tone headline survives.
-        assert 'Every school email, <em>one daily summary.</em>' in body
+        assert 'All the kid chaos. <em>One daily summary.</em>' in body
         # No previous hero may linger anywhere on the page.
         assert 'The kid inbox, handled' not in body
         assert 'Never miss another school deadline' not in body
         assert 'The mental load, lifted' not in body
+        assert 'Every school email, one daily summary' not in body
+        assert "Google's own audit" not in body
 
     def test_homepage_section_order(self, client, app):
         body = client.get('/').get_data(as_text=True)
@@ -99,7 +107,7 @@ class TestHomepageR2:
         differentiator, and it was landing after the price, i.e. after the
         buy decision had already been made."""
         body = client.get('/').get_data(as_text=True)
-        assert body.find('We text you first.') < body.find('One membership.')
+        assert body.find('The night before, we text you.') < body.find('One membership.')
 
     def test_homepage_is_not_noindex(self, client, app):
         # The live homepage must stay indexable; noindex is /preview-only.
@@ -128,8 +136,7 @@ class TestHomepageR2:
         # RESTORED to TWO mockups 2026-07-31 (founder). The headline
         # promises both directions, so one phone proved only half of it.
         assert 'Snap the flyer' not in body
-        assert 'We text you first.' in body
-        assert 'You send us the rest.' in body
+        assert 'The night before, we text you.' in body
         # 'No app to download' moved OUT of the section body 2026-07-31:
         # the hero kicker now carries that promise ("No new app..."), so
         # repeating it here was the same claim twice on one page.
@@ -202,7 +209,7 @@ class TestPreviewPage:
         # even when HOMEPAGE_R2 is flipped off for the fleet.
         monkeypatch.setenv('HOMEPAGE_R2', '0')
         body = client.get('/preview').get_data(as_text=True)
-        assert 'Every school email, one daily summary.' in body
+        assert 'All the kid chaos. One daily summary.' in body
         assert 'noindex, nofollow' in body
 
     def test_preview_section_order(self, client, app):
@@ -234,15 +241,16 @@ class TestSharePreviewMetadata:
         # "school, camp, sports and activity". og:title stays the pure hook
         # (social is emotional, not search) — different channel, different
         # job (2026-08-01).
-        assert '<title>Every school email, one daily summary. ' \
+        assert '<title>All the kid chaos. One daily summary. ' \
                'DailyNest.</title>' in body
-        assert 'Every school email, one daily summary.' in body   # and the H1 itself
+        assert 'All the kid chaos. One daily summary.' in body   # and the H1 itself
 
     def test_homepage_og_tags_match_r2(self, client, app):
         body = client.get('/').get_data(as_text=True)
         # Share cards must carry the same promise as the page. A link pasted
         # into a group chat is often the first thing a parent sees.
-        assert 'Every school email, one daily summary.' in body
+        assert 'All the kid chaos. One daily summary.' in body
+        assert 'content="DailyNest, all the kid chaos, one daily summary"' in body
         assert 'og-image-r2.png' in body
         assert 'og-image-v2.png' not in body
 
@@ -292,7 +300,7 @@ class TestRememberR2Layout:
         # 2026-07-29: capture section cut. 2026-07-31: texting PROMOTED
         # back above pricing (founder) so the differentiator lands before
         # the buy decision, not after it.
-        order = ['How it works', 'We text you first.',
+        order = ['How it works', 'The night before, we text you.',
                  'CASA VERIFIED', 'Share the load', 'One membership.']
         positions = [body.find(s) for s in order]
         assert -1 not in positions and positions == sorted(positions)

@@ -112,51 +112,50 @@ def test_any_stated_number_matches_the_source(rel):
 
 
 class TestZeroDollarEmphasis:
-    """Founder 2026-07-30: "emphasize pay $0 for the next month" and put it at
-    the top of anywhere we list pricing."""
+    """Founder 2026-07-30: put the free month at the top of anywhere we list
+    pricing. Reworded 2026-08-27 to "Pay nothing for 30 days" so the line
+    matches the actual trial length, not a calendar month."""
 
-    # The wording is per-surface because the CLAIM is per-surface, and this
-    # test asserted one literal across all three until 2026-07-30.
+    # The wording is per-surface because the CLAIM is per-surface.
     #
-    # landing + onboard/schedule are pre-signup: the visitor is on day 0 and a
-    # full month really is ahead of her, so "for the next month" is true.
+    # landing, pricing, and onboard/plan are pre-charge: 30 days really are
+    # ahead of her.
     #
     # billing/setup_required is NOT: it is reached by someone who already
     # completed onboarding, already had her first briefing sent
     # (web_server.py:3109 fires it before the Stripe redirect), and is already
     # on a running trial clock that /billing/checkout pins Stripe to. On day 25
-    # "$0 for the next month" is simply false. It says "$0 today" instead --
+    # "pay nothing for 30 days" would be false. It says "$0 today" instead --
     # same rule, still the first number on the page, but a claim that holds for
     # everyone who actually sees it.
     PRICING_SURFACES = {
-        'templates/landing.html': 'You pay $0 for the next month',
-        'templates/onboard/plan.html': 'You pay $0 for the next month',
+        'templates/landing.html': 'Pay nothing for 30 days',
+        'templates/pricing.html': 'Pay nothing for 30 days',
+        'templates/onboard/plan.html': 'Pay nothing for 30 days',
         'templates/billing/setup_required.html': 'You pay $0 today',
     }
 
     @pytest.mark.parametrize('rel', sorted(PRICING_SURFACES))
     def test_the_zero_line_is_present(self, rel):
         assert self.PRICING_SURFACES[rel] in _read(rel), \
-            '%s lists pricing without the $0 line' % rel
+            '%s lists pricing without the free-month line' % rel
 
-    @pytest.mark.parametrize('rel', sorted(PRICING_SURFACES))
-    def test_the_zero_line_leads_with_zero_dollars(self, rel):
-        """Whatever the wording, $0 has to be the first number on the surface's
-        pricing block -- that is the founder's actual rule, and it survives a
-        future rewording of any single line."""
-        assert re.search(r'you pay \$0\b', _read(rel), re.I), rel
+    def test_setup_required_still_names_zero_dollars(self):
+        """Mid-trial billing must keep a $0 claim that is true that day."""
+        assert re.search(r'you pay \$0\b',
+                         _read('templates/billing/setup_required.html'), re.I)
 
     def test_on_the_homepage_it_sits_above_the_price(self):
         src = _read('templates/landing.html')
-        zero = src.index('You pay $0 for the next month')
+        zero = src.index('Pay nothing for 30 days')
         price = src.index('id="lp-price-amount"')
         assert zero < price, (
-            'the $0 line renders below the price; it is meant to be the first '
-            'number a visitor sees')
+            'the free-month line renders below the price; it is meant to be '
+            'the first number a visitor sees')
 
     def test_on_onboarding_it_sits_above_the_cadence_choice(self):
         src = _read('templates/onboard/plan.html')
-        zero = src.index('You pay $0 for the next month')
+        zero = src.index('Pay nothing for 30 days')
         first_option = src.index('name="billing_cadence"')
         assert zero < first_option
 

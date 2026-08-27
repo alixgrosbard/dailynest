@@ -147,7 +147,7 @@ class TestPricingPage:
         resp = client.get('/pricing')
         assert resp.status_code == 200
         html = _body(resp)
-        assert 'Start your 30-day free trial' in html
+        assert 'Start my 30-day free trial' in html
         assert CARD_LINE in html
 
     def test_pricing_matches_the_homepage_offer(self, client):
@@ -206,7 +206,7 @@ class TestAdsConversionsStayOnSuccess:
 
 class TestAdLandings:
     """Calendar shoppers and 'kids schedule' clicks need their own pages.
-    Homepage scent is 'every school email, one daily summary.'"""
+    Homepage scent is 'all the kid chaos. one daily summary.'"""
 
     def test_family_calendar_leads_with_shared_calendar_not_skylight(self, client):
         html = _body(client.get('/family-calendar', headers={'User-Agent': CHROME}))
