@@ -343,7 +343,7 @@ class TestSecurityTrustBlock:
 
     # Reworded 2026-07-30: the original heading read too close to Ollie AI's
     # security copy. The founder wanted it simpler than my first replacement.
-    HEADING = "Read-only, verified by Google."
+    HEADING = "Secure, read-only, and verified by Google."
     CLAIMS = [
         'Your data is never shared or sold. Ever.',
         'Your email is never used to train AI models.',

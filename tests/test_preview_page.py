@@ -19,7 +19,7 @@ R2_STRINGS = [
     'All the kid chaos. One daily summary.',
     'Picture day, permission slips, the practice schedule change.',
     'Start my 30-day free trial',
-    'Read-only, verified by Google.',
+    'Secure, read-only, and verified by Google.',
     'The chaos, handled.',
     'Never forward another email. 30 days free, cancel in two clicks.',
     'Pay nothing for 30 days.',
