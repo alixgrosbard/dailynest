@@ -160,6 +160,24 @@ def _different_orgs(a: str, b: str) -> bool:
     return not (oa <= ob or ob <= oa)
 
 
+def _roster_names(roster) -> set:
+    """Lowered first names from a roster of strings or dicts.
+
+    A roster entry is either a bare name ('Jack') or a dict carrying a
+    grade ({'name': 'Jack', 'grade': '1'}). Every consumer goes through
+    here so both shapes work everywhere.
+    """
+    names = set()
+    for entry in roster or []:
+        if isinstance(entry, dict):
+            n = (entry.get("name") or "").strip().lower()
+        else:
+            n = (str(entry) or "").strip().lower()
+        if n:
+            names.add(n)
+    return names
+
+
 def _names_different_kids(a: str, b: str, roster) -> bool:
     """True when the two titles are about different registered kids.
 
@@ -169,7 +187,7 @@ def _names_different_kids(a: str, b: str, roster) -> bool:
     """
     if not roster:
         return False
-    names = {n.strip().lower() for n in roster if n and n.strip()}
+    names = _roster_names(roster)
     in_a = names & set(re.findall(r"[a-z']+", a.lower()))
     in_b = names & set(re.findall(r"[a-z']+", b.lower()))
     return bool(in_a and in_b and in_a != in_b)
@@ -478,7 +496,7 @@ def check_wrong_kid_pill(parsed: dict, roster: Optional[list]) -> list:
     """
     if not roster:
         return []
-    names = {n.strip().lower() for n in roster if n and n.strip()}
+    names = _roster_names(roster)
     findings = []
     for r in parsed["rows"]:
         kid_pills = [
@@ -505,6 +523,169 @@ def check_wrong_kid_pill(parsed: dict, roster: Optional[list]) -> list:
                 ),
                 "relabel": _ref(r),
             })
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Grade-band vs roster grade.
+#
+# Mark Anfang's delivered 2026-08-27 letter: the subject led on "New
+# Student Orientation (10th–12th Grade)" pilled on 9th-grader Jay, and a
+# library row asserted "Grades 2–5 (Jay's eligible age band)" about the
+# same 9th grader. A parent knows their kid's grade instantly; a letter
+# that doesn't reads as "it doesn't know my family". Heather's letter had
+# the sibling shape the same morning (kindergarten row pilled on the
+# older brother). Names alone can't catch any of it — the pill matches a
+# real kid; it's the GRADE the row names that contradicts the roster.
+#
+# Deliberately conservative: fires only when the pilled kid's grade is
+# known, the segment's grade mentions cluster into exactly ONE audience,
+# and that audience excludes the kid. A segment naming adults / all-ages
+# is everyone's mail and never fires. Report-only: this check is not in
+# letter_repair's whitelists, so nothing acts on it automatically.
+
+_GB_UNIVERSAL = ("adult", "all ages", "all grades", "all school",
+                 "all-school", "schoolwide", "school-wide", "everyone")
+
+# Atomic grade references, matched on lowered text. Every pattern is
+# anchored to grade vocabulary (grade / prek / kindergarten) on purpose:
+# "Mattheo's 8th birthday" and "Session 13" must never parse.
+_GB_ATOMS = (
+    # "grades 2–5", "grade 3 to 5"
+    (re.compile(r"grades?\s+(\d{1,2})\s*(?:[-–—]|to|through)\s*(\d{1,2})"),
+     lambda m: set(range(int(m.group(1)), int(m.group(2)) + 1))),
+    # "10th–12th grade", "7th/8th graders", "2nd & 3rd grade"
+    (re.compile(r"(\d{1,2})(?:st|nd|rd|th)?\s*(?:[-–—/&]|and)\s*"
+                r"(\d{1,2})(?:st|nd|rd|th)?[\s-]*grade(?:rs?)?\b"),
+     lambda m: set(range(min(int(m.group(1)), int(m.group(2))),
+                         max(int(m.group(1)), int(m.group(2))) + 1))),
+    # "prek–1st", "pre-k – 1st grade"
+    (re.compile(r"pre[\s-]?k(?:indergarten)?\s*[-–—]\s*(\d{1,2})"
+                r"(?:st|nd|rd|th)?(?:[\s-]*grade)?"),
+     lambda m: set(range(-1, int(m.group(1)) + 1))),
+    # "K-5"
+    (re.compile(r"\bk\s*[-–—]\s*(\d{1,2})\b"),
+     lambda m: set(range(0, int(m.group(1)) + 1))),
+    # "9th grade", "5th graders"
+    (re.compile(r"(\d{1,2})(?:st|nd|rd|th)[\s-]*grade(?:rs?)?\b"),
+     lambda m: {int(m.group(1))}),
+    # "grade 5"
+    (re.compile(r"grade\s+(\d{1,2})\b"),
+     lambda m: {int(m.group(1))}),
+    (re.compile(r"pre[\s-]?k(?:indergarten)?\b"), lambda m: {-1}),
+    (re.compile(r"\bkindergart(?:en|ners?)\b"), lambda m: {0}),
+)
+
+# Two grade references closer than this merge into one audience
+# ("Pre-K and Kindergarten families" is one invitation, not two).
+_GB_CLUSTER_GAP = 25
+
+
+def _grade_ord(value):
+    """'Pre-K' → -1, 'K'/'Kindergarten' → 0, '3'/'3rd'/'Grade 3' → 3."""
+    if value is None:
+        return None
+    s = str(value).strip().lower()
+    if not s:
+        return None
+    if "pre" in s and "k" in s:
+        return -1
+    if s in ("k", "kindergarten", "kinder"):
+        return 0
+    m = re.search(r"\d{1,2}", s)
+    if m:
+        n = int(m.group())
+        return n if 0 <= n <= 12 else None
+    return None
+
+
+def _roster_grade_map(roster) -> dict:
+    """{lowered name: grade ordinal} for roster entries that carry one."""
+    out = {}
+    for entry in roster or []:
+        if not isinstance(entry, dict):
+            continue
+        n = (entry.get("name") or "").strip().lower()
+        g = _grade_ord(entry.get("grade"))
+        if n and g is not None:
+            out[n] = g
+    return out
+
+
+def _grade_mentions(text: str) -> list:
+    """Grade audiences named in one text segment, clustered.
+
+    Returns a list of sets of grade ordinals. Empty when the segment
+    names no grade, or names a universal audience (adults, all-school).
+    """
+    low = (text or "").lower()
+    if not low:
+        return []
+    if any(u in low for u in _GB_UNIVERSAL):
+        return []
+    atoms = []  # (start, end, set)
+    claimed = []
+    for pat, to_set in _GB_ATOMS:
+        for m in pat.finditer(low):
+            span = (m.start(), m.end())
+            if any(s < span[1] and span[0] < e for s, e in claimed):
+                continue  # an earlier (more specific) pattern owns this
+            claimed.append(span)
+            atoms.append((m.start(), m.end(), to_set(m)))
+    if not atoms:
+        return []
+    atoms.sort()
+    mentions = [atoms[0][2].copy()]
+    last_end = atoms[0][1]
+    for start, end, grades in atoms[1:]:
+        if start - last_end <= _GB_CLUSTER_GAP:
+            mentions[-1] |= grades
+        else:
+            mentions.append(grades.copy())
+        last_end = end
+    # Far-apart repeats of the SAME band still name one audience ("MS
+    # 6th Grade Student Orientation (includes New to District 6th
+    # Grade)") — collapse them so the one-mention rule can judge it.
+    if len({frozenset(m) for m in mentions}) == 1:
+        return [mentions[0]]
+    return mentions
+
+
+def check_grade_band_mismatch(parsed: dict, roster: Optional[list] = None) -> list:
+    """A row naming a grade band the pilled kid is not in.
+
+    Needs a roster with grades ({'name': 'Jay', 'grade': '9'}); with a
+    names-only roster it never fires, so existing callers are unchanged.
+    Single-kid pills only — a band on a Family or multi-kid row is
+    ambiguous and skipped. Report-only (not in letter_repair whitelists).
+    """
+    grades = _roster_grade_map(roster)
+    if not grades:
+        return []
+    findings = []
+    for r in parsed["rows"]:
+        kid_pills = [p for p in r["pills"] if p.lower() in grades]
+        if len(kid_pills) != 1 or len(r["pills"]) != 1:
+            continue
+        kid = kid_pills[0]
+        kd = grades[kid.lower()]
+        for seg in [r["title"]] + list(r["details"]):
+            mentions = _grade_mentions(seg)
+            if len(mentions) != 1:
+                continue  # no grade named, or a multi-audience listing
+            if kd in mentions[0]:
+                break  # the band fits this kid; the row is fine
+            findings.append({
+                "check": "grade_band_mismatch",
+                "severity": "fail",
+                "detail": (
+                    f"row names a grade band excluding '{kid}' "
+                    f"(grade {'Pre-K' if kd == -1 else 'K' if kd == 0 else kd}): "
+                    f"'{seg[:80]}'"
+                ),
+                "relabel": _ref(r),
+            })
+            break
     return findings
 
 
@@ -754,6 +935,7 @@ def grade_letter(subject: str, html: str, roster: Optional[list] = None) -> dict
     findings += check_broken_title(parsed)
     findings += check_date_contradiction(parsed)
     findings += check_wrong_kid_pill(parsed, roster)
+    findings += check_grade_band_mismatch(parsed, roster)
     findings += check_truncated_titles(parsed)
     findings += check_adult_content(parsed)
     findings += check_context_bullets(parsed)
