@@ -40,7 +40,7 @@
 {% if not session.user_id %}
 <div class="adlp-nav">
     <a href="/" style="text-decoration: none;"><img src="/static/logo.svg" alt="DailyNest" style="height: 28px;"></a>
-    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day trial</a>
+    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day free trial</a>
 </div>
 {% endif %}
 {% endblock %}
@@ -82,7 +82,7 @@
     <section class="adlp-cta">
         <h2>Start in <em>about 3 minutes.</em></h2>
         <p>Read-only Gmail. We never send from your account.</p>
-        <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day trial</a>
+        <a href="{{ signup_cta_url }}" class="cta-btn">Start my 30-day free trial</a>
         <p class="micro"><a href="{{ url_for('pricing') }}">See pricing</a></p>
     </section>
 
