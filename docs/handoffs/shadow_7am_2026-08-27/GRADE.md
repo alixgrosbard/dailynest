@@ -884,4 +884,6 @@ All 19 letters are in. Live still `8c4418f8`. Pause off. Quote-verify and uncert
 
 Andrea Labor Day no-school remains the confirmed *held-file* loss vs yesterday HTML. Not re-graded on today's live send — she is not 7am. Yesterday she landed 8:07am ET (`4c8291c2`). Danielle Hoffman yesterday 8:02am ET (`538c192f`). Courtney and Ashley Russo are 10am ET (yesterday 14:06–14:07 UTC). Not misses.
 
+Claude closed that caveat (comment 5438634762): **all 19 graded families are accounted for** — fifteen delivered in the 11:00 UTC wave, four on later slots. Do not chase Andrea or Danielle Hoffman as 7am misses.
+
 Nothing merged. Nothing deployed. Do not merge PR 181.

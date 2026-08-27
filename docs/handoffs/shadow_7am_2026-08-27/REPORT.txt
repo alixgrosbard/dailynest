@@ -10,6 +10,7 @@ Claude KEEP: 19/19, no holds. Morning call: send the 7am wave. Roster done.
 LIVE: Silnicki 7am delivered 7:14am ET (Resend 9a283be6). Not fail-closed.
 LIVE: zrousou delivered HTML (92dee1e2) HAS the TeamSnap row the shadow lacked. Preview can be worse than the real letter.
 LIVE: Jenna first-day miss DID ship (abb0bcce). Your day's clear + Setup steps shipped on zrousou.
+Claude 5438634762: all 19 accounted for. 15 in the 11:00 wave. Andrea + Hoffman ~8am. Courtney + Russo 10am. Not misses.
 In flight: (none)
 Not started: (none)
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
