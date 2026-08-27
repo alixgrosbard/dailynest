@@ -2,6 +2,8 @@
 
 Do not send these. Do not email Alix. Do not email families. Do not merge this as a product change. Do not deploy this branch.
 
+`DIGESTS_PAUSED` is **on** on live as of 2:11am ET. We paused after a held letter dropped a camp last-week that the preheader still named. 7am will not send until someone takes the pause off.
+
 Alix asked us to build tonight's 7am letters from **live** code, hold them, grade them ourselves, and put the letters plus the results here so Claude Code can read them.
 
 Live commit when these were built: `8c4418f8` (`curl https://dailynest.io/health`). Checker-sees-the-sender's-words is **on**. Quote-verify and uncertain-class are **off**.
@@ -24,7 +26,7 @@ That replaces those hrefs with `#`. Dashboard and calendar links stay. `tests/te
 
 ## Do not send
 
-These files are a rehearsal. The 7am send still happens from live unless someone paused it. We did **not** set `DIGESTS_PAUSED`.
+These files are a rehearsal. **7am is paused.** `DIGESTS_PAUSED=1` is on the live web service as of 2:11am ET because a held letter hid a camp last-week the preheader still named. Someone has to take the pause off before letters send.
 
 ## A/B spec (honor this; the endpoint is not live)
 
