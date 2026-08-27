@@ -31,12 +31,27 @@ fix, `shadow_flag_ab.py`, `flag_rollout.py`, `wrong_hide_audit.py`.
 ### What is still broken after today
 
 1. **No memory.** Every letter is re-derived from scratch each morning.
-   Measured on Jenna Wood, two consecutive DELIVERED letters, nothing
-   tapped in between: 22 rows → 16 rows. **11 survived word-for-word, 3
-   were silently reworded, 7 genuinely disappeared** — including
-   "Munsey Park Elementary: First Day of School," which was a row on
-   8/26 and simply absent on 8/27. **Baseline amnesia ≈ 30% of rows per
-   night, one household, n=1 pair.**
+   **W1 RESULTS (2026-08-27, six families, delivered Aug 26 → Aug 27
+   letters, nothing tapped in between):**
+
+   | family | rows d1 | rows d2 | word-for-word | reworded | GONE |
+   |---|---|---|---|---|---|
+   | jenna | 22 | 16 | 11 | 3 | 7 (32%) |
+   | markanfang | 20 | 19 | 6 | 8 | 6 (30%) |
+   | ericacohn | 24 | 18 | 10 | 6 | 8 (33%) |
+   | heathersoffer | 20 | 19 | 14 | 1 | 5 (25%) |
+   | bettyojones | 31 | 24 | 14 | 8 | 7 (23%) |
+   | allison | 15 | 15 | 12 | 0 | 3 (20%) |
+   | **FLEET** | **132** | **111** | **67 (51%)** | **26 (20%)** | **36 (27%)** |
+
+   **Fleet baseline: 27% of rows genuinely disappear per night, tight
+   across all six families (20-33%), nothing tapped.** Two named losses
+   worth flagging on their own: Betty's "Breck School: First Day of
+   School" vanished (second family to lose a first-day-of-school row
+   overnight, after Jenna's Munsey Park); and Betty's "Submit overdue
+   health enrollment to Breck School" — the row we spent the morning
+   confirming was CORRECT (three kids, three forms, not a duplicate) —
+   disappeared on its own the very next night regardless.
 2. **Dates falling off near-term events** (~10/letter; Mark's football
    Games 1–2 undated while Games 6–7 seven weeks out are dated; a
    medical imaging appointment with a time and no day).
