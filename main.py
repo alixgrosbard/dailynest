@@ -745,7 +745,10 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
         caller_prefix='oneshot_digest',
-        first_double_check=graded is None,
+        # Letters 1 and 2 get the extra-careful read even when this
+        # send is a pre-graded dual-trial letter (graded=). The helper
+        # no-ops after two sent letters.
+        first_double_check=True,
         parsed=graded,
         may1_first=may1_first)
     if parsed.get('error'):

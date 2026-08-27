@@ -885,6 +885,8 @@ def test_admin_cutover_route_registered():
     assert 'should_dual_trial_new_user' in main_src
     assert 'run_new_user_dual_trial' in main_src
     assert 'graded=_dual.get(\'oneshot_result\')' in main_src
+    assert 'first_double_check=True' in main_src
+    assert 'first_double_check=graded is None' not in main_src
     assert 'clamp_admin_wave_limit' in src
     assert 'retry_fails' in src
     assert 'hour=7' in src

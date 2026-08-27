@@ -43356,8 +43356,10 @@ _KNOWN_FLAGS = (
     #     ONESHOT_CLAUDE_CHECK_ACCOUNTS, if set, is the only list
     #     (narrow rollback). Writer stays Grok. Fail-open if Anthropic
     #     is down — the letter still sends. Grok must not grade Grok.
-    #     First two letters use this same checker. SUNSET: retire when
-    #     Check is the only path, or keep as a never-check kill switch.
+    #     First two letters also get a separate extra-careful Opus pass
+    #     (FIRST_TWO_REVIEW_MODEL, unset = claude-opus-4-7) that emails
+    #     the founder clean or not. SUNSET: retire when Check is the
+    #     only path, or keep as a never-check kill switch.
     ('ONESHOT_CLAUDE_CHECK', 'bool', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and

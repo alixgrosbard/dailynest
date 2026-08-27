@@ -106,6 +106,16 @@ DEEP_SCAN_CLAIM_PREFIX = 'oneshot-may1'
 DEEP_SCAN_CLAIM_VERSION = 'v1'
 FIRST_CHECK_CLAIM_PREFIX = 'oneshot-first-check'
 FIRST_CHECK_CLAIM_VERSION = 'v1'
+# Extra-careful read of a new family's first two letters (founder
+# 2026-08-27). Not the cheap pre-send check — that still runs every
+# morning. This is a second, pricier pass: default Opus, both letter 1
+# and letter 2, and Alix gets the result even when it is clean. The
+# old once-claim missed letter 1 on the dual-trial send (graded= skips
+# the engine) and never ran letter 2. SUNSET: delete the letter-count
+# gate once this is the only first-two path; keep FIRST_TWO_REVIEW_MODEL
+# as the model knob, or fold Opus into the standing check.
+FIRST_TWO_DEEP_REVIEW_LETTERS = 2
+DEFAULT_FIRST_TWO_REVIEW_MODEL = 'claude-opus-4-7'
 
 # Older-than-30-days Gmail slice: enrollment / confirmation / known
 # activity platforms. A June newsletter is dead by December; a June
@@ -426,6 +436,53 @@ def deep_scan_claim_key(user_id):
 
 def first_check_claim_key(user_id):
     return f'{FIRST_CHECK_CLAIM_PREFIX}:{user_id}:{FIRST_CHECK_CLAIM_VERSION}'
+
+
+def first_two_review_model():
+    """Model for the extra-careful first-two pass. Env
+    FIRST_TWO_REVIEW_MODEL overrides; unset = Opus. Read at call time.
+    Rollback = set the env to the cheap-check model (or sonnet)."""
+    v = (os.environ.get('FIRST_TWO_REVIEW_MODEL') or '').strip()
+    return v or DEFAULT_FIRST_TWO_REVIEW_MODEL
+
+
+def _prior_letter_count(db, user_id):
+    """How many letters this family has already received. None = we
+    could not tell, so skip the extra-careful pass rather than run it
+    on every morning forever."""
+    if db is None or not user_id:
+        return None
+    try:
+        fn = getattr(db, 'get_user_digest_history', None)
+        if not callable(fn):
+            return None
+        rows = fn(user_id, limit=FIRST_TWO_DEEP_REVIEW_LETTERS) or []
+        return len(rows)
+    except Exception as e:
+        print(f'[oneshot] first-two count failed uid={user_id}: {e}')
+        return None
+
+
+def should_deep_review_first_two(db, user_id):
+    n = _prior_letter_count(db, user_id)
+    if n is None:
+        return False
+    return n < FIRST_TWO_DEEP_REVIEW_LETTERS
+
+
+def _build_first_two_review_client():
+    """Anthropic-only. Never Grok — extra-careful must not grade the
+    writer. Fail to None (the pass then emails that it could not run)."""
+    api_key = (os.environ.get('ANTHROPIC_API_KEY') or '').strip()
+    if not api_key:
+        return None
+    try:
+        import anthropic
+        return anthropic.Anthropic(
+            api_key=api_key, timeout=180.0, max_retries=0)
+    except Exception as e:
+        print(f'[oneshot] first-two review client skipped: {e}')
+        return None
 
 
 def user_on_live_path(email, user=None, db=None):
@@ -6470,8 +6527,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
-    `first_double_check` runs the first-digest reviewer ONCE per account
-    (claim-guarded) on top of the cheap check call.
+    `first_double_check` runs the extra-careful first-digest reviewer on
+    letters 1 and 2 (digest_history count, not a once-claim). A dual-trial
+    `parsed=` send still gets it — that used to skip letter 1.
     Pass `parsed=` to persist/send a briefing we already graded — no second
     model call, no second Gmail fetch. Used by a new family's first letter
     so the letter that ships is the letter we scored.
@@ -6500,6 +6558,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = copy.deepcopy(parsed)
             hide_flags = parsed.get('_check_flags') or []
+            if first_double_check:
+                hide_flags = _apply_first_two_deep_review(
+                    db, parsed, children, today_iso, user_id, user_email,
+                    hide_flags)
             if persist:
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
@@ -6766,18 +6828,10 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             else:
                 print('[oneshot] model-check skipped '
                       '(Grok does not grade Grok)')
-        dc_client, dc_model = None, None
-        if check_client is not None:
-            dc_client, dc_model = check_client, check_model
-        elif client is not None and model_check_enabled():
-            dc_client, dc_model = client, model
-        if first_double_check and dc_client is not None:
-            extra = run_first_send_double_check(
-                db, parsed, children, today_iso, dc_client, dc_model,
-                user_id=user_id, user_email=user_email)
-            if extra:
-                hide_flags = list(hide_flags or []) + extra
-            parsed['_first_double_check'] = extra
+        if first_double_check:
+            hide_flags = _apply_first_two_deep_review(
+                db, parsed, children, today_iso, user_id, user_email,
+                hide_flags)
         parsed['_check_flags'] = hide_flags
         # Rubric actions that are NOT hides (relabel a wrong pill, drop an
         # unsupported date) apply to the rows themselves before persist or
@@ -7553,6 +7607,47 @@ def _hide_flags_from_first_digest_review(parsed, children, today_iso, client,
         return []
 
 
+def _apply_first_two_deep_review(db, parsed, children, today_iso, user_id,
+                                 user_email, hide_flags):
+    """Letters 1 and 2: extra-careful pass, then merge any hide flags.
+    No-op after two sent letters. Never raises."""
+    extra = []
+    try:
+        extra = run_first_send_double_check(
+            db, parsed, children, today_iso, None, None,
+            user_id=user_id, user_email=user_email)
+    except Exception as e:
+        print(f'[oneshot] first-two deep review skipped (fail-open): {e}')
+        extra = []
+    parsed['_first_double_check'] = extra
+    if extra:
+        hide_flags = list(hide_flags or []) + extra
+        parsed['_check_flags'] = hide_flags
+    return hide_flags
+
+
+def _email_first_two_result(user_email, user_id, letter_n, flags, findings,
+                            model, call_failed=False):
+    """Alix hears every time — clean or not. Never raises."""
+    try:
+        from notifications import send_alert_email
+        msgs = [m for m in (findings or []) if m]
+        if call_failed:
+            verdict = 'could not run (letter still sent)'
+        elif flags or msgs:
+            verdict = 'found something'
+        else:
+            verdict = 'clean'
+        send_alert_email(
+            'DailyNest: extra-careful read of letter %s for %s — %s' % (
+                letter_n, user_email or user_id, verdict),
+            'model=%s\nhide_flags=%s\nfindings:\n%s' % (
+                model, len(flags or []),
+                '\n'.join(msgs) or '(none)'))
+    except Exception as alert_err:
+        print(f'[oneshot] first-two alert skipped: {alert_err}')
+
+
 def run_lookback_double_check(parsed, children, today_iso, client, model,
                               user_id=None, user_email=''):
     """Extra reviewer on the one-time May 1 sweep. No claim — the sweep
@@ -7565,26 +7660,41 @@ def run_lookback_double_check(parsed, children, today_iso, client, model,
 
 def run_first_send_double_check(db, parsed, children, today_iso, client,
                                 model, user_id=None, user_email=''):
-    """Once per account: the first-digest reviewer on top of run_check.
-    Fail-open to []. Hide verdicts become hide flags. Never holds a send."""
+    """Letters 1 and 2: extra-careful first-digest reviewer on top of
+    the cheap check. Count is digest_history, not a once-claim, so a
+    dual-trial first letter still gets it and so does the second
+    morning. Always emails Alix (clean or not). Fail-open to [].
+    Never holds a send. `client`/`model` are test injects; live builds
+    its own Anthropic client and FIRST_TWO_REVIEW_MODEL (Opus)."""
     flags = []
-    if not _claim_once(db, first_check_claim_key(user_id or ''), user_email):
+    if not should_deep_review_first_two(db, user_id):
+        return flags
+    letter_n = (_prior_letter_count(db, user_id) or 0) + 1
+    review_model = model or first_two_review_model()
+    review_client = client
+    call_failed = False
+    if review_client is None:
+        review_client = _build_first_two_review_client()
+    if review_client is None:
+        call_failed = True
+        print(f'[oneshot] first-two deep review skipped: no client '
+              f'letter={letter_n} uid={user_id}')
+        _email_first_two_result(
+            user_email, user_id, letter_n, flags,
+            parsed.get('_double_check_findings') or [],
+            review_model, call_failed=True)
         return flags
     flags = _hide_flags_from_first_digest_review(
-        parsed, children, today_iso, client, model,
+        parsed, children, today_iso, review_client, review_model,
         user_id=user_id, user_email=user_email,
         caller='oneshot_digest.first_double_check')
-    if flags or parsed.get('_double_check_findings'):
-        try:
-            from notifications import send_alert_email
-            msgs = parsed.get('_double_check_findings') or []
-            send_alert_email(
-                'DailyNest: 2.0 first-send double-check for %s' % (
-                    user_email or user_id),
-                'hide_flags=%s\nfindings:\n%s' % (
-                    len(flags), '\n'.join(msgs) or '(none)'))
-        except Exception as alert_err:
-            print(f'[oneshot] first-check alert skipped: {alert_err}')
+    usage = parsed.get('_double_check_usage') or {}
+    if usage.get('call_failed'):
+        call_failed = True
+    _email_first_two_result(
+        user_email, user_id, letter_n, flags,
+        parsed.get('_double_check_findings') or [],
+        review_model, call_failed=call_failed)
     return flags
 
 

@@ -249,27 +249,96 @@ def test_maybe_spawn_cutover_only_on_live_path(monkeypatch):
 
 # ---------------------------------------------------------------- first-send double-check
 
-def test_first_send_double_check_once_per_account():
+def test_first_two_review_model_defaults_to_opus(monkeypatch):
+    monkeypatch.delenv('FIRST_TWO_REVIEW_MODEL', raising=False)
+    assert oneshot_digest.first_two_review_model() == 'claude-opus-4-7'
+    monkeypatch.setenv('FIRST_TWO_REVIEW_MODEL', 'claude-sonnet-4-6')
+    assert oneshot_digest.first_two_review_model() == 'claude-sonnet-4-6'
+
+
+def test_deep_review_runs_on_letter_1_and_2_not_3():
     db = _cutover_db()
-    db.claim_code_test_send.side_effect = [True, False]
     parsed = {
         'events': [{'title': 'Gymnastics', 'date': '2026-09-02',
                     'child': 'Lucie'}],
         'action_items': [],
     }
     client = MagicMock()
+    alerts = []
+
+    def _alert(subject, body, recipient=None):
+        alerts.append(subject)
+
     with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
                       return_value=[{'title': 'Gymnastics',
-                                     'reason': 'hide'}]) as hide:
+                                     'reason': 'hide'}]) as hide, \
+            patch('notifications.send_alert_email', _alert):
+        db.get_user_digest_history.return_value = []
         first = oneshot_digest.run_first_send_double_check(
             db, parsed, CHILDREN, AS_OF, client, 'claude-sonnet-4-6',
             user_id='u1', user_email='alixgrosbard@gmail.com')
+        db.get_user_digest_history.return_value = [{'sent_at': '2026-08-14'}]
         second = oneshot_digest.run_first_send_double_check(
             db, parsed, CHILDREN, AS_OF, client, 'claude-sonnet-4-6',
             user_id='u1', user_email='alixgrosbard@gmail.com')
+        db.get_user_digest_history.return_value = [
+            {'sent_at': '2026-08-15'}, {'sent_at': '2026-08-14'}]
+        third = oneshot_digest.run_first_send_double_check(
+            db, parsed, CHILDREN, AS_OF, client, 'claude-sonnet-4-6',
+            user_id='u1', user_email='alixgrosbard@gmail.com')
     assert first[0]['title'] == 'Gymnastics'
-    assert second == []
-    assert hide.call_count == 1
+    assert second[0]['title'] == 'Gymnastics'
+    assert third == []
+    assert hide.call_count == 2
+    assert any('letter 1' in s for s in alerts)
+    assert any('letter 2' in s for s in alerts)
+    assert not any('letter 3' in s for s in alerts)
+
+
+def test_deep_review_emails_alix_when_clean():
+    db = _cutover_db()
+    db.get_user_digest_history.return_value = []
+    parsed = {'events': [], 'action_items': []}
+    client = MagicMock()
+    alerts = []
+
+    def _alert(subject, body, recipient=None):
+        alerts.append((subject, body))
+
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[]) as hide, \
+            patch('notifications.send_alert_email', _alert):
+        flags = oneshot_digest.run_first_send_double_check(
+            db, parsed, CHILDREN, AS_OF, client, 'claude-opus-4-7',
+            user_id='u1', user_email='alixgrosbard@gmail.com')
+    assert flags == []
+    assert hide.called
+    assert alerts, 'clean letters still email Alix'
+    assert 'clean' in alerts[0][0]
+
+
+def test_graded_first_letter_still_gets_the_deep_review():
+    """Dual-trial ships with parsed=. That used to skip the extra-careful
+    read, so letter 1 never got it."""
+    db = _cutover_db()
+    db.get_user_digest_history.return_value = []
+    extra = [{'title': 'School potluck', 'reason': 'wrong kid'}]
+    graded = {
+        'events': [
+            {'title': 'Picture day', 'date': '2026-08-21', 'child': 'Jack',
+             'gmail_id': 'm1'},
+        ],
+        'action_items': [],
+        '_check_flags': [],
+        '_email_count': 3,
+    }
+    with patch.object(oneshot_digest, 'run_first_send_double_check',
+                      return_value=extra) as dbl:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', persist=True, parsed=graded, as_of=AS_OF,
+            first_double_check=True, check=False)
+    assert dbl.called
+    assert extra[0] in (parsed.get('_check_flags') or [])
 
 
 def test_run_oneshot_digest_first_double_check_adds_hide_flags():

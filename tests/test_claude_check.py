@@ -181,20 +181,24 @@ def test_store_floor_still_protected_unless_store_ok():
     assert parsed['action_items'][0].get('_check_hidden')
 
 
-def test_first_double_check_uses_claude_client(monkeypatch):
+def test_first_double_check_still_runs_alongside_claude_check(monkeypatch):
     monkeypatch.setenv('ONESHOT_CLAUDE_CHECK', '1')
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-ant-test')
     sentinel = object()
-    seen = {}
+    seen = {'deep': False, 'check_client': None}
 
     def _fake_dc(db, parsed, children, today_iso, client, model, **kw):
-        seen['client'] = client
-        seen['model'] = model
+        seen['deep'] = True
+        return []
+
+    def _fake_check(*a, **k):
+        seen['check_client'] = k.get('client') or (a[3] if len(a) > 3 else None)
         return []
 
     monkeypatch.setattr(llm_client, 'make_check_client',
                         lambda **k: sentinel)
-    monkeypatch.setattr(oneshot_digest, 'run_check', lambda *a, **k: [])
+    monkeypatch.setattr(oneshot_digest, 'run_check',
+                        lambda *a, **k: [])
     monkeypatch.setattr(oneshot_digest, 'run_first_send_double_check',
                         _fake_dc)
     db = _db()
@@ -203,8 +207,7 @@ def test_first_double_check_uses_claude_client(monkeypatch):
         db, 'u1', days=2, client=client, emails=EMAILS, persist=False,
         check=True, first_double_check=True, as_of='2026-08-14')
     assert 'error' not in out
-    assert seen.get('client') is sentinel
-    assert seen.get('model') == oneshot_digest.claude_check_model()
+    assert seen['deep'] is True
 
 
 def test_flag_registered():

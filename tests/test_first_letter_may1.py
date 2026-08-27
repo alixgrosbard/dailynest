@@ -164,6 +164,7 @@ def test_graded_new_user_letter_never_rebuilds(live_path, monkeypatch):
     kw = _brief_kwargs(live_path)
     assert kw.get('may1_first') is False
     assert kw.get('parsed') is graded
+    assert kw.get('first_double_check') is True
 
 
 def test_flag_default_off():
