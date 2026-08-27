@@ -145,7 +145,7 @@ heather.n.soffer
   treatment changed: hide 7, relabel 2, undate 1  acting=20
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 7, relabel 2, undate 1  acting=20
-  note: Graded vs Resend HTML. Jenna letter saved; Mark is in flight.
+  note: Graded vs Resend HTML. Session 13 last day KEPT. Not a pause.
 
 jenna.p.wood
   newly disappear vs yesterday HTML 00f41108: Munsey Park first day of school; Vibe Coding last day; field hockey season/PlayDay; theCoderSchool remaining weeks
@@ -164,7 +164,7 @@ mark.anfang
   treatment changed: undate 11, hide 7, fold 5, relabel 1  acting=24
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 11, hide 7, fold 5, relabel 1  acting=24
-  note: Graded vs Resend HTML. zrousou persist=false started. Do not start a second.
+  note: Graded vs Resend HTML. Labor Day no-school KEPT (opposite of Andrea). Roster done after zrousou.
 
 zrousou
   quiet letter, same shape as yesterday HTML e147e24f
@@ -191,3 +191,6 @@ Loudest signal: dates stripped (undates in the teens on several families).
 Excerpts unmeasured on live.
 
 See GRADE.md for per-family letters.
+
+Roster done. 19/19 held. Last file 2026-08-27T073452_zrousou.html.
+Nothing emailed. Pause off. Do not merge. Do not deploy this branch.

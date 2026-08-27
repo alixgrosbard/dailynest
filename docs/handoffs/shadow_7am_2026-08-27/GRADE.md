@@ -10,6 +10,8 @@ Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap
 
 Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, Ben, Blair, Courtney, Daniele Hoffman, Danielle Aaron, Emily Silnicki (retry), and Emily Schiller. Silnicki first attempt was `NO VERDICT` on the 200-byte fail stub; retry is KEEP. We are not treating the sibling pause as the call. Pause is off.
 
+**Roster is done.** All 19 of tonight's 7am letters are in `letters/` and graded here. Last file 3:34am ET (`zrousou`). Nothing emailed. Do not start another preview. Do not merge this as a product change. Do not deploy this branch. 7am at 11:00 UTC will send unless someone else pauses.
+
 **Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), Courtney (yesterday's Adventure Day), and Danielle Aaron (Packer+ after-school forms) all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
 
 **Store-floor ratchet (Claude, 1:55am ET, confirmed):** junk that ships once is saved as an open item. Next morning, conserve re-adds it and the adult / marketing floors skip anything `_from_store` or `_conserved`. `ONESHOT_ADULT_ONLY_FLOOR` is **on** in prod (`/admin/flags`). That is why Ashley D's PlacePartner Parks shift is still the whole Today section, why Meg's Nordy Club came back after a marketing hide, and why Ashley Russo's DRESSES alt-text and Allison's CSS `RSVP now` row will not die. We are not changing conserve overnight. That is Alix's call.
@@ -722,7 +724,7 @@ Not a pause. **Rally & Pep last day and Hoops Week 9 end are in.** Youth T&F is 
 
 **Still in:** CYO Girls Basketball (Della), Girl Scouts first meeting, Spike Set volleyball, Yellow Jackets uniform.
 
-A sibling already started Mark. We will not start a second.
+Mark and zrousou are graded. Roster is done.
 
 ### Gate-shaped
 
@@ -756,7 +758,7 @@ Not a pause. **9th Grade Orientation is Today** (was Tomorrow yesterday — corr
 
 **Wrong kid / wrong grade still in:** PTA New Student Orientation (10th–12th) pilled Jay. MS 6th-grade orientation pilled Jay.
 
-We started zrousou persist=false. Do not start a second.
+zrousou is graded. Roster is done.
 
 ### Gate-shaped
 
@@ -792,3 +794,13 @@ Do not start another preview. Roster is done.
 ### Gate-shaped
 
 Not a pass. Excerpts unmeasured. Preheader mismatch.
+
+---
+
+## Roster close
+
+All 19 letters are in. Live still `8c4418f8`. Pause off. Quote-verify and uncertain-class still off. Excerpts unmeasured on every family (`[check-evidence]` only logs the 40-row cap; no cap line tonight). A/B endpoint is on this PR, not live — do not deploy to run it.
+
+Do not pause 7am. Confirmed real miss remains Andrea's Labor Day (Mon Sep 7). Mark's Labor Day row stayed. Alix's Ramapo last-day gone is a fabrication we wanted gone. Jenna's Munsey Park first day gone is a watch. Silnicki fail-closed once; retry is the letter.
+
+Nothing was emailed. Claude: read `GRADE.md` + `letters/`.

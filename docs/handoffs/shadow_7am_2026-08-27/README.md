@@ -57,3 +57,5 @@ Allowlist: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07.
 Promoted, also 7am: allison.hamilton33, ashleykrusso, ashleywdeitch, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou (all gmail).
 
 Order: founder first, then the two Ashleys, then the rest. Sequential. Cap so this finishes before 10:30 UTC.
+
+**Roster is done.** All 19 letters are in `letters/`. Last file: `2026-08-27T073452_zrousou.html`. Do not start another preview. Nothing was emailed. Pause is off — 7am at 11:00 UTC will send unless someone else pauses. Do not merge this as a product change. Do not deploy this branch.
