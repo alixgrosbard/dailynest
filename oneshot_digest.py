@@ -5686,6 +5686,62 @@ _PHASE_IN_SCHEDULE_RE = re.compile(
     r'regular\s+schedule\s+begins)\b',
     re.IGNORECASE)
 
+# First/last day of SCHOOL only -- never camp. Camp's own first/last-day
+# class is camp_week_authority.py's territory (session numbering, per-kid
+# session drift) and already has careful, separate handling; folding camp
+# in here would just re-litigate that. Anchored on "school" or "class(es)"
+# so "First Day of Camp Ramapo" and "Session 13 ends" never match.
+#
+# Founder, 2026-08-27, measured (six families, delivered Aug 26 -> Aug 27,
+# nothing tapped): 27% of rows vanish overnight with no explanation. Two of
+# those were a registered kid's own "First Day of School" row -- present
+# one morning, absent the next (Jenna's Munsey Park, Betty's Breck). Both
+# are EVENTS, and seed_coming_up_from_store's docstring says why events are
+# not conserved by default: "Stored events are Remember candidates the
+# model already judged -- not re-injected... except enrolled after-school
+# / baby classes for a named kid" (the _ENROLLED_KID_PROGRAM_RE carve-out
+# built for Jordan) and Lucie's own Pre-K phase-in schedule
+# (_PHASE_IN_SCHEDULE_RE, right above). Neither pattern contains "first
+# day" -- the exact mechanism that would have protected these two rows
+# already existed and simply was never extended to match them. This adds
+# that one match, riding the identical guard chain (_store_already_covers,
+# _visible_floor_has_store, dedup-by-date) already proven safe for the two
+# existing carve-outs. Named-kid only, one occurrence per lifetime -- the
+# false-positive cost of over-conserving a first-day row for one extra
+# morning is a repeated row a parent already expects to see; the cost of
+# under-conserving it is losing the single highest-stakes date the product
+# exists to never miss.
+_FIRST_LAST_DAY_SCHOOL_RE = re.compile(
+    r'\bfirst\s+day\s+of\s+(?:school|class(?:es)?)\b|'
+    r'\blast\s+day\s+of\s+(?:school|class(?:es)?)\b|'
+    r'\bfirst\s+day\s+(?:for|of)\s+(?:kindergarten|pre-?k|'
+    r'\dth\s+grade|\dst\s+grade|\dnd\s+grade|\drd\s+grade)\b',
+    re.IGNORECASE)
+
+
+def _is_first_last_day_of_school(title):
+    """A registered kid's own first/last day of SCHOOL -- never camp.
+    See _FIRST_LAST_DAY_SCHOOL_RE above for why this exists and why it
+    is scoped this narrowly."""
+    return bool(_FIRST_LAST_DAY_SCHOOL_RE.search(title or ''))
+
+
+def first_day_conserve_enabled():
+    """FIRST_DAY_CONSERVE (default OFF). Gives a registered kid's own
+    first/last day of school the same 60-day conserve horizon that
+    Lucie's Pre-K phase-in schedule and Jordan's enrolled after-school
+    programs already get -- see _FIRST_LAST_DAY_SCHOOL_RE above for the
+    measured harm this closes. Read at call time. OFF is byte-identical
+    (the new branch only ever WIDENS which titles qualify for a horizon
+    that already exists; with the flag off, _is_first_last_day_of_school
+    is never called). SUNSET: retire (make unconditional, delete the
+    flag) once ON two clean weeks across back-to-school with no
+    incorrectly-conserved first-day row reported -- a parent seeing a
+    stale or duplicate first-day row means the regex is too broad, not
+    that the protection is wrong."""
+    raw = (os.environ.get('FIRST_DAY_CONSERVE') or '')
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
 
 def _is_phase_in_schedule(title):
     """Lucie's Pre-K ramp: similar titles, different days. Conserve
@@ -6035,7 +6091,12 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         kid = (row.get('child_name') or row.get('child') or '')
         enrolled = _is_enrolled_kid_program(title, kid, registered)
         phase_in = _is_phase_in_schedule(title)
-        horizon = (REMEMBER_EVENT_HORIZON_DAYS if (enrolled or phase_in)
+        first_last_day = (
+            first_day_conserve_enabled()
+            and kid.strip().lower() in registered
+            and _is_first_last_day_of_school(title))
+        horizon = (REMEMBER_EVENT_HORIZON_DAYS
+                   if (enrolled or phase_in or first_last_day)
                    else event_horizon_days)
         if int(horizon or 0) <= 0:
             continue

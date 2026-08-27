@@ -43884,6 +43884,20 @@ _KNOWN_FLAGS = (
     # re-adding a hidden item means the needle list is wrong, not the
     # precedence.
     ('JUNK_FLOOR_BEATS_STORE', 'bool', None),
+    # FIRST_DAY_CONSERVE (2026-08-27). A registered kid's own first/last
+    # day of SCHOOL gets the same 60-day conserve horizon that Pre-K
+    # phase-in schedules and enrolled after-school programs already get.
+    # Built the same day the fleet amnesia baseline was measured (six
+    # families, delivered Aug 26 -> Aug 27, nothing tapped: 27% of rows
+    # vanish overnight) and two of those vanished rows were literally
+    # "First Day of School" (Jenna's Munsey Park, Betty's Breck).
+    # School only -- camp first/last days stay camp_week_authority.py's
+    # territory. Named registered kid only. OFF = byte-identical. SUNSET:
+    # retire (make unconditional, delete the flag) once ON two clean
+    # weeks across back-to-school with no wrongly-conserved first-day
+    # row reported. See oneshot_digest._FIRST_LAST_DAY_SCHOOL_RE and
+    # tests/test_first_day_conserve.py.
+    ('FIRST_DAY_CONSERVE', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.
