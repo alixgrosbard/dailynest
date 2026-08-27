@@ -42,6 +42,11 @@ class TestFirstLastDayRegex(unittest.TestCase):
             'Ramapo Country Day Camp: last day',
             'Summer camp: Week 11 ends',
             'First day of Camp Illahee',
+            # Exact camp_week_authority.py anchor shape.
+            'First Day of Hampton Country Day Camp',
+            'Last day of session',
+            'Session 13 ends',
+            'First day of camp',
         ):
             self.assertFalse(od._is_first_last_day_of_school(t), t)
 
@@ -145,6 +150,29 @@ class TestSeedConservesFirstDay(unittest.TestCase):
             self.assertFalse(any('Camp Ramapo' in t for t in titles))
         finally:
             os.environ.pop('FIRST_DAY_CONSERVE', None)
+
+    def test_flag_on_family_pill_does_not_conserve(self):
+        # Registered kid only. A Family-tagged first day stays on the
+        # events-are-not-conserved default (phase-in is the carve-out
+        # that may keep a Family pill).
+        os.environ['FIRST_DAY_CONSERVE'] = '1'
+        try:
+            parsed = {'events': [], 'action_items': []}
+            row = dict(self.STORED_ROW)
+            row['child_name'] = 'Family'
+            od.conserve_open_items(
+                parsed, open_events=[row],
+                children=[{'name': 'Casey'}], as_of='2026-08-27')
+            titles = [e.get('title', '') for e in parsed['events']]
+            self.assertFalse(any('First Day of School' in t for t in titles))
+        finally:
+            os.environ.pop('FIRST_DAY_CONSERVE', None)
+
+    def test_flag_is_registered_as_a_default_off_bool(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, 'web_server.py'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn("('FIRST_DAY_CONSERVE', 'bool', None)", src)
 
     def test_flag_on_does_not_duplicate_an_already_rendered_first_day(self):
         # If the model DID re-derive it fresh today, conserve must not
