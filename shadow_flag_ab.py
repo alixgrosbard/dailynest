@@ -22,6 +22,20 @@ answer the real question, at half the cost of writing the letter twice,
 and with the writer held identical so any difference is attributable to
 the switch and nothing else.
 
+ONE BRIEF, TWO CHECKS IS A REQUIREMENT, NOT A COST SAVING. Do not
+"improve" this by writing a fresh briefing per arm. The 2.0 writer is
+NOT deterministic: it runs at the provider's default sampling
+temperature, because `_model_rejects_temperature` matches every `grok-`
+model and `_oneshot_create_kwargs` therefore omits `temperature`
+entirely (and `llm_client._Messages.create` pops it a second time).
+Measured 2026-08-27 on a real pair — the same family's inbox previewed
+twice, eight minutes apart, no code change: 16 rows vs 15, only 12
+titles in common. Each run carried a genuine registration to-do the
+other never produced at all (zero occurrences in the HTML, so not a
+recoverable hide — simply never written). A per-arm re-write would put
+that variance INSIDE the comparison and every `newly_acted` number this
+module reports would be noise wearing a decimal point.
+
 THE NUMBER THAT MATTERS is `newly_acted`: rows the new configuration
 would hide, relabel or un-date that today's configuration would leave
 alone. Those are the rows a parent could lose. `no_longer_acted` is the
