@@ -5,10 +5,10 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman
-In flight: none (waiting on pause-off restart, then danielehoffman97)
-Not started: danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
-DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirm flags after the restart.
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97
+In flight: danielle.alexandra.aaron
+Not started: emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
 
@@ -89,6 +89,13 @@ courtney.glickman
   treatment changed: undate 6, fold 8, relabel 1
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 6, fold 8, relabel 1  acting=16
+
+danielehoffman97
+  newly disappear vs yesterday HTML: none
+  absences follow-up still in (grader false-fail on preheader wording)
+  extra vs yesterday: review newly installed apps
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: acting=1 newsletter_prose hide skipped store floor
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown

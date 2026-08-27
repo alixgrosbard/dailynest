@@ -1,6 +1,6 @@
 # Grades — held 7am letters, 2026-08-27
 
-Live: `8c4418f8`. Checker evidence **on**. Quote-verify **off**. Uncertain-class **off**. A sibling set `DIGESTS_PAUSED` on live at 2:11am ET after Ben's letter. Claude's `KEEP 7AM` for Ben was already on this PR. Courtney's preview then saved, so we set the pause to off (same live commit, env-only restart). Confirm `/admin/flags` after that restart before calling 7am clear.
+Live: `8c4418f8`. Checker evidence **on**. Quote-verify **off**. Uncertain-class **off**. A sibling set the live pause on at 2:11am ET after Ben's letter. Claude's `KEEP 7AM` for Ben was already on this PR. After Courtney's preview saved we set the pause back to **off**. Confirmed on `/admin/flags`: pause off. Site healthy on the same commit.
 
 No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7pm wave is not a 7am evidence test.
 
@@ -433,3 +433,30 @@ Not a pause. First day of school (Easton Mon Aug 31), Back-to-School Picnic, ori
 ### Gate-shaped
 
 Not a pass. Six undates. Excerpts unmeasured.
+
+---
+
+## danielehoffman97@gmail.com
+
+File: `letters/2026-08-27T062349_danielehoffman97.html`
+Built: 2:22–2:23am ET (quiet inbox; fast).
+
+**Subject:** Your day's clear
+**Kids:** Luna. Mechanical: fail **1**, rows **2**.
+
+The grader says the preheader names Granite City unexcused absences and the body never shows it. That's a **false fail**. The body has "Follow up on unexcused absences" with "Periods 1 and 2 on August 24 were marked unexcused." Same item, shorter title.
+
+### Checker logs (uid b20c9ae7)
+
+- findings=1 `{newsletter_prose: 1}` acting=1
+- hide skipped — store floor
+- No applied hides/folds/undates
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read
+
+Not a pause. Quiet letter. Yesterday's HTML (`538c192f`) had the same absences to-do as the only row. Tonight that row is still in, plus "Review newly installed apps on device."
+
+### Gate-shaped
+
+Not a pass (excerpts unmeasured). Nothing newly disappeared vs yesterday HTML.
