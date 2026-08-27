@@ -410,3 +410,46 @@ def test_demoted_today_todo_still_blocks_clear_day_bucket_path():
     subj = s._v2_subject_lead({})
     assert 'clear' not in subj.lower()
     assert 'disputed fee' not in subj.lower()
+
+
+# ---- the count that decides whether the A/B proved anything ----
+# The 2026-08-27 shadow run could not answer "did the checker actually
+# see the sender's words", because the only [check-evidence] line fired
+# on the 40-row cap — and no cap line reads identically to no excerpts
+# at all. A quiet A/B with zero excerpts proves nothing; a quiet A/B
+# with excerpts landed proves the switch is safe. Those must never look
+# the same in the logs.
+
+def test_excerpt_count_is_logged_on_every_run(monkeypatch, capsys):
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    parsed = {'summary': '', 'events': [_row(num=1)], 'action_items': []}
+    _check(parsed, [SCHOOL_EMAIL])
+    line = capsys.readouterr().out
+    assert '[check-evidence]' in line
+    assert 'excerpts=1' in line
+    assert 'rows=1' in line
+
+
+def test_zero_excerpts_is_visible_not_silent(monkeypatch, capsys):
+    """The false-pass case: evidence on, but nothing resolved. This must
+    read differently from a healthy run."""
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    parsed = {'summary': '', 'events': [
+        _row(subject='A subject matching nothing in the window', num=1)],
+        'action_items': []}
+    _check(parsed, [ADULT_EMAIL])
+    out = capsys.readouterr().out
+    assert 'excerpts=0' in out
+    assert 'no_source=1' in out
+
+
+def test_roundup_skips_are_counted_separately(monkeypatch, capsys):
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    monkeypatch.setattr(
+        oneshot_digest, '_roundup_predicate',
+        lambda em, self_email='': True)
+    parsed = {'summary': '', 'events': [_row(num=1)], 'action_items': []}
+    _check(parsed, [SCHOOL_EMAIL])
+    out = capsys.readouterr().out
+    assert 'roundup=1' in out
+    assert 'excerpts=0' in out

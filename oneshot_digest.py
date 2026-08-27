@@ -4516,9 +4516,14 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             # Capped per run so a fat first letter cannot balloon the
             # check call.
             enriched = 0
+            rows_seen = 0
+            no_source = 0
+            roundup_skipped = 0
+            capped = 0
             for raws, rows in ((events, payload['events']),
                                (actions, payload['action_items'])):
                 for raw, row in zip(raws, rows):
+                    rows_seen += 1
                     desc = (str(raw.get('description') or '')).strip()
                     subj = (str(raw.get('source_subject') or '')).strip()
                     if desc:
@@ -4526,19 +4531,33 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                     if subj:
                         row['source_subject'] = subj[:140]
                     if enriched >= _EVIDENCE_ROW_CAP:
+                        capped += 1
                         continue
                     src = _source_email_for(raw, email_list)
-                    if src is not None and not _is_roundup_email(src):
-                        excerpt = _evidence_excerpt(
-                            trim_body(src.get('body') or ''),
-                            raw.get('title') or raw.get('task'))
-                        if excerpt:
-                            row['source_excerpt'] = excerpt
-                            enriched += 1
-            if enriched >= _EVIDENCE_ROW_CAP:
-                print(f'[check-evidence] uid={user_id} excerpt cap '
-                      f'{_EVIDENCE_ROW_CAP} reached — later rows carry '
-                      f'description/subject only')
+                    if src is None:
+                        no_source += 1
+                        continue
+                    if _is_roundup_email(src):
+                        roundup_skipped += 1
+                        continue
+                    excerpt = _evidence_excerpt(
+                        trim_body(src.get('body') or ''),
+                        raw.get('title') or raw.get('task'))
+                    if excerpt:
+                        row['source_excerpt'] = excerpt
+                        enriched += 1
+            # ALWAYS log the count, not only on the cap. The 2026-08-27
+            # shadow run could not answer the one question that decides
+            # whether this feature works — how many rows actually carried
+            # an excerpt — because the only line here fired on the cap,
+            # and no cap line reads identically to "no excerpts at all".
+            # A run where `excerpts=0` means the checker never saw the
+            # sender's words, so a quiet A/B proves nothing rather than
+            # proving the switch is safe. That distinction has to be
+            # readable from the logs alone.
+            print(f'[check-evidence] uid={user_id} rows={rows_seen} '
+                  f'excerpts={enriched} no_source={no_source} '
+                  f'roundup={roundup_skipped} over_cap={capped}')
         if not rubric:
             payload['events'] = [
                 {k: v for k, v in e.items() if k != 'idx'}
