@@ -6,8 +6,9 @@ preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
 Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27
-In flight: emilyschiller27 (sibling second spawn 06:44:50Z — wait, do not start Erica)
-Not started: erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+Claude KEEP (running total): fifteen KEEP, no holds. Silnicki retry KEEP; first stub was NO VERDICT.
+In flight: erica.s.cohn
+Not started: heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
@@ -115,7 +116,7 @@ emily.silnicki
   treatment changed: undate 1, hide 6 (adult), fold 5, relabel 1  acting=14
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 1, hide 6, fold 5, relabel 1  acting=14
-  note: ballet/piano books are real kid rows. Watch adult-hide. Not a pause.
+  note: Claude KEEP 7AM on the retry. Ballet/piano books are real kid rows. Watch adult-hide. Not a pause. Not flipping fail-closed alerts overnight.
 
 emilyschiller27
   newly disappear vs yesterday HTML: Ski Ward End-of-Summer Bash Friday tickets (watch — Friday is tomorrow); Mass Premier tryout Wed 5pm (expected)
@@ -124,7 +125,7 @@ emilyschiller27
   treatment changed: undate 3, hide 4, relabel 1, fold 10  acting=26; store floor skipped x6
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 3, hide 4, relabel 1, fold 10  acting=26
-  note: sibling spawned a second Schiller preview 06:44:50Z. Do not start Erica until it ends.
+  note: Claude KEEP 7AM. Second sequential run 065228: hide 1 (vs 4), undate 4, relabel 2. Same Health Office duplicate. Not the letter we grade; 064417 is.
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown

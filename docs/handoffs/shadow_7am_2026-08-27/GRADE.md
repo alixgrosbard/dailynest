@@ -8,7 +8,7 @@ No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7p
 
 Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on counter lives on Claude's review branch. The A/B helper with excerpt-counting (`shadow_flag_ab.py`) **is on this PR**. It is **not on live**. Do not deploy this branch overnight.
 
-Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, Ben, **and Blair**. We are not treating the sibling pause as the call. Pause is off.
+Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, Ben, Blair, Courtney, Daniele Hoffman, Danielle Aaron, Emily Silnicki (retry), and Emily Schiller. Silnicki first attempt was `NO VERDICT` on the 200-byte fail stub; retry is KEEP. We are not treating the sibling pause as the call. Pause is off.
 
 **Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), Courtney (yesterday's Adventure Day), and Danielle Aaron (Packer+ after-school forms) all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
 
@@ -564,6 +564,8 @@ NYPL prefix is gone from the school rows. Library holds still have a blank pill 
 
 Not a pass. Six hides. Excerpts unmeasured. First-attempt fail-closed was a flake.
 
+Claude Code `KEEP 7AM` on the retry (comment 5435400855). Called it the cleanest scorecard of the night. Subject, preheader, Tomorrow, and the Friday 2:45 POC row all agree. We are **not** flipping `ONESHOT_FAILCLOSED_ALERTS` overnight (Render env save restarts the box). We will specifically check whether her live 7am produced a letter.
+
 ---
 
 ## emilyschiller27@gmail.com
@@ -595,7 +597,13 @@ Not a pause. First day of school, Back-to-School Night, NEDA, CheerFactor, flag 
 
 **New:** KidFactor Open Play Open House (hide-skipped so the last copy stayed).
 
-A sibling spawned a **second** Schiller preview at 2:44am ET, 33 seconds after this one saved. We are not starting Erica until that second run finishes.
+Claude Code `KEEP 7AM` on this letter (comment 5435400855). Health Office listed twice is the one fail. Preheader matches a row that is actually in the body.
+
+A sibling spawned a **second** Schiller preview at 2:44am ET, 33 seconds after this one saved. That run saved as `letters/2026-08-27T065228_emilyschiller27.html`. Checker `applied={'undate': 4, 'relabel': 2, 'hide': 1}` acting=24. Same Health Office duplicate. Writer wobble vs 064417: second letter dropped flag football and KidFactor Open House, renamed the Attleboro row to "Walpole Game Day Set Up", and added Casey's dismissal form. **064417 is the letter we grade.** 065228 is the accidental extra, not a new family.
+
+### Duplicate preview (do not grade as a second family)
+
+File: `letters/2026-08-27T065228_emilyschiller27.html`. Mechanical: fail **1**, rows **15**. Ski Ward Friday tickets still gone. 8/25 still in the Health Office sentence.
 
 ### Gate-shaped
 
