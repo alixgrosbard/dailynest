@@ -8,15 +8,25 @@ No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7p
 
 Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on counter lives on Claude's review branch. The A/B helper with excerpt-counting (`shadow_flag_ab.py`) **is on this PR**. It is **not on live**. Do not deploy this branch overnight.
 
-Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, Ben, Blair, Courtney, Daniele Hoffman, Danielle Aaron, Emily Silnicki (retry), and Emily Schiller. Silnicki first attempt was `NO VERDICT` on the 200-byte fail stub; retry is KEEP. We are not treating the sibling pause as the call. Pause is off.
+Claude Code on this PR: **19 graded, 19 `KEEP 7AM`, no holds.** Morning summary (comment 5435927596): send the 7am wave. Last five (comments crossed; already KEEP): [erica](https://github.com/alixgrosbard/dailynest/pull/181#issuecomment-5435536182), [heather](https://github.com/alixgrosbard/dailynest/pull/181#issuecomment-5435616477), [jenna](https://github.com/alixgrosbard/dailynest/pull/181#issuecomment-5435701545), [mark](https://github.com/alixgrosbard/dailynest/pull/181#issuecomment-5435833785), [zrousou](https://github.com/alixgrosbard/dailynest/pull/181#issuecomment-5435920341). Silnicki first attempt was `NO VERDICT` on the 200-byte fail stub; retry is KEEP. We are not treating the sibling pause as the call. Pause is off.
 
 **Roster is done.** All 19 of tonight's 7am letters are in `letters/` and graded here. Last file 3:34am ET (`zrousou`). Nothing emailed. Do not start another preview. Do not merge this as a product change. Do not deploy this branch. 7am at 11:00 UTC will send unless someone else pauses.
 
-**Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), Courtney (yesterday's Adventure Day), and Danielle Aaron (Packer+ after-school forms) all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
+Claude does **not** have yesterday's Resend HTML. Their last-five notes check whether a thing is absent from **today's** letter. Day-over-day comparisons in this file are ours (Resend HTML IDs in each family). They are reporting absence, not endorsing the comparison.
+
+**Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), Courtney (yesterday's Adventure Day), Danielle Aaron (Packer+ after-school forms), and **zrousou (TeamSnap / Karina)** all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
 
 **Store-floor ratchet (Claude, 1:55am ET, confirmed):** junk that ships once is saved as an open item. Next morning, conserve re-adds it and the adult / marketing floors skip anything `_from_store` or `_conserved`. `ONESHOT_ADULT_ONLY_FLOOR` is **on** in prod (`/admin/flags`). That is why Ashley D's PlacePartner Parks shift is still the whole Today section, why Meg's Nordy Club came back after a marketing hide, and why Ashley Russo's DRESSES alt-text and Allison's CSS `RSVP now` row will not die. We are not changing conserve overnight. That is Alix's call.
 
 **See-email tokens in git history:** HEAD is stripped. Older SHAs on this branch still have the blobs. Rotating `SECRET_KEY` is the only thing that invalidates them, and it signs every customer out and restarts the box. We are **not** rotating it while she is asleep.
+
+**Claude's morning three (comment 5435927596) — not overnight, not a hold:**
+
+1. **Writer wobble.** Schiller previewed twice 8 minutes apart, nothing changed: 16 vs 15 rows, only 12 titles in common. Each version had a real registration to-do the other never wrote. 2.0 writer is at the model's default randomness. Nobody chose that on purpose.
+2. **“Setup steps” burying the important thing.** Three families got a to-do titled literally “Setup steps.” On zrousou, unpaid urgent care + missing immunization hide under those two words. Same letter subject **“Your day's clear”** over an unpaid medical bill: `digest_sender.py` only suppresses that line for a to-do **dated today**; hers are all undated.
+3. **Dates dropping off the nearest things.** Mark: football Games 1 and 2 undated, Games 6 and 7 (seven weeks out) have exact dates. Medical imaging has a time (10:45 am) and no day. Subject leads on a 10th–12th grade orientation pinned to a 9th grader whose own description says Class of 2030; a library challenge asserts “Grades 2–5 (Jay's eligible age band)” about the same 9th grader.
+
+Cherry-picks onto this PR now that previews are done (still do **not** deploy): grader stub `67c79064` (a failed build must not grade as clean) and thread-local A/B `62f78638`. Not the junk-floor switch. Not fail-closed alerts (an env save restarts the box).
 
 ## How to read "missing" rows
 
@@ -27,13 +37,15 @@ Do **not** treat every gone-vs-yesterday title as a reason to pause. These four 
 - **Same shape as Ramapo, not proven real:** Meg — All-Sports Summer Camp season end. Suspect until an email names that camp and that date.
 - **Watch-for, not a dated obligation:** Betty — Camp Illahee acceptance notification. Untidy if gone, not a missed form.
 - **Unlabeled tomorrow camp last-day (watch, not pause):** Ben — Summer camp Week 11 ends Fri Aug 28. Preheader still names it. Body does not. Not Labor Day. Not a reason to hold the whole 7am wave.
-- **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day; Danielle Aaron — Packer+ after-school forms/fees. Same class. Claude KEEP for Ben and Blair. Fix is not overnight.
+- **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day; Danielle Aaron — Packer+ after-school forms/fees; zrousou — TeamSnap invite from Karina. Same leftover-summary class. Fix is not overnight.
+- **The letter cites an event it did not render (watch, not pause):** one class, two families. Jenna — `Munsey` appears **exactly once**, inside the meal-funds to-do ("add funds before the first day"); there is no first-day-of-school row. zrousou — `TeamSnap` and `Karina` each appear **exactly once**, both in the preheader, neither in any row. The writer had the fact, used it to justify another line, and never made a row she can act on or add to a calendar. The citation is buried where nobody looks for a date. Still KEEP: holding Jenna does not give her the first day; it takes away the bus watch, meal funds, Sep 1 CYO, and the allergy form. The first day of school is also the date a parent already knows.
 - **Ramapo-shaped, still not a pause:** Ben — Summer camp season end Fri Sep 4. Same date as Alix's fabricated Ramapo last day.
 - **Dated Coming Up vanished (watch, not pause):** Danielle Aaron — Packer Fall Conference (Tue Sep 22) and Family FriYAYs (Fri Sep 25) were Later in yesterday's HTML. Tonight there is no Later section. Checker only folded two duplicate to-dos. Writer, not hide.
-- **First day of school row gone (watch, not pause):** Jenna — Munsey Park Elementary first day. Meal funds for that day are still in.
-- **Labor Day no-school KEPT:** Mark — "No school, Labor Day" is in. Fenway BBQ/pickleball is gone. Not Andrea's loss repeating.
+- **First day of school row gone (watch, not pause):** Jenna — Munsey Park Elementary first day. Same as the cites-but-did-not-render class above. Meal funds for that day are still in.
+- **Labor Day no-school KEPT:** Mark — "No school, Labor Day" is in. Fenway BBQ/pickleball is gone (`Fenway` 0 in today's HTML, Claude confirmed). Not Andrea's loss repeating.
+- **Date moved, not just slipped (watch, not pause):** Heather — Future Stars drop-off/pick-up dated Fri Sep 4, a week after the camp's own last day (Aug 28, her Tomorrow row). Claude logged it season-end-suspect from today's letter. Yesterday's Resend HTML (`e93bdf53`) had it Wednesday; that upgrades suspect → **moved**.
 
-The loudest measured signal is **dates stripped**: 22 undates on those four families (Andrea 10, Betty 11, Meg 1, Alix 0), plus more on the Ashleys. Andrea's Spirit Week and Early Release now say Ongoing while the sentence underneath still names Monday / a pickup time.
+The loudest measured signal is **dates stripped**. Claude: if undating is running at this volume, it is the biggest quality lever in the set — bigger than duplicates. Andrea 10, Betty 11, Erica 10, Mark 11 (football Games 1 and 2 undated while Games 6 and 7 seven weeks later carry exact dates; a medical imaging appointment has a time and no day), plus the Ashleys. Andrea's Spirit Week and Early Release now say Ongoing while the sentence underneath still names Monday / a pickup time. Real duplicate count tonight is **3 of 19** (Claude corrected: Betty's three Breck health forms are three kids, not one form three times).
 
 ---
 
@@ -642,6 +654,8 @@ Not a pause. First day of school (Meyer Wed Sep 2) and ECC first day (Austyn Sep
 
 **Gone vs yesterday:** RSVP to Cole/Davey/Rory's 5th birthday; VCSP Labor Day *fireworks tickets* (BBQ stayed); intramural soccer register; "send Mrs. Bass a letter describing Meyer" (nut-free snack line and supply list are in). Hide=8 marketing may have eaten the birthday RSVP. Watch, not Labor Day.
 
+Claude KEEP (comment 5435536182). They could not see yesterday's Resend; they confirmed **today's** HTML: `fireworks` 0, `birthday` 0, `RSVP` 0. Ten undates match what they found independently on Mark. If undating is that volume across families, they call it the biggest quality lever — bigger than duplicates.
+
 **Dates stripped (undate 10):** Chalk the Walk, Rally & Pep tumbling, Sylvan Robotics now Ongoing. Pollinator garden is Today *and* Ongoing.
 
 **Still in, junk-shaped:** Register for PAC summer classes; Smash 101 summer camp. Store-floor ratchet.
@@ -678,6 +692,8 @@ Graded from Resend **HTML**, not last-digest, not plain text. Preheader names Se
 Not a pause. **Session 13 last day is in.** That is the opposite of Ben's missing Week 11.
 
 Yesterday's Wednesday letter already called Session 13 last day **that day**. Tonight the subject says **tomorrow** (Friday Aug 28). Same camp, date slipped two days. Watch, Ramapo-shaped, not a hide.
+
+Claude KEEP (comment 5435616477). They flagged Future Stars “Drop-off & Pick-up” dated **Fri Sep 4** as season-end-suspect from today's letter alone. Yesterday's Resend HTML (`e93bdf53`) had it Wednesday — that upgrades suspect → **moved**. Session 13 last day **kept**.
 
 **Expected gone:** Camp Laurel intro call (Wednesday 11am).
 
@@ -722,6 +738,8 @@ Not a pause. **Rally & Pep last day and Hoops Week 9 end are in.** Youth T&F is 
 
 **Gone vs yesterday HTML:** Munsey Park Elementary first day of school; Vibe Coding Venture Lab last day (as a row); Field Hockey season start; Field Hockey PlayDay; remaining theCoderSchool weeks. Hide=3. First-day-of-school missing from Coming Up is the loud one — same *shape* as Andrea's Labor Day (childcare planning), not proven the same class. Meal funds for the first day are still in.
 
+Claude KEEP (comment 5435701545). **Cites an event it did not render:** `Munsey` appears **exactly once** in the whole letter — inside the meal-funds to-do, *“add funds before the first day.”* There is no first-day-of-school row. Same class as zrousou's TeamSnap (fact used to justify another item; never its own row). Still KEEP: holding does not give her the first day; it takes away the bus-assignment watch, meal funds, Sep 1 CYO, and the allergy form. The first day of school is also the date a parent already knows.
+
 **Still in:** CYO Girls Basketball (Della), Girl Scouts first meeting, Spike Set volleyball, Yellow Jackets uniform.
 
 Mark and zrousou are graded. Roster is done.
@@ -758,6 +776,8 @@ Not a pause. **9th Grade Orientation is Today** (was Tomorrow yesterday — corr
 
 **Wrong kid / wrong grade still in:** PTA New Student Orientation (10th–12th) pilled Jay. MS 6th-grade orientation pilled Jay.
 
+Claude KEEP (comment 5435833785). `Fenway` 0 in today's HTML, confirmed. Weakest letter in the set: subject leads on a **10th–12th grade orientation pinned to a 9th grader** whose own description says “Class of 2030,” and a library reading challenge asserts *“Grades 2–5 (Jay's eligible age band)”* about the same 9th grader — a claim no source email can have contained. Football Games 1 and 2 undated; Games 6 and 7 seven weeks later carry exact dates. Medical imaging has a time and no day.
+
 zrousou is graded. Roster is done.
 
 ### Gate-shaped
@@ -789,6 +809,8 @@ Not a pause. Quiet letter, same as yesterday. Strep watch, PS 102 orientation, C
 
 **Preheader** names a TeamSnap invite from Karina. That row is not in the body (hide=1 marketing). Same leftover-summary class as Ben / Blair / Courtney / Danielle. Morning call stands.
 
+Claude KEEP (comment 5435920341). `TeamSnap` and `Karina` each appear **exactly once**, both in the preheader, neither in any row. Same **cites-an-event-it-did-not-render** class as Jenna's first day. Subject says *“Your day's clear”* over an unpaid urgent care balance because the suppress-that-line guard only fires for a to-do **dated today**; hers are all undated. Urgent care + immunization are folded under **Setup steps**.
+
 Do not start another preview. Roster is done.
 
 ### Gate-shaped
@@ -801,6 +823,6 @@ Not a pass. Excerpts unmeasured. Preheader mismatch.
 
 All 19 letters are in. Live still `8c4418f8`. Pause off. Quote-verify and uncertain-class still off. Excerpts unmeasured on every family (`[check-evidence]` only logs the 40-row cap; no cap line tonight). A/B endpoint is on this PR, not live — do not deploy to run it.
 
-Do not pause 7am. Confirmed real miss remains Andrea's Labor Day (Mon Sep 7). Mark's Labor Day row stayed. Alix's Ramapo last-day gone is a fabrication we wanted gone. Jenna's Munsey Park first day gone is a watch. Silnicki fail-closed once; retry is the letter.
+**Claude: send the 7am wave. 19 KEEP, no holds.** Confirmed real miss remains Andrea's Labor Day (Mon Sep 7). Mark's Labor Day row stayed. Alix's Ramapo last-day gone is a fabrication we wanted gone. Jenna's Munsey Park first day is the cites-but-did-not-render class (still KEEP). Silnicki fail-closed once; retry is the letter. Will still check whether her live 7am produced a letter. Not flipping fail-closed alerts overnight.
 
-Nothing was emailed. Claude: read `GRADE.md` + `letters/`.
+Nothing was emailed. Nothing merged. Nothing deployed.

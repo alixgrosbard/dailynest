@@ -6,7 +6,7 @@ preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
 Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
-Claude KEEP (running total): fifteen KEEP, no holds. Remaining families waiting on Claude. Roster done.
+Claude KEEP: 19/19, no holds. Morning call: send the 7am wave. Roster done.
 In flight: (none)
 Not started: (none)
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
@@ -134,7 +134,7 @@ erica.s.cohn
   treatment changed: undate 10, hide 8, relabel 2, fold 3  acting=36
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 10, hide 8, relabel 2, fold 3  acting=36
-  note: Graded vs Resend HTML 1c18dfff. Chalk the Walk / tumbling / robotics now Ongoing. PAC summer + Smash 101 still in (store floor).
+  note: Claude KEEP 7AM (5435536182). Graded vs Resend HTML 1c18dfff. fireworks/birthday/RSVP 0 in today's HTML. Ten undates. PAC summer + Smash 101 still in (store floor).
 
 heather.n.soffer
   last day KEPT: Session 13 ends is Tomorrow (opposite of Ben)
@@ -145,7 +145,7 @@ heather.n.soffer
   treatment changed: hide 7, relabel 2, undate 1  acting=20
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 7, relabel 2, undate 1  acting=20
-  note: Graded vs Resend HTML. Session 13 last day KEPT. Not a pause.
+  note: Claude KEEP 7AM (5435616477). Session 13 last day KEPT. Future Stars drop-off dated Fri Sep 4 is MOVED (yesterday HTML had Wednesday), not just suspect.
 
 jenna.p.wood
   newly disappear vs yesterday HTML 00f41108: Munsey Park first day of school; Vibe Coding last day; field hockey season/PlayDay; theCoderSchool remaining weeks
@@ -154,7 +154,7 @@ jenna.p.wood
   treatment changed: undate 3, hide 3, fold 1, relabel 1  acting=10
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 3, hide 3, fold 1, relabel 1  acting=10
-  note: Graded vs Resend HTML. Youth T&F still says tonight (Thursday session looks real). First-day-of-school gone is the loud watch, not a wave pause. Mark already spawned.
+  note: Claude KEEP 7AM (5435701545). Munsey appears once, in meal-funds prose ("before the first day"); no first-day row. Cites-an-event-it-did-not-render class (same as zrousou TeamSnap). Still KEEP.
 
 mark.anfang
   Labor Day no-school KEPT (opposite of Andrea)
@@ -164,16 +164,18 @@ mark.anfang
   treatment changed: undate 11, hide 7, fold 5, relabel 1  acting=24
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 11, hide 7, fold 5, relabel 1  acting=24
-  note: Graded vs Resend HTML. Labor Day no-school KEPT (opposite of Andrea). Roster done after zrousou.
+  note: Claude KEEP 7AM (5435833785). Fenway 0 today. Weakest letter: 10th-12th orientation on a 9th grader; library "Grades 2-5" on the same kid. Games 1-2 undated, Games 6-7 dated.
 
 zrousou
   quiet letter, same shape as yesterday HTML e147e24f
   all six yesterday rows still represented (Urgent Care + Flying Deer folded under Setup)
   leftover-summary preheader names a TeamSnap invite the body does not show
+  TeamSnap and Karina each appear once, both in the preheader, neither in a row
+  subject "Your day's clear" over unpaid urgent care (guard only fires on a to-do dated today)
   treatment changed: hide 1  acting=2
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 1  acting=2
-  note: Graded vs Resend HTML only. Do not grade the plain-text CREA dump. Roster done.
+  note: Claude KEEP 7AM (5435920341). Same cites-but-did-not-render class as Jenna. Do not grade the plain-text CREA dump. Roster done.
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
@@ -185,8 +187,11 @@ Rows carrying source_excerpt: unmeasured on live
 
 VERDICT: do not flip further switches. Evidence is already on. Quote-verify
 and uncertain-class stay off. This rehearsal is not a safe-to-flip A/B.
-Do not pause 7am over Ramapo or over Ben's Week 11. Labor Day is the
-confirmed loss. A sibling paused anyway; pause is set back to off.
+Claude: SEND the 7am wave. 19 KEEP, no holds. Do not pause over Ramapo,
+Week 11, or Jenna's first day. Labor Day is the confirmed loss. A sibling
+paused anyway; pause is set back to off.
+New class: the letter cites an event it did not render (Jenna first day
+in meal-funds prose; zrousou TeamSnap in the preheader only).
 Loudest signal: dates stripped (undates in the teens on several families).
 Excerpts unmeasured on live.
 
