@@ -523,8 +523,80 @@ Subject comment: `[2.0 preview failed — emily.silnicki]`. No rows. Checker nev
 
 That JSON error is an empty model reply. `ONESHOT_FAILCLOSED_ALERTS` is **off**, so live 7am would also log-only and she would get **nothing**. Yesterday's Resend HTML (`6fa95880`, subject "Simon's appointment on Friday") had 18 rows including the Friday POC appointment, swim classes, PS 9 phase-in, and Operoo forms.
 
-We are **not** pausing the whole 7am wave on one fail-closed. We are **not** retrying her in parallel. Queue continues. Retry Emily once after the remaining families if there is time before 10:30 UTC.
+We are **not** pausing the whole 7am wave on one fail-closed. A sibling retried her at 2:36am ET (overlapping Emily Schiller). **The retry worked.** Real letter: `letters/2026-08-27T064311_emily.silnicki.html`.
+
+### Retry letter (the one to grade)
+
+Built: 2:36–2:43am ET. persist=false.
+
+**Subject:** Simon's appointment tomorrow
+**Kids:** Margot, Simon. Mechanical: fails **0**, rows **15**.
+
+Friday POC appointment is in Tomorrow. Pre-K phase-in, swim, Operoo interview, and the library holds are in.
+
+### Checker logs (uid 3d473776)
+
+- brief `events=8 actions=23 conserved_actions=7`
+- findings=14 `{adult: 6, duplicate: 5, date_suspect: 1, marketing: 1, wrong_kid: 1}` acting=14
+- applied `{undate: 1, hide: 6, fold: 5, relabel: 1}`
+- hide skipped last copy of PS 9 Pre-K phase-in
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read vs yesterday HTML (`6fa95880`)
+
+Not a pause. Simon's Friday appointment is the headline, correctly moved to Tomorrow.
+
+**Gone vs yesterday HTML** (hide=6, mostly classed adult):
+
+- Order piano books before September 9 (Simon)
+- Dance with Miss Rachel: Twinkle Toes III Ballet (Margot)
+- Laurie Berkner Concert (Family)
+- Complete PS 9 school directory and class-supplies forms
+- Verify and update contact info in the PS 9 A-Z portal
+
+Ballet and piano books are real kid rows. Watch whether adult-hide ate them. Not Labor Day. Not a wave pause.
+
+**Still in:** POC appointment, both phase-in days (pilled Simon, same as yesterday), swim, Operoo interview (Margot), dismissal form, SwimJim, Arts and Athletics after-school.
+
+NYPL prefix is gone from the school rows. Library holds still have a blank pill (same as yesterday).
 
 ### Gate-shaped
 
-Fail-closed is not a pass. Not Labor Day. Claude's call if this repeats.
+Not a pass. Six hides. Excerpts unmeasured. First-attempt fail-closed was a flake.
+
+---
+
+## emilyschiller27@gmail.com
+
+File: `letters/2026-08-27T064417_emilyschiller27.html`
+Built: 2:36–2:44am ET.
+
+**Subject:** Today: Hyman Fine Health Office + 17 more
+**Kids:** Casey, Cameron. Mechanical: fail **1** (Health Office drop-off listed twice), rows **16**.
+
+### Checker logs (uid 94a0ffab)
+
+- brief `events=8 actions=13 conserved_actions=22`
+- findings=26 `{duplicate: 10, marketing: 7, date_suspect: 3, stale: 3, newsletter_prose: 2, wrong_kid: 1}` acting=26
+- applied `{undate: 3, hide: 4, relabel: 1, fold: 10}`
+- hide skipped store floor ×6
+- hide skipped last copy of KidFactor Open House and CheerFactor tumbling
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read vs yesterday HTML (`880f4005`)
+
+Not a pause. First day of school, Back-to-School Night, NEDA, CheerFactor, flag football, and the Attleboro game are in.
+
+**Expected gone:** Mass Premier Courts tryout was Wednesday 5pm. Missing from Thursday is correct.
+
+**Gone vs yesterday HTML:** Buy tickets for Ski Ward End-of-Summer Bash (Family). Yesterday's HTML said Friday bounce houses / tubing. Thursday night, Friday is **tomorrow**. Hide=4 marketing may have eaten a real Friday plan. Watch, not Labor Day.
+
+**Stale Today:** Health Office drop-off is the whole Today section. The sentence still says the nurse was available **Tuesday 8/25**. Store floor skipped hides. Duplicate of that same drop-off later in the letter.
+
+**New:** KidFactor Open Play Open House (hide-skipped so the last copy stayed).
+
+A sibling spawned a **second** Schiller preview at 2:44am ET, 33 seconds after this one saved. We are not starting Erica until that second run finishes.
+
+### Gate-shaped
+
+Not a pass. Twenty-six acting findings. Excerpts unmeasured.

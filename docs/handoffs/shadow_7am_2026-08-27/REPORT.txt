@@ -5,8 +5,8 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki
-In flight: emilyschiller27
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27
+In flight: emilyschiller27 (sibling second spawn 06:44:50Z — wait, do not start Erica)
 Not started: erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
@@ -109,10 +109,22 @@ danielle.alexandra.aaron
   note: Later empty because writer events=0, not a hide. Watch, not pause. Graded vs Resend HTML 084028c0.
 
 emily.silnicki
-  FAIL-CLOSED: empty model JSON (Expecting value: line 1 column 1)
-  no letter, no checker, no excerpts
-  yesterday Resend HTML 6fa95880 had 18 rows incl. Friday POC appointment
-  note: not pausing the wave. Retry after remaining families if time.
+  first attempt FAIL-CLOSED (empty JSON); retry 064311 is a real letter
+  newly disappear vs yesterday HTML: piano books Sep 9; Margot ballet; Laurie Berkner concert; directory/supplies forms; A-Z contact update
+  stop removing: Friday POC appointment, phase-in, swim, Operoo interview still in
+  treatment changed: undate 1, hide 6 (adult), fold 5, relabel 1  acting=14
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 1, hide 6, fold 5, relabel 1  acting=14
+  note: ballet/piano books are real kid rows. Watch adult-hide. Not a pause.
+
+emilyschiller27
+  newly disappear vs yesterday HTML: Ski Ward End-of-Summer Bash Friday tickets (watch — Friday is tomorrow); Mass Premier tryout Wed 5pm (expected)
+  stop removing: first day, school night, NEDA, CheerFactor, flag football, Attleboro game still in
+  stale Today: Health Office drop-off still names Tuesday 8/25; duplicated
+  treatment changed: undate 3, hide 4, relabel 1, fold 10  acting=26; store floor skipped x6
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 3, hide 4, relabel 1, fold 10  acting=26
+  note: sibling spawned a second Schiller preview 06:44:50Z. Do not start Erica until it ends.
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
