@@ -42,6 +42,13 @@ meg.murphy07
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 3, relabel 3, fold 3, undate 1  acting=13
 
+ashleykrusso
+  newly disappear vs yesterday HTML: stale 8/26 appointment call (expected)
+  stop removing: DRESSES image-alt junk row (conserve re-added)
+  treatment changed: undate 5, hide 3, fold 5; PBIS Store Charley Jo→Jace
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 5, hide 3, fold 5  acting=22
+
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
 Rows whose treatment changed: unknown

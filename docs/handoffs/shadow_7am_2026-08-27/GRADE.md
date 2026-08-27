@@ -243,6 +243,8 @@ Not paused. Old Orchard PBIS Store is pilled **Jace**; the other Old Orchard row
 
 **Missing vs yesterday HTML** (`417641c8`, no Left-out): Wednesday's "call if you miss the 8/26 appointment" — stale, fine. Vibe "classes begin" event dropped; the enroll to-do is still there.
 
+**Pill change vs yesterday:** Old Orchard PBIS Store was Charley Jo in yesterday's HTML; tonight it is Jace. Checker had no `wrong_kid` class.
+
 **Still in, junk:** the DRESSES image-alt garbage row was in yesterday's shipped HTML too. Evidence-on tried to hide marketing; conserve put it back. Same class as Meg's Nordy Club.
 
 ### Gate-shaped
