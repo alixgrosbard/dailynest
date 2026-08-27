@@ -27,6 +27,7 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 
 import json
 import os
+import threading
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -2806,6 +2807,63 @@ def check_rubric_enabled():
         '1', 'true', 'yes', 'on')
 
 
+# THREAD-LOCAL FLAG OVERRIDE.
+#
+# The A/B harness needs to evaluate the checker with a flag on and then
+# with it off, over the same briefing. The obvious way — setting and
+# unsetting os.environ around each pass — is WRONG here and Cursor's
+# security review caught it: os.environ is process-global, digest jobs
+# run in daemon threads inside the same gunicorn worker that serves
+# /admin, and every one of these flags is read at CALL time. So a
+# diagnostic run could flip a flag out from under a real customer's
+# letter being written on another thread, and a worker killed
+# mid-request could leave the wrong value behind entirely.
+#
+# A thread-local override fixes it by construction: the A/B's forced
+# values are visible only on the thread doing the A/B, and every other
+# thread keeps reading os.environ exactly as before. No override set is
+# byte-identical to reading the environment directly.
+_flag_override = threading.local()
+
+
+def _override_for(name):
+    """The forced value for this flag on THIS thread, or None."""
+    try:
+        return getattr(_flag_override, 'values', None) or None
+    except Exception:
+        return None
+
+
+def _flag_on(name):
+    """Read one checker flag: thread-local override first, else env."""
+    forced = _override_for(name)
+    if forced is not None and name in forced:
+        return bool(forced[name])
+    return (os.environ.get(name) or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+class forced_flags:
+    """Force checker flags on THIS THREAD ONLY, for the A/B harness.
+
+    Never mutates os.environ, so a concurrent digest on another thread
+    is untouched. Restores on exit, including on exception.
+    """
+
+    def __init__(self, values):
+        self._values = dict(values or {})
+        self._prior = None
+
+    def __enter__(self):
+        self._prior = getattr(_flag_override, 'values', None)
+        _flag_override.values = dict(self._values)
+        return self
+
+    def __exit__(self, *exc):
+        _flag_override.values = self._prior
+        return False
+
+
 def check_row_evidence_enabled():
     """CHECK_ROW_EVIDENCE (default OFF). The rubric check payload also
     carries each row's own description and the sender's verbatim
@@ -2816,8 +2874,7 @@ def check_row_evidence_enabled():
     byte-identical payload and prompt. Read at call time. SUNSET: retire
     (make the evidence unconditional, delete the flag) once ON two clean
     weeks with no rise in wrong hides on /admin/oneshot-qa."""
-    return (os.environ.get('CHECK_ROW_EVIDENCE') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    return _flag_on('CHECK_ROW_EVIDENCE')
 
 
 def check_quote_verify_enabled():
@@ -2833,8 +2890,7 @@ def check_quote_verify_enabled():
     findings withheld."""
     if not check_row_evidence_enabled():
         return False
-    return (os.environ.get('CHECK_QUOTE_VERIFY') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    return _flag_on('CHECK_QUOTE_VERIFY')
 
 
 def check_uncertain_class_enabled():
@@ -2847,8 +2903,7 @@ def check_uncertain_class_enabled():
     byte-identical. Read at call time. SUNSET: retire (fold the class
     into the standing rubric) once ON two clean weeks with no real
     kid item demoted out of a headline it deserved."""
-    return (os.environ.get('CHECK_UNCERTAIN_CLASS') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    return _flag_on('CHECK_UNCERTAIN_CLASS')
 
 
 def model_check_enabled():

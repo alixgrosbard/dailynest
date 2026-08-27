@@ -48,30 +48,24 @@ AB_FLAGS = ('CHECK_ROW_EVIDENCE', 'CHECK_QUOTE_VERIFY',
 ACTING = ('hide', 'fold', 'relabel', 'undate')
 
 
-class _ForcedFlags:
-    """Set exactly these flags for the duration, then put the
-    environment back the way it was — including keys that were unset."""
+def _forced(values):
+    """Force checker flags for one A/B pass, on THIS THREAD ONLY.
 
-    def __init__(self, values):
-        self._values = values
-        self._prior = {}
+    The first version of this set and unset os.environ. Cursor's
+    security review caught why that is wrong here: os.environ is
+    process-global, digest jobs run in daemon threads inside the same
+    gunicorn worker that serves /admin, and these flags are read at CALL
+    time — so a diagnostic run could flip a flag out from under a real
+    customer's letter mid-write, and a worker killed mid-request could
+    leave the wrong value behind until restart. A measurement tool must
+    not be able to change what it is measuring, let alone someone else's
+    mail.
 
-    def __enter__(self):
-        for key, val in self._values.items():
-            self._prior[key] = os.environ.get(key)
-            if val is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = val
-        return self
-
-    def __exit__(self, *exc):
-        for key, prior in self._prior.items():
-            if prior is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = prior
-        return False
+    oneshot_digest.forced_flags is thread-local, so the other threads go
+    on reading the deployed environment untouched.
+    """
+    from oneshot_digest import forced_flags
+    return forced_flags(values)
 
 
 def _row_key(flag):
@@ -223,11 +217,11 @@ def run_ab(parsed, children, today_iso, client, model, emails=None,
         run_check = _rc
 
     on_names = tuple(flags_on or AB_FLAGS)
-    off_env = {name: None for name in AB_FLAGS}
-    on_env = {name: ('1' if name in on_names else None) for name in AB_FLAGS}
+    off_env = {name: False for name in AB_FLAGS}
+    on_env = {name: (name in on_names) for name in AB_FLAGS}
 
     def _one(env_values, label):
-        with _ForcedFlags(env_values):
+        with _forced(env_values):
             try:
                 return list(run_check(
                     parsed, children, today_iso, client, model,

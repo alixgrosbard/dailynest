@@ -77,15 +77,21 @@ def test_same_findings_both_sides_is_identical():
 # ---- running it ----
 
 def _fake_run_check(seen):
+    """Reads the flag the way real run_check does — through the module
+    helper, not os.environ. The first version of this read the
+    environment directly, which quietly stopped exercising the harness
+    once the forcing moved to thread-locals."""
+    import oneshot_digest as od
+
     def _rc(parsed, children, today_iso, client, model, user_id=None,
             force_rubric=False, emails=None, **kw):
-        on = (os.environ.get('CHECK_ROW_EVIDENCE') or '') == '1'
+        on = od.check_row_evidence_enabled()
         seen.append(on)
         return ([_flag('event', 0, 'hide', 'Field Day')] if on else [])
     return _rc
 
 
-def test_ab_runs_both_sides_and_restores_the_environment(monkeypatch):
+def test_ab_runs_both_sides_and_never_touches_the_environment(monkeypatch):
     monkeypatch.setenv('CHECK_ROW_EVIDENCE', 'sentinel')
     monkeypatch.delenv('CHECK_QUOTE_VERIFY', raising=False)
     seen = []
@@ -94,9 +100,50 @@ def test_ab_runs_both_sides_and_restores_the_environment(monkeypatch):
     assert seen == [False, True]           # off first, then on
     assert out['risk_count'] == 1
     assert out['conclusive'] is True
-    # Environment put back exactly as found, unset keys included.
+    # os.environ was never written at all — not set-and-restored, never
+    # touched. The sentinel is a value no flag reader would accept, so
+    # if the harness had round-tripped through the environment this
+    # would read '1' or be missing.
     assert os.environ['CHECK_ROW_EVIDENCE'] == 'sentinel'
     assert 'CHECK_QUOTE_VERIFY' not in os.environ
+
+
+def test_the_ab_cannot_reach_another_thread(monkeypatch):
+    """The bug Cursor's security review caught: os.environ is
+    process-global, digests run in daemon threads inside the same
+    gunicorn worker, and these flags are read at call time — so an A/B
+    on the admin thread could flip a flag out from under a real
+    customer's letter mid-write.
+
+    While this thread is forced ON, another thread must still see the
+    DEPLOYED value. A measurement tool must not change what it is
+    measuring, let alone someone else's mail.
+    """
+    import threading
+    import oneshot_digest as od
+
+    monkeypatch.delenv('CHECK_ROW_EVIDENCE', raising=False)  # deployed = off
+    seen_by_other = []
+    inside = threading.Event()
+    release = threading.Event()
+
+    def _other():
+        inside.wait(5)
+        seen_by_other.append(od.check_row_evidence_enabled())
+        release.set()
+
+    t = threading.Thread(target=_other, daemon=True)
+    t.start()
+    with od.forced_flags({'CHECK_ROW_EVIDENCE': True}):
+        assert od.check_row_evidence_enabled() is True   # forced HERE
+        inside.set()
+        release.wait(5)
+    t.join(5)
+
+    assert seen_by_other == [False], (
+        'a concurrent digest thread saw the A/B\'s forced flag')
+    # And this thread is back to the deployed value afterwards.
+    assert od.check_row_evidence_enabled() is False
 
 
 def test_a_crash_is_inconclusive_never_no_change():
