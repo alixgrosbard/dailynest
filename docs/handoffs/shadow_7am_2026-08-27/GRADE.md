@@ -608,3 +608,39 @@ File: `letters/2026-08-27T065228_emilyschiller27.html`. Mechanical: fail **1**, 
 ### Gate-shaped
 
 Not a pass. Twenty-six acting findings. Excerpts unmeasured.
+
+---
+
+## erica.s.cohn@gmail.com
+
+File: `letters/2026-08-27T070023_erica.s.cohn.html`
+Built: 2:53–3:00am ET.
+
+**Subject:** Today: Matthew's Magic Pollinator Garden + 26 more
+**Kids:** Austyn, Davey, Meyer. Mechanical: fail **1** (pollinator garden listed twice), rows **27**.
+
+### Checker logs (uid fa303864)
+
+- findings=36 `{marketing: 16, date_suspect: 10, duplicate: 3, sensitive_detail: 3, wrong_kid: 2, adult: 1, stale: 1}` acting=36
+- applied `{undate: 10, hide: 8, relabel: 2, fold: 3}`
+- hide skipped last copy of Austyn Saturday FAST, Labor Day BBQ, Hoops Saturday/Monday clinics
+- hide skipped store floor ×6
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read vs yesterday stored HTML (`1c18dfff` was the Resend prefix; this compare is last-digest HTML)
+
+Not a pause. First day of school (Meyer Wed Sep 2) and ECC first day (Austyn Sep 9) are in. Labor Day BBQ Mon Sep 7 is in.
+
+**Expected gone:** Popsicles on the Playground was Wednesday evening.
+
+**Gone vs yesterday:** RSVP to Cole/Davey/Rory's 5th birthday; VCSP Labor Day *fireworks tickets* (BBQ stayed); intramural soccer register; "send Mrs. Bass a letter describing Meyer" (nut-free snack line and supply list are in). Hide=8 marketing may have eaten the birthday RSVP. Watch, not Labor Day.
+
+**Dates stripped (undate 10):** Chalk the Walk, Rally & Pep tumbling, Sylvan Robotics now Ongoing. Pollinator garden is Today *and* Ongoing.
+
+**Still in, junk-shaped:** Register for PAC summer classes; Smash 101 summer camp. Store-floor ratchet.
+
+**Blank pill:** ECC first day of school, Nevatim.
+
+### Gate-shaped
+
+Not a pass. Ten undates, eight hides. Excerpts unmeasured.

@@ -5,10 +5,10 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27
-Claude KEEP (running total): fifteen KEEP, no holds. Silnicki retry KEEP; first stub was NO VERDICT.
-In flight: erica.s.cohn
-Not started: heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn
+Claude KEEP (running total): fifteen KEEP, no holds. Silnicki retry KEEP; first stub was NO VERDICT. Erica not yet called.
+In flight: heather.n.soffer
+Not started: jenna.p.wood, mark.anfang, zrousou
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
@@ -126,6 +126,15 @@ emilyschiller27
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 3, hide 4, relabel 1, fold 10  acting=26
   note: Claude KEEP 7AM. Second sequential run 065228: hide 1 (vs 4), undate 4, relabel 2. Same Health Office duplicate. Not the letter we grade; 064417 is.
+
+erica.s.cohn
+  newly disappear vs yesterday stored HTML: birthday RSVP Cole/Davey/Rory; Labor Day fireworks tickets (BBQ stayed); intramural soccer; Mrs. Bass intro letter
+  expected gone: Popsicles on the Playground (Wednesday night)
+  stop removing: first day of school, ECC first day, Labor Day BBQ, FAST, Hoops still in
+  treatment changed: undate 10, hide 8, relabel 2, fold 3  acting=36
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 10, hide 8, relabel 2, fold 3  acting=36
+  note: Chalk the Walk / tumbling / robotics now Ongoing. PAC summer + Smash 101 still in (store floor).
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
