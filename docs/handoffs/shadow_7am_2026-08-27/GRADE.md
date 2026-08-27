@@ -6,9 +6,11 @@ No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7p
 
 `persist=false` previews do **not** write Hidden-footer rows, so "Left out" on these files is not comparable to a real send. Compare titles to yesterday's **Resend HTML** instead.
 
-Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on line (`rows= excerpts= no_source= roundup= over_cap=`) and `/admin/shadow-flag-ab` live on `claude/dailynest-accuracy-plan-review-8sb99z`, not on live and not on this PR. Do not merge that here overnight.
+Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. **Unmeasured on this run.** The always-on counter lives on Claude's review branch. The A/B helper with excerpt-counting (`shadow_flag_ab.py`) **is on this PR**. It is **not on live**. Do not deploy this branch overnight.
 
-Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, and Ben. We are not treating the sibling pause as the call. Pause set back to off after Courtney's letter saved.
+Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, Ben, **and Blair**. We are not treating the sibling pause as the call. Pause is off.
+
+**Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), and Courtney (yesterday's Adventure Day) all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
 
 **Store-floor ratchet (Claude, 1:55am ET, confirmed):** junk that ships once is saved as an open item. Next morning, conserve re-adds it and the adult / marketing floors skip anything `_from_store` or `_conserved`. `ONESHOT_ADULT_ONLY_FLOOR` is **on** in prod (`/admin/flags`). That is why Ashley D's PlacePartner Parks shift is still the whole Today section, why Meg's Nordy Club came back after a marketing hide, and why Ashley Russo's DRESSES alt-text and Allison's CSS `RSVP now` row will not die. We are not changing conserve overnight. That is Alix's call.
 
@@ -23,6 +25,7 @@ Do **not** treat every gone-vs-yesterday title as a reason to pause. These four 
 - **Same shape as Ramapo, not proven real:** Meg — All-Sports Summer Camp season end. Suspect until an email names that camp and that date.
 - **Watch-for, not a dated obligation:** Betty — Camp Illahee acceptance notification. Untidy if gone, not a missed form.
 - **Unlabeled tomorrow camp last-day (watch, not pause):** Ben — Summer camp Week 11 ends Fri Aug 28. Preheader still names it. Body does not. Not Labor Day. Not a reason to hold the whole 7am wave.
+- **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day. Same class. Claude KEEP for Ben and Blair. Fix is not overnight.
 - **Ramapo-shaped, still not a pause:** Ben — Summer camp season end Fri Sep 4. Same date as Alix's fabricated Ramapo last day.
 
 The loudest measured signal is **dates stripped**: 22 undates on those four families (Andrea 10, Betty 11, Meg 1, Alix 0), plus more on the Ashleys. Andrea's Spirit Week and Early Release now say Ongoing while the sentence underneath still names Monday / a pickup time.
@@ -386,7 +389,7 @@ Built: 2:02–2:09am ET.
 
 Not a pause. Yellowstone tour and Reid's fall classes (tennis, soccer, Spotlight, hip hop) are in.
 
-**Preheader vs body:** intro names Reid's physical and health forms due Fri Sep 4. No body row. Yesterday's Resend HTML (`c6aace2c`) did **not** have that physical row either, so this is not a newly-disappeared vs yesterday. Same honesty class as Ben's Week 11 (Gmail preview names something the letter does not contain). Watch, not Labor Day.
+**Preheader vs body:** intro names Reid's physical and health forms due Fri Sep 4. No body row. Claude: `KEEP 7AM` — closest of the nine to a hold, still not one. The preview is 113 characters so Gmail may cut the deadline. Yesterday's Resend HTML (`c6aace2c`) did **not** have that physical row either, so this is not a newly-disappeared vs yesterday. Same class as Ben's Week 11. We are not rebuilding the preheader overnight.
 
 **Folded, not gone:** Submit Yellowstone tour lunch order still sits under the Yellowstone event. Do not grade that as a loss.
 
@@ -460,3 +463,35 @@ Not a pause. Quiet letter. Yesterday's HTML (`538c192f`) had the same absences t
 ### Gate-shaped
 
 Not a pass (excerpts unmeasured). Nothing newly disappeared vs yesterday HTML.
+
+---
+
+## danielle.alexandra.aaron@gmail.com
+
+File: `letters/2026-08-27T063012_danielle.alexandra.aaron.html`
+Built: 2:25–2:30am ET.
+
+**Subject:** Your day's clear
+**Kids:** Mila. Mechanical: fail **1**, rows **4**.
+
+The grader says the preheader names Packer+ after-school setup / outstanding forms and the body never shows it. Leftover-summary class. The body has "Setup steps" (Chess Team folded underneath) and "Register for Packer+ All-Day Programs on no-school days."
+
+### Checker logs (uid bbb36a7a)
+
+- brief `events=0 actions=5 conserved_actions=3`
+- findings=2 `{duplicate: 2}` acting=2
+- applied `{fold: 2}`
+- No hides / undates / relabels
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read
+
+Not a pause. Chess Team is **folded**, not gone — it sits under Setup steps. Birthday RSVP is in.
+
+**Gone as Later events vs yesterday stored HTML** (Resend list was stuck on last night's 7pm wave, so this compare is `/admin/last-digest-html`, the saved send, not a fresh Resend pull): Packer PS/LS Fall Conference sign-ups (Tue Sep 22); Family FriYAYs. Writer emitted **zero events**. Checker did not hide them. Yesterday's inbox line named Yom Kippur (Sep 21, no school). Tonight's line is Packer+ setup. Calendar dates are not in the body. Memory miss / quiet-day collapse, not checker aggression.
+
+**New:** Packer+ All-Day via CampBrain; log in to view the 26-27 calendar.
+
+### Gate-shaped
+
+Not a pass. Two folds. Excerpts unmeasured. Later calendar rows missing is a writer `events=0` issue, not a new hide.

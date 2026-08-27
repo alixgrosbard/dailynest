@@ -5,9 +5,9 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97
-In flight: danielle.alexandra.aaron
-Not started: emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron
+In flight: emily.silnicki
+Not started: emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
@@ -71,7 +71,7 @@ bfzaretsky
   treatment changed: hide 6, relabel 3, fold 14, undate 2; gymnastics and welcome breakfast Noa→Noa+Romy
   excerpt_rows: unmeasured (no cap line)
   checker applied: hide 6, relabel 3, fold 14, undate 2  acting=30
-  note: Claude KEEP 7AM. Sibling pause was wrong. Taking it off.
+  note: Claude KEEP 7AM. Week 11 is a watch, not a pause.
 
 blairfrosenberg
   newly disappear vs yesterday HTML: bus logistics follow-up; Katz's catering; H&M return (adult, fine)
@@ -81,6 +81,7 @@ blairfrosenberg
   treatment changed: undate 8 (Carmel Car Sep 3 and Sep 9 party now Ongoing), fold 2, hide 1
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 8, fold 2, hide 1  acting=13
+  note: Claude KEEP 7AM. Closest to a hold; still not one. Preheader class.
 
 courtney.glickman
   newly disappear vs yesterday HTML: Adventure Day (was Wednesday — expected); Fall Theater Zoom info night; Easton summer-reading confirm
@@ -97,13 +98,21 @@ danielehoffman97
   excerpt_rows: unmeasured (no cap line)
   checker applied: acting=1 newsletter_prose hide skipped store floor
 
+danielle.alexandra.aaron
+  newly disappear vs yesterday stored HTML: Later calendar (Fall Conference Sep 22, Family FriYAYs) — writer events=0, not a checker hide
+  folded not gone: Chess Team under Setup steps
+  stop removing: birthday RSVP still in
+  treatment changed: fold 2
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: fold 2  acting=2
+
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
 Rows whose treatment changed: unknown
 Rows carrying source_excerpt: unmeasured on live
   ([check-evidence] only logs when the 40-row cap is hit)
-  Always-on counter + /admin/shadow-flag-ab live on
-  claude/dailynest-accuracy-plan-review-8sb99z, not on this PR.
+  Always-on counter lives on Claude's review branch.
+  Excerpt-counting A/B helper is on THIS PR. Not on live. Do not deploy.
 
 VERDICT: do not flip further switches. Evidence is already on. Quote-verify
 and uncertain-class stay off. This rehearsal is not a safe-to-flip A/B.
