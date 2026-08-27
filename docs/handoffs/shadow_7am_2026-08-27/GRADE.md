@@ -28,6 +28,8 @@ Claude does **not** have yesterday's Resend HTML. Their last-five notes check wh
 
 Cherry-picks **on this PR** (still do **not** deploy): grader stub `67c79064` (a failed build must not grade as clean — Silnicki's 200-byte stub now fails) and thread-local A/B `62f78638` (the A/B no longer writes `os.environ`). Markup-in-title check stays on Claude's branch. Not the junk-floor switch. Not fail-closed alerts (an env save restarts the box).
 
+**Grader `duplicate_rows` false positives (Claude, confirmed independently — do not patch overnight):** `check_duplicate_rows` compares titles only. Identical titles are `confident=True`, which is the flag that means a repair may fold one copy without a human. Alix's four Lucie Pre-K Whole Group days (Mon Sep 14 8:45–11, Wed Sep 16 8:45–1, Thu Sep 17 8:45–1, Fri Sep 18 lunch-for-everyone) share a title; the dates sit in the Coming Up labels and never land on the row. Pills are all Lucie, so a pills-only fix does not save her (it would save Betty's three Breck health forms and Allison's Carter/Quinn Awana forms). Two of those four days have identical hours, so a detail-line compare is also not enough — the date is the real answer, and the parser does not extract one. `letter_repair` is **effective off** on live (chained to dress rehearsal). Tonight's held HTML has no row ids (`href="#"`), so a repair plan would skip anyway. A live letter with real ids would fold if that switch became effective. Not a 7am hold. Alix's mechanical `fails=2` are two false positives, not two defects.
+
 ## How to read "missing" rows
 
 Do **not** treat every gone-vs-yesterday title as a reason to pause. These are not one risk class.
@@ -60,10 +62,10 @@ Built: 12:59am–1:05am ET. persist=false, send=false, days=2, memory=1.
 
 ### Mechanical (`letter_grader`, roster Jack / Lucie)
 
-fails **2**, warns **0**, rows **29**
+fails **2**, warns **0**, rows **29** — both fails are **false positives** (titles-only duplicate check; four separate phase-in days).
 
-- fail `duplicate_rows`: Pre-K Transition, Whole Group 8:45 am listed more than once
-- fail `duplicate_rows`: Pre-K Regular Schedule Begins listed twice (one with the clock from Remember)
+- fail `duplicate_rows`: Pre-K Transition, Whole Group 8:45 am listed more than once — **Mon Sep 14 / Wed Sep 16 / Thu Sep 17 / Fri Sep 18**, hours lengthening. Real school days. `confident=True`.
+- fail `duplicate_rows`: Pre-K Regular Schedule Begins listed twice (one with the clock from Remember) — same class, not two copies of one day.
 
 Subject matches the first Later row. No Today / Tomorrow section (nothing due Thursday 8/27).
 
@@ -86,7 +88,7 @@ Not a pause. No wrong-kid pill on a named row (First day of school is Family, wh
 
 **Still in, and shouldn't be a kid to-do:** Dunk tank volunteer slot (Jack's dad), Sat Oct 17. Adult volunteer. Evidence-on did **not** hide it (store floor may have protected it). Same row was in yesterday's letter.
 
-**Duplicates a parent would notice:** Lucie's Pre-K transition days stacked (whole-group 8:45 am more than once). Regular schedule begins twice on Tue Sep 22.
+**Duplicates a parent would notice:** Lucie's Pre-K transition days are **not** duplicates. They are four separate days. The mechanical fail is wrong. Regular schedule begins appears twice on Tue Sep 22 (Remember vs Coming Up wording) — still not a hold.
 
 **Stale leftover in To do:** "Watch for mid-August email from New York Empire Baseball" — it is Aug 27.
 
