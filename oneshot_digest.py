@@ -4341,6 +4341,24 @@ def cross_shape_twin_findings(parsed):
 
 _EXCERPT_CHARS = 280
 _QUOTE_MIN_CHARS = 8
+# Ceiling on the total excerpt text one check payload may carry. A first
+# letter has no row cap, and the check runs on the web worker, so a
+# pathological 300-row briefing should not be able to grow the call
+# without bound. Generous enough that a normal letter never reaches it.
+_EVIDENCE_BUDGET_CHARS = 40000
+
+
+def _evidence_body(src):
+    """The source email body the way the WRITER saw it: quoted-reply
+    tail cut, base64 / tracking blobs dropped, length capped.
+
+    The excerpt used to collapse whitespace on the RAW body, so two
+    things reached the checker as if they were the sender's words: a
+    `>`-quoted reply tail the writer was never shown, and 280 characters
+    of base64 where the sender's sentence belongs. Worse, the quote
+    haystack read the same raw body, so quoting that junk verified the
+    finding and the acting hide ran on text nobody had presented."""
+    return trim_body(str((src or {}).get('body') or ''))
 
 
 def _evidence_excerpt(body, title):
@@ -4372,6 +4390,29 @@ def _norm_quote_text(text):
     return re.sub(r'\s+', ' ', t).strip()
 
 
+def _source_email_agrees(raw_row, src):
+    """Does the numbered email look like the email this row names?
+
+    Belt and braces on `source_email_num`, on top of the global
+    renumbering in `_offset_source_email_nums`. `source_subject` is
+    stamped from the row's OWN chunk by `attach_source_from_emails`, so
+    it is right even when a number is chunk-local — which makes it a
+    free check on the number. Disagreement means the number cannot be
+    trusted and the row simply gets no excerpt: wrong evidence is far
+    worse than none, because a mis-resolved body once verified a
+    fabricated quote and executed the hide on a real school day.
+
+    Lenient on purpose (either subject inside the other, normalized):
+    the model writes `source_subject` itself, so an exact compare would
+    throw away good evidence over a truncated or reflowed subject.
+    """
+    want = _norm_quote_text((raw_row or {}).get('source_subject'))
+    have = _norm_quote_text((src or {}).get('subject'))
+    if not want or not have:
+        return True
+    return want in have or have in want
+
+
 def _source_email_for(raw_row, email_list):
     """The email this row came from, or None. Coerces the writer's
     source_email_num the way attach_source_from_emails does — the model
@@ -4381,9 +4422,12 @@ def _source_email_for(raw_row, email_list):
         num = int((raw_row or {}).get('source_email_num'))
     except (TypeError, ValueError):
         return None
-    if email_list and 1 <= num <= len(email_list):
-        return email_list[num - 1] or {}
-    return None
+    if not (email_list and 1 <= num <= len(email_list)):
+        return None
+    src = email_list[num - 1] or {}
+    if not _source_email_agrees(raw_row, src):
+        return None
+    return src
 
 
 def _quote_verified(quote, hay_parts):
@@ -4438,6 +4482,7 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             # sender's subject verbatim (writer schema carries both), and
             # source_excerpt is a bounded slice of the email the row came
             # from. Bounded so a newsletter dump cannot blow up the call.
+            spent, clipped = 0, 0
             for raws, rows in ((events, payload['events']),
                                (actions, payload['action_items'])):
                 for raw, row in zip(raws, rows):
@@ -4447,13 +4492,21 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                         row['description'] = desc[:200]
                     if subj:
                         row['source_subject'] = subj[:140]
+                    if spent >= _EVIDENCE_BUDGET_CHARS:
+                        clipped += 1
+                        continue
                     src = _source_email_for(raw, email_list)
                     if src is not None:
                         excerpt = _evidence_excerpt(
-                            src.get('body'),
+                            _evidence_body(src),
                             raw.get('title') or raw.get('task'))
                         if excerpt:
                             row['source_excerpt'] = excerpt
+                            spent += len(excerpt)
+            if clipped:
+                print(f'[check-evidence] uid={user_id} excerpt budget '
+                      f'spent={spent} — {clipped} row(s) sent without an '
+                      f'excerpt (description and source_subject still ride)')
         if not rubric:
             payload['events'] = [
                 {k: v for k, v in e.items() if k != 'idx'}
@@ -4461,6 +4514,11 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             payload['action_items'] = [
                 {k: v for k, v in a.items() if k != 'idx'}
                 for a in payload['action_items']]
+        # The exact rows we are about to show the checker. The quote test
+        # reads these and nothing else, so a quote is only ever verified
+        # against text we truly presented.
+        shown_rows = {'event': payload['events'],
+                      'action': payload['action_items']}
         kid_names = [c.get('name') for c in (children or []) if c.get('name')]
         if rubric:
             # Names alone cannot answer "wrong kid". Grade and school are
@@ -4558,22 +4616,21 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
         data = _extract_json(_response_text(resp))
 
         def _quote_hay(flag):
-            """Every text that counts as this row's own evidence: the
-            payload row's fields plus the full subject/body of the email
-            it came from. The quote must live in one of these."""
-            kind = flag.get('kind')
+            """Exactly the text the checker was SHOWN for this row: the
+            values of the payload row itself.
+
+            Deliberately NOT the raw source email. The raw body carried
+            two ways to bless a finding on text nobody presented: a
+            `>`-quoted reply tail the writer never saw, and — before the
+            chunk renumbering landed — a different email entirely, whose
+            body verified a fabricated quote and executed a hide on a
+            real school day (2026-08-27)."""
+            rows = shown_rows.get(flag.get('kind')) or []
             idx = flag.get('idx')
-            raws = events if kind == 'event' else (
-                actions if kind == 'action' else [])
-            if not (isinstance(idx, int) and 0 <= idx < len(raws)):
+            if not (isinstance(idx, int) and 0 <= idx < len(rows)):
                 return []
-            raw = raws[idx]
-            hay = [raw.get('title'), raw.get('task'),
-                   raw.get('description'), raw.get('source_subject')]
-            src = _source_email_for(raw, email_list)
-            if src is not None:
-                hay.extend([src.get('subject'), src.get('body')])
-            return hay
+            return [v for v in (rows[idx] or {}).values()
+                    if isinstance(v, str)]
 
         # Split by REASON. "the model sent no quote" and "the quote is not
         # in the evidence" are different failures: the first, at scale, is
@@ -7193,6 +7250,38 @@ def _union_parsed(chunks):
     }
 
 
+def _offset_source_email_nums(parsed, offset):
+    """Lift one chunk's 1-based `source_email_num` into the numbering of
+    the WHOLE gathered window.
+
+    `_brief_chunk` numbers its own slice 1..N and `_union_parsed` copies
+    rows verbatim, so a chunked gather handed every row-level consumer a
+    number that pointed at the wrong email. Proven end-to-end 2026-08-27:
+    a "First day of 2nd grade" row resolved to an unrelated adults-only
+    wine auction. Same fix and same shape as the parser's split-retry
+    merge (`ClaudeParser._merge_split_results`). Mutates in place; a
+    number we cannot read is left exactly as it was.
+    """
+    try:
+        off = int(offset)
+    except (TypeError, ValueError):
+        return parsed
+    if not parsed or off <= 0:
+        return parsed
+    for key in ('events', 'action_items'):
+        for item in (parsed.get(key) or []):
+            if not isinstance(item, dict):
+                continue
+            if item.get('source_email_num') in (None, ''):
+                continue
+            try:
+                item['source_email_num'] = int(
+                    item['source_email_num']) + off
+            except (TypeError, ValueError):
+                continue
+    return parsed
+
+
 def _empty_parsed(model=''):
     return {
         'summary': '', 'events': [], 'action_items': [],
@@ -7429,9 +7518,12 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     n = max(1, int(DEEP_SCAN_CHUNK))
     for i in range(0, len(emails), n):
         try:
-            chunks.append(_brief_chunk(
+            # Each chunk numbers its own slice 1..n; lift those into the
+            # whole window's numbering before the union copies them, or
+            # every consumer of source_email_num reads the wrong email.
+            chunks.append(_offset_source_email_nums(_brief_chunk(
                 user, children, emails[i:i + n], today_iso, client, model,
-                user_id, caller=caller, remember_block=remember_block))
+                user_id, caller=caller, remember_block=remember_block), i))
         except Exception as chunk_err:
             print(f'[oneshot] {caller} chunk {i} failed (keep others): '
                   f'{chunk_err}')
@@ -7492,6 +7584,10 @@ def maybe_school_item_lookback(
             user, children, extra, today_iso, client, model, user_id,
             remember_block=_LOOKBACK_REMEMBER,
             caller='oneshot_digest.school_%s' % until)
+        # The retry briefed `extra` on its own, so its rows are numbered
+        # 1..len(extra). The caller appends `extra` to `emails`, so lift
+        # them past the window that already exists first.
+        _offset_source_email_nums(extra_parsed, len(emails))
         current = _merge_school_lookback(current, extra_parsed)
         current['_email_count'] = int(current.get('_email_count') or 0) + len(extra)
         current['_school_lookback'] = until
