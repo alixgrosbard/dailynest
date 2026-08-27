@@ -8,6 +8,8 @@ No 7am letters have gone out yet (this file started ~1:05am ET). Last night's 7p
 
 Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap is hit. No cap line ≠ zero excerpts and ≠ excerpts landed. Unmeasured unless named below.
 
+Claude Code on this PR (1:40am ET): `KEEP 7AM` for Alix, Andrea, Betty, Meg. We did not pause. The missing camp-last-day rows are still the thing to watch.
+
 ---
 
 ## alixgrosbard@gmail.com
