@@ -29,6 +29,13 @@ class TestFirstLastDayRegex(unittest.TestCase):
             'Last day of school',
             'PS 9: First day of kindergarten',
             'First day of classes',
+            'Last day of kindergarten',
+            'Last day of Pre-K',
+            'First day of 5th grade',
+            'Last day of 5th grade',
+            'First day of 10th grade',
+            'First day of 11th grade',
+            'First day of 12th grade',
         ):
             self.assertTrue(od._is_first_last_day_of_school(t), t)
 

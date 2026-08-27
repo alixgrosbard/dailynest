@@ -5691,6 +5691,8 @@ _PHASE_IN_SCHEDULE_RE = re.compile(
 # session drift) and already has careful, separate handling; folding camp
 # in here would just re-litigate that. Anchored on "school" or "class(es)"
 # so "First Day of Camp Ramapo" and "Session 13 ends" never match.
+# Grade band is 1-2 digits so 10th/11th/12th count, and last-day of a
+# grade/kindergarten matches the same as first-day.
 #
 # Founder, 2026-08-27, measured (six families, delivered Aug 26 -> Aug 27,
 # nothing tapped): 27% of rows vanish overnight with no explanation. Two of
@@ -5712,10 +5714,9 @@ _PHASE_IN_SCHEDULE_RE = re.compile(
 # under-conserving it is losing the single highest-stakes date the product
 # exists to never miss.
 _FIRST_LAST_DAY_SCHOOL_RE = re.compile(
-    r'\bfirst\s+day\s+of\s+(?:school|class(?:es)?)\b|'
-    r'\blast\s+day\s+of\s+(?:school|class(?:es)?)\b|'
-    r'\bfirst\s+day\s+(?:for|of)\s+(?:kindergarten|pre-?k|'
-    r'\dth\s+grade|\dst\s+grade|\dnd\s+grade|\drd\s+grade)\b',
+    r'\b(?:first|last)\s+day\s+of\s+(?:school|class(?:es)?)\b|'
+    r'\b(?:first|last)\s+day\s+(?:for|of)\s+(?:kindergarten|pre-?k|'
+    r'\d{1,2}(?:st|nd|rd|th)\s+grade)\b',
     re.IGNORECASE)
 
 
