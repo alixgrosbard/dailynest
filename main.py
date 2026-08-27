@@ -742,10 +742,15 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     except Exception as _deep_err:
         print(f"[oneshot] may1 spawn skipped: {_deep_err}")
 
+    # first_double_check is always on: the engine itself decides whether
+    # this family still has an unspent opening-letter slot. It used to be
+    # `graded is None`, which meant a new family's graded FIRST letter —
+    # the one that decides whether they stay — was the only letter the
+    # deep read never saw, and the pass landed on letter 2 instead.
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
         caller_prefix='oneshot_digest',
-        first_double_check=graded is None,
+        first_double_check=True,
         parsed=graded,
         may1_first=may1_first)
     if parsed.get('error'):

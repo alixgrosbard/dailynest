@@ -249,27 +249,194 @@ def test_maybe_spawn_cutover_only_on_live_path(monkeypatch):
 
 # ---------------------------------------------------------------- first-send double-check
 
-def test_first_send_double_check_once_per_account():
-    db = _cutover_db()
-    db.claim_code_test_send.side_effect = [True, False]
-    parsed = {
+def _deep_parsed():
+    return {
         'events': [{'title': 'Gymnastics', 'date': '2026-09-02',
                     'child': 'Lucie'}],
         'action_items': [],
     }
+
+
+def _new_family_db(sent=0):
+    """A family with `sent` letters behind them and a working claim table."""
+    db = _cutover_db()
+    spent = set()
+    # Every distinct claim key wins once; a repeat of the same key loses.
+    db.claim_code_test_send.side_effect = (
+        lambda key, email: False if key in spent else (spent.add(key) or True))
+    history = [{'id': 'd%d' % i} for i in range(sent)]
+    db.get_user_digest_history.side_effect = (
+        lambda uid, limit=10: history[:limit])
+    return db
+
+
+def test_deep_read_runs_on_each_of_the_first_two_letters():
+    """The opening letters BOTH get the careful read, then it stops.
+
+    It used to be one claim per account, so a family got the deep read on
+    exactly one letter."""
+    db = _new_family_db(sent=0)
     client = MagicMock()
     with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[]) as hide, \
+            patch.object(oneshot_digest, '_notify_opening_letter_review'):
+        letters = [
+            oneshot_digest.run_first_send_double_check(
+                db, _deep_parsed(), CHILDREN, AS_OF, client,
+                'claude-sonnet-4-6', user_id='u1',
+                user_email='alixgrosbard@gmail.com')
+            for _ in range(3)
+        ]
+    assert hide.call_count == 2, 'letters 1 and 2 each get their own read'
+    assert letters[2] == [], 'letter 3 is an ordinary morning'
+    callers = [c.kwargs['caller'] for c in hide.call_args_list]
+    assert callers[0].endswith('#1') and callers[1].endswith('#2')
+
+
+def test_established_family_is_not_re_read():
+    """An established family is not a new customer. The deploy that ships
+    this must not re-read the whole fleet's next two mornings."""
+    db = _new_family_db(sent=40)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[]) as hide:
+        flags = oneshot_digest.run_first_send_double_check(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='old@example.com')
+    assert flags == []
+    assert hide.called is False
+
+
+def test_second_letter_still_gets_read_after_one_send():
+    """One letter behind them is still an opening letter."""
+    db = _new_family_db(sent=1)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[]) as hide, \
+            patch.object(oneshot_digest, '_notify_opening_letter_review'):
+        oneshot_digest.run_first_send_double_check(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='new@example.com')
+    assert hide.called is True
+
+
+def test_unreadable_history_still_reads_the_letter():
+    """Fail OPEN: a new family must never lose their careful read to a
+    database hiccup."""
+    db = _new_family_db(sent=0)
+    db.get_user_digest_history.side_effect = RuntimeError('db down')
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[]) as hide, \
+            patch.object(oneshot_digest, '_notify_opening_letter_review'):
+        oneshot_digest.run_first_send_double_check(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='new@example.com')
+    assert hide.called is True
+
+
+def test_deep_read_hides_flow_back_to_the_letter():
+    db = _new_family_db(sent=0)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
                       return_value=[{'title': 'Gymnastics',
-                                     'reason': 'hide'}]) as hide:
-        first = oneshot_digest.run_first_send_double_check(
-            db, parsed, CHILDREN, AS_OF, client, 'claude-sonnet-4-6',
-            user_id='u1', user_email='alixgrosbard@gmail.com')
-        second = oneshot_digest.run_first_send_double_check(
-            db, parsed, CHILDREN, AS_OF, client, 'claude-sonnet-4-6',
-            user_id='u1', user_email='alixgrosbard@gmail.com')
-    assert first[0]['title'] == 'Gymnastics'
-    assert second == []
-    assert hide.call_count == 1
+                                     'reason': 'hide'}]), \
+            patch.object(oneshot_digest, '_notify_opening_letter_review'):
+        flags = oneshot_digest.run_first_send_double_check(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1',
+            user_email='alixgrosbard@gmail.com')
+    assert flags[0]['title'] == 'Gymnastics'
+
+
+def test_deep_read_reports_even_a_clean_letter(monkeypatch):
+    """A reviewer that only writes home on findings is indistinguishable
+    from one that never ran — which is how the letter-1 gap hid."""
+    sent = []
+    fake = MagicMock()
+    fake.send_alert_email.side_effect = lambda s, b: sent.append((s, b))
+    monkeypatch.setitem(sys.modules, 'notifications', fake)
+    parsed = _deep_parsed()
+    oneshot_digest._notify_opening_letter_review(
+        parsed, [], 1, 'claude-opus-4-7', 'u1', 'newmom@example.com')
+    assert len(sent) == 1
+    assert 'clean' in sent[0][0]
+    assert 'newmom@example.com' in sent[0][0]
+
+
+def test_deep_read_can_use_a_stronger_model(monkeypatch):
+    monkeypatch.delenv('FIRST_LETTERS_DEEP_MODEL', raising=False)
+    assert oneshot_digest.deep_review_model('claude-sonnet-4-6') == \
+        'claude-sonnet-4-6'
+    monkeypatch.setenv('FIRST_LETTERS_DEEP_MODEL', 'claude-opus-4-7')
+    assert oneshot_digest.deep_review_model('claude-sonnet-4-6') == \
+        'claude-opus-4-7'
+
+
+def test_graded_first_letter_still_gets_the_deep_read():
+    """The new-family first letter arrives pre-written and graded. That
+    path returned early and skipped the deep read entirely."""
+    db = _mock_db()
+    graded = {
+        'summary': '', 'events': [], 'action_items': [],
+        '_check_flags': [],
+    }
+    with patch.object(oneshot_digest, '_deep_review_client',
+                      return_value=MagicMock()), \
+            patch.object(oneshot_digest, 'run_first_send_double_check',
+                         return_value=[{'title': 'Adults-only gala',
+                                        'reason': 'not kid content'}]) as deep:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', persist=True, as_of=AS_OF,
+            parsed=graded, first_double_check=True)
+    assert deep.called, 'the graded first letter must get the deep read'
+    assert parsed['_check_flags'][0]['title'] == 'Adults-only gala'
+
+
+def test_deep_read_count_is_visible_on_admin_flags():
+    """/admin/flags must be able to answer 'is anybody deep-reading the
+    opening letters', including the 0 case."""
+    import web_server
+    names = [n for (n, _k, _c) in web_server._KNOWN_FLAGS]
+    assert 'FIRST_LETTERS_DEEP_COUNT' in names
+    mod, fn, allowed, default, _why = \
+        web_server._ENUM_FLAGS['FIRST_LETTERS_DEEP_COUNT']
+    assert (mod, fn) == ('oneshot_digest', 'first_letters_deep_scope')
+    assert oneshot_digest.first_letters_deep_scope() in allowed
+    assert default == '2'
+
+
+def test_deep_read_count_clamped(monkeypatch):
+    monkeypatch.setenv('FIRST_LETTERS_DEEP_COUNT', '0')
+    assert oneshot_digest.first_letters_deep_count() == 0
+    monkeypatch.setenv('FIRST_LETTERS_DEEP_COUNT', '99')
+    assert oneshot_digest.first_letters_deep_count() == 5
+    monkeypatch.setenv('FIRST_LETTERS_DEEP_COUNT', 'nonsense')
+    assert oneshot_digest.first_letters_deep_count() == 2
+
+
+def test_deep_read_off_reads_no_letters():
+    """Count 0 is a real off switch: no claim spent, no model call."""
+    db = _cutover_db()
+    db.claim_code_test_send.return_value = True
+    with patch.object(oneshot_digest, 'first_letters_deep_count',
+                      return_value=0), \
+            patch.object(oneshot_digest,
+                         '_hide_flags_from_first_digest_review') as hide:
+        flags = oneshot_digest.run_first_send_double_check(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='x@example.com')
+    assert flags == []
+    assert hide.called is False
+    assert db.claim_code_test_send.called is False
+
+
+def test_graded_letter_deep_read_fails_open_with_no_reader():
+    """No reader (dead key, no credit) must never cost a family the letter."""
+    db = _mock_db()
+    graded = {'summary': '', 'events': [], 'action_items': []}
+    with patch.object(oneshot_digest, '_deep_review_client',
+                      return_value=None):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', persist=True, as_of=AS_OF,
+            parsed=graded, first_double_check=True)
+    assert not parsed.get('error')
 
 
 def test_run_oneshot_digest_first_double_check_adds_hide_flags():
