@@ -5,11 +5,30 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families: (filling as letters land)
-Conclusive: see GRADE.md
-Inconclusive: every family, for the true A/B, because the endpoint is not live
+Families graded so far: alixgrosbard, andrea.mana2
+In flight: bettyojones (started 05:15:57Z)
+Not started: meg.murphy07, then the two Ashleys, then the rest of 7am
+Conclusive A/B: none (endpoint not live)
+Inconclusive: every family, for the true A/B
 
-Rows that would NEWLY disappear: unknown (no off-side brief)
+Per family (held letter + logs — not a real off-side brief):
+
+alixgrosbard
+  newly disappear vs yesterday HTML (not off-side): Ramapo last day Sep 4; Picture retake Oct 22
+  stop removing: Dunk tank volunteer (Jack's dad) still in
+  treatment changed: unknown
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: hide 4, fold 5
+
+andrea.mana2
+  newly disappear vs yesterday HTML: Labor Day no school Sep 7; Register Keza for choir Sep 14
+  dates stripped (undate 10): Spirit Week, Early Release, science-test twin now Ongoing
+  stop removing: IdentoGO adult volunteer fingerprinting still in
+  treatment changed: 10 undates / 3 hides / 16 folds this render
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: undate 10, hide 3, fold 16  acting=35
+
+Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown
 Rows whose treatment changed: unknown
 Rows carrying source_excerpt: unmeasured on live

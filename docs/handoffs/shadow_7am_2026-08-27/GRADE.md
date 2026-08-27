@@ -63,3 +63,67 @@ This preview: no "Left out" line. **Not a fair comparison** — persist=false do
 ### Gate-shaped (this family only)
 
 Cannot run the real A/B on live. From this one letter: the checker **did** act (4 hides / 5 folds). Newly-disappear count vs a true off-side brief is **unknown**. Excerpts **unmeasured**. **Not safe to call a pass.**
+
+---
+
+## andrea.mana2@gmail.com
+
+File: `letters/2026-08-27T051410_andrea.mana2.html`
+Built: 1:08–1:14am ET. persist=false, send=false, days=2, memory=1.
+
+**Subject (what she'd see):** 5 things need you today
+**One thing / receipt:** neither line is in this letter (not on her allowlist).
+**Kids on the roster:** Keza, Zoe, Ezra.
+
+### Mechanical (`letter_grader`, roster Keza / Zoe / Ezra)
+
+fails **4**, warns **0**, rows **17**
+
+- fail `subject_matches_body`: subject is a count, not a named row (grader quirk; the body does have today rows)
+- fail `duplicate_rows`: EES Science Test twice (Today + Later/Ongoing)
+- fail `duplicate_rows`: Setup steps twice (Keza + Zoe)
+- fail `wrong_kid_pill`: "Ees Pe Skating Permission Form deadline, Keza" pilled **Zoe** (same defect was in yesterday's shipped HTML)
+
+Sections: Today, Later, To do 6 open. No Tomorrow.
+
+### Checker logs (uid b9f9c243)
+
+- `[check-rubric] findings=35 by_class={'date_suspect': 10, 'newsletter_prose': 2, 'civic': 1, 'marketing': 4, 'stale': 1, 'duplicate': 16, 'sensitive_detail': 1}`
+- `[oneshot-check-openai] acting=35`
+- hide skipped — store floor (×3)
+- hide skipped — last copy of "Reply to Isabelle Seabolt about Zoe's Expression City preference"
+- hide skipped — last copy of "Pre-register for Nashville's Nutcracker Youth Cast auditions"
+- `[check-rubric] applied={'undate': 10, 'hide': 3, 'fold': 16}`
+- **No** `[check-evidence]` cap line. Excerpt **count unmeasured**.
+
+This is the loudest checker pass so far. Ten undates is why several school days now say **Ongoing** instead of the real date.
+
+### Parent read
+
+Not paused. No new wrong-kid vs yesterday — the Keza-in-title / Zoe-pill skating row was already in the Wed 8/26 Resend HTML (`4c8291c2`). Checker classes tonight did **not** include `wrong_kid`, so it did not relabel it.
+
+**Missing vs yesterday's Resend HTML** (grade the HTML only; ignore the plain-text dump in the same payload; yesterday also had **no Left-out line**):
+
+- **Edmondson Elementary: Labor Day (no school), Mon Sep 7 — GONE.** Real no-school day. Checker hid 3 rows. Same risk class as Alix's missing Ramapo last day. Not 100% proven as a checker hide (writer could have dropped it), but it is a kid calendar day that was in yesterday's letter and is not in this one.
+- **Register Keza for EES Choir 2026-27 (Mon Sep 14) — GONE.**
+- **Submit Ees Pe skating permission form for Keza** (the correctly pilled Keza action) — GONE. A Keza "Setup steps" line still says the form is due today, so this is not a clean disappearance.
+- Keza to-dos gone from the visible 6: quiet-exit/break plan, independent reading, Press Ganey survey (the survey is adult hospital mail — fine if that one hid).
+
+**Dates the checker likely stripped (10 `date_suspect` undates):** Spirit Week, K-5 Early Release, and the science-test twin now sit under **Ongoing** with no Monday / Sep 30 / Thursday. Yesterday's HTML had Mon Aug 31 (and the clothes list), Wed Sep 30 · 1:58 pm, and Thursday. Early Release also lost the 1:58 clock. Music kept "6 pm" in the title but lost Tue Oct 6.
+
+**Still in, shouldn't be a kid to-do:** IdentoGO fingerprinting 9:20 am — WCS school-worker volunteer background check. Adult. Evidence-on did **not** hide it.
+
+**Junk that yesterday also had:** Setup steps, RSVP thank-you subject as a to-do.
+
+**Today rows that are real:** Ezra's Otter Creek talk, Keza's science test, skating form (due today). Subject "5 things need you today" is a stretch — IdentoGO is one of those five.
+
+### Left-out vs yesterday
+
+Yesterday Resend HTML: no "Left out" line (count **0**).
+This preview: no "Left out" line. **Not a fair comparison** — persist=false. Checker still hid 3, folded 16, undated 10 in this render.
+
+### Gate-shaped (this family only)
+
+Checker **did** act, a lot. Newly-disappear vs a true off-side brief is **unknown**. Excerpts **unmeasured**. **Not a pass.** Labor Day missing is the row to watch if more families lose real school-closed days.
+
+`DIGESTS_PAUSED` still **not** set — not sure enough that the checker ate Labor Day, same bar as Ramapo.
