@@ -383,3 +383,30 @@ def test_quote_downgrade_reason_rides_the_ledger():
     detail = json.loads(db.log_quality_event.call_args.kwargs['detail'])
     assert detail['quote_unverified'] == 'missing'
     assert detail['outcome'] == 'report_only'
+
+
+# ---- the honesty check must still SEE demoted to-dos ----
+# `actions` in _v2_subject_lead feeds only the "Your day's clear"
+# honesty check (Allison 2026-08-25) and is never named in the subject,
+# so filtering demoted rows there could only make the subject lie about
+# a to-do the parent can see under Today. Both directions pinned: the
+# clear-day claim is suppressed, and the demoted row is still not named.
+
+def _demoted_today_action():
+    return {'task': 'Pay the disputed fee', 'deadline': _today_str(),
+            '_check_uncertain': 'cannot place'}
+
+
+def test_demoted_today_todo_still_blocks_clear_day_rendered_path():
+    s = _picker_sender(rendered=[('action', _demoted_today_action())],
+                       buckets=([], [], [], []))
+    subj = s._v2_subject_lead({})
+    assert 'clear' not in subj.lower()
+    assert 'disputed fee' not in subj.lower()
+
+
+def test_demoted_today_todo_still_blocks_clear_day_bucket_path():
+    s = _picker_sender(buckets=([], [_demoted_today_action()], [], []))
+    subj = s._v2_subject_lead({})
+    assert 'clear' not in subj.lower()
+    assert 'disputed fee' not in subj.lower()

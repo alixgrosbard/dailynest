@@ -4671,11 +4671,16 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                 # An unrecognised class must not silently become a hide.
                 # Unknown -> relabel-free, report-only: it is recorded and
                 # counted, and changes nothing.
+                action = CHECK_ACTIONS.get(cls, 'report')
                 if cls == 'uncertain' and not uncertain_on:
                     # The class was never offered; a model volunteering
                     # it anyway must not mark rows while the flag is off.
-                    cls = 'unknown'
-                action = CHECK_ACTIONS.get(cls, 'report')
+                    # Neutralise the ACTION only and keep the model's
+                    # class — byte-identical to pre-flag main (which
+                    # resolved the unrecognised class to report), and
+                    # the ledger honestly records the model reached for
+                    # it, which is signal worth having at flip time.
+                    action = 'report'
                 flag.update({
                     'cls': cls or 'unknown',
                     'action': action,
@@ -4686,7 +4691,10 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                     'keep': (str(item.get('keep') or '')).strip() or None,
                 })
                 quote = (str(item.get('quote') or '')).strip()
-                if quote:
+                # Stamp the quote only under quote-verify: pre-flag main
+                # never carried this key, and a volunteered quote with
+                # the flag off must leave the flag dict byte-identical.
+                if quote_verify and quote:
                     flag['quote'] = quote
                 if quote_verify and flag['action'] in (
                         'relabel', 'undate', 'hide', 'fold'):

@@ -7099,20 +7099,24 @@ class DigestSender:
                 and not _subject_demoted(it)
             ]
             coming_up = []
+            # `actions` is deliberately NOT filtered by _subject_demoted:
+            # in this function it feeds only the has_today_todo honesty
+            # check (Allison 2026-08-25 — never claim "Your day's clear"
+            # over a visible to-do) and is never NAMED in the subject.
+            # Filtering demoted rows here could only make the subject
+            # lie about a to-do the parent can see under Today.
             actions = [
                 it for kind, it in _rendered_ops
                 if kind == 'action' and isinstance(it, dict)
-                and not _subject_demoted(it)
             ]
         else:
             # Bucket path (no prior render): same rule — an uncertain-
-            # marked row may not lead the subject.
+            # marked EVENT may not lead the subject; actions stay
+            # unfiltered for the honesty check above.
             this_week = [e for e in (this_week or [])
                          if not _subject_demoted(e)]
             coming_up = [e for e in (coming_up or [])
                          if not _subject_demoted(e)]
-            actions = [a for a in (actions or [])
-                       if not _subject_demoted(a)]
 
         _now = self._v2_now_local()
         today_str = _now.strftime('%Y-%m-%d')

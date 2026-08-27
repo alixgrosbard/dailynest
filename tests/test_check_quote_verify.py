@@ -196,6 +196,9 @@ def test_quote_verify_off_never_downgrades(monkeypatch):
     flags, prompt = _run(_HIDE_BAD_QUOTE, emails=EMAILS)
     assert '"quote": str' not in prompt
     assert flags[0]['action'] == 'hide'
+    # A volunteered quote with the flag off must not ride the flag dict:
+    # pre-flag main never carried the key.
+    assert 'quote' not in flags[0]
 
 
 def test_quote_normalization_survives_case_and_whitespace():
@@ -233,7 +236,10 @@ def test_uncertain_demotes_and_row_survives(monkeypatch):
 def test_uncertain_off_is_report_only(monkeypatch):
     flags, prompt = _run(_UNCERTAIN)
     assert 'Exception to the unsure rule' not in prompt
-    assert flags[0]['cls'] == 'unknown'
+    # The ACTION is neutralised, not the class: pre-flag main kept the
+    # model's class and resolved it to report, and the ledger honestly
+    # records that the model reached for `uncertain` — flip-time signal.
+    assert flags[0]['cls'] == 'uncertain'
     assert flags[0]['action'] == 'report'
     parsed = _parsed()
     oneshot_digest.apply_check_actions(parsed, flags)
