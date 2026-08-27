@@ -293,3 +293,32 @@ Not paused. **Oliver's Metro United Academy last day is still in.** That is a re
 ### Gate-shaped
 
 Not a pass. 14 undates. Adult volunteer still leading the letter.
+
+---
+
+## allison.hamilton33@gmail.com
+
+File: `letters/2026-08-27T055433_allison.hamilton33.html`
+Built: 1:48–1:54am ET.
+
+**Subject:** Coming up: Whitlow Elementary: Fun Day Tue + 7 more
+**Kids:** Carter, Quinn. Mechanical: fails **2**, rows **8** (Awana form twice; CSS junk title `border-radius: background- RSVP now`).
+
+### Checker logs (uid 61e15560)
+
+- findings=11 `{wrong_kid: 2, duplicate: 1, newsletter_prose: 4, marketing: 1, date_suspect: 1, adult: 1, stale: 1}` acting=11
+- applied `{relabel: 2, fold: 1, undate: 1, hide: 4}`
+- hide skipped store floor ×3
+- No `[check-evidence]` cap.
+
+### Parent read
+
+Not paused. Awana week 2 was Wednesday — gone is fine. Fun Day is new and real.
+
+**Missing vs yesterday HTML** (`12d9ee03`, no Left-out): Review the 3231 form from Roswell Pediatrics (kid medical). Week 1 class newsletter. PTO volunteer ask. Hide=4 on an 8-row letter — the medical form is the one that matters.
+
+**Still in, junk:** the CSS `RSVP now` row was in yesterday too. Store floor kept it.
+
+### Gate-shaped
+
+Not a pass. Four hides. Medical form missing vs yesterday.
