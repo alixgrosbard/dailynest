@@ -479,3 +479,84 @@ def test_an_ordinary_title_is_not_called_broken():
     got = [f for f in grade_letter('x', html)['findings']
            if f['check'] == 'broken_title']
     assert got == []
+
+
+# --- markup leaking into a row title (2026-08-27 held 7am letters) ---
+# Two of seven families shipped a to-do whose TITLE was HTML/CSS. No
+# content filter can rescue that; it is the writer reading style and
+# image attributes as content. Narrow needles: every one only ever
+# appears in markup, never in a sentence a school sends.
+
+def _markup_rows(*titles):
+    return {'rows': [{'title': t} for t in titles]}
+
+
+def test_flags_the_two_real_markup_leaks():
+    import letter_grader as lg
+    russo = ('jpg" alt="DRESSES For Every Rsvp" width="134" '
+             'style="display:block; height:auto')
+    allison = 'border-radius: background- RSVP now'
+    out = lg.check_markup_in_title(_markup_rows(russo, allison))
+    assert len(out) == 2
+    assert all(f['severity'] == 'fail' for f in out)
+    assert all(f['check'] == 'markup_in_title' for f in out)
+
+
+def test_real_titles_that_merely_sound_like_markup_are_clean():
+    """A background CHECK is not `background-`; $200 is not 200px."""
+    import letter_grader as lg
+    assert lg.check_markup_in_title(_markup_rows(
+        'Complete chaperone background check',
+        'Pay $200 volunteer DIBS requirement',
+        "Submit Oliver's health form",
+        'Picture day — wear uniform',
+        'Register for the UFA Arsenal spring-break trip',
+    )) == []
+
+
+def test_markup_check_is_wired_into_grade_letter():
+    """A check nobody calls is a check nobody has."""
+    import letter_grader as lg
+    src = lg.grade_letter.__doc__ or ''
+    assert 'mechanical' in src
+    import inspect
+    assert 'check_markup_in_title' in inspect.getsource(lg.grade_letter)
+
+
+# --- a letter that was never built must not grade as clean ---
+# 2026-08-27: the held-letter run saved a 200-byte artifact reading
+# "Preview failed: Expecting value: line 1 column 1" for emily.silnicki,
+# and grade_letter returned fails=0 warns=0 — a perfect scorecard for a
+# letter that does not exist. Same shape as the [check-evidence] counter
+# that only logged on a cap and the check outage that returned an empty
+# flag list: absence reading as success.
+
+FAILED_BUILD = (
+    '<!-- subject: [2.0 preview failed - x] -->\n'
+    '<pre>Preview failed: Expecting value: line 1 column 1 (char 0)</pre>'
+)
+
+
+def test_a_failed_build_is_a_fail_not_a_clean_letter():
+    import letter_grader as lg
+    g = lg.grade_letter('', FAILED_BUILD)
+    assert g['fails'] == 1
+    assert g['findings'][0]['check'] == 'letter_not_built'
+    assert 'not a clean result' in g['findings'][0]['detail']
+
+
+def test_an_empty_body_is_also_not_clean():
+    import letter_grader as lg
+    g = lg.grade_letter('', '<html><body></body></html>')
+    assert g['fails'] == 1
+    assert g['findings'][0]['check'] == 'letter_not_built'
+
+
+def test_a_real_letter_still_grades_normally():
+    """The guard must not swallow real grading."""
+    import letter_grader as lg
+    body = (_row('Picture day') + '<a href="#">x</a>'
+            + _row('Spirit week') + '<a href="#">y</a>')
+    g = lg.grade_letter('', body)
+    assert g['rows'] == 2
+    assert not any(f['check'] == 'letter_not_built' for f in g['findings'])

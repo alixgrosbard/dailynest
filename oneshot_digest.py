@@ -27,6 +27,7 @@ pipeline digest is untouched. See docs/DIGEST_THAT_WORKS_2026-08-14.md §5b.
 
 import json
 import os
+import threading
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -2806,6 +2807,63 @@ def check_rubric_enabled():
         '1', 'true', 'yes', 'on')
 
 
+# THREAD-LOCAL FLAG OVERRIDE.
+#
+# The A/B harness needs to evaluate the checker with a flag on and then
+# with it off, over the same briefing. The obvious way — setting and
+# unsetting os.environ around each pass — is WRONG here and Cursor's
+# security review caught it: os.environ is process-global, digest jobs
+# run in daemon threads inside the same gunicorn worker that serves
+# /admin, and every one of these flags is read at CALL time. So a
+# diagnostic run could flip a flag out from under a real customer's
+# letter being written on another thread, and a worker killed
+# mid-request could leave the wrong value behind entirely.
+#
+# A thread-local override fixes it by construction: the A/B's forced
+# values are visible only on the thread doing the A/B, and every other
+# thread keeps reading os.environ exactly as before. No override set is
+# byte-identical to reading the environment directly.
+_flag_override = threading.local()
+
+
+def _override_for(name):
+    """The forced value for this flag on THIS thread, or None."""
+    try:
+        return getattr(_flag_override, 'values', None) or None
+    except Exception:
+        return None
+
+
+def _flag_on(name):
+    """Read one checker flag: thread-local override first, else env."""
+    forced = _override_for(name)
+    if forced is not None and name in forced:
+        return bool(forced[name])
+    return (os.environ.get(name) or '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
+class forced_flags:
+    """Force checker flags on THIS THREAD ONLY, for the A/B harness.
+
+    Never mutates os.environ, so a concurrent digest on another thread
+    is untouched. Restores on exit, including on exception.
+    """
+
+    def __init__(self, values):
+        self._values = dict(values or {})
+        self._prior = None
+
+    def __enter__(self):
+        self._prior = getattr(_flag_override, 'values', None)
+        _flag_override.values = dict(self._values)
+        return self
+
+    def __exit__(self, *exc):
+        _flag_override.values = self._prior
+        return False
+
+
 def check_row_evidence_enabled():
     """CHECK_ROW_EVIDENCE (default OFF). The rubric check payload also
     carries each row's own description and the sender's verbatim
@@ -2816,8 +2874,7 @@ def check_row_evidence_enabled():
     byte-identical payload and prompt. Read at call time. SUNSET: retire
     (make the evidence unconditional, delete the flag) once ON two clean
     weeks with no rise in wrong hides on /admin/oneshot-qa."""
-    return (os.environ.get('CHECK_ROW_EVIDENCE') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    return _flag_on('CHECK_ROW_EVIDENCE')
 
 
 def check_quote_verify_enabled():
@@ -2833,8 +2890,7 @@ def check_quote_verify_enabled():
     findings withheld."""
     if not check_row_evidence_enabled():
         return False
-    return (os.environ.get('CHECK_QUOTE_VERIFY') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    return _flag_on('CHECK_QUOTE_VERIFY')
 
 
 def check_uncertain_class_enabled():
@@ -2847,8 +2903,7 @@ def check_uncertain_class_enabled():
     byte-identical. Read at call time. SUNSET: retire (fold the class
     into the standing rubric) once ON two clean weeks with no real
     kid item demoted out of a headline it deserved."""
-    return (os.environ.get('CHECK_UNCERTAIN_CLASS') or '').strip().lower() in (
-        '1', 'true', 'yes', 'on')
+    return _flag_on('CHECK_UNCERTAIN_CLASS')
 
 
 def model_check_enabled():
@@ -3125,6 +3180,20 @@ JUNK_NEEDLES = (
     'join us this summer',
 )
 
+# Retailer-loyalty marketing that reached a letter as a kid to-do.
+# Meg (came back after a marketing hide, store-immune) and then Heather
+# 2026-08-27: "As a Nordy Club member, you're first in line to RSVP for
+# events during A Month of Beauty" shipped as an open to-do PILLED ON A
+# FIVE-YEAR-OLD. JUNK_NEEDLES above is the frozen eval set, so observed
+# retail needles accrete here instead and ride the same kill switch.
+# Every entry must be text that only ever appears in retailer marketing,
+# never in a school or activity email — "nordy club" is Nordstrom's
+# loyalty brand and nothing else.
+RETAIL_MARKETING_NEEDLES = (
+    'nordy club',
+    'a month of beauty',
+)
+
 
 # Leftover optional / leftover-summer ads that the model still prints
 # as a headline. Matched on the TITLE only so a real to-do whose body
@@ -3249,13 +3318,19 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
     """
     if not junk_needles_floor_enabled():
         return []
-    needles = needles or JUNK_NEEDLES
+    needles = needles or (JUNK_NEEDLES + RETAIL_MARKETING_NEEDLES)
     findings = []
     for kind, key, title_key in (
             ('event', 'events', 'title'),
             ('action', 'action_items', 'task')):
         for idx, row in enumerate((parsed or {}).get(key) or []):
-            if not isinstance(row, dict) or _is_store_floor(row):
+            if not isinstance(row, dict):
+                continue
+            # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
+            # narrows that to "untouchable by a GUESS": a needle matching
+            # this row's own words is not a guess, and without this the
+            # row is immune forever (see junk_floor_beats_store_enabled).
+            if _is_store_floor(row) and not junk_floor_beats_store_enabled():
                 continue
             if _row_marked_hidden(row):
                 continue
@@ -3521,6 +3596,49 @@ def adult_only_floor_enabled():
     return raw.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def junk_floor_beats_store_enabled():
+    """JUNK_FLOOR_BEATS_STORE (default OFF). A needle-matched junk floor
+    may act on a CONSERVED / stored row, and conserve stops re-adding a
+    row a junk floor would immediately hide.
+
+    Why: proven on Ashley Deitch's held 7am letter 2026-08-27. Her
+    PlacePartner/ParkTenders row shipped 8/26, so it entered the store as
+    an open item. The next morning conserve re-added it stamped
+    `_conserved` (its only gate, `_conserve_is_catalog_noise`, drops
+    photos/donations/optional and has never heard of the adult needles),
+    and `adult_only_findings` then SKIPPED it because `_is_store_floor`
+    was true. So the same adult row led her letter two days running,
+    the day after the floor for it shipped. Once junk survives one
+    letter it becomes permanent and immune, because being in the store
+    is what protects it.
+
+    Deliberately scoped to NEEDLE matches on the row's OWN text, never to
+    a model verdict. That is the same line `apply_check_actions` already
+    draws for its twin guard -- "each copy matched a junk needle in its
+    OWN text, so every copy is junk". The store floor exists to protect a
+    parent's real saved to-dos from speculative removal, not to make a
+    literal `PlacePartner` immortal.
+
+    Read at call time. OFF is byte-identical. SUNSET: retire (make both
+    halves unconditional, delete the flag) once ON two clean weeks with
+    no real conserved to-do lost -- a parent re-adding a hidden item from
+    the footer means the needle list is wrong, not the precedence."""
+    raw = (os.environ.get('JUNK_FLOOR_BEATS_STORE') or '')
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def junk_floor_blocks_conserve(text):
+    """Half (a): would a junk floor immediately hide this row? Then
+    conserve must not re-add it. Returns the needle label or None.
+    Fail-open to None so a broken predicate never blocks a real to-do."""
+    if not junk_floor_beats_store_enabled():
+        return None
+    try:
+        return _adult_only_hit(text or '')
+    except Exception:
+        return None
+
+
 def adult_only_findings(parsed, children=None):
     """Hide rows that are grown-up-only content.
 
@@ -3536,7 +3654,13 @@ def adult_only_findings(parsed, children=None):
             ('event', 'events', 'title'),
             ('action', 'action_items', 'task')):
         for idx, row in enumerate((parsed or {}).get(key) or []):
-            if not isinstance(row, dict) or _is_store_floor(row):
+            if not isinstance(row, dict):
+                continue
+            # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
+            # narrows that to "untouchable by a GUESS": a needle matching
+            # this row's own words is not a guess, and without this the
+            # row is immune forever (see junk_floor_beats_store_enabled).
+            if _is_store_floor(row) and not junk_floor_beats_store_enabled():
                 continue
             if _row_marked_hidden(row):
                 continue
@@ -4516,9 +4640,14 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
             # Capped per run so a fat first letter cannot balloon the
             # check call.
             enriched = 0
+            rows_seen = 0
+            no_source = 0
+            roundup_skipped = 0
+            capped = 0
             for raws, rows in ((events, payload['events']),
                                (actions, payload['action_items'])):
                 for raw, row in zip(raws, rows):
+                    rows_seen += 1
                     desc = (str(raw.get('description') or '')).strip()
                     subj = (str(raw.get('source_subject') or '')).strip()
                     if desc:
@@ -4526,19 +4655,33 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
                     if subj:
                         row['source_subject'] = subj[:140]
                     if enriched >= _EVIDENCE_ROW_CAP:
+                        capped += 1
                         continue
                     src = _source_email_for(raw, email_list)
-                    if src is not None and not _is_roundup_email(src):
-                        excerpt = _evidence_excerpt(
-                            trim_body(src.get('body') or ''),
-                            raw.get('title') or raw.get('task'))
-                        if excerpt:
-                            row['source_excerpt'] = excerpt
-                            enriched += 1
-            if enriched >= _EVIDENCE_ROW_CAP:
-                print(f'[check-evidence] uid={user_id} excerpt cap '
-                      f'{_EVIDENCE_ROW_CAP} reached — later rows carry '
-                      f'description/subject only')
+                    if src is None:
+                        no_source += 1
+                        continue
+                    if _is_roundup_email(src):
+                        roundup_skipped += 1
+                        continue
+                    excerpt = _evidence_excerpt(
+                        trim_body(src.get('body') or ''),
+                        raw.get('title') or raw.get('task'))
+                    if excerpt:
+                        row['source_excerpt'] = excerpt
+                        enriched += 1
+            # ALWAYS log the count, not only on the cap. The 2026-08-27
+            # shadow run could not answer the one question that decides
+            # whether this feature works — how many rows actually carried
+            # an excerpt — because the only line here fired on the cap,
+            # and no cap line reads identically to "no excerpts at all".
+            # A run where `excerpts=0` means the checker never saw the
+            # sender's words, so a quiet A/B proves nothing rather than
+            # proving the switch is safe. That distinction has to be
+            # readable from the logs alone.
+            print(f'[check-evidence] uid={user_id} rows={rows_seen} '
+                  f'excerpts={enriched} no_source={no_source} '
+                  f'roundup={roundup_skipped} over_cap={capped}')
         if not rubric:
             payload['events'] = [
                 {k: v for k, v in e.items() if k != 'idx'}
@@ -5385,6 +5528,13 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         if not title or _conserve_is_catalog_noise(
                 title, children=children, as_of=as_of):
             continue
+        # Half (a), event side. Same reason as the action gate above.
+        _jf = junk_floor_blocks_conserve(
+            '%s %s' % (title, row.get('source_subject') or ''))
+        if _jf:
+            print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
+                  f'{str(title)[:80]!r}')
+            continue
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
             'family', 'unknown', 'both', 'all', '', 'none'))
@@ -5767,6 +5917,16 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 stored_child=kid, children=children):
             continue
         if _conserve_is_catalog_noise(task, children=children, as_of=as_of):
+            continue
+        # Half (a): never re-add a row a junk floor would hide on sight.
+        # Conserve's own noise test drops photos/donations/optional and
+        # does not know the adult needles, which is how a PlacePartner
+        # shift re-entered the letter every morning.
+        _jf = junk_floor_blocks_conserve(
+            '%s %s' % (task, row.get('source_subject') or ''))
+        if _jf:
+            print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
+                  f'{str(task)[:80]!r}')
             continue
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
