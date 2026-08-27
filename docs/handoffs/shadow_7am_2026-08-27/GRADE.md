@@ -10,7 +10,7 @@ Excerpt count from live logs: `[check-evidence]` only prints when the 40-row cap
 
 Claude Code on this PR: `KEEP 7AM` for Alix, Andrea, Betty, Meg, both Ashleys, Allison, Ben, **and Blair**. We are not treating the sibling pause as the call. Pause is off.
 
-**Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), and Courtney (yesterday's Adventure Day) all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
+**Preheader vs body (Claude, confirmed):** the grey inbox line is the model's leftover `summary`, cut to 120 characters, written **before** hides/folds. The existing "don't preview a today claim" guard only blanks if the summary says today/tonight. Ben (tomorrow / Week 11), Blair (Sep 4 health forms), Courtney (yesterday's Adventure Day), and Danielle Aaron (Packer+ after-school forms) all sail past it. `HIDE_AUTHORITY_ENABLED` is **on** in prod — it only swaps the *today* headline onto survivors, so an empty Today section still falls through to that summary. `TRUTH_LIST_TEXT_ENABLED` is **off**. We are not flipping it overnight. We are not building a fourth mechanism.
 
 **Store-floor ratchet (Claude, 1:55am ET, confirmed):** junk that ships once is saved as an open item. Next morning, conserve re-adds it and the adult / marketing floors skip anything `_from_store` or `_conserved`. `ONESHOT_ADULT_ONLY_FLOOR` is **on** in prod (`/admin/flags`). That is why Ashley D's PlacePartner Parks shift is still the whole Today section, why Meg's Nordy Club came back after a marketing hide, and why Ashley Russo's DRESSES alt-text and Allison's CSS `RSVP now` row will not die. We are not changing conserve overnight. That is Alix's call.
 
@@ -25,8 +25,9 @@ Do **not** treat every gone-vs-yesterday title as a reason to pause. These four 
 - **Same shape as Ramapo, not proven real:** Meg — All-Sports Summer Camp season end. Suspect until an email names that camp and that date.
 - **Watch-for, not a dated obligation:** Betty — Camp Illahee acceptance notification. Untidy if gone, not a missed form.
 - **Unlabeled tomorrow camp last-day (watch, not pause):** Ben — Summer camp Week 11 ends Fri Aug 28. Preheader still names it. Body does not. Not Labor Day. Not a reason to hold the whole 7am wave.
-- **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day. Same class. Claude KEEP for Ben and Blair. Fix is not overnight.
+- **Inbox preview names something the body dropped (watch, not pause):** Ben — Week 11 ends tomorrow; Blair — Reid's health forms due Sep 4; Courtney — Wednesday Adventure Day; Danielle Aaron — Packer+ after-school forms/fees. Same class. Claude KEEP for Ben and Blair. Fix is not overnight.
 - **Ramapo-shaped, still not a pause:** Ben — Summer camp season end Fri Sep 4. Same date as Alix's fabricated Ramapo last day.
+- **Dated Coming Up vanished (watch, not pause):** Danielle Aaron — Packer Fall Conference (Tue Sep 22) and Family FriYAYs (Fri Sep 25) were Later in yesterday's HTML. Tonight there is no Later section. Checker only folded two duplicate to-dos. Writer, not hide.
 
 The loudest measured signal is **dates stripped**: 22 undates on those four families (Andrea 10, Betty 11, Meg 1, Alix 0), plus more on the Ashleys. Andrea's Spirit Week and Early Release now say Ongoing while the sentence underneath still names Monday / a pickup time.
 
@@ -474,24 +475,56 @@ Built: 2:25–2:30am ET.
 **Subject:** Your day's clear
 **Kids:** Mila. Mechanical: fail **1**, rows **4**.
 
-The grader says the preheader names Packer+ after-school setup / outstanding forms and the body never shows it. Leftover-summary class. The body has "Setup steps" (Chess Team folded underneath) and "Register for Packer+ All-Day Programs on no-school days."
+The grader says the preheader names Packer+ after-school setup (forms or fees) and the body never shows it. That is a **real fail** this time, not Daniele's wording mismatch. Yesterday's Setup steps were "review the confirmation for outstanding forms or fees" and "add approved pick-up contacts." Tonight Setup steps is CampBrain all-day / Chess Team. `after-school` is only in the grey inbox line.
 
 ### Checker logs (uid bbb36a7a)
 
 - brief `events=0 actions=5 conserved_actions=3`
 - findings=2 `{duplicate: 2}` acting=2
 - applied `{fold: 2}`
-- No hides / undates / relabels
+- No hide / undate / relabel
 - No `[check-evidence]` cap. Excerpt **unmeasured**.
 
 ### Parent read
 
-Not a pause. Chess Team is **folded**, not gone — it sits under Setup steps. Birthday RSVP is in.
+Not a pause. Sebastian's birthday RSVP is in. Chess Team is **folded under Setup steps**, not gone.
 
-**Gone as Later events vs yesterday stored HTML** (Resend list was stuck on last night's 7pm wave, so this compare is `/admin/last-digest-html`, the saved send, not a fresh Resend pull): Packer PS/LS Fall Conference sign-ups (Tue Sep 22); Family FriYAYs. Writer emitted **zero events**. Checker did not hide them. Yesterday's inbox line named Yom Kippur (Sep 21, no school). Tonight's line is Packer+ setup. Calendar dates are not in the body. Memory miss / quiet-day collapse, not checker aggression.
+**Preheader vs body:** intro still names Packer+ after-school forms and fees. Body does not. Same class as Ben / Blair / Courtney.
 
-**New:** Packer+ All-Day via CampBrain; log in to view the 26-27 calendar.
+**Gone vs yesterday HTML** (`084028c0`, no Left-out):
+
+- **Packer: PS/LS Fall Conference sign-ups open, Tue Sep 22** — whole Later section is gone. Yesterday's subject led with this. Checker did not hide (only folds). Writer dropped Coming Up.
+- **Packer: Family FriYAYs begin, Fri Sep 25** — same.
+- Review Packer+ after-school confirmation — gone from Setup; still named in the preview line.
+- Add approved pick-up contacts — gone.
+
+**Still in / folded:** Chess Team (Pelikings) under Setup. Packer+ All-Day via CampBrain is its own row *and* a Setup bullet (the two folds).
+
+**New vs yesterday HTML:** Log in to the Packer site for the 26-27 calendar.
+
+**Writer, not checker:** brief `events=0 actions=5 conserved_actions=3`. Zero events is why Later vanished. Yesterday's Resend preheader named Yom Kippur (Sep 21, no school); tonight's names Packer+ setup. Neither calendar date is in tonight's body.
 
 ### Gate-shaped
 
-Not a pass. Two folds. Excerpts unmeasured. Later calendar rows missing is a writer `events=0` issue, not a new hide.
+Not a pass. Two dated Packer calendar rows missing is a watch, not Labor Day. Excerpts unmeasured.
+
+---
+
+## emily.silnicki@gmail.com
+
+File: `letters/2026-08-27T063409_emily.silnicki.html`
+Built: 2:31–2:34am ET.
+
+**This is not a letter.** Preview **fail-closed**. The file is a 200-byte stub:
+
+`Preview failed: Expecting value: line 1 column 1 (char 0)`
+
+Subject comment: `[2.0 preview failed — emily.silnicki]`. No rows. Checker never ran (no `[check-rubric]`).
+
+That JSON error is an empty model reply. `ONESHOT_FAILCLOSED_ALERTS` is **off**, so live 7am would also log-only and she would get **nothing**. Yesterday's Resend HTML (`6fa95880`, subject "Simon's appointment on Friday") had 18 rows including the Friday POC appointment, swim classes, PS 9 phase-in, and Operoo forms.
+
+We are **not** pausing the whole 7am wave on one fail-closed. We are **not** retrying her in parallel. Queue continues. Retry Emily once after the remaining families if there is time before 10:30 UTC.
+
+### Gate-shaped
+
+Fail-closed is not a pass. Not Labor Day. Claude's call if this repeats.
