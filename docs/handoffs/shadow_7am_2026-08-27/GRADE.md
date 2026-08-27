@@ -217,3 +217,34 @@ Yesterday HTML: **0**. Preview: none. persist=false. Checker hid 3.
 ### Gate-shaped
 
 Not a pass. Excerpts unmeasured. Camp last-day missing again.
+
+---
+
+## ashleykrusso@gmail.com
+
+File: `letters/2026-08-27T053729_ashleykrusso.html`
+Built: 1:32–1:37am ET.
+
+**Subject:** Coming up: Kindergarten Parent Support Night Fri + 14 more
+**Kids:** Charley Jo, Jace, Jaxon.
+Mechanical: fails **2**, rows **15** (duplicate parent-night RSVP+event; two HAT backpacking twins).
+
+### Checker logs (uid 5226ed07)
+
+- findings=22 `{date_suspect: 5, adult: 4, marketing: 2, stale: 6, duplicate: 5}` acting=22
+- applied `{undate: 5, hide: 3, fold: 5}`
+- many hide skipped — store floor; last-copy skips on both parent-night rows
+- conserve re-added a pile of to-dos **including the broken `jpg" alt="DRESSES For Every Rsvp` row**
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read
+
+Not paused. Old Orchard PBIS Store is pilled **Jace**; the other Old Orchard rows are Charley Jo. That's a sibling mix the checker did **not** class as wrong_kid.
+
+**Missing vs yesterday HTML** (`417641c8`, no Left-out): Wednesday's "call if you miss the 8/26 appointment" — stale, fine. Vibe "classes begin" event dropped; the enroll to-do is still there.
+
+**Still in, junk:** the DRESSES image-alt garbage row was in yesterday's shipped HTML too. Evidence-on tried to hide marketing; conserve put it back. Same class as Meg's Nordy Club.
+
+### Gate-shaped
+
+Not a pass. Excerpts unmeasured. Conserve is fighting marketing hides.
