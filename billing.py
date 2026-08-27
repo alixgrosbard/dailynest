@@ -148,9 +148,17 @@ def back_to_school_promo_active(now=None) -> bool:
 
 
 def promo_honors_signup_date() -> bool:
-    """PROMO_HONORS_SIGNUP_DATE — default OFF, read at call time."""
+    """PROMO_HONORS_SIGNUP_DATE — KILL SWITCH, unset means ON.
+
+    Deliberately not a default-OFF feature flag, which is this repo's usual
+    shape. OFF here is not "today's safe behavior", it is "keep charging
+    customers a price they were never shown", so a flag left unflipped is the
+    defect rather than the guard against it. The only correct default is on.
+
+    Set to 0/false/no/off to restore the old behavior.
+    """
     return (os.environ.get('PROMO_HONORS_SIGNUP_DATE') or '') \
-        .strip().lower() in ('1', 'true', 'yes', 'on')
+        .strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def promo_locked_at_signup(signed_up_at) -> bool:

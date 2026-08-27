@@ -42852,20 +42852,23 @@ _KNOWN_FLAGS = (
     # cancels leftover slots. Cap 20 in trial_experiment.force_next_n.
     # SUNSET: delete after this burst (or keep as the "next N" knob).
     ('TRIAL_NO_CARD_NEXT', 'int', None),
-    # PROMO_HONORS_SIGNUP_DATE (2026-08-27, default OFF, billing.py). The card
-    # arm attaches the promo coupon at signup, so its price is locked and
-    # duration='forever' keeps it. The no-card arm has NO checkout until the
-    # trial ends, and create_checkout_session then asks "is the promo live
-    # now?" — months later, after the campaign closed. A back-to-school
-    # signup on the no-card arm is therefore billed $240 instead of the $119
-    # she was shown, and a partner invite loses $119 to a worse 20%-off-$240.
-    # ON, a promo that was live at users.created_at is still honored, bounded
-    # on BOTH sides by BACK_TO_SCHOOL_PROMO_{START,CUTOFF} so it can never
-    # reprice the back catalogue. BACK_TO_SCHOOL_PROMO_FORCE=0 still wins.
-    # SUNSET: correctness fix, not a rollout — make it unconditional and
-    # delete the flag once it has been ON through one full promo close with
-    # no customer billed a price they were not shown.
-    ('PROMO_HONORS_SIGNUP_DATE', 'bool', None),
+    # KILL SWITCH, unset = ON (2026-08-27, billing.promo_honors_signup_date:
+    # `not in ('0','false','no','off')`). The card arm attaches the promo
+    # coupon at signup, so its price is locked and duration='forever' keeps
+    # it. The no-card arm has NO checkout until the trial ends, and
+    # create_checkout_session then asks "is the promo live now?" — months
+    # later, after the campaign closed. A back-to-school signup on the
+    # no-card arm is therefore billed $240 instead of the $119 she was shown,
+    # and a partner invite loses $119 to a worse 20%-off-$240. Honors a promo
+    # live at users.created_at, bounded on BOTH sides by
+    # BACK_TO_SCHOOL_PROMO_{START,CUTOFF} so it can never reprice the back
+    # catalogue. BACK_TO_SCHOOL_PROMO_FORCE=0 still wins over it.
+    # NOT default-OFF on purpose: off means "keep charging a price she was
+    # never shown", so an unflipped flag would BE the defect. Set 0 to revert.
+    # SUNSET: make unconditional and delete the flag once it has been on
+    # through one full promo close with no customer billed a price they were
+    # not shown.
+    ('PROMO_HONORS_SIGNUP_DATE', 'killsw', None),
     ('MISSED_DIGEST_ALERT_ENABLED', 'bool', None),
     # KILL SWITCH, and an INVERTED-SENSE one: on/unset means CRM email is
     # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it

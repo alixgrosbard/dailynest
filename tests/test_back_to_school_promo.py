@@ -395,11 +395,12 @@ def _capture_session(monkeypatch):
 
 def test_no_card_customer_loses_the_promo_she_was_shown_when_flag_is_off(
         monkeypatch):
-    """Documents the live defect. She signed up during back-to-school and is
-    billed full price because her checkout happens after the cutoff."""
+    """The old behavior, reachable only by explicitly switching the fix off.
+    She signed up during back-to-school and is billed full price because her
+    checkout happens after the cutoff."""
     import billing
     _after_the_cutoff(monkeypatch)
-    monkeypatch.delenv('PROMO_HONORS_SIGNUP_DATE', raising=False)
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '0')
     captured = _capture_session(monkeypatch)
     billing.create_checkout_session(
         'u1', 'p@example.com', 'https://dailynest.io/',
@@ -572,7 +573,9 @@ def test_exposure_report_names_only_the_genuinely_exposed(temp_db):
 def test_exposure_endpoint_reports_forecast_vs_active_harm(app, monkeypatch):
     import billing
     monkeypatch.setenv('ADMIN_KEY', 'test-key')
-    monkeypatch.delenv('PROMO_HONORS_SIGNUP_DATE', raising=False)
+    # The fix switched OFF on purpose, which is the only way to reach the two
+    # unprotected readouts now that unset means on.
+    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '0')
     monkeypatch.setenv('BACK_TO_SCHOOL_PROMO_FORCE', '1')
     body = app.test_client().get(
         '/admin/promo-exposure?key=test-key').get_json()
@@ -584,7 +587,7 @@ def test_exposure_endpoint_reports_forecast_vs_active_harm(app, monkeypatch):
         '/admin/promo-exposure?key=test-key').get_json()
     assert 'ACTIVE HARM' in body['status']
 
-    monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', '1')
+    monkeypatch.delenv('PROMO_HONORS_SIGNUP_DATE', raising=False)
     body = app.test_client().get(
         '/admin/promo-exposure?key=test-key').get_json()
     assert body['fix_enabled'] is True
@@ -595,3 +598,20 @@ def test_exposure_endpoint_fails_closed_without_the_key(app, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-key')
     assert app.test_client().get(
         '/admin/promo-exposure').status_code == 404
+
+
+def test_the_fix_is_on_when_nobody_sets_anything(monkeypatch):
+    """A correctness fix whose OFF state overcharges customers must not wait
+    on someone remembering to flip it. Unset means on."""
+    import billing
+    _after_the_cutoff(monkeypatch)
+    monkeypatch.delenv('PROMO_HONORS_SIGNUP_DATE', raising=False)
+    assert billing.promo_honors_signup_date() is True
+    captured = _capture_session(monkeypatch)
+    billing.create_checkout_session(
+        'u1', 'p@example.com', 'https://dailynest.io/',
+        signed_up_at=PROMO_WINDOW_SIGNUP)
+    assert captured['discounts'] == [{'coupon': 'coupon-annual'}]
+    for off in ('0', 'false', 'no', 'off', 'OFF'):
+        monkeypatch.setenv('PROMO_HONORS_SIGNUP_DATE', off)
+        assert billing.promo_honors_signup_date() is False, off
