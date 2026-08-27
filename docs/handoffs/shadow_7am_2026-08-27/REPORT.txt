@@ -5,10 +5,10 @@ Note: /admin/shadow-flag-ab is NOT on live. This report is from held 7am
 preview HTML + Render logs. Off-side (flags unset) was not run. A quiet
 result here cannot pass the gate.
 
-Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang
-Claude KEEP (running total): fifteen KEEP, no holds. Mark Labor Day no-school is IN. Jenna first-day-of-school row is gone vs yesterday.
-In flight: zrousou
-Not started: (none — last family)
+Families graded so far: alixgrosbard, andrea.mana2, bettyojones, meg.murphy07, ashleykrusso, ashleywdeitch, allison.hamilton33, bfzaretsky, blairfrosenberg, courtney.glickman, danielehoffman97, danielle.alexandra.aaron, emily.silnicki, emilyschiller27, erica.s.cohn, heather.n.soffer, jenna.p.wood, mark.anfang, zrousou
+Claude KEEP (running total): fifteen KEEP, no holds. Remaining families waiting on Claude. Roster done.
+In flight: (none)
+Not started: (none)
 DIGESTS_PAUSED: sibling ON at 2:11am ET; we set it back to 0 after Courtney saved. Confirmed off. Live still 8c4418f8.
 Conclusive A/B: none (endpoint not live)
 Inconclusive: every family, for the true A/B
@@ -165,6 +165,15 @@ mark.anfang
   excerpt_rows: unmeasured (no cap line)
   checker applied: undate 11, hide 7, fold 5, relabel 1  acting=24
   note: Graded vs Resend HTML. zrousou persist=false started. Do not start a second.
+
+zrousou
+  quiet letter, same shape as yesterday HTML e147e24f
+  all six yesterday rows still represented (Urgent Care + Flying Deer folded under Setup)
+  leftover-summary preheader names a TeamSnap invite the body does not show
+  treatment changed: hide 1  acting=2
+  excerpt_rows: unmeasured (no cap line)
+  checker applied: hide 1  acting=2
+  note: Graded vs Resend HTML only. Do not grade the plain-text CREA dump. Roster done.
 
 Rows that would NEWLY disappear (true A/B): unknown (no off-side brief)
 Rows the switch would STOP removing: unknown

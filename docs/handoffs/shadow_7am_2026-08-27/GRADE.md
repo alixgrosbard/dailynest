@@ -761,3 +761,34 @@ We started zrousou persist=false. Do not start a second.
 ### Gate-shaped
 
 Not a pass. Eleven undates, seven hides. Labor Day no-school kept. Excerpts unmeasured.
+
+---
+
+## zrousou@gmail.com
+
+File: `letters/2026-08-27T073452_zrousou.html`
+Built: 3:29–3:34am ET. Last 7am family.
+
+**Subject:** Your day's clear
+**Kids:** Andreas, Elias. Mechanical: fail **1** (preheader names a TeamSnap invite the body never shows), rows **5**.
+
+### Checker logs (uid 41c6f0d2)
+
+- brief `events=0 actions=11 conserved_actions=1`
+- findings=2 `{marketing: 1, sensitive_detail: 1}` acting=2
+- applied `{hide: 1}`
+- No `[check-evidence]` cap. Excerpt **unmeasured**.
+
+### Parent read vs yesterday HTML (`e147e24f`)
+
+Graded from Resend **HTML**, not the plain-text dump (that dump named CREA camps the HTML never showed).
+
+Not a pause. Quiet letter, same as yesterday. Strep watch, PS 102 orientation, Catamount RFID, and Muddy Paws are in. Urgent Care balance and Flying Deer immunizations are folded under Setup steps, not gone.
+
+**Preheader** names a TeamSnap invite from Karina. That row is not in the body (hide=1 marketing). Same leftover-summary class as Ben / Blair / Courtney / Danielle. Morning call stands.
+
+Do not start another preview. Roster is done.
+
+### Gate-shaped
+
+Not a pass. Excerpts unmeasured. Preheader mismatch.
