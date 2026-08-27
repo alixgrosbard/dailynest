@@ -460,10 +460,12 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 
 **When to write / flip:**
 - Start of work → create the card *before* code if none exists. Column `In progress`, Status `In progress`, PR in `Link` once it exists. Name it in words Alix would say.
-- Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship please`, Please do `Ship it`.
-- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`, Please do `Nothing yet`.
+- Merged to `main`, not on the site yet (auto-deploy is off) → `Where it is` = `Merged — waiting to ship`, Column `Ship`.
+- Live on dailynest.io (`curl https://dailynest.io/health` commit matches) → `Where it is` = `On the site`, Column `Done`, Status `Done`.
 
-**Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`), `Please do` (`Merge it` / `Ship it` / `Test it` / `Build it` / `Review it` / `Nothing yet`). Plain-English `Name`. A short body with the why is fine.
+**Other fields:** `Lane` (`Digest 2.0` / `CRM` / `Cleanup` / `Site` / `How to use`). Plain-English `Name`. A short body with the why is fine.
+
+**There is no `Please do` property.** The ask-verb lives in `Column`, whose options are `Waiting on you`, `Review`, `Merge`, `Ship`, `Build`, `Test`, `In progress`, `Done`, `Parked`. `Where it is` options are `On the site`, `Merged — waiting to ship`, `Not merged — tested`, `Not merged — not tested`, `On hold`, `Practice / how-to`. Both lists verified against the data source 2026-08-27 — this file had described a `Please do` field and `Ship please`-style column names that no longer exist, so sessions were writing to a field Notion would reject. Fetch the data source when a name is in doubt instead of trusting this list.
 
 **When you ship something to `main`, log it in the DailyNest Production Log Notion DB before ending the session.** Use the Notion MCP tools (`notion-create-pages` against `data_source_id = 1d889967-162c-40b5-9aec-e5140265dda3`). Same session: create or update the Cursor Tasks row so the board is not lying.
 
