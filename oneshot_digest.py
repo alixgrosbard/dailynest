@@ -6644,7 +6644,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if first_double_check and persist:
                 deep_client = _deep_review_client()
                 if deep_client is not None:
-                    extra = run_first_send_double_check(
+                    extra = run_pre_send_deep_review(
                         db, parsed, children, today_iso, deep_client,
                         deep_review_model(), user_id=user_id,
                         user_email=user_email)
@@ -6924,7 +6924,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         elif client is not None and model_check_enabled():
             dc_client, dc_model = client, model
         if first_double_check and dc_client is not None:
-            extra = run_first_send_double_check(
+            extra = run_pre_send_deep_review(
                 db, parsed, children, today_iso, dc_client, dc_model,
                 user_id=user_id, user_email=user_email)
             if extra:
@@ -7795,6 +7795,66 @@ def run_first_send_double_check(db, parsed, children, today_iso, client,
     _notify_opening_letter_review(
         parsed, flags, ordinal, review_model, user_id, user_email)
     return flags
+
+
+def deep_review_all_enabled():
+    """DEEP_REVIEW_ALL_DIGESTS — kill switch, unset = ON (founder directive
+    2026-08-27: "every new digest must get a careful review and fix").
+
+    ON, the careful read runs on EVERY letter, not only a family's opening
+    two. It is a real per-letter cost — one extra model call per family per
+    morning on top of the ordinary check — which is the trade the directive
+    makes deliberately. Set to `0` to fall back to opening letters only.
+
+    SUNSET: retire once this has run two clean weeks and the careful read is
+    simply what every letter gets; then fold it into the send path and delete
+    the switch. Keep it only as the lever for a cost emergency."""
+    raw = (os.environ.get('DEEP_REVIEW_ALL_DIGESTS') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def run_pre_send_deep_review(db, parsed, children, today_iso, client, model,
+                             user_id=None, user_email=''):
+    """The careful read every letter gets before it is saved or sent.
+
+    Two tiers, one call site:
+      * a family's OPENING letters keep their claim and their founder
+        report, clean ones included — those are the letters that decide
+        whether a family stays;
+      * every other letter gets the same read, logged not mailed, because
+        60 identical "clean" notes a morning would bury the one that is not.
+
+    Findings become hide flags the caller applies BEFORE persist, so this is
+    a review AND a fix, not a report. Fail-open to []: a slow or dead reader
+    never costs a family their letter, and never holds a send.
+    """
+    # Belt and braces: the reader already fails open internally, but this
+    # sits directly in the send path, so nothing from here may raise into
+    # it. A family losing their letter to a broken reviewer would be a far
+    # worse defect than the one the reviewer exists to catch.
+    try:
+        flags = run_first_send_double_check(
+            db, parsed, children, today_iso, client, model,
+            user_id=user_id, user_email=user_email)
+        if parsed.get('_deep_review_ordinal'):
+            return flags      # an opening letter — already read and reported
+        if not deep_review_all_enabled():
+            return flags
+        review_model = deep_review_model(model)
+        flags = _hide_flags_from_first_digest_review(
+            parsed, children, today_iso, client, review_model,
+            user_id=user_id, user_email=user_email,
+            caller='oneshot_digest.deep_review_all')
+        parsed['_deep_review_model'] = review_model
+        parsed['_deep_review_all'] = True
+        msgs = parsed.get('_double_check_findings') or []
+        print(f'[deep-review-all] uid={user_id} model={review_model} '
+              f'fixes={len(flags)} findings={len(msgs)}')
+        return flags
+    except Exception as e:
+        print(f'[deep-review-all] skipped (fail-open): {e}')
+        record_check_outage(plain_check_error(e))
+        return []
 
 
 def _notify_opening_letter_review(parsed, flags, ordinal, review_model,
