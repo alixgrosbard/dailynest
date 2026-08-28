@@ -1737,6 +1737,7 @@ def compose_daily_report(summary, today=None, remaining=None, days_left=None,
 
 
 def _notify_wave(summary, db=None, today=None):
+    import founder_notify
     remaining = summary.get('remaining')
     if remaining is None and db is not None:
         try:
@@ -1748,6 +1749,13 @@ def _notify_wave(summary, db=None, today=None):
         days_left=summary.get('days_left'),
         halted=summary.get('halted'),
         halt_reason_text=summary.get('halt_reason'))
+    if not founder_notify.cutover_wave_needs_email(summary):
+        founder_notify.note_quiet('cutover_progress', subject)
+        print('[cutover] quiet skipped=%s halted=%s promoted=%s remaining=%s'
+              % (summary.get('skipped'), summary.get('halted'),
+                 summary.get('promoted'), remaining))
+        return
+    body = founder_notify.with_why(body, founder_notify.cutover_why(summary))
     try:
         from notifications import send_alert_email
         send_alert_email(subject, body)
@@ -1920,12 +1928,10 @@ def compose_new_user_note(decision, user=None):
 
 
 def _notify_new_user(decision, user):
-    subject, body = compose_new_user_note(decision, user)
-    try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-    except Exception as e:
-        print(f'[cutover] new-user notify failed: {e}')
+    subject, _body = compose_new_user_note(decision, user)
+    from founder_notify import note_quiet
+    note_quiet('oneshot_new_user', subject)
+    print('[cutover] quiet new-user %s' % (subject,))
 
 
 def board_rows(db):

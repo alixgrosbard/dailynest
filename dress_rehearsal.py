@@ -647,13 +647,21 @@ def send_dress_rehearsal(db, emails=None, days=REHEARSAL_WINDOW_DAYS,
     """Rehearse, then email the founder the report card. Fail-open."""
     result = run_dress_rehearsal(db, emails=emails, days=days, now=now,
                                  repair=repair)
+    import founder_notify
+    if not founder_notify.dress_rehearsal_needs_email(result):
+        founder_notify.note_quiet('dress_rehearsal_clean', result['subject'])
+        result['quiet'] = True
+        return result
     to = (os.environ.get('NOTIFY_EMAIL')
           or 'alixgrosbard@gmail.com').strip() or 'alixgrosbard@gmail.com'
+    text = founder_notify.with_why(
+        result['text'], founder_notify.dress_rehearsal_why(result))
     try:
         from email_service import send_email
-        html = _render_html(result['text'])
-        send_email(to, result['subject'], html, text_body=result['text'])
+        html = _render_html(text)
+        send_email(to, result['subject'], html, text_body=text)
         result['sent_to'] = to
+        result['text'] = text
     except Exception as e:
         result['send_error'] = str(e)[:200]
     return result

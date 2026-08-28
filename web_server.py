@@ -2876,7 +2876,9 @@ def waitlist_signup():
         from email_service import send_email
         # provider_notify is "tell me when Outlook works," not the
         # pre-launch waitlist. That confirmation email says DailyNest
-        # isn't ready yet, which is a lie now. Still ping the founder.
+        # isn't ready yet, which is a lie now. Founder ping is off
+        # (2026-08-28) — /join is retired and bots were the only
+        # remaining waitlist traffic.
         if not provider_notify:
             try:
                 from urllib.parse import quote
@@ -2896,17 +2898,15 @@ def waitlist_signup():
             except Exception as e:
                 print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
-        # Notify Alix
+        # Waitlist page is retired (/join 301s home). Bot signups were
+        # still pinging the founder. Log only (2026-08-28).
+        from founder_notify import note_quiet
         try:
             count = db.get_waitlist_count()
-            send_email(
-                to='alixgrosbard@gmail.com',
-                subject=f'New waitlist signup: {email}',
-                html_body=f'<p><strong>{html.escape(email)}</strong> just joined the DailyNest waitlist (source: {html.escape(source)}).</p><p>Total on waitlist: {count}</p>',
-                text_body=f'{email} just joined the DailyNest waitlist (source: {source}).\n\nTotal on waitlist: {count}',
-            )
-        except Exception as e:
-            print(f"[Waitlist] Failed to send admin notification: {e}")
+        except Exception:
+            count = '?'
+        note_quiet('waitlist_signup', f'New waitlist signup: {email}')
+        print(f"[Waitlist] quiet {email} source={source} total={count}")
 
     thanks = ("We'll email you when we support other inboxes."
               if provider_notify
