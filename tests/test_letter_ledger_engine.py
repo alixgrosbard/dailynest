@@ -1120,3 +1120,90 @@ def test_the_subject_names_a_row_the_letter_actually_shows(temp_db):
     named = subject.split(':', 1)[-1].split(' + ')[0].strip().lower()
     assert named
     assert named.split(' ')[0] in titles
+
+
+# ---------------------------------------------------------------------------
+# The admin surface a human actually reads
+# ---------------------------------------------------------------------------
+
+KEY = 'k' * 40
+
+
+@pytest.fixture
+def admin(client, monkeypatch, tmp_path):
+    monkeypatch.setenv('ADMIN_KEY', KEY)
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path / 'll'))
+    return client
+
+
+def test_the_page_reads_with_no_ledger_yet(admin):
+    r = admin.get(f'/admin/letter-ledger?key={KEY}')
+    assert r.status_code == 200
+    assert b'Nothing yet' in r.data
+    # The scope is never empty, so the account still gets a line -- it
+    # just says the list has not started.
+    assert b'0 open rows, 0 emails read, last days: none' in r.data
+
+
+def test_the_page_shows_where_the_list_stands_and_flags_a_bad_morning(admin):
+    state = e.blank_state('alixgrosbard@gmail.com')
+    state['rows']['r1'] = e.new_row(
+        'r1', {'kind': 'event', 'title': 'Picnic', 'child': 'Lucie'},
+        '2026-09-01')
+    state['history'] = [
+        {'day': '2026-09-01', 'mode': 'seed', 'applied': 3, 'skipped': 0,
+         'rendered': True},
+        {'day': '2026-09-02', 'mode': 'ops', 'applied': 1, 'skipped': 2,
+         'rendered': False},
+    ]
+    e.save_state(state, 'alixgrosbard@gmail.com')
+    e.save_artifact('alixgrosbard@gmail.com', 'html', '<p>letter</p>',
+                    '2026-09-02')
+
+    body = admin.get(f'/admin/letter-ledger?key={KEY}').data.decode()
+    assert '1 open rows' in body
+    assert '2026-09-01 (seed, +3/-0)' in body
+    assert 'LETTER DID NOT DRAW' in body           # the bad morning is named
+
+    import re
+    m = re.search(r'file=([0-9-]+_[0-9]+_[a-z]+\.html)', body)
+    assert m
+    view = admin.get(f'/admin/letter-ledger/view?key={KEY}&file={m.group(1)}')
+    assert view.status_code == 200
+    assert b'<p>letter</p>' in view.data
+
+
+def test_the_admin_surface_is_closed_without_the_key(admin):
+    assert admin.get('/admin/letter-ledger?key=wrong').status_code == 404
+    assert admin.get('/admin/letter-ledger/view?key=wrong').status_code == 404
+    assert admin.get('/admin/letter-ledger/run?key=wrong').status_code == 404
+
+
+def test_the_viewer_refuses_a_path_that_walks_out_of_its_folder(admin):
+    r = admin.get(f'/admin/letter-ledger/view?key={KEY}&file=../../etc/passwd')
+    assert r.status_code == 404
+
+
+def test_a_run_is_dry_unless_asked_and_refuses_anyone_out_of_scope(
+        admin, monkeypatch):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ENABLED', '1')
+    from database import Database
+    Database().create_user('alixgrosbard@gmail.com', 'Alix')
+
+    dry = admin.get(
+        f'/admin/letter-ledger/run?key={KEY}&user=alixgrosbard@gmail.com')
+    assert dry.get_json()['dry_run'] is True
+    assert dry.get_json()['sends_email'] is False
+    assert dry.get_json()['writes_customer_tables'] is False
+
+    out = admin.get(f'/admin/letter-ledger/run?key={KEY}&user=betty@gmail.com')
+    assert out.status_code == 400
+    assert 'scope' in out.get_json()
+
+
+def test_a_run_refuses_while_the_flag_is_off(admin, monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_SHADOW_ENABLED', raising=False)
+    r = admin.get(f'/admin/letter-ledger/run?key={KEY}'
+                  f'&user=alixgrosbard@gmail.com&execute=1')
+    assert r.status_code == 400
+    assert 'off' in r.get_json()['error']

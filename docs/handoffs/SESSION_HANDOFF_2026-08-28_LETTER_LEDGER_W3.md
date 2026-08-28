@@ -6,7 +6,7 @@ Built it. Tested it. Nothing is live and nothing sent.
 
 The branch is `claude/letter-ledger-shadow-w3-sy0ck2`. It holds the engine
 that starts from yesterday's list instead of writing the letter from
-scratch every morning, plus 74 tests, plus a tool that measures any two
+scratch every morning, plus 80 tests, plus a tool that measures any two
 nights of real letters.
 
 **Three things need you, in this order:**
@@ -88,6 +88,6 @@ comparison run against your actual delivered mail.
 | Branch | `claude/letter-ledger-shadow-w3-sy0ck2` |
 | Design | `docs/plans/2026-08-28-ledger-w3-shadow-engine.md` |
 | Engine | `letter_ledger_engine.py` |
-| Tests | `tests/test_letter_ledger_engine.py` (74) |
+| Tests | `tests/test_letter_ledger_engine.py` (80) |
 | Measure any two nights | `scripts/letter_ledger_replay.py` |
 | Read the runs | `/admin/letter-ledger` |
