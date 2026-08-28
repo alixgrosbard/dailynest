@@ -902,13 +902,21 @@ def compare_shipped_pair(html_a, html_b):
     rather than folded into the exact counts.
     """
     a, b = rows_from_shipped(html_a), rows_from_shipped(html_b)
-    ids_a, ids_b = {}, {}
-    for row in a:
-        if row['item_id']:
-            ids_a.setdefault(row['item_id'], row)
-    for row in b:
-        if row['item_id']:
-            ids_b.setdefault(row['item_id'], row)
+    ids_a, ids_b, twice = {}, {}, []
+    for side, rows, into in (('a', a, ids_a), ('b', b, ids_b)):
+        for row in rows:
+            key = row['item_id']
+            if not key:
+                continue
+            if key in into:
+                # One stored row rendered twice in one letter. Keeping the
+                # first is arbitrary and fine for a report -- but it must
+                # not be SILENT, because a letter showing the same stored
+                # row under two titles is worth someone's attention.
+                twice.append({'side': side, 'id': key,
+                              'titles': [into[key]['title'], row['title']]})
+                continue
+            into[key] = row
 
     kept, changed_child, changed_title = [], [], []
     for key in sorted(set(ids_a) & set(ids_b)):
@@ -933,6 +941,7 @@ def compare_shipped_pair(html_a, html_b):
         'arrived': arrived,
         'changed_child': changed_child,
         'changed_title': changed_title,
+        'rendered_twice': twice,
     }
 
 

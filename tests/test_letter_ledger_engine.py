@@ -1207,3 +1207,17 @@ def test_a_run_refuses_while_the_flag_is_off(admin, monkeypatch):
                   f'&user=alixgrosbard@gmail.com&execute=1')
     assert r.status_code == 400
     assert 'off' in r.get_json()['error']
+
+
+def test_one_stored_row_rendered_twice_is_reported_not_swallowed(monkeypatch):
+    """Seen in Alix's real 27 August letter: one stored id rendered under
+    two different titles. Keeping the first is fine for a report; being
+    quiet about it is not."""
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda h: _shipped(
+        [('First day of school', 'Lucie', 'id-1'),
+         ('Pre-K Transition, Whole Group', 'Lucie', 'id-1')]))
+    d = e.compare_shipped_pair('A', 'B')
+    assert d['identified_a'] == 1
+    assert d['rendered_twice'][0]['id'] == 'id-1'
+    assert d['rendered_twice'][0]['titles'] == [
+        'First day of school', 'Pre-K Transition, Whole Group']

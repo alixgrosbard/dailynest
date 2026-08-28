@@ -157,6 +157,11 @@ def main():
     print(f'  new                          {len(exact["arrived"])}')
     print(f'  same row, DIFFERENT CHILD    {len(exact["changed_child"])}')
     print(f'  same row, retitled           {len(exact["changed_title"])}')
+    if exact['rendered_twice']:
+        print(f'  ONE STORED ROW RENDERED TWICE {len(exact["rendered_twice"])}')
+        for r in exact['rendered_twice']:
+            print(f'    letter {r["side"]}: {r["titles"][0][:34]} '
+                  f'/ {r["titles"][1][:34]}')
     if exact['changed_child']:
         print('\nTHE SAME ROW WORE A DIFFERENT CHILD\'S NAME:')
         for r in exact['changed_child']:
