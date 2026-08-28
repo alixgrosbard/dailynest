@@ -23579,6 +23579,147 @@ def admin_oneshot_preview():
     return jsonify(payload)
 
 
+@app.route('/admin/letter-ledger')
+def admin_letter_ledger():
+    """The letter ledger's shadow runs (W3).
+
+    Nothing here is in a send path. A run takes yesterday's ledger,
+    applies today's changes from mail it has not read before, renders to
+    disk, and compares against the letter that actually shipped. It
+    emails nobody and writes nothing to any customer table.
+
+    Usage: /admin/letter-ledger?key=$ADMIN_KEY
+           /admin/letter-ledger/view?key=...&file=NAME.html|NAME.json
+           /admin/letter-ledger/run?key=...&user=EMAIL
+               dry default; &execute=1 spawns the run.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import letter_ledger_engine as lle
+    from datetime import datetime as _dt
+    key_q = html.escape(admin_key)
+
+    rows = []
+    for a in lle.list_artifacts(limit=60):
+        when = _dt.utcfromtimestamp(a['mtime']).strftime('%Y-%m-%d %H:%M UTC')
+        name = html.escape(a['name'])
+        href = f'/admin/letter-ledger/view?key={key_q}&file={name}'
+        rows.append(f'<tr><td><a href="{href}">{name}</a></td>'
+                    f'<td>{when}</td><td>{a["bytes"]}</td></tr>')
+    table = ('<p>Nothing yet. A run writes one HTML letter and one JSON '
+             'report here.</p>' if not rows else
+             '<table><thead><tr><th>file</th><th>saved</th><th>bytes</th>'
+             '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>')
+
+    scope = sorted(lle.shadow_scope())
+    run_links = []
+    for em in scope:
+        q = html.escape(em)
+        run_links.append(
+            f'<li>{q} — '
+            f'<a href="/admin/letter-ledger/run?key={key_q}&amp;user={q}">dry</a>'
+            f' · <a href="/admin/letter-ledger/run?key={key_q}&amp;user={q}'
+            f'&amp;execute=1">run now</a></li>')
+    flag = 'on' if lle.shadow_enabled() else 'off'
+    state_rows = []
+    db = Database()
+    for em in scope:
+        st = lle.load_state(em)
+        recent = (st.get('history') or [])[-3:]
+        state_rows.append(
+            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows, '
+            f'{len(st.get("seen_gmail_ids") or [])} emails read, last days: '
+            + (html.escape(', '.join(
+                f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
+                f"/-{h.get('skipped')})" for h in recent)) or 'none')
+            + '</li>')
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Letter ledger</title>
+<style>
+body {{ font-family: Nunito, Arial, sans-serif; background: #FDF8F3;
+       color: #1A1A1F; margin: 0; padding: 24px; }}
+h1 {{ font-family: Fraunces, Georgia, serif; font-weight: 500; }}
+h1 em {{ font-style: italic; color: #4A7AE5; }}
+a {{ color: #4A7AE5; }}
+table {{ border-collapse: collapse; width: 100%; background: #fff;
+         border: 1px solid #E4DCD0; border-radius: 12px; }}
+th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #E4DCD0;
+          font-size: 13px; vertical-align: top; }}
+th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: #E8726A; }}
+.note {{ color: #5C5854; font-size: 14px; max-width: 660px; }}
+</style></head><body>
+<h1>Letter <em>ledger</em></h1>
+<p class="note">Flag <code>LETTER_LEDGER_SHADOW_ENABLED</code> is
+<b>{flag}</b>. This is the test run: yesterday's list plus today's
+changes, rendered to a file. It sends nothing and changes nothing on any
+account. The first morning writes the whole letter once to start the
+list; every morning after that is one question — what changed.</p>
+<h2>Where the list stands</h2>
+<ul>{''.join(state_rows) or '<li>no ledger yet</li>'}</ul>
+<h2>Run a day</h2>
+<ul>{''.join(run_links) or '<li>nobody in scope</li>'}</ul>
+<h2>Saved on disk</h2>
+{table}
+</body></html>"""
+
+
+@app.route('/admin/letter-ledger/view')
+def admin_letter_ledger_view():
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import letter_ledger_engine as lle
+    path = lle.resolve_artifact(request.args.get('file'))
+    if not path:
+        return {'error': 'not found'}, 404
+    with open(path, encoding='utf-8') as f:
+        body = f.read()
+    ctype = ('application/json' if path.endswith('.json')
+             else 'text/html; charset=utf-8')
+    return body, 200, {'Content-Type': ctype}
+
+
+@app.route('/admin/letter-ledger/run')
+def admin_letter_ledger_run():
+    """Spawn one shadow day. Dry default. Scope cannot be widened here —
+    the engine refuses anyone outside its own allowlist regardless."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import letter_ledger_engine as lle
+    raw = (request.args.get('user') or '').strip().lower()
+    if not raw:
+        return {'error': "missing 'user'"}, 400
+    if raw not in lle.shadow_scope():
+        return {'error': 'not in the letter-ledger shadow scope',
+                'user': raw, 'scope': sorted(lle.shadow_scope())}, 400
+    if not lle.shadow_enabled():
+        return {'error': 'LETTER_LEDGER_SHADOW_ENABLED is off',
+                'user': raw}, 400
+
+    db = Database()
+    user = db.get_user_by_email(raw)
+    if not user:
+        return {'error': 'no such user', 'user': raw}, 400
+    if request.args.get('execute', '') != '1':
+        return {'dry_run': True, 'user': raw, 'user_id': user['id'],
+                'would': 'take yesterday\'s ledger, apply today\'s changes, '
+                         'render to disk, and diff against the shipped letter',
+                'sends_email': False, 'writes_customer_tables': False}
+    lle.spawn_shadow_day(user['id'], raw, day=request.args.get('day'))
+    return {'started': True, 'user': raw,
+            'read_it_at': '/admin/letter-ledger'}
+
+
 @app.route('/admin/oneshot-shadows')
 def admin_oneshot_shadows():
     """Digest 2.0 shadow copies: list disk backups + fire a founder-only
@@ -43454,6 +43595,23 @@ _KNOWN_FLAGS = (
     #     back" means the class is wrong, not the flag.
     ('ONESHOT_ADULT_ONLY_FLOOR', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
+    #   LETTER_LEDGER_SHADOW_ENABLED — the letter ledger's shadow
+    #     engine (letter_ledger_engine.py, W3, 2026-08-28). Takes
+    #     yesterday's ledger, applies today's changes from mail it has
+    #     not read before, renders to disk and diffs against the letter
+    #     that actually shipped. Renders to disk, emails nobody, writes
+    #     nothing to any customer table. Alix's account only
+    #     (SHADOW_ALLOWLIST; the narrow-only LETTER_LEDGER_SHADOW_ACCOUNTS
+    #     is not registered here, same as every sibling *_ACCOUNTS env —
+    #     the live scope is printed on /admin/letter-ledger). One model call a day: the first morning is one
+    #     full brief to open the ledger, every morning after is one ops
+    #     call. Never two full writes. Read it at /admin/letter-ledger.
+    #     Default OFF; OFF is byte-identical because nothing in a send
+    #     path imports the module. SUNSET: this flag is the W3 test
+    #     harness — it retires when W4's live flag replaces it, or is
+    #     deleted outright if the go/no-go (rows saved vs mistakes
+    #     frozen) sends the design back.
+    ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
     #     count, not a to-do. Pings the founder only when a 2.0 letter

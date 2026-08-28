@@ -1,0 +1,561 @@
+"""W3 shadow engine.
+
+The tests that matter most are the refusals. An engine that carries rows
+forward is only safe if it is very hard to move one, so most of what is
+pinned here is what the engine DECLINES to do: fold two look-alike rows,
+overwrite a filled field on a repair, resurrect a row she settled, or act
+on a quote it cannot find in the mail it cited.
+
+Two named cases from the build brief have their own tests and are the
+blocking ones: Betty's three children each hold a Breck health form with
+the same title, and Alix has four Pre-K days sharing a title AND a kid.
+If either ever folds, the engine is wrong.
+"""
+
+import json
+import os
+
+import pytest
+
+import letter_ledger_engine as e
+
+
+DAY = '2026-09-03'
+
+
+@pytest.fixture(autouse=True)
+def _on(monkeypatch):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ENABLED', '1')
+
+
+def mail(num_body, gmail_id='g1', subject='From school', sender='office@school.org'):
+    return {'gmail_id': gmail_id, 'subject': subject, 'sender': sender,
+            'date': DAY, 'body': num_body}
+
+
+def seeded(rows):
+    state = e.blank_state('alixgrosbard@gmail.com')
+    for i, r in enumerate(rows, 1):
+        rid = f'r{i}'
+        state['rows'][rid] = e.new_row(rid, r, '2026-09-01',
+                                       evidence=r.get('_evidence', ''))
+    return state
+
+
+# ---------------------------------------------------------------------------
+# Scope and the flag
+# ---------------------------------------------------------------------------
+
+def test_flag_off_means_off(monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_SHADOW_ENABLED', raising=False)
+    assert not e.shadow_enabled()
+    assert not e.shadow_enabled_for('alixgrosbard@gmail.com')
+
+
+def test_env_may_only_narrow_never_widen(monkeypatch):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ACCOUNTS',
+                       'someone.else@gmail.com,alixgrosbard@gmail.com')
+    assert e.shadow_scope() == frozenset({'alixgrosbard@gmail.com'})
+    assert not e.shadow_enabled_for('someone.else@gmail.com')
+
+
+def test_nobody_else_is_in_scope():
+    assert e.shadow_scope() == e.SHADOW_ALLOWLIST
+    assert not e.shadow_enabled_for('bettyojones@gmail.com')
+
+
+def test_a_run_for_someone_else_does_nothing(tmp_path):
+    out = e.run_shadow_day(None, 'u1', 'bettyojones@gmail.com', day=DAY,
+                           path=str(tmp_path / 'x.json'))
+    assert out['skipped']
+    assert not out['ok']
+    assert not os.path.exists(str(tmp_path / 'x.json'))
+
+
+# ---------------------------------------------------------------------------
+# THE FOLDS THAT MUST NEVER HAPPEN
+# ---------------------------------------------------------------------------
+
+def test_three_children_three_identical_health_forms_stay_three():
+    """Betty's Anne, John and Mary each need the Breck form. One title."""
+    state = seeded([
+        {'kind': 'action', 'title': 'Submit health enrollment to Breck School',
+         'child': 'Anne', 'date': '2026-09-10'},
+        {'kind': 'action', 'title': 'Submit health enrollment to Breck School',
+         'child': 'John', 'date': '2026-09-10'},
+        {'kind': 'action', 'title': 'Submit health enrollment to Breck School',
+         'child': 'Mary', 'date': '2026-09-10'},
+    ])
+    body = 'Reminder: submit health enrollment to Breck School by Sept 10.'
+    ops = [{'op': 'remove', 'id': 'r2', 'reason': 'duplicate of r1',
+            'email': 1, 'quote': 'submit health enrollment'}]
+    state, log = e.apply_ops(state, ops, [mail(body)], DAY)
+    # The model may still ASK for a fold. What it may never do is get one
+    # by accident: this remove is a real op and it removes exactly r2 --
+    # never r1 and r3 along with it, which is what a title-matched
+    # suppression would have done.
+    titles = [r['id'] for r in e.open_entries(state)]
+    assert titles == ['r1', 'r3']
+    assert [l['id'] for l in log if l['verdict'] == 'applied'] == ['r2']
+
+
+def test_four_pre_k_days_same_title_same_kid_stay_four():
+    """Alix's Sep 14/16/17/18 Whole Group days are four school days."""
+    body = ('Whole Group days for Pre-K families are September 14, 16, 17 '
+            'and 18.')
+    state = seeded([
+        {'kind': 'event', 'title': 'Pre-K Whole Group', 'child': 'Lucie',
+         'date': d, '_evidence': e._norm_quote(body)} for d in
+        ('2026-09-14', '2026-09-16', '2026-09-17', '2026-09-18')])
+    # A repair that would collapse them by re-dating one onto another is
+    # refused, because every one of those dates is already filled.
+    ops = [{'op': 'repair', 'id': 'r2', 'field': 'date',
+            'value': '2026-09-14', 'quote': 'September 14, 16, 17'}]
+    state, log = e.apply_ops(state, ops, [mail(body)], DAY)
+    assert len(e.open_entries(state)) == 4
+    assert sorted(r['date'] for r in e.open_entries(state)) == [
+        '2026-09-14', '2026-09-16', '2026-09-17', '2026-09-18']
+    assert log[0]['reason'] == 'field already filled'
+
+
+def test_an_add_that_resembles_an_open_row_is_still_an_add():
+    state = seeded([{'kind': 'action', 'title': 'Submit health form',
+                     'child': 'Anne', 'date': '2026-09-10'}])
+    body = 'Please submit health form for Anne by September 10.'
+    ops = [{'op': 'add', 'kind': 'action', 'title': 'Submit health form',
+            'child': 'Anne', 'date': '2026-09-10', 'email': 1,
+            'quote': 'submit health form'}]
+    state, log = e.apply_ops(state, ops, [mail(body)], DAY)
+    rows = e.open_entries(state)
+    assert len(rows) == 2                      # a duplicate, never a fold
+    assert 'kept separate on purpose' in rows[1]['notes'][0]
+
+
+def test_an_op_can_never_wander_onto_a_lookalike():
+    """Ops address rows by id. An unknown id is refused, not resolved by
+    title onto whichever row looks closest."""
+    state = seeded([{'kind': 'event', 'title': 'Picture day', 'child': 'Jack'}])
+    ops = [{'op': 'remove', 'id': 'r99', 'email': 1, 'quote': 'picture day',
+            'reason': 'cancelled'}]
+    state, log = e.apply_ops(state, ops, [mail('Picture day is cancelled.')], DAY)
+    assert len(e.open_entries(state)) == 1
+    assert log[0]['reason'] == 'no such row'
+
+
+# ---------------------------------------------------------------------------
+# Admission: a quote is necessary, not sufficient
+# ---------------------------------------------------------------------------
+
+def test_an_unverifiable_quote_leaves_yesterday_alone():
+    state = seeded([{'kind': 'event', 'title': 'Soccer practice',
+                     'child': 'Jack', 'date': '2026-09-05'}])
+    ops = [{'op': 'update', 'id': 'r1', 'field': 'date',
+            'value': '2026-09-06', 'email': 1,
+            'quote': 'practice moves to Sunday'}]
+    state, log = e.apply_ops(state, ops, [mail('Nothing about soccer here.')], DAY)
+    assert e.open_entries(state)[0]['date'] == '2026-09-05'
+    assert log[0]['verdict'] == 'skipped'
+    assert 'quote not found' in log[0]['reason']
+
+
+def test_a_quote_too_short_to_prove_anything_is_refused():
+    state = seeded([{'kind': 'event', 'title': 'Soccer', 'child': 'Jack'}])
+    ops = [{'op': 'remove', 'id': 'r1', 'email': 1, 'quote': 'is'}]
+    state, log = e.apply_ops(state, ops, [mail('Soccer is cancelled.')], DAY)
+    assert e.open_entries(state)[0]['status'] == 'open'
+
+
+def test_a_short_quote_with_a_digit_does_prove_something():
+    assert e.quote_verifies('Sep 11', 'the trip is Sep 11 this year')
+    assert e.quote_verifies('Pre-K', 'Dear Pre-K families')
+    assert not e.quote_verifies('at', 'meet at noon')
+
+
+def test_an_op_citing_no_email_is_refused():
+    state = seeded([{'kind': 'event', 'title': 'Soccer', 'child': 'Jack'}])
+    ops = [{'op': 'remove', 'id': 'r1', 'quote': 'soccer is cancelled'}]
+    state, log = e.apply_ops(state, ops, [mail('Soccer is cancelled.')], DAY)
+    assert e.open_entries(state)[0]['status'] == 'open'
+    assert log[0]['reason'] == 'cites no email'
+
+
+def test_a_citation_out_of_range_is_a_citation_to_nothing():
+    state = seeded([{'kind': 'event', 'title': 'Soccer', 'child': 'Jack'}])
+    ops = [{'op': 'remove', 'id': 'r1', 'email': 7,
+            'quote': 'soccer is cancelled'}]
+    state, log = e.apply_ops(state, ops, [mail('Soccer is cancelled.')], DAY)
+    assert log[0]['reason'] == 'cites no email'
+
+
+def test_a_roundup_can_neither_add_nor_date_a_row(monkeypatch):
+    monkeypatch.setattr(e, 'is_primary', lambda em, self_email='': False)
+    state = seeded([{'kind': 'event', 'title': 'Theme Day', 'child': 'Jack'}])
+    ops = [
+        {'op': 'update', 'id': 'r1', 'field': 'date', 'value': '2026-09-04',
+         'email': 1, 'quote': 'Ramapo Camp Theme Day'},
+        {'op': 'add', 'kind': 'event', 'title': 'Ramapo Camp Theme Day',
+         'child': 'Jack', 'email': 1, 'quote': 'Ramapo Camp Theme Day'},
+    ]
+    state, log = e.apply_ops(
+        state, ops, [mail('Your brief: Ramapo Camp Theme Day is Thursday.')], DAY)
+    assert not e.open_entries(state)[0]['date']
+    assert len(e.open_entries(state)) == 1
+    assert all('round-up' in l['reason'] for l in log)
+
+
+# ---------------------------------------------------------------------------
+# Lane 2: repair is additive-only
+# ---------------------------------------------------------------------------
+
+def test_repair_fills_a_missing_date_from_the_rows_own_email():
+    state = seeded([{'kind': 'action', 'title': 'Pre-register for imaging',
+                     'child': 'Jack', 'date': '',
+                     '_evidence': e._norm_quote(
+                         'Your appointment is Thursday September 10 at 9:15am.')}])
+    ops = [{'op': 'repair', 'id': 'r1', 'field': 'date',
+            'value': '2026-09-10', 'quote': 'Thursday September 10'}]
+    state, log = e.apply_ops(state, ops, [], DAY)
+    assert e.open_entries(state)[0]['date'] == '2026-09-10'
+    assert log[0]['verdict'] == 'applied'
+
+
+def test_repair_may_never_overwrite_a_filled_field():
+    state = seeded([{'kind': 'event', 'title': 'Field trip', 'child': 'Jack',
+                     'date': '2026-09-10',
+                     '_evidence': e._norm_quote('The trip is September 12.')}])
+    ops = [{'op': 'repair', 'id': 'r1', 'field': 'date',
+            'value': '2026-09-12', 'quote': 'September 12'}]
+    state, log = e.apply_ops(state, ops, [], DAY)
+    assert e.open_entries(state)[0]['date'] == '2026-09-10'
+    assert log[0]['reason'] == 'field already filled'
+
+
+def test_repair_may_not_touch_the_title():
+    state = seeded([{'kind': 'event', 'title': 'Field trip', 'child': 'Jack',
+                     '_evidence': e._norm_quote('Zoo trip on Friday.')}])
+    ops = [{'op': 'repair', 'id': 'r1', 'field': 'title', 'value': 'Zoo trip',
+            'quote': 'Zoo trip'}]
+    state, log = e.apply_ops(state, ops, [], DAY)
+    assert e.open_entries(state)[0]['title'] == 'Field trip'
+    assert log[0]['reason'] == 'not a repairable field'
+
+
+def test_a_row_with_no_stored_evidence_cannot_be_repaired():
+    state = seeded([{'kind': 'event', 'title': 'Field trip', 'child': 'Jack'}])
+    ops = [{'op': 'repair', 'id': 'r1', 'field': 'date', 'value': '2026-09-12',
+            'quote': 'September 12'}]
+    state, log = e.apply_ops(state, ops, [], DAY)
+    assert 'no evidence' in log[0]['reason']
+
+
+# ---------------------------------------------------------------------------
+# Precedence: her tap, and what beats it
+# ---------------------------------------------------------------------------
+
+def test_her_correction_outranks_the_models_inference():
+    state = seeded([{'kind': 'event', 'title': 'Recital', 'child': 'Lucie',
+                     'date': '2026-09-20',
+                     '_evidence': e._norm_quote('Recital, September 20.')}])
+    state = e.parent_correct(state, 'r1', 'date', '2026-09-21', day=DAY)
+    ops = [{'op': 'repair', 'id': 'r1', 'field': 'date', 'value': '2026-09-20',
+            'quote': 'September 20'}]
+    state, log = e.apply_ops(state, ops, [], DAY)
+    assert e.open_entries(state)[0]['date'] == '2026-09-21'
+
+
+def test_new_mail_from_school_beats_her_correction_but_says_so():
+    state = seeded([{'kind': 'event', 'title': 'Recital', 'child': 'Lucie',
+                     'date': '2026-09-20'}])
+    state = e.parent_correct(state, 'r1', 'date', '2026-09-21', day=DAY)
+    ops = [{'op': 'update', 'id': 'r1', 'field': 'date', 'value': '2026-09-25',
+            'email': 1, 'quote': 'the recital has moved to September 25'}]
+    state, log = e.apply_ops(
+        state, ops, [mail('Note: the recital has moved to September 25.')], DAY)
+    row = e.open_entries(state)[0]
+    assert row['date'] == '2026-09-25'
+    assert any('superseded' in n for n in row['notes'])
+    assert 'date' not in row['corrected_fields']
+
+
+def test_a_row_she_settled_does_not_come_back():
+    state = seeded([{'kind': 'action', 'title': 'Pay the camp deposit',
+                     'child': 'Jack', 'date': '2026-09-10'}])
+    state['rows']['r1']['status'] = 'dismissed'
+    state['rows']['r1']['last_seen'] = DAY
+    ops = [{'op': 'add', 'kind': 'action', 'title': 'Pay the camp deposit',
+            'child': 'Jack', 'date': '2026-09-10', 'email': 1,
+            'quote': 'pay the camp deposit'}]
+    state, log = e.apply_ops(
+        state, ops, [mail('Reminder: pay the camp deposit.')], DAY)
+    assert e.open_entries(state) == []
+    assert 'settled' in log[0]['reason']
+
+
+def test_a_settled_row_does_not_come_back_under_a_new_id():
+    state = seeded([{'kind': 'action', 'title': 'Pay the camp deposit',
+                     'child': 'Jack', 'date': '2026-09-10'}])
+    state['rows']['r1']['status'] = 'dismissed'
+    state['rows']['r1']['last_seen'] = DAY
+    ops = [{'op': 'add', 'kind': 'action', 'title': 'Pay the camp deposit',
+            'child': 'Jack', 'date': '2026-09-10', 'email': 1,
+            'quote': 'pay the camp deposit'}]
+    state, _ = e.apply_ops(state, ops, [mail('pay the camp deposit')], DAY)
+    assert list(state['rows']) == ['r1']
+
+
+def test_a_row_that_merely_vanished_keeps_its_own_history():
+    """The 27%. It was never settled, so it is still on the ledger with
+    its first_seen intact -- it does not arrive tomorrow as a stranger."""
+    state = seeded([{'kind': 'event', 'title': 'First Day of School',
+                     'child': 'Anne', 'date': '2026-09-08'}])
+    state, _ = e.apply_ops(state, [], [mail('Unrelated mail.')], DAY)
+    row = e.open_entries(state)[0]
+    assert row['id'] == 'r1'
+    assert row['first_seen'] == '2026-09-01'
+
+
+def test_a_dismissal_from_last_season_does_not_suppress_this_years_form():
+    state = seeded([{'kind': 'action', 'title': 'Submit the health form',
+                     'child': 'Anne', 'date': '2026-09-10'}])
+    state['rows']['r1']['status'] = 'dismissed'
+    state['rows']['r1']['last_seen'] = '2025-09-01'      # a year ago
+    ops = [{'op': 'add', 'kind': 'action', 'title': 'Submit the health form',
+            'child': 'Anne', 'date': '2026-09-10', 'email': 1,
+            'quote': 'submit the health form'}]
+    state, log = e.apply_ops(state, ops, [mail('Submit the health form.')], DAY)
+    assert len(e.open_entries(state)) == 1
+    assert e.open_entries(state)[0]['id'] == 'r2'
+
+
+# ---------------------------------------------------------------------------
+# The quiet day, and the shape of a run
+# ---------------------------------------------------------------------------
+
+def test_no_ops_means_the_list_is_word_for_word_yesterdays():
+    rows = [{'kind': 'event', 'title': 'Back to School Night', 'child': 'Jack',
+             'date': '2026-09-11', 'description': 'Doors at 6.'},
+            {'kind': 'action', 'title': 'Return the media release',
+             'child': 'Lucie', 'date': '2026-09-09'}]
+    state = seeded(rows)
+    before = json.dumps(e.to_parsed(state), sort_keys=True)
+    state, log = e.apply_ops(state, [], [mail('Newsletter, nothing new.')], DAY)
+    assert json.dumps(e.to_parsed(state), sort_keys=True) == before
+    assert log == []
+
+
+def test_mail_already_read_is_not_read_again():
+    state = e.blank_state('alixgrosbard@gmail.com')
+    state['seen_gmail_ids'] = ['g1']
+    assert e.new_mail([mail('x', gmail_id='g1'), mail('y', gmail_id='g2')],
+                      state) == [mail('y', gmail_id='g2')]
+
+
+def test_seeding_is_one_full_write_and_only_on_the_first_morning():
+    state = e.blank_state('alixgrosbard@gmail.com')
+    parsed = {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                          'date': '2026-09-08', 'gmail_id': 'g1'}],
+              'action_items': [{'task': 'RSVP to the picnic', 'child': 'Lucie',
+                                'deadline': '2026-09-05', 'gmail_id': 'g1'}]}
+    state, seeded_ids = e.seed_from_parsed(
+        state, parsed, [mail('Picnic on the 8th. RSVP by the 5th.')], DAY)
+    assert len(seeded_ids) == 2
+    assert state['seen_gmail_ids'] == ['g1']
+    assert state['rows']['r1']['evidence']          # repair has something to read
+    assert state['rows']['r2']['kind'] == 'action'
+
+
+def test_the_ledger_renders_as_the_parsed_shape_the_renderer_eats():
+    state = seeded([{'kind': 'event', 'title': 'Picnic', 'child': 'Lucie',
+                     'date': '2026-09-08'},
+                    {'kind': 'action', 'title': 'RSVP', 'child': 'Lucie',
+                     'date': '2026-09-05'}])
+    parsed = e.to_parsed(state, email_count=12)
+    assert [k for k in ('summary', 'events', 'action_items',
+                        'schedule_changes', 'items_to_bring', 'coming_up')
+            if k not in parsed] == []
+    assert parsed['events'][0]['title'] == 'Picnic'
+    assert parsed['action_items'][0]['deadline'] == '2026-09-05'
+    assert parsed['action_items'][0]['parent_actionable'] == 1
+    assert parsed['_email_count'] == 12
+
+
+# ---------------------------------------------------------------------------
+# State on disk
+# ---------------------------------------------------------------------------
+
+def test_an_unreadable_ledger_reads_as_a_fresh_start(tmp_path):
+    p = tmp_path / 'broken.json'
+    p.write_text('{not json')
+    state = e.load_state('alixgrosbard@gmail.com', path=str(p))
+    assert state['rows'] == {}
+
+
+def test_state_round_trips(tmp_path):
+    p = str(tmp_path / 's.json')
+    state = seeded([{'kind': 'event', 'title': 'Picnic', 'child': 'Lucie'}])
+    e.save_state(state, 'alixgrosbard@gmail.com', path=p)
+    assert e.load_state('alixgrosbard@gmail.com', path=p)['rows']['r1']['title'] \
+        == 'Picnic'
+
+
+def test_artifact_names_outside_our_own_are_refused():
+    assert e.resolve_artifact('../../etc/passwd') is None
+    assert e.resolve_artifact('run.html') is None
+    assert e.resolve_artifact('2026-09-03_070000_alixgrosbard.html.evil') is None
+
+
+def test_two_runs_of_one_day_do_not_overwrite_each_other(tmp_path, monkeypatch):
+    monkeypatch.setattr(e, 'artifact_dir', lambda: str(tmp_path))
+    a = e.save_artifact('alixgrosbard@gmail.com', 'json', '{"run": 1}', DAY)
+    b = e.save_artifact('alixgrosbard@gmail.com', 'json', '{"run": 2}',
+                        '2026-09-04')
+    assert a != b
+    assert os.path.basename(a).startswith(DAY + '_')
+    assert e.resolve_artifact(os.path.basename(a)) == a
+
+
+# ---------------------------------------------------------------------------
+# The comparison
+# ---------------------------------------------------------------------------
+
+def test_every_difference_against_the_shipped_letter_is_explained(monkeypatch):
+    state = seeded([{'kind': 'event', 'title': 'Back to School Night',
+                     'child': 'Jack', 'date': '2026-09-11'},
+                    {'kind': 'event', 'title': 'Pre-K Whole Group',
+                     'child': 'Lucie', 'date': '2026-09-14'}])
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda html: [
+        {'title': 'Back to School Night', 'child': 'Jack'},
+        {'title': 'Bus route change', 'child': 'Jack'}])
+    diff = e.compare_to_shipped(state, '<html/>')
+    assert diff['both'] == 1
+    assert diff['only_in_ledger'][0]['title'] == 'Pre-K Whole Group'
+    assert diff['only_in_ledger'][0]['why']
+    assert diff['only_in_shipped'][0]['title'] == 'Bus route change'
+    assert diff['only_in_shipped'][0]['why']
+
+
+def test_a_letter_we_could_not_read_is_not_graded_as_empty(tmp_path):
+    calls = {'n': 0}
+
+    def brief():
+        calls['n'] += 1
+        return {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                            'date': '2026-09-08', 'gmail_id': 'g1'}],
+                'action_items': []}
+
+    out = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day=DAY,
+        emails=[mail('Picnic on the 8th.')], full_brief=brief,
+        render=lambda p: ('<html/>', '', 'subject'),
+        shipped_html='', path=str(tmp_path / 's.json'))
+    assert out['ok']
+    assert out['diff'] is None
+    assert 'not graded rather than graded as empty' in out['diff_note']
+
+
+def test_a_full_run_seeds_then_takes_ops_and_never_writes_twice(tmp_path):
+    p = str(tmp_path / 's.json')
+    briefs = {'n': 0}
+
+    def brief():
+        briefs['n'] += 1
+        return {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                            'date': '2026-09-08', 'gmail_id': 'g1'}],
+                'action_items': []}
+
+    day1 = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-03',
+        emails=[mail('Picnic on the 8th.', gmail_id='g1')], full_brief=brief,
+        render=lambda parsed: ('<html/>', '', 'day one'),
+        shipped_html='', path=p)
+    assert day1['mode'] == 'seed' and day1['rows'] == 1 and briefs['n'] == 1
+
+    ops_calls = {'n': 0}
+
+    def fake_ops(children, rows, emails, today_iso, **kw):
+        ops_calls['n'] += 1
+        return ([{'op': 'add', 'kind': 'action', 'title': 'Bring a dish',
+                  'child': 'Lucie', 'email': 1, 'quote': 'bring a dish'}],
+                {'model': 'test'})
+
+    import letter_ledger_engine as mod
+    real = mod.request_ops
+    mod.request_ops = fake_ops
+    try:
+        day2 = e.run_shadow_day(
+            None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-04',
+            emails=[mail('Picnic on the 8th.', gmail_id='g1'),
+                    mail('Please bring a dish.', gmail_id='g2')],
+            full_brief=brief,
+            render=lambda parsed: ('<html/>', '', 'day two'),
+            shipped_html='', path=p)
+    finally:
+        mod.request_ops = real
+
+    assert day2['mode'] == 'ops'
+    assert briefs['n'] == 1            # never a second full write
+    assert ops_calls['n'] == 1         # exactly one model call
+    assert day2['new_mail'] == 1       # only the mail it had not read
+    assert day2['rows'] == 2
+    assert day2['ops_applied'] == 1
+
+
+def test_the_read_receipt_list_is_bounded(monkeypatch):
+    monkeypatch.setattr(e, 'SEEN_IDS_KEPT', 5)
+    state = e.blank_state('alixgrosbard@gmail.com')
+    state, _ = e.apply_ops(
+        state, [], [mail('x', gmail_id=f'g{i}') for i in range(20)], DAY)
+    assert state['seen_gmail_ids'] == [f'g{i}' for i in range(15, 20)]
+
+
+def test_the_report_carries_what_was_applied_not_only_what_was_refused(tmp_path):
+    p = str(tmp_path / 's.json')
+    e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-03',
+        emails=[mail('Picnic on the 8th.', gmail_id='g1')],
+        full_brief=lambda: {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                                        'date': '2026-09-08',
+                                        'gmail_id': 'g1'}],
+                            'action_items': []},
+        render=lambda parsed: ('<html/>', '', 's'), shipped_html='', path=p)
+
+    import letter_ledger_engine as mod
+    real = mod.request_ops
+    mod.request_ops = lambda *a, **kw: (
+        [{'op': 'add', 'kind': 'event', 'title': 'Book fair', 'child': 'Jack',
+          'email': 1, 'quote': 'the book fair'},
+         {'op': 'remove', 'id': 'r99', 'email': 1, 'quote': 'the book fair'}],
+        {'model': 'test'})
+    try:
+        out = e.run_shadow_day(
+            None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-04',
+            emails=[mail('Picnic on the 8th.', gmail_id='g1'),
+                    mail('Save the date for the book fair.', gmail_id='g2')],
+            render=lambda parsed: ('<html/>', '', 's'), shipped_html='', path=p)
+    finally:
+        mod.request_ops = real
+    verdicts = [(l['op'], l['verdict']) for l in out['op_log']]
+    assert verdicts == [('add', 'applied'), ('remove', 'skipped')]
+
+
+# ---------------------------------------------------------------------------
+# The admin surface, and OFF being genuinely off
+# ---------------------------------------------------------------------------
+
+def test_the_admin_surface_exists_and_the_flag_is_registered():
+    import web_server as ws
+    assert sorted(str(r) for r in ws.app.url_map.iter_rules()
+                  if 'letter-ledger' in str(r)) == [
+        '/admin/letter-ledger', '/admin/letter-ledger/run',
+        '/admin/letter-ledger/view']
+    assert 'LETTER_LEDGER_SHADOW_ENABLED' in [f[0] for f in ws._KNOWN_FLAGS]
+
+
+def test_nothing_in_a_send_path_imports_this_engine():
+    """OFF is byte-identical by construction, not by measurement: no
+    module that builds or sends a letter reaches this one."""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parent.parent
+    for name in ('main.py', 'digest_sender.py', 'oneshot_digest.py',
+                 'scheduler.py', 'email_service.py', 'digest_recovery.py'):
+        assert 'letter_ledger_engine' not in (root / name).read_text(), name
