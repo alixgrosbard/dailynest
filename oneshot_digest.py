@@ -2702,6 +2702,61 @@ def _yesterday_sent_html(db, user_id, today_iso):
     return ''
 
 
+REMEMBER_DETAIL_CHARS = 140
+
+
+def remember_detail_enabled():
+    """REMEMBER_STORED_DETAIL — kill switch, unset = ON.
+
+    The sibling of `stored_clock`, and the same defect one step over.
+    2.0 reads a SHORT window of mail, so an event a few weeks out is
+    described by an email already older than that window: on every later
+    morning the writer never sees it, only the MEMORY line rebuilt from
+    the stored row. That line carried title, date, clock and kid — but
+    never the DESCRIPTION the first extraction saved. Asked to restate a
+    row it can only see as a bare title, and told (rightly) not to
+    invent, the model restates the title: "Pace JV Volleyball practice"
+    came back as "Scheduled JV volleyball practice."
+
+    So the detail is not lost in the database and not lost in the
+    renderer. It is lost in the one place the writer looks.
+
+    Set to `0` to go back to title-and-date-only memory lines.
+    SUNSET: retire once this has run two clean weeks with no stale
+    detail resurfacing, then make the detail unconditional and delete
+    the switch."""
+    from user_config import env_flag
+    return env_flag('REMEMBER_STORED_DETAIL', default_on=True)
+
+
+def remember_detail_suffix(stored_row, title):
+    """The short fact the MEMORY line adds after the date: the stored
+    description, or '' when it would add nothing.
+
+    Dropped when it merely restates the title (`description_hygiene.
+    restates_title` — the same comparator the renderer uses), because a
+    restatement is exactly the empty calorie this exists to remove, and
+    feeding one back would teach the writer to produce another. Clipped
+    at a word boundary so 40 memory lines cannot bloat the prompt.
+    Fail-open to '': a bad row costs the detail, never the line."""
+    try:
+        if not remember_detail_enabled():
+            return ''
+        desc = ' '.join((stored_row.get('description') or '').split())
+        if not desc:
+            return ''
+        from description_hygiene import restates_title
+        if restates_title(desc, title or ''):
+            return ''
+        if len(desc) > REMEMBER_DETAIL_CHARS:
+            cut = desc[:REMEMBER_DETAIL_CHARS].rsplit(' ', 1)[0]
+            desc = (cut or desc[:REMEMBER_DETAIL_CHARS]).rstrip(' ,;:-') + '…'
+        return desc
+    except Exception as e:
+        print(f'[remember-detail] skipped (non-fatal): {e}')
+        return ''
+
+
 def build_remember_block(db, user_id, user_email, today_iso,
                          as_of=None, children=None):
     """Compact Remember block. Candidate facts, not text the model must repeat."""
@@ -2798,7 +2853,13 @@ def build_remember_block(db, user_id, user_email, today_iso,
             clock = (stored_clock.remember_clock_suffix(ev)
                      if stored_clock.enabled() else '')
             extra = ' '.join(x for x in (date, clock, kid) if x)
-            lines.append(f'- {title}' + (f' ({extra})' if extra else ''))
+            # The detail this row already holds. Same argument as the
+            # clock above: it was read out of this family's own email,
+            # so handing it back is not inventing — and without it the
+            # writer can only restate the title.
+            detail = remember_detail_suffix(ev, title)
+            lines.append(f'- {title}' + (f' ({extra})' if extra else '')
+                         + (f' — {detail}' if detail else ''))
             shown += 1
             if shown >= REMEMBER_OPEN_CAP:
                 break
