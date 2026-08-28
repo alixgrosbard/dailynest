@@ -43460,6 +43460,26 @@ _KNOWN_FLAGS = (
     #     report of a WRONG time — a wrong clock would mean the stored
     #     value is untrustworthy, not that the flag is.
     ('STORED_CLOCK_RESTORE', 'bool', None),
+    #   ONESHOT_SOURCE_DATE_FILL — a football game / appointment that
+    #     arrived with no day gets the date its own source mail already
+    #     stated (source_date_fill.py, 2026-08-28). Mark Anfang's Aug 27
+    #     letter: Game 1 vs Yonkers Force and the East River imaging
+    #     appointment sat under Ongoing; the same team's Sep 19 and
+    #     Oct 17 games were dated. The writer knew the days (the opener
+    #     named them) and still left the date field empty, because
+    #     "never invent" plus a weekday-shaped date string that
+    #     `_normalize_date` drops, plus Rule 6 preferring this week's
+    #     newsletter over the season schedule. ON: for each undated
+    #     row, read original emails in this window (never a machine
+    #     round-up) and stamp a date only when exactly one absolute
+    #     date sits next to that row's own distinctive words. Never
+    #     overwrites a date already there. Never resolves a bare
+    #     weekday. A wrong date sends a mother to the wrong field.
+    #     Default OFF, byte-identical. SUNSET: retire (make
+    #     unconditional, delete the flag) once ON two clean weeks with
+    #     undated near-term rows down from the ~10/letter baseline and
+    #     no parent sent to the wrong day.
+    ('ONESHOT_SOURCE_DATE_FILL', 'bool', None),
     #   ONESHOT_CAMP_MILESTONE_EVIDENCE — a camp's last day is only a
     #     date when an email says so (camp_milestone_evidence.py,
     #     2026-08-26). Her 8:16am letter carried "Ramapo Country Day

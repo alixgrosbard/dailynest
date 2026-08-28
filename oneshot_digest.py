@@ -2077,9 +2077,19 @@ def _normalize_parsed(data, children):
         title = (str(e.get('title') or '')).strip()
         if not title:
             continue
+        day = _day_and_clock(e.get('date'), e.get('time'))
+        if not day:
+            try:
+                import source_date_fill as _sdf
+                if _sdf.enabled():
+                    rescued = _sdf.parse_stated_date(e.get('date'))
+                    if rescued:
+                        day = _day_and_clock(rescued, e.get('time'))
+            except Exception:
+                pass
         events.append({
             'title': _shorten_oneshot_line(title),
-            'date': _day_and_clock(e.get('date'), e.get('time')),
+            'date': day,
             'time': (str(e.get('time') or '')).strip(),
             'child': _normalize_child(e.get('child'), children),
             'location': (str(e.get('location') or '')).strip(),
@@ -2101,9 +2111,19 @@ def _normalize_parsed(data, children):
         urgency = (str(a.get('urgency') or '')).strip().lower()
         if urgency not in VALID_URGENCIES:
             urgency = 'medium'
+        deadline = _normalize_date(a.get('deadline'))
+        if not deadline:
+            try:
+                import source_date_fill as _sdf
+                if _sdf.enabled():
+                    rescued = _sdf.parse_stated_date(a.get('deadline'))
+                    if rescued:
+                        deadline = _normalize_date(rescued)
+            except Exception:
+                pass
         action_items.append({
             'task': _shorten_oneshot_line(task),
-            'deadline': _normalize_date(a.get('deadline')),
+            'deadline': deadline,
             'child': _normalize_child(a.get('child'), children),
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
@@ -2401,6 +2421,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         parsed = recover_published_school_days(parsed, children, today_iso)
         parsed = apply_shared_school_family_floor(parsed, children)
         parsed = attach_source_from_emails(parsed, emails)
+        parsed = _fill_dates_from_source(parsed, emails, today_iso,
+                                         user.get('email') or '')
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
         if variant_override:
@@ -6293,6 +6315,18 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None):
     return parsed
 
 
+def _fill_dates_from_source(parsed, emails, today_iso, self_email=''):
+    """Put a date back on a row when an original email in this window
+    already states it. Flagged, default OFF, fail-open. Never invents."""
+    try:
+        import source_date_fill as _sdf
+        return _sdf.fill_missing_dates(
+            parsed, emails, today_iso, self_email=self_email)
+    except Exception as e:
+        print(f'[source-date-fill] skipped (non-fatal): {e}')
+        return parsed
+
+
 def attach_clock_from_store(parsed, open_events=None):
     """Give a dated row back the clock its own stored row already holds.
 
@@ -6820,6 +6854,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
               f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_emails(parsed, emails)
         parsed = attach_source_from_store(parsed, open_events, open_actions)
+        parsed = _fill_dates_from_source(parsed, emails, today_iso,
+                                         user_email)
 
         hide_flags = []
         check_client = None
