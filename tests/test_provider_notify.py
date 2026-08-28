@@ -77,7 +77,7 @@ class TestProviderNotifyWaitlist:
         )
 
         subjects = [s.get('subject', '') for s in sent]
-        assert any('New waitlist signup' in s for s in subjects)
+        assert not any('New waitlist signup' in s for s in subjects)
         assert not any(
             "You're on the DailyNest waitlist" in s for s in subjects
         )

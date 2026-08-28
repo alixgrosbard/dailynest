@@ -1804,14 +1804,13 @@ def process_blog_board(
     ]
     if added:
         titles = "\n".join(r.get("title") or "" for r in added)
-        _notify(
-            alerter,
+        from founder_notify import note_quiet
+        note_quiet(
+            "blog_ideas",
             "New blog ideas on the board",
-            (
-                f"I put {len(added)} new idea(s) in Ideas. "
-                f"Drag one to Draft this if you want it written.\n\n"
-                f"{titles}\n\n{BLOG_BOARD_URL}"
-            ),
+        )
+        print(
+            f"[content_engine] quiet ideas n={len(added)}\n{titles}"
         )
 
     blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
@@ -1826,7 +1825,16 @@ def process_blog_board(
                 f"(status is {status}). Drag it to Draft this first."
             )
             out["errors"].append({"title": title, "error": msg})
-            _notify(alerter, "Couldn't publish that post yet", msg)
+            from founder_notify import with_why
+            _notify(
+                alerter,
+                "Couldn't publish that post yet",
+                with_why(
+                    msg,
+                    "You dragged a card to Publish this that is not a "
+                    "finished draft.",
+                ),
+            )
         else:
             if status == "Ready for Review":
                 try:
@@ -1846,21 +1854,15 @@ def process_blog_board(
                 }
                 live = result.get("live_url") or result.get("live_url_after_deploy") or ""
                 commit = result.get("commit_url") or ""
-                on_site = result.get("status") == "published"
-                _notify(
-                    alerter,
+                from founder_notify import note_quiet
+                note_quiet(
+                    "blog_published",
                     f"Published: \"{out['published']['title']}\"",
-                    (
-                        (
-                            f"\"{out['published']['title']}\" is on the site now. "
-                            f"The card moved to Live.\n\n{live}\n{commit}"
-                        ) if on_site else (
-                            f"\"{out['published']['title']}\" is on main now. "
-                            f"It is not on the site yet. "
-                            f"I left the card in Publish this so the board does not lie.\n\n"
-                            f"{live}\n{commit}"
-                        )
-                    ),
+                )
+                print(
+                    f"[content_engine] quiet published "
+                    f"title={out['published']['title']!r} "
+                    f"live={live} commit={commit}"
                 )
             else:
                 err = (
@@ -1873,12 +1875,16 @@ def process_blog_board(
                     "error": err,
                     "result": result.get("status"),
                 })
+                from founder_notify import with_why
                 _notify(
                     alerter,
                     f"Couldn't publish \"{title}\"",
-                    (
-                        f"Couldn't put \"{title}\" on the site. "
-                        f"I left the card in Publish this.\n\n{err}"
+                    with_why(
+                        (
+                            f"Couldn't put \"{title}\" on the site. "
+                            f"I left the card in Publish this.\n\n{err}"
+                        ),
+                        "A post you asked to go live did not.",
                     ),
                 )
 
@@ -1905,10 +1911,15 @@ def process_blog_board(
         else:
             err = result.get("error") or result.get("detail") or str(result)
             out["errors"].append({"title": title, "error": err})
+            from founder_notify import with_why
             _notify(
                 alerter,
                 f"Couldn't draft \"{title}\"",
-                f"I left the card in Draft this.\n\n{err}",
+                with_why(
+                    f"I left the card in Draft this.\n\n{err}",
+                    "The post did not get written. The board is waiting "
+                    "on a draft.",
+                ),
             )
 
     return out

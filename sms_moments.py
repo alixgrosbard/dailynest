@@ -635,13 +635,11 @@ def _morning_report_html(ev: dict) -> str:
 
 
 def run_morning_report_tick(db, now: datetime = None) -> dict:
-    """Email the founder tonight's moment-text verdicts, consolidated:
-    every beta user entering their 08:00-08:59 window this tick lands in
-    ONE summary email instead of one email each (open-beta change,
-    2026-07-18 — same-timezone cohorts batch naturally). Per-user claims
-    in sms_moments (morning_preview purpose) keep each user reported at
+    """Claim tonight's moment-text verdicts, consolidated by timezone
+    cohort. Texts send themselves. The founder recap is a log line, not
+    an email (2026-08-28). Per-user claims keep each user reported at
     most once per local day. Never raises."""
-    result = {'ran': False, 'emailed': [], 'skipped': []}
+    result = {'ran': False, 'emailed': [], 'logged': [], 'skipped': []}
     try:
         if not sms_service.sms_enabled() or not sms_moments_enabled():
             result['skipped'].append(('*', 'flags_off'))
@@ -669,28 +667,24 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
         if not cohort:
             return result
         queued = sum(1 for _, _, ev in cohort if ev['would_send'])
-        sections = ''.join(
-            f"<h3 style=\"margin:18px 0 6px;\">{u.get('email')}</h3>"
-            + _morning_report_html(ev)
-            for u, _, ev in cohort)
-        try:
-            import email_service
-            notify = os.environ.get('NOTIFY_EMAIL',
-                                    'alixgrosbard@gmail.com')
-            subject = (f"DailyNest SMS tonight: {queued} text"
-                       f"{'' if queued == 1 else 's'} queued, "
-                       f"{len(cohort) - queued} silent")
-            email_service.send_email(notify, subject, sections)
-            for u, local_today, _ in cohort:
-                db.stamp_sms_moment(u['id'], local_today, 'sent',
-                                    MORNING_PURPOSE)
-                result['emailed'].append(u.get('email'))
-        except Exception as e:                        # noqa: BLE001
-            for u, local_today, _ in cohort:
-                db.stamp_sms_moment(u['id'], local_today, 'failed',
-                                    MORNING_PURPOSE)
-                result['skipped'].append((u.get('email'), 'email_failed'))
-            print(f"[sms-moment] morning report failed: {type(e).__name__}")
+        silent = len(cohort) - queued
+        subject = (f"DailyNest SMS tonight: {queued} text"
+                   f"{'' if queued == 1 else 's'} queued, "
+                   f"{silent} silent")
+        # Texts send themselves. A recap of who is silent is a log line,
+        # not a reason to wake her (founder 2026-08-28).
+        from founder_notify import note_quiet
+        note_quiet('sms_tonight', subject)
+        print(f"[sms-moment] morning report quiet queued={queued} "
+              f"silent={silent}")
+        for u, local_today, ev in cohort:
+            db.stamp_sms_moment(u['id'], local_today, 'logged',
+                                MORNING_PURPOSE)
+            result['logged'] = result.get('logged') or []
+            result['logged'].append(u.get('email'))
+            who = u.get('email') or ''
+            if ev.get('would_send'):
+                print(f"[sms-moment] tonight queued {who}")
         return result
     except Exception as e:                            # noqa: BLE001
         print(f"[sms-moment] morning tick raised: {type(e).__name__}: {e}")

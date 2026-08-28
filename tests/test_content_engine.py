@@ -434,7 +434,7 @@ def test_flag_registered():
     assert "CONTENT_ENGINE_ENABLED" in src
 
 
-def test_this_weeks_email_includes_instagram(monkeypatch):
+def test_this_weeks_email_stays_on_the_board(monkeypatch):
     sent = []
 
     def fake_send(to, subject, html, text_body=None):
@@ -444,10 +444,11 @@ def test_this_weeks_email_includes_instagram(monkeypatch):
     import notifications
     pick = ce.choose_pick([], [], TODAY, live_titles=LIVE)
     notifications.send_this_weeks_post_email(pick)
-    assert sent[0]["subject"].startswith("This week's post:")
-    assert "do not need to go looking" in sent[0]["text"]
-    assert "Instagram for this week" in sent[0]["text"]
-    assert "unpaid admin" in sent[0]["text"].lower()
+    assert sent == []
+    ig = notifications._instagram_email_block(pick)
+    assert ig
+    assert "Instagram for this week" in ig[0]
+    assert any("unpaid admin" in (line or "").lower() for line in ig)
 
 
 def test_dashboard_pick_is_the_growth_play_not_the_pile():
@@ -721,6 +722,7 @@ def test_process_blog_board_failed_draft_stays_in_draft_this():
     assert out["drafted"] is None
     assert mailed == []
     assert any("Couldn't draft" in s for s, _b in alerts)
+    assert any("Why this emailed you:" in b for _s, b in alerts)
 
 
 def test_weekly_engine_failed_sitting_draft_does_not_email_ready():
@@ -844,7 +846,7 @@ def test_process_blog_board_seeds_ideas_and_does_not_draft_them():
     )
     assert drafted == []
     assert out["ideas_added"]
-    assert any("New blog ideas" in s for s, _b in alerts)
+    assert not any("New blog ideas" in s for s, _b in alerts)
     assert all(r["properties"]["Column"] == "Ideas" for r in notion.created)
 
 

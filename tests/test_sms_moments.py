@@ -1052,41 +1052,41 @@ def _capture_emails(monkeypatch):
     return sent
 
 
-def test_morning_report_emails_tonights_text(temp_db, monkeypatch):
+def test_morning_report_does_not_email_the_founder(temp_db, monkeypatch):
     uid = _make_pilot_user(temp_db)
     _add_surfaced_event(temp_db, uid, 'Favorite Team Day at camp',
                         kid='Lucie')
     sent = _capture_emails(monkeypatch)
     result = sms_moments.run_morning_report_tick(temp_db, MORNING)
-    assert result['emailed'] == [PILOT_EMAIL]
-    assert len(sent) == 1
-    assert '1 text queued' in sent[0]['subject']
-    assert 'Lucie' in sent[0]['html']
+    assert result['emailed'] == []
+    assert result['logged'] == [PILOT_EMAIL]
+    assert sent == []
+    row = temp_db.get_sms_moment(uid, '2026-07-09', sms_moments.MORNING_PURPOSE)
+    assert row['status'] == 'logged'
 
 
 def test_morning_report_silent_night(temp_db, monkeypatch):
-    _make_pilot_user(temp_db)
+    uid = _make_pilot_user(temp_db)
     sent = _capture_emails(monkeypatch)
-    sms_moments.run_morning_report_tick(temp_db, MORNING)
-    assert len(sent) == 1
-    assert '0 texts queued, 1 silent' in sent[0]['subject']
-    assert 'Silent night' in sent[0]['html']
+    result = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert sent == []
+    assert result['logged'] == [PILOT_EMAIL]
+    row = temp_db.get_sms_moment(uid, '2026-07-09', sms_moments.MORNING_PURPOSE)
+    assert row['status'] == 'logged'
 
 
 def test_morning_report_consolidates_cohort(temp_db, monkeypatch):
-    """Open beta: N users in the same morning window = ONE summary email,
-    not N emails."""
+    """Open beta: N users in the same morning window = one tick, zero emails."""
     for n in range(3):
         uid = _make_pilot_user(temp_db, email=f'beta{n}@example.com')
         if n == 0:
             _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='K',
                                 event_id=f'ev{n}')
     sent = _capture_emails(monkeypatch)
-    sms_moments.run_morning_report_tick(temp_db, MORNING)
-    assert len(sent) == 1
-    assert '1 text queued, 2 silent' in sent[0]['subject']
-    assert 'beta0@example.com' in sent[0]['html']
-    assert 'beta2@example.com' in sent[0]['html']
+    result = sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert sent == []
+    assert sorted(result['logged']) == [
+        'beta0@example.com', 'beta1@example.com', 'beta2@example.com']
 
 
 def test_morning_report_once_per_day(temp_db, monkeypatch):
@@ -1095,7 +1095,7 @@ def test_morning_report_once_per_day(temp_db, monkeypatch):
     sms_moments.run_morning_report_tick(temp_db, MORNING)
     second = sms_moments.run_morning_report_tick(
         temp_db, NY.localize(datetime(2026, 7, 9, 8, 45)))
-    assert len(sent) == 1
+    assert sent == []
     assert (PILOT_EMAIL, 'already_reported_today') in second['skipped']
 
 

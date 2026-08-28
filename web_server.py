@@ -514,15 +514,14 @@ _AD_LABELS = {
 
 
 def _notify_new_signup(user_id: str):
-    """Email the founder the moment a new customer finishes signing up.
+    """Log a new customer finishing signup. No founder email (2026-08-28);
+    they ride the Morning QA NEW FAMILIES block instead.
 
     Called once per user from _fire_first_digest_async, behind the same
-    atomic claim that guarantees a single first digest, so it cannot
-    double-send across the onboarding and /billing/success paths.
+    atomic claim that guarantees a single first digest.
 
     Includes the paid-ad attribution captured at landing (utm_* columns on
-    users) so the answer to "is the spend working" is in the email itself
-    rather than requiring a trip to Ads Manager.
+    users) so the log still answers "is the spend working."
     """
     db = Database()
     u = db.get_user(user_id) or {}
@@ -558,35 +557,9 @@ def _notify_new_signup(user_id: str):
         f"Kids:   {kid_line}\n"
         f"Time:   {when} (server time)\n"
     )
-
-    try:
-        from email_service import send_email
-        send_email(
-            to=ADMIN_ALERT_EMAIL,
-            subject=subject,
-            html_body=(
-                '<div style="font-family:-apple-system,Segoe UI,sans-serif;'
-                'padding:20px;max-width:520px;">'
-                '<p style="font-size:12px;font-weight:800;letter-spacing:2px;'
-                'text-transform:uppercase;color:#E8726A;margin:0 0 10px;">New signup</p>'
-                f'<h2 style="margin:0 0 18px;font-size:22px;color:#1A1A1F;">'
-                f'{name or email}</h2>'
-                '<table style="font-size:15px;color:#2A2A33;border-collapse:collapse;">'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Email</td>'
-                f'<td>{email}</td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Came from</td>'
-                f'<td><strong>{origin}</strong></td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">Kids</td>'
-                f'<td>{kid_line}</td></tr>'
-                f'<tr><td style="padding:4px 14px 4px 0;color:#8A8A94;">When</td>'
-                f'<td>{when}</td></tr>'
-                '</table></div>'
-            ),
-            text_body=details,
-        )
-        print(f"[NewSignup] alerted founder for {email} ({origin})")
-    except Exception as e:
-        print(f"[NewSignup] send failed for {email}: {e}")
+    from founder_notify import note_quiet
+    note_quiet('new_signup', subject)
+    print(f"[NewSignup] quiet {email} ({origin})\n{details}")
 
 
 def _send_admin_alert(subject: str, details: str):
@@ -2876,7 +2849,9 @@ def waitlist_signup():
         from email_service import send_email
         # provider_notify is "tell me when Outlook works," not the
         # pre-launch waitlist. That confirmation email says DailyNest
-        # isn't ready yet, which is a lie now. Still ping the founder.
+        # isn't ready yet, which is a lie now. Founder ping is off
+        # (2026-08-28) — /join is retired and bots were the only
+        # remaining waitlist traffic.
         if not provider_notify:
             try:
                 from urllib.parse import quote
@@ -2896,17 +2871,15 @@ def waitlist_signup():
             except Exception as e:
                 print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
-        # Notify Alix
+        # Waitlist page is retired (/join 301s home). Bot signups were
+        # still pinging the founder. Log only (2026-08-28).
+        from founder_notify import note_quiet
         try:
             count = db.get_waitlist_count()
-            send_email(
-                to='alixgrosbard@gmail.com',
-                subject=f'New waitlist signup: {email}',
-                html_body=f'<p><strong>{html.escape(email)}</strong> just joined the DailyNest waitlist (source: {html.escape(source)}).</p><p>Total on waitlist: {count}</p>',
-                text_body=f'{email} just joined the DailyNest waitlist (source: {source}).\n\nTotal on waitlist: {count}',
-            )
-        except Exception as e:
-            print(f"[Waitlist] Failed to send admin notification: {e}")
+        except Exception:
+            count = '?'
+        note_quiet('waitlist_signup', f'New waitlist signup: {email}')
+        print(f"[Waitlist] quiet {email} source={source} total={count}")
 
     thanks = ("We'll email you when we support other inboxes."
               if provider_notify

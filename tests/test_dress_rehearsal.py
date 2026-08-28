@@ -561,3 +561,42 @@ def test_the_fixer_finds_the_row_by_its_words_when_the_letter_cannot(
     assert len(hidden) == 1, 'one copy moves, the survivor stays'
     _s, text = dress_rehearsal.build_report([card])
     assert 'FIXED: moved the extra copy to Left out' in text
+
+
+def test_send_stays_quiet_when_every_letter_is_clean(monkeypatch):
+    sent = []
+    monkeypatch.setattr(dress_rehearsal, 'run_dress_rehearsal', lambda *a, **k: {
+        'subject': "Tomorrow's letters: all 1 clean",
+        'text': 'LOOKED FINE\n  a: 12 things',
+        'cards': [{'email': 'a@x.com', 'ok': True, 'fails': 0}],
+    })
+
+    def fake_send(*_a, **_k):
+        sent.append(True)
+        raise AssertionError('clean rehearsal must not email')
+
+    monkeypatch.setattr('email_service.send_email', fake_send, raising=False)
+    out = dress_rehearsal.send_dress_rehearsal(FakeDB())
+    assert out.get('quiet') is True
+    assert 'sent_to' not in out
+    assert sent == []
+
+
+def test_send_emails_when_a_letter_needs_a_look(monkeypatch):
+    sent = []
+    monkeypatch.setattr(dress_rehearsal, 'run_dress_rehearsal', lambda *a, **k: {
+        'subject': "Tomorrow's letters: 1 need a look, 0 clean",
+        'text': 'NEEDS A LOOK\n  Meg: a real problem',
+        'cards': [{'email': 'meg@x.com', 'ok': True, 'fails': 1}],
+    })
+
+    def fake_send(to, subject, html, text_body=None):
+        sent.append({'to': to, 'subject': subject, 'text': text_body})
+        return True
+
+    monkeypatch.setattr('email_service.send_email', fake_send)
+    out = dress_rehearsal.send_dress_rehearsal(FakeDB())
+    assert len(sent) == 1
+    assert 'need a look' in sent[0]['subject']
+    assert sent[0]['text'].startswith('Why this emailed you:')
+    assert out.get('sent_to')

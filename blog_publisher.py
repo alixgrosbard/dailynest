@@ -441,11 +441,9 @@ def publish_post(page_id: str, notion: Optional[NotionClient] = None, db=None,
             notion.set_db_property(page_id, 'Live URL', live_url, 'url')
         except Exception as e:
             print(f"[blog_publisher] Notion status update failed after successful commit: {e}")
-        try:
-            from notifications import send_post_live_email
-            send_post_live_email(entry['title'], live_url)
-        except Exception as e:
-            print(f"[blog_publisher] Live confirmation email failed: {e}")
+        from founder_notify import note_quiet
+        note_quiet('blog_live', f'It\'s up: "{entry["title"]}"')
+        print(f"[blog_publisher] live on the board url={live_url}")
     else:
         print(
             "[blog_publisher] Left Notion card unflipped — overlay did not "
