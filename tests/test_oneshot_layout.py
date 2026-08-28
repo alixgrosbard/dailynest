@@ -683,6 +683,39 @@ def test_live_1_0_keeps_frances_twins():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _visible(html):
+    """The letter minus its hidden preheader.
+
+    The preheader is the grey preview line Gmail shows in the inbox list:
+    a `display:none;max-height:0;opacity:0` div that repeats the subject,
+    which by design names the lead row. Counting occurrences across the
+    whole document therefore sees every led-on row twice and calls it a
+    duplicate. What these assertions are about is what the PARENT sees, so
+    they count the visible body.
+    """
+    return re.sub(r'<div[^>]*display:\s*none[^>]*>.*?</div>', ' ', html,
+                  flags=re.S | re.I)
+
+
+def test_visible_strips_only_the_preheader_not_the_letter():
+    """The helper must not become a way to hide a real duplicate."""
+    html = (
+        '<body><div style="display:none;overflow:hidden;max-height:0;'
+        'opacity:0;">Auction winnings pickup</div>'
+        '<table><tr><td>Auction winnings pickup</td></tr></table></body>')
+    seen = _visible(html)
+    assert seen.lower().count('auction winnings') == 1
+    assert 'table' in seen, 'the visible letter must survive'
+
+
+def test_visible_still_catches_a_genuinely_duplicated_row():
+    html = (
+        '<body><div style="display:none;max-height:0;">Lead row</div>'
+        '<table><tr><td>Soccer practice</td></tr>'
+        '<tr><td>Soccer practice</td></tr></table></body>')
+    assert _visible(html).lower().count('soccer practice') == 2
+
+
 def test_frances_html_shows_one_pickup_and_both_juneja_visits():
     d = tempfile.mkdtemp()
     try:
@@ -709,9 +742,10 @@ def test_frances_html_shows_one_pickup_and_both_juneja_visits():
         assert 'Attend collateral session' not in html
         assert 'first weekly treatment session' in html
         assert 'Register Carlin' in html
-        assert html.lower().count('auction winnings') == 1
-        assert html.lower().count('attend collateral') == 0
-        assert html.lower().count('collateral session with dr. juneja') == 1
+        seen = _visible(html).lower()
+        assert seen.count('auction winnings') == 1
+        assert seen.count('attend collateral') == 0
+        assert seen.count('collateral session with dr. juneja') == 1
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
