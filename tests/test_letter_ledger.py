@@ -285,8 +285,12 @@ class TestHerTapOutranksOurGuess(unittest.TestCase):
         led, old = self._dismissed_yesterday()
         led2, ids = ll.carry_ids(
             led, [_r('Nordstrom Nordy Club offer', 'Lucie')], '2026-08-27')
-        self.assertNotIn(None, [k for k in led2 if k != old] or [old])
-        self.assertEqual(len(led2), len(led))
+        # It is suppressed, AND no second entry was minted for it. The
+        # first version of this compared None against a list of string
+        # keys, so it could never fail.
+        self.assertEqual(ids, [None])
+        self.assertEqual(set(led2), set(led))
+        self.assertEqual(led2[old]['status'], 'dismissed')
 
     def test_a_completed_row_is_settled_too(self):
         led, ids = ll.carry_ids({}, [_r('Submit the form', 'Jack')],
@@ -320,6 +324,88 @@ class TestHerTapOutranksOurGuess(unittest.TestCase):
         led = ll.settle(led, ids[1], 'dismissed', day='2026-08-26')
         titles = [e['title'] for e in ll.open_rows(led)]
         self.assertEqual(titles, ['Keep me'])
+
+
+class TestATombstoneNeverDeletesADifferentRow(unittest.TestCase):
+    """Suppression must be STRICTER than matching.
+
+    The matcher is deliberately loose in two directions -- an unknown kid
+    is compatible with any name, an undated row may match a dated one --
+    because a missed match only shows a duplicate. Reused as a suppression
+    rule that looseness deletes real rows with no way back. Every case
+    here was reproduced against the module before the guard existed.
+    """
+
+    def _dismissed(self, title, kid='', date=None, source='', day='2026-08-26'):
+        led, ids = ll.carry_ids(
+            {}, [_r(title, kid, date, source=source)], day)
+        return ll.settle(led, ids[0], 'dismissed', day=day), ids[0]
+
+    def test_a_family_dismissal_does_not_delete_a_named_kid_s_form(self):
+        # One dismissed Family row was deleting Anne's real Breck form,
+        # chosen only because she came first in row order.
+        t = 'Submit overdue health enrollment to Breck School'
+        led, _ = self._dismissed(t, 'Family')
+        _, ids = ll.carry_ids(
+            led, [_r(t, 'Anne'), _r(t, 'John'), _r(t, 'Mary')], '2026-08-27')
+        self.assertNotIn(None, ids)
+        self.assertEqual(len(set(ids)), 3)
+
+    def test_an_unknown_pill_dismissal_does_not_delete_a_named_row(self):
+        led, _ = self._dismissed('Picture day', '')
+        _, ids = ll.carry_ids(led, [_r('Picture day', 'Jack')], '2026-08-27')
+        self.assertNotIn(None, ids)
+
+    def test_an_undated_dismissal_does_not_delete_a_dated_row(self):
+        led, _ = self._dismissed('Picture day', 'Jack')
+        _, ids = ll.carry_ids(
+            led, [_r('Picture day', 'Jack', '2026-11-04')], '2026-08-27')
+        self.assertNotIn(None, ids)
+
+    def test_a_dated_dismissal_does_not_delete_a_different_date(self):
+        led, _ = self._dismissed('Bake sale', 'Jack', '2026-09-01')
+        _, ids = ll.carry_ids(
+            led, [_r('Bake sale', 'Jack', '2026-09-08')], '2026-08-27')
+        self.assertNotIn(None, ids)
+
+    def test_a_shared_source_email_alone_never_suppresses(self):
+        # Marking "Register Jack for camp" done was silencing "Pay the
+        # camp deposit" from the same message.
+        led, _ = self._dismissed('Register Jack for camp', 'Jack',
+                                 source='m1')
+        _, ids = ll.carry_ids(
+            led, [_r('Pay the camp deposit', 'Jack', source='m1')],
+            '2026-08-27')
+        self.assertNotIn(None, ids)
+
+    def test_a_longer_title_containing_the_dismissed_one_is_not_suppressed(self):
+        led, _ = self._dismissed('Soccer practice', 'Ben')
+        _, ids = ll.carry_ids(
+            led, [_r('Soccer practice cancelled — pick up at 4', 'Ben')],
+            '2026-08-27')
+        self.assertNotIn(None, ids)
+
+    def test_the_genuine_repeat_is_still_suppressed(self):
+        led, _ = self._dismissed('Nordstrom Nordy Club offer', 'Lucie')
+        _, ids = ll.carry_ids(
+            led, [_r('Nordstrom Nordy Club offer', 'Lucie')], '2026-08-27')
+        self.assertEqual(ids, [None])
+
+    def test_two_generic_rows_still_suppress_each_other(self):
+        led, _ = self._dismissed('Weekly newsletter', 'Family')
+        _, ids = ll.carry_ids(
+            led, [_r('Weekly newsletter', 'Family')], '2026-08-27')
+        self.assertEqual(ids, [None])
+
+    def test_settled_blocks_is_the_predicate_and_is_exact(self):
+        e = {'title': 'Bake sale', 'child': 'Jack', 'date': '2026-09-01'}
+        self.assertTrue(ll.settled_blocks(e, _r('Bake sale', 'Jack',
+                                                '2026-09-01')))
+        self.assertFalse(ll.settled_blocks(e, _r('Bake sale', 'Lucie',
+                                                 '2026-09-01')))
+        self.assertFalse(ll.settled_blocks(e, _r('Bake sale', 'Jack', None)))
+        self.assertFalse(ll.settled_blocks(e, _r('Bake sale!', 'Jack',
+                                                 '2026-09-02')))
 
 
 if __name__ == '__main__':

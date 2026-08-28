@@ -345,6 +345,38 @@ def _days_between(a, b):
         return None
 
 
+def settled_blocks(entry, row):
+    """May this settled entry suppress this row? EXACT identity only.
+
+    The matcher above is deliberately LOOSE in two directions -- an
+    unknown kid is compatible with any name, and an undated row may match
+    a dated one -- because for DIFFING a missed match only ever shows a
+    duplicate. Reused as a SUPPRESSION rule that same looseness deletes
+    real rows with no way back, which is the cardinal sin. So the
+    asymmetry has to invert here: carrying an id forward stays generous,
+    silencing a row does not.
+
+    Three real cases this refuses, each reproduced against this module:
+      * a dismissed Family/unknown row silencing a NAMED kid's real form
+        (one dismissed Breck health form deleting Anne's, chosen only
+        because she came first in row order);
+      * an undated dismissal silencing a later dated row (undated
+        "Picture day" killing Picture day on 4 November);
+      * a shared source email alone (marking "Register Jack for camp"
+        done silencing "Pay the camp deposit" from that same message).
+
+    Hence: exact title, exact kid, exact date, and the source email is
+    never evidence on its own. A row that fails this is not suppressed --
+    it is simply a different row and gets its own id.
+    """
+    a, b = row_key(entry), row_key(row)
+    if normalize_title(a['title']) != normalize_title(b['title']):
+        return False
+    if normalize_kid(a['kid']) != normalize_kid(b['kid']):
+        return False
+    return _day(a['date']) == _day(b['date'])
+
+
 def tombstone_is_live(entry, today):
     """Is this settled row still close enough that a look-alike is the
     SAME task rather than next season's genuine repeat?"""
@@ -396,7 +428,9 @@ def carry_ids(previous, today_rows, today):
     assignments = []
     for idx, row in enumerate(today_rows):
         entry = paired.get(idx)
-        if entry is not None and tombstone_is_live(entry, today):
+        if (entry is not None
+                and tombstone_is_live(entry, today)
+                and settled_blocks(entry, row)):
             # She already dealt with this. Do not resurrect it, and do not
             # mint a new id either -- a new id is how a dismissed row comes
             # back wearing a different hat.
