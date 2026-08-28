@@ -12,8 +12,9 @@ directly against the local SQLite DB.
 
 import os
 import sys
-import traceback
 from datetime import datetime
+
+from cron_secrets import redact_secrets, print_exc_redacted
 
 
 def _run_via_http(url: str, admin_key: str) -> int:
@@ -24,7 +25,7 @@ def _run_via_http(url: str, admin_key: str) -> int:
     if r.status_code in (200, 302):
         print(f"[cron_briefing] HTTP trigger OK (status {r.status_code})")
         return 0
-    print(f"[cron_briefing] HTTP trigger FAILED (status {r.status_code}): {r.text[:500]}")
+    print(f"[cron_briefing] HTTP trigger FAILED (status {r.status_code}): {redact_secrets(r.text[:500])}")
     return 1
 
 
@@ -49,8 +50,8 @@ def main() -> int:
         else:
             code = _run_locally()
     except Exception as e:
-        print(f"[cron_briefing] FAILED: {e}")
-        traceback.print_exc()
+        print(f"[cron_briefing] FAILED: {redact_secrets(e)}")
+        print_exc_redacted()
         return 1
 
     elapsed = (datetime.utcnow() - started).total_seconds()

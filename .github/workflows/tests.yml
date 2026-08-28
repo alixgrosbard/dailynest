@@ -43,7 +43,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
+        # Full history on purpose. tests/test_production_log_audit.py asks a
+        # question ABOUT this repo's history ("do merge commits expand into
+        # their branch commits"), and the default fetch-depth of 1 hands it a
+        # single commit with no parents -- so the assertion could never pass in
+        # CI and main has been red on it, drowning the signal from every real
+        # failure. 177 commits; a full fetch costs nothing.
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
