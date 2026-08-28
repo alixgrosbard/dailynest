@@ -35,10 +35,12 @@ A duplicate is recoverable by a human glance; a silent fold is not.
 
 MATCHING IS TIERED, STRONGEST EVIDENCE FIRST
 
-1. Same source email + same kid  -- the row came from the same message
-   about the same child. Strongest signal available; a school does not
-   send two different events in one mail about one kid that we would then
-   need to tell apart by title.
+1. Same source email + same kid + compatible date -- the row came from
+   the same message about the same child on the same day. Strongest
+   evidence available, but NOT a licence to skip the refusals: one school
+   mail routinely announces four separate Pre-K days, and one invitation
+   mail produces both an event and its RSVP to-do. The refusals below bind
+   every tier, this one included.
 2. Same normalised title + same kid + compatible date.
 3. Same kid + same date + one title contains the other's significant
    words (the "Hoops 101" case: a prefix or suffix grew).
@@ -211,16 +213,21 @@ def same_row(a, b):
     strongest-evidence-first; see the module docstring.
     """
     ka, kb = row_key(a), row_key(b)
+    # The three REFUSALS come first and bind every tier, including tier 1.
+    # A shared source email is evidence of a shared origin, never of a
+    # shared row: one school mail announces Alix's four Pre-K Whole Group
+    # days (Sep 14/16/17/18), and one picnic mail produces both the picnic
+    # and "RSVP for the Welcome Picnic". Letting tier 1 skip these guards
+    # folded exactly the rows this module exists to keep apart.
     if not kids_compatible(ka['kid'], kb['kid']):
         return 0
-    # Tier 1: same source email, same kid.
-    if ka['source'] and ka['source'] == kb['source']:
-        return 1
     if not dates_compatible(ka['date'], kb['date']):
         return 0
-    # A to-do about a thing is not the thing.
     if task_vs_subject(ka['title'], kb['title']):
         return 0
+    # Tier 1: same source email, same kid, compatible date, same kind.
+    if ka['source'] and ka['source'] == kb['source']:
+        return 1
     # Tier 2 / 3: title identity under a compatible date.
     if titles_same_thing(ka['title'], kb['title']):
         return 2 if normalize_title(ka['title']) == normalize_title(kb['title']) else 3

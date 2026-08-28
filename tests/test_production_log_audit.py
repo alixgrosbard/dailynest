@@ -459,5 +459,157 @@ class TestReadUnitsOnThisRepo(unittest.TestCase):
             self.assertIn(u['sha'].lower(), u['shas'])
 
 
+class TestMergeDetectionIsByParentCount(unittest.TestCase):
+    """`--first-parent` shows the first-parent DIFF since git 2.36, so a
+    merge does list files and the old "no files means merge" tell never
+    fired. Expansion was dead code and ~37% of landed work read as
+    unrecorded forever."""
+
+    def test_parents_are_parsed(self):
+        raw = ('\x1e' + 'a' * 40 + '\x1f2026-08-28\x1fa merge\x1f'
+               + 'b' * 40 + ' ' + 'c' * 40 + '\nweb_server.py\n')
+        got = pla.parse_git_log(raw)
+        self.assertTrue(got[0]['is_merge'])
+
+    def test_a_single_parent_commit_is_not_a_merge(self):
+        raw = ('\x1e' + 'a' * 40 + '\x1f2026-08-28\x1fplain\x1f'
+               + 'b' * 40 + '\nweb_server.py\n')
+        self.assertFalse(pla.parse_git_log(raw)[0]['is_merge'])
+
+    def test_a_merge_that_lists_files_is_still_a_merge(self):
+        # The exact case the old detector got wrong.
+        raw = ('\x1e' + 'a' * 40 + '\x1f2026-08-28\x1fMerge PR\x1f'
+               + 'b' * 40 + ' ' + 'c' * 40 + '\noneshot_digest.py\n')
+        got = pla.parse_git_log(raw)
+        self.assertTrue(got[0]['is_merge'])
+        self.assertEqual(got[0]['files'], ['oneshot_digest.py'])
+
+    def test_merges_really_expand_on_this_repo(self):
+        units, why = pla.read_units(4)
+        if units is None:
+            self.skipTest(f'no git history here: {why}')
+        expanded = [u for u in units if len(u['shas']) > 1]
+        self.assertTrue(expanded, 'expected some merges to expand')
+
+
+class TestStaleHistoryIsRefusedNotReportedClean(unittest.TestCase):
+    """The web service reads a DEPLOY-TIME checkout and deploys are
+    batched, so without a fetch everything merged since the last deploy is
+    invisible and the board reads clean. That is the false all-clear."""
+
+    def test_a_failed_fetch_stops_the_audit(self):
+        import unittest.mock as mock
+
+        class _Ok:
+            def query_database_pages(self, db_id):
+                return []
+
+        with mock.patch.object(pla, 'fetch_branch',
+                               return_value='network down'):
+            res = pla.audit(_Ok(), days=3)
+        self.assertFalse(res['ok'])
+        self.assertIn('network down', res['reason'])
+        self.assertEqual(res['missing'], 0)
+
+    def test_read_units_returns_the_fetch_reason(self):
+        import unittest.mock as mock
+        with mock.patch.object(pla, 'fetch_branch', return_value='no remote'):
+            units, why = pla.read_units(3)
+        self.assertIsNone(units)
+        self.assertIn('no remote', why)
+
+
+class TestCardIsOnlyWrittenForARealAlarm(unittest.TestCase):
+    """Appending "Nothing to do" nightly to a card titled "Changes that
+    shipped with nothing written down" is how a board stops being read."""
+
+    class _Notion:
+        def __init__(self):
+            self.created, self.appended = [], []
+
+        def query_database_pages(self, db_id):
+            return []
+
+        def get_page_content(self, page_id):
+            return ''
+
+        def update_page_content(self, page_id, content):
+            self.appended.append(content)
+
+        def create_database_page(self, db_id, props, markdown=''):
+            self.created.append(props)
+            return {'id': 'n', 'url': 'u'}
+
+    def _audit(self, units, rows):
+        import unittest.mock as mock
+
+        class _N(self._Notion):
+            def query_database_pages(inner, db_id):
+                return rows if db_id == pla.PRODUCTION_LOG_DB else []
+
+        n = _N()
+        with mock.patch.object(pla, 'read_units', return_value=(units, None)):
+            return n, pla.audit(n, days=3, write=True)
+
+    def test_unmatched_only_writes_no_card(self):
+        # Work landed, the day DID get a row, but the row records a
+        # different SHA. That is a tidy-up note, not an alarm.
+        units = [{'sha': 'd' * 40, 'short': 'ddddddd', 'date': '2026-08-28',
+                  'subject': 'follow-up', 'files': ['web_server.py'],
+                  'shas': {'d' * 40}}]
+        rows = [{'properties': {'Date': '2026-08-28', 'Commit': 'abc1234'}}]
+        n, res = self._audit(units, rows)
+        self.assertTrue(res['ok'])
+        self.assertEqual(res['missing'], 0)
+        self.assertEqual(len(res['unmatched']), 1)
+        self.assertEqual(n.created, [])
+        self.assertEqual(n.appended, [])
+
+    def test_a_day_with_no_row_does_write_a_card(self):
+        units = [{'sha': 'd' * 40, 'short': 'ddddddd', 'date': '2026-08-28',
+                  'subject': 'unlogged', 'files': ['web_server.py'],
+                  'shas': {'d' * 40}}]
+        n, res = self._audit(units, [])
+        self.assertEqual(res['missing'], 1)
+        self.assertEqual(len(n.created), 1)
+
+
+class TestABrokenBoardLookupNeverDuplicatesTheCard(unittest.TestCase):
+    def test_lookup_failure_is_an_error_not_a_second_card(self):
+        import unittest.mock as mock
+
+        class _N:
+            def __init__(self):
+                self.created = []
+
+            def query_database_pages(self, db_id):
+                if db_id == pla.PRODUCTION_LOG_DB:
+                    return []
+                raise RuntimeError('Notion 502')
+
+            def create_database_page(self, db_id, props, markdown=''):
+                self.created.append(props)
+                return {'id': 'n', 'url': 'u'}
+
+        units = [{'sha': 'd' * 40, 'short': 'ddddddd', 'date': '2026-08-28',
+                  'subject': 'unlogged', 'files': ['web_server.py'],
+                  'shas': {'d' * 40}}]
+        n = _N()
+        with mock.patch.object(pla, 'read_units', return_value=(units, None)):
+            res = pla.audit(n, days=3, write=True)
+        self.assertFalse(res['ok'])
+        self.assertIn('Cursor Tasks', res['reason'])
+        self.assertEqual(n.created, [], 'must not create a duplicate card')
+
+    def test_find_open_card_reports_the_error(self):
+        class _Dead:
+            def query_database_pages(self, db_id):
+                raise RuntimeError('boom')
+
+        row, err = pla.find_open_card(_Dead())
+        self.assertIsNone(row)
+        self.assertIn('boom', err)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -168,5 +168,43 @@ class TestMatchLetters(unittest.TestCase):
         self.assertEqual(r['appeared'], [])
 
 
+class TestSameSourceIsNotALicence(unittest.TestCase):
+    """Tier 1 used to return before the date and task guards ran, so a
+    shared source email folded rows the module exists to keep apart.
+    One school mail really does announce four separate Pre-K days, and
+    one invitation mail really does produce an event and its RSVP."""
+
+    def test_one_email_announcing_four_days_still_yields_four_rows(self):
+        t = 'Ethical Culture Fieldston School: Pre-K Transition, Whole Group'
+        days = ('2026-09-14', '2026-09-16', '2026-09-17', '2026-09-18')
+        for i, d1 in enumerate(days):
+            for d2 in days[i + 1:]:
+                self.assertEqual(
+                    ll.same_row(_r(t, 'Lucie', d1, source='mail-1'),
+                                _r(t, 'Lucie', d2, source='mail-1')), 0,
+                    f'{d1} vs {d2} came from one mail but are two days')
+
+    def test_one_email_yielding_an_event_and_its_rsvp_keeps_both(self):
+        self.assertEqual(ll.same_row(
+            _r('Welcome Picnic', 'Lucie', '2026-09-08', source='mail-2'),
+            _r('RSVP for the Welcome Picnic', 'Lucie', '2026-09-08',
+               source='mail-2')), 0)
+
+    def test_same_source_still_matches_a_genuine_reword(self):
+        self.assertEqual(ll.same_row(
+            _r('First day of school', 'Meyer', '2026-09-03', source='m3'),
+            _r('South Salem Elementary: First Day of School', 'Meyer',
+               '2026-09-03', source='m3')), 1)
+
+    def test_match_letters_does_not_fold_four_days_from_one_mail(self):
+        t = 'Pre-K Transition, Whole Group'
+        y = [_r(t, 'Lucie', d, source='mail-1')
+             for d in ('2026-09-14', '2026-09-16', '2026-09-17')]
+        r = ll.match_letters(y, list(y))
+        self.assertEqual(len(r['matched']), 3)
+        self.assertEqual(r['vanished'], [])
+        self.assertEqual(r['appeared'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

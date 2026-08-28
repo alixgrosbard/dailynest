@@ -196,6 +196,7 @@ def parse_git_log(raw):
         if len(parts) < 3:
             continue
         sha, date, subject = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        parents = parts[3].split() if len(parts) > 3 else []
         if not sha:
             continue
         commits.append({
@@ -203,18 +204,29 @@ def parse_git_log(raw):
             'short': sha[:7],
             'date': date[:10],
             'subject': subject,
+            # A merge has 2+ parents. This is the ONLY reliable tell:
+            # since git 2.36 `--first-parent` shows the first-parent diff,
+            # so a merge DOES list files and "no files" never fires.
+            'is_merge': len(parents) > 1,
             'files': [f for f in files.split('\n') if f.strip()],
         })
     return commits
 
 
 def _git(args, repo_dir=None, timeout=60):
-    """Run one git command. Returns (stdout, None) or (None, reason)."""
+    """Run one git command. Returns (stdout, None) or (None, reason).
+
+    TZ is forced to UTC: `%cd` is rendered in the COMMITTER's local zone,
+    and this repo mixes +00:00 and -04:00 commits from the same evening,
+    so without this an ET-evening commit lands on the next UTC day and
+    alarms as a day nobody wrote a row for.
+    """
+    env = dict(os.environ, TZ='UTC')
     try:
         out = subprocess.run(
             ['git'] + list(args),
             cwd=repo_dir or os.path.dirname(os.path.abspath(__file__)),
-            capture_output=True, text=True, timeout=timeout)
+            env=env, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         return None, 'git is not installed in this container'
     except subprocess.TimeoutExpired:
@@ -236,7 +248,8 @@ def expand_merge(sha, repo_dir=None):
     look missing, never covered.
     """
     raw, why = _git(
-        ['log', f'{sha}^1..{sha}', '--format=\x1e%H\x1f%cI\x1f%s',
+        ['log', f'{sha}^1..{sha}', '--format=\x1e%H\x1f%cd\x1f%s\x1f%P',
+         '--date=format-local:%Y-%m-%d',
          '--name-only'], repo_dir=repo_dir, timeout=30)
     if raw is None:
         return {sha.lower()}, []
@@ -245,6 +258,27 @@ def expand_merge(sha, repo_dir=None):
         members.add(c['sha'].lower())
         files |= set(c['files'])
     return members, sorted(files)
+
+
+def fetch_branch(branch='origin/main', repo_dir=None):
+    """Refresh the branch ref before reading it. Returns None on success,
+    or a reason string.
+
+    The web service reads a checkout made at DEPLOY time, and deploys here
+    are batched -- so without this, everything merged since the last deploy
+    is invisible and the run reports a clean board. That is the exact false
+    all-clear this module promises never to produce, so a failed fetch is a
+    hard stop rather than a silent fallback to stale history.
+    """
+    remote, _, ref = str(branch or '').partition('/')
+    if not ref:
+        remote, ref = 'origin', (branch or 'main')
+    _, why = _git(['fetch', remote, ref, '--quiet'], repo_dir=repo_dir,
+                  timeout=90)
+    if why:
+        return (f'could not refresh {branch} ({why}) — refusing to audit '
+                f'stale history')
+    return None
 
 
 def read_units(days, repo_dir=None, branch='origin/main'):
@@ -257,9 +291,13 @@ def read_units(days, repo_dir=None, branch='origin/main'):
     Returns (units, None) or (None, 'why not') — never ([], None) on
     failure, so a caller cannot mistake an outage for a clean audit.
     """
+    stale = fetch_branch(branch, repo_dir=repo_dir)
+    if stale:
+        return None, stale
     raw, why = _git(
         ['log', branch, '--first-parent', f'--since={int(days)} days ago',
-         '--format=\x1e%H\x1f%cI\x1f%s', '--name-only'], repo_dir=repo_dir)
+         '--format=\x1e%H\x1f%cd\x1f%s\x1f%P',
+         '--date=format-local:%Y-%m-%d', '--name-only'], repo_dir=repo_dir)
     if raw is None:
         return None, why
 
@@ -267,10 +305,7 @@ def read_units(days, repo_dir=None, branch='origin/main'):
     for c in parse_git_log(raw):
         unit = dict(c)
         unit['shas'] = {c['sha'].lower()}
-        # A merge lists no files of its own, which is how we spot one here
-        # without a second call: a real commit that changed nothing is not
-        # a thing this repo produces.
-        if not c['files'] and expansions < MAX_EXPANSIONS:
+        if c.get('is_merge') and expansions < MAX_EXPANSIONS:
             expansions += 1
             members, files = expand_merge(c['sha'], repo_dir=repo_dir)
             unit['shas'] |= members
@@ -286,7 +321,8 @@ def read_git_log(days, repo_dir=None, branch='origin/main'):
     for the unit the audit actually counts."""
     raw, why = _git(
         ['log', branch, '--no-merges', f'--since={int(days)} days ago',
-         '--format=\x1e%H\x1f%cI\x1f%s', '--name-only'], repo_dir=repo_dir)
+         '--format=\x1e%H\x1f%cd\x1f%s\x1f%P',
+         '--date=format-local:%Y-%m-%d', '--name-only'], repo_dir=repo_dir)
     if raw is None:
         return None, why
     return parse_git_log(raw), None
@@ -430,24 +466,28 @@ def build_card_body(missed_days, unmatched, days, checked, skipped_docs,
 
 
 def find_open_card(client, db_id=CURSOR_TASKS_DB):
-    """This job's own open card, or None.
+    """This job's own open card, as (row_or_None, error_or_None).
 
     Identified by its exact title AND by not being Done. The body marker is
     the belt-and-braces check the caller applies before appending, so a
     human card that happens to share the title is never written into.
+
+    A failed lookup returns an ERROR rather than None: read as "no card
+    exists", a transient Notion error would create a second card, and every
+    later run would split its appends between the two.
     """
     try:
         rows = client.query_database_pages(db_id) or []
-    except Exception:
-        return None
+    except Exception as e:
+        return None, f'could not read the Cursor Tasks board: {e}'
     for row in rows:
         if (row.get('title') or '').strip() != CARD_TITLE:
             continue
         props = row.get('properties') or {}
         if (props.get('Column') or '').strip().lower() == 'done':
             continue
-        return row
-    return None
+        return row, None
+    return None, None
 
 
 def audit(client, days=DEFAULT_DAYS, repo_dir=None, write=False, run_at=''):
@@ -498,13 +538,19 @@ def audit(client, days=DEFAULT_DAYS, repo_dir=None, write=False, run_at=''):
                   'subject': g['subject']} for g in gaps],
     })
 
-    if not write or not (missed_days or unmatched):
+    # Only a real alarm earns a card. Unmatched SHAs alone are a tidy-up
+    # note, and appending "Nothing to do" to a card titled "Changes that
+    # shipped with nothing written down" every night is how a board stops
+    # being read.
+    if not write or not missed_days:
         return result
 
     body = build_card_body(missed_days, unmatched, days, len(commits),
                            len(skipped), run_at)
     try:
-        existing = find_open_card(client)
+        existing, lookup_error = find_open_card(client)
+        if lookup_error:
+            raise RuntimeError(lookup_error)
         if existing and CARD_MARKER in (
                 client.get_page_content(existing['id']) or ''):
             client.update_page_content(existing['id'], '\n---\n' + body)
