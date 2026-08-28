@@ -14,6 +14,7 @@ If either ever folds, the engine is wrong.
 
 import json
 import os
+import sys
 from datetime import datetime
 
 import pytest
@@ -955,3 +956,32 @@ def test_the_prompt_only_shows_evidence_for_rows_repair_can_still_act_on():
     prompt = e.build_ops_prompt([], [tried, fresh], [], DAY)
     assert 'SECRET-ALREADY-TRIED' not in prompt
     assert 'STILL-OPEN-EVIDENCE' in prompt
+
+
+def test_the_seed_day_briefs_the_window_it_already_fetched(monkeypatch,
+                                                           tmp_path):
+    """A second Gmail fetch is a DIFFERENT window, so the seeded rows
+    would cite emails this run never saw and every one would be minted
+    with no evidence -- which is what Lane 2 reads to repair a date."""
+    seen = {}
+
+    class FakeOneshot:
+        @staticmethod
+        def run_oneshot_digest(db, user_id, **kw):
+            seen.update(kw)
+            return {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                                'date': '2026-09-08', 'gmail_id': 'g1'}],
+                    'action_items': []}
+
+    monkeypatch.setitem(sys.modules, 'oneshot_digest', FakeOneshot)
+    window = [mail('Picnic on the 8th.', gmail_id='g1')]
+    out = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day=DAY, emails=window,
+        render=lambda p: ('<html/>', '', 's'), shipped_html='',
+        path=str(tmp_path / 's.json'))
+    assert out['mode'] == 'seed'
+    assert seen['emails'] == window
+    assert seen['persist'] is False
+    assert not seen.get('first_double_check')   # that reviewer emails her
+    state = e.load_state('alixgrosbard@gmail.com', path=str(tmp_path / 's.json'))
+    assert state['rows']['r1']['evidence']      # repair has something to read

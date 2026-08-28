@@ -1262,9 +1262,18 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
 
         if first_letter:
             # ONE full write, once, ever. Day one is today's engine.
+            # Hand it the window we already fetched. Two reasons, both
+            # real: a second Gmail fetch costs a second round trip, and a
+            # second fetch is a DIFFERENT window, so the rows would come
+            # back citing emails this run never saw and every one of them
+            # would be minted with no evidence -- which is exactly what
+            # Lane 2 reads to repair a missing date.
+            # first_double_check stays False (its default) on purpose:
+            # the opening-letter deep reviewer emails the founder, and
+            # this run emails nobody.
             brief = full_brief or (
                 lambda: __import__('oneshot_digest').run_oneshot_digest(
-                    db, user_id, days=days, persist=False,
+                    db, user_id, days=days, emails=emails, persist=False,
                     caller_prefix='letter_ledger.seed'))
             parsed = brief() or {}
             if parsed.get('error'):
