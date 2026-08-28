@@ -345,19 +345,41 @@ def test_deep_read_hides_flow_back_to_the_letter():
     assert flags[0]['title'] == 'Gymnastics'
 
 
-def test_deep_read_reports_even_a_clean_letter(monkeypatch):
-    """A reviewer that only writes home on findings is indistinguishable
-    from one that never ran — which is how the letter-1 gap hid."""
+def test_deep_read_records_a_clean_letter_without_emailing(monkeypatch):
+    """A reviewer heard from only when it finds something is indistinguishable
+    from one that never ran — that is how the letter-1 gap hid. So a clean run
+    is still RECORDED. It just never reaches an inbox (founder 2026-08-27:
+    "I don't want an email, I want it to just work")."""
     sent = []
     fake = MagicMock()
     fake.send_alert_email.side_effect = lambda s, b: sent.append((s, b))
     monkeypatch.setitem(sys.modules, 'notifications', fake)
     parsed = _deep_parsed()
-    oneshot_digest._notify_opening_letter_review(
-        parsed, [], 1, 'claude-opus-4-7', 'u1', 'newmom@example.com')
-    assert len(sent) == 1
-    assert 'clean' in sent[0][0]
-    assert 'newmom@example.com' in sent[0][0]
+    import io
+    from contextlib import redirect_stdout
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        oneshot_digest._notify_opening_letter_review(
+            parsed, [], 1, 'gpt-5.6-sol', 'u1', 'newmom@example.com')
+    out = buf.getvalue()
+    assert sent == [], 'the careful read must not email anyone'
+    assert 'newmom@example.com' in out and 'clean' in out, \
+        'but a clean run is still recorded in the log'
+
+
+def test_no_founder_email_anywhere_in_the_deep_read(monkeypatch):
+    """End to end: reading an opening letter sends no mail at all."""
+    sent = []
+    fake = MagicMock()
+    fake.send_alert_email.side_effect = lambda s, b: sent.append((s, b))
+    monkeypatch.setitem(sys.modules, 'notifications', fake)
+    db = _new_family_db(sent=0)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[{'title': 'x', 'reason': 'junk'}]):
+        oneshot_digest.run_pre_send_deep_review(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='new@example.com')
+    assert sent == [], 'findings are fixed silently, not mailed'
 
 
 def test_deep_read_can_use_a_stronger_model(monkeypatch):
