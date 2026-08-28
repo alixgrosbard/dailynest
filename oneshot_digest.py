@@ -7859,31 +7859,22 @@ def run_pre_send_deep_review(db, parsed, children, today_iso, client, model,
 
 def _notify_opening_letter_review(parsed, flags, ordinal, review_model,
                                   user_id, user_email):
-    """Report every opening-letter review to the founder, including a clean
-    one. A reviewer that only writes home when it finds something cannot be
-    told apart from a reviewer that never ran — which is exactly how the
-    letter-1 gap went unnoticed."""
+    """Record every opening-letter review — including a clean one — to the
+    LOG, and email nobody (founder 2026-08-27: "I don't want an email, I
+    want it to just work").
+
+    Recording a clean run still matters: a reviewer heard from only when it
+    finds something cannot be told apart from one that never ran, which is
+    exactly how the letter-1 gap hid for twelve days. That property now
+    lives in the log line below and in `record_check_outage`, which is
+    where a silent reviewer shows up as an outage rather than as a clean
+    letter. Nothing here reaches an inbox."""
     who = user_email or user_id or 'a new family'
     msgs = parsed.get('_double_check_findings') or []
-    try:
-        from notifications import send_alert_email
-        if flags or msgs:
-            subject = ('DailyNest: deep read of letter %d for %s — %d thing(s) '
-                       'to look at' % (ordinal, who, len(msgs) or len(flags)))
-        else:
-            subject = ('DailyNest: deep read of letter %d for %s — clean'
-                       % (ordinal, who))
-        send_alert_email(
-            subject,
-            'This is the extra, careful read we give a new family\'s first '
-            '%d letters.\n\n'
-            'Family: %s\nLetter: %d of %d\nReader: %s\n'
-            'Rows hidden by this read: %d\n\nWhat it found:\n%s\n'
-            % (first_letters_deep_count(), who, ordinal,
-               first_letters_deep_count(), review_model, len(flags),
-               '\n'.join(msgs) or '(nothing — the letter read clean)'))
-    except Exception as alert_err:
-        print(f'[oneshot] opening-letter review alert skipped: {alert_err}')
+    verdict = ('%d finding(s)' % len(msgs)) if (flags or msgs) else 'clean'
+    print(f'[opening-letter-review] {who} letter {ordinal} of '
+          f'{first_letters_deep_count()} — {verdict}, '
+          f'fixes={len(flags)}, reader={review_model}')
 
 
 def _merge_window_emails(recent, older):
