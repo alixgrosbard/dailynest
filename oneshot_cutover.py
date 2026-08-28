@@ -108,6 +108,18 @@ def repair_visible_coverage_enabled():
     return _truthy(os.environ.get('CUTOVER_REPAIR_VISIBLE_COVERAGE'))
 
 
+def grader_hidden_not_covered_enabled():
+    """A row the pre-send checker hid does not satisfy a stored kid item
+    at the compare() step, so the miss is seen instead of swallowed and
+    repair copies the row back. CHAINED to the repair fix: without
+    visible-only repair coverage this turns a silent pass into an
+    un-fixable fail. Default OFF = byte-identical. Sunset: retire with
+    CUTOVER_REPAIR_VISIBLE_COVERAGE — when that becomes unconditional,
+    make this unconditional in the same change and delete both flags."""
+    return (_truthy(os.environ.get('GRADER_HIDDEN_NOT_COVERED'))
+            and repair_visible_coverage_enabled())
+
+
 def wave_size():
     raw = (os.environ.get('ONESHOT_CUTOVER_WAVE_SIZE') or '').strip()
     if not raw:
@@ -321,9 +333,15 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
     result['pipeline_actions'] = len(pipe_actions)
     result['oneshot_actions'] = len(oneshot_actions)
 
+    _os_events = oneshot_events + oneshot_coming
+    _os_actions = oneshot_actions
+    if grader_hidden_not_covered_enabled():
+        _os_events = [r for r in _os_events
+                      if not oneshot_digest._row_is_hidden(r, 'event', flags)]
+        _os_actions = [r for r in _os_actions
+                       if not oneshot_digest._row_is_hidden(r, 'action', flags)]
     compared = oneshot_digest.compare(
-        {'events': oneshot_events + oneshot_coming,
-         'action_items': oneshot_actions},
+        {'events': _os_events, 'action_items': _os_actions},
         {'events': pipe_events, 'action_items': pipe_actions},
     )
 

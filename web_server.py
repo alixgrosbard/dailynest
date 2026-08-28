@@ -43778,6 +43778,19 @@ _KNOWN_FLAGS = (
     #     appearing and no repeat same-title miss-fails, make visible-only
     #     unconditional and delete the flag with the all-rows branch.
     ('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None),
+    #   GRADER_HIDDEN_NOT_COVERED — a 2.0 row the pre-send checker HID no
+    #     longer satisfies a stored kid item at the compare() step. Without
+    #     it, compare() matches the hidden row one-to-one, the stored item
+    #     never reaches only_in_pipeline, no miss is recorded, and the
+    #     family grades PASS while the parent never sees that line — the
+    #     quiet twin of the 2026-08-27 fail wave. Measured blast radius:
+    #     a plain non-enrolled EVENT (to-dos are already re-added by
+    #     conserve_open_items, whose action horizon is 14 days; the event
+    #     horizon is 0 by design). CHAINED to CUTOVER_REPAIR_VISIBLE_COVERAGE
+    #     because alone it converts a silent pass into an un-fixable fail.
+    #     Default OFF = byte-identical. SUNSET: retire together with the
+    #     repair flag — make both unconditional in one change.
+    ('GRADER_HIDDEN_NOT_COVERED', 'bool', 'CUTOVER_REPAIR_VISIBLE_COVERAGE'),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
