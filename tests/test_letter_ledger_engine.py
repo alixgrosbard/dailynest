@@ -1093,3 +1093,30 @@ def test_a_day_whose_letter_would_not_draw_says_so(tmp_path):
     assert 'renderer exploded' in out['render_error']
     state = e.load_state('x', path=str(tmp_path / 's.json'))
     assert state['history'][-1]['rendered'] is False
+
+
+def test_the_subject_names_a_row_the_letter_actually_shows(temp_db):
+    """Spec invariant: nothing in the subject or the preheader that is not
+    a rendered row. The preheader defect it was written for -- the model's
+    leftover summary, composed before hides and folds -- cannot happen
+    here, because the ledger renders with an empty summary and the
+    preheader falls back to a greeting."""
+    import oneshot_digest as od
+    from letter_grader import parse_letter
+    uid = temp_db.create_user('alixgrosbard@gmail.com', 'Alix')
+    temp_db.add_child(uid, 'Lucie')
+    state = e.blank_state('alixgrosbard@gmail.com')
+    rows = [{'kind': 'event', 'title': 'Welcome Picnic', 'child': 'Lucie',
+             'date': '2026-09-08'},
+            {'kind': 'action', 'title': 'Return the media release',
+             'child': 'Lucie', 'date': '2026-09-09'}]
+    for i, r in enumerate(rows, 1):
+        state['rows'][f'r{i}'] = e.new_row(f'r{i}', r, '2026-09-01')
+    parsed = e.to_parsed(state)
+    assert parsed['summary'] == ''
+    html, _text, subject = od.render_oneshot_html(temp_db, uid, parsed)
+    shown = parse_letter(html)
+    titles = ' | '.join(r['title'] for r in shown['rows']).lower()
+    named = subject.split(':', 1)[-1].split(' + ')[0].strip().lower()
+    assert named
+    assert named.split(' ')[0] in titles
