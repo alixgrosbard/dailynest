@@ -639,3 +639,31 @@ def test_the_senders_address_is_not_evidence_that_mail_is_about_a_row():
                   sender='office@school.org', subject='From school'))
     assert e.email_is_about_row(
         row, mail('Back to School Night is September 25.', gmail_id='g2'))
+
+
+def test_five_near_identical_pre_k_rows_from_a_real_letter_stay_five(monkeypatch):
+    """The titles below are read verbatim out of Alix's real 2.0 letter of
+    2026-08-27: five Pre-K Transition rows, one kid, near-identical
+    wording, four of them sharing 'Whole Group'. The ledger holds them on
+    their own five dates. The comparison must return five matched and
+    nothing lost -- not one row and four ghosts."""
+    real = [
+        'Ethical Culture Fieldston School: Pre-K Transition, Group A & B (short day)',
+        'Ethical Culture Fieldston School: Pre-K Transition, Whole Group (8:45-11:30)',
+        'Ethical Culture Fieldston School: Pre-K Transition, Group A (10:30-11:30)',
+        'Ethical Culture Fieldston School: Pre-K Transition, Whole Group 8:45 to lunch',
+        'Ethical Culture Fieldston School: Pre-K Transition, Lunch for Group B',
+    ]
+    dates = ['2026-09-14', '2026-09-15', '2026-09-16', '2026-09-17',
+             '2026-09-18']
+    state = seeded([{'kind': 'event', 'title': t, 'child': 'Lucie', 'date': d}
+                    for t, d in zip(real, dates)])
+    monkeypatch.setattr(e, 'rows_from_shipped',
+                        lambda html: [{'title': t, 'child': 'Lucie'}
+                                      for t in real])
+    diff = e.compare_to_shipped(state, '<html/>', day='2026-09-10')
+    assert diff['ledger_rows'] == 5
+    assert diff['shipped_rows'] == 5
+    assert diff['both'] == 5
+    assert diff['only_in_ledger'] == []
+    assert diff['only_in_shipped'] == []
