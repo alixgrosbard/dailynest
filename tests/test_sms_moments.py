@@ -1105,11 +1105,62 @@ def test_morning_report_once_per_day(temp_db, monkeypatch):
     sent = _capture_emails(monkeypatch)
     first = sms_moments.run_morning_report_tick(temp_db, MORNING)
     second = sms_moments.run_morning_report_tick(
-        temp_db, NY.localize(datetime(2026, 7, 9, 15, 5)))
+        temp_db, NY.localize(datetime(2026, 7, 9, 11, 5)))
     assert len(first['emailed']) == 1
     assert len(sent) == 1
     assert ('*', 'already_sent_today') in second['skipped']
     assert second['emailed'] == []
+
+
+def test_morning_report_afternoon_never_sends(temp_db, monkeypatch):
+    """A restart at 3pm (or 10:37pm, which is what happened on
+    2026-08-27) must not mail a preview of tonight's texts. The recap
+    says 'flag it before tonight'; after the window that is a lie."""
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    sent = _capture_emails(monkeypatch)
+    result = sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 15, 5)))
+    assert sent == []
+    assert result['emailed'] == []
+    assert ('*', 'after_recap_window') in result['skipped']
+    assert sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 22, 37)))['emailed'] == []
+
+
+def test_morning_report_late_skip_does_not_spend_tomorrow(temp_db,
+                                                          monkeypatch):
+    """The window check runs BEFORE the claim, so an afternoon tick
+    leaves the day unclaimed and the next morning still gets its one
+    recap."""
+    _make_pilot_user(temp_db)
+    sent = _capture_emails(monkeypatch)
+    sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 15, 5)))
+    assert sent == []
+    result = sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 10, 8, 30)))
+    assert len(sent) == 1
+    assert result['emailed'] == [PILOT_EMAIL]
+
+
+def test_morning_report_subject_counts_already_sent_texts(temp_db,
+                                                          monkeypatch):
+    """A parent whose text already went out still shows in the body, so
+    the subject has to count them. On 2026-08-27 the subject said
+    '1 text queued' over a body carrying five."""
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    # Their evening claim is already spent for this local day.
+    temp_db.claim_sms_moment(uid, '2026-07-09', sms_moments.PURPOSE, '[]')
+    temp_db.stamp_sms_moment(uid, '2026-07-09', 'sent', sms_moments.PURPOSE)
+    sent = _capture_emails(monkeypatch)
+    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert len(sent) == 1
+    assert '1 text queued' in sent[0]['subject']
+    assert '0 silent' in sent[0]['subject']
+    assert 'Spirit Day' in sent[0]['html']
+    assert 'Silent night' not in sent[0]['html']
 
 
 def test_morning_report_before_8am_et_noop(temp_db, monkeypatch):
