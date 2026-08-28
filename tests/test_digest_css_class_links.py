@@ -255,7 +255,7 @@ _ACTIVITIES = [
 _KIDS = ['Emma', 'Noah', 'Ava']
 
 
-def _high_volume_parsed(s, n_event_days=8, n_action_days=5):
+def _high_volume_parsed(s, n_event_days=9, n_action_days=6):
     """A 3-kid household (laurajill.altman's actual shape), one event and
     one to-do per kid per day — 24 events + 15 actions, 39 real items.
     Every (kid, date) pair is unique so the digest's own same-day-same-kid
@@ -266,7 +266,20 @@ def _high_volume_parsed(s, n_event_days=8, n_action_days=5):
     tightening from the original 78,000): the OFF render must exceed it
     and the ON render must clear it, so the fixture sits in the window
     where the flag's ~6KB saving is exactly the difference between
-    clipping and not."""
+    clipping and not.
+
+    Widened 2026-08-28 from (8, 5), which had fallen to 71,031 bytes and
+    no longer reproduced the incident at all. Nothing was being dropped --
+    rows simply render leaner now (a kid's name moved from the title to a
+    pill), so the same 39 items cost fewer bytes.
+
+    The window is NARROW and the knobs are not interchangeable. Past ~9
+    event days the render stops growing (79,560 at 9 days, 79,534 at 10),
+    so only ACTION days move the number materially; and one more action
+    day puts the ON render at 78,549, over the line, which breaks the
+    other half of the pair. (9, 6) is the only size where OFF clips
+    (79,560) and ON clears (73,212). If this drifts again, re-measure both
+    renders across a grid before changing a knob -- do not just add days."""
     today = s._v2_now_local()
     events, idx = [], 0
     for day in range(n_event_days):

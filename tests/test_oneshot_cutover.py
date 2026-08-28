@@ -213,7 +213,13 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
         cut = after.find('Read every email')
         after = after[cut:] if cut >= 0 else ''
         rules = before + after
-    assert len(rules.split('\n')) < 110
+    # Count RULE lines, not the two trailing blanks that separate the
+    # block from MEMORY (it ends "\n\n"). Those are not instructions, and
+    # with the block at 108 real lines the artefact alone tripped the cap.
+    # The ceiling stays 110 real lines -- trim a rule, do not raise it.
+    rule_lines = rules.rstrip("\n").split("\n")
+    assert len(rule_lines) < 110, (
+        f"instruction block is {len(rule_lines)} lines")
 
 
 # ---------------------------------------------------------------- conserve
