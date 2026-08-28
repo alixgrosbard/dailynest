@@ -17,7 +17,8 @@ to any customer table — its whole state is one JSON file per family under
 the persistent disk, the same posture as the 2.0 shadow artifacts.
 Alix's account only, behind `LETTER_LEDGER_SHADOW_ENABLED` (default OFF).
 Nothing in a send path imports it, which is why OFF is byte-identical by
-construction rather than by test.
+construction — and there is a test that greps the send-path modules to
+keep it that way.
 
 ## One model call a day
 
@@ -243,7 +244,7 @@ Three consecutive days without crashing, every diff explainable.
 
 Proven offline end-to-end — a seed day, a quiet day and a change day —
 against the real 2.0 renderer, with `letter_grader` reading the rendered
-letter back. 60 tests, most of them refusals.
+letter back. 74 tests, most of them refusals.
 
 **Not yet done: the three real mornings.** They need the code merged, one
 batched deploy in a quiet window, and `LETTER_LEDGER_SHADOW_ENABLED=1`.
