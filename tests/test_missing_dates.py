@@ -1,0 +1,220 @@
+"""Near-term rows keep the date their source mail actually states.
+
+Mark Anfang, delivered 2026-08-27 (Resend HTML e17f0615): Game 1 vs
+Yonkers Force and East River imaging rendered Ongoing, while Week 2
+(Saturday September 19) and Game 6 (Saturday October 17) on the same
+team were dated. The opener already named Saturday and Thursday. This
+module fills only when the cited mail states exactly one date next to
+this row's own words — never invents, never reads a round-up.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import pytest
+
+import missing_dates as md
+import oneshot_digest
+
+
+TODAY = '2026-08-27'
+
+SCHEDULE_EMAIL = {
+    'gmail_id': '15fc9e212260',
+    'sender': 'coach@scarsdaleraiders.org',
+    'subject': '2026 Raider Football schedule',
+    'date': '2026-08-10',
+    'body': (
+        'Scarsdale Raider Football 2026\n'
+        'Game 1 vs. Yonkers Force (Home) — Saturday, September 5\n'
+        'Week 2 Game vs. John Jay East Fishkill (Away) — Saturday, September 19\n'
+        'Game 6 at Yonkers Brave (Away) — Saturday, October 17\n'
+        'JV Football Week 7: Scarsdale HS vs. North Rockland HS (Home) — '
+        'Saturday, October 24 9:30 AM\n'
+    ),
+}
+
+IMAGING_EMAIL = {
+    'gmail_id': 'er-imaging-01',
+    'sender': 'noreply@eastriverimaging.com',
+    'subject': 'Appointment confirmation — East River Medical Imaging',
+    'date': '2026-08-20',
+    'body': (
+        'This confirms Jay Anfang\'s appointment at East River Medical '
+        'Imaging on Thursday, September 3, 2026 at 10:45 AM.\n'
+        'Please pre-register online before you arrive.\n'
+    ),
+}
+
+NO_DATE_EMAIL = {
+    'gmail_id': 'snack-01',
+    'sender': 'team@scarsdaleraiders.org',
+    'subject': 'Snack sign-up coming soon',
+    'date': '2026-08-26',
+    'body': (
+        'We will send the snack schedule for the season once the roster '
+        'is final. No date yet — hang tight.\n'
+    ),
+}
+
+
+def _parsed():
+    return {
+        'events': [
+            {'title': 'Scarsdale Raider Football: Game 1 vs. Yonkers Force (Home)',
+             'date': None, 'child': 'Jay', 'gmail_id': '15fc9e212260'},
+            {'title': 'East River Medical Imaging Appointment',
+             'date': None, 'time': '10:45 AM', 'child': 'Jay',
+             'gmail_id': 'er-imaging-01'},
+            {'title': 'Scarsdale Raider Football: Week 2 Game vs. John Jay East Fishkill (Away)',
+             'date': '2026-09-19', 'child': 'Jay', 'gmail_id': '15fc9e212260'},
+            {'title': 'Scarsdale Raider Football: Game 6 at Yonkers Brave (Away)',
+             'date': '2026-10-17', 'child': 'Jay', 'gmail_id': '15fc9e212260'},
+            {'title': 'Team snack sign-up',
+             'date': None, 'child': 'Jay', 'gmail_id': 'snack-01'},
+        ],
+        'action_items': [],
+    }
+
+
+@pytest.fixture
+def flag_on(monkeypatch):
+    monkeypatch.setenv('MISSING_DATES_W0', '1')
+
+
+@pytest.fixture
+def flag_off(monkeypatch):
+    monkeypatch.delenv('MISSING_DATES_W0', raising=False)
+
+
+def _recover(parsed, emails=None, today=TODAY):
+    return md.recover_missing_dates(
+        parsed, emails or (SCHEDULE_EMAIL, IMAGING_EMAIL, NO_DATE_EMAIL),
+        today_iso=today, is_store_floor=oneshot_digest._is_store_floor)
+
+
+def test_flag_off_is_byte_identical(flag_off):
+    parsed = _parsed()
+    before = [dict(r) for r in parsed['events']]
+    _recover(parsed)
+    assert [r.get('date') for r in parsed['events']] == [
+        r.get('date') for r in before]
+    assert not any(r.get('_missing_date_filled') for r in parsed['events'])
+
+
+def test_game_1_gains_the_date_in_the_schedule(flag_on):
+    parsed = _parsed()
+    _recover(parsed)
+    row = parsed['events'][0]
+    assert str(row.get('date') or '').startswith('2026-09-05')
+    assert row['_missing_date_filled'] == '2026-09-05'
+
+
+def test_week_2_and_game_6_keep_the_dates_they_already_had(flag_on):
+    parsed = _parsed()
+    _recover(parsed)
+    assert str(parsed['events'][2]['date']).startswith('2026-09-19')
+    assert str(parsed['events'][3]['date']).startswith('2026-10-17')
+    assert not parsed['events'][2].get('_missing_date_filled')
+    assert not parsed['events'][3].get('_missing_date_filled')
+
+
+def test_week_2_fills_if_it_also_arrived_undated(flag_on):
+    parsed = _parsed()
+    parsed['events'][2]['date'] = None
+    _recover(parsed)
+    assert str(parsed['events'][2].get('date') or '').startswith('2026-09-19')
+
+
+def test_imaging_gains_thursday_and_keeps_the_clock(flag_on):
+    parsed = _parsed()
+    _recover(parsed)
+    row = parsed['events'][1]
+    assert str(row.get('date') or '').startswith('2026-09-03')
+    assert '10:45' in (row.get('date') or '') + ' ' + (row.get('time') or '')
+
+
+def test_a_row_with_no_date_in_its_mail_stays_undated(flag_on):
+    parsed = _parsed()
+    _recover(parsed)
+    assert not parsed['events'][4].get('date')
+    assert not parsed['events'][4].get('_missing_date_filled')
+
+
+def test_a_roundup_cannot_fill_a_date(flag_on):
+    from test_roundup_source import ROUNDUP_EMAIL
+    parsed = {'events': [{
+        'title': 'Ramapo Country Day Camp: Theme Day',
+        'date': None, 'child': 'Lucie',
+        'gmail_id': ROUNDUP_EMAIL['gmail_id'],
+    }], 'action_items': []}
+    body = ROUNDUP_EMAIL['body'] + (
+        '\n    * **Ramapo:** Lucie has Theme Day today\n')
+    em = dict(ROUNDUP_EMAIL, body=body)
+    _recover(parsed, emails=(em,), today='2026-08-27')
+    assert not parsed['events'][0].get('date')
+
+
+def test_store_floor_rows_are_left_alone(flag_on):
+    parsed = _parsed()
+    parsed['events'][0]['_from_store'] = True
+    _recover(parsed)
+    assert not parsed['events'][0].get('date')
+
+
+def test_sibling_games_do_not_steal_each_others_dates(flag_on):
+    """Force vs Brave share Yonkers; each line must keep its own Saturday."""
+    parsed = {
+        'events': [
+            {'title': 'Scarsdale Raider Football: Game 1 vs. Yonkers Force (Home)',
+             'date': None, 'gmail_id': '15fc9e212260'},
+            {'title': 'Scarsdale Raider Football: Game 6 at Yonkers Brave (Away)',
+             'date': None, 'gmail_id': '15fc9e212260'},
+        ],
+        'action_items': [],
+    }
+    _recover(parsed, emails=(SCHEDULE_EMAIL,))
+    assert str(parsed['events'][0].get('date') or '').startswith('2026-09-05')
+    assert str(parsed['events'][1].get('date') or '').startswith('2026-10-17')
+
+
+def test_relative_from_stale_mail_is_not_resolved(flag_on):
+    """'this Saturday' in a July email is how a wrong Saturday is born."""
+    em = {
+        'gmail_id': 'old-sat',
+        'sender': 'coach@x.org',
+        'subject': 'scrimmage',
+        'date': '2026-07-12',
+        'body': 'Preseason scrimmage is this Saturday at the rec field.',
+    }
+    parsed = {'events': [{
+        'title': 'Scarsdale Rec: Tackle Football Preseason Scrimmage',
+        'date': None, 'gmail_id': 'old-sat',
+    }], 'action_items': []}
+    _recover(parsed, emails=(em,), today='2026-08-27')
+    assert not parsed['events'][0].get('date')
+
+
+def test_relative_from_recent_mail_fills(flag_on):
+    em = {
+        'gmail_id': 'recent-sat',
+        'sender': 'coach@x.org',
+        'subject': 'scrimmage this Saturday',
+        'date': '2026-08-26',
+        'body': 'Jay\'s tackle football preseason scrimmage is this Saturday '
+                'at the rec field.',
+    }
+    parsed = {'events': [{
+        'title': 'Scarsdale Rec: Tackle Football Preseason Scrimmage',
+        'date': None, 'gmail_id': 'recent-sat',
+    }], 'action_items': []}
+    _recover(parsed, emails=(em,), today='2026-08-27')
+    # Wed Aug 26 -> this Saturday = Aug 29
+    assert str(parsed['events'][0].get('date') or '').startswith('2026-08-29')
+
+
+def test_flag_is_registered():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), 'web_server.py'), encoding='utf-8').read()
+    assert "('MISSING_DATES_W0', 'bool', None)" in src

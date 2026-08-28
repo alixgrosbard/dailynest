@@ -280,6 +280,22 @@ def guard_enabled():
     return raw.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def never_evidence_enabled():
+    """ROUNDUP_NEVER_EVIDENCE (default OFF, chained to
+    ROUNDUP_NOT_A_SOURCE). A machine-written round-up is never primary
+    evidence — not "unless it names the thing." The 2026-08-27 Theme
+    Day was a confident named claim; the old unnamed-only undate let
+    it through. ON: a round-up-only row also loses its kid pill
+    (blank, never guess). A parent forwarding one to save@ is still
+    exempt (`is_submitted_by_parent`). OFF with the parent ON is the
+    2026-08-26 ship, byte-identical. SUNSET: retire into the parent
+    (make the named class and the blank-kid the only path) once ON
+    two clean weeks with no real dated row losing its date, or keep
+    as a never-strip-named kill switch."""
+    raw = (os.environ.get('ROUNDUP_NEVER_EVIDENCE') or '')
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _text_of(email):
     """Everything the shape test may read: subject, body, and the raw
     HTML when we kept it (the anchor message's plain-text part is a
@@ -559,9 +575,19 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
             })
 
     candidates = len(cands)
-    eligible = [c for c in cands if not c['named']]
-    unnamed_total = len(eligible)
-    named_kept = candidates - unnamed_total
+    unnamed = [c for c in cands if not c['named']]
+    named = [c for c in cands if c['named']]
+    unnamed_total = len(unnamed)
+    # Founder 2026-08-26: named claims KEEP their date on the parent
+    # flag alone. ROUNDUP_NEVER_EVIDENCE is the 2026-08-28 reversal of
+    # that carve-out — a named Theme Day from a round-up is exactly
+    # the live miss.
+    if never_evidence_enabled():
+        eligible = list(cands)
+        named_kept = 0
+    else:
+        eligible = list(unnamed)
+        named_kept = len(named)
 
     # Pass 2: the eligible class, each one asked of the WHOLE mailbox —
     # Trash and Spam included, no date bound, none of the scanner's
@@ -610,18 +636,30 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
                               '(%s): %r (%s)'
                               % (how, c['title'][:60], c['date']))
                     continue
+                reason = (
+                    "this date comes from another app's daily "
+                    'round-up of your mail, which never mentions '
+                    'this, and no email anywhere states it'
+                )
+                if never_evidence_enabled():
+                    reason = (
+                        "this comes only from another app's daily "
+                        'round-up of your mail, which is not a '
+                        'source of record'
+                    )
                 out.append({
                     'kind': c['kind'],
                     'idx': c['idx'],
                     'title': c['title'],
-                    'cls': 'roundup_source_not_evidence',
+                    'cls': ('roundup_never_evidence'
+                            if never_evidence_enabled()
+                            else 'roundup_source_not_evidence'),
                     'action': 'undate',
                     'severity': 'fixable',
-                    'reason': ("this date comes from another app's daily "
-                               'round-up of your mail, which never mentions '
-                               'this, and no email anywhere states it'),
+                    'reason': reason,
                     'keep': None,
-                    'source_named_row': False,
+                    'source_named_row': bool(c['named']),
+                    'blank_child': bool(never_evidence_enabled()),
                 })
 
     # `unnamed_in_source` is the read that decides how far this goes.

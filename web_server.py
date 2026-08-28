@@ -43593,6 +43593,28 @@ _KNOWN_FLAGS = (
     #     wide. Revisit the named-but-unconfirmed class separately, on
     #     the shadow numbers, never by loosening this one.
     ('ROUNDUP_NOT_A_SOURCE', 'bool', None),
+    #   ROUNDUP_NEVER_EVIDENCE — a machine-written round-up is never
+    #     primary evidence (roundup_source.py, 2026-08-28). The parent
+    #     flag only undates a round-up that does NOT name the row, so a
+    #     confident named Theme Day (Alix, 2026-08-27, Google Labs CC)
+    #     kept its date and led the subject. ON (chained): named claims
+    #     undate too, and the kid pill blanks — keep the row. A parent
+    #     forwarding one to save@ stays exempt. Default OFF with the
+    #     parent ON is the 2026-08-26 ship, byte-identical. SUNSET:
+    #     fold into the parent once ON two clean weeks with no real
+    #     dated row losing its date.
+    ('ROUNDUP_NEVER_EVIDENCE', 'bool', 'ROUNDUP_NOT_A_SOURCE'),
+    #   MISSING_DATES_W0 — near-term events arriving with no date when
+    #     the source mail has one (missing_dates.py, 2026-08-28). Mark
+    #     Anfang's 2026-08-27 letter (Resend HTML): Game 1 vs Yonkers
+    #     Force and East River imaging rendered Ongoing, while the same
+    #     team's Week 2 (Sep 19) and Game 6 (Oct 17) were dated. Fills
+    #     only when the cited mail states exactly one date next to this
+    #     row's own words. Never invents. Never reads a round-up.
+    #     Default OFF is byte-identical (shadow logs would_fill).
+    #     SUNSET: retire once ON two clean weeks with near-term undated
+    #     rows down and no wrong filled date.
+    ('MISSING_DATES_W0', 'bool', None),
     #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
     #     The writer's vendor is never the checker's: a model that grades
     #     its own letter hid real kid rows. Grok writes; ChatGPT reads it

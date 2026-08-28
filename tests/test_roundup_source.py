@@ -701,6 +701,9 @@ def test_flag_is_registered_for_admin_flags():
             os.path.abspath(__file__))), 'web_server.py'),
         encoding='utf-8').read()
     assert "('ROUNDUP_NOT_A_SOURCE', 'bool', None)" in src
+    assert ("('ROUNDUP_NEVER_EVIDENCE', 'bool', "
+            "'ROUNDUP_NOT_A_SOURCE')") in src
+    assert "('MISSING_DATES_W0', 'bool', None)" in src
 
 
 # ------------------------------------- the payoff, in rendered HTML bytes

@@ -2401,6 +2401,13 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         parsed = recover_published_school_days(parsed, children, today_iso)
         parsed = apply_shared_school_family_floor(parsed, children)
         parsed = attach_source_from_emails(parsed, emails)
+        try:
+            from missing_dates import recover_missing_dates as _recover_dates
+            parsed = _recover_dates(
+                parsed, emails, today_iso=today_iso,
+                is_store_floor=_is_store_floor)
+        except Exception as _md_e:
+            print(f'[missing-dates] skipped (non-fatal): {_md_e}')
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
         if variant_override:
@@ -5100,6 +5107,10 @@ def apply_check_actions(parsed, flags):
                 if row.get(key):
                     row[key] = None
             row['_check_undated'] = flag.get('reason') or 'date not supported'
+            if flag.get('blank_child'):
+                row['child'] = ''
+                row['_check_relabelled'] = (
+                    flag.get('reason') or 'round-up is not evidence')
         elif action == 'fold':
             # Extra stored copies of the same appointment may fold.
             # Hide still skips store-floor so a unique saved to-do
@@ -6820,6 +6831,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
               f'uid={user_id} as_of={today_iso}')
         parsed = attach_source_from_emails(parsed, emails)
         parsed = attach_source_from_store(parsed, open_events, open_actions)
+        try:
+            from missing_dates import recover_missing_dates as _recover_dates
+            parsed = _recover_dates(
+                parsed, emails, today_iso=today_iso,
+                is_store_floor=_is_store_floor)
+        except Exception as _md_e:
+            print(f'[missing-dates] skipped (non-fatal): {_md_e}')
 
         hide_flags = []
         check_client = None
@@ -7960,6 +7978,13 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
     parsed = recover_rsvp_asks(parsed, emails, children)
     parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(parsed, emails)
+    try:
+        from missing_dates import recover_missing_dates as _recover_dates
+        parsed = _recover_dates(
+            parsed, emails, today_iso=today_iso,
+            is_store_floor=_is_store_floor)
+    except Exception as _md_e:
+        print(f'[missing-dates] skipped (non-fatal): {_md_e}')
     return parsed
 
 
