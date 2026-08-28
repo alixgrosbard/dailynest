@@ -43577,6 +43577,25 @@ _KNOWN_FLAGS = (
     #     opening-letter reports arriving for both letters, delete the
     #     count knob and make 2 unconditional. Keep the model override.
     ('FIRST_LETTERS_DEEP_COUNT', 'enum', None),
+    #   DEEP_REVIEW_ALL_DIGESTS — kill switch, unset = ON. Founder
+    #     directive 2026-08-27: "every new digest must get a careful
+    #     review and fix", after the opening-letters fix was scoped to a
+    #     family's first two letters. The careful read already runs
+    #     INLINE and BEFORE the letter is saved or sent, so this needs
+    #     no waiting room and no human in the loop — the gate limiting
+    #     it to opening letters was the only thing in the way.
+    #     Opening letters keep their founder report (clean ones too);
+    #     every other letter is read and fixed but only logged, because
+    #     ~60 identical "clean" notes a morning would bury the one that
+    #     is not. Real per-letter cost: one extra model call per family
+    #     per morning on top of the ordinary check — the trade the
+    #     directive makes deliberately. Set to `0` to fall back to
+    #     opening letters only. Fail-open and it never holds a send.
+    #     SUNSET: retire once this has run two clean weeks and the
+    #     careful read is simply what every letter gets; then fold it
+    #     into the send path and delete the switch, keeping it only as
+    #     the lever for a cost emergency.
+    ('DEEP_REVIEW_ALL_DIGESTS', 'killsw', None),
     #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
     #     found (letter_repair.py, 2026-08-26), so a bad row does not
     #     persist into the next letter. Recoverable hides only: a
