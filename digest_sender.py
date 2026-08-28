@@ -20281,10 +20281,16 @@ class DigestSender:
             return {w for w in words
                     if len(w) > 1 and w not in _GENERIC and not _ord.match(w)}
         t_distinct, p_distinct = _distinct(today_all), _distinct(past_all)
-        _shared_school = (t_distinct & p_distinct) & _school_stop
-        t_distinct -= _shared_school
-        p_distinct -= _shared_school
-        if t_distinct and p_distinct and not (t_distinct & p_distinct):
+        # Shared campus token is not identity for the HOST check (Celina vs
+        # Russell at Riverside) and is identity for TWO-SCHOOL checks
+        # (Riverside vs Dalton). It must not feed the long-qualifier or
+        # series-opener guards — those count how many distinctive words
+        # the two titles share, and the school name would steal a slot.
+        t_host, p_host = set(t_distinct), set(p_distinct)
+        _shared_school = (t_host & p_host) & _school_stop
+        t_host -= _shared_school
+        p_host -= _shared_school
+        if t_host and p_host and not (t_host & p_host):
             return False
         # Yesterday's "first day" / "week begins" is not today's session
         # of the same camp. Alix 2026-08-25: Future Stars Basketball Camp
