@@ -175,12 +175,38 @@ matcher errs toward reporting a difference rather than asserting a match,
 which is the safe direction, and this is the first evidence of how much
 that costs: about one row in sixteen.
 
+## How the three mornings happen
+
+Once the flag is on, they run themselves. `daily_tick` rides the watchdog
+sweep, which already fires every few minutes from two independent
+processes, and takes one turn per family per day. Three gates: the flag,
+the clock, and whether today is already done.
+
+**The clock gate is not optional.** A run spends a model call and a Gmail
+fetch on the single gunicorn worker — the exact shape of job that took the
+site down during the 7am ET wave on 2026-08-26. It reuses
+`digest_qa.quiet_window_state` (02:00–08:00 UTC) rather than keeping a
+second clock.
+
+A consequence worth stating plainly: at 02:30 UTC her 11:00 letter does not
+exist yet, so the comparison reads the most recent delivered letter,
+usually yesterday morning's, and the report names which morning it read.
+Comparing against yesterday's is honest; reporting "no letter" would not
+be.
+
 ## Exit criterion, and where it stands
 
-Three consecutive days without crashing, every diff explainable. Proven
-offline end-to-end (seed day, a quiet day, a change day) with the real
-2.0 renderer and `letter_grader` reading the result back. The three real
-mornings on Alix's account run once the flag is flipped.
+Three consecutive days without crashing, every diff explainable.
+
+Proven offline end-to-end — a seed day, a quiet day and a change day —
+against the real 2.0 renderer, with `letter_grader` reading the rendered
+letter back. 60 tests, most of them refusals.
+
+**Not yet done: the three real mornings.** They need the code merged, one
+batched deploy in a quiet window, and `LETTER_LEDGER_SHADOW_ENABLED=1`.
+Nothing else — the daily tick above then takes one turn a morning and
+writes an HTML letter and a JSON report per day to
+`/admin/letter-ledger`.
 
 ## Sunset
 

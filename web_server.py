@@ -496,6 +496,20 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] recovery pass error (non-fatal): {e}")
             out['recovery'] = {'error': str(e)}
+
+        # Letter-ledger shadow (W3, 2026-08-28). One disk-only run per
+        # consenting family per day, and only inside the 02:00-08:00 UTC
+        # quiet band -- it spends a model call and a Gmail fetch on the
+        # one gunicorn worker, which is the shape of job that took the
+        # site down during the 7am wave on 2026-08-26. Default OFF, Alix
+        # only, sends nothing, writes no customer table. Its own
+        # try/except so it can never block the sweep.
+        try:
+            import letter_ledger_engine as _lle
+            out['letter_ledger'] = _lle.daily_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] letter-ledger tick error (non-fatal): {e}")
+            out['letter_ledger'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")

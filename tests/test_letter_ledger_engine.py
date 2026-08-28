@@ -14,6 +14,7 @@ If either ever folds, the engine is wrong.
 
 import json
 import os
+from datetime import datetime
 
 import pytest
 
@@ -791,3 +792,82 @@ def test_the_delivered_letter_really_does_carry_row_ids():
     rows = e.rows_from_shipped(html)
     assert rows[0]['item_id'] == '2384eb44-7643-459e-ba54-4f365f2bd8c2'
     assert rows[0]['item_kind'] == 'event'
+
+
+# ---------------------------------------------------------------------------
+# The daily tick. Once a day, in the quiet band, or not at all.
+# ---------------------------------------------------------------------------
+
+class _FakeDB:
+    def get_user_by_email(self, email):
+        return {'id': 'u1', 'email': email}
+
+
+def test_the_tick_does_nothing_while_the_flag_is_off(monkeypatch):
+    monkeypatch.delenv('LETTER_LEDGER_SHADOW_ENABLED', raising=False)
+    out = e.daily_tick(_FakeDB())
+    assert out['ran'] == [] and out['skipped'] == 'flag off'
+
+
+def test_the_tick_refuses_to_run_during_a_send_window(monkeypatch):
+    """It spends a model call and a Gmail fetch on the one web worker.
+    That is the shape of job that took the site down during the 7am wave
+    on 2026-08-26, so the clock gate is not optional."""
+    spawned = []
+    monkeypatch.setattr(e, 'spawn_shadow_day',
+                        lambda *a, **kw: spawned.append(a))
+    out = e.daily_tick(_FakeDB(), now_utc=datetime(2026, 9, 3, 11, 30))
+    assert spawned == []
+    assert 'send window' in out['skipped']
+
+
+def test_the_tick_runs_once_in_the_quiet_band(monkeypatch, tmp_path):
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    spawned = []
+    monkeypatch.setattr(e, 'spawn_shadow_day',
+                        lambda uid, em, day=None: spawned.append((em, day)))
+    out = e.daily_tick(_FakeDB(), now_utc=datetime(2026, 9, 3, 2, 30))
+    assert out['ran'] == ['alixgrosbard@gmail.com']
+    assert spawned == [('alixgrosbard@gmail.com', '2026-09-03')]
+
+
+def test_the_tick_does_not_run_a_second_time_the_same_day(monkeypatch, tmp_path):
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    state = e.blank_state('alixgrosbard@gmail.com')
+    state['history'] = [{'day': '2026-09-03', 'mode': 'ops'}]
+    e.save_state(state, 'alixgrosbard@gmail.com')
+    spawned = []
+    monkeypatch.setattr(e, 'spawn_shadow_day',
+                        lambda *a, **kw: spawned.append(a))
+    out = e.daily_tick(_FakeDB(), now_utc=datetime(2026, 9, 3, 2, 30))
+    assert spawned == [] and out['ran'] == []
+
+
+def test_a_missing_letter_walks_back_a_few_days_rather_than_reporting_none():
+    """The tick fires around 02:30 UTC and her letter goes out near 11:00,
+    so today's does not exist yet. Reading yesterday's is honest;
+    reporting 'no letter' would not be."""
+    seen = []
+
+    class DB:
+        pass
+
+    import resend_grader as rg
+
+    def rows(db, uid, start, end):
+        seen.append(start)
+        return ([{'resend_message_id': 'm1', 'digest_content': '<html/>'}]
+                if start == '2026-09-02' else [])
+
+    orig_rows = rg._digest_rows_in_window
+    orig_fetch = rg._fetch_delivered_html
+    rg._digest_rows_in_window = rows
+    rg._fetch_delivered_html = lambda mid, stored, **kw: ('<html/>', 'resend')
+    try:
+        html, source = e.shipped_letter_html(DB(), 'u1', '2026-09-03')
+    finally:
+        rg._digest_rows_in_window = orig_rows
+        rg._fetch_delivered_html = orig_fetch
+    assert html == '<html/>'
+    assert source == 'resend (2026-09-02)'      # says which morning it read
+    assert seen == ['2026-09-03', '2026-09-02']

@@ -1115,25 +1115,87 @@ def list_artifacts(limit=60):
 # One shadow day
 # ---------------------------------------------------------------------------
 
-def shipped_letter_html(db, user_id, day):
-    """The letter that actually went out that day, from Resend.
+def shipped_letter_html(db, user_id, day, lookback_days=3):
+    """The most recent letter that actually went out, on or before `day`.
 
     Resend HTML is what Gmail showed her. The stored copy is the honest
     fallback -- the same render captured at send time -- and 'missing' is
     reported as missing rather than as an empty letter, because a day we
     could not read is not a day with nothing in it.
+
+    It walks BACKWARDS from `day` because of when this runs. The shadow
+    fires in the 02:00-08:00 UTC quiet band -- the only hours where a
+    per-family model call cannot land on top of a send -- and her letter
+    goes out around 11:00, so at 02:30 today's letter does not exist yet.
+    Comparing against yesterday morning's is the honest option; pretending
+    there was no letter would be the dishonest one. The day actually used
+    comes back with the HTML so the report can say which morning it read.
     """
     try:
         import resend_grader as rg
-        rows = rg._digest_rows_in_window(
-            db, user_id, _day(day), rg._shift_days(_day(day), 1))
-        if not rows:
-            return '', 'no_send'
-        row = rows[-1]
-        return rg._fetch_delivered_html(
-            row.get('resend_message_id'), row.get('digest_content'))
+        for back in range(int(lookback_days) + 1):
+            probe = rg._shift_days(_day(day), -back)
+            rows = rg._digest_rows_in_window(
+                db, user_id, probe, rg._shift_days(probe, 1))
+            if not rows:
+                continue
+            row = rows[-1]
+            html, source = rg._fetch_delivered_html(
+                row.get('resend_message_id'), row.get('digest_content'))
+            if html:
+                return html, f'{source} ({probe})'
+        return '', f'no letter found in the {lookback_days + 1} days to {day}'
     except Exception as e:
         return '', f'unreadable: {type(e).__name__}'
+
+
+def already_ran(state, day):
+    """Did this ledger already take its one turn today?"""
+    return any(str((h or {}).get('day')) == _day(day)
+               for h in (state.get('history') or []))
+
+
+def daily_tick(db, now_utc=None):
+    """One shadow day per family per day, in the quiet band. Never raises.
+
+    Called from the watchdog sweep, which already ticks every few minutes
+    from two independent processes -- so this has to be cheap and idempotent
+    rather than scheduled. Three gates, in the order that makes a log line
+    useful: the flag, the clock, then whether today is already done.
+
+    THE CLOCK GATE IS NOT OPTIONAL. This spends a model call and a Gmail
+    fetch per family on the one gunicorn worker, which is exactly the shape
+    of job that took the site down on the morning of 2026-08-26 by running
+    during the 7am ET wave. `digest_qa.quiet_window_state` is reused rather
+    than reimplemented so there is one clock, not two.
+    """
+    out = {'ran': [], 'skipped': ''}
+    try:
+        if not shadow_enabled():
+            out['skipped'] = 'flag off'
+            return out
+        from datetime import datetime as _dt
+        import digest_qa
+        allowed, why = digest_qa.quiet_window_state(now_utc or _dt.utcnow())
+        if not allowed:
+            out['skipped'] = why
+            return out
+        day = _day((now_utc or _dt.utcnow()).strftime('%Y-%m-%d'))
+        for email in sorted(shadow_scope()):
+            try:
+                if already_ran(load_state(email), day):
+                    continue
+                user = db.get_user_by_email(email)
+                if not user:
+                    continue
+                spawn_shadow_day(user['id'], email, day=day)
+                out['ran'].append(email)
+            except Exception as e:
+                print(f'[letter-ledger] tick failed for {email}: {e}')
+        return out
+    except Exception as e:
+        out['skipped'] = f'{type(e).__name__}: {e}'
+        return out
 
 
 def run_shadow_day(db, user_id, user_email, day=None, emails=None,
@@ -1211,6 +1273,8 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
 
         if shipped_html is None:
             shipped_html, source = shipped_letter_html(db, user_id, day)
+            # Ran overnight, so the letter it read is usually yesterday's.
+            # Say which one rather than implying it graded today's.
         else:
             source = 'injected'
         report['shipped_source'] = source
