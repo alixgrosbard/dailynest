@@ -1058,17 +1058,13 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
                 continue
             shown = _item_title(row)
             kid = _item_child(row) or miss_child or ''
-            copied = {
+            actions.append({
                 'task': shown,
                 'deadline': _item_date(row) or None,
                 'child': kid,
                 '_conserved': True,
                 '_store_title': shown,
-            }
-            store_id = oneshot_digest._store_id_from_open(row, 'action')
-            if store_id:
-                copied['_store_id'] = store_id
-            actions.append(copied)
+            })
             existing_a.append(shown)
             existing_a_kids.append(kid)
             conserved.append({'kind': 'action', 'title': shown})
@@ -1087,7 +1083,7 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
         if _family_pill_without_named_kid(row):
             continue
         shown = _item_title(row)
-        seeded = {
+        coming.append({
             'title': shown,
             'date': _item_date(row) or None,
             'start_time': _item_date(row) or None,
@@ -1095,11 +1091,7 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
             'child_name': _item_child(row) or '',
             '_from_store': True,
             '_store_title': shown,
-        }
-        store_id = oneshot_digest._store_id_from_open(row, 'event')
-        if store_id:
-            seeded['_store_id'] = store_id
-        coming.append(seeded)
+        })
         existing_e.append(shown)
         existing_e_kids.append(_item_child(row) or miss_child or '')
         conserved.append({'kind': 'event', 'title': shown})
@@ -1128,7 +1120,6 @@ def _pipeline_from_open_store(open_events, open_actions):
             'title': title,
             'date': (ev.get('start_time') or ev.get('date') or '')[:10] or None,
             'child': ev.get('child_name') or ev.get('child') or '',
-            'event_id': (ev.get('event_id') or ev.get('_store_id') or '').strip(),
         })
     actions = []
     for act in open_actions or []:
@@ -1139,7 +1130,6 @@ def _pipeline_from_open_store(open_events, open_actions):
             'task': task,
             'deadline': (act.get('deadline') or '')[:10] or None,
             'child': act.get('child_name') or act.get('child') or '',
-            'item_id': (act.get('item_id') or act.get('_store_id') or '').strip(),
         })
     return {'events': events, 'action_items': actions}
 
