@@ -15114,6 +15114,24 @@ class DigestSender:
                     except Exception as _echo_e:
                         print(f"[row-title-echo] folded line kept "
                               f"(non-fatal): {_echo_e}")
+                # A fold can keep an email AND its later correction, which
+                # ships two different clock times for one event stacked under
+                # one heading — a parent cannot tell when to collect their
+                # kid. Keep the survivor's line (the most informative text,
+                # already chosen upstream) and drop the contradicting twin;
+                # the full email is still one tap away on "See email".
+                try:
+                    from description_hygiene import contradicts_on_time as _cot
+                    _conflict = next(
+                        (k for k in _fl_clean if _cot(_t, k)), None)
+                except Exception as _cot_e:
+                    _conflict = None
+                    print(f"[time-conflict] folded line kept "
+                          f"(non-fatal): {_cot_e}")
+                if _conflict is not None:
+                    print(f"[time-conflict] dropped folded line {_t[:70]!r} "
+                          f"— contradicts {_conflict[:70]!r} on {title[:50]!r}")
+                    continue
                 _seen_fl.add(_t.lower())
                 _fl_clean.append(_t)
             if _echo_dropped:
@@ -15204,8 +15222,19 @@ class DigestSender:
                 _why_plain = _unescape_entities(
                     re.sub(r'\s+', ' ', _why_plain)).strip()
                 if _why_plain:
+                    from description_hygiene import (
+                        contradicts_on_time as _cot_x)
                     _deduped = []
                     for _ln in _fl_clean:
+                        # Same fold, across fields: the why-subtitle carries
+                        # one clock time and a folded line the corrected one.
+                        # The why-subtitle is the row's primary description,
+                        # so it wins and the contradicting line goes.
+                        if _cot_x(_ln, _why_plain):
+                            print(f"[time-conflict] dropped folded line "
+                                  f"{_ln[:70]!r} — contradicts the why-line "
+                                  f"on {title[:50]!r}")
+                            continue
                         _new = suppress_sentences_present_in(_ln, [_why_plain])
                         if (_new or '').strip():
                             _deduped.append(_new)

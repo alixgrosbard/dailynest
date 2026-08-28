@@ -23,7 +23,8 @@ def _clear_cutover_flags(monkeypatch):
     for name in (
             'ONESHOT_DIGEST_ENABLED', 'ONESHOT_FLEET_ENABLED',
             'ONESHOT_NEW_SIGNUPS_ENABLED', 'ONESHOT_CUTOVER_WAVES_ENABLED',
-            'ONESHOT_DIGEST_ACCOUNTS', 'ONESHOT_CUTOVER_WAVE_SIZE'):
+            'ONESHOT_DIGEST_ACCOUNTS', 'ONESHOT_CUTOVER_WAVE_SIZE',
+            'CUTOVER_REPAIR_VISIBLE_COVERAGE', 'GRADER_HIDDEN_NOT_COVERED'):
         monkeypatch.delenv(name, raising=False)
 
 

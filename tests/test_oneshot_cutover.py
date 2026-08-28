@@ -62,6 +62,8 @@ def _clear_oneshot_flags(monkeypatch):
     monkeypatch.delenv('ONESHOT_FLEET_ENABLED', raising=False)
     monkeypatch.delenv('ONESHOT_NEW_SIGNUPS_ENABLED', raising=False)
     monkeypatch.delenv('ONESHOT_CUTOVER_WAVES_ENABLED', raising=False)
+    monkeypatch.delenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', raising=False)
+    monkeypatch.delenv('GRADER_HIDDEN_NOT_COVERED', raising=False)
     monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
 
 
@@ -147,6 +149,8 @@ def test_flags_registered_in_known_flags():
     assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None)" in src
+    assert "('GRADER_HIDDEN_NOT_COVERED', 'bool', 'CUTOVER_REPAIR_VISIBLE_COVERAGE')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
     assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
     assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src
