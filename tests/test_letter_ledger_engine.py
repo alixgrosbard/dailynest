@@ -1016,3 +1016,17 @@ def test_an_unwritable_disk_refuses_the_run_rather_than_doubling_it(
         monkeypatch):
     monkeypatch.setattr(e, 'ledger_dir', lambda: '/proc/nope/nowhere')
     assert not e.claim_day('alixgrosbard@gmail.com', '2026-09-03')
+
+
+def test_a_run_that_died_before_asking_anything_hands_the_day_back(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    assert e.claim_day('alixgrosbard@gmail.com', DAY)
+    assert not e.claim_day('alixgrosbard@gmail.com', DAY)
+    assert e.release_day('alixgrosbard@gmail.com', DAY)
+    assert e.claim_day('alixgrosbard@gmail.com', DAY)
+
+
+def test_releasing_a_day_nobody_claimed_is_harmless(monkeypatch, tmp_path):
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    assert not e.release_day('alixgrosbard@gmail.com', DAY)

@@ -1221,6 +1221,24 @@ def claim_day(email, day):
     return True
 
 
+def release_day(email, day):
+    """Give today's turn back, but only where retrying is free.
+
+    Called when a run died before it chose a mode -- i.e. before any
+    model call and before any state was written. Retrying from there
+    costs nothing and cannot double anything, and losing a whole morning
+    of a three-morning proof to one transient Gmail error would be a
+    silly way to spend a day. A run that got as far as a mode keeps its
+    claim.
+    """
+    try:
+        os.remove(os.path.join(ledger_dir(), 'claims',
+                               f'{_local(email)}_{_day(day)}'))
+        return True
+    except OSError:
+        return False
+
+
 def daily_tick(db, now_utc=None):
     """One shadow day per family per day, in the quiet band. Never raises.
 
@@ -1415,11 +1433,17 @@ def spawn_shadow_day(user_id, user_email, day=None):
     import threading
 
     def _run():
+        report = {}
         try:
             from database import Database
-            run_shadow_day(Database(), user_id, user_email, day=day)
+            report = run_shadow_day(Database(), user_id, user_email, day=day)
         except Exception as e:
             print(f'[letter-ledger] thread failed for {user_email}: {e}')
+        # Died before it chose a mode -> nothing was asked and nothing was
+        # written, so hand the day back rather than burning a morning of
+        # the proof on one transient Gmail error.
+        if day and not (report or {}).get('mode'):
+            release_day(user_email, day)
 
     t = threading.Thread(target=_run, name=f'letter-ledger-{user_email}',
                          daemon=True)
