@@ -43545,6 +43545,23 @@ _KNOWN_FLAGS = (
     #     wide. Revisit the named-but-unconfirmed class separately, on
     #     the shadow numbers, never by loosening this one.
     ('ROUNDUP_NOT_A_SOURCE', 'bool', None),
+    #   ROUNDUP_NEVER_EVIDENCE — a machine-written round-up is never
+    #     primary evidence for anything, even when it names the thing
+    #     (roundup_source.py, 2026-08-28). The 2026-08-27 Theme Day was
+    #     a confident named claim from Google Labs CC; ROUNDUP_NOT_A_SOURCE
+    #     only undates when the round-up does NOT name the row, so that
+    #     class shipped. ON: a round-up-only row loses its DATE and its
+    #     KID (undate + relabel), keeps the row, and still only after
+    #     the whole-mailbox corroboration search comes back empty. A
+    #     parent forwarding one to save@ / SMS stays exempt — that is
+    #     the channel she chose. CHAINED to ROUNDUP_NOT_A_SOURCE: ON
+    #     while the parent is off is a no-op. Default OFF is
+    #     byte-identical to today's named-kept behaviour. SUNSET:
+    #     retire (make the named class undate+relabel unconditional,
+    #     delete this flag) once ON two clean weeks with no real dated
+    #     row losing its date because the round-up named it. Then the
+    #     unnamed-only split on the parent flag dies with it.
+    ('ROUNDUP_NEVER_EVIDENCE', 'bool', 'ROUNDUP_NOT_A_SOURCE'),
     #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
     #     The writer's vendor is never the checker's: a model that grades
     #     its own letter hid real kid rows. Grok writes; ChatGPT reads it

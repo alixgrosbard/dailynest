@@ -131,6 +131,30 @@ ROUNDUP_EMAIL_2 = dict(
     subject='\U0001f48c Your Day Ahead 08/26/2026')
 
 
+# The 2026-08-27 Theme Day class. I could not find a "Your Day Ahead
+# 08/27/2026" message in Gmail (newest CC brief in the mailbox is
+# 08/25). The letter she got that morning (Gmail id 1a042e8df188bc68,
+# subject "Lucie has Theme Day today", 7:09am ET) led with
+# "Ramapo Country Day Camp: Theme Day" for Lucie. This fixture is the
+# real CC html2text shape already pinned above, plus the named Theme
+# Day line that class produces — a confident labelled claim, which is
+# exactly what ROUNDUP_NOT_A_SOURCE lets through.
+THEME_DAY_BODY = ROUNDUP_BODY.replace(
+    "  * Today \u2022 9:00 AM \u2022 **Future Stars Basketball Camp**",
+    "    * **Theme Day:** Lucie has Theme Day today at camp "
+    f"[\U0001f517 View email]({_BACKLINK})\n"
+    "  * Today \u2022 9:00 AM \u2022 **Future Stars Basketball Camp**",
+    1)
+
+THEME_DAY_EMAIL = dict(
+    ROUNDUP_EMAIL,
+    gmail_id='theme-day-cc-0827',
+    subject='\U0001f48c Your Day Ahead 08/27/2026',
+    date='2026-08-27',
+    body=THEME_DAY_BODY,
+)
+
+
 def _shipped_row():
     """The row as it rendered in her 8:16am letter."""
     return {
@@ -158,11 +182,20 @@ def _findings(parsed, emails=(ROUNDUP_EMAIL,), self_email=SELF,
 @pytest.fixture
 def guard_on(monkeypatch):
     monkeypatch.setenv('ROUNDUP_NOT_A_SOURCE', '1')
+    monkeypatch.delenv('ROUNDUP_NEVER_EVIDENCE', raising=False)
 
 
 @pytest.fixture
 def guard_off(monkeypatch):
     monkeypatch.delenv('ROUNDUP_NOT_A_SOURCE', raising=False)
+    monkeypatch.delenv('ROUNDUP_NEVER_EVIDENCE', raising=False)
+
+
+@pytest.fixture
+def never_on(monkeypatch):
+    """The 2026-08-27 Theme Day class: named claims lose date and kid."""
+    monkeypatch.setenv('ROUNDUP_NOT_A_SOURCE', '1')
+    monkeypatch.setenv('ROUNDUP_NEVER_EVIDENCE', '1')
 
 
 # ------------------------------------------------------ what the email is
@@ -264,9 +297,7 @@ def test_the_cheap_pre_gate_cannot_change_a_verdict():
                {'gmail_id': 'e', 'sender': 'a@b.com', 'subject': 'hi'},
                {'gmail_id': 'f', 'sender': SELF, 'subject': 'notes'}):
         s = rs.roundup_signals(em, SELF)
-        machine = s['brief_subject'] or s['assistant_marker']
-        slow = bool((machine and (s['fanout'] or s['backlinks']))
-                    or (s['self_alias'] and s['fanout'] and s['backlinks']))
+        slow = rs._roundup_verdict(s)
         if rs.is_submitted_by_parent(em) or rs._is_primary_platform(
                 str(em.get('sender') or '')):
             continue
@@ -516,6 +547,27 @@ def test_a_school_newsletter_with_many_sections_is_not_a_roundup():
     assert rs.is_roundup(news, SELF) is False
 
 
+def test_a_school_daily_briefing_subject_is_not_a_roundup():
+    """The blocker Claude asked us to verify. A school subject that
+    happens to say 'Daily Briefing' plus weekday section labels would
+    have fired under (brief_subject AND fanout) with no assistant
+    marker and no inbox backlinks. That combo is no longer enough —
+    a school does not link you to your own mailbox."""
+    news = {
+        'gmail_id': 'brief-01',
+        'sender': 'newsletter@ecfs.org',
+        'subject': 'Daily Briefing 08/27/2026',
+        'body': 'Monday: Library day.\nTuesday: Gym shoes.\n'
+                'Wednesday: Early dismissal.\nLunch: New menu.\n'
+                'Reminders: Sign the form.\nSpecials: Art on Friday.\n'
+                'Homework: Reading log.\n',
+    }
+    s = rs.roundup_signals(news, SELF)
+    assert s['brief_subject'] and s['fanout'], news['subject']
+    assert not s['assistant_marker'] and not s['backlinks']
+    assert rs.is_roundup(news, SELF) is False
+
+
 def test_our_own_letter_is_not_treated_as_a_third_party_roundup():
     ours = dict(ROUNDUP_EMAIL, gmail_id='dn-01',
                 sender='digest@dailynest.io')
@@ -701,6 +753,7 @@ def test_flag_is_registered_for_admin_flags():
             os.path.abspath(__file__))), 'web_server.py'),
         encoding='utf-8').read()
     assert "('ROUNDUP_NOT_A_SOURCE', 'bool', None)" in src
+    assert "('ROUNDUP_NEVER_EVIDENCE', 'bool', 'ROUNDUP_NOT_A_SOURCE')" in src
 
 
 # ------------------------------------- the payoff, in rendered HTML bytes
@@ -755,3 +808,114 @@ def test_rendered_html_loses_the_friday_and_the_calendar_prefill(guard_on):
             'the calendar link must not prefill a date no email states'
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------- named claims are not evidence either
+
+def _theme_day_row():
+    """The row as it led her Thursday 2026-08-27 letter."""
+    return {
+        'title': 'Ramapo Country Day Camp: Theme Day',
+        'date': '2026-08-27',
+        'child': 'Lucie',
+        'gmail_id': 'theme-day-cc-0827',
+    }
+
+
+def test_the_theme_day_line_is_a_named_claim():
+    """The hole: 'theme' is distinctive, the round-up says Theme Day,
+    so source_names_row is True and ROUNDUP_NOT_A_SOURCE keeps the
+    date. Ramapo never has to appear."""
+    assert 'theme day' in THEME_DAY_BODY.lower()
+    assert 'ramapo' not in THEME_DAY_BODY.lower()
+    assert rs.source_names_row(
+        THEME_DAY_BODY, 'Ramapo Country Day Camp: Theme Day') is True
+    assert rs.is_roundup(THEME_DAY_EMAIL, SELF) is True
+
+
+def test_named_theme_day_keeps_its_date_on_the_old_flag(guard_on):
+    """Pin the live bug: parent flag on, stronger flag off, Lucie
+    still has Theme Day on Thursday."""
+    parsed = {'events': [_theme_day_row()], 'action_items': []}
+    assert _findings(parsed, emails=(THEME_DAY_EMAIL,)) == []
+    assert parsed['events'][0]['date'] == '2026-08-27'
+    assert parsed['events'][0]['child'] == 'Lucie'
+
+
+def test_named_theme_day_loses_date_and_kid(never_on):
+    """The payoff. Row stays. Thursday goes. Lucie pill goes."""
+    parsed = {'events': [_theme_day_row()], 'action_items': []}
+    out = _findings(parsed, emails=(THEME_DAY_EMAIL,))
+    actions = {f['action'] for f in out}
+    assert actions == {'undate', 'relabel'}
+    assert all(f['source_named_row'] is True for f in out)
+    oneshot_digest.apply_check_actions(parsed, out)
+    row = parsed['events'][0]
+    assert len(parsed['events']) == 1, 'the row must never be removed'
+    assert row['title'] == 'Ramapo Country Day Camp: Theme Day'
+    assert not row.get('date')
+    assert not row.get('child')
+    assert row.get('_check_undated')
+    assert row.get('_check_relabelled')
+
+
+def test_never_evidence_off_parent_on_is_the_old_named_keep(guard_on):
+    """OFF of the new flag is byte-identical to today's named-kept
+    class, including the gymnastics row already in this file."""
+    parsed = {'events': [_named_row()]}
+    assert _findings(parsed) == []
+    assert parsed['events'][0]['date'] == '2026-09-04'
+
+
+def test_never_evidence_without_parent_is_a_noop(monkeypatch):
+    """Chained in code: flipping only the child changes nothing."""
+    monkeypatch.delenv('ROUNDUP_NOT_A_SOURCE', raising=False)
+    monkeypatch.setenv('ROUNDUP_NEVER_EVIDENCE', '1')
+    assert rs.never_evidence_enabled() is False
+    parsed = {'events': [_theme_day_row()], 'action_items': []}
+    assert _findings(parsed, emails=(THEME_DAY_EMAIL,)) == []
+    assert parsed['events'][0]['date'] == '2026-08-27'
+    assert parsed['events'][0]['child'] == 'Lucie'
+
+
+def test_a_named_real_date_is_still_kept(never_on, capsys):
+    """Corroboration still wins. A camp email that states Theme Day
+    on the 27th keeps Lucie's date and her pill."""
+    original = {
+        'gmail_id': 'ramapo-theme-01',
+        'sender': 'info@ramapocountydaycamp.com',
+        'subject': 'Thursday Theme Day',
+        'body': 'Ramapo Country Day Camp Theme Day is Thursday, August 27.',
+    }
+    parsed = {'events': [_theme_day_row()], 'action_items': []}
+    out = _findings(parsed, emails=(THEME_DAY_EMAIL, original))
+    assert out == []
+    assert parsed['events'][0]['date'] == '2026-08-27'
+    assert parsed['events'][0]['child'] == 'Lucie'
+    assert 'date kept' in capsys.readouterr().out
+
+
+def test_forwarded_roundup_is_still_trusted_under_never_evidence(never_on):
+    """Question 3, pinned: a parent forwarding the CC brief to us is
+    the channel she chose. Nothing here may demote it."""
+    forwarded = dict(
+        THEME_DAY_EMAIL, gmail_id='fwd-theme-day',
+        subject='Fwd: Your Day Ahead 08/27/2026')
+    assert rs.is_roundup(forwarded, SELF) is False
+    row = _theme_day_row()
+    row['gmail_id'] = 'fwd-theme-day'
+    parsed = {'events': [row], 'action_items': []}
+    assert _findings(parsed, emails=(forwarded,)) == []
+    assert parsed['events'][0]['date'] == '2026-08-27'
+    assert parsed['events'][0]['child'] == 'Lucie'
+
+
+def test_unnamed_ramapo_still_undates_under_never_evidence(never_on):
+    """The stronger flag is a superset: the fabricated unnamed class
+    still loses its date, and now loses the kid pill too."""
+    parsed = {'events': [_shipped_row()], 'action_items': []}
+    out = _findings(parsed)
+    assert {f['action'] for f in out} == {'undate', 'relabel'}
+    oneshot_digest.apply_check_actions(parsed, out)
+    assert not parsed['events'][0].get('date')
+    assert not parsed['events'][0].get('child')

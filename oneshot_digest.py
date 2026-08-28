@@ -4013,6 +4013,12 @@ def roundup_source_findings(parsed, emails=None, user_email='',
     fetch, and six of them are our own letters, so a round-up adds no
     source and can only restate one. Undate, keep the row.
 
+    ROUNDUP_NOT_A_SOURCE undates only when the round-up never names the
+    row. ROUNDUP_NEVER_EVIDENCE (chained) also undates a *named* claim
+    and blanks the kid pill — the 2026-08-27 Theme Day class. Both
+    still keep the row. Both still fail toward keeping the date if the
+    mailbox search cannot run.
+
     Upstream and more general than camp_milestone_unevidenced_findings:
     that asks whether the cited email names the camp, this asks whether
     the citing email may mint a date at all. Both emit `undate`, so

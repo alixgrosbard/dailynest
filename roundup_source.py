@@ -105,9 +105,13 @@ products all send the same animal. So a round-up is recognised by:
   SHAPE    many independent labelled items, or repeated links back
            into the parent's OWN mailbox
 
-and a round-up needs one of each. The self-alias sender alone is only
-enough when BOTH shape signals fire, because an email from your own
-address is also what a deliberate forward looks like.
+and a round-up needs one of each. A brief subject plus section
+labels and NOTHING else is also what a school "Daily Briefing" looks
+like, so that combo is not enough — those need inbox backlinks (a
+school does not link you to your own mailbox) or an assistant
+marker. The self-alias sender alone is only enough when BOTH shape
+signals fire, because an email from your own address is also what a
+deliberate forward looks like.
 
 Kept conservative on purpose, because a false positive here quietly
 demotes a real source. Three hard exemptions are checked first and any
@@ -280,6 +284,31 @@ def guard_enabled():
     return raw.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def never_evidence_enabled():
+    """ROUNDUP_NEVER_EVIDENCE (default OFF, CHAINED to
+    ROUNDUP_NOT_A_SOURCE). A machine-written round-up is never primary
+    evidence for anything — not "unless it names the thing."
+
+    The 2026-08-27 Theme Day was a *named* claim. Google Labs CC
+    stated it; we repeated it; there was no Theme Day. The unnamed-
+    only undate left that class through on purpose (founder call
+    2026-08-26). This flag closes it: a round-up-only row loses its
+    DATE and its KID, still keeps the row, still only after the
+    whole-mailbox corroboration search comes back empty.
+
+    Chained in code, not just the registry: ON while the parent is
+    off is a no-op, so a lone flip cannot change a letter. OFF is
+    byte-identical to today's named-kept behaviour. SUNSET: retire
+    (make the named class undate+relabel unconditional, delete this
+    flag) once ON two clean weeks with no real dated row losing its
+    date *because* the round-up named it and nothing else did. Then
+    ROUNDUP_NOT_A_SOURCE's unnamed-only split dies with it."""
+    if not guard_enabled():
+        return False
+    raw = (os.environ.get('ROUNDUP_NEVER_EVIDENCE') or '')
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _text_of(email):
     """Everything the shape test may read: subject, body, and the raw
     HTML when we kept it (the anchor message's plain-text part is a
@@ -407,6 +436,32 @@ def roundup_signals(email, self_email=''):
     }
 
 
+def _roundup_verdict(s):
+    """One MACHINE signal plus one SHAPE signal, with a precision floor.
+
+    A brief-shaped subject plus weekday section labels and nothing
+    else is also what a school "Daily Briefing 08/27" looks like.
+    Fan-out alone must not condemn those — a school does not link you
+    to your own mailbox, and it does not ship an AI-disclaimer
+    footer. So:
+
+      * an assistant marker plus fan-out OR backlinks
+      * a rolling brief subject plus backlinks (not fan-out alone)
+      * a self-alias plus BOTH shape signals
+
+    The Google Labs CC anchor still matches every arm. The floor is
+    fail-toward-keeping: a product we have not seen, with no
+    disclaimer and no inbox links, slips through rather than a
+    genuine newsletter losing its dates."""
+    if not s:
+        return False
+    if s.get('assistant_marker') and (s.get('fanout') or s.get('backlinks')):
+        return True
+    if s.get('brief_subject') and s.get('backlinks'):
+        return True
+    return bool(s.get('self_alias') and s.get('fanout') and s.get('backlinks'))
+
+
 def is_roundup(email, self_email=''):
     """True when this email is a machine-generated multi-item round-up
     of the parent's own mail.
@@ -414,7 +469,9 @@ def is_roundup(email, self_email=''):
     One MACHINE signal plus one SHAPE signal. The self-alias sender is
     only a machine signal when BOTH shape signals fire, because an
     email from your own address is also exactly what a deliberate
-    forward looks like."""
+    forward looks like. A rolling brief subject without an assistant
+    marker needs inbox backlinks, not fan-out alone — see
+    `_roundup_verdict`."""
     if not isinstance(email, dict):
         return False
     if is_submitted_by_parent(email):
@@ -433,13 +490,7 @@ def is_roundup(email, self_email=''):
     if not (brief_subject or assistant_marker or self_alias):
         return False
 
-    s = roundup_signals(email, self_email)
-    if not s:
-        return False
-    machine = s['brief_subject'] or s['assistant_marker']
-    if machine and (s['fanout'] or s['backlinks']):
-        return True
-    return bool(s['self_alias'] and s['fanout'] and s['backlinks'])
+    return _roundup_verdict(roundup_signals(email, self_email))
 
 
 def roundup_source_ids(emails, self_email=''):
@@ -497,21 +548,26 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
              gmail=None, hydrate=None):
     """Undate findings in the shape the 2.0 detector registry expects.
 
-    TWO CLASSES, AND ONLY ONE OF THEM CAN EVER LOSE A DATE.
+    TWO CLASSES. THE SECOND FLAG DECIDES WHETHER BOTH CAN LOSE A DATE.
 
     `unnamed_in_source` — the round-up is the only cited source AND it
     does not name the row's subject anywhere in its body. This is the
     Ramapo case: the brief mentions Ramapo zero times, so even the one
     source we have never says the thing exists on that day. This class
-    is eligible, and still only loses its date after an exhaustive
-    search of the whole mailbox comes back empty.
+    is always eligible under ROUNDUP_NOT_A_SOURCE, and still only
+    loses its date after an exhaustive search of the whole mailbox
+    comes back empty.
 
     the remainder — the round-up does name the thing, but no independent
-    email confirms the day. Real thing, unverifiable date. This class
+    email confirms the day. Under ROUNDUP_NOT_A_SOURCE alone this class
     KEEPS its date and is only counted (founder call, 2026-08-26: do not
-    strip this on this ship; if the shadow counts later show the
-    remainder is mostly wrong, revisit with evidence). It is structural,
-    not a threshold: a named row never reaches the append.
+    strip this on this ship). ROUNDUP_NEVER_EVIDENCE (2026-08-28) is
+    the revisit: a confident named Theme Day is exactly what Google
+    Labs CC produces, and that is the class that shipped. ON, named
+    rows join the eligible set, lose DATE and KID after the same
+    search comes back empty, and still keep the row. It is structural
+    on the flag, not a threshold: with the flag off, a named row never
+    reaches the append.
 
     OFF still SCANS and logs one `[roundup-source] SHADOW` line naming
     the counts and the titles, then returns nothing. The rendered
@@ -538,7 +594,8 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
 
     # Pass 1: every dated row whose only cited source is a round-up,
     # split by whether that round-up names it. No searching yet — the
-    # search costs Gmail calls and only the unnamed class needs one.
+    # search costs Gmail calls and only eligible rows need one. Named
+    # rows join eligible only when ROUNDUP_NEVER_EVIDENCE is on.
     cands = []
     for kind, key, title_key, date_key in (
             ('event', 'events', 'title', 'date'),
@@ -558,10 +615,14 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
                 'named': source_names_row(index.get(gid) or '', title),
             })
 
+    never = never_evidence_enabled()
     candidates = len(cands)
-    eligible = [c for c in cands if not c['named']]
-    unnamed_total = len(eligible)
-    named_kept = candidates - unnamed_total
+    unnamed_total = len([c for c in cands if not c['named']])
+    named_total = candidates - unnamed_total
+    # Named rows join the search only when the stronger flag is on.
+    # The parent flag's unnamed-only behaviour stays byte-identical.
+    eligible = list(cands) if never else [c for c in cands if not c['named']]
+    named_kept = 0 if never else named_total
 
     # Pass 2: the eligible class, each one asked of the WHOLE mailbox —
     # Trash and Spam included, no date bound, none of the scanner's
@@ -610,6 +671,15 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
                               '(%s): %r (%s)'
                               % (how, c['title'][:60], c['date']))
                     continue
+                if never:
+                    reason = ("this date and kid come from another app's "
+                              'daily round-up of your mail, which is never '
+                              'proof of either, and no email anywhere '
+                              'states them')
+                else:
+                    reason = ("this date comes from another app's daily "
+                              'round-up of your mail, which never mentions '
+                              'this, and no email anywhere states it')
                 out.append({
                     'kind': c['kind'],
                     'idx': c['idx'],
@@ -617,29 +687,45 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
                     'cls': 'roundup_source_not_evidence',
                     'action': 'undate',
                     'severity': 'fixable',
-                    'reason': ("this date comes from another app's daily "
-                               'round-up of your mail, which never mentions '
-                               'this, and no email anywhere states it'),
+                    'reason': reason,
                     'keep': None,
-                    'source_named_row': False,
+                    'source_named_row': bool(c['named']),
                 })
+                if never:
+                    out.append({
+                        'kind': c['kind'],
+                        'idx': c['idx'],
+                        'title': c['title'],
+                        'cls': 'roundup_source_not_evidence',
+                        'action': 'relabel',
+                        'severity': 'fixable',
+                        'reason': reason,
+                        'keep': None,
+                        'source_named_row': bool(c['named']),
+                    })
 
-    # `unnamed_in_source` is the read that decides how far this goes.
-    # A round-up-cited row the round-up never mentions is the fabricated
-    # class (Ramapo) and is the only class that can lose a date.
-    # `named_kept` is the weaker class we are deliberately not touching;
-    # `kept_unsearchable` is how often we could not look, which is the
-    # number to watch, because a rising one means the escape hatch is
-    # degrading rather than passing.
+    # `unnamed_in_source` is the fabricated class (Ramapo). `named_kept`
+    # is the weaker class ROUNDUP_NOT_A_SOURCE deliberately does not
+    # touch; ROUNDUP_NEVER_EVIDENCE folds it into eligible so a named
+    # Theme Day can lose its date too. `kept_unsearchable` is how often
+    # we could not look — watch it, because a rising one means the
+    # escape hatch is degrading rather than passing.
+    if never:
+        named_kept = named_total - sum(
+            1 for f in out
+            if f.get('action') == 'undate' and f.get('source_named_row'))
     counts = ('roundups=%d candidates=%d unnamed_in_source=%d '
-              'named_kept=%d supported_kept=%d unsearchable_kept=%d'
+              'named_kept=%d supported_kept=%d unsearchable_kept=%d '
+              'never_evidence=%d'
               % (len(roundup_ids), candidates, unnamed_total, named_kept,
-                 kept_supported, kept_unsearchable))
+                 kept_supported, kept_unsearchable, int(never)))
+    undated = [f for f in out if f.get('action') == 'undate']
     if not guard_enabled():
         if candidates:
             print('[roundup-source] SHADOW %s would_undate=%d titles=%s'
-                  % (counts, len(out), [f['title'][:60] for f in out]))
+                  % (counts, len(undated),
+                     [f['title'][:60] for f in undated]))
         return []
     if candidates:
-        print('[roundup-source] %s undate=%d' % (counts, len(out)))
+        print('[roundup-source] %s undate=%d' % (counts, len(undated)))
     return out
