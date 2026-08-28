@@ -2,7 +2,9 @@
 
 **Date:** 2026-08-28
 **Status:** Planned, not built. Written for a build session to execute mechanically.
-**Branch:** new branch off latest `main` (do not reuse a merged branch).
+**Branch:** `claude/user-migration-1-to-2-pause-bnqzyk` (already merged up to
+latest `main`; it carries plan docs only, nothing merged). Do not open a new
+branch — this session is bound to that one.
 **Companion to:** PR #188 (`CUTOVER_REPAIR_VISIBLE_COVERAGE`), already merged and
 deployed. **This plan is chained to that flag — read "Sequencing" before building.**
 
@@ -206,8 +208,11 @@ retires with `CUTOVER_REPAIR_VISIBLE_COVERAGE`.
 
 ## Rollout
 
-1. Confirm `CUTOVER_REPAIR_VISIBLE_COVERAGE=1` is ON at `/admin/flags`. If it is
-   not, stop — turn that on and let it run clean first.
+1. ~~Confirm `CUTOVER_REPAIR_VISIBLE_COVERAGE=1` is ON.~~ **DONE 2026-08-28** —
+   founder confirmed it is set to `1` in Render, and the deploy chronology
+   agrees: the live build (`dep-da8bsrcs728c73b9qp7g`, commit `f0a8a78`) started
+   22:47 UTC, after the flag was set, so the running process carries it. The
+   chaining requirement below is satisfied in prod.
 2. Ship this in a batched deploy outside the send waves (never 11:00–12:00 or
    23:00–00:00 UTC; `curl https://dailynest.io/deploy-safety` first). Note an
    env-var save deploys the current `main` tip, so know what is on `main`.
