@@ -244,7 +244,10 @@ Three consecutive days without crashing, every diff explainable.
 
 Proven offline end-to-end — a seed day, a quiet day and a change day —
 against the real 2.0 renderer, with `letter_grader` reading the rendered
-letter back. 74 tests, most of them refusals.
+letter back. 74 tests, most of them refusals, and the full suite green
+(15,000-odd tests; the 26 that fail in a bare container are all missing
+optional dependencies — apscheduler, psycopg2, Pillow, google-auth-httplib2
+— and pass once those are installed).
 
 **Not yet done: the three real mornings.** They need the code merged, one
 batched deploy in a quiet window, and `LETTER_LEDGER_SHADOW_ENABLED=1`.
