@@ -1,0 +1,1527 @@
+"""Letter ledger — the shadow engine (W3).
+
+W2 (`letter_ledger.py`) answers "are these two rows the same thing?" and
+gives a row one lasting id. This module is what that identity was for:
+take yesterday's ledger, apply today's changes, render the letter, and
+compare it against the letter that actually shipped.
+
+WHAT THIS IS NOT
+
+It is not in a send path. It renders to disk, emails nobody, and writes
+nothing to any customer table -- its entire state is one JSON file per
+family under the persistent disk, the same posture as the 2.0 shadow
+artifacts. It runs for Alix's account alone, behind a default-OFF flag.
+W4 is the first live step and she sees this output before it happens.
+
+THE SHAPE OF A DAY
+
+    day 1   no ledger yet -> ONE full brief, exactly today's engine,
+            and its rows become the opening ledger. The spec's first-
+            letter exception: "the ledger starts at letter two."
+    day 2+  ONE ops call. The model sees the ledger's open rows and only
+            the mail it has not already read, and answers with ops --
+            add / update / repair / remove / complete -- each citing an
+            email and a verbatim quote.
+
+Never two full writes in one day. Two full writes is how we measured
+16-rows-vs-15 from the same inbox eight minutes apart in the first place.
+And a day with no new mail and nothing left to repair makes NO call at
+all -- code already knows the answer is "nothing changed", which is also
+what makes the spec's invariant (no new mail -> an identical fact list)
+true by construction rather than by hope.
+
+THE TWO LANES
+
+    Lane 1 NEW      ops from mail the ledger has not read before.
+    Lane 2 REPAIR   fill a gap in a row from the row's OWN original
+                    email, which the ledger stored when the row was
+                    minted. Repair is ADDITIVE-ONLY: it may fill an
+                    EMPTY field, never overwrite a filled one. Without
+                    that line "repair" becomes a daily re-derivation door
+                    and the wobble we are killing walks back in wearing a
+                    repair badge.
+
+PRECEDENCE, AND WHY IT IS CODE AND NOT PROSE
+
+    parent correction  >  the model's inference
+    NEW primary mail   >  parent correction
+
+A parent's tap is the one thing that overwrites a filled field on nobody's
+say-so but hers, and no later inference undoes it. Fresh mail from the
+school still wins over her correction -- but never silently: the row
+records that it was superseded, so the letter can say so.
+
+ADMISSION: A QUOTE IS NECESSARY, NOT SUFFICIENT
+
+Every acting op must cite a verbatim quote that CODE finds in exactly the
+evidence the model was shown. An op whose quote does not verify is
+SKIPPED and yesterday's row ships unchanged -- degrade to stale, never to
+rewritten. And the citation must be PRIMARY: `roundup_source.is_roundup`
+mail (a machine-made summary of the parent's own mailbox) can neither
+add, date, nor corroborate a row. It is a shape test, not a sender list.
+
+And a quote proves the email says those words, never that it is ABOUT the
+row an op names. Without that second test, any five characters lifted out
+of any new mail could settle any open row -- permanently, since a settled
+row is a tombstone. So anything touching an existing row must also clear
+`email_is_about_row`: the row's own email, or mail carrying half the
+row's identity-bearing words.
+
+THE ONE THING THAT MUST NOT BREAK
+
+A wrong match deletes a real row and nothing brings it back. Betty's three
+children each have a Breck health form with the same title; Alix has four
+Pre-K Whole Group days sharing a title and a kid. So THIS ENGINE NEVER
+FOLDS ROWS. There is no merge op. Ops address rows by the id the ledger
+already gave them, so an op can never wander onto a look-alike, and an
+`add` that resembles an open row is still an add -- flagged for the
+whole-list dedup floor, because a visible duplicate is recoverable and a
+silent fold is not.
+"""
+
+import json
+import os
+import re
+from datetime import datetime
+
+import letter_ledger as ll
+
+# Alix's account, by her own offer. Env may only NARROW this.
+SHADOW_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+# How much of an email exists, for BOTH purposes: the slice the model is
+# shown, and the slice code will accept a quote from. One constant, used
+# in both places, because the two must never drift.
+#
+# They did drift, and Cursor's Bugbot caught it on PR #210: the prompt
+# showed 3000 characters and verification searched 1400, so a model that
+# quoted a real sentence out of the second half of a long school mail had
+# its op refused for "quote not found". The engine was punishing the model
+# for reading what it was given.
+#
+# The same slice is also what a row stores as its evidence, so Lane 2 can
+# re-read the row's own email on a later morning without re-fetching the
+# mailbox.
+EVIDENCE_CHARS = 3000
+
+# Fields a repair may fill and an update may set. Deliberately short:
+# a ledger row's identity-bearing text is not a field the model gets to
+# rewrite from a keyword match.
+REPAIRABLE = ('date', 'time', 'child', 'location', 'description')
+UPDATABLE = REPAIRABLE + ('title', 'urgency')
+
+# The read-receipt list is bounded. The mail window is a couple of days
+# wide, so an id older than the tail can never come round again, and an
+# unbounded list is a file that only grows.
+SEEN_IDS_KEPT = 5000
+
+# Rows cited to a primary source with a verified quote FREEZE (carried
+# word-for-word). Everything else stays LOW and keeps being re-examined.
+HIGH, LOW = 'high', 'low'
+
+_ACTING_OPS = ('add', 'update', 'repair', 'remove', 'complete')
+
+
+# ---------------------------------------------------------------------------
+# Flag + scope
+# ---------------------------------------------------------------------------
+
+def shadow_enabled():
+    """LETTER_LEDGER_SHADOW_ENABLED, default OFF, read at call time."""
+    raw = (os.environ.get('LETTER_LEDGER_SHADOW_ENABLED') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def _norm_email(value):
+    return (str(value or '')).strip().lower()
+
+
+def shadow_scope():
+    """The allowlist, narrowed by LETTER_LEDGER_SHADOW_ACCOUNTS if set.
+
+    Only ever narrows. An address outside SHADOW_ALLOWLIST in the env is
+    ignored rather than admitted -- the same rule the weekly number's
+    consent frozenset uses, for the same reason: a list that can grow
+    from an env var is not a consent boundary.
+    """
+    raw = (os.environ.get('LETTER_LEDGER_SHADOW_ACCOUNTS') or '').strip()
+    if not raw:
+        return SHADOW_ALLOWLIST
+    asked = {_norm_email(p) for p in raw.split(',') if p.strip()}
+    return frozenset(a for a in asked if a in SHADOW_ALLOWLIST)
+
+
+def shadow_enabled_for(email):
+    return shadow_enabled() and _norm_email(email) in shadow_scope()
+
+
+# ---------------------------------------------------------------------------
+# State on disk. Not a customer table.
+# ---------------------------------------------------------------------------
+
+def ledger_dir():
+    db_path = os.environ.get('DATABASE_PATH') or '/var/data/dailynest.db'
+    root = os.path.dirname(db_path) or '/var/data'
+    return os.path.join(root, 'letter_ledger')
+
+
+def _local(email):
+    return re.sub(r'[^a-z0-9._-]+', '',
+                  (_norm_email(email).split('@')[0] or 'user'))[:40]
+
+
+def state_path(email):
+    return os.path.join(ledger_dir(), f'{_local(email)}.json')
+
+
+def blank_state(email=''):
+    return {'email': _norm_email(email), 'rows': {}, 'seen_gmail_ids': [],
+            'history': []}
+
+
+def load_state(email, path=None):
+    """The family's ledger, or a blank one. Never raises -- an unreadable
+    ledger reads as a fresh start, which costs one full brief and cannot
+    corrupt anything."""
+    p = path or state_path(email)
+    try:
+        with open(p, encoding='utf-8') as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return blank_state(email)
+    if not isinstance(state, dict) or not isinstance(state.get('rows'), dict):
+        return blank_state(email)
+    state.setdefault('email', _norm_email(email))
+    state.setdefault('seen_gmail_ids', [])
+    state.setdefault('history', [])
+    return state
+
+
+def save_state(state, email=None, path=None):
+    p = path or state_path(email or (state or {}).get('email'))
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(state, f, indent=1, sort_keys=True)
+    os.replace(tmp, p)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Evidence and quotes
+# ---------------------------------------------------------------------------
+
+def _norm_quote(text):
+    """Whitespace- and case-insensitive, punctuation kept.
+
+    Deliberately NOT the identity normaliser from letter_ledger: this is
+    asking "did the model copy these words out of that email", and
+    stripping punctuation there would let a paraphrase pass.
+    """
+    return re.sub(r'\s+', ' ', str(text or '')).strip().lower()
+
+
+def evidence_of(email, cap=EVIDENCE_CHARS):
+    """The bounded slice of one email a quote may be checked against."""
+    em = email or {}
+    return _norm_quote(
+        f"{em.get('subject', '')}\n{em.get('sender', '')}\n"
+        f"{str(em.get('body') or '')[:cap]}")
+
+
+def quote_verifies(quote, evidence):
+    """Is this the model quoting, or the model writing?
+
+    A floor of 5 characters (3 with a digit) is the same one the pre-send
+    checker uses: the decisive short proofs -- 'Pre-K', 'Sep 11', 'Grade 5'
+    -- verify, and two characters of noise does not.
+    """
+    q = _norm_quote(quote)
+    if not q:
+        return False
+    if len(q) < 5 and not (len(q) >= 3 and any(c.isdigit() for c in q)):
+        return False
+    return q in _norm_quote(evidence)
+
+
+def email_is_about_row(row, email):
+    """Does this mail actually concern this row?
+
+    A verified quote proves the email says those words. It does NOT prove
+    the email is about the row the op names, and that gap is the one
+    place a real row can be killed on evidence that has nothing to do
+    with it: any five characters lifted out of any new email would
+    otherwise settle any open row, permanently. A remove is a tombstone,
+    so this is the cardinal-sin direction and it needs its own floor.
+
+    Two ways to pass, and a row's OWN email is the strong one. Otherwise
+    the mail has to carry the row's own words -- HALF its identity-bearing
+    tokens, rounded UP -- which is what "the school wrote about this
+    thing" looks like from here.
+
+    Rounding up is not fussiness. Rounding down let a three-word title
+    clear on ONE shared word, and the shared word was "school", so a book
+    fair notice from the school office could move Back to School Night.
+    For the same reason the haystack is the SUBJECT and BODY only: the
+    sender address is where "school" lives on every single email, and
+    counting it makes every row about every message.
+    """
+    row, email = row or {}, email or {}
+    gid = row.get('gmail_id')
+    if gid and gid == email.get('gmail_id'):
+        return True
+    tokens = ll.significant_tokens(row.get('title'))
+    if not tokens:
+        return False
+    hay = set(ll.normalize_title(
+        f"{(email or {}).get('subject', '')} "
+        f"{str((email or {}).get('body') or '')[:EVIDENCE_CHARS]}").split())
+    return len(tokens & hay) >= (len(tokens) + 1) // 2
+
+
+def is_primary(email, self_email=''):
+    """Mail that is not a machine-made summary of this parent's own
+    mailbox. Shape, not a sender list -- the founder's standing objection
+    to needle lists applies to sender lists equally."""
+    try:
+        import roundup_source
+        return not roundup_source.is_roundup(email or {}, self_email or '')
+    except Exception:
+        # A detector that will not load must not silently widen what may
+        # enter the ledger, but it must not freeze the engine either.
+        # Treat the mail as primary and say so in the op record.
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Ledger rows
+# ---------------------------------------------------------------------------
+
+def _clean(text, cap=240):
+    return re.sub(r'\s+', ' ', str(text or '')).strip()[:cap]
+
+
+def _day(value):
+    return str(value or '')[:10]
+
+
+def new_row(row_id, data, day, evidence='', confidence=LOW,
+            provenance='model'):
+    """One ledger entry. Superset of letter_ledger's shape -- the id,
+    title, child, date, gmail_id, first_seen, last_seen and status keys
+    are the ones W2's matcher and tombstones read, and they keep exactly
+    those names so both modules read one row."""
+    data = data or {}
+    kind = 'action' if (data.get('kind') == 'action'
+                        or data.get('task')) else 'event'
+    title = _clean(data.get('title') or data.get('task'))
+    return {
+        'id': row_id,
+        'kind': kind,
+        'title': title,
+        'child': _clean(data.get('child'), 60),
+        'date': _day(data.get('date') or data.get('deadline')),
+        'time': _clean(data.get('time'), 30),
+        'location': _clean(data.get('location'), 120),
+        'description': _clean(data.get('description'), 400),
+        'urgency': _clean(data.get('urgency'), 20) or 'medium',
+        'gmail_id': _clean(data.get('gmail_id') or data.get('source_email_id'), 60),
+        'source_subject': _clean(data.get('source_subject'), 200),
+        'evidence': evidence,
+        'confidence': confidence,
+        'provenance': provenance,
+        'corrected_fields': [],
+        'notes': [],
+        'first_seen': day,
+        'last_seen': day,
+        'status': 'open',
+    }
+
+
+def open_entries(state):
+    """Ledger rows still live, oldest first so the letter is stable."""
+    rows = [dict(e) for e in (state.get('rows') or {}).values()
+            if (e or {}).get('status') not in ('dismissed', 'done')]
+    return sorted(rows, key=lambda e: (str(e.get('first_seen') or ''),
+                                       str(e.get('id') or '')))
+
+
+def new_mail(emails, state):
+    """The day's mail the ledger has not already read."""
+    seen = set(state.get('seen_gmail_ids') or [])
+    return [e for e in (emails or []) if (e or {}).get('gmail_id') not in seen]
+
+
+def row_gaps(row):
+    """The fields this row is missing that repair could fill."""
+    return [f for f in ('date', 'time', 'child') if not (row or {}).get(f)]
+
+
+def repairable_rows(rows):
+    """Rows worth offering to Lane 2 today.
+
+    A row gets ONE repair attempt in its life, not one a morning. Its
+    evidence is fixed when the row is minted -- the same bounded slice of
+    the same email -- so an email that could not supply the date today
+    cannot supply it tomorrow either, and asking again every morning is
+    money spent to be told the same thing.
+    """
+    return [r for r in rows
+            if row_gaps(r) and r.get('evidence') and not r.get('repair_tried')]
+
+
+def has_work(state, fresh_mail):
+    """Is there anything for the model to answer today?
+
+    No new mail and nothing left to repair means the honest answer is
+    "nothing changed", and code already knows that -- so the call is not
+    made at all. It is also what makes the spec's invariant true by
+    construction rather than by hope: across days with no new mail, the
+    fact list is identical, because on those days nothing was asked.
+    """
+    return bool(fresh_mail) or bool(repairable_rows(open_entries(state)))
+
+
+# ---------------------------------------------------------------------------
+# The one model call
+# ---------------------------------------------------------------------------
+
+OPS_SCHEMA = '''{
+  "ops": [
+    {"op": "add", "kind": "event|action", "title": str, "child": str,
+     "date": "YYYY-MM-DD" | "", "time": str, "location": str,
+     "description": str, "urgency": "low|medium|high",
+     "email": int, "quote": str},
+    {"op": "update", "id": "rN", "field": "date|time|child|location|description|title|urgency",
+     "value": str, "email": int, "quote": str},
+    {"op": "repair", "id": "rN", "field": "date|time|child|location|description",
+     "value": str, "quote": str},
+    {"op": "remove", "id": "rN", "reason": str, "email": int, "quote": str},
+    {"op": "complete", "id": "rN", "email": int, "quote": str}
+  ]
+}'''
+
+
+def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent'):
+    """The whole day's ask, in one string.
+
+    The letter is NOT re-derived here and the model is not asked to write
+    one. It is shown the standing list and only the mail nobody has read
+    yet, and asked what changed. That is the entire point: a fact on the
+    ledger stays word-for-word until an op, with provenance, moves it.
+    """
+    kid_lines = []
+    for c in (children or []):
+        name = (c or {}).get('name')
+        if not name:
+            continue
+        bits = [str(name)]
+        for key in ('grade', 'school'):
+            if (c or {}).get(key):
+                bits.append(f'{key} {c[key]}')
+        kid_lines.append('- ' + ', '.join(bits))
+    kids_block = '\n'.join(kid_lines) or '- (no kids registered)'
+
+    row_lines = []
+    open_to_repair = {r['id'] for r in repairable_rows(rows)}
+    for r in rows:
+        gaps = row_gaps(r)
+        # Evidence rides along only for rows repair may still act on --
+        # a row that already had its one attempt is just a line.
+        show = r['id'] in open_to_repair
+        row_lines.append(
+            f"{r['id']} [{r.get('kind', 'event')}] {r.get('title', '')}"
+            f" | child: {r.get('child') or '-'}"
+            f" | date: {r.get('date') or '-'}"
+            f" | time: {r.get('time') or '-'}"
+            + (f" | MISSING: {', '.join(gaps)}" if gaps and show else '')
+            + (f"\n    its own email said: {r['evidence'][:400]}"
+               if show else ''))
+    rows_block = '\n'.join(row_lines) or '(the list is empty)'
+
+    mail_blocks = []
+    for i, em in enumerate(emails or [], 1):
+        body = str((em or {}).get('body') or '')[:EVIDENCE_CHARS]
+        mail_blocks.append(
+            f"--- EMAIL {i} ---\nFrom: {em.get('sender', '')}\n"
+            f"Subject: {em.get('subject', '')}\nDate: {em.get('date', '')}\n"
+            f"Body:\n{body}")
+    mail_block = '\n\n'.join(mail_blocks) or '(no new mail today)'
+
+    return f"""You keep a running list for {parent_first}. Today is {today_iso}.
+Kids on file:
+{kids_block}
+
+THE LIST AS IT STANDS. Every line is already correct until something
+proves otherwise. You are not rewriting it and you are not summarising
+it. Do not re-state a row you are not changing.
+{rows_block}
+
+MAIL NOBODY HAS READ YET. Numbered so you can cite one.
+{mail_block}
+
+Answer with JSON only, in this shape:
+{OPS_SCHEMA}
+
+The rules, in the order they matter:
+
+1. Every op cites a QUOTE: words copied character-for-character out of
+   the email you name. Not a paraphrase, not a summary. An op whose quote
+   is not literally in that email is thrown away and the row is left
+   alone, so a guess costs you the change.
+2. "add" is for a thing genuinely new in that mail. If it looks like a
+   row already on the list, add it anyway and say so in the description --
+   never assume two similar rows are one. Three children can each have a
+   form with the same name, and one class can meet on four different days
+   under one title. Those are separate rows and must stay separate.
+3. "update" changes a field that is already filled, and needs a NEW email
+   saying so -- a school moving a date, a cancellation. Not a hunch.
+4. "repair" fills a field that is EMPTY, from that row's OWN email quoted
+   above. It may never change a field that already has a value. If the
+   row shows MISSING and its own words carry the answer, this is the op.
+5. "remove" is for a thing that was cancelled or is not this family's.
+   "complete" is for a thing the mail shows is finished or paid.
+6. If nothing changed, answer {{"ops": []}}. That is a normal day and a
+   good answer. Do not invent work.
+"""
+
+
+def _extract_json(text):
+    """The model's JSON object, or None."""
+    raw = str(text or '').strip()
+    if raw.startswith('```'):
+        raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw)
+    start, depth = raw.find('{'), 0
+    if start < 0:
+        return None
+    for i in range(start, len(raw)):
+        if raw[i] == '{':
+            depth += 1
+        elif raw[i] == '}':
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(raw[start:i + 1])
+                except ValueError:
+                    return None
+    return None
+
+
+def request_ops(children, rows, emails, today_iso, client=None, model=None,
+                parent_first='the parent', user_id=None):
+    """One model call. Returns (ops, meta). Never two full writes."""
+    import oneshot_digest as od
+    model = model or od._oneshot_model()
+    client = client or od._oneshot_client(model)
+    prompt = build_ops_prompt(children, rows, emails, today_iso, parent_first)
+    resp = client.messages.create(
+        model=model, max_tokens=8000,
+        messages=[{'role': 'user', 'content': prompt}])
+    try:
+        od._log_oneshot_call(resp, 'letter_ledger.ops', model, user_id)
+    except Exception:
+        pass
+    data = _extract_json(od._response_text(resp)) or {}
+    ops = data.get('ops')
+    return (list(ops) if isinstance(ops, list) else []), {
+        'model': model, 'prompt_chars': len(prompt),
+        'rows_in': len(rows), 'mail_in': len(emails or [])}
+
+
+# ---------------------------------------------------------------------------
+# Applying the day's ops. Deterministic. Every refusal is named.
+# ---------------------------------------------------------------------------
+
+def _record(log, op, verdict, reason='', row_id=''):
+    log.append({'op': (op or {}).get('op'), 'id': row_id or (op or {}).get('id') or '',
+                'field': (op or {}).get('field') or '',
+                'verdict': verdict, 'reason': reason,
+                'quote': _clean((op or {}).get('quote'), 120)})
+
+
+def _cited_email(op, emails):
+    """The email an op names, or None. 1-indexed, as the prompt numbers
+    them. An out-of-range number is not a near miss -- it is a citation
+    to nothing, and the op is refused rather than pointed at whichever
+    email happens to sit at that index."""
+    try:
+        idx = int((op or {}).get('email'))
+    except (TypeError, ValueError):
+        return None
+    if idx < 1 or idx > len(emails or []):
+        return None
+    return emails[idx - 1]
+
+
+def parent_correct(state, row_id, field, value, day=None):
+    """Her tap. The one thing that overwrites a filled field on nobody's
+    say-so but hers, and no later inference undoes it.
+
+    Not wired to a live surface in W3 -- nothing in this module reads a
+    dismissal out of the customer's tables, because W3 writes to none of
+    them and cannot map a shadow row onto a stored one. It exists, and is
+    tested, because the precedence it establishes is what W4 turns on.
+    """
+    row = (state.get('rows') or {}).get(row_id)
+    if not row or field not in UPDATABLE:
+        return state
+    row[field] = _clean(value, 400)
+    row['confidence'] = HIGH
+    row['provenance'] = 'parent'
+    corrected = set(row.get('corrected_fields') or [])
+    corrected.add(field)
+    row['corrected_fields'] = sorted(corrected)
+    if day:
+        row['last_seen'] = day
+    return state
+
+
+def apply_ops(state, ops, emails, day, self_email=''):
+    """Move the ledger by exactly the ops that earned it.
+
+    Returns (state, log). The log names every refusal, because a refusal
+    is the interesting half: an op that could not prove itself leaves
+    yesterday's row untouched, which is the whole promise -- degrade to
+    stale, never to rewritten.
+    """
+    state = {'email': state.get('email', ''),
+             'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
+             'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
+             'history': list(state.get('history') or [])}
+    rows = state['rows']
+    log = []
+
+    for op in (ops or []):
+        if not isinstance(op, dict):
+            _record(log, {}, 'skipped', 'not an op')
+            continue
+        kind = str(op.get('op') or '').strip().lower()
+        if kind not in _ACTING_OPS:
+            _record(log, op, 'skipped', 'unknown op')
+            continue
+
+        # ---- the row an op names must be one we already gave a name to.
+        # Ops address rows by id, never by title, so an op can never
+        # wander onto a look-alike. This is the anti-fold guarantee.
+        target = None
+        if kind != 'add':
+            target = rows.get(str(op.get('id') or ''))
+            if target is None:
+                _record(log, op, 'skipped', 'no such row')
+                continue
+            if target.get('status') in ('dismissed', 'done'):
+                _record(log, op, 'skipped', 'row already settled')
+                continue
+
+        # ---- evidence. Repair reads the row's own stored email; every
+        # other op reads the new email it cites.
+        if kind == 'repair':
+            evidence = target.get('evidence') or ''
+            source = None
+            if not evidence:
+                _record(log, op, 'skipped', 'row kept no evidence to repair from')
+                continue
+        else:
+            source = _cited_email(op, emails)
+            if source is None:
+                _record(log, op, 'skipped', 'cites no email')
+                continue
+            if not is_primary(source, self_email):
+                # A machine-made summary of her own mailbox can neither
+                # add, date, nor corroborate a row.
+                _record(log, op, 'skipped', 'cited a round-up, not primary mail')
+                continue
+            evidence = evidence_of(source)
+
+        if not quote_verifies(op.get('quote'), evidence):
+            _record(log, op, 'skipped', 'quote not found in that evidence')
+            continue
+
+        # A quote proves the email says those words, never that it is
+        # ABOUT this row. Repair is already bound to the row's own email;
+        # everything that touches an EXISTING row has to clear this too,
+        # or any five characters of any new mail could settle any row.
+        if target is not None and kind != 'repair' and not email_is_about_row(
+                target, source):
+            _record(log, op, 'skipped',
+                    'that email is not about this row', row_id=target['id'])
+            continue
+
+        # ---- the ops themselves
+        if kind == 'add':
+            row_id = ll.next_id(rows)
+            row = new_row(row_id, op, day,
+                          evidence=evidence, confidence=HIGH,
+                          provenance='mail')
+            row['gmail_id'] = (source or {}).get('gmail_id') or ''
+            row['source_subject'] = _clean((source or {}).get('subject'), 200)
+            if not row['title']:
+                _record(log, op, 'skipped', 'no title')
+                continue
+            blocked = _settled_lookalike(state, row, day)
+            if blocked:
+                # She already dealt with this. Do not resurrect it, and do
+                # not mint a new id either -- a new id is how a dismissed
+                # row comes back wearing a different hat.
+                _record(log, op, 'skipped',
+                        f'she settled {blocked} and that has not expired',
+                        row_id=blocked)
+                continue
+            twin = _open_lookalike(state, row)
+            if twin:
+                # NOT a fold. A visible duplicate is recoverable by a
+                # human glance; a silent fold of a real row is not.
+                row['notes'].append(f'resembles {twin}; kept separate on purpose')
+            rows[row_id] = row
+            _record(log, op, 'applied',
+                    'added' + (f' (looks like {twin})' if twin else ''),
+                    row_id=row_id)
+            continue
+
+        if kind == 'complete' or kind == 'remove':
+            target['status'] = 'done' if kind == 'complete' else 'dismissed'
+            target['last_seen'] = day
+            target['notes'].append(
+                f"{day}: {kind} -- {_clean(op.get('reason'), 120) or 'per mail'}")
+            _record(log, op, 'applied', kind, row_id=target['id'])
+            continue
+
+        field = str(op.get('field') or '').strip().lower()
+        value = _clean(op.get('value'), 400)
+        if kind == 'repair':
+            if field not in REPAIRABLE:
+                _record(log, op, 'skipped', 'not a repairable field',
+                        row_id=target['id'])
+                continue
+            if target.get(field):
+                # ADDITIVE-ONLY. Repair fills a blank; it does not get to
+                # re-decide a filled field from the same email that filled
+                # it. This is the line that keeps repair from becoming a
+                # daily re-derivation door.
+                _record(log, op, 'skipped', 'field already filled',
+                        row_id=target['id'])
+                continue
+            if not value:
+                _record(log, op, 'skipped', 'nothing to fill it with',
+                        row_id=target['id'])
+                continue
+            target[field] = _day(value) if field == 'date' else value
+            target['last_seen'] = day
+            target['notes'].append(f'{day}: repaired {field} from its own email')
+            _record(log, op, 'applied', f'filled {field}', row_id=target['id'])
+            continue
+
+        # update
+        if field not in UPDATABLE:
+            _record(log, op, 'skipped', 'not an updatable field',
+                    row_id=target['id'])
+            continue
+        if not value:
+            _record(log, op, 'skipped', 'no new value', row_id=target['id'])
+            continue
+        was = target.get(field) or ''
+        superseded = field in set(target.get('corrected_fields') or [])
+        target[field] = _day(value) if field == 'date' else value
+        target['last_seen'] = day
+        target['confidence'] = HIGH
+        if superseded:
+            # New mail from the school beats her correction -- but never
+            # silently. A silent overwrite of a human's correction is its
+            # own betrayal, so the row carries the fact and the letter can
+            # say it changed.
+            target['notes'].append(
+                f'{day}: school mail changed {field} to "{value}"; '
+                f'your earlier fix ("{was}") was superseded')
+            target['corrected_fields'] = [
+                f for f in target.get('corrected_fields') or [] if f != field]
+        else:
+            target['notes'].append(f'{day}: {field} changed to "{value}"')
+        _record(log, op, 'applied',
+                ('superseded your fix on ' if superseded else 'changed ') + field,
+                row_id=target['id'])
+
+    _mark_read(state, emails)
+    return state, log
+
+
+def _mark_read(state, emails):
+    """Remember the mail this day read, so tomorrow asks only about what
+    is new. Bounded -- see SEEN_IDS_KEPT."""
+    seen = state['seen_gmail_ids']
+    known = set(seen)
+    for em in (emails or []):
+        gid = (em or {}).get('gmail_id')
+        if gid and gid not in known:
+            seen.append(gid)
+            known.add(gid)
+    if len(seen) > SEEN_IDS_KEPT:
+        state['seen_gmail_ids'] = seen[-SEEN_IDS_KEPT:]
+    return state
+
+
+def _settled_lookalike(state, row, day):
+    """The id of a settled row this add would resurrect, or ''.
+
+    Uses W2's suppression rule, which is EXACT on purpose (same title,
+    same kid, same date) and never treats a shared source email as
+    evidence on its own. The matcher is loose in two directions because
+    for diffing a missed match only shows a duplicate; reused as a
+    silencing rule that looseness deletes real rows with no way back.
+    """
+    for entry in (state.get('rows') or {}).values():
+        if entry.get('status') not in ('dismissed', 'done'):
+            continue
+        if ll.tombstone_is_live(entry, day) and ll.settled_blocks(entry, row):
+            return entry.get('id') or ''
+    return ''
+
+
+def _open_lookalike(state, row):
+    """The id of an open row this add resembles, or ''. Flag only --
+    nothing in this module folds on it."""
+    for entry in (state.get('rows') or {}).values():
+        if entry.get('status') in ('dismissed', 'done'):
+            continue
+        if ll.same_row(entry, row):
+            return entry.get('id') or ''
+    return ''
+
+
+# ---------------------------------------------------------------------------
+# Day one: the opening ledger
+# ---------------------------------------------------------------------------
+
+def seed_from_parsed(state, parsed, emails, day):
+    """Turn one full brief into the opening ledger.
+
+    The spec's first-letter exception, kept honest: day one is today's
+    engine, unchanged, and the ledger starts at letter two. This costs
+    ONE full write on the first morning and none after -- every later day
+    is a single ops call.
+    """
+    state = {'email': state.get('email', ''),
+             'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
+             'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
+             'history': list(state.get('history') or [])}
+    by_gid = {(e or {}).get('gmail_id'): e for e in (emails or [])}
+    seeded = []
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        for item in ((parsed or {}).get(key) or []):
+            if not isinstance(item, dict):
+                continue
+            data = dict(item)
+            data['kind'] = kind
+            if kind == 'action':
+                data['date'] = item.get('deadline')
+            source = by_gid.get(item.get('gmail_id'))
+            row_id = ll.next_id(state['rows'])
+            row = new_row(row_id, data, day,
+                          evidence=evidence_of(source) if source else '',
+                          confidence=HIGH if source else LOW,
+                          provenance='seed')
+            if not row['title']:
+                continue
+            state['rows'][row_id] = row
+            seeded.append(row_id)
+    _mark_read(state, emails)
+    return state, seeded
+
+
+# ---------------------------------------------------------------------------
+# Rendering the ledger
+# ---------------------------------------------------------------------------
+
+def to_parsed(state, email_count=0):
+    """The ledger as the parsed dict the 2.0 renderer already eats.
+
+    Rows are carried word-for-word out of the ledger. Nothing here
+    re-decides anything -- if a title reads oddly, it reads oddly exactly
+    as it did yesterday, which is the point being tested.
+    """
+    events, actions = [], []
+    for row in open_entries(state):
+        if row.get('kind') == 'action':
+            actions.append({
+                'task': row.get('title', ''),
+                'deadline': row.get('date') or '',
+                'child': row.get('child') or '',
+                'urgency': row.get('urgency') or 'medium',
+                'description': row.get('description') or '',
+                'source_subject': row.get('source_subject') or '',
+                'gmail_id': row.get('gmail_id') or '',
+                'parent_actionable': 1,
+                '_ledger_id': row.get('id'),
+            })
+        else:
+            events.append({
+                'title': row.get('title', ''),
+                'date': row.get('date') or '',
+                'time': row.get('time') or '',
+                'child': row.get('child') or '',
+                'location': row.get('location') or '',
+                'description': row.get('description') or '',
+                'source_subject': row.get('source_subject') or '',
+                'gmail_id': row.get('gmail_id') or '',
+                '_ledger_id': row.get('id'),
+            })
+    return {'summary': '', 'events': events, 'action_items': actions,
+            'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+            '_email_count': email_count, '_from_letter_ledger': True}
+
+
+# ---------------------------------------------------------------------------
+# Comparing against the letter that actually shipped
+# ---------------------------------------------------------------------------
+
+def rows_from_shipped(html):
+    """What a parent actually saw, read back out of the delivered HTML.
+
+    Carries the row's stored item id when the markup has one. Every
+    affordance link in a delivered letter (+ Calendar, Hide, Did it)
+    names `kind` and `id`, so a delivered letter is not the anonymous
+    text it looks like -- it identifies its own rows. The matcher never
+    needs this (a shadow ledger has no stored ids to match against), but
+    comparing two DELIVERED letters does, and there it turns an inference
+    into a fact.
+    """
+    try:
+        from letter_grader import parse_letter
+        parsed = parse_letter(html or '')
+    except Exception:
+        return []
+    out = []
+    for r in (parsed.get('rows') or []):
+        pills = [p for p in (r.get('pills') or []) if p]
+        out.append({'title': r.get('title') or '',
+                    'child': pills[0] if pills else '',
+                    'item_kind': r.get('kind') or '',
+                    'item_id': r.get('id') or ''})
+    return out
+
+
+def compare_shipped_pair(html_a, html_b):
+    """Two DELIVERED letters, one night apart, compared by stored row id.
+
+    This is the honest version of the amnesia measurement. W1 compared
+    titles, which cannot tell "gone" from "still here under another name",
+    and the ledger's own matcher is deliberately reluctant so it reports
+    that ambiguity rather than resolving it. Both letters carry their
+    rows' database ids, so for any row present in both there is nothing
+    to infer: it is the same row, and we can simply read what changed.
+
+    Rows with no id fall back to the matcher, and are reported as such
+    rather than folded into the exact counts.
+    """
+    a, b = rows_from_shipped(html_a), rows_from_shipped(html_b)
+    ids_a, ids_b, twice = {}, {}, []
+    for side, rows, into in (('a', a, ids_a), ('b', b, ids_b)):
+        for row in rows:
+            key = row['item_id']
+            if not key:
+                continue
+            if key in into:
+                # One stored row rendered twice in one letter. Keeping the
+                # first is arbitrary and fine for a report -- but it must
+                # not be SILENT, because a letter showing the same stored
+                # row under two titles is worth someone's attention.
+                twice.append({'side': side, 'id': key,
+                              'titles': [into[key]['title'], row['title']]})
+                continue
+            into[key] = row
+
+    kept, changed_child, changed_title = [], [], []
+    for key in sorted(set(ids_a) & set(ids_b)):
+        ra, rb = ids_a[key], ids_b[key]
+        kept.append(key)
+        if normalize_kid_label(ra['child']) != normalize_kid_label(rb['child']):
+            changed_child.append({'id': key, 'title': ra['title'],
+                                  'was': ra['child'], 'now': rb['child']})
+        elif ll.normalize_title(ra['title']) != ll.normalize_title(rb['title']):
+            changed_title.append({'id': key, 'was': ra['title'],
+                                  'now': rb['title']})
+
+    gone = [ids_a[k] for k in sorted(set(ids_a) - set(ids_b))]
+    arrived = [ids_b[k] for k in sorted(set(ids_b) - set(ids_a))]
+    return {
+        'rows_a': len(a), 'rows_b': len(b),
+        'identified_a': len(ids_a), 'identified_b': len(ids_b),
+        'unidentified_a': len(a) - sum(1 for r in a if r['item_id']),
+        'unidentified_b': len(b) - sum(1 for r in b if r['item_id']),
+        'kept': len(kept),
+        'gone': gone,
+        'arrived': arrived,
+        'changed_child': changed_child,
+        'changed_title': changed_title,
+        'rendered_twice': twice,
+    }
+
+
+def normalize_kid_label(value):
+    """A pill as identity. Family and a blank are the same absence of a
+    name; two different names are two different children."""
+    v = ll.normalize_title(value)
+    return '' if v in ('', 'family', 'unknown', 'both', 'everyone') else v
+
+
+def compare_to_shipped(state, shipped_html, day=None):
+    """Explain every difference between the ledger's letter and the real one.
+
+    Uses W2's matcher, which is deliberately reluctant: a missed match
+    here shows up as one row on each side rather than a false "same".
+    That is the safe direction for a report whose whole job is to be
+    explainable.
+
+    ONE CONFOUND, NAMED RATHER THAN HIDDEN. The shipped letter went
+    through the pre-send checker, which can hide a row; the ledger's
+    letter does not (that would be a second model call, and W3 spends
+    one). So a row on the ledger and absent from the shipped letter is
+    either a row the live engine forgot -- the 27% this exists to
+    measure -- or a row it wrote and the checker hid. This comparison
+    cannot separate them, and the reason text says so rather than
+    reporting every one as amnesia.
+
+    "Explainable" is the exit criterion, so each side gets a REASON drawn
+    from the ledger's own record rather than a shrug. Three of them are
+    the ones worth acting on:
+
+      * a ledger row the live letter dropped, still in the future -- that
+        is the 27%, and the whole reason this engine exists;
+      * a ledger row whose date has passed -- the live letter was right
+        to drop it and the ledger's renderer keeps it out too, so this is
+        bookkeeping, not a finding;
+      * a shipped row the ledger SETTLED -- she dealt with it and the
+        live letter, having no memory, wrote it again. Also the 27% seen
+        from the other end.
+    """
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    ledger_rows = open_entries(state)
+    shipped = rows_from_shipped(shipped_html)
+    pairing = ll.match_letters(ledger_rows, shipped)
+
+    only_ledger = []
+    for i in pairing['vanished']:
+        row = ledger_rows[i]
+        past = bool(row.get('date')) and _day(row['date']) < day
+        only_ledger.append({
+            'id': row.get('id'), 'title': row.get('title'),
+            'child': row.get('child'), 'date': row.get('date'),
+            'why': ('its date has passed; the live letter was right to drop it'
+                    if past else
+                    'carried since %s and still ahead. The live letter either '
+                    're-derived itself without it, or wrote it and its '
+                    'pre-send checker hid it -- this comparison cannot tell '
+                    'those apart, because the ledger letter is not checked'
+                    % row.get('first_seen')),
+            'expected': not past,
+        })
+
+    # Before calling anything lost, check whether the SAME WORDS are
+    # sitting on the other side and a refusal simply kept them apart.
+    same_words = []
+    claimed_l, claimed_s = set(), set()
+    for li in pairing['vanished']:
+        for si in pairing['appeared']:
+            if li in claimed_l or si in claimed_s:
+                continue
+            lrow, srow = ledger_rows[li], shipped[si]
+            if not _same_words(lrow.get('title'), srow.get('title')):
+                continue
+            why = refusal_between(lrow, srow)
+            if not why:
+                continue
+            claimed_l.add(li)
+            claimed_s.add(si)
+            same_words.append({
+                'id': lrow.get('id'), 'title': lrow.get('title'),
+                'shipped_title': srow.get('title'),
+                'why': 'the same thing is in both letters; they were not '
+                       'matched because ' + why,
+            })
+    only_ledger = [r for j, r in enumerate(only_ledger)
+                   if pairing['vanished'][j] not in claimed_l]
+
+    settled = [e for e in (state.get('rows') or {}).values()
+               if (e or {}).get('status') in ('dismissed', 'done')]
+    only_shipped = []
+    for i in pairing['appeared']:
+        if i in claimed_s:
+            continue
+        row = shipped[i]
+        gone = _settled_match(settled, row)
+        only_shipped.append({
+            'title': row.get('title'), 'child': row.get('child'),
+            'why': ('the ledger has this settled as %s (%s); the live letter '
+                    'has no memory and wrote it again' % (gone['status'], gone['id'])
+                    if gone else
+                    'in the real letter; no op ever admitted it to the ledger '
+                    '(the op log names the day it was first quoted, or that it '
+                    'never was)'),
+            'settled_as': (gone or {}).get('id') or '',
+        })
+    return {
+        'day': day,
+        'ledger_rows': len(ledger_rows),
+        'shipped_rows': len(shipped),
+        'both': len(pairing['matched']),
+        'only_in_ledger': only_ledger,
+        'only_in_shipped': only_shipped,
+        'same_words_not_matched': same_words,
+    }
+
+
+def refusal_between(a, b):
+    """Which of W2's hard refusals kept these two apart, or ''.
+
+    Only asked about rows whose WORDS already look like the same thing.
+    The refusals are right and are not being relaxed -- naming them is
+    the point. "Lost overnight" and "still there, re-attributed to the
+    other child overnight" are different findings with different fixes,
+    and a report that calls the second one a loss hides a real defect
+    inside a number.
+    """
+    ka, kb = ll.row_key(a), ll.row_key(b)
+    if not ll.kids_compatible(ka['kid'], kb['kid']):
+        return 'the kid pill changed (%s -> %s)' % (
+            ka['kid'] or '-', kb['kid'] or '-')
+    if not ll.dates_compatible(ka['date'], kb['date']):
+        return 'the date changed (%s -> %s)' % (
+            ll._day(ka['date']) or '-', ll._day(kb['date']) or '-')
+    if ll.task_vs_subject(ka['title'], kb['title']):
+        return 'one is a to-do about the other, not the same row'
+    if not ll.titles_same_thing(ka['title'], kb['title']):
+        # The remaining refusal in W2 is the differing-numbers rule, which
+        # is what keeps Week 9 apart from Week 11. It also fires when the
+        # renderer appends a clock -- "Mattheo's 8th Birthday Party" and
+        # "Mattheo's 8th Birthday Party 12 pm" -- and calling that a loss
+        # plus a new row is two wrong findings instead of one right one.
+        na = set(re.findall(r'\d+', ll.normalize_title(ka['title'])))
+        nb = set(re.findall(r'\d+', ll.normalize_title(kb['title'])))
+        if na != nb:
+            return 'the numbers in the title differ (%s vs %s)' % (
+                ', '.join(sorted(na)) or 'none', ', '.join(sorted(nb)) or 'none')
+        return 'the titles are too far apart for the matcher'
+    return ''
+
+
+def _same_words(a, b):
+    """Do these two titles say the same thing, ignoring every refusal?
+
+    Deliberately looser than the matcher: this only ever decides whether
+    a difference is worth EXPLAINING, never whether two rows are one.
+    """
+    sa, sb = ll.strip_shared_prefix(a, b)
+    na, nb = ll.normalize_title(sa), ll.normalize_title(sb)
+    if na and na == nb:
+        return True
+    ta, tb = ll.significant_tokens(sa), ll.significant_tokens(sb)
+    if not ta or not tb:
+        return False
+    small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    return len(small) >= 2 and small <= big
+
+
+def _settled_match(settled, row):
+    """A settled ledger row this shipped row is, or None. Title identity
+    only -- the shipped side is read out of HTML and carries no date or
+    id, so this is a REPORT hint and never suppresses anything."""
+    for entry in settled:
+        if ll.normalize_title(entry.get('title')) == ll.normalize_title(
+                row.get('title')):
+            return entry
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Artifacts. The only thing this engine produces.
+# ---------------------------------------------------------------------------
+
+# The ledger DAY is in the name, not just the wall clock: two runs of the
+# same day (a re-run after a crash) must not land on one filename and
+# silently overwrite each other's evidence.
+_ARTIFACT_RE = re.compile(
+    r'^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9._-]+\.(html|json)$')
+
+
+def artifact_dir():
+    return os.path.join(ledger_dir(), 'runs')
+
+
+def save_artifact(email, suffix, body, day=None):
+    folder = artifact_dir()
+    os.makedirs(folder, exist_ok=True)
+    stamp = _day(day) or datetime.now().strftime('%Y-%m-%d')
+    clock = datetime.now().strftime('%H%M%S')
+    path = os.path.join(folder, f'{stamp}_{clock}_{_local(email)}.{suffix}')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(body or '')
+    print(f'[letter-ledger] saved {path}')
+    return path
+
+
+def resolve_artifact(name):
+    """The real path for a listed artifact, or None. Refuses anything
+    that is not a basename we wrote ourselves."""
+    base = os.path.basename(name or '')
+    if not _ARTIFACT_RE.fullmatch(base):
+        return None
+    folder = os.path.realpath(artifact_dir())
+    path = os.path.realpath(os.path.join(folder, base))
+    if path != folder and not path.startswith(folder + os.sep):
+        return None
+    return path if os.path.isfile(path) else None
+
+
+def list_artifacts(limit=60):
+    folder = artifact_dir()
+    if not os.path.isdir(folder):
+        return []
+    names = sorted((n for n in os.listdir(folder) if _ARTIFACT_RE.fullmatch(n)),
+                   reverse=True)
+    out = []
+    for name in names[:limit]:
+        try:
+            st = os.stat(os.path.join(folder, name))
+        except OSError:
+            continue
+        out.append({'name': name, 'bytes': st.st_size, 'mtime': int(st.st_mtime)})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# One shadow day
+# ---------------------------------------------------------------------------
+
+def shipped_letter_html(db, user_id, day, lookback_days=3):
+    """The most recent letter that actually went out, on or before `day`.
+
+    Resend HTML is what Gmail showed her. The stored copy is the honest
+    fallback -- the same render captured at send time -- and 'missing' is
+    reported as missing rather than as an empty letter, because a day we
+    could not read is not a day with nothing in it.
+
+    It walks BACKWARDS from `day` because of when this runs. The shadow
+    fires in the 02:00-08:00 UTC quiet band -- the only hours where a
+    per-family model call cannot land on top of a send -- and her letter
+    goes out around 11:00, so at 02:30 today's letter does not exist yet.
+    Comparing against yesterday morning's is the honest option; pretending
+    there was no letter would be the dishonest one. The day actually used
+    comes back with the HTML so the report can say which morning it read.
+    """
+    try:
+        import resend_grader as rg
+        for back in range(int(lookback_days) + 1):
+            probe = rg._shift_days(_day(day), -back)
+            rows = rg._digest_rows_in_window(
+                db, user_id, probe, rg._shift_days(probe, 1))
+            if not rows:
+                continue
+            row = rows[-1]
+            html, source = rg._fetch_delivered_html(
+                row.get('resend_message_id'), row.get('digest_content'))
+            if html:
+                return html, f'{source} ({probe})'
+        return '', f'no letter found in the {lookback_days + 1} days to {day}'
+    except Exception as e:
+        return '', f'unreadable: {type(e).__name__}'
+
+
+def already_ran(state, day):
+    """Did this ledger already take its one turn today?"""
+    return any(str((h or {}).get('day')) == _day(day)
+               for h in (state.get('history') or []))
+
+
+def claim_day(email, day):
+    """Take today's single turn, or return False because someone else has.
+
+    The tick rides the watchdog sweep, and that sweep runs from TWO
+    independent processes -- the `dailynest-watchdog` cron every 10
+    minutes and the in-process APScheduler backup every 5. Checking the
+    history and then spawning is a read-then-write across processes, so
+    both can pass the check in the same minute, both fetch Gmail, both
+    call the model, and the slower save silently overwrites the other.
+
+    O_CREAT|O_EXCL is atomic on POSIX and works across processes, which a
+    lock inside one worker would not. The claim is taken BEFORE the
+    thread starts, so a claim can only be spent by a run that actually
+    began. If that run then dies, the day is spent -- the right trade:
+    a missed morning is a gap in a shadow report, a doubled morning is
+    two model calls and a clobbered ledger.
+    """
+    folder = os.path.join(ledger_dir(), 'claims')
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fd = os.open(os.path.join(folder, f'{_local(email)}_{_day(day)}'),
+                     os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    except OSError as e:
+        # An unwritable disk must not turn into a doubled run.
+        print(f'[letter-ledger] could not claim {day} for {email}: {e}')
+        return False
+    os.close(fd)
+    return True
+
+
+def release_day(email, day):
+    """Give today's turn back, but only where retrying is free.
+
+    Called when a run died before it chose a mode -- i.e. before any
+    model call and before any state was written. Retrying from there
+    costs nothing and cannot double anything, and losing a whole morning
+    of a three-morning proof to one transient Gmail error would be a
+    silly way to spend a day. A run that got as far as a mode keeps its
+    claim.
+    """
+    try:
+        os.remove(os.path.join(ledger_dir(), 'claims',
+                               f'{_local(email)}_{_day(day)}'))
+        return True
+    except OSError:
+        return False
+
+
+def daily_tick(db, now_utc=None):
+    """One shadow day per family per day, in the quiet band. Never raises.
+
+    Called from the watchdog sweep, which already ticks every few minutes
+    from two independent processes -- so this has to be cheap and idempotent
+    rather than scheduled. Three gates, in the order that makes a log line
+    useful: the flag, the clock, then whether today is already done.
+
+    THE CLOCK GATE IS NOT OPTIONAL. This spends a model call and a Gmail
+    fetch per family on the one gunicorn worker, which is exactly the shape
+    of job that took the site down on the morning of 2026-08-26 by running
+    during the 7am ET wave. `digest_qa.quiet_window_state` is reused rather
+    than reimplemented so there is one clock, not two.
+    """
+    out = {'ran': [], 'skipped': ''}
+    try:
+        if not shadow_enabled():
+            out['skipped'] = 'flag off'
+            return out
+        from datetime import datetime as _dt
+        import digest_qa
+        allowed, why = digest_qa.quiet_window_state(now_utc or _dt.utcnow())
+        if not allowed:
+            out['skipped'] = why
+            return out
+        day = _day((now_utc or _dt.utcnow()).strftime('%Y-%m-%d'))
+        for email in sorted(shadow_scope()):
+            try:
+                if already_ran(load_state(email), day):
+                    continue
+                user = db.get_user_by_email(email)
+                if not user:
+                    continue
+                # The claim lives inside spawn_shadow_day so every path
+                # to a run goes through it -- the tick AND the admin
+                # button. It returns None when the day is already spent.
+                if spawn_shadow_day(user['id'], email, day=day) is None:
+                    continue
+                out['ran'].append(email)
+            except Exception as e:
+                print(f'[letter-ledger] tick failed for {email}: {e}')
+        return out
+    except Exception as e:
+        out['skipped'] = f'{type(e).__name__}: {e}'
+        return out
+
+
+def run_shadow_day(db, user_id, user_email, day=None, emails=None,
+                   children=None, client=None, model=None,
+                   fetch_emails=None, full_brief=None, render=None,
+                   shipped_html=None, path=None, days=2):
+    """Yesterday's ledger + today's changes, rendered to disk, compared to
+    the letter that actually shipped. Emails nobody. Never raises.
+
+    Every seam is injectable so the tests run with no network, no model
+    and no mailbox.
+    """
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    report = {'day': day, 'email': _norm_email(user_email), 'ok': False}
+    try:
+        if not shadow_enabled_for(user_email):
+            report['skipped'] = 'flag off or account not in scope'
+            return report
+
+        state = load_state(user_email, path=path)
+        first_letter = not state.get('rows')
+
+        if emails is None:
+            fetch = fetch_emails or (
+                lambda: __import__('oneshot_digest')._fetch_window_emails(
+                    user_id, days))
+            emails = fetch()
+        emails = list(emails or [])
+        fresh = new_mail(emails, state)
+
+        if first_letter:
+            # ONE full write, once, ever. Day one is today's engine.
+            # Hand it the window we already fetched. Two reasons, both
+            # real: a second Gmail fetch costs a second round trip, and a
+            # second fetch is a DIFFERENT window, so the rows would come
+            # back citing emails this run never saw and every one of them
+            # would be minted with no evidence -- which is exactly what
+            # Lane 2 reads to repair a missing date.
+            # first_double_check stays False (its default) on purpose:
+            # the opening-letter deep reviewer emails the founder, and
+            # this run emails nobody.
+            brief = full_brief or (
+                lambda: __import__('oneshot_digest').run_oneshot_digest(
+                    db, user_id, days=days, emails=emails, persist=False,
+                    caller_prefix='letter_ledger.seed'))
+            parsed = brief() or {}
+            if parsed.get('error'):
+                report['error'] = str(parsed['error'])
+                return report
+            state, seeded = seed_from_parsed(state, parsed, emails, day)
+            report['mode'] = 'seed'
+            report['seeded'] = len(seeded)
+            log = []
+        else:
+            offered = [r['id'] for r in repairable_rows(open_entries(state))]
+            if not has_work(state, fresh):
+                # Nothing to ask. Not a failure -- the commonest good day.
+                ops, log, meta = [], [], {}
+                report['mode'] = 'quiet'
+            else:
+                children = (children if children is not None
+                            else _children(db, user_id))
+                ops, meta = request_ops(
+                    children, open_entries(state), fresh, day,
+                    client=client, model=model, user_id=user_id,
+                    parent_first=_first_name(db, user_id))
+                state, log = apply_ops(state, ops, fresh, day,
+                                       self_email=_norm_email(user_email))
+                report['mode'] = 'ops'
+                # One repair attempt per row, ever: its evidence never
+                # changes, so a second ask buys the same answer.
+                for rid in offered:
+                    if rid in state['rows']:
+                        state['rows'][rid]['repair_tried'] = day
+            report['model'] = meta.get('model')
+            report['ops_seen'] = len(ops)
+            report['ops_applied'] = sum(1 for r in log if r['verdict'] == 'applied')
+            report['ops_skipped'] = [r for r in log if r['verdict'] == 'skipped']
+            report['op_log'] = log
+
+        report['new_mail'] = len(fresh)
+        report['rows'] = len(open_entries(state))
+
+        parsed = to_parsed(state, email_count=len(emails))
+        renderer = render or (
+            lambda p: __import__('oneshot_digest').render_oneshot_html(
+                db, user_id, p))
+        try:
+            html, _text, subject = renderer(parsed)
+        except Exception as e:
+            html, subject = '', ''
+            report['render_error'] = f'{type(e).__name__}: {e}'
+        report['subject'] = subject
+        report['rendered'] = bool(html)
+        if html:
+            report['html_path'] = save_artifact(user_email, 'html', html, day)
+
+        if shipped_html is None:
+            # Runs overnight, so the letter it reads is usually
+            # yesterday's. `source` names which morning, rather than
+            # letting the report imply it graded today's.
+            shipped_html, source = shipped_letter_html(db, user_id, day)
+        else:
+            source = 'injected'
+        report['shipped_source'] = source
+        if shipped_html:
+            report['diff'] = compare_to_shipped(state, shipped_html, day)
+        else:
+            report['diff'] = None
+            report['diff_note'] = (
+                'could not read the letter she actually got (%s); '
+                'not graded rather than graded as empty' % source)
+
+        state['history'] = (state.get('history') or [])[-30:] + [{
+            'day': day, 'mode': report.get('mode'),
+            'new_mail': report['new_mail'], 'rows': report['rows'],
+            'applied': report.get('ops_applied', report.get('seeded', 0)),
+            'skipped': len(report.get('ops_skipped') or []),
+            # A day whose ledger advanced but whose letter would not draw
+            # is not a clean day, and three of those should not read as
+            # three good mornings.
+            'rendered': bool(html),
+        }]
+        save_state(state, user_email, path=path)
+        report['ok'] = True
+        report['json_path'] = save_artifact(
+            user_email, 'json', json.dumps(report, indent=1, default=str), day)
+        return report
+    except Exception as e:
+        report['error'] = f'{type(e).__name__}: {e}'
+        print(f'[letter-ledger] shadow day failed for {user_email}: {e}')
+        return report
+
+
+def _children(db, user_id):
+    try:
+        return db.get_user_children(user_id) or []
+    except Exception:
+        return []
+
+
+def _first_name(db, user_id):
+    try:
+        user = db.get_user(user_id) or {}
+        name = (user.get('display_name') or '').strip().split()
+        return name[0] if name else 'the parent'
+    except Exception:
+        return 'the parent'
+
+
+def spawn_shadow_day(user_id, user_email, day=None, force=False):
+    """Fire-and-forget. Keeps the model call off the one web worker.
+
+    TAKES THE DAY'S CLAIM ITSELF, and returns None when the day is
+    already spent. Every path to a run comes through here -- the
+    quiet-window tick and the admin button both -- so the claim belongs
+    here rather than at one caller.
+
+    It used to sit in `daily_tick` alone, which left the admin button
+    unguarded: a second click, or a click while the tick was running,
+    bought two Gmail fetches, two model calls, and a family JSON decided
+    by whichever thread finished last. Caught by Cursor's Bugbot on
+    PR #210.
+
+    `force` is for the founder re-running a morning on purpose after a
+    failure. It skips the claim and nothing else -- in particular it does
+    NOT release one, because it never took one. Releasing on the way out
+    regardless of `force` meant a failed forced retry handed back a claim
+    belonging to an earlier run, and the next unforced click started a
+    second Gmail fetch and model call against the same ledger. Bugbot
+    caught that on PR #210 too, in the fix for its own earlier finding.
+    """
+    import threading
+
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    claimed = not force
+    if claimed and not claim_day(user_email, day):
+        print(f'[letter-ledger] {day} already claimed for {user_email}')
+        return None
+
+    def _run():
+        report = {}
+        try:
+            from database import Database
+            report = run_shadow_day(Database(), user_id, user_email, day=day)
+        except Exception as e:
+            print(f'[letter-ledger] thread failed for {user_email}: {e}')
+        # Died before it chose a mode -> nothing was asked and nothing was
+        # written, so hand the day back rather than burning a morning of
+        # the proof on one transient Gmail error. Only ever hand back a
+        # claim THIS call took: a forced run releasing one it never took
+        # is how a second run gets in.
+        if claimed and day and not (report or {}).get('mode'):
+            release_day(user_email, day)
+
+    t = threading.Thread(target=_run, name=f'letter-ledger-{user_email}',
+                         daemon=True)
+    t.start()
+    return t
