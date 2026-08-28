@@ -345,19 +345,41 @@ def test_deep_read_hides_flow_back_to_the_letter():
     assert flags[0]['title'] == 'Gymnastics'
 
 
-def test_deep_read_reports_even_a_clean_letter(monkeypatch):
-    """A reviewer that only writes home on findings is indistinguishable
-    from one that never ran — which is how the letter-1 gap hid."""
+def test_deep_read_records_a_clean_letter_without_emailing(monkeypatch):
+    """A reviewer heard from only when it finds something is indistinguishable
+    from one that never ran — that is how the letter-1 gap hid. So a clean run
+    is still RECORDED. It just never reaches an inbox (founder 2026-08-27:
+    "I don't want an email, I want it to just work")."""
     sent = []
     fake = MagicMock()
     fake.send_alert_email.side_effect = lambda s, b: sent.append((s, b))
     monkeypatch.setitem(sys.modules, 'notifications', fake)
     parsed = _deep_parsed()
-    oneshot_digest._notify_opening_letter_review(
-        parsed, [], 1, 'claude-opus-4-7', 'u1', 'newmom@example.com')
-    assert len(sent) == 1
-    assert 'clean' in sent[0][0]
-    assert 'newmom@example.com' in sent[0][0]
+    import io
+    from contextlib import redirect_stdout
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        oneshot_digest._notify_opening_letter_review(
+            parsed, [], 1, 'gpt-5.6-sol', 'u1', 'newmom@example.com')
+    out = buf.getvalue()
+    assert sent == [], 'the careful read must not email anyone'
+    assert 'newmom@example.com' in out and 'clean' in out, \
+        'but a clean run is still recorded in the log'
+
+
+def test_no_founder_email_anywhere_in_the_deep_read(monkeypatch):
+    """End to end: reading an opening letter sends no mail at all."""
+    sent = []
+    fake = MagicMock()
+    fake.send_alert_email.side_effect = lambda s, b: sent.append((s, b))
+    monkeypatch.setitem(sys.modules, 'notifications', fake)
+    db = _new_family_db(sent=0)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[{'title': 'x', 'reason': 'junk'}]):
+        oneshot_digest.run_pre_send_deep_review(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='new@example.com')
+    assert sent == [], 'findings are fixed silently, not mailed'
 
 
 def test_deep_read_can_use_a_stronger_model(monkeypatch):
@@ -403,7 +425,7 @@ def test_graded_first_letter_still_gets_the_deep_read():
     }
     with patch.object(oneshot_digest, '_deep_review_client',
                       return_value=MagicMock()), \
-            patch.object(oneshot_digest, 'run_first_send_double_check',
+            patch.object(oneshot_digest, 'run_pre_send_deep_review',
                          return_value=[{'title': 'Adults-only gala',
                                         'reason': 'not kid content'}]) as deep:
         parsed = oneshot_digest.run_oneshot_digest(
@@ -424,6 +446,9 @@ def test_deep_read_count_is_visible_on_admin_flags():
     assert (mod, fn) == ('oneshot_digest', 'first_letters_deep_scope')
     assert oneshot_digest.first_letters_deep_scope() in allowed
     assert default == '2'
+    # The every-letter switch must be visible too: "is the careful read
+    # running for everyone" is exactly the question /admin/flags exists for.
+    assert 'DEEP_REVIEW_ALL_DIGESTS' in names
 
 
 def test_deep_read_count_clamped(monkeypatch):
@@ -467,7 +492,7 @@ def test_run_oneshot_digest_first_double_check_adds_hide_flags():
     db = _cutover_db()
     db.claim_code_test_send.return_value = True
     extra = [{'title': 'School potluck', 'reason': 'wrong kid'}]
-    with patch.object(oneshot_digest, 'run_first_send_double_check',
+    with patch.object(oneshot_digest, 'run_pre_send_deep_review',
                       return_value=extra) as dbl:
         parsed = oneshot_digest.run_oneshot_digest(
             db, 'u1', days=2, client=_mock_client(CANNED_JSON),
@@ -480,3 +505,71 @@ def test_run_oneshot_digest_first_double_check_adds_hide_flags():
 def test_daily_engine_default_window_is_two_days():
     """The morning send is still 2 days of new mail. May 1 is the one-time sweep."""
     assert signature(oneshot_digest.run_oneshot_digest).parameters['days'].default == 2
+
+
+# ------------------------------------------------- careful read on EVERY letter
+
+def test_every_letter_gets_the_careful_read(monkeypatch):
+    """Founder directive 2026-08-27: not just the opening two."""
+    monkeypatch.delenv('DEEP_REVIEW_ALL_DIGESTS', raising=False)
+    db = _new_family_db(sent=40)          # long-established family
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[{'title': 'Adults-only gala',
+                                     'reason': 'not kid content'}]) as hide, \
+            patch.object(oneshot_digest,
+                         '_notify_opening_letter_review') as note:
+        flags = oneshot_digest.run_pre_send_deep_review(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='old@example.com')
+    assert hide.called, 'an ordinary morning must still get the careful read'
+    assert flags[0]['title'] == 'Adults-only gala', 'and its fixes apply'
+    assert not note.called, 'no founder email for an ordinary letter'
+
+
+def test_opening_letters_still_reported(monkeypatch):
+    monkeypatch.delenv('DEEP_REVIEW_ALL_DIGESTS', raising=False)
+    db = _new_family_db(sent=0)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[]) as hide, \
+            patch.object(oneshot_digest,
+                         '_notify_opening_letter_review') as note:
+        oneshot_digest.run_pre_send_deep_review(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='new@example.com')
+    assert note.called, 'an opening letter is still reported, clean or not'
+    assert hide.call_count == 1, 'read once, not twice'
+
+
+def test_kill_switch_falls_back_to_opening_letters_only(monkeypatch):
+    monkeypatch.setenv('DEEP_REVIEW_ALL_DIGESTS', '0')
+    db = _new_family_db(sent=40)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      return_value=[]) as hide:
+        flags = oneshot_digest.run_pre_send_deep_review(
+            db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+            'claude-sonnet-4-6', user_id='u1', user_email='old@example.com')
+    assert flags == []
+    assert hide.called is False
+
+
+def test_every_letter_read_fails_open(monkeypatch):
+    """A dead reader never costs a family their letter."""
+    monkeypatch.delenv('DEEP_REVIEW_ALL_DIGESTS', raising=False)
+    db = _new_family_db(sent=40)
+    with patch.object(oneshot_digest, '_hide_flags_from_first_digest_review',
+                      side_effect=RuntimeError('reader down')):
+        try:
+            oneshot_digest.run_pre_send_deep_review(
+                db, _deep_parsed(), CHILDREN, AS_OF, MagicMock(),
+                'claude-sonnet-4-6', user_id='u1', user_email='o@example.com')
+        except Exception as e:
+            raise AssertionError('must never raise into the send path: %s' % e)
+
+
+def test_deep_review_all_switch_reads_at_call_time(monkeypatch):
+    monkeypatch.setenv('DEEP_REVIEW_ALL_DIGESTS', '0')
+    assert oneshot_digest.deep_review_all_enabled() is False
+    monkeypatch.setenv('DEEP_REVIEW_ALL_DIGESTS', '1')
+    assert oneshot_digest.deep_review_all_enabled() is True
+    monkeypatch.delenv('DEEP_REVIEW_ALL_DIGESTS', raising=False)
+    assert oneshot_digest.deep_review_all_enabled() is True, 'unset = ON'

@@ -108,6 +108,18 @@ def repair_visible_coverage_enabled():
     return _truthy(os.environ.get('CUTOVER_REPAIR_VISIBLE_COVERAGE'))
 
 
+def grader_hidden_not_covered_enabled():
+    """A row the pre-send checker hid does not satisfy a stored kid item
+    at the compare() step, so the miss is seen instead of swallowed and
+    repair copies the row back. CHAINED to the repair fix: without
+    visible-only repair coverage this turns a silent pass into an
+    un-fixable fail. Default OFF = byte-identical. Sunset: retire with
+    CUTOVER_REPAIR_VISIBLE_COVERAGE — when that becomes unconditional,
+    make this unconditional in the same change and delete both flags."""
+    return (_truthy(os.environ.get('GRADER_HIDDEN_NOT_COVERED'))
+            and repair_visible_coverage_enabled())
+
+
 def wave_size():
     raw = (os.environ.get('ONESHOT_CUTOVER_WAVE_SIZE') or '').strip()
     if not raw:
@@ -321,9 +333,15 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
     result['pipeline_actions'] = len(pipe_actions)
     result['oneshot_actions'] = len(oneshot_actions)
 
+    _os_events = oneshot_events + oneshot_coming
+    _os_actions = oneshot_actions
+    if grader_hidden_not_covered_enabled():
+        _os_events = [r for r in _os_events
+                      if not oneshot_digest._row_is_hidden(r, 'event', flags)]
+        _os_actions = [r for r in _os_actions
+                       if not oneshot_digest._row_is_hidden(r, 'action', flags)]
     compared = oneshot_digest.compare(
-        {'events': oneshot_events + oneshot_coming,
-         'action_items': oneshot_actions},
+        {'events': _os_events, 'action_items': _os_actions},
         {'events': pipe_events, 'action_items': pipe_actions},
     )
 
@@ -1719,6 +1737,7 @@ def compose_daily_report(summary, today=None, remaining=None, days_left=None,
 
 
 def _notify_wave(summary, db=None, today=None):
+    import founder_notify
     remaining = summary.get('remaining')
     if remaining is None and db is not None:
         try:
@@ -1730,6 +1749,13 @@ def _notify_wave(summary, db=None, today=None):
         days_left=summary.get('days_left'),
         halted=summary.get('halted'),
         halt_reason_text=summary.get('halt_reason'))
+    if not founder_notify.cutover_wave_needs_email(summary):
+        founder_notify.note_quiet('cutover_progress', subject)
+        print('[cutover] quiet skipped=%s halted=%s promoted=%s remaining=%s'
+              % (summary.get('skipped'), summary.get('halted'),
+                 summary.get('promoted'), remaining))
+        return
+    body = founder_notify.with_why(body, founder_notify.cutover_why(summary))
     try:
         from notifications import send_alert_email
         send_alert_email(subject, body)
@@ -1902,12 +1928,10 @@ def compose_new_user_note(decision, user=None):
 
 
 def _notify_new_user(decision, user):
-    subject, body = compose_new_user_note(decision, user)
-    try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-    except Exception as e:
-        print(f'[cutover] new-user notify failed: {e}')
+    subject, _body = compose_new_user_note(decision, user)
+    from founder_notify import note_quiet
+    note_quiet('oneshot_new_user', subject)
+    print('[cutover] quiet new-user %s' % (subject,))
 
 
 def board_rows(db):

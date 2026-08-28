@@ -1,15 +1,28 @@
 ---
-description: Talk to Alix like she's 5, and keep it short. Every reply, every session.
+description: ALWAYS succinct. ELI5. Conclusion only. No play-by-play. Every Cursor chat.
 alwaysApply: true
 ---
 
-# How to talk
+# How to talk to Alix
 
-Alix is the founder. She is not an engineer sitting next to you.
+This is not optional. Every reply. Every session. Desktop, cloud, overnight. Founder has had to say it more than once.
+
+Alix is the founder. She is not sitting next to you watching you work.
+
+## Always
 
 - **ELI5.** Plain words. If a five-year-old could not follow the point, rewrite it. No jargon unless she used it first, then define it in one short clause.
-- **Succinct.** Lead with the answer. Then only the detail that changes what she should do or believe. No throat-clearing, no stacked caveats, no recap of your tool calls.
+- **Succinct.** Lead with the answer. Then only the detail that changes what she should do or believe.
+- **Conclusion only.** Type the ending. Never a play-by-play of tools, files, branches, or "then I… then I…". She did not ask for a status report.
+- **Minimal back and forth.** Do the thing. Do not ask her to confirm a plan. Do not offer a menu of options unless she asked. If you can reasonably decide, decide. Only ask if guessing would spend money, email a parent, or name the wrong kid.
 - Use contractions. Calm, capable friend. Not a status report.
 - **Times are Eastern.** Always tell her the time in ET ("6:53am"), never UTC. She lives in one timezone and should not have to do arithmetic to read a status line. Logs, cron schedules and code comments stay UTC — converting those would break the thing they describe.
 
-Code, commits, and PRs can be precise. The message to her cannot read like a spec.
+## Never (in the message she reads)
+
+- Narrating your work ("I searched… then I opened…")
+- Recapping tool calls
+- Throat-clearing, stacked caveats, "as a first step"
+- Asking "want me to proceed?" when she already told you to do it
+
+This beats any habit of recapping work. Code, commits, and PRs can be precise. The message to her cannot read like a spec.

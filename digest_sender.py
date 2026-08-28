@@ -6694,25 +6694,12 @@ class DigestSender:
             applied = (f'\nApplied corrected subject: "{sub_sugg}" '
                        f'(was "{base_subject}").')
         try:
-            import notifications
-            notifications.send_alert_email(
-                f'DailyNest subject/headline review flagged: {user_email}',
-                '\n'.join([
-                    f'The pre-send review flagged the digest for {user_email} '
-                    '(sent anyway, win-back gate):',
-                    '',
-                    f'SUBJECT: {base_subject}',
-                    f'HEADLINE: {headline}',
-                    '',
-                    'Issues:',
-                    *[f'- {i}' for i in issues],
-                    (review.get('suggested_headline')
-                     and f'\nSuggested headline: {review["suggested_headline"]}'
-                     or ''),
-                    applied,
-                ]))
+            from founder_notify import note_quiet
+            note_quiet(
+                'headline_review',
+                f'DailyNest subject/headline review flagged: {user_email}')
         except Exception as _ae:
-            print(f"[subject-review] founder alert failed (non-fatal): {_ae}")
+            print(f"[subject-review] quiet-note failed (non-fatal): {_ae}")
         print(f"[subject-review] FLAGGED user={user_email} "
               f"subject_ok={review.get('subject_ok')} "
               f"headline_ok={review.get('headline_ok')} "
