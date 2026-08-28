@@ -338,6 +338,39 @@ def test_imaging_stays_undated_if_the_day_is_on_another_line(flag_on):
     assert not parsed['events'][0].get('date')
 
 
+def test_a_token_inside_another_word_does_not_count(flag_on):
+    """'force' in 'workforce' is not Yonkers Force."""
+    em = {
+        'gmail_id': 'wf-1',
+        'sender': 'hr@office.com',
+        'subject': 'staff',
+        'date': '2026-08-27',
+        'body': 'Yonkers workforce picnic is Saturday, September 12.\n',
+    }
+    parsed = {'events': [{
+        'title': 'Scarsdale Raider Football: Game 1 vs. Yonkers Force (Home)',
+        'date': None, 'gmail_id': 'wf-1',
+    }], 'action_items': []}
+    _recover(parsed, emails=(em,))
+    assert not parsed['events'][0].get('date')
+
+
+def test_first_letter_does_not_show_the_same_event_twice(flag_on):
+    """Fill after union. Two undated twins collapse, then one date."""
+    a = {'title': 'East River Medical Imaging Appointment',
+         'date': None, 'gmail_id': 'er-imaging-01'}
+    b = {'title': 'East River Medical Imaging Appointment',
+         'date': None, 'gmail_id': 'er-imaging-01'}
+    parsed = oneshot_digest._union_parsed([
+        {'events': [a], 'action_items': []},
+        {'events': [b], 'action_items': []},
+    ])
+    assert len(parsed['events']) == 1
+    _recover(parsed, emails=(IMAGING_EMAIL,))
+    assert len(parsed['events']) == 1
+    assert str(parsed['events'][0].get('date') or '').startswith('2026-09-03')
+
+
 def test_flag_is_registered():
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), 'web_server.py'), encoding='utf-8').read()

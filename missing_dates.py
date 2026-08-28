@@ -154,7 +154,10 @@ def _line_matches(line, title):
     hits = 0
     low = (line or '').lower()
     for tok in want:
-        if tok and tok in low:
+        if not tok:
+            continue
+        # Word-shaped, not a substring: "force" must not hit "workforce".
+        if re.search(r'(?<![a-z0-9])' + re.escape(tok) + r'(?![a-z0-9])', low):
             hits += 1
     need = 2 if len(want) >= 2 else 1
     return hits >= need

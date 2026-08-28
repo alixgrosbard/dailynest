@@ -602,11 +602,11 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
     # filters. See roundup_corroboration for why none of the pipeline's
     # own fetch path is reused. Every ambiguous answer keeps the date.
     #
-    # Named and unnamed do not share a row budget. The 2026-08-27 Theme
-    # Day was a named claim; putting it last of 13 dated round-up rows
-    # used to spend the 12-row cap on the others and KEEP the fake
-    # date. Unnamed still search first so a named pile cannot starve
-    # the Ramapo class of the budget it already had.
+    # Named rows do not spend the unnamed class's 12-row cap. One
+    # Budget still bounds Gmail hydrations for the whole run. The
+    # 2026-08-27 Theme Day was a named claim; putting it last of 13
+    # dated round-up rows used to KEEP the fake date. Unnamed search
+    # first so a named pile cannot starve the Ramapo class.
     out = []
     kept_supported = 0
     kept_unsearchable = 0
@@ -634,13 +634,19 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
                 index = None
             unnamed_eligible = [c for c in eligible if not c['named']]
             named_eligible = [c for c in eligible if c['named']]
-            unnamed_budget = corro.Budget()
-            named_rows = min(
-                MAX_ROWS_NEVER_EVIDENCE,
-                max(corro.MAX_ROWS_SEARCHED, len(named_eligible)),
-            )
-            named_budget = (
-                corro.Budget(rows=named_rows) if named_eligible else None)
+            # ONE budget for the run. A second Budget would double
+            # MAX_HYDRATIONS (the real Gmail bill). Rows are cheap:
+            # unnamed keep the 12 they always had, named get their own
+            # allowance on the same hydration ceiling, unnamed first so
+            # a named pile cannot starve Ramapo.
+            row_allow = corro.MAX_ROWS_SEARCHED
+            if named_eligible:
+                row_allow = min(
+                    MAX_ROWS_NEVER_EVIDENCE,
+                    corro.MAX_ROWS_SEARCHED + len(named_eligible),
+                )
+            budget = corro.Budget(
+                rows=row_allow, hydrations=corro.MAX_HYDRATIONS)
 
             def _search_class(rows, budget):
                 nonlocal kept_supported, kept_unsearchable, kept_out_of_budget
@@ -693,9 +699,9 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
                         'blank_child': bool(never_evidence_enabled()),
                     })
 
-            _search_class(unnamed_eligible, unnamed_budget)
+            _search_class(unnamed_eligible, budget)
             if named_eligible:
-                _search_class(named_eligible, named_budget)
+                _search_class(named_eligible, budget)
 
     # `unnamed_in_source` is the fabricated class (Ramapo). Named
     # claims keep their date unless ROUNDUP_NEVER_EVIDENCE is on.
