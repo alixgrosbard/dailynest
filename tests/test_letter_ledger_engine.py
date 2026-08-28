@@ -426,7 +426,7 @@ def test_every_difference_against_the_shipped_letter_is_explained(monkeypatch):
     monkeypatch.setattr(e, 'rows_from_shipped', lambda html: [
         {'title': 'Back to School Night', 'child': 'Jack'},
         {'title': 'Bus route change', 'child': 'Jack'}])
-    diff = e.compare_to_shipped(state, '<html/>')
+    diff = e.compare_to_shipped(state, '<html/>', day='2026-09-01')
     assert diff['both'] == 1
     assert diff['only_in_ledger'][0]['title'] == 'Pre-K Whole Group'
     assert diff['only_in_ledger'][0]['why']
@@ -559,3 +559,24 @@ def test_nothing_in_a_send_path_imports_this_engine():
     for name in ('main.py', 'digest_sender.py', 'oneshot_digest.py',
                  'scheduler.py', 'email_service.py', 'digest_recovery.py'):
         assert 'letter_ledger_engine' not in (root / name).read_text(), name
+
+
+def test_a_ledger_row_whose_date_has_passed_is_not_reported_as_a_loss(monkeypatch):
+    state = seeded([{'kind': 'event', 'title': 'Labor Day picnic',
+                     'child': 'Jack', 'date': '2026-09-01'}])
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda html: [])
+    diff = e.compare_to_shipped(state, '<html/>', day='2026-09-10')
+    assert diff['only_in_ledger'][0]['expected'] is False
+    assert 'right to drop it' in diff['only_in_ledger'][0]['why']
+
+
+def test_a_shipped_row_the_ledger_settled_is_named_as_settled(monkeypatch):
+    state = seeded([{'kind': 'action', 'title': 'Pay the camp deposit',
+                     'child': 'Jack', 'date': '2026-09-10'}])
+    state['rows']['r1']['status'] = 'dismissed'
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda html: [
+        {'title': 'Pay the camp deposit', 'child': 'Jack'}])
+    diff = e.compare_to_shipped(state, '<html/>', day=DAY)
+    only = diff['only_in_shipped'][0]
+    assert only['settled_as'] == 'r1'
+    assert 'no memory and wrote it again' in only['why']

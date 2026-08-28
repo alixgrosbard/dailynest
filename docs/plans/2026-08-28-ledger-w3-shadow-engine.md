@@ -98,6 +98,14 @@ Each run writes two files: the rendered HTML letter, and a JSON report
 carrying the ops applied, every refusal with its reason, and the diff
 against the letter that actually shipped.
 
+Every difference gets a reason, because "explainable" is the exit
+criterion. Three are worth acting on: a ledger row the live letter dropped
+while it is still ahead (that is the 27%, and the whole reason this engine
+exists); a ledger row whose date has passed (the live letter was right to
+drop it — bookkeeping, not a finding); and a shipped row the ledger has
+SETTLED, which is the same 27% seen from the other end — she dealt with it
+and the live letter, having no memory, wrote it again.
+
 The shipped letter comes from **Resend HTML** (`resend_grader`), with the
 send-time stored copy as the honest fallback. A letter we could not read
 is reported as unread, never graded as an empty letter.

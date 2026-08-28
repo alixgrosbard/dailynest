@@ -787,14 +787,28 @@ def rows_from_shipped(html):
     return out
 
 
-def compare_to_shipped(state, shipped_html):
+def compare_to_shipped(state, shipped_html, day=None):
     """Explain every difference between the ledger's letter and the real one.
 
     Uses W2's matcher, which is deliberately reluctant: a missed match
     here shows up as one row on each side rather than a false "same".
     That is the safe direction for a report whose whole job is to be
     explainable.
+
+    "Explainable" is the exit criterion, so each side gets a REASON drawn
+    from the ledger's own record rather than a shrug. Three of them are
+    the ones worth acting on:
+
+      * a ledger row the live letter dropped, still in the future -- that
+        is the 27%, and the whole reason this engine exists;
+      * a ledger row whose date has passed -- the live letter was right
+        to drop it and the ledger's renderer keeps it out too, so this is
+        bookkeeping, not a finding;
+      * a shipped row the ledger SETTLED -- she dealt with it and the
+        live letter, having no memory, wrote it again. Also the 27% seen
+        from the other end.
     """
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
     ledger_rows = open_entries(state)
     shipped = rows_from_shipped(shipped_html)
     pairing = ll.match_letters(ledger_rows, shipped)
@@ -802,25 +816,53 @@ def compare_to_shipped(state, shipped_html):
     only_ledger = []
     for i in pairing['vanished']:
         row = ledger_rows[i]
+        past = bool(row.get('date')) and _day(row['date']) < day
         only_ledger.append({
             'id': row.get('id'), 'title': row.get('title'),
             'child': row.get('child'), 'date': row.get('date'),
-            'why': ('carried since %s; the live letter re-derived itself and '
-                    'did not write it today' % row.get('first_seen')),
+            'why': ('its date has passed; the live letter was right to drop it'
+                    if past else
+                    'carried since %s and still ahead; the live letter '
+                    're-derived itself and did not write it today'
+                    % row.get('first_seen')),
+            'expected': not past,
         })
-    only_shipped = [{'title': shipped[i].get('title'),
-                     'child': shipped[i].get('child'),
-                     'why': 'in the real letter; no op ever admitted it to '
-                            'the ledger (see the skip log for the day it '
-                            'was first quoted)'}
-                    for i in pairing['appeared']]
+
+    settled = [e for e in (state.get('rows') or {}).values()
+               if (e or {}).get('status') in ('dismissed', 'done')]
+    only_shipped = []
+    for i in pairing['appeared']:
+        row = shipped[i]
+        gone = _settled_match(settled, row)
+        only_shipped.append({
+            'title': row.get('title'), 'child': row.get('child'),
+            'why': ('the ledger has this settled as %s (%s); the live letter '
+                    'has no memory and wrote it again' % (gone['status'], gone['id'])
+                    if gone else
+                    'in the real letter; no op ever admitted it to the ledger '
+                    '(the op log names the day it was first quoted, or that it '
+                    'never was)'),
+            'settled_as': (gone or {}).get('id') or '',
+        })
     return {
+        'day': day,
         'ledger_rows': len(ledger_rows),
         'shipped_rows': len(shipped),
         'both': len(pairing['matched']),
         'only_in_ledger': only_ledger,
         'only_in_shipped': only_shipped,
     }
+
+
+def _settled_match(settled, row):
+    """A settled ledger row this shipped row is, or None. Title identity
+    only -- the shipped side is read out of HTML and carries no date or
+    id, so this is a REPORT hint and never suppresses anything."""
+    for entry in settled:
+        if ll.normalize_title(entry.get('title')) == ll.normalize_title(
+                row.get('title')):
+            return entry
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -983,7 +1025,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             source = 'injected'
         report['shipped_source'] = source
         if shipped_html:
-            report['diff'] = compare_to_shipped(state, shipped_html)
+            report['diff'] = compare_to_shipped(state, shipped_html, day)
         else:
             report['diff'] = None
             report['diff_note'] = (
