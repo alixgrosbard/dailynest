@@ -652,7 +652,7 @@ def test_process_blog_board_publishes_then_drafts():
     assert write["properties"]["Column"] == "Needs my look"
     assert out["drafted"]["page_id"] == "write-me"
     assert mailed[0].source == "board"
-    assert any("Published" in s for s, _b in alerts)
+    assert not any("Published" in s for s, _b in alerts)
 
 
 def test_process_blog_board_approves_ready_row_before_publish():
