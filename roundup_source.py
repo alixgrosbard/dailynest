@@ -280,6 +280,30 @@ def guard_enabled():
     return raw.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+# Row allowance when ROUNDUP_NEVER_EVIDENCE is on and every candidate is
+# eligible, not just the unnamed ones. Rows are the cheap axis --
+# MAX_HYDRATIONS (60) still bounds the real Gmail cost for the whole run --
+# so this is sized to cover a busy round-up rather than to save money.
+MAX_ROWS_NEVER_EVIDENCE = 40
+
+
+def never_evidence_enabled():
+    """ROUNDUP_NEVER_EVIDENCE (default OFF, chained to
+    ROUNDUP_NOT_A_SOURCE). A machine-written round-up is never primary
+    evidence — not "unless it names the thing." The 2026-08-27 Theme
+    Day was a confident named claim; the old unnamed-only undate let
+    it through. ON: a round-up-only row also loses its kid pill
+    (blank, never guess). A parent forwarding one to save@ is still
+    exempt (`is_submitted_by_parent`). OFF with the parent ON is the
+    2026-08-26 ship, byte-identical. SUNSET: retire into the parent
+    (make the named class and the blank-kid the only path) once ON
+    two clean weeks with no real dated row losing its date, or keep
+    as a never-strip-named kill switch."""
+    raw = (os.environ.get('ROUNDUP_NEVER_EVIDENCE') or '')
+    return (guard_enabled()
+            and raw.strip().lower() in ('1', 'true', 'yes', 'on'))
+
+
 def _text_of(email):
     """Everything the shape test may read: subject, body, and the raw
     HTML when we kept it (the anchor message's plain-text part is a
@@ -559,17 +583,34 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
             })
 
     candidates = len(cands)
-    eligible = [c for c in cands if not c['named']]
-    unnamed_total = len(eligible)
-    named_kept = candidates - unnamed_total
+    unnamed = [c for c in cands if not c['named']]
+    named = [c for c in cands if c['named']]
+    unnamed_total = len(unnamed)
+    # Founder 2026-08-26: named claims KEEP their date on the parent
+    # flag alone. ROUNDUP_NEVER_EVIDENCE is the 2026-08-28 reversal of
+    # that carve-out — a named Theme Day from a round-up is exactly
+    # the live miss.
+    if never_evidence_enabled():
+        eligible = list(cands)
+        named_kept = 0
+    else:
+        eligible = list(unnamed)
+        named_kept = len(named)
 
     # Pass 2: the eligible class, each one asked of the WHOLE mailbox —
     # Trash and Spam included, no date bound, none of the scanner's
     # filters. See roundup_corroboration for why none of the pipeline's
     # own fetch path is reused. Every ambiguous answer keeps the date.
+    #
+    # Named rows do not spend the unnamed class's 12-row cap. One
+    # Budget still bounds Gmail hydrations for the whole run. The
+    # 2026-08-27 Theme Day was a named claim; putting it last of 13
+    # dated round-up rows used to KEEP the fake date. Unnamed search
+    # first so a named pile cannot starve the Ramapo class.
     out = []
     kept_supported = 0
     kept_unsearchable = 0
+    kept_out_of_budget = 0
     if eligible:
         try:
             import roundup_corroboration as corro
@@ -584,7 +625,6 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
         else:
             if gmail is None and hydrate is None:
                 gmail = corro.open_gmail(user_id)
-            budget = corro.Budget()
             # Built once, walked by every row: joining and lowercasing a
             # few hundred emails per row was seconds of a single sync
             # worker, which is site-wide latency on this box.
@@ -592,49 +632,88 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
                 index = corro.build_index(emails, roundup_ids)
             except Exception:
                 index = None
-            for c in eligible:
-                supported, how = corro.find_support(
-                    c['date'], c['title'], in_hand=emails,
-                    skip_ids=roundup_ids, gmail=gmail, budget=budget,
-                    hydrate=hydrate, in_hand_index=index)
-                if supported:
-                    if how.startswith('search_error') or how in (
-                            'budget', 'no_query', 'no_date_or_title'):
-                        kept_unsearchable += 1
-                        print('[roundup-source] date KEPT unverified (could '
-                              'not search: %s): %r (%s)'
-                              % (how, c['title'][:60], c['date']))
-                    else:
-                        kept_supported += 1
-                        print('[roundup-source] date kept, mail supports it '
-                              '(%s): %r (%s)'
-                              % (how, c['title'][:60], c['date']))
-                    continue
-                out.append({
-                    'kind': c['kind'],
-                    'idx': c['idx'],
-                    'title': c['title'],
-                    'cls': 'roundup_source_not_evidence',
-                    'action': 'undate',
-                    'severity': 'fixable',
-                    'reason': ("this date comes from another app's daily "
-                               'round-up of your mail, which never mentions '
-                               'this, and no email anywhere states it'),
-                    'keep': None,
-                    'source_named_row': False,
-                })
+            unnamed_eligible = [c for c in eligible if not c['named']]
+            named_eligible = [c for c in eligible if c['named']]
+            # ONE budget for the run. A second Budget would double
+            # MAX_HYDRATIONS (the real Gmail bill). Rows are cheap:
+            # unnamed keep the 12 they always had, named get their own
+            # allowance on the same hydration ceiling, unnamed first so
+            # a named pile cannot starve Ramapo.
+            row_allow = corro.MAX_ROWS_SEARCHED
+            if named_eligible:
+                row_allow = min(
+                    MAX_ROWS_NEVER_EVIDENCE,
+                    corro.MAX_ROWS_SEARCHED + len(named_eligible),
+                )
+            budget = corro.Budget(
+                rows=row_allow, hydrations=corro.MAX_HYDRATIONS)
 
-    # `unnamed_in_source` is the read that decides how far this goes.
-    # A round-up-cited row the round-up never mentions is the fabricated
-    # class (Ramapo) and is the only class that can lose a date.
-    # `named_kept` is the weaker class we are deliberately not touching;
-    # `kept_unsearchable` is how often we could not look, which is the
-    # number to watch, because a rising one means the escape hatch is
-    # degrading rather than passing.
+            def _search_class(rows, budget):
+                nonlocal kept_supported, kept_unsearchable, kept_out_of_budget
+                for c in rows:
+                    supported, how = corro.find_support(
+                        c['date'], c['title'], in_hand=emails,
+                        skip_ids=roundup_ids, gmail=gmail, budget=budget,
+                        hydrate=hydrate, in_hand_index=index)
+                    if supported:
+                        if how == 'budget':
+                            kept_out_of_budget += 1
+                            print('[roundup-source] date KEPT unverified '
+                                  '(could not search: budget): %r (%s)'
+                                  % (c['title'][:60], c['date']))
+                        elif (how.startswith('search_error')
+                              or how in ('no_query', 'no_date_or_title')):
+                            kept_unsearchable += 1
+                            print('[roundup-source] date KEPT unverified '
+                                  '(could not search: %s): %r (%s)'
+                                  % (how, c['title'][:60], c['date']))
+                        else:
+                            kept_supported += 1
+                            print('[roundup-source] date kept, mail '
+                                  'supports it (%s): %r (%s)'
+                                  % (how, c['title'][:60], c['date']))
+                        continue
+                    reason = (
+                        "this date comes from another app's daily "
+                        'round-up of your mail, which never mentions '
+                        'this, and no email anywhere states it'
+                    )
+                    if never_evidence_enabled():
+                        reason = (
+                            "this comes only from another app's daily "
+                            'round-up of your mail, which is not a '
+                            'source of record'
+                        )
+                    out.append({
+                        'kind': c['kind'],
+                        'idx': c['idx'],
+                        'title': c['title'],
+                        'cls': ('roundup_never_evidence'
+                                if never_evidence_enabled()
+                                else 'roundup_source_not_evidence'),
+                        'action': 'undate',
+                        'severity': 'fixable',
+                        'reason': reason,
+                        'keep': None,
+                        'source_named_row': bool(c['named']),
+                        'blank_child': bool(never_evidence_enabled()),
+                    })
+
+            _search_class(unnamed_eligible, budget)
+            if named_eligible:
+                _search_class(named_eligible, budget)
+
+    # `unnamed_in_source` is the fabricated class (Ramapo). Named
+    # claims keep their date unless ROUNDUP_NEVER_EVIDENCE is on.
+    # `out_of_budget` is a full mailbox we refused to look at; it is
+    # logged apart from `unsearchable_kept` (a search that errored)
+    # because a rising budget number means the cap is the leak, not
+    # Gmail.
     counts = ('roundups=%d candidates=%d unnamed_in_source=%d '
-              'named_kept=%d supported_kept=%d unsearchable_kept=%d'
+              'named_kept=%d supported_kept=%d unsearchable_kept=%d '
+              'out_of_budget=%d'
               % (len(roundup_ids), candidates, unnamed_total, named_kept,
-                 kept_supported, kept_unsearchable))
+                 kept_supported, kept_unsearchable, kept_out_of_budget))
     if not guard_enabled():
         if candidates:
             print('[roundup-source] SHADOW %s would_undate=%d titles=%s'
