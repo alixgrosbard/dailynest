@@ -109,6 +109,18 @@ class TestKidsFirstDoor:
 
 
 class TestKidsStayInSession:
+    def test_done_flag_alone_does_not_unlock_gmail(self):
+        sess = {}
+        kids_first.mark_kids_done(sess)
+        assert not kids_first.kids_ready_for_gmail(sess)
+
+    def test_one_saved_kid_unlocks_gmail(self):
+        sess = {}
+        kids_first.add_pending_kid(sess, {
+            'name': 'Emma', 'school': 'PS 234', 'grade': 2,
+        })
+        assert kids_first.kids_ready_for_gmail(sess)
+
     def test_add_then_done_keeps_kids_on_the_gmail_screen(self, client):
         _add_emma(client)
         resp = client.post('/onboard/kids', data={
@@ -122,6 +134,19 @@ class TestKidsStayInSession:
         assert 'PS 234' in html
         assert 'Continue with Google' in html
         assert 'href="/auth/google"' in html
+
+    def test_thats_everyone_on_the_first_kid_goes_to_gmail(self, client):
+        resp = client.post('/onboard/kids', data={
+            'name': 'Emma',
+            'school': 'PS 234',
+            'grade': '2',
+            'action': 'done',
+        }, headers={'User-Agent': CHROME})
+        assert resp.status_code == 302
+        assert '/onboard/connect' in resp.headers['Location']
+        html = _body(client.get('/onboard/connect'))
+        assert 'Emma' in html
+        assert 'Continue with Google' in html
 
     def test_missing_school_does_not_save(self, client):
         html = _body(client.post('/onboard/kids', data={
@@ -166,13 +191,42 @@ class TestKidsStayInSession:
         assert 'Emma' in html
         assert 'Continue with Google' in html
 
-    def test_skip_goes_to_gmail_without_losing_the_shelf(self, client):
+    def test_skip_query_stays_on_the_kid_form(self, client):
         resp = client.get('/onboard/kids?skip=1')
-        assert resp.status_code == 302
-        assert '/onboard/connect' in resp.headers['Location']
-        assert '/auth/login' not in resp.headers['Location']
+        assert resp.status_code == 200
+        html = _body(resp)
+        assert 'name="name"' in html
+        assert "I'll add my kids later" not in html
         with client.session_transaction() as sess:
-            assert kids_first.kids_step_done(sess)
+            assert kids_first.get_pending_kids(sess) == []
+            assert not kids_first.kids_step_done(sess)
+            assert not kids_first.kids_ready_for_gmail(sess)
+
+    def test_skip_post_does_not_open_gmail(self, client):
+        resp = client.post('/onboard/kids', data={'action': 'skip'})
+        assert resp.status_code == 200
+        assert '/onboard/connect' not in (resp.headers.get('Location') or '')
+        html = _body(resp)
+        assert 'Add at least one kid' in html
+        with client.session_transaction() as sess:
+            assert not kids_first.kids_ready_for_gmail(sess)
+
+    def test_empty_thats_everyone_stays_on_the_kid_form(self, client):
+        resp = client.post('/onboard/kids', data={
+            'name': '', 'school': '', 'grade': '', 'action': 'done',
+        })
+        assert resp.status_code == 200
+        html = _body(resp)
+        assert 'Add at least one kid' in html
+        assert 'name="name"' in html
+        with client.session_transaction() as sess:
+            assert kids_first.get_pending_kids(sess) == []
+            assert not kids_first.kids_ready_for_gmail(sess)
+
+    def test_public_kids_form_has_no_skip_link(self, client):
+        html = _body(client.get('/onboard/kids'))
+        assert "I'll add my kids later" not in html
+        assert 'skip=1' not in html
 
     def test_connect_url_is_the_gmail_step(self, client):
         _add_emma(client)
@@ -194,6 +248,35 @@ class TestKidsStayInSession:
         assert resp.status_code == 200
         html = _body(resp)
         assert 'Connect your Gmail to get started' in html
+
+    def test_chrome_google_without_kids_goes_to_the_kid_form(self, client):
+        resp = client.get('/auth/google', headers={'User-Agent': CHROME})
+        assert resp.status_code == 302
+        assert '/onboard/kids' in resp.headers['Location']
+        assert 'accounts.google.com' not in resp.headers['Location']
+
+    def test_chrome_google_after_kids_goes_to_google(self, client, monkeypatch):
+        _add_emma(client)
+        client.post('/onboard/kids', data={'action': 'done'})
+
+        def _auth_url(force_consent=False, prompt_override=None):
+            return 'https://accounts.google.com/o/oauth2/auth?x=1', 'st'
+
+        monkeypatch.setattr('web_server.get_authorization_url', _auth_url)
+        resp = client.get('/auth/google', headers={'User-Agent': CHROME})
+        assert resp.status_code == 302
+        assert 'accounts.google.com' in resp.headers['Location']
+
+    def test_logged_in_reconnect_still_goes_to_google(self, client, monkeypatch):
+        def _auth_url(force_consent=False, prompt_override=None):
+            return 'https://accounts.google.com/o/oauth2/auth?x=1', 'st'
+
+        monkeypatch.setattr('web_server.get_authorization_url', _auth_url)
+        with client.session_transaction() as sess:
+            sess['user_id'] = 'existing-parent'
+        resp = client.get('/auth/google', headers={'User-Agent': CHROME})
+        assert resp.status_code == 302
+        assert 'accounts.google.com' in resp.headers['Location']
 
 
 class TestCommitAfterOauth:

@@ -112,6 +112,12 @@ class TestGoogleAuthFallback:
         assert resp.status_code == 302
         assert '/onboard/kids' in resp.headers['Location']
 
+    def test_chrome_auth_google_falls_back_to_kids(self, client):
+        resp = client.get('/auth/google', headers={'User-Agent': CHROME})
+        assert resp.status_code == 302
+        assert '/onboard/kids' in resp.headers['Location']
+        assert 'accounts.google.com' not in resp.headers['Location']
+
     def test_instagram_sign_in_still_opens_the_login_screen(self, client):
         """Sign in must not become the new-signup entrance. Returning
         customers in Instagram still need /auth/login. Google in this

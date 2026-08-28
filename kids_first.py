@@ -26,12 +26,17 @@ def has_pending_kids(session_like) -> bool:
 
 
 def kids_step_done(session_like) -> bool:
-    """True when she tapped That's everyone / skip, even with zero kids."""
+    """True when she tapped That's everyone after saving at least one kid."""
     return bool((session_like or {}).get(PENDING_KIDS_DONE_KEY))
 
 
 def kids_ready_for_gmail(session_like) -> bool:
-    return kids_step_done(session_like) or has_pending_kids(session_like)
+    """Connect Gmail only after at least one kid is on the shelf.
+
+    Skip used to set pending_kids_done with zero kids. That is no longer
+    enough. Name, school, and grade have to be saved first.
+    """
+    return has_pending_kids(session_like)
 
 
 def mark_kids_done(session_like) -> None:

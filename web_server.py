@@ -3448,28 +3448,30 @@ def auth_google():
     # values (e.g. prompt=consent) should go through ?force_consent=1.
     prompt_qs = (request.args.get('prompt') or '').strip().lower()
     prompt_override = 'none' if prompt_qs == 'none' else None
-    # Instagram/Facebook in-app, first-time: do not send her into Google
-    # from a webview that cannot see her saved password. /fix-account
-    # (force_consent), silent recovery (prompt=none), and the mailed
-    # connect link (connect_account_id) are existing-customer paths and
-    # keep going to Google.
+    # New signup cannot hop to Google until at least one kid is saved.
+    # /fix-account (force_consent), silent recovery (prompt=none), the
+    # mailed connect link (connect_account_id), a live session, and the
+    # returning-user cookies are existing-customer paths and keep going
+    # to Gmail.
     #
-    # Kids-then-Gmail (2026-08-22): a Meta first-timer with no kids yet
-    # lands on the kid form, not the email-link /start door. If she
-    # already typed kids, bounce to the Connect Gmail retry page so a
-    # deny cannot dead-end her.
-    if (_wants_email_first_signup()
-            and not force
-            and prompt_override != 'none'
-            and not session.get('connect_account_id')
-            and not session.get('user_id')
-            and request.cookies.get('dn_authed') != '1'
-            and not _verify_remember_token(
-                request.cookies.get(REMEMBER_COOKIE_NAME))):
-        if kids_first.kids_ready_for_gmail(session):
+    # Instagram/Facebook in-app, after kids: bounce to the Connect Gmail
+    # retry page so a deny cannot dead-end her inside a webview that
+    # cannot see her saved password. Chrome with kids continues to Google.
+    existing_gmail_ok = (
+        force
+        or prompt_override == 'none'
+        or bool(session.get('connect_account_id'))
+        or bool(session.get('user_id'))
+        or request.cookies.get('dn_authed') == '1'
+        or bool(_verify_remember_token(
+            request.cookies.get(REMEMBER_COOKIE_NAME)))
+    )
+    if not existing_gmail_ok:
+        if not kids_first.kids_ready_for_gmail(session):
+            return redirect(url_for('onboard_kids', **_signup_carry_args()))
+        if _wants_email_first_signup():
             return redirect(url_for('onboard_connect', show_login='1',
                                     gmail_retry='1'))
-        return redirect(url_for('onboard_kids', **_signup_carry_args()))
     authorization_url, state = get_authorization_url(
         force_consent=force, prompt_override=prompt_override,
     )
@@ -4195,8 +4197,7 @@ def _onboard_children_v2_context(db, user_id, form=None, children=None,
         pre_auth=pre_auth,
         inapp=inapp,
         form_action=url_for('onboard_kids') if pre_auth else url_for('onboard_children'),
-        skip_url=(url_for('onboard_kids', skip='1') if pre_auth
-                  else url_for('onboard_schedule')),
+        skip_url=(None if pre_auth else url_for('onboard_schedule')),
         form_values={
             'name': (form.get('name') or '').strip(),
             'nicknames': (form.get('nicknames') or '').strip(),
@@ -4277,7 +4278,8 @@ def onboard_kids():
 
     Answers sit in the session until OAuth creates the account. School
     and grade are required (name too — Digest cannot route without it).
-    Nickname and camp stay collapsed.
+    Nickname and camp stay collapsed. Skip-to-Gmail is gone: at least
+    one saved kid before /onboard/connect.
     """
     _capture_signup_plan_params()
     inapp_cookies = []
@@ -4289,9 +4291,8 @@ def onboard_kids():
         return redirect(url_for('onboard_children'))
 
     if request.method == 'GET':
-        if (request.args.get('skip') or '').strip() == '1':
-            kids_first.mark_kids_done(session)
-            return redirect(url_for('onboard_connect'))
+        # skip=1 used to stamp the step done and hop to Connect Gmail
+        # with zero kids. Ignore it. The form is the only way forward.
         return _render_onboard_kids(inapp_cookies=inapp_cookies)
 
     action = (request.form.get('action') or '').strip()
@@ -4300,8 +4301,12 @@ def onboard_kids():
         return redirect(url_for('onboard_kids'))
 
     if action == 'skip':
-        kids_first.mark_kids_done(session)
-        return redirect(url_for('onboard_connect'))
+        flash(
+            "Add at least one kid (name, school, and grade) before "
+            "Connect Gmail.",
+            'error',
+        )
+        return _render_onboard_kids(inapp_cookies=inapp_cookies)
 
     kid = _kid_from_onboard_form(request.form)
     missing = _pending_kid_missing_fields(kid)
@@ -4321,6 +4326,14 @@ def onboard_kids():
             flash(f"Added {kid['name']}.", 'success')
 
     if action == 'done':
+        if not kids_first.has_pending_kids(session):
+            flash(
+                "Add at least one kid (name, school, and grade) before "
+                "Connect Gmail.",
+                'error',
+            )
+            return _render_onboard_kids(form=request.form,
+                                       inapp_cookies=inapp_cookies)
         kids_first.mark_kids_done(session)
         return redirect(url_for('onboard_connect'))
 
