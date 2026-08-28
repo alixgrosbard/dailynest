@@ -23412,7 +23412,7 @@ def admin_oneshot_preview():
     want_memory = request.args.get('memory', '') == '1'
     want_bg = request.args.get('bg', '') == '1'
 
-    _VALID_PROMPT_VARIANTS = ('slim', 'rules_first')
+    _VALID_PROMPT_VARIANTS = ('slim', 'rules_first', 'kid_week')
     variant = (request.args.get('variant') or '').strip().lower()
     if variant and variant not in _VALID_PROMPT_VARIANTS:
         return {'error': f'unknown variant {variant!r} '
@@ -23428,7 +23428,7 @@ def admin_oneshot_preview():
                if v not in ('current',) + _VALID_PROMPT_VARIANTS]
         if bad:
             return {'error': f'unknown variants {bad} '
-                             f'(use current|slim|rules_first)'}, 400
+                             f'(use current|slim|rules_first|kid_week)'}, 400
         oneshot_digest.spawn_prompt_bench(
             user_id, target_email, days=days, variants=bench_variants)
         return jsonify({
@@ -42139,6 +42139,14 @@ _ENUM_FLAGS = {
         'off = nobody re-reads it and every letter ships unchecked. Unset '
         'resolves to openai whenever OPENAI_API_KEY exists, because the '
         "writer's vendor is never the checker's"),
+    'ONESHOT_KID_WEEK_EDITOR': (
+        'oneshot_digest', 'kid_week_editor_scope',
+        ('off', 'on', 'auto'), 'auto',
+        'second pass that edits a Grok letter before send: auto = on while '
+        'Grok writes (Claude already has a full check), on = force, off = '
+        'kill. Hides parent-life junk only when the row does not name a '
+        'registered kid and does not look like school/camp/class/team/'
+        'form/childcare'),
 }
 
 
@@ -43591,6 +43599,17 @@ _KNOWN_FLAGS = (
     #     First two letters use this same checker. SUNSET: retire when
     #     Check is the only path, or keep as a never-check kill switch.
     ('ONESHOT_CLAUDE_CHECK', 'bool', None),
+    #   ONESHOT_KID_WEEK_EDITOR — Grok wrote the letter; a second pass
+    #     EDITS it before send (founder 2026-08-24: she does not tap
+    #     items; a smart AI should). Unset = auto (on while Grok writes).
+    #     Set to 0 to kill. Set to 1 to force on. Fixes a wrong kid
+    #     pill / made-up date / duplicate. Hides parent-life junk only
+    #     when the row does not name a registered kid and does not look
+    #     like school/camp/class/team/form/childcare. Never hides a real
+    #     kid row (that is how Grok-grades-Grok deleted items). SUNSET:
+    #     retire when a non-Grok checker is the acting path, or keep as
+    #     the kill switch for "AI edits, Alix doesn't tap."
+    ('ONESHOT_KID_WEEK_EDITOR', 'enum', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and
     #     shorter bodies instead of sending nothing (Allison R, 2026-08-24,
