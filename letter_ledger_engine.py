@@ -1491,12 +1491,18 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False):
     PR #210.
 
     `force` is for the founder re-running a morning on purpose after a
-    failure. It skips the claim and nothing else.
+    failure. It skips the claim and nothing else -- in particular it does
+    NOT release one, because it never took one. Releasing on the way out
+    regardless of `force` meant a failed forced retry handed back a claim
+    belonging to an earlier run, and the next unforced click started a
+    second Gmail fetch and model call against the same ledger. Bugbot
+    caught that on PR #210 too, in the fix for its own earlier finding.
     """
     import threading
 
     day = _day(day or datetime.now().strftime('%Y-%m-%d'))
-    if not force and not claim_day(user_email, day):
+    claimed = not force
+    if claimed and not claim_day(user_email, day):
         print(f'[letter-ledger] {day} already claimed for {user_email}')
         return None
 
@@ -1509,8 +1515,10 @@ def spawn_shadow_day(user_id, user_email, day=None, force=False):
             print(f'[letter-ledger] thread failed for {user_email}: {e}')
         # Died before it chose a mode -> nothing was asked and nothing was
         # written, so hand the day back rather than burning a morning of
-        # the proof on one transient Gmail error.
-        if day and not (report or {}).get('mode'):
+        # the proof on one transient Gmail error. Only ever hand back a
+        # claim THIS call took: a forced run releasing one it never took
+        # is how a second run gets in.
+        if claimed and day and not (report or {}).get('mode'):
             release_day(user_email, day)
 
     t = threading.Thread(target=_run, name=f'letter-ledger-{user_email}',

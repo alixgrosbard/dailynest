@@ -1301,3 +1301,35 @@ def test_the_admin_route_says_why_it_refused(admin, monkeypatch, tmp_path):
     assert body['started'] is False
     assert 'already been run' in body['reason']
     assert 'force=1' in body['rerun_anyway']
+
+
+def test_a_failed_forced_retry_does_not_hand_back_someone_elses_claim(
+        monkeypatch, tmp_path):
+    """Bugbot's finding on the fix for its own earlier finding: `force`
+    skipped the claim but the cleanup released one anyway, so a forced
+    retry that died early freed the day and the next unforced click
+    started a second Gmail fetch and model call."""
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(e, 'run_shadow_day',
+                        lambda *a, **kw: {'ok': False, 'error': 'boom'})
+
+    import threading
+
+    class _Now:
+        def __init__(self, target=None, **kw):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    monkeypatch.setattr(threading, 'Thread', _Now)
+
+    assert e.spawn_shadow_day('u1', 'alixgrosbard@gmail.com', day=DAY)
+    # the ordinary run died early, so it gives its own day back
+    assert e.claim_day('alixgrosbard@gmail.com', DAY)
+
+    # a forced retry also dies early -- and must not free the day it
+    # never claimed
+    assert e.spawn_shadow_day('u1', 'alixgrosbard@gmail.com', day=DAY,
+                              force=True)
+    assert not e.claim_day('alixgrosbard@gmail.com', DAY)
