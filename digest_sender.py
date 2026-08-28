@@ -20245,10 +20245,15 @@ class DigestSender:
         # literal that used to sit inside STOP.
         _kid_stop = self._kid_stop_tokens()
         _school_stop = self._school_stop_tokens()
-        today_words = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
-                       - STOP - _kid_stop - _school_stop)
-        past_words = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
-                      - STOP - _kid_stop - _school_stop)
+        # Overlap ignores school names (they are not evidence of sameness).
+        # The distinctive-token guard still sees them, so two birthday
+        # parties at two different schools stay different events.
+        today_all = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
+                     - STOP - _kid_stop)
+        past_all = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
+                    - STOP - _kid_stop)
+        today_words = today_all - _school_stop
+        past_words = past_all - _school_stop
         if not today_words or not past_words:
             return False
         shared = today_words & past_words
@@ -20273,7 +20278,7 @@ class DigestSender:
         def _distinct(words):
             return {w for w in words
                     if len(w) > 1 and w not in _GENERIC and not _ord.match(w)}
-        t_distinct, p_distinct = _distinct(today_words), _distinct(past_words)
+        t_distinct, p_distinct = _distinct(today_all), _distinct(past_all)
         if t_distinct and p_distinct and not (t_distinct & p_distinct):
             return False
         # Yesterday's "first day" / "week begins" is not today's session

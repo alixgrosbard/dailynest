@@ -157,3 +157,19 @@ def test_same_school_event_restatement_still_shadowed():
     today = _ev('Riverside Curriculum Night', 'Millie')
     past = {'title': 'Riverside Curriculum Night', 'child_name': 'Millie'}
     assert s._v2_today_event_is_stale(today, past) is True
+
+
+def test_two_schools_generic_events_do_not_shadow():
+    """Bugbot on PR 219: stripping school names before the distinctive
+    guard made two Family-tagged birthday parties at two schools look
+    identical ({birthday, party} vs {birthday, party}). School names
+    are not evidence of sameness for overlap, but they still keep
+    two events apart when they name different schools."""
+    s = _s()
+    s._render_children_cache = [
+        {'name': 'Millie', 'school': 'Riverside School'},
+        {'name': 'Jack', 'school': 'Dalton School'},
+    ]
+    today = _ev('Riverside School Birthday Party', 'Family')
+    past = {'title': 'Dalton School Birthday Party', 'child_name': 'Family'}
+    assert s._v2_today_event_is_stale(today, past) is False
