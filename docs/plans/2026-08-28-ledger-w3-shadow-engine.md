@@ -199,6 +199,37 @@ invisible while a title-based measurement counted those as
 disappearances. The two retitles are benign: a clock appended, a time
 range reformatted.
 
+### It is not her account — it is the fleet
+
+Same measurement across three multi-kid households, 26 → 27 August, all by
+stored row id:
+
+| family | survived the night | changed child | gone |
+|---|---|---|---|
+| alixgrosbard | 12 | 5 | 4 |
+| bettyojones | 22 | 2 | 9 |
+| markanfang | 9 | 2 | 11 |
+| **total** | **43** | **9 (20%)** | **24** |
+
+**One surviving row in five changes which child it belongs to overnight,
+with nothing tapped.** And the other two families make the finding worse,
+not milder, because their flips are not school-wide rows where either
+label is arguable:
+
+- Betty: "Fusion Soccer: U12 Navy 1 vs. CC United" — **Mary, then John**
+- Betty: "Minnetonka Tennis Club: Junior evaluation 5 pm" — Mary, then blank
+- Mark: "GCDS-Juilliard Collaborative" — **Taylor, then Jay**
+- Mark: "No school, Labor Day" — Family, then Jay
+
+A soccer game and a music collaborative belong to one child. One of those
+two mornings told the parent the wrong one. And a school closure that
+belongs to the whole family got pinned onto a single kid.
+
+Read the `gone` column carefully rather than as an amnesia rate: this
+comparison does not exclude rows whose date simply passed, so 24 of 67 is
+an upper bound, not the 27% figure. The child-change column has no such
+caveat — a row that survived the night and changed child is unambiguous.
+
 ### It also calibrates W2's matcher against ground truth
 
 The same night, measured the way the live ledger will have to do it —

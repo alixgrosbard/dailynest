@@ -41,9 +41,22 @@ children overnight on its own, and you can't trust a label that does
 that. It was invisible until now because the old way of measuring
 counted those as items that had vanished.
 
-Separately, 4 of your 16 items genuinely disappeared overnight — 25%, in
-line with the 27% across the other five families. So your account is
-ordinary on that axis.
+**Then I checked whether it was just you. It isn't.** Same measurement on
+Betty's and Mark Anfang's letters, same two nights:
+
+- Betty: a soccer game moved from Mary to John. A tennis evaluation went
+  from Mary to nobody.
+- Mark: a Juilliard collaborative moved from Taylor to Jay. "No school,
+  Labor Day" went from the whole family to Jay alone.
+
+Across the three of you, **one item in five that survived the night came
+back under a different child's name.** Yours are all school-wide items
+where either label is arguable. Theirs are not — a soccer game belongs to
+one kid, so on one of those two mornings the letter told them the wrong
+one.
+
+Separately, 4 of your 16 items disappeared overnight, in line with the
+27% across the other families. So your account is ordinary on that axis.
 
 I logged the finding in the Production Log and put the fix on the Roadmap.
 The ledger may close it as a side effect: once an item's child stops being
