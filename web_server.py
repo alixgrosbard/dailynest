@@ -23648,7 +23648,9 @@ def admin_letter_ledger():
             f'{len(st.get("seen_gmail_ids") or [])} emails read, last days: '
             + (html.escape(', '.join(
                 f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
-                f"/-{h.get('skipped')})" for h in recent)) or 'none')
+                f"/-{h.get('skipped')}"
+                f"{'' if h.get('rendered', True) else ', LETTER DID NOT DRAW'})"
+                for h in recent)) or 'none')
             + '</li>')
 
     return f"""<!DOCTYPE html>

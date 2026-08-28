@@ -1072,3 +1072,24 @@ def test_alixs_four_pre_k_days_survive_the_real_renderer(temp_db):
              'date': d}
             for d in ('2026-09-14', '2026-09-16', '2026-09-17', '2026-09-18')]
     assert len(_rendered(temp_db, rows)) == 4
+
+
+def test_a_day_whose_letter_would_not_draw_says_so(tmp_path):
+    """The exit criterion is three clean mornings. A day where the ledger
+    advanced but the render blew up is not one of them, and must not read
+    like one."""
+    def boom(parsed):
+        raise RuntimeError('renderer exploded')
+
+    out = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day=DAY,
+        emails=[mail('Picnic on the 8th.', gmail_id='g1')],
+        full_brief=lambda: {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                                        'date': '2026-09-08',
+                                        'gmail_id': 'g1'}],
+                            'action_items': []},
+        render=boom, shipped_html='', path=str(tmp_path / 's.json'))
+    assert out['rendered'] is False
+    assert 'renderer exploded' in out['render_error']
+    state = e.load_state('x', path=str(tmp_path / 's.json'))
+    assert state['history'][-1]['rendered'] is False

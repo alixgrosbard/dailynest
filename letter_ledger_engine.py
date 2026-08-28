@@ -1388,13 +1388,15 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             html, subject = '', ''
             report['render_error'] = f'{type(e).__name__}: {e}'
         report['subject'] = subject
+        report['rendered'] = bool(html)
         if html:
             report['html_path'] = save_artifact(user_email, 'html', html, day)
 
         if shipped_html is None:
+            # Runs overnight, so the letter it reads is usually
+            # yesterday's. `source` names which morning, rather than
+            # letting the report imply it graded today's.
             shipped_html, source = shipped_letter_html(db, user_id, day)
-            # Ran overnight, so the letter it read is usually yesterday's.
-            # Say which one rather than implying it graded today's.
         else:
             source = 'injected'
         report['shipped_source'] = source
@@ -1411,6 +1413,10 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             'new_mail': report['new_mail'], 'rows': report['rows'],
             'applied': report.get('ops_applied', report.get('seeded', 0)),
             'skipped': len(report.get('ops_skipped') or []),
+            # A day whose ledger advanced but whose letter would not draw
+            # is not a clean day, and three of those should not read as
+            # three good mornings.
+            'rendered': bool(html),
         }]
         save_state(state, user_email, path=path)
         report['ok'] = True
