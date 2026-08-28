@@ -603,11 +603,21 @@ def backtest_user(db, user: dict, days: int = 14) -> dict:
 # Founder SMS recap — ONE email per Eastern day, every timezone in it.
 # Used to fire once per local 08:00-08:59 window (ET, then CT, then PT).
 # Founder 2026-08-28: send one recap a day, all in one.
-# After 8:00am ET (so a missed 8am tick still sends), claim once, then
-# evaluate every opted-in parent. Email, never SMS.
+# In the 08:00-11:59 ET morning window (so a missed 8am tick still
+# sends, but a restart at 10pm never mails a preview of a night that is
+# already over), claim once, then evaluate every opted-in parent.
+# Email, never SMS.
 # ---------------------------------------------------------------------------
 
 RECAP_AFTER_HOUR_ET = 8
+# ...and never past noon ET. The letter's entire content is "here is
+# tonight's text, flag it before tonight", which stops being true once
+# the 8pm windows have passed. With no upper bound, the FIRST tick of a
+# restarted process sends it at whatever hour that happens to be: on
+# 2026-08-27 the recap landed at 22:37 ET, after four of the five texts
+# it previewed had already gone out. Checked BEFORE the claim, so a
+# missed morning spends nothing and the next 8am recap sends normally.
+RECAP_BEFORE_HOUR_ET = 12
 DAILY_RECAP_PURPOSE = 'daily_recap'
 FOUNDER_RECAP_EMAIL = 'alixgrosbard@gmail.com'
 FOUNDER_RECAP_USER = '__founder_sms_recap__'
@@ -644,9 +654,21 @@ def _daily_recap_lock_id(db) -> str:
     return FOUNDER_RECAP_USER
 
 
+def _report_shows_text(ev: dict) -> bool:
+    """True when the recap prints this user's text instead of a silent
+    night. `would_send` alone is not that question: a user whose text has
+    ALREADY gone (their evening window sits behind ET's morning, or the
+    recap itself is running late) reports already_claimed_today, and the
+    body still shows what was sent. The subject count and the body must
+    answer this the same way -- they disagreed on 2026-08-27, where the
+    subject said 1 queued over a body carrying 5 texts."""
+    return bool(ev.get('would_send') or
+                (ev.get('items') and
+                 ev.get('skip_reason') == 'already_claimed_today'))
+
+
 def _morning_report_html(ev: dict) -> str:
-    if ev['would_send'] or (ev['items'] and
-                            ev['skip_reason'] == 'already_claimed_today'):
+    if _report_shows_text(ev):
         items_rows = ''.join(
             f"<li>{i['kind'].replace('_', ' ')}: {i['text']}"
             f"{' (' + i['kid'] + ')' if i['kid'] else ''}</li>"
@@ -669,8 +691,10 @@ def _morning_report_html(ev: dict) -> str:
 
 def run_morning_report_tick(db, now: datetime = None) -> dict:
     """One founder email per Eastern day: tonight's text (or silence)
-    for every opted-in parent, every timezone. After 8:00am ET so a
-    late tick still sends. Claim first (race), then send. Never raises."""
+    for every opted-in parent, every timezone. Sends only in the
+    08:00-11:59 ET window, so a missed 8am tick still catches up but a
+    late restart cannot mail a preview of a night already spent. Claim
+    first (race), then send. Never raises."""
     result = {'ran': False, 'emailed': [], 'skipped': []}
     try:
         if not sms_service.sms_enabled() or not sms_moments_enabled():
@@ -689,6 +713,9 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
             return result
         if et.hour < RECAP_AFTER_HOUR_ET:
             result['skipped'].append(('*', 'before_recap_hour'))
+            return result
+        if et.hour >= RECAP_BEFORE_HOUR_ET:
+            result['skipped'].append(('*', 'after_recap_window'))
             return result
 
         et_date = et.strftime('%Y-%m-%d')
@@ -711,7 +738,7 @@ def run_morning_report_tick(db, now: datetime = None) -> dict:
             result['skipped'].append(('*', 'no_reportable_users'))
             return result
 
-        queued = sum(1 for _, ev in cohort if ev.get('would_send'))
+        queued = sum(1 for _, ev in cohort if _report_shows_text(ev))
         silent = len(cohort) - queued
         sections = ''.join(
             f"<h3 style=\"margin:18px 0 6px;\">{u.get('email')}</h3>"
