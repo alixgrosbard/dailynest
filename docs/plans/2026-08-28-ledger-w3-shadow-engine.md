@@ -219,7 +219,9 @@ stored row id:
 | **total** | **43** | **9 (20%)** | **24** |
 
 **One surviving row in five changes which child it belongs to overnight,
-with nothing tapped.** And the other two families make the finding worse,
+with nothing tapped.** ("Nothing tapped" is not my assumption: it is the
+stated condition of W1's baseline, measured over this same 26 → 27 August
+window and these same families.) And the other two families make the finding worse,
 not milder, because their flips are not school-wide rows where either
 label is arguable:
 
