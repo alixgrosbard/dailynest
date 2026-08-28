@@ -327,6 +327,23 @@ def test_parent_faculty_orientation_stays(monkeypatch):
     assert '2026-2027: New Faculty and Staff Orientation' in titles
 
 
+def test_staff_orientation_still_hides_when_description_says_meet_faculty(
+        monkeypatch):
+    """A real staff day must not be saved by leftover parent-night words."""
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    parsed = {
+        'events': [
+            {'title': 'New Faculty and Staff Orientation',
+             'description': 'Meet the faculty in the library at 8am.',
+             'date': '2026-08-26'},
+        ],
+        'action_items': [],
+    }
+    titles = {f['title'] for f in
+              oneshot_digest.adult_errand_findings(parsed, CHILDREN)}
+    assert 'New Faculty and Staff Orientation' in titles
+
+
 def test_nanny_plus_trial_class_is_not_hiring(monkeypatch):
     """Bare 'trial' within 60 characters of nanny is kid logistics."""
     monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)

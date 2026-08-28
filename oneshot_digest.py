@@ -3606,17 +3606,12 @@ ADULT_ERRAND_NEEDLES = (
 # Bare "faculty orientation" is too wide (Parent-Faculty Orientation,
 # "Meet the faculty" + "Orientation night" in the description). Require
 # NEW faculty/staff, or the faculty-AND-staff phrase Frances actually
-# had. A parent-facing faculty night is refused separately.
+# had. Do not veto on other words in the same blob — a staff day whose
+# description mentions "meet the faculty" is still a staff day.
 _FACULTY_STAFF_ORIENTATION_RE = re.compile(
     r'\bnew\s+faculty(?:\s+and\s+staff)?\s+orientation\b|'
     r'\bnew\s+staff\s+orientation\b|'
     r'\bfaculty\s+and\s+staff\s+orientation\b',
-    re.I,
-)
-_PARENT_FACULTY_NIGHT_RE = re.compile(
-    r'\bparents?[\s\-/]+faculty\b|'
-    r'\bfaculty[\s\-/]+parents?\b|'
-    r'\bmeet(?:\s+the)?\s+faculty\b',
     re.I,
 )
 _PRIVACY_ADULT_HITS = frozenset({
@@ -3682,8 +3677,7 @@ def _adult_errand_hit(blob):
         return 'flight itinerary'
     if _COLLEGE_WEBINAR_RE.search(text):
         return 'college webinar'
-    if (_FACULTY_STAFF_ORIENTATION_RE.search(text)
-            and not _PARENT_FACULTY_NIGHT_RE.search(text)):
+    if _FACULTY_STAFF_ORIENTATION_RE.search(text):
         return 'faculty orientation'
     if _NANNY_HIRING_RE.search(text):
         return 'caregiver hiring'
