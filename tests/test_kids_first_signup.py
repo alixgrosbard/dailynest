@@ -345,6 +345,8 @@ class TestInAppKeepsKidsThenGmail:
             '/onboard/connect', headers={'User-Agent': INSTAGRAM_IOS}))
         assert 'Emma' in html
         assert 'Continue with Google' in html
+        assert 'Open this in your browser' in html
+        assert 'Google inside Instagram' in html
         login = client.get('/auth/login', headers={'User-Agent': INSTAGRAM_IOS})
         assert login.status_code == 302
         assert '/onboard/connect' in login.headers['Location']

@@ -142,7 +142,7 @@
         {% if gmail_retry|default(false) %}
         <div class="login-headline">We still need Gmail</div>
         {% elif kids_waiting|default(false) %}
-        <div class="login-headline">Connect Gmail</div>
+        <div class="login-headline">{% if inapp|default(false) %}Open this in your browser{% else %}Connect Gmail{% endif %}</div>
         {% else %}
         <div class="login-headline">Connect your Gmail to get started</div>
         {% endif %}
@@ -157,6 +157,8 @@
                sentence changes in the same commit. #}
             {% if gmail_retry|default(false) %}
             <p>Google didn't finish. Your kids are still here. Connect Gmail (read-only) so we can find their school emails. That's it. We never send email from your Gmail account.</p>
+            {% elif kids_waiting|default(false) and inapp|default(false) %}
+            <p>Google inside Instagram and Facebook is clumsy. Open this page in your regular browser first, then connect Gmail (read-only) so we can find their school emails.</p>
             {% elif kids_waiting|default(false) %}
             <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
             {% else %}

@@ -62,6 +62,19 @@ class TestHomepageCta:
         assert HERO_OFFER in html
         assert html.index(HERO_OFFER) < html.index('class="lp-cta-pair"')
 
+    def test_chrome_hero_says_try_it_free(self, client):
+        """First button used to say start a trial. That reads like paying.
+        Hero is Try it free. Pricing card can still say the 30-day line."""
+        html = _body(client.get('/', headers={'User-Agent': CHROME}))
+        hero_start = html.find('<section class="lp-hero">')
+        hero_end = html.find('</section>', hero_start)
+        hero = html[hero_start:hero_end]
+        assert 'Try it free' in hero
+        assert 'Start my 30-day free trial' not in hero
+        assert 'Start before the first bell' not in hero
+        assert 'Takes about a minute. No new app.' in hero
+        assert 'Read-only Gmail access' not in hero
+
     def test_instagram_get_started_goes_to_kids_not_email(self, client):
         html = _body(client.get('/', headers={'User-Agent': INSTAGRAM_IOS}))
         assert 'href="/onboard/kids"' in html
@@ -341,6 +354,8 @@ class TestAdLandings:
         assert 'href="/onboard/kids"' in html
         assert 'href="/pricing"' in html
         assert 'href="/start"' not in html
+        assert 'class="lp-cta-btn">Try it free</a>' in html
+        assert 'Start free trial' not in html
         assert 'https://dailynest.io/class-chat' in html
         assert 'https://dailynest.io/skylight' not in html
         assert 'https://dailynest.io/family-calendar' not in html
