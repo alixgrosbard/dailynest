@@ -873,10 +873,37 @@ def compare_to_shipped(state, shipped_html, day=None):
             'expected': not past,
         })
 
+    # Before calling anything lost, check whether the SAME WORDS are
+    # sitting on the other side and a refusal simply kept them apart.
+    same_words = []
+    claimed_l, claimed_s = set(), set()
+    for li in pairing['vanished']:
+        for si in pairing['appeared']:
+            if li in claimed_l or si in claimed_s:
+                continue
+            lrow, srow = ledger_rows[li], shipped[si]
+            if not _same_words(lrow.get('title'), srow.get('title')):
+                continue
+            why = refusal_between(lrow, srow)
+            if not why:
+                continue
+            claimed_l.add(li)
+            claimed_s.add(si)
+            same_words.append({
+                'id': lrow.get('id'), 'title': lrow.get('title'),
+                'shipped_title': srow.get('title'),
+                'why': 'the same thing is in both letters; they were not '
+                       'matched because ' + why,
+            })
+    only_ledger = [r for j, r in enumerate(only_ledger)
+                   if pairing['vanished'][j] not in claimed_l]
+
     settled = [e for e in (state.get('rows') or {}).values()
                if (e or {}).get('status') in ('dismissed', 'done')]
     only_shipped = []
     for i in pairing['appeared']:
+        if i in claimed_s:
+            continue
         row = shipped[i]
         gone = _settled_match(settled, row)
         only_shipped.append({
@@ -896,7 +923,59 @@ def compare_to_shipped(state, shipped_html, day=None):
         'both': len(pairing['matched']),
         'only_in_ledger': only_ledger,
         'only_in_shipped': only_shipped,
+        'same_words_not_matched': same_words,
     }
+
+
+def refusal_between(a, b):
+    """Which of W2's hard refusals kept these two apart, or ''.
+
+    Only asked about rows whose WORDS already look like the same thing.
+    The refusals are right and are not being relaxed -- naming them is
+    the point. "Lost overnight" and "still there, re-attributed to the
+    other child overnight" are different findings with different fixes,
+    and a report that calls the second one a loss hides a real defect
+    inside a number.
+    """
+    ka, kb = ll.row_key(a), ll.row_key(b)
+    if not ll.kids_compatible(ka['kid'], kb['kid']):
+        return 'the kid pill changed (%s -> %s)' % (
+            ka['kid'] or '-', kb['kid'] or '-')
+    if not ll.dates_compatible(ka['date'], kb['date']):
+        return 'the date changed (%s -> %s)' % (
+            ll._day(ka['date']) or '-', ll._day(kb['date']) or '-')
+    if ll.task_vs_subject(ka['title'], kb['title']):
+        return 'one is a to-do about the other, not the same row'
+    if not ll.titles_same_thing(ka['title'], kb['title']):
+        # The remaining refusal in W2 is the differing-numbers rule, which
+        # is what keeps Week 9 apart from Week 11. It also fires when the
+        # renderer appends a clock -- "Mattheo's 8th Birthday Party" and
+        # "Mattheo's 8th Birthday Party 12 pm" -- and calling that a loss
+        # plus a new row is two wrong findings instead of one right one.
+        na = set(re.findall(r'\d+', ll.normalize_title(ka['title'])))
+        nb = set(re.findall(r'\d+', ll.normalize_title(kb['title'])))
+        if na != nb:
+            return 'the numbers in the title differ (%s vs %s)' % (
+                ', '.join(sorted(na)) or 'none', ', '.join(sorted(nb)) or 'none')
+        return 'the titles are too far apart for the matcher'
+    return ''
+
+
+def _same_words(a, b):
+    """Do these two titles say the same thing, ignoring every refusal?
+
+    Deliberately looser than the matcher: this only ever decides whether
+    a difference is worth EXPLAINING, never whether two rows are one.
+    """
+    sa, sb = ll.strip_shared_prefix(a, b)
+    na, nb = ll.normalize_title(sa), ll.normalize_title(sb)
+    if na and na == nb:
+        return True
+    ta, tb = ll.significant_tokens(sa), ll.significant_tokens(sb)
+    if not ta or not tb:
+        return False
+    small, big = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    return len(small) >= 2 and small <= big
 
 
 def _settled_match(settled, row):

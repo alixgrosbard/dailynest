@@ -121,6 +121,32 @@ The shipped letter comes from **Resend HTML** (`resend_grader`), with the
 send-time stored copy as the honest fallback. A letter we could not read
 is reported as unread, never graded as an empty letter.
 
+## What the first real run found
+
+Run over Alix's two real delivered letters (Resend HTML, 2026-08-26 →
+2026-08-27) with `scripts/letter_ledger_replay.py`:
+
+| | rows |
+|---|---|
+| carried word-for-word | 8 |
+| still there, but changed | 6 |
+| **gone overnight** | **5 of 19 (26%)** |
+| new in the second letter | 8 |
+
+26% matches W1's 27% fleet baseline, so her account is typical. The
+interesting half is the middle row, which W1's number did not have and
+could not see: **four of Lucie's rows came back the next morning pilled to
+Jack — "First day of school" among them.** The matcher refuses to pair a
+row across two different children (the Betty guard) and is right to; what
+was wrong was calling the result a loss. A wrong-kid defect was hiding
+inside an amnesia number. The other two are a title that grew a clock
+("Mattheo's 8th Birthday Party" → "…Party 12 pm") and one Pre-K row whose
+time range was rewritten.
+
+Also visible in her real Aug 27 letter: "Future Stars Basketball Camp
+9 am" rendered twice. Not this build's to fix; noted because the ledger
+would have carried one row, not two.
+
 ## Exit criterion, and where it stands
 
 Three consecutive days without crashing, every diff explainable. Proven

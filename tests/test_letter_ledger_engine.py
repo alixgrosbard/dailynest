@@ -17,6 +17,7 @@ import os
 
 import pytest
 
+import letter_ledger as ll
 import letter_ledger_engine as e
 
 
@@ -667,3 +668,55 @@ def test_five_near_identical_pre_k_rows_from_a_real_letter_stay_five(monkeypatch
     assert diff['both'] == 5
     assert diff['only_in_ledger'] == []
     assert diff['only_in_shipped'] == []
+
+
+# ---------------------------------------------------------------------------
+# "Lost" and "re-attributed overnight" are different findings
+# ---------------------------------------------------------------------------
+
+def test_a_row_whose_kid_pill_changed_overnight_is_not_reported_as_lost(monkeypatch):
+    """Alix's real letters, 2026-08-26 -> 08-27: four of Lucie's rows came
+    back on Jack, 'First day of school' among them. The matcher refuses to
+    pair them, and it is right to -- but calling that a loss hides a
+    wrong-kid defect inside an amnesia number."""
+    state = seeded([{'kind': 'event', 'child': 'Lucie',
+                     'title': 'Ethical Culture Fieldston School: First day of school'}])
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda html: [
+        {'title': 'Ethical Culture Fieldston School: First day of school',
+         'child': 'Jack'}])
+    diff = e.compare_to_shipped(state, '<html/>', day=DAY)
+    assert diff['only_in_ledger'] == []
+    assert diff['only_in_shipped'] == []
+    said = diff['same_words_not_matched'][0]
+    assert 'kid pill changed (Lucie -> Jack)' in said['why']
+
+
+def test_a_title_that_only_grew_a_clock_is_not_reported_as_lost(monkeypatch):
+    """Same corpus: "Mattheo's 8th Birthday Party" came back as
+    "...Party 12 pm". W2 refuses on the differing number, which is what
+    keeps Week 9 from Week 11 -- so name the reason instead of counting
+    one loss and one arrival."""
+    state = seeded([{'kind': 'event', 'title': "Mattheo's 8th Birthday Party",
+                     'child': 'Jack'}])
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda html: [
+        {'title': "Mattheo's 8th Birthday Party 12 pm", 'child': 'Jack'}])
+    diff = e.compare_to_shipped(state, '<html/>', day=DAY)
+    assert diff['only_in_ledger'] == []
+    assert 'numbers in the title differ' in \
+        diff['same_words_not_matched'][0]['why']
+
+
+def test_explaining_a_difference_never_pairs_two_real_rows():
+    """The explainer is looser than the matcher on purpose, so it must
+    never be reachable from anything that changes a ledger. Betty's three
+    forms still refuse each other where it counts."""
+    a = {'title': 'Submit health enrollment to Breck School', 'child': 'Anne',
+         'date': '2026-09-10'}
+    b = {'title': 'Submit health enrollment to Breck School', 'child': 'John',
+         'date': '2026-09-10'}
+    assert e.refusal_between(a, b)          # explainable, and still refused
+    assert ll.same_row(a, b) == 0
+    assert not e._settled_lookalike({'rows': {'r1': dict(a, id='r1',
+                                                        status='dismissed',
+                                                        last_seen=DAY)}},
+                                    b, DAY)
