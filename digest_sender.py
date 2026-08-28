@@ -6960,6 +6960,33 @@ class DigestSender:
         self._kid_stop_tokens_cache = tokens
         return tokens
 
+    def _school_stop_tokens(self) -> frozenset:
+        """This household's school-name tokens. Sharing a school name is
+        not evidence two events are the same event.
+
+        Becky 2026-08-28: "Riverside School: First Day of School" has
+        four real words, and two of them are the school's own name. A
+        Riverside welcome-back two days earlier shared exactly those
+        two, so the stale-today filter deleted the first-day row on
+        the morning it happened. Fail-open to empty (no roster / no
+        db → subtract nothing). Source is `children.school` the parent
+        typed, via the same roster `_render_children` already loads.
+        """
+        cached = getattr(self, '_school_stop_tokens_cache', None)
+        if cached is not None:
+            return cached
+        tokens = set()
+        try:
+            from school_items_gap import school_tokens as _school_tokens
+            for child in (self._render_children() or []):
+                tokens.update(_school_tokens(child.get('school') or ''))
+        except Exception as e:
+            print(f"[school-stop] derivation skipped (non-fatal): {e}")
+            tokens = set()
+        frozen = frozenset(tokens)
+        self._school_stop_tokens_cache = frozen
+        return frozen
+
     def _sourced_or_neutral_subject(self, subject, parsed_data=None):
         """Hard claims (closed / first-day-today / canceled) need a source.
         Unsure → Your Tuesday briefing: 3 things. Fail-open to the original."""
@@ -20167,7 +20194,23 @@ class DigestSender:
 
         Date check is implicit — caller already loaded only past
         anchors. Stop word list mirrors _v2_dedup_events for parity.
+
+        Becky 2026-08-28: a first/last day of school is never cancelled
+        this way, and a shared school name is not evidence of sameness.
+        FIRST_DAY_CONSERVE would not have saved her — that flag keeps a
+        row overnight; this drop happens while today's letter is written.
         """
+        # A kid's own first/last day of SCHOOL is never a stale
+        # restatement of a recent other school email. A duplicate for
+        # one extra morning is cheaper than a missing first day.
+        # Camp first/last days stay on the series-opener path below.
+        try:
+            from oneshot_digest import _is_first_last_day_of_school
+            if _is_first_last_day_of_school(today_ev.get('title') or ''):
+                return False
+        except Exception:
+            pass
+
         # Effective kid recovery on both sides — past_anchor's
         # child_name field maps to 'child' for _v2_effective_kid.
         today_kid = self._v2_effective_kid(today_ev)
@@ -20188,6 +20231,12 @@ class DigestSender:
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
             'family',
+            # School-type words are how every email from the same campus
+            # names itself. They are not evidence two events are the same
+            # event. Roster-specific tokens (Riverside, Fieldston) come
+            # from _school_stop_tokens below.
+            'school', 'schools', 'academy', 'elementary',
+            'campus', 'preparatory', 'prep', 'lower', 'upper',
         }
         # This household's own kid names, per the flag. The distinctive-token
         # guard at the bottom of this function is what separates two same-kid
@@ -20195,10 +20244,11 @@ class DigestSender:
         # sibling name is not evidence of sameness. Flag OFF -> the founder-name
         # literal that used to sit inside STOP.
         _kid_stop = self._kid_stop_tokens()
+        _school_stop = self._school_stop_tokens()
         today_words = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
-                       - STOP - _kid_stop)
+                       - STOP - _kid_stop - _school_stop)
         past_words = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
-                      - STOP - _kid_stop)
+                      - STOP - _kid_stop - _school_stop)
         if not today_words or not past_words:
             return False
         shared = today_words & past_words
