@@ -22,8 +22,9 @@ those and W4 is the decision — your real letter comes from the list.
 
 ## What I found while testing, which matters more than the code
 
-I compared your real letters from the 26th and the 27th, matched by each
-item's own database id, so this is not a guess about titles.
+I compared your real letters from the 26th and the 27th. Every letter
+carries a hidden id on each item, so I could line them up exactly — this
+is not me guessing from titles.
 
 **Five items came back the next morning under a different child's name.**
 Nothing was tapped in between.
@@ -36,8 +37,8 @@ Nothing was tapped in between.
 
 Both kids are at ECFS, so for a school-wide item no single label is flat
 wrong. That is not the point. The point is that an item moves between your
-children overnight on its own, and a parent cannot trust a label that
-does that. It was invisible until now because the old way of measuring
+children overnight on its own, and you can't trust a label that does
+that. It was invisible until now because the old way of measuring
 counted those as items that had vanished.
 
 Separately, 4 of your 16 items genuinely disappeared overnight — 25%, in
@@ -47,6 +48,14 @@ ordinary on that axis.
 I logged the finding in the Production Log and put the fix on the Roadmap.
 The ledger may close it as a side effect: once an item's child stops being
 re-decided every morning, it stops moving.
+
+## One thing to know before you read the reports
+
+When the shadow says an item was "gone overnight", it can mean two
+things: the letter forgot it, or the letter wrote it and the second
+reader hid it before sending. This test can't tell those apart, because
+the shadow's own letter doesn't go through the second reader. The reports
+say so on every line. Don't read the first numbers as a clean loss rate.
 
 ## What the engine actually does
 
