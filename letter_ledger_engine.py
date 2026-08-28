@@ -222,6 +222,41 @@ def quote_verifies(quote, evidence):
     return q in _norm_quote(evidence)
 
 
+def email_is_about_row(row, email):
+    """Does this mail actually concern this row?
+
+    A verified quote proves the email says those words. It does NOT prove
+    the email is about the row the op names, and that gap is the one
+    place a real row can be killed on evidence that has nothing to do
+    with it: any five characters lifted out of any new email would
+    otherwise settle any open row, permanently. A remove is a tombstone,
+    so this is the cardinal-sin direction and it needs its own floor.
+
+    Two ways to pass, and a row's OWN email is the strong one. Otherwise
+    the mail has to carry the row's own words -- HALF its identity-bearing
+    tokens, rounded UP -- which is what "the school wrote about this
+    thing" looks like from here.
+
+    Rounding up is not fussiness. Rounding down let a three-word title
+    clear on ONE shared word, and the shared word was "school", so a book
+    fair notice from the school office could move Back to School Night.
+    For the same reason the haystack is the SUBJECT and BODY only: the
+    sender address is where "school" lives on every single email, and
+    counting it makes every row about every message.
+    """
+    row, email = row or {}, email or {}
+    gid = row.get('gmail_id')
+    if gid and gid == email.get('gmail_id'):
+        return True
+    tokens = ll.significant_tokens(row.get('title'))
+    if not tokens:
+        return False
+    hay = set(ll.normalize_title(
+        f"{(email or {}).get('subject', '')} "
+        f"{str((email or {}).get('body') or '')[:EVIDENCE_CHARS]}").split())
+    return len(tokens & hay) >= (len(tokens) + 1) // 2
+
+
 def is_primary(email, self_email=''):
     """Mail that is not a machine-made summary of this parent's own
     mailbox. Shape, not a sender list -- the founder's standing objection
@@ -544,6 +579,16 @@ def apply_ops(state, ops, emails, day, self_email=''):
 
         if not quote_verifies(op.get('quote'), evidence):
             _record(log, op, 'skipped', 'quote not found in that evidence')
+            continue
+
+        # A quote proves the email says those words, never that it is
+        # ABOUT this row. Repair is already bound to the row's own email;
+        # everything that touches an EXISTING row has to clear this too,
+        # or any five characters of any new mail could settle any row.
+        if target is not None and kind != 'repair' and not email_is_about_row(
+                target, source):
+            _record(log, op, 'skipped',
+                    'that email is not about this row', row_id=target['id'])
             continue
 
         # ---- the ops themselves

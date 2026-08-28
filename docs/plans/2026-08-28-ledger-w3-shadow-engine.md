@@ -67,6 +67,17 @@ noise does not. And the citation must be PRIMARY — `roundup_source.is_roundup`
 mail can neither add, date, nor corroborate a row. Shape test, not a
 sender list.
 
+A verified quote proves the email says those words. It does **not** prove
+the email is about the row an op names, and that gap is the one place a
+real row can be killed on evidence unrelated to it — any five characters
+lifted out of any new email would otherwise settle any open row,
+permanently. So anything touching an existing row also has to clear
+`email_is_about_row`: the row's OWN email, or mail carrying half the row's
+identity-bearing words, rounded up, counted over the subject and body
+only. Rounding down let a three-word title clear on one shared word, and
+the word was "school"; counting the sender made every row about every
+message from the school office.
+
 **An op that cannot prove itself is SKIPPED and yesterday's row ships
 unchanged.** Degrade to stale, never to rewritten. Every refusal is named
 in the run's JSON report, because the refusals are the interesting half.

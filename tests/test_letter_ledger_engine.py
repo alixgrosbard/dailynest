@@ -580,3 +580,62 @@ def test_a_shipped_row_the_ledger_settled_is_named_as_settled(monkeypatch):
     only = diff['only_in_shipped'][0]
     assert only['settled_as'] == 'r1'
     assert 'no memory and wrote it again' in only['why']
+
+
+# ---------------------------------------------------------------------------
+# A quote proves the words, not the subject
+# ---------------------------------------------------------------------------
+
+def test_a_stray_quote_from_unrelated_mail_cannot_kill_a_row():
+    """The one place a real row can vanish for good. Five characters
+    lifted out of any new email must not settle any open row."""
+    state = seeded([{'kind': 'action', 'title': 'Return the media release',
+                     'child': 'Lucie', 'date': '2026-09-09'}])
+    ops = [{'op': 'remove', 'id': 'r1', 'reason': 'cancelled', 'email': 1,
+            'quote': 'the book fair is cancelled'}]
+    state, log = e.apply_ops(
+        state, ops, [mail('Note: the book fair is cancelled.')], DAY)
+    assert e.open_entries(state)[0]['status'] == 'open'
+    assert log[0]['reason'] == 'that email is not about this row'
+
+
+def test_mail_that_names_the_row_may_settle_it():
+    state = seeded([{'kind': 'action', 'title': 'Return the media release',
+                     'child': 'Lucie', 'date': '2026-09-09'}])
+    ops = [{'op': 'complete', 'id': 'r1', 'email': 1,
+            'quote': 'we have received your media release'}]
+    state, log = e.apply_ops(
+        state, ops,
+        [mail('Thank you - we have received your media release for Lucie.')],
+        DAY)
+    assert e.open_entries(state) == []
+    assert log[0]['verdict'] == 'applied'
+
+
+def test_a_rows_own_email_is_always_about_it():
+    row = {'title': 'Something with no shared words at all',
+           'gmail_id': 'g1'}
+    assert e.email_is_about_row(row, mail('unrelated text', gmail_id='g1'))
+    assert not e.email_is_about_row(row, mail('unrelated text', gmail_id='g2'))
+
+
+def test_an_unrelated_email_cannot_move_a_date_either():
+    state = seeded([{'kind': 'event', 'title': 'Back to School Night',
+                     'child': 'Jack', 'date': '2026-09-11'}])
+    ops = [{'op': 'update', 'id': 'r1', 'field': 'date', 'value': '2026-09-25',
+            'email': 1, 'quote': 'moved to September 25'}]
+    state, log = e.apply_ops(
+        state, ops, [mail('The book fair moved to September 25.')], DAY)
+    assert e.open_entries(state)[0]['date'] == '2026-09-11'
+    assert log[0]['reason'] == 'that email is not about this row'
+
+
+def test_the_senders_address_is_not_evidence_that_mail_is_about_a_row():
+    """Every email from the school office contains the word 'school'.
+    Counting the sender made every row about every message."""
+    row = {'title': 'Back to School Night', 'gmail_id': 'g1'}
+    assert not e.email_is_about_row(
+        row, mail('The book fair moved to September 25.', gmail_id='g2',
+                  sender='office@school.org', subject='From school'))
+    assert e.email_is_about_row(
+        row, mail('Back to School Night is September 25.', gmail_id='g2'))
