@@ -41908,6 +41908,15 @@ _ENUM_FLAGS = {
         'FAMILY_NOISE_FILTER is on'),
     # Three states, and the unset one depends on which keys exist, so a
     # bool here would report "off" while ChatGPT is reading every letter.
+    # Not a bool: the question is HOW MANY opening letters get the deep
+    # read, and '0' (nobody does) has to be visible at a glance.
+    'FIRST_LETTERS_DEEP_COUNT': (
+        'oneshot_digest', 'first_letters_deep_scope',
+        ('0', '1', '2', '3', '4', '5'), '2',
+        "how many of a new family's first letters get the extra careful "
+        'read on top of the normal check: 0 = none of them. The reader '
+        'model is FIRST_LETTERS_DEEP_MODEL (unset = the same model that '
+        'does the every-morning check)'),
     'CHECK_VENDOR': (
         'llm_client', 'check_vendor', ('openai', 'anthropic', 'off'),
         'anthropic',
@@ -43548,6 +43557,45 @@ _KNOWN_FLAGS = (
     #     and the losing branch is deleted, or keep as the vendor switch
     #     for the next time an account goes dark.
     ('CHECK_VENDOR', 'enum', None),
+    #   FIRST_LETTERS_DEEP_COUNT — the extra careful read of a new
+    #     family's OPENING letters (2026-08-27, founder: "an
+    #     extraordinarily careful AI review... worth it for the first 2
+    #     digests of a new customer"). The reviewer already existed, but
+    #     one claim per ACCOUNT plus `first_double_check=graded is None`
+    #     meant the graded FIRST letter — the one that decides whether a
+    #     family stays — was the only letter it never saw, and the pass
+    #     landed on letter 2 instead. Now one claim PER LETTER for the
+    #     first N (default 2), on both the graded first-letter path and
+    #     the ordinary one. Companion env FIRST_LETTERS_DEEP_MODEL buys a
+    #     stronger, pricier reader for exactly these letters without
+    #     touching the every-morning check. Every run reports to the
+    #     founder, clean ones included — a reviewer that only writes home
+    #     on findings cannot be told apart from one that never ran, which
+    #     is how this gap hid. Still fail-open and it never holds a send.
+    #     SUNSET: the per-letter claim and the always-report are a
+    #     correctness fix, not a rollout — once ON two clean weeks with
+    #     opening-letter reports arriving for both letters, delete the
+    #     count knob and make 2 unconditional. Keep the model override.
+    ('FIRST_LETTERS_DEEP_COUNT', 'enum', None),
+    #   DEEP_REVIEW_ALL_DIGESTS — kill switch, unset = ON. Founder
+    #     directive 2026-08-27: "every new digest must get a careful
+    #     review and fix", after the opening-letters fix was scoped to a
+    #     family's first two letters. The careful read already runs
+    #     INLINE and BEFORE the letter is saved or sent, so this needs
+    #     no waiting room and no human in the loop — the gate limiting
+    #     it to opening letters was the only thing in the way.
+    #     Opening letters keep their founder report (clean ones too);
+    #     every other letter is read and fixed but only logged, because
+    #     ~60 identical "clean" notes a morning would bury the one that
+    #     is not. Real per-letter cost: one extra model call per family
+    #     per morning on top of the ordinary check — the trade the
+    #     directive makes deliberately. Set to `0` to fall back to
+    #     opening letters only. Fail-open and it never holds a send.
+    #     SUNSET: retire once this has run two clean weeks and the
+    #     careful read is simply what every letter gets; then fold it
+    #     into the send path and delete the switch, keeping it only as
+    #     the lever for a cost emergency.
+    ('DEEP_REVIEW_ALL_DIGESTS', 'killsw', None),
     #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
     #     found (letter_repair.py, 2026-08-26), so a bad row does not
     #     persist into the next letter. Recoverable hides only: a
@@ -43718,6 +43766,18 @@ _KNOWN_FLAGS = (
     ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
+    #   CUTOVER_REPAIR_VISIBLE_COVERAGE — the cutover repairer measures
+    #     "the letter already has this item" from VISIBLE rows only,
+    #     matching the grader's own coverage (score_cutover). Without it,
+    #     a row the pre-send checker hid still "covers" a stored kid item,
+    #     so the repair refuses the copy-back, the re-grade still reads
+    #     missing, and the family fails a fail no one can fix — the
+    #     2026-08-27 5-of-5 wave signature. Default OFF = the old
+    #     all-rows coverage, byte-identical. SUNSET: pure correctness
+    #     fix — once ON two clean weeks with repaired-then-passed grades
+    #     appearing and no repeat same-title miss-fails, make visible-only
+    #     unconditional and delete the flag with the all-rows branch.
+    ('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
@@ -43843,6 +43903,20 @@ _KNOWN_FLAGS = (
     # re-adding a hidden item means the needle list is wrong, not the
     # precedence.
     ('JUNK_FLOOR_BEATS_STORE', 'bool', None),
+    # FIRST_DAY_CONSERVE (2026-08-27). A registered kid's own first/last
+    # day of SCHOOL gets the same 60-day conserve horizon that Pre-K
+    # phase-in schedules and enrolled after-school programs already get.
+    # Built the same day the fleet amnesia baseline was measured (six
+    # families, delivered Aug 26 -> Aug 27, nothing tapped: 27% of rows
+    # vanish overnight) and two of those vanished rows were literally
+    # "First Day of School" (Jenna's Munsey Park, Betty's Breck).
+    # School only -- camp first/last days stay camp_week_authority.py's
+    # territory. Named registered kid only. OFF = byte-identical. SUNSET:
+    # retire (make unconditional, delete the flag) once ON two clean
+    # weeks across back-to-school with no wrongly-conserved first-day
+    # row reported. See oneshot_digest._FIRST_LAST_DAY_SCHOOL_RE and
+    # tests/test_first_day_conserve.py.
+    ('FIRST_DAY_CONSERVE', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.
