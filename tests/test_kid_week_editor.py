@@ -73,6 +73,7 @@ def grok_writing(monkeypatch):
     monkeypatch.setenv('ONESHOT_KID_WEEK_EDITOR', '1')
     monkeypatch.delenv('ONESHOT_CHECK_SAFE_ACT', raising=False)
     monkeypatch.delenv('ONESHOT_CHECK_REPORT_ONLY', raising=False)
+    monkeypatch.delenv('ONESHOT_CLAUDE_CHECK', raising=False)
 
 
 def test_scope_three_states(monkeypatch):
