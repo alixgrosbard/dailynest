@@ -1147,15 +1147,26 @@ def artifact_dir():
 
 
 def save_artifact(email, suffix, body, day=None):
-    folder = artifact_dir()
-    os.makedirs(folder, exist_ok=True)
-    stamp = _day(day) or datetime.now().strftime('%Y-%m-%d')
-    clock = datetime.now().strftime('%H%M%S')
-    path = os.path.join(folder, f'{stamp}_{clock}_{_local(email)}.{suffix}')
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(body or '')
-    print(f'[letter-ledger] saved {path}')
-    return path
+    """Write one run file. Returns the path, or None if the disk said no.
+
+    A missing or full disk is a report problem, not a ledger problem --
+    yesterday's list still advanced. The caller must not treat a failed
+    write as a failed day, or a glitch in /var/data/letter_ledger/runs
+    would throw away the one turn we already spent.
+    """
+    try:
+        folder = artifact_dir()
+        os.makedirs(folder, exist_ok=True)
+        stamp = _day(day) or datetime.now().strftime('%Y-%m-%d')
+        clock = datetime.now().strftime('%H%M%S')
+        path = os.path.join(folder, f'{stamp}_{clock}_{_local(email)}.{suffix}')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(body or '')
+        print(f'[letter-ledger] saved {path}')
+        return path
+    except OSError as err:
+        print(f'[letter-ledger] could not save {suffix} for {email}: {err}')
+        return None
 
 
 def resolve_artifact(name):
@@ -1420,8 +1431,6 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             report['render_error'] = f'{type(e).__name__}: {e}'
         report['subject'] = subject
         report['rendered'] = bool(html)
-        if html:
-            report['html_path'] = save_artifact(user_email, 'html', html, day)
 
         if shipped_html is None:
             # Runs overnight, so the letter it reads is usually
@@ -1451,8 +1460,16 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
         }]
         save_state(state, user_email, path=path)
         report['ok'] = True
-        report['json_path'] = save_artifact(
+        # Artifacts after the ledger write, and fail-soft: a full disk
+        # must not un-save a day we already spent.
+        if html:
+            html_path = save_artifact(user_email, 'html', html, day)
+            if html_path:
+                report['html_path'] = html_path
+        json_path = save_artifact(
             user_email, 'json', json.dumps(report, indent=1, default=str), day)
+        if json_path:
+            report['json_path'] = json_path
         return report
     except Exception as e:
         report['error'] = f'{type(e).__name__}: {e}'
