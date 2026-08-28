@@ -178,6 +178,29 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.6
 
+  # Board hygiene. Checks whether anything landed on main without a
+  # Production Log row and drops ONE Cursor Tasks card naming the days
+  # nobody wrote a row for. Never writes a Production Log row itself, and
+  # never touches a page a person wrote. Gated by
+  # PRODUCTION_LOG_AUDIT_ENABLED on the WEB service (default OFF -> the
+  # endpoint returns a 200 skip). 06:40 UTC: inside the quiet window
+  # (02:00-08:00) and clear of the 07:15-07:50 SQLite backup.
+  - type: cron
+    name: dailynest-production-log-audit
+    runtime: python
+    schedule: "40 6 * * *"
+    buildCommand: pip install requests
+    startCommand: python cron_production_log_audit.py
+    envVars:
+      - key: PRODUCTION_LOG_AUDIT_TRIGGER_URL
+        value: https://dailynest.io/admin/production-log-audit
+      - key: PRODUCTION_LOG_AUDIT_DAYS
+        value: "3"
+      - key: ADMIN_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: 3.11.6
+
   # Phase 1 sender-binding aggregator. Reads sender_kid_signals
   # (populated by smart_scanner during normal scans), proposes
   # sender_kid_bindings entries when a sender's emails consistently

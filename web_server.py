@@ -27668,6 +27668,54 @@ def admin_regression_checks_run_and_alert():
     return payload, 200
 
 
+@app.route('/admin/production-log-audit')
+def admin_production_log_audit():
+    """Did anything ship without being written down?
+
+    Compares what landed on main against the SHAs recorded in the
+    Production Log, and (with &execute=1) drops ONE card on Cursor Tasks
+    naming the days nobody wrote a row for. See production_log_audit.py --
+    it never writes a Production Log row itself, and never touches a page
+    somebody else wrote.
+
+    Read-only by default. &execute=1 writes the card. &days=N (1-30).
+    &scheduled=1 is the cron's entry: it honours
+    PRODUCTION_LOG_AUDIT_ENABLED and returns a 200 skip when that is off.
+
+    Never reports a clean board it did not earn: if git or Notion cannot
+    be read, `ok` is false and the reason is named, and the cron turns
+    that into a red run rather than a quiet pass.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import production_log_audit as pla
+    from datetime import datetime as _dt
+
+    scheduled = request.args.get('scheduled') in ('1', 'true', 'yes')
+    if scheduled and not pla.audit_enabled():
+        return {'skipped': True,
+                'why': 'PRODUCTION_LOG_AUDIT_ENABLED is off'}, 200
+
+    run_at = _dt.utcnow().isoformat() + 'Z'
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'run_at': run_at,
+                'reason': f'Notion client unavailable: {e}'}, 500
+
+    result = pla.audit(
+        client,
+        days=pla.clamp_days(request.args.get('days'), pla.DEFAULT_DAYS),
+        write=request.args.get('execute') in ('1', 'true', 'yes'),
+        run_at=run_at)
+    result['run_at'] = run_at
+    return result, (200 if result.get('ok') else 500)
+
+
 @app.route('/admin/qa/spot-check')
 def admin_qa_spot_check():
     """Daily Digest Spot-Check (see digest_qa.py). Samples ~8 actually-sent
@@ -43857,6 +43905,7 @@ _KNOWN_FLAGS = (
     # row reported. See oneshot_digest._FIRST_LAST_DAY_SCHOOL_RE and
     # tests/test_first_day_conserve.py.
     ('FIRST_DAY_CONSERVE', 'bool', None),
+    ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.
