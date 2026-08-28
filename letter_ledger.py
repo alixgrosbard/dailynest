@@ -271,3 +271,178 @@ def match_letters(yesterday, today):
         'vanished': [i for i in range(len(yesterday)) if i not in used_y],
         'appeared': [i for i in range(len(today)) if i not in used_t],
     }
+
+
+# ---------------------------------------------------------------------------
+# STABLE ROW IDS
+#
+# The matcher above answers "are these the same thing?" for two letters. An
+# ID answers it for a row's whole life: minted once when the row first
+# appears, carried every morning after, so a row has one name across weeks
+# instead of being re-identified from its title each time.
+#
+# Identity comes from the MATCH, never from the content. Hashing the title
+# would be simpler and wrong -- titles reword ("Hoops 101: Week 9 Ends" ->
+# "Hoops 101 Summer Camp: Week 9 Ends") and that is precisely the case a
+# stable id has to survive.
+#
+# WHY A LEDGER NEEDS TOMBSTONES
+#
+# Founder, 2026-08-27: *"What if we lock in a row where there's a mistake?"*
+# Today's randomness is accidentally a safety net -- a wrong row might
+# simply not come back tomorrow. A ledger removes that accident, so it has
+# to replace it deliberately.
+#
+# The distinction that does the work: a row the PARENT acted on is settled,
+# and a row that merely stopped appearing is not.
+#
+#   - She dismissed it, or it is done -> tombstone. It does not come back,
+#     and a later look-alike does not reopen it. Her tap outranks our guess.
+#   - It just vanished (the 27% bug) -> the id is reclaimable. When the row
+#     reappears it resumes its own history instead of arriving as a
+#     stranger, which is the entire point of the ledger.
+#
+# The tombstone is deliberately NOT permanent. A season really does come
+# round again -- "Submit the health form" is a different task next August --
+# so a tombstone expires (TOMBSTONE_DAYS) and a genuinely new occurrence
+# mints a fresh id rather than being suppressed forever by last year's tap.
+
+# How long a parent's dismissal keeps a look-alike from coming back. Long
+# enough to cover a re-send or a reminder chain, short enough that next
+# season's genuine repeat is a new row.
+TOMBSTONE_DAYS = 120
+
+# Ids are opaque and sequential per family. Deliberately not derived from
+# the row's content: a content hash changes when the wording does, which is
+# the one thing the id must survive.
+ID_PREFIX = 'r'
+
+_SETTLED = ('dismissed', 'done')
+
+
+def _entry(row, row_id, day):
+    k = row_key(row)
+    return {
+        'id': row_id,
+        'title': k['title'],
+        'child': k['kid'],
+        'date': k['date'],
+        'gmail_id': k['source'],
+        'first_seen': day,
+        'last_seen': day,
+        'status': (row or {}).get('status') or 'open',
+    }
+
+
+def _days_between(a, b):
+    """Whole days from a to b, or None when either is unreadable."""
+    from datetime import date
+    try:
+        ya, ma, da = (int(x) for x in str(a)[:10].split('-'))
+        yb, mb, db = (int(x) for x in str(b)[:10].split('-'))
+        return (date(yb, mb, db) - date(ya, ma, da)).days
+    except (ValueError, TypeError):
+        return None
+
+
+def tombstone_is_live(entry, today):
+    """Is this settled row still close enough that a look-alike is the
+    SAME task rather than next season's genuine repeat?"""
+    if (entry or {}).get('status') not in _SETTLED:
+        return False
+    age = _days_between(entry.get('last_seen'), today)
+    if age is None:
+        return True          # unreadable date -> respect the tap
+    return age <= TOMBSTONE_DAYS
+
+
+def next_id(ledger):
+    """The next unused id. Never reuses one, even after a row is gone --
+    a recycled id would silently graft one row's history onto another."""
+    top = 0
+    for e in (ledger or {}).values():
+        raw = str((e or {}).get('id') or '')
+        if raw.startswith(ID_PREFIX) and raw[len(ID_PREFIX):].isdigit():
+            top = max(top, int(raw[len(ID_PREFIX):]))
+    return f'{ID_PREFIX}{top + 1}'
+
+
+def carry_ids(previous, today_rows, today):
+    """Give every row in today's letter its lasting id.
+
+    `previous` is the ledger as {id: entry} from any earlier morning -- not
+    necessarily yesterday's, since a row may be absent for days.
+
+    Returns (ledger, assignments) where `assignments` is one id per row in
+    `today_rows`, in order, and `ledger` is the updated {id: entry}.
+
+    A row matching a live tombstone is SUPPRESSED: its assignment is None
+    and it is not added, because the parent already settled it. Everything
+    else either carries its existing id or mints a new one.
+    """
+    previous = dict(previous or {})
+    today_rows = list(today_rows or [])
+
+    # Candidates the matcher may pair against, newest-seen first so a row
+    # seen yesterday wins over an identical-looking one from a month ago.
+    candidates = sorted(
+        previous.values(),
+        key=lambda e: str(e.get('last_seen') or ''), reverse=True)
+
+    pairing = match_letters(candidates, today_rows)
+    paired = {ti: candidates[yi] for yi, ti, _tier in pairing['matched']}
+
+    ledger = {k: dict(v) for k, v in previous.items()}
+    assignments = []
+    for idx, row in enumerate(today_rows):
+        entry = paired.get(idx)
+        if entry is not None and tombstone_is_live(entry, today):
+            # She already dealt with this. Do not resurrect it, and do not
+            # mint a new id either -- a new id is how a dismissed row comes
+            # back wearing a different hat.
+            assignments.append(None)
+            continue
+        if entry is not None and entry.get('status') in _SETTLED:
+            # Settled, but the tombstone has expired -- this is next
+            # season's genuine repeat, not a resurrection. Carrying the old
+            # id would bring its 'dismissed' status with it and the row
+            # would vanish again for reasons a year out of date.
+            entry = None
+        if entry is not None:
+            row_id = entry['id']
+            live = ledger.setdefault(row_id, dict(entry))
+            k = row_key(row)
+            live['last_seen'] = today
+            live['title'] = k['title'] or live.get('title')
+            # A row may GAIN a date or a kid; it may not lose one it had.
+            live['date'] = k['date'] or live.get('date')
+            live['child'] = k['kid'] or live.get('child')
+            if (row or {}).get('status'):
+                live['status'] = row['status']
+            assignments.append(row_id)
+            continue
+        row_id = next_id(ledger)
+        ledger[row_id] = _entry(row, row_id, today)
+        assignments.append(row_id)
+
+    return ledger, assignments
+
+
+def settle(ledger, row_id, status='dismissed', day=None):
+    """Record that the parent settled a row. Her tap, not our guess."""
+    ledger = {k: dict(v) for k, v in (ledger or {}).items()}
+    entry = ledger.get(row_id)
+    if entry is None:
+        return ledger
+    entry['status'] = status
+    if day:
+        entry['last_seen'] = day
+    return ledger
+
+
+def open_rows(ledger):
+    """Rows the ledger still considers live, newest first."""
+    return sorted(
+        (dict(e) for e in (ledger or {}).values()
+         if (e or {}).get('status') not in _SETTLED),
+        key=lambda e: str(e.get('last_seen') or ''), reverse=True)

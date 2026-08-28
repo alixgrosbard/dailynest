@@ -206,5 +206,121 @@ class TestSameSourceIsNotALicence(unittest.TestCase):
         self.assertEqual(r['appeared'], [])
 
 
+class TestStableRowIds(unittest.TestCase):
+    """A row keeps one name across weeks, so hides stick and history is
+    one row's history instead of a fresh stranger every morning."""
+
+    def test_a_new_row_gets_an_id(self):
+        led, ids = ll.carry_ids({}, [_r('Chess lessons begin', 'Jack')],
+                                '2026-08-26')
+        self.assertEqual(len(ids), 1)
+        self.assertIn(ids[0], led)
+
+    def test_a_reworded_row_keeps_its_id(self):
+        led, ids = ll.carry_ids({}, [_r('Hoops 101: Week 9 Ends', 'Graham')],
+                                '2026-08-26')
+        led2, ids2 = ll.carry_ids(
+            led, [_r('Hoops 101 Summer Camp: Week 9 Ends', 'Graham')],
+            '2026-08-27')
+        self.assertEqual(ids2, ids)
+
+    def test_an_id_survives_a_long_chain_of_mornings(self):
+        led, ids = ll.carry_ids({}, [_r('First day of school', 'Casey')],
+                                '2026-08-26')
+        for day in ('2026-08-27', '2026-08-28', '2026-08-29', '2026-08-30'):
+            led, again = ll.carry_ids(
+                led, [_r('First day of school', 'Casey')], day)
+            self.assertEqual(again, ids)
+        self.assertEqual(led[ids[0]]['first_seen'], '2026-08-26')
+        self.assertEqual(led[ids[0]]['last_seen'], '2026-08-30')
+
+    def test_a_row_that_merely_vanished_reclaims_its_own_id(self):
+        # The 27% bug: absent one morning is not the same as settled.
+        led, ids = ll.carry_ids({}, [_r('Soccer registration', 'Ben')],
+                                '2026-08-26')
+        led, gone = ll.carry_ids(led, [], '2026-08-27')
+        self.assertEqual(gone, [])
+        led, back = ll.carry_ids(
+            led, [_r('Soccer registration', 'Ben')], '2026-08-28')
+        self.assertEqual(back, ids)
+
+    def test_two_different_kids_never_share_an_id(self):
+        t = 'Submit overdue health enrollment to Breck School'
+        led, ids = ll.carry_ids(
+            {}, [_r(t, 'Anne'), _r(t, 'John'), _r(t, 'Mary')], '2026-08-26')
+        self.assertEqual(len(set(ids)), 3)
+
+    def test_an_id_is_never_reused_after_its_row_is_gone(self):
+        led, first = ll.carry_ids({}, [_r('Old thing', 'Jack')], '2026-08-26')
+        led = ll.settle(led, first[0], 'done', day='2026-08-26')
+        led, second = ll.carry_ids(
+            led, [_r('A completely different thing', 'Jack')], '2026-08-27')
+        self.assertNotEqual(second[0], first[0])
+
+    def test_ids_do_not_depend_on_row_order(self):
+        rows = [_r('Chess', 'Jack'), _r('Swim', 'Lucie')]
+        led, _ = ll.carry_ids({}, rows, '2026-08-26')
+        _, a = ll.carry_ids(led, rows, '2026-08-27')
+        _, b = ll.carry_ids(led, list(reversed(rows)), '2026-08-27')
+        self.assertEqual(a, list(reversed(b)))
+
+
+class TestHerTapOutranksOurGuess(unittest.TestCase):
+    """Founder, 2026-08-27: "What if we lock in a row where there's a
+    mistake?" Randomness is accidentally a safety net today; a ledger has
+    to replace that deliberately."""
+
+    def _dismissed_yesterday(self, title='Nordstrom Nordy Club offer',
+                             kid='Lucie', day='2026-08-26'):
+        led, ids = ll.carry_ids({}, [_r(title, kid)], day)
+        return ll.settle(led, ids[0], 'dismissed', day=day), ids[0]
+
+    def test_a_dismissed_row_does_not_come_back(self):
+        led, _ = self._dismissed_yesterday()
+        led2, ids = ll.carry_ids(
+            led, [_r('Nordstrom Nordy Club offer', 'Lucie')], '2026-08-27')
+        self.assertEqual(ids, [None])
+
+    def test_a_dismissed_row_does_not_return_wearing_a_new_id(self):
+        led, old = self._dismissed_yesterday()
+        led2, ids = ll.carry_ids(
+            led, [_r('Nordstrom Nordy Club offer', 'Lucie')], '2026-08-27')
+        self.assertNotIn(None, [k for k in led2 if k != old] or [old])
+        self.assertEqual(len(led2), len(led))
+
+    def test_a_completed_row_is_settled_too(self):
+        led, ids = ll.carry_ids({}, [_r('Submit the form', 'Jack')],
+                                '2026-08-26')
+        led = ll.settle(led, ids[0], 'done', day='2026-08-26')
+        _, again = ll.carry_ids(
+            led, [_r('Submit the form', 'Jack')], '2026-08-27')
+        self.assertEqual(again, [None])
+
+    def test_next_season_is_a_new_row_not_last_year_s_tap(self):
+        # A tombstone must not silence the same task a year later.
+        led, ids = ll.carry_ids({}, [_r('Submit the health form', 'Anne')],
+                                '2025-08-26')
+        led = ll.settle(led, ids[0], 'dismissed', day='2025-08-26')
+        _, again = ll.carry_ids(
+            led, [_r('Submit the health form', 'Anne')], '2026-08-26')
+        self.assertNotIn(None, again)
+        self.assertNotEqual(again, ids)
+
+    def test_a_dismissal_does_not_silence_a_different_kid(self):
+        t = 'Submit overdue health enrollment to Breck School'
+        led, ids = ll.carry_ids({}, [_r(t, 'Anne')], '2026-08-26')
+        led = ll.settle(led, ids[0], 'dismissed', day='2026-08-26')
+        _, again = ll.carry_ids(led, [_r(t, 'John')], '2026-08-27')
+        self.assertNotIn(None, again)
+
+    def test_open_rows_excludes_settled_ones(self):
+        led, ids = ll.carry_ids(
+            {}, [_r('Keep me', 'Jack'), _r('Settle me', 'Jack')],
+            '2026-08-26')
+        led = ll.settle(led, ids[1], 'dismissed', day='2026-08-26')
+        titles = [e['title'] for e in ll.open_rows(led)]
+        self.assertEqual(titles, ['Keep me'])
+
+
 if __name__ == '__main__':
     unittest.main()
