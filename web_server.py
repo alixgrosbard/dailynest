@@ -23731,7 +23731,16 @@ def admin_letter_ledger_run():
                 'would': 'take yesterday\'s ledger, apply today\'s changes, '
                          'render to disk, and diff against the shipped letter',
                 'sends_email': False, 'writes_customer_tables': False}
-    lle.spawn_shadow_day(user['id'], raw, day=request.args.get('day'))
+    force = request.args.get('force', '') == '1'
+    started = lle.spawn_shadow_day(
+        user['id'], raw, day=request.args.get('day'), force=force)
+    if started is None:
+        # One run per family per day, and the button is not exempt: a
+        # second click would buy a second Gmail fetch and a second model
+        # call, and the two threads would race the family's ledger file.
+        return {'started': False, 'user': raw,
+                'reason': 'today has already been run for this family',
+                'rerun_anyway': 'add &force=1'}
     return {'started': True, 'user': raw,
             'read_it_at': '/admin/letter-ledger'}
 

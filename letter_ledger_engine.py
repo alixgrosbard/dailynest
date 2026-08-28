@@ -89,9 +89,20 @@ import letter_ledger as ll
 # Alix's account, by her own offer. Env may only NARROW this.
 SHADOW_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
-# How much of a row's own source email is kept so Lane 2 can re-read it
-# on a later morning without re-fetching the mailbox.
-EVIDENCE_CHARS = 1400
+# How much of an email exists, for BOTH purposes: the slice the model is
+# shown, and the slice code will accept a quote from. One constant, used
+# in both places, because the two must never drift.
+#
+# They did drift, and Cursor's Bugbot caught it on PR #210: the prompt
+# showed 3000 characters and verification searched 1400, so a model that
+# quoted a real sentence out of the second half of a long school mail had
+# its op refused for "quote not found". The engine was punishing the model
+# for reading what it was given.
+#
+# The same slice is also what a row stores as its evidence, so Lane 2 can
+# re-read the row's own email on a later morning without re-fetching the
+# mailbox.
+EVIDENCE_CHARS = 3000
 
 # Fields a repair may fill and an update may set. Deliberately short:
 # a ledger row's identity-bearing text is not a field the model gets to
@@ -430,7 +441,7 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
 
     mail_blocks = []
     for i, em in enumerate(emails or [], 1):
-        body = str((em or {}).get('body') or '')[:3000]
+        body = str((em or {}).get('body') or '')[:EVIDENCE_CHARS]
         mail_blocks.append(
             f"--- EMAIL {i} ---\nFrom: {em.get('sender', '')}\n"
             f"Subject: {em.get('subject', '')}\nDate: {em.get('date', '')}\n"
@@ -1303,11 +1314,11 @@ def daily_tick(db, now_utc=None):
                 user = db.get_user_by_email(email)
                 if not user:
                     continue
-                # Claim before spawning, not after: two watchdog
-                # processes tick this same minute.
-                if not claim_day(email, day):
+                # The claim lives inside spawn_shadow_day so every path
+                # to a run goes through it -- the tick AND the admin
+                # button. It returns None when the day is already spent.
+                if spawn_shadow_day(user['id'], email, day=day) is None:
                     continue
-                spawn_shadow_day(user['id'], email, day=day)
                 out['ran'].append(email)
             except Exception as e:
                 print(f'[letter-ledger] tick failed for {email}: {e}')
@@ -1465,9 +1476,29 @@ def _first_name(db, user_id):
         return 'the parent'
 
 
-def spawn_shadow_day(user_id, user_email, day=None):
-    """Fire-and-forget. Keeps the model call off the one web worker."""
+def spawn_shadow_day(user_id, user_email, day=None, force=False):
+    """Fire-and-forget. Keeps the model call off the one web worker.
+
+    TAKES THE DAY'S CLAIM ITSELF, and returns None when the day is
+    already spent. Every path to a run comes through here -- the
+    quiet-window tick and the admin button both -- so the claim belongs
+    here rather than at one caller.
+
+    It used to sit in `daily_tick` alone, which left the admin button
+    unguarded: a second click, or a click while the tick was running,
+    bought two Gmail fetches, two model calls, and a family JSON decided
+    by whichever thread finished last. Caught by Cursor's Bugbot on
+    PR #210.
+
+    `force` is for the founder re-running a morning on purpose after a
+    failure. It skips the claim and nothing else.
+    """
     import threading
+
+    day = _day(day or datetime.now().strftime('%Y-%m-%d'))
+    if not force and not claim_day(user_email, day):
+        print(f'[letter-ledger] {day} already claimed for {user_email}')
+        return None
 
     def _run():
         report = {}

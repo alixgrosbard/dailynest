@@ -143,6 +143,15 @@ drop it — bookkeeping, not a finding); and a shipped row the ledger has
 SETTLED, which is the same 27% seen from the other end — she dealt with it
 and the live letter, having no memory, wrote it again.
 
+Two things Cursor's Bugbot caught on PR #210, both real and both fixed:
+the prompt showed 3000 characters of an email while verification searched
+1400, so a model quoting a real sentence from the back half of a long
+school mail had its op refused — one constant now feeds both; and the
+admin run button skipped the day's claim, so a second click bought a
+second Gmail fetch, a second model call and a race for the ledger file —
+the claim moved inside `spawn_shadow_day`, which every path goes through,
+with `&force=1` left for a deliberate re-run.
+
 **One confound, named rather than hidden.** The shipped letter went
 through the pre-send checker, which can hide a row. The ledger's letter
 does not — that would be a second model call, and W3 spends one. So a row
@@ -284,7 +293,7 @@ Three consecutive days without crashing, every diff explainable.
 
 Proven offline end-to-end — a seed day, a quiet day and a change day —
 against the real 2.0 renderer, with `letter_grader` reading the rendered
-letter back. 81 tests, most of them refusals, and the full suite green:
+letter back. 85 tests, most of them refusals, and the full suite green:
 **15,055 passed, none failed**. (In a bare container 26 fail for missing
 optional dependencies — apscheduler, psycopg2, Pillow,
 google-auth-httplib2 — and pass once those are installed.)

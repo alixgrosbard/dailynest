@@ -824,11 +824,21 @@ def test_the_tick_refuses_to_run_during_a_send_window(monkeypatch):
     assert 'send window' in out['skipped']
 
 
+def _spawn_stub(spawned):
+    """Stands in for spawn_shadow_day, keeping its real contract: it takes
+    the day's claim and answers None when the day is already spent."""
+    def fake(user_id, email, day=None, force=False):
+        if not force and not e.claim_day(email, day):
+            return None
+        spawned.append((email, day))
+        return 'thread'
+    return fake
+
+
 def test_the_tick_runs_once_in_the_quiet_band(monkeypatch, tmp_path):
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     spawned = []
-    monkeypatch.setattr(e, 'spawn_shadow_day',
-                        lambda uid, em, day=None: spawned.append((em, day)))
+    monkeypatch.setattr(e, 'spawn_shadow_day', _spawn_stub(spawned))
     out = e.daily_tick(_FakeDB(), now_utc=datetime(2026, 9, 3, 2, 30))
     assert out['ran'] == ['alixgrosbard@gmail.com']
     assert spawned == [('alixgrosbard@gmail.com', '2026-09-03')]
@@ -997,8 +1007,7 @@ def test_two_watchdog_processes_ticking_at_once_produce_one_run(monkeypatch,
     pass and both spend a model call."""
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     spawned = []
-    monkeypatch.setattr(e, 'spawn_shadow_day',
-                        lambda *a, **kw: spawned.append(a))
+    monkeypatch.setattr(e, 'spawn_shadow_day', _spawn_stub(spawned))
     when = datetime(2026, 9, 3, 2, 30)
     first = e.daily_tick(_FakeDB(), now_utc=when)
     second = e.daily_tick(_FakeDB(), now_utc=when)     # the other process
@@ -1221,3 +1230,74 @@ def test_one_stored_row_rendered_twice_is_reported_not_swallowed(monkeypatch):
     assert d['rendered_twice'][0]['id'] == 'id-1'
     assert d['rendered_twice'][0]['titles'] == [
         'First day of school', 'Pre-K Transition, Whole Group']
+
+
+# ---------------------------------------------------------------------------
+# Two findings from Cursor's Bugbot on PR #210
+# ---------------------------------------------------------------------------
+
+def test_a_quote_from_anywhere_the_model_could_read_verifies():
+    """The prompt showed 3000 characters and verification searched 1400,
+    so a model quoting a real sentence from the second half of a long
+    school mail had its op refused for "quote not found" -- the engine
+    punishing the model for reading what it was given. One constant now
+    feeds both, and this pins them together."""
+    tail = 'The picnic has moved to September 25'
+    em = mail('A' * 2000 + f' {tail}. ' + 'B' * 500, subject='Update')
+    prompt = e.build_ops_prompt([], [], [em], DAY)
+    assert tail.lower() in prompt.lower()          # the model can read it
+    assert e.quote_verifies(tail, e.evidence_of(em))   # and gets credit
+    assert e.email_is_about_row({'title': 'Welcome Picnic moved'}, em)
+
+
+def test_what_the_model_is_shown_is_exactly_what_code_will_check():
+    """Not just 'big enough today' -- the same constant, so they cannot
+    drift apart again."""
+    body = ''.join(f'line{i} ' for i in range(2000))
+    em = mail(body)
+    shown = e.build_ops_prompt([], [], [em], DAY).split('Body:\n', 1)[1]
+    shown = shown.split('\n\nAnswer with JSON', 1)[0].strip()
+    checkable = e.evidence_of(em)
+    assert e._norm_quote(shown) in checkable
+
+
+def test_the_admin_button_cannot_spend_a_second_model_call(monkeypatch,
+                                                           tmp_path):
+    """A second click, or a click while the quiet-window tick was
+    running, bought two Gmail fetches, two model calls, and a family
+    ledger decided by whichever thread finished last."""
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    started = []
+
+    import threading
+
+    class _NoopThread:
+        def __init__(self, *a, **kw):
+            started.append(kw.get('name'))
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(threading, 'Thread', _NoopThread)
+    first = e.spawn_shadow_day('u1', 'alixgrosbard@gmail.com', day=DAY)
+    second = e.spawn_shadow_day('u1', 'alixgrosbard@gmail.com', day=DAY)
+    forced = e.spawn_shadow_day('u1', 'alixgrosbard@gmail.com', day=DAY,
+                                force=True)
+
+    assert first is not None
+    assert second is None                 # the button is not exempt
+    assert forced is not None             # the founder can still insist
+    assert len(started) == 2
+
+
+def test_the_admin_route_says_why_it_refused(admin, monkeypatch, tmp_path):
+    monkeypatch.setenv('LETTER_LEDGER_SHADOW_ENABLED', '1')
+    from database import Database
+    Database().create_user('alixgrosbard@gmail.com', 'Alix')
+    monkeypatch.setattr(e, 'spawn_shadow_day', lambda *a, **kw: None)
+    r = admin.get(f'/admin/letter-ledger/run?key={KEY}'
+                  f'&user=alixgrosbard@gmail.com&execute=1')
+    body = r.get_json()
+    assert body['started'] is False
+    assert 'already been run' in body['reason']
+    assert 'force=1' in body['rerun_anyway']
