@@ -2876,7 +2876,9 @@ def waitlist_signup():
         from email_service import send_email
         # provider_notify is "tell me when Outlook works," not the
         # pre-launch waitlist. That confirmation email says DailyNest
-        # isn't ready yet, which is a lie now. Still ping the founder.
+        # isn't ready yet, which is a lie now. Founder ping is off
+        # (2026-08-28) — /join is retired and bots were the only
+        # remaining waitlist traffic.
         if not provider_notify:
             try:
                 from urllib.parse import quote
@@ -2896,17 +2898,15 @@ def waitlist_signup():
             except Exception as e:
                 print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
-        # Notify Alix
+        # Waitlist page is retired (/join 301s home). Bot signups were
+        # still pinging the founder. Log only (2026-08-28).
+        from founder_notify import note_quiet
         try:
             count = db.get_waitlist_count()
-            send_email(
-                to='alixgrosbard@gmail.com',
-                subject=f'New waitlist signup: {email}',
-                html_body=f'<p><strong>{html.escape(email)}</strong> just joined the DailyNest waitlist (source: {html.escape(source)}).</p><p>Total on waitlist: {count}</p>',
-                text_body=f'{email} just joined the DailyNest waitlist (source: {source}).\n\nTotal on waitlist: {count}',
-            )
-        except Exception as e:
-            print(f"[Waitlist] Failed to send admin notification: {e}")
+        except Exception:
+            count = '?'
+        note_quiet('waitlist_signup', f'New waitlist signup: {email}')
+        print(f"[Waitlist] quiet {email} source={source} total={count}")
 
     thanks = ("We'll email you when we support other inboxes."
               if provider_notify
@@ -27668,6 +27668,54 @@ def admin_regression_checks_run_and_alert():
     return payload, 200
 
 
+@app.route('/admin/production-log-audit')
+def admin_production_log_audit():
+    """Did anything ship without being written down?
+
+    Compares what landed on main against the SHAs recorded in the
+    Production Log, and (with &execute=1) drops ONE card on Cursor Tasks
+    naming the days nobody wrote a row for. See production_log_audit.py --
+    it never writes a Production Log row itself, and never touches a page
+    somebody else wrote.
+
+    Read-only by default. &execute=1 writes the card. &days=N (1-30).
+    &scheduled=1 is the cron's entry: it honours
+    PRODUCTION_LOG_AUDIT_ENABLED and returns a 200 skip when that is off.
+
+    Never reports a clean board it did not earn: if git or Notion cannot
+    be read, `ok` is false and the reason is named, and the cron turns
+    that into a red run rather than a quiet pass.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import production_log_audit as pla
+    from datetime import datetime as _dt
+
+    scheduled = request.args.get('scheduled') in ('1', 'true', 'yes')
+    if scheduled and not pla.audit_enabled():
+        return {'skipped': True,
+                'why': 'PRODUCTION_LOG_AUDIT_ENABLED is off'}, 200
+
+    run_at = _dt.utcnow().isoformat() + 'Z'
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'run_at': run_at,
+                'reason': f'Notion client unavailable: {e}'}, 500
+
+    result = pla.audit(
+        client,
+        days=pla.clamp_days(request.args.get('days'), pla.DEFAULT_DAYS),
+        write=request.args.get('execute') in ('1', 'true', 'yes'),
+        run_at=run_at)
+    result['run_at'] = run_at
+    return result, (200 if result.get('ok') else 500)
+
+
 @app.route('/admin/qa/spot-check')
 def admin_qa_spot_check():
     """Daily Digest Spot-Check (see digest_qa.py). Samples ~8 actually-sent
@@ -43597,6 +43645,25 @@ _KNOWN_FLAGS = (
     #     opening-letter reports arriving for both letters, delete the
     #     count knob and make 2 unconditional. Keep the model override.
     ('FIRST_LETTERS_DEEP_COUNT', 'enum', None),
+    #   DEEP_REVIEW_ALL_DIGESTS — kill switch, unset = ON. Founder
+    #     directive 2026-08-27: "every new digest must get a careful
+    #     review and fix", after the opening-letters fix was scoped to a
+    #     family's first two letters. The careful read already runs
+    #     INLINE and BEFORE the letter is saved or sent, so this needs
+    #     no waiting room and no human in the loop — the gate limiting
+    #     it to opening letters was the only thing in the way.
+    #     Opening letters keep their founder report (clean ones too);
+    #     every other letter is read and fixed but only logged, because
+    #     ~60 identical "clean" notes a morning would bury the one that
+    #     is not. Real per-letter cost: one extra model call per family
+    #     per morning on top of the ordinary check — the trade the
+    #     directive makes deliberately. Set to `0` to fall back to
+    #     opening letters only. Fail-open and it never holds a send.
+    #     SUNSET: retire once this has run two clean weeks and the
+    #     careful read is simply what every letter gets; then fold it
+    #     into the send path and delete the switch, keeping it only as
+    #     the lever for a cost emergency.
+    ('DEEP_REVIEW_ALL_DIGESTS', 'killsw', None),
     #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
     #     found (letter_repair.py, 2026-08-26), so a bad row does not
     #     persist into the next letter. Recoverable hides only: a
@@ -43779,6 +43846,19 @@ _KNOWN_FLAGS = (
     #     appearing and no repeat same-title miss-fails, make visible-only
     #     unconditional and delete the flag with the all-rows branch.
     ('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None),
+    #   GRADER_HIDDEN_NOT_COVERED — a 2.0 row the pre-send checker HID no
+    #     longer satisfies a stored kid item at the compare() step. Without
+    #     it, compare() matches the hidden row one-to-one, the stored item
+    #     never reaches only_in_pipeline, no miss is recorded, and the
+    #     family grades PASS while the parent never sees that line — the
+    #     quiet twin of the 2026-08-27 fail wave. Measured blast radius:
+    #     a plain non-enrolled EVENT (to-dos are already re-added by
+    #     conserve_open_items, whose action horizon is 14 days; the event
+    #     horizon is 0 by design). CHAINED to CUTOVER_REPAIR_VISIBLE_COVERAGE
+    #     because alone it converts a silent pass into an un-fixable fail.
+    #     Default OFF = byte-identical. SUNSET: retire together with the
+    #     repair flag — make both unconditional in one change.
+    ('GRADER_HIDDEN_NOT_COVERED', 'bool', 'CUTOVER_REPAIR_VISIBLE_COVERAGE'),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
@@ -43918,6 +43998,7 @@ _KNOWN_FLAGS = (
     # row reported. See oneshot_digest._FIRST_LAST_DAY_SCHOOL_RE and
     # tests/test_first_day_conserve.py.
     ('FIRST_DAY_CONSERVE', 'bool', None),
+    ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.

@@ -5045,6 +5045,67 @@ def check_verdict(flags):
     return worst
 
 
+# BULK-UNDATE BRAKE (2026-08-28). `date_suspect` -> `undate` exists for the
+# narrow COMMUNITY_NEWS_DEADLINE_GUARD class: a real row whose date the
+# source does not support. A second reader that wants to strip the day off
+# most of the briefing is malfunctioning, not right. Anchor: the 2026-08-27
+# shadow of alixgrosbard applied 17 undates to a 27-row letter, which left
+# "Mattheo's 8th Birthday Party - 12 pm" sitting under Ongoing with a clock
+# and no day. Deleting a real date deletes the usable half of a row, which
+# is the cardinal-sin direction (north-star-never-filter-plausible-kid-
+# content), so the bulk case refuses EVERY undate in that run and reports
+# them instead. A handful still applies -- the narrow class it was built for
+# is a handful. Unconditional on purpose: this floor can only prevent output
+# that is already wrong, and a flag here would mean a broken letter ships
+# until someone remembers to flip it.
+UNDATE_BULK_MIN = 3
+UNDATE_BULK_SHARE = 0.25
+
+# The brake is for MODEL JUDGEMENT only. These three producers are code
+# floors that read the row's own words (a weekday that contradicts its own
+# date, a titled date already past, a camp week dragged forward), so they
+# are not guesses and a wild model batch must not cancel them.
+UNDATE_DETERMINISTIC_CLASSES = frozenset({
+    'weekday_mismatch', 'titled_date_stale', 'camp_week_stale',
+})
+
+
+def undate_bulk_limit(parsed):
+    """How many undates one briefing may apply. Always at least
+    UNDATE_BULK_MIN; above that, a quarter of the rows carrying a date."""
+    dated = 0
+    rows = list((parsed or {}).get('events') or [])
+    rows += list((parsed or {}).get('action_items') or [])
+    for row in rows:
+        if isinstance(row, dict) and (row.get('date') or row.get('deadline')):
+            dated += 1
+    return max(UNDATE_BULK_MIN, int(dated * UNDATE_BULK_SHARE))
+
+
+def refuse_bulk_undates(parsed, flags):
+    """Neutralise every model-judged undate to report-only when one
+    briefing carries more than `undate_bulk_limit`. Returns the number
+    refused (0 = the findings stand). Mutates the flags so the quality
+    ledger books them `report_only` rather than `applied` -- a refused
+    undate must never read as a date we removed."""
+    undates = [f for f in (flags or [])
+               if isinstance(f, dict) and f.get('action') == 'undate'
+               and f.get('cls') not in UNDATE_DETERMINISTIC_CLASSES]
+    limit = undate_bulk_limit(parsed)
+    if len(undates) <= limit:
+        return 0
+    for f in undates:
+        f['action'] = 'report'
+        f['severity'] = 'report'
+        f['_undate_refused'] = True
+        f['reason'] = (
+            '%s (refused: %d undates in one briefing, limit %d)'
+            % (f.get('reason') or 'date not supported', len(undates), limit))
+    print('[check-rubric] bulk undate REFUSED: %d > limit %d - every date '
+          'kept, findings reported only' % (len(undates), limit))
+    return len(undates)
+
+
 def apply_check_actions(parsed, flags):
     """Apply non-hide rubric actions in place. Never removes a row —
     removal is the `hide` path, which the existing hidden-flag filter
@@ -5055,6 +5116,7 @@ def apply_check_actions(parsed, flags):
         return applied
     events = list(parsed.get('events') or [])
     actions = list(parsed.get('action_items') or [])
+    refuse_bulk_undates(parsed, flags)
 
     def _row(flag):
         idx, kind = flag.get('idx'), (flag.get('kind') or '')
@@ -5121,6 +5183,12 @@ def apply_check_actions(parsed, flags):
             for key in ('date', 'deadline'):
                 if row.get(key):
                     row[key] = None
+            # A clock with no day is worse than either answer. Dropping
+            # the date used to leave "Mattheo's 8th Birthday Party - 12 pm"
+            # under Ongoing: a time a parent cannot act on, and a row that
+            # reads as a bug. The day and its clock leave together.
+            if row.get('time'):
+                row['time'] = ''
             row['_check_undated'] = flag.get('reason') or 'date not supported'
         elif action == 'fold':
             # Extra stored copies of the same appointment may fold.
@@ -6678,7 +6746,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if first_double_check and persist:
                 deep_client = _deep_review_client()
                 if deep_client is not None:
-                    extra = run_first_send_double_check(
+                    extra = run_pre_send_deep_review(
                         db, parsed, children, today_iso, deep_client,
                         deep_review_model(), user_id=user_id,
                         user_email=user_email)
@@ -6960,7 +7028,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         elif client is not None and model_check_enabled():
             dc_client, dc_model = client, model
         if first_double_check and dc_client is not None:
-            extra = run_first_send_double_check(
+            extra = run_pre_send_deep_review(
                 db, parsed, children, today_iso, dc_client, dc_model,
                 user_id=user_id, user_email=user_email)
             if extra:
@@ -7833,33 +7901,84 @@ def run_first_send_double_check(db, parsed, children, today_iso, client,
     return flags
 
 
+def deep_review_all_enabled():
+    """DEEP_REVIEW_ALL_DIGESTS — kill switch, unset = ON (founder directive
+    2026-08-27: "every new digest must get a careful review and fix").
+
+    ON, the careful read runs on EVERY letter, not only a family's opening
+    two. It is a real per-letter cost — one extra model call per family per
+    morning on top of the ordinary check — which is the trade the directive
+    makes deliberately. Set to `0` to fall back to opening letters only.
+
+    SUNSET: retire once this has run two clean weeks and the careful read is
+    simply what every letter gets; then fold it into the send path and delete
+    the switch. Keep it only as the lever for a cost emergency."""
+    raw = (os.environ.get('DEEP_REVIEW_ALL_DIGESTS') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def run_pre_send_deep_review(db, parsed, children, today_iso, client, model,
+                             user_id=None, user_email=''):
+    """The careful read every letter gets before it is saved or sent.
+
+    Two tiers, one call site:
+      * a family's OPENING letters keep their claim and their founder
+        report, clean ones included — those are the letters that decide
+        whether a family stays;
+      * every other letter gets the same read, logged not mailed, because
+        60 identical "clean" notes a morning would bury the one that is not.
+
+    Findings become hide flags the caller applies BEFORE persist, so this is
+    a review AND a fix, not a report. Fail-open to []: a slow or dead reader
+    never costs a family their letter, and never holds a send.
+    """
+    # Belt and braces: the reader already fails open internally, but this
+    # sits directly in the send path, so nothing from here may raise into
+    # it. A family losing their letter to a broken reviewer would be a far
+    # worse defect than the one the reviewer exists to catch.
+    try:
+        flags = run_first_send_double_check(
+            db, parsed, children, today_iso, client, model,
+            user_id=user_id, user_email=user_email)
+        if parsed.get('_deep_review_ordinal'):
+            return flags      # an opening letter — already read and reported
+        if not deep_review_all_enabled():
+            return flags
+        review_model = deep_review_model(model)
+        flags = _hide_flags_from_first_digest_review(
+            parsed, children, today_iso, client, review_model,
+            user_id=user_id, user_email=user_email,
+            caller='oneshot_digest.deep_review_all')
+        parsed['_deep_review_model'] = review_model
+        parsed['_deep_review_all'] = True
+        msgs = parsed.get('_double_check_findings') or []
+        print(f'[deep-review-all] uid={user_id} model={review_model} '
+              f'fixes={len(flags)} findings={len(msgs)}')
+        return flags
+    except Exception as e:
+        print(f'[deep-review-all] skipped (fail-open): {e}')
+        record_check_outage(plain_check_error(e))
+        return []
+
+
 def _notify_opening_letter_review(parsed, flags, ordinal, review_model,
                                   user_id, user_email):
-    """Report every opening-letter review to the founder, including a clean
-    one. A reviewer that only writes home when it finds something cannot be
-    told apart from a reviewer that never ran — which is exactly how the
-    letter-1 gap went unnoticed."""
+    """Record every opening-letter review — including a clean one — to the
+    LOG, and email nobody (founder 2026-08-27: "I don't want an email, I
+    want it to just work").
+
+    Recording a clean run still matters: a reviewer heard from only when it
+    finds something cannot be told apart from one that never ran, which is
+    exactly how the letter-1 gap hid for twelve days. That property now
+    lives in the log line below and in `record_check_outage`, which is
+    where a silent reviewer shows up as an outage rather than as a clean
+    letter. Nothing here reaches an inbox."""
     who = user_email or user_id or 'a new family'
     msgs = parsed.get('_double_check_findings') or []
-    try:
-        from notifications import send_alert_email
-        if flags or msgs:
-            subject = ('DailyNest: deep read of letter %d for %s — %d thing(s) '
-                       'to look at' % (ordinal, who, len(msgs) or len(flags)))
-        else:
-            subject = ('DailyNest: deep read of letter %d for %s — clean'
-                       % (ordinal, who))
-        send_alert_email(
-            subject,
-            'This is the extra, careful read we give a new family\'s first '
-            '%d letters.\n\n'
-            'Family: %s\nLetter: %d of %d\nReader: %s\n'
-            'Rows hidden by this read: %d\n\nWhat it found:\n%s\n'
-            % (first_letters_deep_count(), who, ordinal,
-               first_letters_deep_count(), review_model, len(flags),
-               '\n'.join(msgs) or '(nothing — the letter read clean)'))
-    except Exception as alert_err:
-        print(f'[oneshot] opening-letter review alert skipped: {alert_err}')
+    verdict = ('%d finding(s)' % len(msgs)) if (flags or msgs) else 'clean'
+    print(f'[opening-letter-review] {who} letter {ordinal} of '
+          f'{first_letters_deep_count()} — {verdict}, '
+          f'fixes={len(flags)}, reader={review_model}')
 
 
 def _merge_window_emails(recent, older):
