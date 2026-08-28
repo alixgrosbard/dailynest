@@ -8,12 +8,17 @@ import morning_report
 
 def test_named_noise_is_quiet():
     for kind in (
-        'sms_tonight', 'blog_ideas', 'blog_published', 'blog_live',
-        'blog_weekly_pick', 'new_signup', 'waitlist_signup',
+        'blog_ideas', 'blog_published', 'blog_live',
+        'blog_weekly_pick', 'waitlist_signup',
         'oneshot_new_user', 'cutover_progress', 'dress_rehearsal_clean',
         'headline_review',
     ):
         assert founder_notify.should_email(kind) is False, kind
+
+
+def test_signup_and_sms_recap_still_email():
+    assert founder_notify.should_email('new_signup') is True
+    assert founder_notify.should_email('sms_tonight') is True
 
 
 def test_unknown_kinds_still_email():
@@ -209,3 +214,32 @@ def test_new_families_missing_accessor_is_silent():
         pass
 
     assert morning_report.new_families_lines(Empty()) == []
+
+
+def test_new_signup_still_emails_the_founder(monkeypatch):
+    sent = []
+
+    class FakeDB:
+        def get_user(self, user_id):
+            return {
+                'email': 'sam@example.com',
+                'display_name': 'Sam',
+                'utm_source': '',
+                'utm_content': '',
+                'utm_campaign': '',
+            }
+
+        def get_user_children(self, user_id):
+            return [{'name': 'Mia', 'school': 'PS 1'}]
+
+    import email_service
+    import web_server
+
+    monkeypatch.setattr(email_service, 'send_email',
+                        lambda **kw: sent.append(kw))
+    monkeypatch.setattr(web_server, 'Database', lambda: FakeDB())
+    web_server._notify_new_signup('u-1')
+    assert len(sent) == 1
+    assert sent[0]['subject'] == 'New signup: Sam'
+    assert 'Mia at PS 1' in sent[0]['html_body']
+    assert 'Organic' in sent[0]['html_body']

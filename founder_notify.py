@@ -9,8 +9,8 @@ Rollback = revert this module and the call sites. There is no flag.
 WHY_PREFIX = 'Why this emailed you: '
 
 # Nice-to-know, duplicates, and dead product. Real alarms are NOT here.
+# new_signup and the SMS tonight recap stay loud — she asked for both.
 QUIET = frozenset({
-    'sms_tonight',
     'blog_ideas',
     'blog_published',
     'blog_live',
@@ -18,7 +18,6 @@ QUIET = frozenset({
     'blog_draft_ready',
     'blog_publish_reminder',
     'blog_schedule_nudge',
-    'new_signup',
     'waitlist_signup',
     'oneshot_new_user',
     'cutover_progress',
