@@ -2,6 +2,14 @@
 
 Read this first. Then skim `CLAUDE.md` for product context.
 
+## How to talk (always)
+
+Succinct. ELI5. Conclusion only. Minimal back and forth. Every Cursor chat, every reply.
+
+Lead with the answer. Then only what changes what she should do. Never a play-by-play of tools or files. Do the thing — do not ask her to confirm a plan. Only ask if guessing would spend money, email a parent, or name the wrong kid.
+
+Standing rule: `.cursor/rules/voice.mdc`. Keep this line in sync with `CLAUDE.md`.
+
 ## Must-do (do not skip)
 
 1. **New work starts as a Cursor Tasks card.** Before you write code, open or create a card in the **Cursor Tasks** Notion board (`collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`). Name it in words Alix would say. Put a short plan on the card. Set Lane. If you are already building, Column `In progress`. If she has not asked you to start yet, leave it on **Waiting on you**. Put the PR link on the card when one exists. Update the card as you go (column, Please do, Where it is, Link).
