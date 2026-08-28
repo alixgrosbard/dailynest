@@ -214,6 +214,61 @@ def test_relative_from_recent_mail_fills(flag_on):
     assert str(parsed['events'][0].get('date') or '').startswith('2026-08-29')
 
 
+def test_a_newsletters_other_item_does_not_date_this_row(flag_on):
+    """The cross-wire this module must not become.
+
+    "Picture Day order forms went home" names the row; "early dismissal
+    is Friday, September 11" is a different item's date. Taking it is
+    name-from-one-item, date-from-another — what roundup_source exists
+    to stop. Undated is the right answer here.
+    """
+    news = {
+        'gmail_id': 'news-1',
+        'sender': 'news@ecfs.org',
+        'subject': 'Fieldston Weekly',
+        'date': '2026-08-27',
+        'body': ('Welcome back!\n'
+                 'Picture Day order forms went home in backpacks.\n'
+                 'Reminder: early dismissal is Friday, September 11.\n'),
+    }
+    parsed = {'events': [{'title': 'Picture Day', 'date': None,
+                          'child': 'Lucie', 'gmail_id': 'news-1'}],
+              'action_items': []}
+    _recover(parsed, emails=(news,))
+    assert not parsed['events'][0].get('date')
+
+
+def test_a_tuition_deadline_does_not_become_the_class_date(flag_on):
+    em = {
+        'gmail_id': 'x-1',
+        'sender': 'office@school.org',
+        'subject': 'Chess club',
+        'date': '2026-08-27',
+        'body': 'Chess club info attached. Tuition is due by '
+                'Friday, September 18.',
+    }
+    parsed = {'events': [{'title': 'Chess Club', 'date': None,
+                          'gmail_id': ''}], 'action_items': []}
+    _recover(parsed, emails=(em,))
+    assert not parsed['events'][0].get('date')
+
+
+def test_back_to_school_night_is_not_the_form_deadline(flag_on):
+    em = {
+        'gmail_id': 'y-1',
+        'sender': 'nurse@school.org',
+        'subject': 'Health forms',
+        'date': '2026-08-27',
+        'body': 'Physical forms are in the portal. Back to school night '
+                'is Thursday, September 10.',
+    }
+    parsed = {'events': [], 'action_items': [
+        {'task': 'Submit physical forms', 'deadline': None,
+         'gmail_id': 'y-1'}]}
+    _recover(parsed, emails=(em,))
+    assert not parsed['action_items'][0].get('deadline')
+
+
 def test_flag_is_registered():
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), 'web_server.py'), encoding='utf-8').read()

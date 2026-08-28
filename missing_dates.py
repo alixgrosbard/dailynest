@@ -212,10 +212,25 @@ def _fill_from_email(title, email, today):
     if filled:
         return filled
 
-    # Appointment class: the whole mail names this row and states
-    # exactly one absolute date. A season schedule with many dates
-    # never takes this branch.
-    if not source_names_row(text, title):
+    # Appointment class: the mail is ABOUT this row and states exactly
+    # one absolute date, so the date belongs to the row even though it
+    # sits on another line ("This confirms Jay's appointment at East
+    # River Medical Imaging on Thursday, September 3").
+    #
+    # The gate is the SUBJECT at the same two-distinctive-token bar the
+    # line branch uses, not `source_names_row`'s one token anywhere in
+    # the body. One token anywhere is how a weekly school newsletter
+    # mints a wrong day: it says "Picture Day order forms went home"
+    # and "early dismissal is Friday, September 11", and the undated
+    # Picture Day row takes the early-dismissal date. Name from one
+    # item, date from another — the same cross-wire `roundup_source`
+    # exists to stop. A one-word title ("Chess Club" -> {chess}) can
+    # never clear this bar, which is the right side of the trade: an
+    # undated row is annoying, a wrong Saturday sends her to the wrong
+    # field. A season schedule with many dates never reaches the fill
+    # either way, because `_unique_fill` needs exactly one.
+    subject = str((email or {}).get('subject') or '')
+    if not _line_matches(subject, title):
         return None
     whole = _dates_on_line(text, abs_anchor)
     return _unique_fill(whole, today)
