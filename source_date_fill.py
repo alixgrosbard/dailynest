@@ -80,20 +80,49 @@ def enabled():
 
 
 def parse_stated_date(raw, today_iso=None):
-    """Absolute date the model (or a snippet) already wrote, or None.
+    """Absolute date the model already wrote in the date field, or None.
 
-    "Saturday, September 12, 2026" and "Sep 12" count. "Thursday" and
-    "this Saturday" do not — those need the source email, and even
-    there this module will not resolve a bare weekday.
+    "Saturday, September 12, 2026" and "Sep 12" count. "Thursday",
+    "this Saturday", and a grade band like "9/10" do not. Bare numeric
+    M/D is refused — that is how a 9th/10th-grade row would get a
+    fake September 10. Year-less month-day needs the letter's day as
+    the anchor; with no letter day we refuse rather than roll off the
+    wall clock into next year.
     """
     text = str(raw or '').strip()
     if not text:
         return None
-    anchor = _parse_day(today_iso) or datetime.now().date()
-    hits = date_reader.find_dates(text, anchor=anchor)
+    today = _parse_day(today_iso)
+    require_year = today is None
+    if today is None:
+        today = datetime.now().date()
+    hits = []
+    for hit in date_reader.find_dates(text, anchor=today):
+        if not _stated_hit_ok(hit, require_year=require_year):
+            continue
+        hits.append(hit)
     if len(hits) != 1:
         return None
-    return hits[0].get('date')
+    iso = hits[0].get('date')
+    if not iso or not _in_horizon(iso, today):
+        return None
+    return iso
+
+
+def _hit_has_year(hit):
+    raw = str((hit or {}).get('raw') or '')
+    if re.search(r'\d{4}', raw):
+        return True
+    return ((hit or {}).get('kind') or '') == 'iso'
+
+
+def _stated_hit_ok(hit, require_year=False):
+    kind = (hit or {}).get('kind') or ''
+    if kind == 'numeric' and not _hit_has_year(hit):
+        return False
+    if require_year and not _hit_has_year(hit):
+        return False
+    return True
 
 
 def fill_missing_dates(parsed, emails, today_iso, self_email=''):
@@ -130,12 +159,10 @@ def _fill_one(item, date_key, emails, today):
     title = (item.get('title') or item.get('task') or '').strip()
     if not title:
         return False
-    blob = ' '.join(
-        str(item.get(k) or '')
-        for k in ('title', 'task', 'description', date_key)
-        if item.get(k)
-    )
-    iso = parse_stated_date(blob, today.isoformat())
+    # Only the date field — never the title. "9/10 Grade Orientation"
+    # is a grade band, not September 10, and reading it here would
+    # skip the source-mail lookup that has the real day.
+    iso = parse_stated_date(item.get(date_key), today.isoformat())
     if not iso:
         iso = date_for_title(
             title, emails, today,

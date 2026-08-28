@@ -306,3 +306,51 @@ def test_find_dates_reads_the_fixture_schedule():
     assert '2026-09-12' in days
     assert '2026-09-19' in days
     assert '2026-10-17' in days
+
+
+def test_grade_band_in_title_is_not_a_date(monkeypatch):
+    """A 9th/10th-grade row must not become September 10."""
+    _on(monkeypatch)
+    parsed = {
+        'events': [{'title': '9/10 Grade Orientation', 'date': None,
+                    'time': '', 'child': 'Jay',
+                    'description': 'Bring a pencil'}],
+        'action_items': [],
+    }
+    out = sdf.fill_missing_dates(parsed, [], TODAY)
+    assert not out['events'][0].get('date')
+    assert sdf.parse_stated_date('9/10', TODAY) is None
+    assert sdf.parse_stated_date('9/10/2026', TODAY) == '2026-09-10'
+
+
+def test_yearless_july_does_not_roll_into_next_year(monkeypatch):
+    """Aug 27 + 'July 15' would become July 15 next year off the
+    wall-clock roll. That is a wrong field. Leave it undated."""
+    _on(monkeypatch)
+    data = {
+        'events': [{'title': GAME1, 'date': 'July 15', 'time': '',
+                    'child': 'Jay'}],
+        'action_items': [],
+    }
+    on = oneshot_digest._normalize_parsed(
+        data, [{'name': 'Jay'}], TODAY)
+    assert not on['events'][0].get('date')
+    assert sdf.parse_stated_date('July 15', TODAY) is None
+    assert sdf.parse_stated_date('July 15') is None
+
+
+def test_yearless_september_still_rescues_when_letter_day_is_known(
+        monkeypatch):
+    _on(monkeypatch)
+    data = {
+        'events': [{'title': GAME1, 'date': 'September 12', 'time': '',
+                    'child': 'Jay'}],
+        'action_items': [],
+    }
+    on = oneshot_digest._normalize_parsed(
+        data, [{'name': 'Jay'}], TODAY)
+    assert str(on['events'][0]['date']).startswith('2026-09-12')
+    # No letter day → refuse rather than guess the year.
+    none = oneshot_digest._normalize_parsed(
+        data, [{'name': 'Jay'}])
+    assert not none['events'][0].get('date')

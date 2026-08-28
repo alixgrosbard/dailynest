@@ -2066,7 +2066,7 @@ def _real_gmail_id(gid):
     return '' if _placeholder_gmail_id(s) else s
 
 
-def _normalize_parsed(data, children):
+def _normalize_parsed(data, children, today_iso=None):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
@@ -2082,7 +2082,7 @@ def _normalize_parsed(data, children):
             try:
                 import source_date_fill as _sdf
                 if _sdf.enabled():
-                    rescued = _sdf.parse_stated_date(e.get('date'))
+                    rescued = _sdf.parse_stated_date(e.get('date'), today_iso)
                     if rescued:
                         day = _day_and_clock(rescued, e.get('time'))
             except Exception:
@@ -2116,7 +2116,7 @@ def _normalize_parsed(data, children):
             try:
                 import source_date_fill as _sdf
                 if _sdf.enabled():
-                    rescued = _sdf.parse_stated_date(a.get('deadline'))
+                    rescued = _sdf.parse_stated_date(a.get('deadline'), today_iso)
                     if rescued:
                         deadline = _normalize_date(rescued)
             except Exception:
@@ -2283,7 +2283,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             client, model, prompt, resp, user_id, f'{caller}.lean')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    parsed = _normalize_parsed(data, children)
+    parsed = _normalize_parsed(data, children, today_iso)
     parsed = recover_unfinished_signups(parsed, source, children)
     parsed = recover_rsvp_asks(parsed, source, children)
     parsed = recover_standing_class_events(parsed, source, children)
@@ -2414,7 +2414,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         if not isinstance(data, dict):
             return {'error': 'model returned JSON that is not an object'}
 
-        parsed = _normalize_parsed(data, children)
+        parsed = _normalize_parsed(data, children, today_iso)
         parsed = recover_unfinished_signups(parsed, emails, children)
         parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
@@ -7940,7 +7940,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         client, model, prompt, resp, user_id, caller)
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    parsed = _normalize_parsed(data, children)
+    parsed = _normalize_parsed(data, children, today_iso)
     parsed = recover_unfinished_signups(parsed, emails, children)
     parsed = recover_rsvp_asks(parsed, emails, children)
     parsed = recover_standing_class_events(parsed, emails, children)
