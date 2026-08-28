@@ -167,6 +167,20 @@ class TestMatchLetters(unittest.TestCase):
         self.assertEqual(r['vanished'], [])
         self.assertEqual(r['appeared'], [])
 
+    def test_strongest_source_wins_over_a_weaker_title_twin(self):
+        # Two yesterday rows could claim today's "Soccer practice Saturday".
+        # One only shares the title; the other shares the source email.
+        # Greedy pairing must take the source (tier 1), not the title.
+        y = [
+            _r('Soccer practice', 'Jack'),
+            _r('Soccer practice', 'Jack', source='mail-1'),
+        ]
+        t = [_r('Soccer practice Saturday', 'Jack', source='mail-1')]
+        r = ll.match_letters(y, t)
+        self.assertEqual(r['matched'], [(1, 0, 1)])
+        self.assertEqual(r['vanished'], [0])
+        self.assertEqual(r['appeared'], [])
+
 
 class TestSameSourceIsNotALicence(unittest.TestCase):
     """Tier 1 used to return before the date and task guards ran, so a
@@ -264,6 +278,14 @@ class TestStableRowIds(unittest.TestCase):
         _, b = ll.carry_ids(led, list(reversed(rows)), '2026-08-27')
         self.assertEqual(a, list(reversed(b)))
 
+    def test_next_id_never_fills_a_gap(self):
+        # Recycled ids graft one row's history onto another.
+        self.assertEqual(ll.next_id({}), 'r1')
+        self.assertEqual(ll.next_id({
+            'r1': {'id': 'r1'},
+            'r3': {'id': 'r3'},
+        }), 'r4')
+
 
 class TestHerTapOutranksOurGuess(unittest.TestCase):
     """Founder, 2026-08-27: "What if we lock in a row where there's a
@@ -324,6 +346,29 @@ class TestHerTapOutranksOurGuess(unittest.TestCase):
         led = ll.settle(led, ids[1], 'dismissed', day='2026-08-26')
         titles = [e['title'] for e in ll.open_rows(led)]
         self.assertEqual(titles, ['Keep me'])
+
+    def test_tombstone_is_live_on_day_120_not_121(self):
+        entry = {'status': 'dismissed', 'last_seen': '2026-04-30'}
+        self.assertTrue(ll.tombstone_is_live(entry, '2026-08-28'))
+        self.assertFalse(ll.tombstone_is_live(entry, '2026-08-29'))
+
+    def test_unreadable_last_seen_still_respects_the_tap(self):
+        self.assertTrue(ll.tombstone_is_live(
+            {'status': 'dismissed', 'last_seen': 'sometime'}, '2026-08-28'))
+        self.assertTrue(ll.tombstone_is_live(
+            {'status': 'dismissed', 'last_seen': None}, '2026-08-28'))
+        self.assertFalse(ll.tombstone_is_live(
+            {'status': 'open', 'last_seen': '2026-04-30'}, '2026-08-28'))
+
+    def test_an_expired_dismiss_mints_a_fresh_visible_id(self):
+        led, old = ll.carry_ids(
+            {}, [_r('Health form', 'Anne')], '2025-04-01')
+        led = ll.settle(led, old[0], 'dismissed', day='2025-04-01')
+        led2, new = ll.carry_ids(
+            led, [_r('Health form', 'Anne')], '2026-08-28')
+        self.assertNotIn(None, new)
+        self.assertNotEqual(new[0], old[0])
+        self.assertEqual(ll.open_rows(led2)[-1]['title'], 'Health form')
 
 
 class TestATombstoneNeverDeletesADifferentRow(unittest.TestCase):

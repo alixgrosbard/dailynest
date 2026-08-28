@@ -355,6 +355,32 @@ def test_a_token_inside_another_word_does_not_count(flag_on):
     assert not parsed['events'][0].get('date')
 
 
+def test_two_matching_emails_do_not_guess_a_date(flag_on):
+    """No cited gmail_id, two mails both mention the row: stay undated.
+    Guessing the wrong Saturday is worse than Ongoing."""
+    a = {
+        'gmail_id': 'mail-a',
+        'sender': 'coach@team.org',
+        'subject': 'Game 1 vs Yonkers Force',
+        'date': '2026-08-10',
+        'body': 'Game 1 vs. Yonkers Force (Home) — Saturday, September 5\n',
+    }
+    b = {
+        'gmail_id': 'mail-b',
+        'sender': 'coach@team.org',
+        'subject': 'Updated Game 1 vs Yonkers Force',
+        'date': '2026-08-20',
+        'body': 'Game 1 vs. Yonkers Force (Home) — Saturday, October 4\n',
+    }
+    parsed = {'events': [{
+        'title': 'Game 1 vs. Yonkers Force (Home)',
+        'date': None, 'child': 'Jay',
+    }], 'action_items': []}
+    _recover(parsed, emails=(a, b))
+    assert not parsed['events'][0].get('date')
+    assert not parsed['events'][0].get('_missing_date_filled')
+
+
 def test_first_letter_does_not_show_the_same_event_twice(flag_on):
     """Fill after union. Two undated twins collapse, then one date."""
     a = {'title': 'East River Medical Imaging Appointment',

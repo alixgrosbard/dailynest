@@ -9,7 +9,8 @@ import morning_report
 def test_named_noise_is_quiet():
     for kind in (
         'blog_ideas', 'blog_published', 'blog_live',
-        'blog_weekly_pick', 'waitlist_signup',
+        'blog_weekly_pick', 'blog_draft_ready', 'blog_publish_reminder',
+        'blog_schedule_nudge', 'waitlist_signup',
         'oneshot_new_user', 'cutover_progress', 'dress_rehearsal_clean',
         'headline_review',
     ):
@@ -214,6 +215,48 @@ def test_new_families_missing_accessor_is_silent():
         pass
 
     assert morning_report.new_families_lines(Empty()) == []
+
+
+def test_blog_notifications_never_hit_resend(monkeypatch, capsys):
+    """PR #196: these five used to email Alix. They must stay a log line."""
+    import notifications
+
+    sent = []
+    monkeypatch.setattr(
+        notifications, 'send_email',
+        lambda *a, **k: sent.append((a, k)))
+
+    notifications.send_draft_ready_email('Title', 'http://x')
+    notifications.send_publish_reminder_email('Title', 'http://x')
+    notifications.send_this_weeks_post_email(
+        type('P', (), {'title': 'T', 'action': 'publish'})())
+    notifications.send_post_live_email('Title', 'http://x')
+    notifications.send_schedule_nudge_email(['A'], 'http://board')
+    notifications.send_schedule_nudge_email([], 'http://board')
+
+    assert sent == []
+    out = capsys.readouterr().out
+    assert 'blog_draft_ready' in out
+    assert 'blog_publish_reminder' in out
+    assert 'blog_weekly_pick' in out
+    assert 'blog_live' in out
+    assert 'blog_schedule_nudge' in out
+
+
+def test_notify_new_user_never_hits_resend(monkeypatch, capsys):
+    import notifications
+    import oneshot_cutover
+
+    sent = []
+    monkeypatch.setattr(
+        notifications, 'send_alert_email',
+        lambda *a, **k: sent.append((a, k)))
+    oneshot_cutover._notify_new_user(
+        {'email': 'sam@example.com', 'use_oneshot': True,
+         'grade': {'winner': '2.0_better', 'reasons': ['ok']}},
+        {'display_name': 'Sam', 'email': 'sam@example.com'})
+    assert sent == []
+    assert 'oneshot_new_user' in capsys.readouterr().out
 
 
 def test_new_signup_still_emails_the_founder(monkeypatch):

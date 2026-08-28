@@ -200,6 +200,37 @@ def test_deep_scan_claude_applies_relabel(monkeypatch):
     assert parsed.get('_check_actions', {}).get('relabel') == 1
 
 
+def test_deep_scan_fills_dates_once_after_chunks_are_glued(monkeypatch):
+    """Dates are filled after the pieces are glued, not per chunk.
+    Filling first would date two twins, then union would keep both."""
+    db = _cutover_db()
+    db.claim_code_test_send.return_value = True
+    client = _mock_client(CANNED_JSON)
+    monkeypatch.setattr(oneshot_digest, 'DEEP_SCAN_CHUNK', 1)
+    calls = []
+
+    def spy(parsed, emails, **kwargs):
+        calls.append({
+            'titles': [e.get('title') for e in (parsed.get('events') or [])],
+            'n_emails': len(emails or []),
+        })
+        return parsed
+
+    chunk_a = {'events': [{'title': 'Game 1', 'date': None}],
+               'action_items': []}
+    chunk_b = {'events': [{'title': 'Imaging', 'date': None}],
+               'action_items': []}
+    with patch.object(oneshot_digest, '_brief_chunk',
+                      side_effect=[chunk_a, chunk_b]), \
+            patch('missing_dates.recover_missing_dates', side_effect=spy):
+        parsed = oneshot_digest.run_oneshot_deep_scan(
+            db, 'u1', client=client, emails=[RECENT, OLD_REG],
+            persist=False, as_of=AS_OF, force=True, check=False)
+    assert parsed.get('error') is None
+    assert len(calls) == 1
+    assert set(calls[0]['titles']) >= {'Game 1', 'Imaging'}
+
+
 def test_deep_scan_strips_foreign_org_prefix_before_persist():
     # Bugbot on dce87bf: May-1 persist skipped the camp/school strip.
     from tests.test_foreign_org_prefix import CHILDREN as ALIX_KIDS
