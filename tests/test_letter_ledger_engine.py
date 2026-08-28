@@ -1030,3 +1030,43 @@ def test_a_run_that_died_before_asking_anything_hands_the_day_back(
 def test_releasing_a_day_nobody_claimed_is_harmless(monkeypatch, tmp_path):
     monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
     assert not e.release_day('alixgrosbard@gmail.com', DAY)
+
+
+# ---------------------------------------------------------------------------
+# The same guarantee, end to end, through the REAL 2.0 renderer
+# ---------------------------------------------------------------------------
+#
+# Everything above proves the ENGINE does not fold. That is not the whole
+# promise: the ledger's rows still go through digest_sender's own
+# duplicate-folding on the way to a letter, so a row this module carried
+# faithfully could still be deleted one layer down. These two run the real
+# renderer and count what a parent would actually see.
+
+def _rendered(temp_db, rows):
+    import oneshot_digest as od
+    uid = temp_db.create_user('alixgrosbard@gmail.com', 'Alix')
+    for kid in sorted({r['child'] for r in rows if r.get('child')}):
+        temp_db.add_child(uid, kid)
+    state = e.blank_state('alixgrosbard@gmail.com')
+    for i, row in enumerate(rows, 1):
+        state['rows'][f'r{i}'] = e.new_row(f'r{i}', row, '2026-09-01')
+    html, _text, _subject = od.render_oneshot_html(
+        temp_db, uid, e.to_parsed(state))
+    return e.rows_from_shipped(html)
+
+
+def test_bettys_three_health_forms_survive_the_real_renderer(temp_db):
+    rows = [{'kind': 'action',
+             'title': 'Submit health enrollment to Breck School',
+             'child': kid, 'date': '2026-09-10'}
+            for kid in ('Anne', 'John', 'Mary')]
+    out = _rendered(temp_db, rows)
+    assert len(out) == 3
+    assert sorted(r['child'] for r in out) == ['Anne', 'John', 'Mary']
+
+
+def test_alixs_four_pre_k_days_survive_the_real_renderer(temp_db):
+    rows = [{'kind': 'event', 'title': 'Pre-K Whole Group', 'child': 'Lucie',
+             'date': d}
+            for d in ('2026-09-14', '2026-09-16', '2026-09-17', '2026-09-18')]
+    assert len(_rendered(temp_db, rows)) == 4

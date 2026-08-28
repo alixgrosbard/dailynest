@@ -107,7 +107,20 @@ recoverable and a silent fold is not.
 Both named cases have their own pinned tests: Betty's three children each
 holding a Breck health form under one title, and Alix's four Pre-K Whole
 Group days sharing a title AND a kid. Both survive a full day cycle
-intact.
+intact — **and both are also run end to end through the real 2.0
+renderer**, because "the engine does not fold" is not the whole promise:
+the ledger's rows still pass through `digest_sender`'s own duplicate
+folding on the way to a letter, so a row carried faithfully here could
+still be deleted one layer down. Three forms render as three with the
+right child on each; four Pre-K days render as four.
+
+One thing that fold DOES catch, seen while testing: two genuinely
+different rows on the same date with similar titles ("Pre-K Orientation
+for Parents" and "Pre-K Transition, Whole Group 8:45 am") are folded by
+the renderer. That is existing 2.0 behaviour and correct-ish on a real
+letter where those carry different dates, but it is worth knowing that
+under the ledger a folded row stays on the list and reappears the next
+morning — flicker rather than loss. Watch for it in the shadow reports.
 
 Suppression of a settled row reuses W2's `settled_blocks`, which is EXACT
 (same title, same kid, same date) and never treats a shared source email
