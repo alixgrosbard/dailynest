@@ -818,7 +818,16 @@ def to_parsed(state, email_count=0):
 # ---------------------------------------------------------------------------
 
 def rows_from_shipped(html):
-    """What a parent actually saw, read back out of the delivered HTML."""
+    """What a parent actually saw, read back out of the delivered HTML.
+
+    Carries the row's stored item id when the markup has one. Every
+    affordance link in a delivered letter (+ Calendar, Hide, Did it)
+    names `kind` and `id`, so a delivered letter is not the anonymous
+    text it looks like -- it identifies its own rows. The matcher never
+    needs this (a shadow ledger has no stored ids to match against), but
+    comparing two DELIVERED letters does, and there it turns an inference
+    into a fact.
+    """
     try:
         from letter_grader import parse_letter
         parsed = parse_letter(html or '')
@@ -828,8 +837,65 @@ def rows_from_shipped(html):
     for r in (parsed.get('rows') or []):
         pills = [p for p in (r.get('pills') or []) if p]
         out.append({'title': r.get('title') or '',
-                    'child': pills[0] if pills else ''})
+                    'child': pills[0] if pills else '',
+                    'item_kind': r.get('kind') or '',
+                    'item_id': r.get('id') or ''})
     return out
+
+
+def compare_shipped_pair(html_a, html_b):
+    """Two DELIVERED letters, one night apart, compared by stored row id.
+
+    This is the honest version of the amnesia measurement. W1 compared
+    titles, which cannot tell "gone" from "still here under another name",
+    and the ledger's own matcher is deliberately reluctant so it reports
+    that ambiguity rather than resolving it. Both letters carry their
+    rows' database ids, so for any row present in both there is nothing
+    to infer: it is the same row, and we can simply read what changed.
+
+    Rows with no id fall back to the matcher, and are reported as such
+    rather than folded into the exact counts.
+    """
+    a, b = rows_from_shipped(html_a), rows_from_shipped(html_b)
+    ids_a, ids_b = {}, {}
+    for row in a:
+        if row['item_id']:
+            ids_a.setdefault(row['item_id'], row)
+    for row in b:
+        if row['item_id']:
+            ids_b.setdefault(row['item_id'], row)
+
+    kept, changed_child, changed_title = [], [], []
+    for key in sorted(set(ids_a) & set(ids_b)):
+        ra, rb = ids_a[key], ids_b[key]
+        kept.append(key)
+        if normalize_kid_label(ra['child']) != normalize_kid_label(rb['child']):
+            changed_child.append({'id': key, 'title': ra['title'],
+                                  'was': ra['child'], 'now': rb['child']})
+        elif ll.normalize_title(ra['title']) != ll.normalize_title(rb['title']):
+            changed_title.append({'id': key, 'was': ra['title'],
+                                  'now': rb['title']})
+
+    gone = [ids_a[k] for k in sorted(set(ids_a) - set(ids_b))]
+    arrived = [ids_b[k] for k in sorted(set(ids_b) - set(ids_a))]
+    return {
+        'rows_a': len(a), 'rows_b': len(b),
+        'identified_a': len(ids_a), 'identified_b': len(ids_b),
+        'unidentified_a': len(a) - sum(1 for r in a if r['item_id']),
+        'unidentified_b': len(b) - sum(1 for r in b if r['item_id']),
+        'kept': len(kept),
+        'gone': gone,
+        'arrived': arrived,
+        'changed_child': changed_child,
+        'changed_title': changed_title,
+    }
+
+
+def normalize_kid_label(value):
+    """A pill as identity. Family and a blank are the same absence of a
+    name; two different names are two different children."""
+    v = ll.normalize_title(value)
+    return '' if v in ('', 'family', 'unknown', 'both', 'everyone') else v
 
 
 def compare_to_shipped(state, shipped_html, day=None):

@@ -720,3 +720,74 @@ def test_explaining_a_difference_never_pairs_two_real_rows():
                                                         status='dismissed',
                                                         last_seen=DAY)}},
                                     b, DAY)
+
+
+# ---------------------------------------------------------------------------
+# Two delivered letters, compared by the row ids they carry
+# ---------------------------------------------------------------------------
+
+def _shipped(rows):
+    """Minimal stand-in for rows_from_shipped's output."""
+    return [{'title': t, 'child': c, 'item_kind': 'event', 'item_id': i}
+            for t, c, i in rows]
+
+
+def test_two_delivered_letters_compare_by_stored_id(monkeypatch):
+    seen = {}
+
+    def fake(html):
+        return seen[html]
+
+    seen['A'] = _shipped([('First day of school', 'Lucie', 'id-1'),
+                          ('Camp last day', 'Jack', 'id-2')])
+    seen['B'] = _shipped([('First day of school', 'Jack', 'id-1'),
+                          ('Book fair', 'Jack', 'id-3')])
+    monkeypatch.setattr(e, 'rows_from_shipped', fake)
+    d = e.compare_shipped_pair('A', 'B')
+    assert d['kept'] == 1
+    assert [r['title'] for r in d['gone']] == ['Camp last day']
+    assert [r['title'] for r in d['arrived']] == ['Book fair']
+    assert d['changed_child'] == [
+        {'id': 'id-1', 'title': 'First day of school',
+         'was': 'Lucie', 'now': 'Jack'}]
+
+
+def test_a_row_that_only_gained_a_clock_is_a_retitle_not_a_loss(monkeypatch):
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda h: _shipped(
+        [("Mattheo's 8th Birthday Party", 'Jack', 'id-1')] if h == 'A'
+        else [("Mattheo's 8th Birthday Party 12 pm", 'Jack', 'id-1')]))
+    d = e.compare_shipped_pair('A', 'B')
+    assert d['gone'] == [] and d['arrived'] == []
+    assert d['changed_title'][0]['now'].endswith('12 pm')
+
+
+def test_family_and_a_blank_pill_are_the_same_absence_of_a_name():
+    assert e.normalize_kid_label('Family') == e.normalize_kid_label('')
+    assert e.normalize_kid_label('Lucie') != e.normalize_kid_label('Jack')
+
+
+def test_rows_with_no_id_are_counted_apart_not_folded_into_the_exact_numbers(
+        monkeypatch):
+    monkeypatch.setattr(e, 'rows_from_shipped', lambda h: (
+        _shipped([('A row', 'Jack', 'id-1')])
+        + [{'title': 'No id here', 'child': 'Jack', 'item_kind': '',
+            'item_id': ''}]))
+    d = e.compare_shipped_pair('A', 'B')
+    assert d['rows_a'] == 2 and d['identified_a'] == 1
+    assert d['unidentified_a'] == 1
+    assert d['kept'] == 1
+
+
+def test_the_delivered_letter_really_does_carry_row_ids():
+    """Not a mock: the affordance links in 2.0's own markup name kind and
+    id, which is what makes an exact day-over-day measurement possible."""
+    html = (
+        '<div style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
+        'line-height:1.3">First day of school</div>'
+        '<span style="border-radius:100px;">Lucie</span>'
+        '<a href="https://dailynest.io/track?u=U&kind=event'
+        '&id=2384eb44-7643-459e-ba54-4f365f2bd8c2'
+        '&aff=add_to_calendar">+ Calendar</a>')
+    rows = e.rows_from_shipped(html)
+    assert rows[0]['item_id'] == '2384eb44-7643-459e-ba54-4f365f2bd8c2'
+    assert rows[0]['item_kind'] == 'event'

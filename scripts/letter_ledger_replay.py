@@ -83,16 +83,40 @@ def main():
 
     rows_a = lle.rows_from_shipped(a)
     rows_b = lle.rows_from_shipped(b)
+
+    # EXACT first. Both delivered letters name their own rows in their
+    # affordance links, so for any row in both there is nothing to infer.
+    exact = lle.compare_shipped_pair(a, b)
+    print(f'{email}: {day_a} ({exact["rows_a"]} rows, {src_a}) '
+          f'-> {day_b} ({exact["rows_b"]} rows, {src_b})\n')
+    print('BY STORED ROW ID -- no guessing:')
+    print(f'  rows that name themselves    {exact["identified_a"]} '
+          f'-> {exact["identified_b"]}'
+          + (f'   ({exact["unidentified_a"]}/{exact["unidentified_b"]} did not)'
+             if exact['unidentified_a'] or exact['unidentified_b'] else ''))
+    print(f'  same row, both mornings      {exact["kept"]}')
+    print(f'  GONE overnight               {len(exact["gone"])}'
+          f'   <- what the ledger would keep')
+    print(f'  new                          {len(exact["arrived"])}')
+    print(f'  same row, DIFFERENT CHILD    {len(exact["changed_child"])}')
+    print(f'  same row, retitled           {len(exact["changed_title"])}')
+    if exact['changed_child']:
+        print('\nTHE SAME ROW WORE A DIFFERENT CHILD\'S NAME:')
+        for r in exact['changed_child']:
+            print(f'  {r["was"] or "-"} -> {r["now"] or "-"}   {r["title"][:58]}')
+    if exact['gone']:
+        print('\nGONE OVERNIGHT (by id, so this is not a rewording):')
+        for r in exact['gone']:
+            print(f'  {r["title"][:66]} ({r["child"] or "-"})')
+
     diff = lle.compare_to_shipped(_seed(rows_a, day_a, email), b,
                                   day=day_b or None)
-
-    print(f'{email}: {day_a} ({len(rows_a)} rows, {src_a}) '
-          f'-> {day_b} ({len(rows_b)} rows, {src_b})\n')
+    print('\nBY TITLE, the way the ledger will have to do it live '
+          '(no stored ids on a shadow row):')
     print(f'  carried word-for-word        {diff["both"]}')
     print(f'  still there, but changed     '
           f'{len(diff["same_words_not_matched"])}')
-    print(f'  gone overnight               {len(diff["only_in_ledger"])}'
-          f'   <- what the ledger would keep')
+    print(f'  gone overnight               {len(diff["only_in_ledger"])}')
     print(f'  new in the second letter     {len(diff["only_in_shipped"])}')
 
     if diff['same_words_not_matched']:

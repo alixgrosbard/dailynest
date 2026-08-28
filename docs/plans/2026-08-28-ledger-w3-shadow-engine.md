@@ -124,39 +124,56 @@ is reported as unread, never graded as an empty letter.
 ## What the first real run found
 
 Run over Alix's two real delivered letters (Resend HTML, 2026-08-26 →
-2026-08-27) with `scripts/letter_ledger_replay.py`:
+2026-08-27) with `scripts/letter_ledger_replay.py`.
 
-| | rows |
+A delivered letter is not the anonymous text it looks like: every
+affordance link (+ Calendar, Hide, Did it) names the row's `kind` and
+stored `id`. So for any row present in both mornings there is nothing to
+infer — it is the same row, and we can read what changed. That is the
+first non-circular day-over-day measurement we have had.
+
+| by stored row id | |
 |---|---|
-| carried word-for-word | 8 |
-| still there, but changed | 6 |
-| **gone overnight** | **5 of 19 (26%)** |
-| new in the second letter | 8 |
+| rows that name themselves | 16 → 20 (3 and 1 did not) |
+| same row, both mornings | 12 |
+| **gone overnight** | **4 of 16 (25%)** |
+| new | 8 |
+| **same row, different child** | **5** |
+| same row, retitled | 2 |
 
-26% matches W1's 27% fleet baseline, so her account is typical. The
-interesting half is the middle row, which W1's number did not have and
-could not see: **four school-wide ECFS rows came back the next morning
-wearing a different child's name — "First day of school" among them, Lucie
-on the 26th and Jack on the 27th.** Checked against the raw pills, one per
-row on each side, so this is a real flip and not pill ordering.
+25% gone lines up with W1's 27% fleet baseline, so her account is typical
+on the amnesia axis. The finding W1's number could not see is the second
+bold row.
 
-Both children attend ECFS, so neither pill is provably the wrong answer —
-which is exactly why this needed saying carefully. The finding is not "the
-letter picked the wrong kid"; it is that **the same row wears a different
-child's name each morning**, with no tap in between, on rows that are
-school-wide and arguably belong to neither child alone. That is instability
-either way, and it was invisible while the 27% number counted these as
-disappearances. The matcher refuses to pair a row across two children (the
-Betty guard) and is right to; what was wrong was the report calling the
-refusal a loss.
+### Five rows changed which child they belong to overnight
 
-The other two are a title that grew a clock
-("Mattheo's 8th Birthday Party" → "…Party 12 pm") and one Pre-K row whose
-time range was rewritten.
+Same database id, nothing tapped in between:
 
-Also visible in her real Aug 27 letter: "Future Stars Basketball Camp
-9 am" rendered twice. Not this build's to fix; noted because the ledger
-would have carried one row, not two.
+- ECFS: Fall After School Programming — Lucie → Jack
+- School closed, Yom Kippur — Lucie → Family
+- Submit parent photo ID form for ECFS building access — Lucie → Jack
+- ECFS: First day of school — Lucie → Jack
+- ECFS: Link Family Program picnic — Lucie → Jack
+
+Both children attend ECFS, so on a school-wide row neither pill is
+provably the wrong answer — which is why this needed stating carefully.
+The finding is not "the letter picked the wrong kid". It is that **the
+same stored row wears a different child's name each morning**, and it was
+invisible while a title-based measurement counted those as
+disappearances. The two retitles are benign: a clock appended, a time
+range reformatted.
+
+### It also calibrates W2's matcher against ground truth
+
+The same night, measured the way the live ledger will have to do it —
+by title, because a shadow row has no stored id to match on — says 5 gone
+where the truth is 4. One row over-reported out of 16, and the
+disagreement is fully explained: three rows carried no id at all, and the
+Pre-K Whole Group cluster (four near-identical titles, one child) got
+paired one-to-one by title in a different order than the ids did. The
+matcher errs toward reporting a difference rather than asserting a match,
+which is the safe direction, and this is the first evidence of how much
+that costs: about one row in sixteen.
 
 ## Exit criterion, and where it stands
 
