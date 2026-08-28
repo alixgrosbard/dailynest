@@ -25,6 +25,10 @@ THE SHAPE OF A DAY
 
 Never two full writes in one day. Two full writes is how we measured
 16-rows-vs-15 from the same inbox eight minutes apart in the first place.
+And a day with no new mail and nothing left to repair makes NO call at
+all -- code already knows the answer is "nothing changed", which is also
+what makes the spec's invariant (no new mail -> an identical fact list)
+true by construction rather than by hope.
 
 THE TWO LANES
 
@@ -55,6 +59,13 @@ SKIPPED and yesterday's row ships unchanged -- degrade to stale, never to
 rewritten. And the citation must be PRIMARY: `roundup_source.is_roundup`
 mail (a machine-made summary of the parent's own mailbox) can neither
 add, date, nor corroborate a row. It is a shape test, not a sender list.
+
+And a quote proves the email says those words, never that it is ABOUT the
+row an op names. Without that second test, any five characters lifted out
+of any new mail could settle any open row -- permanently, since a settled
+row is a tombstone. So anything touching an existing row must also clear
+`email_is_about_row`: the row's own email, or mail carrying half the
+row's identity-bearing words.
 
 THE ONE THING THAT MUST NOT BREAK
 
