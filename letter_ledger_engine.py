@@ -330,6 +330,36 @@ def new_mail(emails, state):
     return [e for e in (emails or []) if (e or {}).get('gmail_id') not in seen]
 
 
+def row_gaps(row):
+    """The fields this row is missing that repair could fill."""
+    return [f for f in ('date', 'time', 'child') if not (row or {}).get(f)]
+
+
+def repairable_rows(rows):
+    """Rows worth offering to Lane 2 today.
+
+    A row gets ONE repair attempt in its life, not one a morning. Its
+    evidence is fixed when the row is minted -- the same bounded slice of
+    the same email -- so an email that could not supply the date today
+    cannot supply it tomorrow either, and asking again every morning is
+    money spent to be told the same thing.
+    """
+    return [r for r in rows
+            if row_gaps(r) and r.get('evidence') and not r.get('repair_tried')]
+
+
+def has_work(state, fresh_mail):
+    """Is there anything for the model to answer today?
+
+    No new mail and nothing left to repair means the honest answer is
+    "nothing changed", and code already knows that -- so the call is not
+    made at all. It is also what makes the spec's invariant true by
+    construction rather than by hope: across days with no new mail, the
+    fact list is identical, because on those days nothing was asked.
+    """
+    return bool(fresh_mail) or bool(repairable_rows(open_entries(state)))
+
+
 # ---------------------------------------------------------------------------
 # The one model call
 # ---------------------------------------------------------------------------
@@ -371,16 +401,20 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
     kids_block = '\n'.join(kid_lines) or '- (no kids registered)'
 
     row_lines = []
+    open_to_repair = {r['id'] for r in repairable_rows(rows)}
     for r in rows:
-        gaps = [f for f in ('date', 'time', 'child') if not r.get(f)]
+        gaps = row_gaps(r)
+        # Evidence rides along only for rows repair may still act on --
+        # a row that already had its one attempt is just a line.
+        show = r['id'] in open_to_repair
         row_lines.append(
             f"{r['id']} [{r.get('kind', 'event')}] {r.get('title', '')}"
             f" | child: {r.get('child') or '-'}"
             f" | date: {r.get('date') or '-'}"
             f" | time: {r.get('time') or '-'}"
-            + (f" | MISSING: {', '.join(gaps)}" if gaps else '')
+            + (f" | MISSING: {', '.join(gaps)}" if gaps and show else '')
             + (f"\n    its own email said: {r['evidence'][:400]}"
-               if gaps and r.get('evidence') else ''))
+               if show else ''))
     rows_block = '\n'.join(row_lines) or '(the list is empty)'
 
     mail_blocks = []
@@ -1241,14 +1275,26 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             report['seeded'] = len(seeded)
             log = []
         else:
-            children = children if children is not None else _children(db, user_id)
-            ops, meta = request_ops(
-                children, open_entries(state), fresh, day,
-                client=client, model=model, user_id=user_id,
-                parent_first=_first_name(db, user_id))
-            state, log = apply_ops(state, ops, fresh, day,
-                                   self_email=_norm_email(user_email))
-            report['mode'] = 'ops'
+            offered = [r['id'] for r in repairable_rows(open_entries(state))]
+            if not has_work(state, fresh):
+                # Nothing to ask. Not a failure -- the commonest good day.
+                ops, log, meta = [], [], {}
+                report['mode'] = 'quiet'
+            else:
+                children = (children if children is not None
+                            else _children(db, user_id))
+                ops, meta = request_ops(
+                    children, open_entries(state), fresh, day,
+                    client=client, model=model, user_id=user_id,
+                    parent_first=_first_name(db, user_id))
+                state, log = apply_ops(state, ops, fresh, day,
+                                       self_email=_norm_email(user_email))
+                report['mode'] = 'ops'
+                # One repair attempt per row, ever: its evidence never
+                # changes, so a second ask buys the same answer.
+                for rid in offered:
+                    if rid in state['rows']:
+                        state['rows'][rid]['repair_tried'] = day
             report['model'] = meta.get('model')
             report['ops_seen'] = len(ops)
             report['ops_applied'] = sum(1 for r in log if r['verdict'] == 'applied')

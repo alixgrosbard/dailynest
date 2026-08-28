@@ -871,3 +871,87 @@ def test_a_missing_letter_walks_back_a_few_days_rather_than_reporting_none():
     assert html == '<html/>'
     assert source == 'resend (2026-09-02)'      # says which morning it read
     assert seen == ['2026-09-03', '2026-09-02']
+
+
+# ---------------------------------------------------------------------------
+# A quiet day costs nothing
+# ---------------------------------------------------------------------------
+
+def test_no_new_mail_and_nothing_to_repair_makes_no_model_call(tmp_path):
+    p = str(tmp_path / 's.json')
+    e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-03',
+        emails=[mail('Picnic on the 8th.', gmail_id='g1')],
+        full_brief=lambda: {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                                        'date': '2026-09-08', 'time': '17:00',
+                                        'gmail_id': 'g1'}],
+                            'action_items': []},
+        render=lambda parsed: ('<html/>', '', 's'), shipped_html='', path=p)
+
+    import letter_ledger_engine as mod
+    called = {'n': 0}
+    real = mod.request_ops
+
+    def counted(*a, **kw):
+        called['n'] += 1
+        return [], {}
+
+    mod.request_ops = counted
+    try:
+        out = e.run_shadow_day(
+            None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-04',
+            emails=[mail('Picnic on the 8th.', gmail_id='g1')],
+            render=lambda parsed: ('<html/>', '', 's'), shipped_html='', path=p)
+    finally:
+        mod.request_ops = real
+    assert out['mode'] == 'quiet'
+    assert called['n'] == 0
+    assert out['rows'] == 1
+
+
+def test_a_row_with_a_gap_is_still_worth_asking_about_on_a_quiet_day():
+    state = seeded([{'kind': 'event', 'title': 'Imaging appointment',
+                     'child': 'Jack', 'date': '',
+                     '_evidence': 'appointment is thursday september 10'}])
+    assert e.has_work(state, [])
+    state['rows']['r1']['repair_tried'] = DAY
+    assert not e.has_work(state, [])          # one attempt, not one a morning
+
+
+def test_a_row_is_offered_to_repair_once_in_its_life(tmp_path):
+    p = str(tmp_path / 's.json')
+    e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day='2026-09-03',
+        emails=[mail('Imaging appointment for Jack.', gmail_id='g1')],
+        full_brief=lambda: {'events': [], 'action_items': [
+            {'task': 'Pre-register for imaging', 'child': 'Jack',
+             'deadline': '', 'gmail_id': 'g1'}]},
+        render=lambda parsed: ('<html/>', '', 's'), shipped_html='', path=p)
+
+    import letter_ledger_engine as mod
+    calls = {'n': 0}
+    real = mod.request_ops
+    mod.request_ops = lambda *a, **kw: (calls.__setitem__('n', calls['n'] + 1)
+                                        or ([], {'model': 't'}))
+    try:
+        for day in ('2026-09-04', '2026-09-05', '2026-09-06'):
+            e.run_shadow_day(
+                None, 'u1', 'alixgrosbard@gmail.com', day=day,
+                emails=[mail('Imaging appointment for Jack.', gmail_id='g1')],
+                render=lambda parsed: ('<html/>', '', 's'),
+                shipped_html='', path=p)
+    finally:
+        mod.request_ops = real
+    assert calls['n'] == 1
+    assert e.load_state('x', path=p)['rows']['r1']['repair_tried'] == '2026-09-04'
+
+
+def test_the_prompt_only_shows_evidence_for_rows_repair_can_still_act_on():
+    tried = {'id': 'r1', 'kind': 'event', 'title': 'Old row', 'child': '',
+             'date': '', 'time': '', 'evidence': 'SECRET-ALREADY-TRIED',
+             'repair_tried': '2026-09-01'}
+    fresh = {'id': 'r2', 'kind': 'event', 'title': 'New row', 'child': '',
+             'date': '', 'time': '', 'evidence': 'STILL-OPEN-EVIDENCE'}
+    prompt = e.build_ops_prompt([], [tried, fresh], [], DAY)
+    assert 'SECRET-ALREADY-TRIED' not in prompt
+    assert 'STILL-OPEN-EVIDENCE' in prompt

@@ -30,6 +30,18 @@ construction rather than by test.
 Never two full writes in one day. Two full writes from one inbox eight
 minutes apart is how 16-rows-vs-15 got measured in the first place.
 
+And on a day with no new mail and nothing left to repair, **there is no
+model call at all**. Code already knows the answer is "nothing changed",
+which is also what makes the spec's invariant true by construction rather
+than by hope: across days with no new mail the fact list is identical,
+because on those days nothing was asked.
+
+A row gets **one** repair attempt in its life, not one a morning. Its
+evidence is fixed when the row is minted — the same bounded slice of the
+same email — so an email that could not supply the date today cannot
+supply it tomorrow, and asking again every morning is money spent to be
+told the same thing.
+
 ## The two lanes
 
 **Lane 1 NEW** — `add` / `update` / `remove` / `complete` from mail
