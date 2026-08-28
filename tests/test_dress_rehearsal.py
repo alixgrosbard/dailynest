@@ -582,6 +582,27 @@ def test_send_stays_quiet_when_every_letter_is_clean(monkeypatch):
     assert sent == []
 
 
+def test_send_emails_when_fixer_crashed_on_a_clean_letter(monkeypatch):
+    sent = []
+    monkeypatch.setattr(dress_rehearsal, 'run_dress_rehearsal', lambda *a, **k: {
+        'subject': "Tomorrow's letters: all 1 clean",
+        'text': 'LOOKED FINE\n  a: 12 things\nThat is a bug, not a quiet night.',
+        'cards': [{'email': 'a@x.com', 'ok': True, 'fails': 0,
+                   'fix_error': 'ImportError: letter_repair'}],
+    })
+
+    def fake_send(to, subject, html, text_body=None):
+        sent.append({'to': to, 'subject': subject, 'text': text_body})
+        return True
+
+    monkeypatch.setattr('email_service.send_email', fake_send)
+    out = dress_rehearsal.send_dress_rehearsal(FakeDB())
+    assert len(sent) == 1
+    assert sent[0]['text'].startswith('Why this emailed you:')
+    assert 'crashed' in sent[0]['text']
+    assert out.get('sent_to')
+
+
 def test_send_emails_when_a_letter_needs_a_look(monkeypatch):
     sent = []
     monkeypatch.setattr(dress_rehearsal, 'run_dress_rehearsal', lambda *a, **k: {

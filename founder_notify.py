@@ -48,39 +48,62 @@ def with_why(body, reason):
 
 
 def cutover_wave_needs_email(summary):
-    """Only when the overnight move stopped or crashed."""
+    """Halt, crash, a halt that did not save, or a family stuck twice."""
     summary = summary or {}
     skipped = summary.get('skipped')
     if skipped in ('halted', 'crashed'):
         return True
     if summary.get('halted') and skipped != 'caught_up':
         return True
+    if summary.get('halt_persist_failed'):
+        return True
+    if summary.get('sticky_misses'):
+        return True
     return False
 
 
 def cutover_why(summary):
-    skipped = (summary or {}).get('skipped')
+    summary = summary or {}
+    skipped = summary.get('skipped')
     if skipped == 'crashed':
         return ('The overnight move crashed. Families who should have '
                 'switched did not.')
+    if summary.get('halt_persist_failed') and not summary.get('halted'):
+        return ('The overnight move should have stopped, but that did '
+                'not save. It will try again tomorrow unless you look.')
+    sticky = summary.get('sticky_misses') or []
+    if sticky and not summary.get('halted') and skipped != 'halted':
+        n = len(sticky)
+        return ('%d %s stuck on the same miss twice. Re-checking will '
+                'not fix it — they need a call.'
+                % (n, 'family is' if n == 1 else 'families are'))
     return ('The overnight move stopped. Nobody else switches until '
             'you say go. Board: https://dailynest.io/admin/oneshot-cutover')
 
 
+def _fixer_crashed(result):
+    cards = (result or {}).get('cards') or []
+    return any((c or {}).get('fix_error') for c in cards)
+
+
 def dress_rehearsal_needs_email(result):
     """A clean practice run is a log line. A broken tomorrow is not."""
-    subject = ((result or {}).get('subject') or '').lower()
+    result = result or {}
+    subject = (result.get('subject') or '').lower()
     if 'nobody double-checked' in subject:
         return True
     if 'would not write' in subject:
         return True
     if 'need a look' in subject:
         return True
+    if _fixer_crashed(result):
+        return True
     return False
 
 
 def dress_rehearsal_why(result):
-    subject = ((result or {}).get('subject') or '').lower()
+    result = result or {}
+    subject = (result.get('subject') or '').lower()
     if 'nobody double-checked' in subject:
         return ('Nobody re-read tomorrow\'s letters, so a bad one could '
                 'ship.')
@@ -88,4 +111,7 @@ def dress_rehearsal_why(result):
         return 'A family would get nothing tomorrow.'
     if 'need a look' in subject:
         return 'A tomorrow letter would go out with a real problem.'
+    if _fixer_crashed(result):
+        return ('The fixer that cleans tomorrow\'s letters crashed. '
+                'That is a bug, not a quiet night.')
     return 'Tomorrow\'s practice run found something that needs you.'
