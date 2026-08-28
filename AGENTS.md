@@ -30,9 +30,20 @@ She stays on the **Board** tab and drags a card to **Build please**, **Test plea
 
 ## What does not need a Production Log row
 
+**The Production Log is what we COMPLETED, not a findings list** (founder,
+2026-08-28). Before writing a row, ask: is there anything left to do? If
+yes, it is a Roadmap row and a Cursor Tasks card — not a Production Log
+row.
+
 - Docs-only / rename-only / whitespace
 - Memory files
 - A feature-branch draft that has **not** merged and is **not** live
+- **A bug you found and did not fix.** Roadmap, with a priority.
+- **A plan, or a PR that only contains a plan.** Cursor Tasks while it is
+  in flight, Roadmap for the intent.
+
+A finding with NO work left — how the system actually behaves, or an
+incident that is over — does belong in the Production Log.
 
 The moment it merges to `main` or is deployed, the row is required.
 

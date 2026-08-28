@@ -488,19 +488,38 @@ Data source `collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee` (database `3bd4f
 
 ### Production Log
 
+**The Production Log is a record of what is DONE. It is not a findings
+list** (founder, 2026-08-28: *"production log is where we show what we
+completed. those are open items that should be in Roadmap/Cursor Tasks"*).
+This section previously told you to file diagnoses and discoveries here,
+and on 2026-08-28 that produced ten `Insight` rows in one day, most of
+them open work sitting in the one board that is supposed to answer "what
+did we finish."
+
+**The test before you write a row: is there anything left to do?** If yes,
+it is a Roadmap row (and a Cursor Tasks card if someone is on it) — not a
+Production Log row. If no, it belongs here.
+
 **What warrants a Production Log entry:**
 - Bug fixes (Type: `Fix shipped`)
 - New features or new admin endpoints (Type: `Fix shipped`)
 - Schema migrations
 - Reverts (Type: `Revert`)
 - Data cleanups against the prod DB (Type: `Data cleanup`)
-- Diagnoses of recurring patterns without a single fix (Type: `Diagnosis`, Status: `Insight`)
-- Discoveries about how the system actually behaves (Type: `Discovery`)
+- A finding that is CLOSED — we learned how the system behaves and there
+  is no work left (Type: `Discovery`). An incident that is over and
+  recovered belongs here too. If the finding names a fix somebody still
+  has to make, it is a Roadmap row instead.
 
 **What does NOT need an entry:**
 - Pure docs commits (CLAUDE.md edits, README tweaks)
 - Whitespace / formatting / rename-only changes
 - A feature-branch draft that has **not** merged and is **not** live
+- **A bug you found and did not fix.** Roadmap, with a priority. The
+  temptation is real because writing it up feels like progress; it is
+  not, and it buries the rows that are.
+- **A plan, a plan doc, or a PR that only contains a plan.** Cursor Tasks
+  while it is in flight, Roadmap for the intent.
 - Memory file updates in `~/.claude/.../memory/`
 
 WIP on a branch is not a skip once it merges or goes live. Write the row that same day. That is how PRs 42 and 43 shipped with no row.
