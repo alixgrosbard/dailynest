@@ -6579,8 +6579,13 @@ class DigestSender:
                 from oneshot_digest import (
                     _is_blob_title as _blob_lead,
                     _looks_like_signup_leftover as _signup_leftover,
+                    _adult_errand_hit as _adult_lead,
                 )
                 if _blob_lead(t) or _signup_leftover(t):
+                    return True
+                # Nanny hiring / faculty-staff orientation never lead the
+                # inbox preview (Frances 2026-08-25). Fail-open.
+                if _adult_lead(t):
                     return True
             except Exception:
                 pass
@@ -7053,6 +7058,14 @@ class DigestSender:
                         if (c.get('text') or '').strip()
                         and (c.get('text') or '').strip().lower()[:18]
                         not in lead_low]
+                # Same veto as the subject lead: Gmail's preview line
+                # must not be nanny hiring or a faculty-staff day.
+                try:
+                    from oneshot_digest import _adult_errand_hit as _ph_hit
+                    rest = [c for c in rest
+                            if not _ph_hit((c.get('text') or '').strip())]
+                except Exception:
+                    pass
                 preheader = _sv.compose_preheader_companion(rest)
             except Exception:
                 preheader = None

@@ -340,6 +340,12 @@ def pick_one_thing(actions=None, this_week=None, schedule_changes=None,
             if not title or not reads_clean(title):
                 continue
             try:
+                from oneshot_digest import _adult_errand_hit
+                if _adult_errand_hit(title):
+                    continue
+            except Exception:
+                pass
+            try:
                 from subject_voice import should_use_neutral_subject
                 if should_use_neutral_subject(title, it):
                     continue

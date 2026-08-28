@@ -868,7 +868,8 @@ Rules:
    from a school, synagogue, church or camp the family belongs to.
    Specifically out: worship services and High Holy Day/holiday services,
    adult education and adult congregational programming, member meetings,
-   fundraisers, alumni events, nanny hiring / caregiver trials, and
+   fundraisers, alumni events, nanny hiring / caregiver trials,
+   faculty/staff orientation, and
    ceremonies for OTHER families' children (namings, showers) that the
    parent attends as a guest with nothing for her own child to do.
    Specifically IN, and never removed by this rule: a child's religious
@@ -3578,7 +3579,55 @@ ADULT_ERRAND_NEEDLES = (
     'jeep inspection',
     'smog check',
     'oil change',
+    # Household staffing is private. Hiring / trial / interview — not
+    # a nanny's already-scheduled pickup ("Sarah arrives on the Jitney").
+    'caregiver trial',
+    'nanny trial',
+    'nanny interview',
+    'nanny hiring',
+    'babysitter interview',
+    'babysitter trial',
+    'babysitter hiring',
+    'childcare hiring',
+    'household staffing',
+    'hiring a nanny',
+    'hiring a babysitter',
+    'hiring a caregiver',
+    'caregiver interview',
+    'au pair interview',
+    'au pair trial',
 )
+
+# Adult school-staff calendar with no student hook (Frances 2026-08-25:
+# "2026-2027: New Faculty and Staff Orientation" tagged as a kid event).
+# A child's own orientation / parent night / curriculum night stays.
+# A staff-only closure ("Faculty and Staff Professional Development Day",
+# "Teacher In-Service Day - school closed") stays — that is childcare news.
+_FACULTY_STAFF_ORIENTATION_RE = re.compile(
+    r'\b(?:new\s+)?faculty(?:\s+and\s+staff)?\s+orientation\b|'
+    r'\bnew\s+(?:faculty|staff)\s+orientation\b|'
+    r'\bfaculty\s+and\s+staff\s+orientation\b',
+    re.I,
+)
+_PRIVACY_ADULT_HITS = frozenset({
+    'caregiver trial',
+    'nanny trial',
+    'nanny interview',
+    'nanny hiring',
+    'babysitter interview',
+    'babysitter trial',
+    'babysitter hiring',
+    'childcare hiring',
+    'household staffing',
+    'hiring a nanny',
+    'hiring a babysitter',
+    'hiring a caregiver',
+    'caregiver interview',
+    'au pair interview',
+    'au pair trial',
+    'caregiver hiring',
+    'faculty orientation',
+})
 
 # Airline itineraries and college-consulting webinars stole the inbox
 # 2026-08-24 (Josh: "United: Newark to Bozeman flights"; Heather:
@@ -3623,15 +3672,29 @@ def _adult_errand_hit(blob):
         return 'flight itinerary'
     if _COLLEGE_WEBINAR_RE.search(text):
         return 'college webinar'
+    if _FACULTY_STAFF_ORIENTATION_RE.search(text):
+        return 'faculty orientation'
+    if _NANNY_HIRING_RE.search(text):
+        return 'caregiver hiring'
     return None
+
+
+def _is_privacy_adult_hit(hit):
+    """Hiring / faculty-staff orientation — hide even from the saved list.
+
+    Kid homework on the store floor stays. A nanny interview is not
+    homework, and a Gmail preview of it is the whole defect.
+    """
+    return (hit or '') in _PRIVACY_ADULT_HITS
 
 
 def adult_errands_floor_enabled():
     """ONESHOT_ADULT_ERRANDS_FLOOR (unset = ON). Hide grown-up errands
     (networking lunches, clothing-rental returns, car service, airline
-    tickets, college-consulting webinars) with code, not Grok. Set 0
-    to restore the previous letter. SUNSET: delete once a non-Grok
-    checker is allowed to hide, or keep as a kill switch."""
+    tickets, college-consulting webinars, nanny hiring, faculty-staff
+    orientation) with code, not Grok. Set 0 to restore the previous
+    letter. SUNSET: delete once a non-Grok checker is allowed to hide,
+    or keep as a kill switch."""
     raw = (os.environ.get('ONESHOT_ADULT_ERRANDS_FLOOR') or '')
     return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
@@ -3639,9 +3702,11 @@ def adult_errands_floor_enabled():
 def adult_errand_findings(parsed, children=None):
     """Hide rows whose text matches an adult-errand needle.
 
-    Recoverable (Hidden footer). Never hides a store-floor row. Never
-    hides a row whose title names a registered kid ("Take Jack along
-    to the oil change" stays). Off = no findings.
+    Recoverable (Hidden footer). Never hides a store-floor row UNLESS
+    it is private staffing/hiring or faculty-staff orientation (those
+    are not kid homework). Never hides a row whose title names a
+    registered kid ("Take Jack along to the oil change" stays). Off
+    = no findings.
     """
     if not adult_errands_floor_enabled():
         return []
@@ -3650,7 +3715,7 @@ def adult_errand_findings(parsed, children=None):
             ('event', 'events', 'title'),
             ('action', 'action_items', 'task')):
         for idx, row in enumerate((parsed or {}).get(key) or []):
-            if not isinstance(row, dict) or _is_store_floor(row):
+            if not isinstance(row, dict):
                 continue
             if _row_marked_hidden(row):
                 continue
@@ -3664,6 +3729,9 @@ def adult_errand_findings(parsed, children=None):
             hit = _adult_errand_hit(blob)
             if not hit:
                 continue
+            privacy = _is_privacy_adult_hit(hit)
+            if _is_store_floor(row) and not privacy:
+                continue
             findings.append({
                 'kind': kind,
                 'idx': idx,
@@ -3673,6 +3741,7 @@ def adult_errand_findings(parsed, children=None):
                 'severity': 'fixable',
                 'reason': 'adult errand: %s' % hit,
                 'keep': None,
+                'store_ok': privacy,
             })
     return findings
 
@@ -3701,7 +3770,8 @@ ADULT_ONLY_NEEDLES = (
 # hiring language.
 _CAREGIVER = r'(?:nanny|nannies|babysitter|baby-?sitter|au\s?pair|sitter|caregiver|housekeeper)'
 _HIRING = (r'(?:hir(?:e|ing)|interview|candidate|applicant|r[eé]sum[eé]|'
-           r'cv|agency|placement|screening|trial\s+day|trial\s+shift|'
+           r'cv|agency|placement|screening|'
+           r'trial(?:\s+day|\s+shift)?|'
            r'background\s+check|reference\s+check|payroll|job\s+post|'
            r'search|onboard)')
 _NANNY_HIRING_RE = re.compile(
@@ -5696,6 +5766,12 @@ def _conserve_is_catalog_noise(task, children=None, as_of=None):
     if t.startswith('if interested') or 'if interested,' in t:
         return True
     if _is_leftover_catalog_title(task, children=children):
+        return True
+    # Nanny hiring / faculty-staff orientation are not homework. A
+    # jeep inspection on the store floor still conserves — only the
+    # private class is refused here.
+    if adult_errands_floor_enabled() and _is_privacy_adult_hit(
+            _adult_errand_hit(task)):
         return True
     return False
 

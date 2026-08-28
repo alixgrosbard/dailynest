@@ -68,6 +68,16 @@ def test_caregiver_hiring_is_flagged():
     assert len(oneshot_digest.adult_only_findings(parsed, KIDS)) == 3
 
 
+def test_frances_caregiver_trial_title_is_hiring():
+    """Frances 2026-08-25: 'caregiver trial' with no 'day'/'shift'."""
+    parsed = {'action_items': [
+        {'task': 'Confirm Tuesday caregiver trial with Sarah'},
+    ]}
+    found = oneshot_digest.adult_only_findings(parsed, KIDS)
+    assert len(found) == 1
+    assert found[0]['action'] == 'hide'
+
+
 # ---- the half that matters: what must NEVER be flagged -------------------
 
 def test_a_caregiver_doing_normal_kid_logistics_stays():
