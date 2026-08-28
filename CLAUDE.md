@@ -12,6 +12,11 @@
 > - Code, commits and PRs stay precise. The message to her does not.
 > Also enforced by `.cursor/rules/voice.mdc` and `AGENTS.md`.
 >
+> **Hard limits:** answer in ONE sentence first. Under 60 words total. Never more than 4 short lines. No headers, no step lists, no tables, no file paths or flag names in the reply.
+> GOOD: "Fixed. The letter was skipping Lucie's field trip because it looked like a duplicate. It'll show up tomorrow."
+> BAD: "I investigated and found `_v2_dedup_events` was folding the row. Here's what I did: 1)... 2)..."
+> A `UserPromptSubmit` hook in `.claude/settings.json` re-injects this every turn so it can't drift out of context.
+>
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
 > **Must-do (2026-08-21):** New work starts as a Cursor Tasks card *before* code. When it merges or goes live, write a Production Log row the same day — “it started as WIP” is not a skip. Title and summary in words Alix would say to a friend (no flag names). Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). Cursor cloud sessions also read `AGENTS.md`; keep that file in sync with this box.
