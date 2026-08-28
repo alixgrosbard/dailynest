@@ -135,11 +135,22 @@ Run over Alix's two real delivered letters (Resend HTML, 2026-08-26 →
 
 26% matches W1's 27% fleet baseline, so her account is typical. The
 interesting half is the middle row, which W1's number did not have and
-could not see: **four of Lucie's rows came back the next morning pilled to
-Jack — "First day of school" among them.** The matcher refuses to pair a
-row across two different children (the Betty guard) and is right to; what
-was wrong was calling the result a loss. A wrong-kid defect was hiding
-inside an amnesia number. The other two are a title that grew a clock
+could not see: **four school-wide ECFS rows came back the next morning
+wearing a different child's name — "First day of school" among them, Lucie
+on the 26th and Jack on the 27th.** Checked against the raw pills, one per
+row on each side, so this is a real flip and not pill ordering.
+
+Both children attend ECFS, so neither pill is provably the wrong answer —
+which is exactly why this needed saying carefully. The finding is not "the
+letter picked the wrong kid"; it is that **the same row wears a different
+child's name each morning**, with no tap in between, on rows that are
+school-wide and arguably belong to neither child alone. That is instability
+either way, and it was invisible while the 27% number counted these as
+disappearances. The matcher refuses to pair a row across two children (the
+Betty guard) and is right to; what was wrong was the report calling the
+refusal a loss.
+
+The other two are a title that grew a clock
 ("Mattheo's 8th Birthday Party" → "…Party 12 pm") and one Pre-K row whose
 time range was rewritten.
 
