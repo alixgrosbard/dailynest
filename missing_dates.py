@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 
 from camp_milestone_evidence import cited_source_id
 from date_reader import find_dates, to_iso
-from roundup_source import distinctive_tokens, is_roundup, source_names_row
+from roundup_source import distinctive_tokens, is_roundup
 
 
 def guard_enabled():
@@ -255,7 +255,11 @@ def _source_email_for(row, emails, by_id, title):
     for em in emails or []:
         if not isinstance(em, dict) or is_roundup(em):
             continue
-        if source_names_row(_source_text(em), title):
+        blob = '\n'.join((
+            str(em.get('subject') or ''),
+            _source_text(em),
+        ))
+        if any(_line_matches(line, title) for line in blob.splitlines()):
             hits.append(em)
     if len(hits) == 1:
         return hits[0]

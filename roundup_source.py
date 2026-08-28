@@ -293,7 +293,8 @@ def never_evidence_enabled():
     two clean weeks with no real dated row losing its date, or keep
     as a never-strip-named kill switch."""
     raw = (os.environ.get('ROUNDUP_NEVER_EVIDENCE') or '')
-    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+    return (guard_enabled()
+            and raw.strip().lower() in ('1', 'true', 'yes', 'on'))
 
 
 def _text_of(email):
