@@ -173,3 +173,17 @@ def test_two_schools_generic_events_do_not_shadow():
     today = _ev('Riverside School Birthday Party', 'Family')
     past = {'title': 'Dalton School Birthday Party', 'child_name': 'Family'}
     assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_same_school_different_hosts_do_not_shadow():
+    """Bugbot on PR 220: putting school names back into distinctive
+    sets made a shared campus token look like shared identity, so
+    Celina's party at Riverside would fall to Russell's at Riverside."""
+    s = _s()
+    s._render_children_cache = [
+        {'name': 'Lucie', 'school': 'Riverside School'},
+    ]
+    today = _ev("Riverside Celina's Birthday Party", 'Lucie')
+    past = {'title': "Riverside Russell's Birthday Party",
+            'child_name': 'Lucie'}
+    assert s._v2_today_event_is_stale(today, past) is False

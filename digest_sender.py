@@ -20246,8 +20246,10 @@ class DigestSender:
         _kid_stop = self._kid_stop_tokens()
         _school_stop = self._school_stop_tokens()
         # Overlap ignores school names (they are not evidence of sameness).
-        # The distinctive-token guard still sees them, so two birthday
-        # parties at two different schools stay different events.
+        # Distinctive tokens still see them, except a campus name BOTH
+        # titles share — that token is neither "same event" nor "different
+        # host." Subtracting it keeps Celina vs Russell at Riverside apart,
+        # while Riverside vs Dalton still disjoints two generic birthdays.
         today_all = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
                      - STOP - _kid_stop)
         past_all = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
@@ -20279,6 +20281,9 @@ class DigestSender:
             return {w for w in words
                     if len(w) > 1 and w not in _GENERIC and not _ord.match(w)}
         t_distinct, p_distinct = _distinct(today_all), _distinct(past_all)
+        _shared_school = (t_distinct & p_distinct) & _school_stop
+        t_distinct -= _shared_school
+        p_distinct -= _shared_school
         if t_distinct and p_distinct and not (t_distinct & p_distinct):
             return False
         # Yesterday's "first day" / "week begins" is not today's session
