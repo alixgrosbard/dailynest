@@ -2448,6 +2448,52 @@ def _is_store_floor(row):
         row.get('_from_store') or row.get('_conserved')))
 
 
+def _store_id_from_open(row, kind):
+    """The saved action_items / pending_events id this row was copied from."""
+    if not isinstance(row, dict):
+        return ''
+    stamped = (row.get('_store_id') or '').strip()
+    if stamped:
+        return stamped
+    if kind == 'action':
+        return (row.get('item_id') or '').strip()
+    return (row.get('event_id') or '').strip()
+
+
+_LOOKUP_UNKNOWN = object()
+
+
+def _lookup_store_row(db, kind, row_id):
+    """Stored dict, None if that id is gone, or _LOOKUP_UNKNOWN when
+    this db cannot answer (MagicMock persist tests)."""
+    if not row_id or db is None:
+        return _LOOKUP_UNKNOWN
+    getter = getattr(
+        db,
+        'get_action_item' if kind == 'action' else 'get_pending_event',
+        None)
+    if not callable(getter):
+        return _LOOKUP_UNKNOWN
+    try:
+        row = getter(row_id)
+    except Exception:
+        return _LOOKUP_UNKNOWN
+    if row is None:
+        return None
+    if isinstance(row, dict):
+        return row
+    return _LOOKUP_UNKNOWN
+
+
+def _store_row_is_machine_hidden(stored):
+    """True when the saved row is hidden and the parent has not Add'd it."""
+    if not isinstance(stored, dict):
+        return False
+    if stored.get('user_unhidden_at'):
+        return False
+    return bool(stored.get('hidden_at'))
+
+
 def _visible_floor_has_store(items, kind, stored, flags=None,
                              stored_child=None, children=None):
     """True when a still-shown copied-in row is this saved line.
@@ -5775,7 +5821,7 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         _clock = (stored_clock.clock_for_row(row)
                   if stored_clock.enabled() else '')
         _stamped_day = f'{day} {_clock}' if (day and _clock) else day
-        coming.append({
+        seeded = {
             'title': title,
             'date': _stamped_day,
             'time': stored_clock.spoken(_clock) if _clock else '',
@@ -5787,7 +5833,11 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             'source_subject': (row.get('source_subject') or '').strip(),
             'source_email_id': (row.get('source_email_id') or '').strip(),
             '_from_store': True,
-        })
+        }
+        store_id = _store_id_from_open(row, 'event')
+        if store_id:
+            seeded['_store_id'] = store_id
+        coming.append(seeded)
         existing.append(title)
         existing_kids.append(kid)
     parsed['coming_up'] = coming
@@ -6205,7 +6255,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         # can still see it. Undated to-dos stay short for the 7am list.
         shown = _clean_oneshot_title(
             task if deadline else _shorten_oneshot_line(task))
-        actions.append({
+        copied = {
             'task': shown,
             'deadline': deadline,
             'child': (row.get('child_name') or row.get('child') or 'Unknown'),
@@ -6217,7 +6267,11 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             'parent_actionable': int(str(pa).strip()),
             '_conserved': True,
             '_store_title': task,
-        })
+        }
+        store_id = _store_id_from_open(row, 'action')
+        if store_id:
+            copied['_store_id'] = store_id
+        actions.append(copied)
         existing_action_titles.append(task)
         existing_action_children.append(kid)
         conserved.append({'kind': 'action', 'title': task})
@@ -6262,7 +6316,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
             continue
         if _is_congregation_adult(title):
             continue
-        events.append({
+        copied = {
             'title': _shorten_oneshot_line(title),
             'date': date,
             'time': _parse_clock_to_hhmm(row.get('time')) or (
@@ -6278,7 +6332,11 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                          or '').strip(),
             '_conserved': True,
             '_store_title': title,
-        })
+        }
+        store_id = _store_id_from_open(row, 'event')
+        if store_id:
+            copied['_store_id'] = store_id
+        events.append(copied)
         existing_event_titles.append(title)
         existing_event_children.append(kid)
         conserved.append({'kind': 'event', 'title': title})
@@ -6395,12 +6453,12 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None):
     def _stamp(item, rows, kind):
         if not isinstance(item, dict):
             return
-        if (item.get('gmail_id') or '').strip() and (
-                item.get('source_subject') or '').strip():
-            return
         title = _item_title(item, kind)
         date = _normalize_date(
             item.get('deadline') if kind == 'action' else item.get('date'))
+        have_src = bool(
+            (item.get('gmail_id') or '').strip()
+            and (item.get('source_subject') or '').strip())
         for row in rows or []:
             if not isinstance(row, dict):
                 continue
@@ -6413,23 +6471,29 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None):
             rd = _normalize_date(str(raw_d)[:10])
             if date and rd and date != rd:
                 continue
+            sid = _store_id_from_open(row, kind)
+            if sid and not (item.get('_store_id') or '').strip():
+                item['_store_id'] = sid
             gid = (row.get('source_email_id') or row.get('gmail_id')
                    or '').strip()
             subj = (row.get('source_subject') or '').strip()
             sender = (row.get('source_sender') or '').strip()
-            if gid and not (item.get('gmail_id') or '').strip():
-                item['gmail_id'] = gid
-            if subj and not (item.get('source_subject') or '').strip():
-                item['source_subject'] = subj
-            if sender and not (item.get('source_sender') or '').strip():
-                item['source_sender'] = sender
-            if gid or subj:
+            if not have_src:
+                if gid and not (item.get('gmail_id') or '').strip():
+                    item['gmail_id'] = gid
+                if subj and not (item.get('source_subject') or '').strip():
+                    item['source_subject'] = subj
+                if sender and not (item.get('source_sender') or '').strip():
+                    item['source_sender'] = sender
+            if sid or gid or subj:
                 return
 
     for e in parsed.get('events') or []:
         _stamp(e, open_events, 'event')
     for a in parsed.get('action_items') or []:
         _stamp(a, open_actions, 'action')
+    for e in parsed.get('coming_up') or []:
+        _stamp(e, open_events, 'event')
     return parsed
 
 
@@ -6546,14 +6610,20 @@ def _row_is_hidden(row, kind, flags):
     """Single hide predicate for render + persist: row-level first, then
     the legacy title match for flags that never resolved to a row.
 
-    Saved 1.0 homework the letter copied in (`_conserved` / `_from_store`)
-    is the floor. Hiding it is how a short model line plus a check flag
-    made a real dated kid item vanish, and froze the family on 1.0.
+    A hide that landed on THIS row (`_check_hidden` — fold, or a hide
+    the check was allowed to apply) always wins, including a copied-in
+    store row. That is how the saved list learns the letter hid it, so
+    tomorrow's conserve does not paste it back (Meg / Nordy Club).
+
+    Title-matched flags still cannot hide saved 1.0 homework the letter
+    copied in (`_conserved` / `_from_store`). That is how a short model
+    line plus a check flag made a real dated kid item vanish, and froze
+    the family on 1.0 (Josh).
     """
-    if _is_store_floor(row):
-        return False
     if _row_marked_hidden(row):
         return True
+    if _is_store_floor(row):
+        return False
     return _title_is_flagged(_item_title(row, kind), flags)
 
 
@@ -6628,11 +6698,32 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
 
 def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     """Thin persist into existing pending_events / action_items so Dismiss,
-    Hidden footer, calendar, and SMS keep working. No promoter, no B4.x."""
+    Hidden footer, calendar, and SMS keep working. No promoter, no B4.x.
+
+    A hide in the letter must hide that same saved row. Copied-in
+    store lines carry `_store_id`; we mark that id hidden and do not
+    insert a twin. Footer Add still un-marks it.
+    """
     import uuid
     hide_flags = hide_flags or []
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
     hidden_ids = []
+
+    def _mark_hidden(kind, row_id, title):
+        try:
+            if kind == 'action':
+                ok = db.mark_action_hidden(user_id, row_id, 'oneshot_check')
+            else:
+                ok = db.mark_event_hidden(user_id, row_id, 'oneshot_check')
+            if ok is False:
+                print(f'[oneshot] hide-{kind} missed id={row_id} '
+                      f'title={title!r}')
+            hidden_ids.append((kind, row_id, title))
+            return ok
+        except Exception as e:
+            print(f'[oneshot] hide-{kind} failed (non-fatal): {e}')
+            hidden_ids.append((kind, row_id, title))
+            return False
 
     filtered_actions = []
     for item in (parsed.get('action_items') or []):
@@ -6640,29 +6731,43 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
         if not task:
             continue
         try:
-            action_id = db.add_action_item(
-                item_id=str(uuid.uuid4()),
-                task=task,
-                user_id=user_id,
-                deadline=item.get('deadline'),
-                urgency=item.get('urgency') or 'medium',
-                child_name=item.get('child'),
-                source_email_id=item.get('gmail_id') or '',
-                source_subject=item.get('source_subject') or '',
-                item_type='action',
-                parent_actionable=item.get('parent_actionable', 1),
-            )
+            store_id = _store_id_from_open(item, 'action')
+            stored = (_lookup_store_row(db, 'action', store_id)
+                      if store_id else _LOOKUP_UNKNOWN)
+            if store_id and stored is None:
+                store_id = ''
+            if store_id and _store_row_is_machine_hidden(stored):
+                print(f'[oneshot] persist skip hidden store action '
+                      f'id={store_id} task={task[:80]!r}')
+                hidden_ids.append(('action', store_id, task))
+                continue
+            if store_id and stored is not _LOOKUP_UNKNOWN:
+                action_id = store_id
+            else:
+                action_id = db.add_action_item(
+                    item_id=str(uuid.uuid4()),
+                    task=task,
+                    user_id=user_id,
+                    deadline=item.get('deadline'),
+                    urgency=item.get('urgency') or 'medium',
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject') or '',
+                    item_type='action',
+                    parent_actionable=item.get('parent_actionable', 1),
+                )
             if hasattr(db, 'is_action_done') and db.is_action_done(action_id):
                 continue
             if hasattr(db, 'is_action_dismissed') and db.is_action_dismissed(action_id):
                 continue
             if _row_is_hidden(item, 'action', hide_flags):
-                try:
-                    db.mark_action_hidden(user_id, action_id, 'oneshot_check')
-                    hidden_ids.append(('action', action_id, task))
-                except Exception as e:
-                    print(f'[oneshot] hide-action failed (non-fatal): {e}')
-                continue
+                ok = _mark_hidden('action', action_id, task)
+                if (ok is False
+                        and isinstance(stored, dict)
+                        and stored.get('user_unhidden_at')):
+                    pass
+                else:
+                    continue
             item = dict(item)
             item['_action_id'] = action_id
             item['_done_url'] = f'{base_url}/done/{action_id}'
@@ -6679,25 +6784,39 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
             continue
         start = item.get('date') or ''
         try:
-            event_id = db.add_pending_event(
-                event_id=str(uuid.uuid4()),
-                title=title,
-                start_time=start,
-                description=item.get('description') or '',
-                child_name=item.get('child'),
-                source_email_id=item.get('gmail_id') or '',
-                source_subject=item.get('source_subject') or '',
-                user_id=user_id,
-            )
+            store_id = _store_id_from_open(item, 'event')
+            stored = (_lookup_store_row(db, 'event', store_id)
+                      if store_id else _LOOKUP_UNKNOWN)
+            if store_id and stored is None:
+                store_id = ''
+            if store_id and _store_row_is_machine_hidden(stored):
+                print(f'[oneshot] persist skip hidden store event '
+                      f'id={store_id} title={title[:80]!r}')
+                hidden_ids.append(('event', store_id, title))
+                continue
+            if store_id and stored is not _LOOKUP_UNKNOWN:
+                event_id = store_id
+            else:
+                event_id = db.add_pending_event(
+                    event_id=str(uuid.uuid4()),
+                    title=title,
+                    start_time=start,
+                    description=item.get('description') or '',
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject') or '',
+                    user_id=user_id,
+                )
             if hasattr(db, 'is_event_dismissed') and db.is_event_dismissed(event_id):
                 continue
             if _row_is_hidden(item, 'event', hide_flags):
-                try:
-                    db.mark_event_hidden(user_id, event_id, 'oneshot_check')
-                    hidden_ids.append(('event', event_id, title))
-                except Exception as e:
-                    print(f'[oneshot] hide-event failed (non-fatal): {e}')
-                continue
+                ok = _mark_hidden('event', event_id, title)
+                if (ok is False
+                        and isinstance(stored, dict)
+                        and stored.get('user_unhidden_at')):
+                    pass
+                else:
+                    continue
             item = dict(item)
             item['event_id'] = event_id
             filtered_events.append(item)
