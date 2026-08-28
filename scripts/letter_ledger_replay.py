@@ -49,6 +49,57 @@ def _seed(rows, day, email):
     return state
 
 
+def run_fleet(day_a, day_b, limit):
+    """The child-change rate across families, two nights, by stored row id.
+
+    The measurement half of the finding on 2026-08-28: one surviving row
+    in five came back under a different child's name. Without a way to
+    re-run this, nobody can tell whether a fix worked -- so it lives in
+    the repo rather than in a session transcript.
+
+    Read-only and deliberately serial. It is one Resend fetch per letter
+    and it is not the sort of job to fan out: the last time a per-family
+    loop ran wide against an external API on this project it took the
+    site down. `--limit` caps it.
+    """
+    if not (day_a and day_b):
+        sys.exit('--all needs --from and --to')
+    from database import Database
+    db = Database()
+    with db._connection() as conn:
+        users = conn.execute(
+            "SELECT id, email FROM users WHERE is_active = 1 "
+            "ORDER BY email LIMIT ?", (int(limit),)).fetchall()
+
+    kept = flips = gone = fams = 0
+    print(f'{day_a} -> {day_b}, by stored row id\n')
+    for uid, email in users:
+        a, src_a = _delivered(db, uid, day_a)
+        b, src_b = _delivered(db, uid, day_b)
+        if not a or not b:
+            print(f'  {email:34} unread ({src_a} / {src_b})')
+            continue
+        d = lle.compare_shipped_pair(a, b)
+        if not d['kept']:
+            continue
+        fams += 1
+        kept += d['kept']
+        gone += len(d['gone'])
+        flips += len(d['changed_child'])
+        print(f'  {email:34} kept {d["kept"]:3}  gone {len(d["gone"]):3}  '
+              f'child changed {len(d["changed_child"]):3}')
+        for r in d['changed_child']:
+            print(f'        {(r["was"] or "-"):>10} -> {(r["now"] or "-"):<10} '
+                  f'{r["title"][:52]}')
+    if not kept:
+        sys.exit('\nnothing readable in that window -- no number to report')
+    print(f'\n{fams} families. {kept} rows survived the night, {flips} of them '
+          f'({100 * flips // kept}%) came back under a different child.')
+    print(f'{gone} rows did not come back -- an UPPER BOUND on amnesia, not a '
+          f'rate: this does not exclude rows whose date simply passed.')
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--user')
@@ -56,7 +107,13 @@ def main():
     ap.add_argument('--to', dest='day_b')
     ap.add_argument('--html-a')
     ap.add_argument('--html-b')
+    ap.add_argument('--all', action='store_true',
+                    help='every active family, two nights, child-change rate')
+    ap.add_argument('--limit', type=int, default=25)
     args = ap.parse_args()
+
+    if args.all:
+        return run_fleet(args.day_a, args.day_b, args.limit)
 
     if args.html_a and args.html_b:
         email = args.user or 'file@local'

@@ -153,6 +153,13 @@ says so rather than reporting every one as amnesia. If the shadow numbers
 end up hinging on it, the answer is to run the check on the ledger letter
 too — a decision for W4, where a second call buys a real letter.
 
+`scripts/letter_ledger_replay.py --all --from A --to B` runs that
+child-change measurement across families. It lives in the repo rather than
+in a session transcript because without a way to re-run it nobody can tell
+whether a fix worked. Read-only, serial, and capped — one Resend fetch per
+letter, and a per-family loop fanning out against an external API is what
+took the site down on 26 August.
+
 The shipped letter comes from **Resend HTML** (`resend_grader`), with the
 send-time stored copy as the honest fallback. A letter we could not read
 is reported as unread, never graded as an empty letter.
