@@ -3603,10 +3603,20 @@ ADULT_ERRAND_NEEDLES = (
 # A child's own orientation / parent night / curriculum night stays.
 # A staff-only closure ("Faculty and Staff Professional Development Day",
 # "Teacher In-Service Day - school closed") stays — that is childcare news.
+# Bare "faculty orientation" is too wide (Parent-Faculty Orientation,
+# "Meet the faculty" + "Orientation night" in the description). Require
+# NEW faculty/staff, or the faculty-AND-staff phrase Frances actually
+# had. A parent-facing faculty night is refused separately.
 _FACULTY_STAFF_ORIENTATION_RE = re.compile(
-    r'\b(?:new\s+)?faculty(?:\s+and\s+staff)?\s+orientation\b|'
-    r'\bnew\s+(?:faculty|staff)\s+orientation\b|'
+    r'\bnew\s+faculty(?:\s+and\s+staff)?\s+orientation\b|'
+    r'\bnew\s+staff\s+orientation\b|'
     r'\bfaculty\s+and\s+staff\s+orientation\b',
+    re.I,
+)
+_PARENT_FACULTY_NIGHT_RE = re.compile(
+    r'\bparents?[\s\-/]+faculty\b|'
+    r'\bfaculty[\s\-/]+parents?\b|'
+    r'\bmeet(?:\s+the)?\s+faculty\b',
     re.I,
 )
 _PRIVACY_ADULT_HITS = frozenset({
@@ -3672,7 +3682,8 @@ def _adult_errand_hit(blob):
         return 'flight itinerary'
     if _COLLEGE_WEBINAR_RE.search(text):
         return 'college webinar'
-    if _FACULTY_STAFF_ORIENTATION_RE.search(text):
+    if (_FACULTY_STAFF_ORIENTATION_RE.search(text)
+            and not _PARENT_FACULTY_NIGHT_RE.search(text)):
         return 'faculty orientation'
     if _NANNY_HIRING_RE.search(text):
         return 'caregiver hiring'
@@ -3770,14 +3781,20 @@ ADULT_ONLY_NEEDLES = (
 # hiring language.
 _CAREGIVER = r'(?:nanny|nannies|babysitter|baby-?sitter|au\s?pair|sitter|caregiver|housekeeper)'
 _HIRING = (r'(?:hir(?:e|ing)|interview|candidate|applicant|r[eé]sum[eé]|'
-           r'cv|agency|placement|screening|'
-           r'trial(?:\s+day|\s+shift)?|'
+           r'cv|agency|placement|screening|trial\s+day|trial\s+shift|'
            r'background\s+check|reference\s+check|payroll|job\s+post|'
            r'search|onboard)')
 _NANNY_HIRING_RE = re.compile(
     r'\b%s\b.{0,60}\b%s\b|\b%s\b.{0,60}\b%s\b'
     % (_CAREGIVER, _HIRING, _HIRING, _CAREGIVER),
     re.I | re.S,
+)
+# Frances: "caregiver trial" with no "day"/"shift". Adjacent only —
+# "the nanny … trial class" within 60 characters is kid logistics.
+_CAREGIVER_TRIAL_RE = re.compile(
+    r'\b(?:caregiver|nanny|nannies|babysitter|baby-?sitter|au\s?pair)'
+    r'\s+trial\b',
+    re.I,
 )
 
 
@@ -3789,6 +3806,8 @@ def _adult_only_hit(blob):
         if n in low:
             return n
     if _NANNY_HIRING_RE.search(text):
+        return 'caregiver hiring'
+    if _CAREGIVER_TRIAL_RE.search(text):
         return 'caregiver hiring'
     return None
 

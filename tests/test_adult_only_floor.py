@@ -86,6 +86,7 @@ def test_a_caregiver_doing_normal_kid_logistics_stays():
         {'task': 'Nanny does pickup Tuesday at 3'},
         {'task': 'Leave a note for the babysitter about the peanut allergy'},
         {'task': 'Pay the sitter for Friday'},
+        {'task': 'Ask the nanny to stay for the trial class'},
     ]}
     assert oneshot_digest.adult_only_findings(parsed, KIDS) == []
 

@@ -301,3 +301,43 @@ def test_subject_lead_skips_nanny_hiring_and_faculty_orientation():
         'CGPS: 6th Grade Dean call with Brooke Waldman', {}) is False
     assert sender._subject_lead_blocked(
         'Faculty and Staff Professional Development Day', {}) is False
+
+
+def test_parent_faculty_orientation_stays(monkeypatch):
+    """Bare 'faculty orientation' must not eat a parent night."""
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    parsed = {
+        'events': [
+            {'title': 'Parent-Faculty Orientation',
+             'description': "Meet your child's teachers.",
+             'date': '2026-09-08'},
+            {'title': 'Meet the faculty',
+             'description': 'Orientation night, Thursday 6pm.',
+             'date': '2026-09-09'},
+            {'title': '2026-2027: New Faculty and Staff Orientation',
+             'description': 'CGPS adult staff calendar.',
+             'date': '2026-08-26'},
+        ],
+        'action_items': [],
+    }
+    titles = {f['title'] for f in
+              oneshot_digest.adult_errand_findings(parsed, CHILDREN)}
+    assert 'Parent-Faculty Orientation' not in titles
+    assert 'Meet the faculty' not in titles
+    assert '2026-2027: New Faculty and Staff Orientation' in titles
+
+
+def test_nanny_plus_trial_class_is_not_hiring(monkeypatch):
+    """Bare 'trial' within 60 characters of nanny is kid logistics."""
+    monkeypatch.delenv('ONESHOT_ADULT_ERRANDS_FLOOR', raising=False)
+    parsed = {
+        'events': [],
+        'action_items': [
+            {'task': 'Ask the nanny to stay for the trial class'},
+            {'task': 'Confirm Tuesday caregiver trial with Sarah'},
+        ],
+    }
+    titles = {f['title'] for f in
+              oneshot_digest.adult_errand_findings(parsed, CHILDREN)}
+    assert 'Ask the nanny to stay for the trial class' not in titles
+    assert 'Confirm Tuesday caregiver trial with Sarah' in titles
