@@ -44192,6 +44192,23 @@ _KNOWN_FLAGS = (
     # row reported. See oneshot_digest._FIRST_LAST_DAY_SCHOOL_RE and
     # tests/test_first_day_conserve.py.
     ('FIRST_DAY_CONSERVE', 'bool', None),
+    # STALE_SHADOW_GUARD (2026-08-28). Becky Katz Davis's first-day-of-school
+    # letter had the first day of school DELETED at render time: the
+    # stale-today shadow filter matched 'Riverside School: First Day of
+    # School' against a recent past row on the school's own name alone (the
+    # 40% word-overlap floor). ON: (1) a shared 'Institution: ' title prefix
+    # is stripped from both sides before comparing, so a shared school name
+    # is no longer counted as evidence of sameness; (2) a registered kid's
+    # own first/last day of school is never shadowed, whatever the overlap
+    # says. Neither part can make the comparator MATCH something it
+    # previously called different, so a genuine restatement still shadows.
+    # OFF = byte-identical. SUNSET: retire (make unconditional, delete the
+    # flag) once ON two clean weeks through back-to-school with no
+    # genuine-restatement duplicate reported from a school-prefixed title.
+    # See docs/plans/2026-08-28-first-day-shadowed-out.md,
+    # digest_sender._stale_shadow_guard_enabled, and
+    # tests/test_stale_shadow_guard.py.
+    ('STALE_SHADOW_GUARD', 'bool', None),
     ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env

@@ -1,6 +1,9 @@
 # A first day of school was deleted from the letter, on the first day of school
 
-**Found 2026-08-28 in production logs. Not fixed. Live now.**
+**Found 2026-08-28 in production logs. Fix built and tested behind
+`STALE_SHADOW_GUARD` (default OFF) on `claude/first-day-deletion-fix-38a35e`.
+Not yet merged, not yet deployed — the flag being registered does nothing
+in prod until both happen and someone sets it to `1`.**
 
 Other families' first days land over the next two weeks, so this is
 in-season.

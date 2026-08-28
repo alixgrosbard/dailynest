@@ -2721,6 +2721,50 @@ def _row_title_echo_suppress_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _stale_shadow_guard_enabled() -> bool:
+    """STALE_SHADOW_GUARD — DEFAULT OFF. Becky Katz Davis's 2026-08-28
+    letter — her children's actual first day at Riverside — did not
+    contain the first day of school. `_v2_today_event_is_stale` shadowed
+    (deleted) 'Riverside School: First Day of School' against a recent
+    past row, 'Riverside School: Welcome Back event (Kona Ice Truck)',
+    because the two titles share exactly the school's own name and the
+    comparator's 40% word-overlap floor is met on that alone. Nothing
+    else about the two events is alike. Any short row from a
+    two-word-named school is exposed the same way — Picture Day, Field
+    Day.
+
+    When ON, two independent things happen inside
+    `_v2_today_event_is_stale`, both from real events:
+    1. A shared 'Institution: ' lead is stripped from BOTH titles before
+       comparing (only when both carry the identical one) via
+       `letter_ledger.strip_shared_prefix` — reused, not reimplemented.
+       With the school's name cancelled out, the two rows share nothing
+       and the comparator no longer shadows the first-day row. This
+       closes the whole class, not one row.
+    2. A floor, independent of the arithmetic: a registered kid's own
+       first/last day of SCHOOL (`oneshot_digest._is_first_last_day_of_school`)
+       is never shadowed, whatever the word overlap says — the seatbelt
+       for a title part 1 cannot save (no shared prefix to strip).
+
+    Both parts only ever REFUSE a delete; they never make the comparator
+    match something it previously called different, so a genuine
+    same-title restatement (drift protection) keeps working exactly as
+    before, and the existing distinctive-token / Gabe-Celina guard is
+    untouched.
+
+    Read at call time. OFF = byte-identical — neither helper is called
+    and the two title reads are the untouched originals.
+
+    SUNSET: pure correctness fix — retire (make both parts unconditional,
+    delete the flag) once ON two clean weeks through back-to-school with
+    no genuine-restatement duplicate reported from a school-prefixed
+    title. See docs/plans/2026-08-28-first-day-shadowed-out.md and
+    tests/test_stale_shadow_guard.py.
+    """
+    v = (os.environ.get('STALE_SHADOW_GUARD') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
 def _program_setup_fold_enabled() -> bool:
     """PROGRAM_SETUP_FOLD_ENABLED — DEFAULT OFF. Founder ask 2026-08-14:
     "package related information together." One digest listed essentially the
@@ -20184,6 +20228,23 @@ class DigestSender:
         if not kids_compatible:
             return False
 
+        today_title = today_ev.get('title') or ''
+        past_title = past_anchor.get('title') or ''
+        if _stale_shadow_guard_enabled():
+            # Part 2 — the floor. A registered kid's own first/last day of
+            # school is never shadowed, whatever the word overlap says.
+            # Deleting requires stricter evidence than matching, and this
+            # is the highest-stakes date in the product.
+            from oneshot_digest import _is_first_last_day_of_school
+            if _is_first_last_day_of_school(today_title):
+                return False
+            # Part 1 — a shared institution prefix is not evidence of
+            # sameness (Becky 2026-08-28: 'Riverside School: First Day of
+            # School' shadowed by 'Riverside School: Welcome Back event
+            # (Kona Ice Truck)' on the school's own name alone).
+            from letter_ledger import strip_shared_prefix
+            today_title, past_title = strip_shared_prefix(today_title, past_title)
+
         STOP = {
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
@@ -20195,9 +20256,9 @@ class DigestSender:
         # sibling name is not evidence of sameness. Flag OFF -> the founder-name
         # literal that used to sit inside STOP.
         _kid_stop = self._kid_stop_tokens()
-        today_words = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
+        today_words = (set(self._v2_normalize_text(today_title).split())
                        - STOP - _kid_stop)
-        past_words = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
+        past_words = (set(self._v2_normalize_text(past_title).split())
                       - STOP - _kid_stop)
         if not today_words or not past_words:
             return False
