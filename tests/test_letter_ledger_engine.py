@@ -432,7 +432,9 @@ def test_every_difference_against_the_shipped_letter_is_explained(monkeypatch):
     diff = e.compare_to_shipped(state, '<html/>', day='2026-09-01')
     assert diff['both'] == 1
     assert diff['only_in_ledger'][0]['title'] == 'Pre-K Whole Group'
-    assert diff['only_in_ledger'][0]['why']
+    # Names the confound rather than asserting amnesia: the shipped letter
+    # went through the pre-send checker, the ledger's letter did not.
+    assert 'checker hid it' in diff['only_in_ledger'][0]['why']
     assert diff['only_in_shipped'][0]['title'] == 'Bus route change'
     assert diff['only_in_shipped'][0]['why']
 

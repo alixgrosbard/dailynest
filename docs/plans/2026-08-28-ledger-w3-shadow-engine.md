@@ -142,6 +142,16 @@ drop it — bookkeeping, not a finding); and a shipped row the ledger has
 SETTLED, which is the same 27% seen from the other end — she dealt with it
 and the live letter, having no memory, wrote it again.
 
+**One confound, named rather than hidden.** The shipped letter went
+through the pre-send checker, which can hide a row. The ledger's letter
+does not — that would be a second model call, and W3 spends one. So a row
+on the ledger and absent from the shipped letter is either a row the live
+engine forgot (the 27% this exists to measure) or a row it wrote and the
+checker hid. The comparison cannot separate those, and the reason text
+says so rather than reporting every one as amnesia. If the shadow numbers
+end up hinging on it, the answer is to run the check on the ledger letter
+too — a decision for W4, where a second call buys a real letter.
+
 The shipped letter comes from **Resend HTML** (`resend_grader`), with the
 send-time stored copy as the honest fallback. A letter we could not read
 is reported as unread, never graded as an empty letter.

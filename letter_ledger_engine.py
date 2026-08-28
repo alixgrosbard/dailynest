@@ -940,6 +940,15 @@ def compare_to_shipped(state, shipped_html, day=None):
     That is the safe direction for a report whose whole job is to be
     explainable.
 
+    ONE CONFOUND, NAMED RATHER THAN HIDDEN. The shipped letter went
+    through the pre-send checker, which can hide a row; the ledger's
+    letter does not (that would be a second model call, and W3 spends
+    one). So a row on the ledger and absent from the shipped letter is
+    either a row the live engine forgot -- the 27% this exists to
+    measure -- or a row it wrote and the checker hid. This comparison
+    cannot separate them, and the reason text says so rather than
+    reporting every one as amnesia.
+
     "Explainable" is the exit criterion, so each side gets a REASON drawn
     from the ledger's own record rather than a shrug. Three of them are
     the ones worth acting on:
@@ -967,8 +976,10 @@ def compare_to_shipped(state, shipped_html, day=None):
             'child': row.get('child'), 'date': row.get('date'),
             'why': ('its date has passed; the live letter was right to drop it'
                     if past else
-                    'carried since %s and still ahead; the live letter '
-                    're-derived itself and did not write it today'
+                    'carried since %s and still ahead. The live letter either '
+                    're-derived itself without it, or wrote it and its '
+                    'pre-send checker hid it -- this comparison cannot tell '
+                    'those apart, because the ledger letter is not checked'
                     % row.get('first_seen')),
             'expected': not past,
         })
