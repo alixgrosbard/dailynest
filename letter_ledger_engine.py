@@ -1189,6 +1189,38 @@ def already_ran(state, day):
                for h in (state.get('history') or []))
 
 
+def claim_day(email, day):
+    """Take today's single turn, or return False because someone else has.
+
+    The tick rides the watchdog sweep, and that sweep runs from TWO
+    independent processes -- the `dailynest-watchdog` cron every 10
+    minutes and the in-process APScheduler backup every 5. Checking the
+    history and then spawning is a read-then-write across processes, so
+    both can pass the check in the same minute, both fetch Gmail, both
+    call the model, and the slower save silently overwrites the other.
+
+    O_CREAT|O_EXCL is atomic on POSIX and works across processes, which a
+    lock inside one worker would not. The claim is taken BEFORE the
+    thread starts, so a claim can only be spent by a run that actually
+    began. If that run then dies, the day is spent -- the right trade:
+    a missed morning is a gap in a shadow report, a doubled morning is
+    two model calls and a clobbered ledger.
+    """
+    folder = os.path.join(ledger_dir(), 'claims')
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fd = os.open(os.path.join(folder, f'{_local(email)}_{_day(day)}'),
+                     os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    except OSError as e:
+        # An unwritable disk must not turn into a doubled run.
+        print(f'[letter-ledger] could not claim {day} for {email}: {e}')
+        return False
+    os.close(fd)
+    return True
+
+
 def daily_tick(db, now_utc=None):
     """One shadow day per family per day, in the quiet band. Never raises.
 
@@ -1221,6 +1253,10 @@ def daily_tick(db, now_utc=None):
                     continue
                 user = db.get_user_by_email(email)
                 if not user:
+                    continue
+                # Claim before spawning, not after: two watchdog
+                # processes tick this same minute.
+                if not claim_day(email, day):
                     continue
                 spawn_shadow_day(user['id'], email, day=day)
                 out['ran'].append(email)

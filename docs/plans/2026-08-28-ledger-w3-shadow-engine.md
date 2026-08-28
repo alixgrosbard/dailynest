@@ -200,6 +200,14 @@ site down during the 7am ET wave on 2026-08-26. It reuses
 `digest_qa.quiet_window_state` (02:00–08:00 UTC) rather than keeping a
 second clock.
 
+The day is **claimed atomically before the run starts**
+(`O_CREAT|O_EXCL`), because the sweep fires from two independent
+processes — the `dailynest-watchdog` cron every 10 minutes and the
+in-process scheduler every 5 — so checking the history and then spawning
+is a read-then-write across processes that both sides can win. A missed
+morning is a gap in a shadow report; a doubled morning is two model calls
+and a clobbered ledger.
+
 A consequence worth stating plainly: at 02:30 UTC her 11:00 letter does not
 exist yet, so the comparison reads the most recent delivered letter,
 usually yesterday morning's, and the report names which morning it read.

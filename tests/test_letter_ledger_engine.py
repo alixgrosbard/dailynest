@@ -985,3 +985,34 @@ def test_the_seed_day_briefs_the_window_it_already_fetched(monkeypatch,
     assert not seen.get('first_double_check')   # that reviewer emails her
     state = e.load_state('alixgrosbard@gmail.com', path=str(tmp_path / 's.json'))
     assert state['rows']['r1']['evidence']      # repair has something to read
+
+
+def test_two_watchdog_processes_ticking_at_once_produce_one_run(monkeypatch,
+                                                                tmp_path):
+    """The sweep runs from two independent processes -- a cron every 10
+    minutes and the in-process scheduler every 5. Checking the history
+    and then spawning is a read-then-write across processes, so both can
+    pass and both spend a model call."""
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    spawned = []
+    monkeypatch.setattr(e, 'spawn_shadow_day',
+                        lambda *a, **kw: spawned.append(a))
+    when = datetime(2026, 9, 3, 2, 30)
+    first = e.daily_tick(_FakeDB(), now_utc=when)
+    second = e.daily_tick(_FakeDB(), now_utc=when)     # the other process
+    assert first['ran'] == ['alixgrosbard@gmail.com']
+    assert second['ran'] == []
+    assert len(spawned) == 1
+
+
+def test_the_claim_is_per_day_so_tomorrow_still_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path))
+    assert e.claim_day('alixgrosbard@gmail.com', '2026-09-03')
+    assert not e.claim_day('alixgrosbard@gmail.com', '2026-09-03')
+    assert e.claim_day('alixgrosbard@gmail.com', '2026-09-04')
+
+
+def test_an_unwritable_disk_refuses_the_run_rather_than_doubling_it(
+        monkeypatch):
+    monkeypatch.setattr(e, 'ledger_dir', lambda: '/proc/nope/nowhere')
+    assert not e.claim_day('alixgrosbard@gmail.com', '2026-09-03')
