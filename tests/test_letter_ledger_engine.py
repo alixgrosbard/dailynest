@@ -27,8 +27,12 @@ DAY = '2026-09-03'
 
 
 @pytest.fixture(autouse=True)
-def _on(monkeypatch):
+def _on(monkeypatch, tmp_path):
     monkeypatch.setenv('LETTER_LEDGER_SHADOW_ENABLED', '1')
+    # Artifacts and claims live under ledger_dir(), which otherwise
+    # writes to /var/data. A missing prod disk must not make a test
+    # look like the engine crashed.
+    monkeypatch.setattr(e, 'ledger_dir', lambda: str(tmp_path / 'letter_ledger'))
 
 
 def mail(num_body, gmail_id='g1', subject='From school', sender='office@school.org'):
@@ -415,6 +419,26 @@ def test_two_runs_of_one_day_do_not_overwrite_each_other(tmp_path, monkeypatch):
     assert a != b
     assert os.path.basename(a).startswith(DAY + '_')
     assert e.resolve_artifact(os.path.basename(a)) == a
+
+
+def test_a_full_disk_does_not_throw_away_the_days_list(tmp_path, monkeypatch):
+    """The list is the day. The report files are a copy of it."""
+    p = str(tmp_path / 's.json')
+    monkeypatch.setattr(e, 'artifact_dir', lambda: '/proc/nope/nowhere')
+    out = e.run_shadow_day(
+        None, 'u1', 'alixgrosbard@gmail.com', day=DAY,
+        emails=[mail('Picnic on the 8th.', gmail_id='g1')],
+        full_brief=lambda: {'events': [{'title': 'Picnic', 'child': 'Lucie',
+                                        'date': '2026-09-08', 'gmail_id': 'g1'}],
+                            'action_items': []},
+        render=lambda parsed: ('<html/>', '', 's'),
+        shipped_html='', path=p)
+    assert out['ok']
+    assert out['mode'] == 'seed'
+    assert out.get('html_path') is None
+    assert out.get('json_path') is None
+    assert e.load_state('alixgrosbard@gmail.com', path=p)['rows']['r1']['title'] \
+        == 'Picnic'
 
 
 # ---------------------------------------------------------------------------
