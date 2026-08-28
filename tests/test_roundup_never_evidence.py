@@ -177,3 +177,96 @@ def test_flag_is_registered_and_chained():
         os.path.abspath(__file__))), 'web_server.py'), encoding='utf-8').read()
     assert ("('ROUNDUP_NEVER_EVIDENCE', 'bool', "
             "'ROUNDUP_NOT_A_SOURCE')") in src
+
+
+# --------------------------------------------------------------------------
+# The shared search budget (Claude review of PR #207, 2026-08-28)
+#
+# `roundup_corroboration.Budget` caps rows searched per briefing so the
+# exhaustive search cannot become an unbounded bill, and running out KEEPS
+# the date -- correct on its own, since we never strip on an unverifiable
+# answer. But this flag widens `eligible` from unnamed-only to EVERY
+# candidate, so on ONE shared cap the named rows displace the unnamed ones
+# and everything past the twelfth keeps its date unlooked-at.
+#
+# Which defeats the flag on its own anchor case: the named Theme Day
+# sitting thirteenth in a busy round-up survives the fix built for it, and
+# the log reads 'could not search' rather than a failure.
+# --------------------------------------------------------------------------
+
+def _filler_rows(n, day='2026-08-27'):
+    """n named rows from the same round-up, ahead of the Theme Day."""
+    return [{
+        'title': 'Ramapo Country Day Camp: Notice %d' % i,
+        'date': day,
+        'child': 'Lucie',
+        'gmail_id': '3e0ec72a973a',
+        'source_subject': 'Your Day Ahead 08/27/2026',
+    } for i in range(n)]
+
+
+def _busy_body(n):
+    """The same brief, naming every filler row so they are all `named`
+    and therefore all eligible once this flag is on."""
+    extra = ''.join(
+        '\n    * **Ramapo:** Notice %d today\n' % i for i in range(n))
+    return THEME_DAY_BODY + extra
+
+
+def test_theme_day_is_undated_even_thirteenth_in_a_busy_roundup(both_on):
+    """The regression this whole guard exists to prevent. With one shared
+    budget the Theme Day kept its fabricated date; with a budget per class
+    it does not."""
+    n = 16
+    email = dict(THEME_DAY_EMAIL, body=_busy_body(n))
+    parsed = {'events': _filler_rows(n) + [_theme_row()], 'action_items': []}
+    out = _findings(parsed, emails=(email,))
+    titles = [f['title'] for f in out]
+    assert 'Ramapo Country Day Camp: Theme Day' in titles, (
+        'the Theme Day must be undated however many rows precede it; '
+        'got %r' % (titles,))
+
+
+def test_the_theme_day_is_undated_when_it_is_alone(both_on):
+    """Control: the simple case still works, so the test above is not
+    passing for an unrelated reason."""
+    out = _findings({'events': [_theme_row()], 'action_items': []},
+                    emails=(THEME_DAY_EMAIL,))
+    assert [f['title'] for f in out] == ['Ramapo Country Day Camp: Theme Day']
+
+
+def test_named_rows_do_not_consume_the_unnamed_allowance(both_on):
+    """Turning this flag ON must not take budget away from a row that
+    already had it under the parent flag alone -- otherwise the fix makes
+    the fabricated-date class worse than before."""
+    n = 16
+    body = _busy_body(n)
+    email = dict(THEME_DAY_EMAIL, body=body)
+    # A genuinely UNNAMED row (the fabricated class) sitting after all
+    # the named ones. My first draft of this used a 'Ramapo ...' title,
+    # which the brief DOES name, so it was classified named and the test
+    # was measuring nothing -- the summary line said
+    # unnamed_in_source=0. Distinctive words absent from the body.
+    unnamed = {
+        'title': 'Wollman Rink Figure Skating: winter showcase',
+        'date': '2026-09-04',
+        'child': 'Lucie',
+        'gmail_id': '3e0ec72a973a',
+        'source_subject': 'Your Day Ahead 08/27/2026',
+    }
+    parsed = {'events': _filler_rows(n) + [unnamed], 'action_items': []}
+    titles = [f['title'] for f in _findings(parsed, emails=(email,))]
+    assert 'Wollman Rink Figure Skating: winter showcase' in titles, (
+        'an unnamed fabricated date must still be undated when named rows '
+        'are also eligible; got %r' % (titles,))
+
+
+def test_out_of_budget_is_counted_apart_from_a_dead_gmail(both_on, capsys):
+    """'we ran out of budget' and 'we could not reach Gmail' are different
+    events. Reading both as one number is how a binding cap hides as an
+    outage."""
+    out = _findings({'events': [_theme_row()], 'action_items': []},
+                    emails=(THEME_DAY_EMAIL,))
+    assert out
+    printed = capsys.readouterr().out
+    assert 'out_of_budget=' in printed, printed[-400:]

@@ -280,6 +280,13 @@ def guard_enabled():
     return raw.strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+# Row allowance when ROUNDUP_NEVER_EVIDENCE is on and every candidate is
+# eligible, not just the unnamed ones. Rows are the cheap axis --
+# MAX_HYDRATIONS (60) still bounds the real Gmail cost for the whole run --
+# so this is sized to cover a busy round-up rather than to save money.
+MAX_ROWS_NEVER_EVIDENCE = 40
+
+
 def never_evidence_enabled():
     """ROUNDUP_NEVER_EVIDENCE (default OFF, chained to
     ROUNDUP_NOT_A_SOURCE). A machine-written round-up is never primary
@@ -597,6 +604,7 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
     out = []
     kept_supported = 0
     kept_unsearchable = 0
+    kept_out_of_budget = 0
     if eligible:
         try:
             import roundup_corroboration as corro
@@ -611,7 +619,34 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
         else:
             if gmail is None and hydrate is None:
                 gmail = corro.open_gmail(user_id)
-            budget = corro.Budget()
+            # The ROW allowance has to cover the eligible set.
+            #
+            # `Budget` caps two things: rows given a mailbox search, and
+            # message hydrations for the whole run. Running out KEEPS the
+            # date, which is right -- we never strip on an answer we could
+            # not get. But ROUNDUP_NEVER_EVIDENCE widens `eligible` from
+            # unnamed-only to EVERY candidate, and on the old fixed cap of
+            # 12 rows that meant everything past the twelfth kept its date
+            # unlooked-at.
+            #
+            # Two ways that bites. It defeats this flag on its own anchor
+            # case -- the named Theme Day sitting late in a busy round-up
+            # sails through the fix built for it, logged as 'could not
+            # search' rather than as a failure. And it made the PARENT
+            # flag worse, because unnamed rows used to have the cap to
+            # themselves and now share it with named ones.
+            #
+            # Raising the row allowance is the safe lever, because rows
+            # are not what costs: MAX_HYDRATIONS (60) bounds the actual
+            # Gmail fetches for the whole run and is UNCHANGED here, so
+            # the bill cannot run away however many rows are eligible.
+            # The ceiling is still finite -- a round-up naming more dated
+            # rows than this leaves the remainder unlooked-at, keeping
+            # their dates, which is the safe direction.
+            rows = corro.MAX_ROWS_SEARCHED
+            if never_evidence_enabled():
+                rows = max(rows, min(len(eligible), MAX_ROWS_NEVER_EVIDENCE))
+            budget = corro.Budget(rows=rows)
             # Built once, walked by every row: joining and lowercasing a
             # few hundred emails per row was seconds of a single sync
             # worker, which is site-wide latency on this box.
@@ -622,12 +657,20 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
             for c in eligible:
                 supported, how = corro.find_support(
                     c['date'], c['title'], in_hand=emails,
-                    skip_ids=roundup_ids, gmail=gmail, budget=budget,
+                    skip_ids=roundup_ids, gmail=gmail,
+                    budget=budget,
                     hydrate=hydrate, in_hand_index=index)
                 if supported:
                     if how.startswith('search_error') or how in (
                             'budget', 'no_query', 'no_date_or_title'):
                         kept_unsearchable += 1
+                        # 'budget' is not the same event as a dead Gmail:
+                        # one is "we could not look", the other is "we
+                        # chose not to". Counted apart so the flip
+                        # decision can see how often the cap actually
+                        # binds rather than reading both as an outage.
+                        if how == 'budget':
+                            kept_out_of_budget += 1
                         print('[roundup-source] date KEPT unverified (could '
                               'not search: %s): %r (%s)'
                               % (how, c['title'][:60], c['date']))
@@ -670,10 +713,15 @@ def findings(parsed, emails, is_store_floor, self_email='', user_id=None,
     # `kept_unsearchable` is how often we could not look, which is the
     # number to watch, because a rising one means the escape hatch is
     # degrading rather than passing.
+    # `out_of_budget` is sliced out of `unsearchable_kept` on purpose: a
+    # rising one means the row cap is binding and real fabricated dates
+    # are surviving unlooked-at, which reads nothing like a Gmail outage
+    # and needs a different fix (a bigger cap, not a retry).
     counts = ('roundups=%d candidates=%d unnamed_in_source=%d '
-              'named_kept=%d supported_kept=%d unsearchable_kept=%d'
+              'named_kept=%d supported_kept=%d unsearchable_kept=%d '
+              'out_of_budget=%d'
               % (len(roundup_ids), candidates, unnamed_total, named_kept,
-                 kept_supported, kept_unsearchable))
+                 kept_supported, kept_unsearchable, kept_out_of_budget))
     if not guard_enabled():
         if candidates:
             print('[roundup-source] SHADOW %s would_undate=%d titles=%s'

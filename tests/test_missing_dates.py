@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 import pytest
 
+from datetime import date as _date
+
 import missing_dates as md
 import oneshot_digest
 
@@ -273,3 +275,59 @@ def test_flag_is_registered():
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), 'web_server.py'), encoding='utf-8').read()
     assert "('MISSING_DATES_W0', 'bool', None)" in src
+
+
+# --------------------------------------------------------------------------
+# Real Gmail Date headers (Claude review of PR #207, 2026-08-28)
+# --------------------------------------------------------------------------
+
+def test_parse_day_reads_a_real_gmail_date_header():
+    """gmail_client._get_email_details stores the `Date:` header VERBATIM,
+    so production rows carry RFC 2822. ISO-only parsing returned None for
+    every real email, which made _email_anchor always None: the
+    relative-date path ("this Saturday") could not run in production and
+    abs_anchor silently degraded to today. Only the ISO fixtures in this
+    file exercised it, so the suite passed on a path that was dead."""
+    assert md._parse_day(
+        'Wed, 27 Aug 2026 06:12:03 -0400') == _date(2026, 8, 27)
+    assert md._parse_day(
+        'Thu, 1 Jan 2026 00:00:00 +0000') == _date(2026, 1, 1)
+
+
+def test_parse_day_still_reads_iso():
+    assert md._parse_day('2026-08-27') == _date(2026, 8, 27)
+    assert md._parse_day('2026-08-27T06:12:03Z') == _date(2026, 8, 27)
+
+
+def test_parse_day_is_none_on_junk_never_raises():
+    for bad in ('', None, 'not a date', 'Wednesday', '2026-13-45', 0, []):
+        assert md._parse_day(bad) is None
+
+
+def test_a_relative_date_resolves_on_a_real_header():
+    """The whole point of the fix: 'this Saturday' has to work on mail
+    shaped the way Gmail actually hands it to us."""
+    email = {
+        'gmail_id': 'rel-1',
+        'sender': 'coach@scarsdaleraiders.org',
+        'subject': 'Game 1 vs. Yonkers Force',
+        'date': 'Wed, 2 Sep 2026 09:00:00 -0400',
+        'body': 'Game 1 vs. Yonkers Force (Home) is this Saturday.\n',
+    }
+    got = md._fill_from_email(
+        'Game 1 vs. Yonkers Force (Home)', email, _date(2026, 9, 2))
+    assert got is not None, 'relative date should resolve on a real header'
+    assert got['date'] == '2026-09-05'
+
+
+def test_the_same_mail_with_an_iso_date_agrees():
+    """Pins that the two header formats give the same answer, so an ISO
+    fixture can never again certify behaviour real mail does not get."""
+    body = 'Game 1 vs. Yonkers Force (Home) is this Saturday.\n'
+    base = {'gmail_id': 'rel-2', 'sender': 'coach@scarsdaleraiders.org',
+            'subject': 'Game 1 vs. Yonkers Force', 'body': body}
+    iso = dict(base, date='2026-09-02')
+    rfc = dict(base, date='Wed, 2 Sep 2026 09:00:00 -0400')
+    title = 'Game 1 vs. Yonkers Force (Home)'
+    assert (md._fill_from_email(title, iso, _date(2026, 9, 2))
+            == md._fill_from_email(title, rfc, _date(2026, 9, 2)))

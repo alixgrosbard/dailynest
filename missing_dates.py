@@ -49,12 +49,27 @@ _WEEKDAY_WORD_RE = re.compile(
 
 
 def _parse_day(value):
-    s = str(value or '').strip()[:10]
-    if not s:
+    """A calendar day from an email Date header, ISO or RFC 2822.
+
+    `gmail_client._get_email_details` stores the `Date:` header VERBATIM,
+    so production rows carry 'Wed, 27 Aug 2026 06:12:03 -0400'. ISO-only
+    parsing returned None for every real email, which made _email_anchor
+    always None: the relative-date path ("this Saturday") could not run
+    in production, and abs_anchor silently degraded to today. Only the
+    ISO test fixtures exercised it, so the suite passed on a dead path.
+    """
+    raw = str(value or '').strip()
+    if not raw:
         return None
     try:
-        return datetime.strptime(s, '%Y-%m-%d').date()
+        return datetime.strptime(raw[:10], '%Y-%m-%d').date()
     except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+        return dt.date() if dt is not None else None
+    except (TypeError, ValueError, IndexError):
         return None
 
 
