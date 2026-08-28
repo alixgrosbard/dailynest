@@ -1762,11 +1762,11 @@ def index():
                 session.clear()
         except Exception:
             session.clear()
-    return render_template(
+    return _funnel_page(render_template(
         'landing.html',
         landing_v3=_landing_v3_active(),
         preview_r2=_homepage_r2_active(),
-    )
+    ), 'landing')
 
 
 def _landing_v3_active():
@@ -1930,12 +1930,12 @@ def landing_back_to_school():
     if ref:
         session['referrer_id'] = ref
     _capture_attribution(landing_path='/back-to-school')
-    return render_template(
+    return _funnel_page(render_template(
         'landing.html',
         hero_variant='back-to-school',
         landing_v3=_landing_v3_active(),
         preview_r2=True,
-    )
+    ), 'landing')
 
 
 @app.route('/try')
@@ -2660,6 +2660,52 @@ def _signup_carry_args():
         if val:
             out[key] = val
     return out
+
+
+_FUNNEL_COOKIE = 'dn_funnel'
+
+
+def _funnel_visitor_id():
+    """Stable anonymous id for pre-account signup steps. Not a user row."""
+    raw = (request.cookies.get(_FUNNEL_COOKIE) or '').strip()
+    if re.fullmatch(r'[0-9a-f]{16}', raw):
+        return raw
+    return secrets.token_hex(8)
+
+
+def _log_preaccount_funnel(step):
+    """Landing / kids / Gmail before an account exists.
+
+    onboarding_step_events used to start only after Google created a user,
+    so an ad click that bounced on the homepage was invisible. Cookie id
+    `anon:…` fills that hole. Logged-in customers are skipped. Best-effort.
+    """
+    if session.get('user_id') and not _signup_session_active():
+        return None
+    vid = _funnel_visitor_id()
+    try:
+        Database().log_onboarding_step(f'anon:{vid}', step)
+    except Exception as e:
+        print(f"[funnel] {step} log failed: {e!r}")
+    return vid
+
+
+def _stamp_funnel_cookie(resp, visitor_id):
+    if not visitor_id:
+        return resp
+    resp.set_cookie(
+        _FUNNEL_COOKIE, visitor_id,
+        max_age=30 * 24 * 60 * 60,
+        httponly=True, secure=True, samesite='Lax', path='/',
+    )
+    return resp
+
+
+def _funnel_page(html_or_resp, step):
+    """Log a pre-account step and pin the cookie on the response."""
+    resp = (html_or_resp if hasattr(html_or_resp, 'set_cookie')
+            else make_response(html_or_resp))
+    return _stamp_funnel_cookie(resp, _log_preaccount_funnel(step))
 
 
 def _wants_email_first_signup() -> bool:
@@ -4293,7 +4339,8 @@ def onboard_kids():
     if request.method == 'GET':
         # skip=1 used to stamp the step done and hop to Connect Gmail
         # with zero kids. Ignore it. The form is the only way forward.
-        return _render_onboard_kids(inapp_cookies=inapp_cookies)
+        return _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
+                            'kids')
 
     action = (request.form.get('action') or '').strip()
     if action == 'remove':
@@ -4373,14 +4420,14 @@ def onboard_connect():
         kids_waiting=True,
     )
     if inapp is None and not inapp_cookies:
-        return render_template('login.html', **login_kw)
+        return _funnel_page(render_template('login.html', **login_kw), 'gmail')
     resp = make_response(
         render_template('login.html', inapp=inapp, **login_kw))
     for name, value in inapp_cookies:
         resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
                         httponly=True, secure=True, samesite='Lax',
                         domain='.dailynest.io')
-    return resp
+    return _funnel_page(resp, 'gmail')
 
 
 @app.route('/onboard/children', methods=['GET', 'POST'])
@@ -44604,7 +44651,7 @@ def _paid_search_landing(landing_path, template):
     if ref:
         session['referrer_id'] = ref
     _capture_attribution(landing_path=landing_path)
-    return render_template(template)
+    return _funnel_page(render_template(template), 'landing')
 
 
 @app.route('/family-calendar')
