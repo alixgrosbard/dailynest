@@ -172,6 +172,77 @@ def test_named_kept_still_counted_when_never_evidence_is_off(
     assert parsed['events'][1]['date'] == '2026-09-04'
 
 
+def test_theme_day_last_of_thirteen_still_undates(both_on):
+    """Named rows used to share the 12-row search cap with unnamed.
+    Theme Day last of 13 dated round-up rows kept its fake date.
+    Named has its own budget, sized to the named pile."""
+    fillers = [{
+        'title': 'NYC Elite Gymnastics: summer session ends',
+        'date': '2026-08-27',
+        'child': 'Lucie',
+        'gmail_id': '3e0ec72a973a',
+    } for _ in range(12)]
+    parsed = {'events': fillers + [_theme_row()], 'action_items': []}
+    out = _findings(parsed, emails=(THEME_DAY_EMAIL,))
+    titles = [f['title'] for f in out]
+    assert 'Ramapo Country Day Camp: Theme Day' in titles
+    assert len(out) == 13
+
+
+def test_named_does_not_starve_unnamed(both_on):
+    """Twelve named rows must not spend the unnamed class's budget."""
+    named = [{
+        'title': 'NYC Elite Gymnastics: summer session ends',
+        'date': '2026-08-27',
+        'gmail_id': '3e0ec72a973a',
+    } for _ in range(12)]
+    ramapo = {
+        'title': 'Ramapo Country Day Camp: last day',
+        'date': '2026-09-04',
+        'child': 'Jack',
+        'gmail_id': '3e0ec72a973a',
+    }
+    parsed = {'events': named + [ramapo], 'action_items': []}
+    out = _findings(parsed, emails=(THEME_DAY_EMAIL,))
+    assert any(f['title'] == 'Ramapo Country Day Camp: last day' for f in out)
+
+
+def test_parent_flag_does_not_search_named_rows(parent_only, monkeypatch):
+    searched = []
+    import roundup_corroboration as corro
+
+    real = corro.find_support
+
+    def _spy(row_date, title, **kwargs):
+        searched.append(title)
+        return real(row_date, title, **kwargs)
+
+    monkeypatch.setattr(corro, 'find_support', _spy)
+    parsed = {'events': [_theme_row(), _shipped_row()], 'action_items': []}
+    out = _findings(parsed, emails=(THEME_DAY_EMAIL, ROUNDUP_EMAIL))
+    assert all('Theme Day' not in t for t in searched)
+    assert any('last day' in t for t in searched)
+    assert len(out) == 1
+    assert out[0]['title'] == 'Ramapo Country Day Camp: last day'
+
+
+def test_budget_kept_is_logged_apart_from_search_error(
+        both_on, capsys, monkeypatch):
+    import roundup_corroboration as corro
+    RealBudget = corro.Budget
+
+    def _tiny_budget(hydrations=60, rows=0):
+        return RealBudget(hydrations=hydrations, rows=0)
+
+    monkeypatch.setattr(corro, 'Budget', _tiny_budget)
+    parsed = {'events': [_shipped_row()], 'action_items': []}
+    out = _findings(parsed)
+    log = capsys.readouterr().out
+    assert out == []
+    assert 'out_of_budget=1' in log
+    assert 'unsearchable_kept=0' in log
+
+
 def test_flag_is_registered_and_chained():
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), 'web_server.py'), encoding='utf-8').read()

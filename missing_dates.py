@@ -73,6 +73,17 @@ def _parse_day(value):
         return None
 
 
+def _email_day(email):
+    """The email's calendar day. Prod Gmail `date` is RFC 2822
+    (`Wed, 27 Aug 2026 06:12:03 -0400`); tests often pass ISO.
+    Same parser the rest of 2.0 already uses."""
+    try:
+        from oneshot_digest import _email_day as _oneshot_email_day
+        return _oneshot_email_day(email)
+    except Exception:
+        return _parse_day((email or {}).get('date'))
+
+
 def _email_anchor(email, today):
     """The email's own day, for resolving a relative on a matching line.
 
@@ -80,7 +91,7 @@ def _email_anchor(email, today):
     Saturday, so an email older than 10 days from today cannot
     resolve a relative. Absolute dates on the same line still work.
     """
-    d = _parse_day((email or {}).get('date'))
+    d = _email_day(email)
     if d is None:
         return None
     if today is not None and abs((d - today).days) > 10:
@@ -130,7 +141,13 @@ def _match_tokens(title):
 
 def _line_matches(line, title):
     """True when this line is about THIS row, not a sibling on the
-    same schedule. Needs two distinctive tokens."""
+    same schedule.
+
+    Two distinctive tokens when the title has them (Game 1 vs Yonkers
+    Force must not take Game 6's Yonkers Saturday). One token when
+    that is all the title has (Picture Day, Chess Club) — otherwise
+    those rows never match their own line.
+    """
     want = _match_tokens(title)
     if not want:
         return False
@@ -139,7 +156,8 @@ def _line_matches(line, title):
     for tok in want:
         if tok and tok in low:
             hits += 1
-    return hits >= 2
+    need = 2 if len(want) >= 2 else 1
+    return hits >= need
 
 
 def _dates_on_line(line, anchor):
@@ -211,7 +229,7 @@ def _fill_from_email(title, email, today):
         return None
     # Absolute dates always use the email day (or today) as the
     # year-less anchor. Relative dates need a recent email.
-    abs_anchor = _parse_day(email.get('date')) or today
+    abs_anchor = _email_day(email) or today
     if abs_anchor is None:
         return None
     rel_anchor = _email_anchor(email, today)
@@ -223,32 +241,13 @@ def _fill_from_email(title, email, today):
         line_hits.extend(_dates_on_line(line, abs_anchor))
         if rel_anchor is not None:
             line_hits.extend(_relative_on_line(line, rel_anchor))
-    filled = _unique_fill(line_hits, today)
-    if filled:
-        return filled
-
-    # Appointment class: the mail is ABOUT this row and states exactly
-    # one absolute date, so the date belongs to the row even though it
-    # sits on another line ("This confirms Jay's appointment at East
-    # River Medical Imaging on Thursday, September 3").
-    #
-    # The gate is the SUBJECT at the same two-distinctive-token bar the
-    # line branch uses, not `source_names_row`'s one token anywhere in
-    # the body. One token anywhere is how a weekly school newsletter
-    # mints a wrong day: it says "Picture Day order forms went home"
-    # and "early dismissal is Friday, September 11", and the undated
-    # Picture Day row takes the early-dismissal date. Name from one
-    # item, date from another — the same cross-wire `roundup_source`
-    # exists to stop. A one-word title ("Chess Club" -> {chess}) can
-    # never clear this bar, which is the right side of the trade: an
-    # undated row is annoying, a wrong Saturday sends her to the wrong
-    # field. A season schedule with many dates never reaches the fill
-    # either way, because `_unique_fill` needs exactly one.
-    subject = str((email or {}).get('subject') or '')
-    if not _line_matches(subject, title):
-        return None
-    whole = _dates_on_line(text, abs_anchor)
-    return _unique_fill(whole, today)
+    # Matching lines only. A whole-mail unique-future-date was how
+    # Game 1, read in late October, took the JV Saturday (Oct 24)
+    # because Sep 5 had passed. If the day is on a different line
+    # than this row's words, the row stays undated — that is the
+    # plan's trade. Imaging still fills when name and day share a
+    # paragraph (one line).
+    return _unique_fill(line_hits, today)
 
 
 def _emails_by_id(emails):

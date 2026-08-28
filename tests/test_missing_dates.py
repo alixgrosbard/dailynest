@@ -246,8 +246,8 @@ def test_a_tuition_deadline_does_not_become_the_class_date(flag_on):
         'sender': 'office@school.org',
         'subject': 'Chess club',
         'date': '2026-08-27',
-        'body': 'Chess club info attached. Tuition is due by '
-                'Friday, September 18.',
+        'body': ('Chess club info attached.\n'
+                 'Tuition is due by Friday, September 18.'),
     }
     parsed = {'events': [{'title': 'Chess Club', 'date': None,
                           'gmail_id': ''}], 'action_items': []}
@@ -269,6 +269,73 @@ def test_back_to_school_night_is_not_the_form_deadline(flag_on):
          'gmail_id': 'y-1'}]}
     _recover(parsed, emails=(em,))
     assert not parsed['action_items'][0].get('deadline')
+
+
+def test_game_1_in_late_october_does_not_steal_the_jv_saturday(flag_on):
+    """Claude's blocker: after Sep 5 has passed, Game 1 must stay
+    undated — not take the only remaining Saturday in the mail (JV
+    Oct 24 9:30)."""
+    parsed = {
+        'events': [{
+            'title': 'Scarsdale Raider Football: Game 1 vs. Yonkers Force (Home)',
+            'date': None, 'gmail_id': '15fc9e212260',
+        }],
+        'action_items': [],
+    }
+    _recover(parsed, emails=(SCHEDULE_EMAIL,), today='2026-10-20')
+    assert not parsed['events'][0].get('date')
+    assert not parsed['events'][0].get('_missing_date_filled')
+
+
+def test_picture_day_fills_when_the_date_is_on_its_own_line(flag_on):
+    """A one-word title still fills if THAT line states the day."""
+    em = {
+        'gmail_id': 'pd-1',
+        'sender': 'news@ecfs.org',
+        'subject': 'Fieldston Weekly',
+        'date': '2026-08-27',
+        'body': ('Picture Day is Friday, September 11 in the gym.\n'
+                 'Early dismissal is Thursday, September 10.\n'),
+    }
+    parsed = {'events': [{'title': 'Picture Day', 'date': None,
+                          'gmail_id': 'pd-1'}],
+              'action_items': []}
+    _recover(parsed, emails=(em,))
+    assert str(parsed['events'][0].get('date') or '').startswith('2026-09-11')
+
+
+def test_this_saturday_reads_a_real_gmail_date_header(flag_on):
+    """Prod Gmail `date` is RFC 2822, not ISO. 'this Saturday' from
+    Wednesday Aug 26 is Aug 29."""
+    em = {
+        'gmail_id': 'rfc-sat',
+        'sender': 'coach@x.org',
+        'subject': 'scrimmage this Saturday',
+        'date': 'Wed, 26 Aug 2026 06:12:03 -0400',
+        'body': 'Jay\'s tackle football preseason scrimmage is this Saturday '
+                'at the rec field.',
+    }
+    parsed = {'events': [{
+        'title': 'Scarsdale Rec: Tackle Football Preseason Scrimmage',
+        'date': None, 'gmail_id': 'rfc-sat',
+    }], 'action_items': []}
+    _recover(parsed, emails=(em,), today='2026-08-27')
+    assert str(parsed['events'][0].get('date') or '').startswith('2026-08-29')
+
+
+def test_imaging_stays_undated_if_the_day_is_on_another_line(flag_on):
+    """Name on one line, date on another: undated is the plan's trade."""
+    em = dict(IMAGING_EMAIL, body=(
+        'This confirms Jay Anfang\'s appointment at East River Medical '
+        'Imaging.\n'
+        'Thursday, September 3, 2026 at 10:45 AM.\n'
+    ))
+    parsed = {'events': [{
+        'title': 'East River Medical Imaging Appointment',
+        'date': None, 'time': '10:45 AM', 'gmail_id': 'er-imaging-01',
+    }], 'action_items': []}
+    _recover(parsed, emails=(em,))
+    assert not parsed['events'][0].get('date')
 
 
 def test_flag_is_registered():
