@@ -42946,7 +42946,16 @@ _KNOWN_FLAGS = (
     # the title line, hairlines replaced by whitespace, white page.
     ('DIGEST_LAYOUT_REFRESH', 'bool', 'DIGEST_NEW_LAYOUT'),
     # scanner
-    ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
+    # PROMOTIONS_HARD_SUPPRESS_ENABLED removed 2026-08-28. Tier 6 / Tier 6.5
+    # (the allowlist-scoped promotions hard-suppress it gated) were RETIRED
+    # and replaced by Tier 6.7 / MARKETING_LEAK_FIX -- see smart_scanner.py
+    # "retired Tier 6 / Tier 6.5 allowlist-scoped promotions". The gate
+    # function CLAUDE.md named, smart_scanner._promotions_hard_suppress_
+    # enabled, no longer exists and nothing read the variable, so this row
+    # advertised a switch on /admin/flags that could not do anything. A
+    # registry that lists dead switches is worse than no registry: it is how
+    # someone flips one in Render and believes the fleet changed.
+    # tests/test_flag_registry_is_honest.py now fails if another one appears.
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
     # family-noise residue prompt (family_filters.family_noise_subject_rule_
     # enabled, 2026-08-02). The family_noise guard is 89% of the
