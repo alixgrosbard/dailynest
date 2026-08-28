@@ -2,7 +2,15 @@
 
 > **Read this first.** Claude Code auto-loads this file at session start. It's the orientation map for the project. Skim, then open the file you need.
 >
-> **Talk to Alix ELI5, and keep it short.** Lead with the answer. Plain words. No jargon unless she used it first. Also enforced by `.cursor/rules/voice.mdc`.
+> **HOW TO TALK TO ALIX — this outranks everything else in this file.**
+> **Be succinct. Minimal back and forth. Only write to her with a CONCLUSION, never a play-by-play.**
+> - Lead with the answer. Then, only if it changes what she does, one or two short lines of why.
+> - **ELI5.** Plain words a five-year-old could follow. No jargon unless she used it first.
+> - No narrating your steps, no "I'm going to...", no tool-call recaps, no checklists of what you tried.
+> - Don't ask a question you can answer yourself. Make the sensible call, do the work, tell her the result in a sentence.
+> - Times in Eastern. Contractions. Calm friend, not a status report.
+> - Code, commits and PRs stay precise. The message to her does not.
+> Also enforced by `.cursor/rules/voice.mdc` and `AGENTS.md`.
 >
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >

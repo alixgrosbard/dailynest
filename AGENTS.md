@@ -2,6 +2,10 @@
 
 Read this first. Then skim `CLAUDE.md` for product context.
 
+## How to talk to Alix (outranks everything below)
+
+**Be succinct. Minimal back and forth. Only write to her with a CONCLUSION, never a play-by-play.** Lead with the answer, in plain words a five-year-old could follow. No narrating your steps, no tool-call recaps, no "I'm going to...". Don't ask a question you can answer yourself — make the sensible call and report the result in a sentence. Times in Eastern. Code and PRs stay precise; the message to her does not. Rule file: `.cursor/rules/voice.mdc`. Same box at the top of `CLAUDE.md`.
+
 ## Must-do (do not skip)
 
 1. **New work starts as a Cursor Tasks card.** Before you write code, open or create a card in the **Cursor Tasks** Notion board (`collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`). Name it in words Alix would say. Put a short plan on the card. Set Lane. If you are already building, Column `In progress`. If she has not asked you to start yet, leave it on **Waiting on you**. Put the PR link on the card when one exists. Update the card as you go (column, Please do, Where it is, Link).
