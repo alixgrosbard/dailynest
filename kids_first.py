@@ -87,6 +87,29 @@ def newest_school(session_like):
     return school, name
 
 
+def is_leftover_school_prefill(kid, session_like) -> bool:
+    """That's everyone after kid 1 posts the prefilled school, blank name.
+
+    The second-kid form copies the last school into the input. Tapping
+    That's everyone then looks like a half-typed kid (school, no name),
+    and missing-field checks used to block Connect Gmail. A new school,
+    a grade, a nickname, or a program means she started kid 2.
+    """
+    if not isinstance(kid, dict):
+        return False
+    if (kid.get('name') or '').strip():
+        return False
+    if kid.get('grade') is not None:
+        return False
+    if kid.get('nicknames'):
+        return False
+    if kid.get('programs'):
+        return False
+    school = (kid.get('school') or '').strip()
+    saved, _ = newest_school(session_like)
+    return bool(school) and bool(saved) and school == saved
+
+
 def stash_payload(session_like) -> dict:
     """Kids blob for the in-app token stash. Not a URL query string."""
     out = {}

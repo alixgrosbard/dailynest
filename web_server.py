@@ -4357,7 +4357,11 @@ def onboard_kids():
 
     kid = _kid_from_onboard_form(request.form)
     missing = _pending_kid_missing_fields(kid)
-    if missing:
+    leftover_prefill = (
+        action == 'done'
+        and kids_first.is_leftover_school_prefill(kid, session)
+    )
+    if missing and not leftover_prefill:
         flash(
             f"Add {' and '.join(missing)} for {kid.get('name') or 'this kid'} so "
             "we can send their emails to the right place.",

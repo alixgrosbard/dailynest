@@ -121,6 +121,23 @@ class TestKidsStayInSession:
         })
         assert kids_first.kids_ready_for_gmail(sess)
 
+    def test_leftover_school_prefill_matches_the_saved_school_only(self):
+        sess = {}
+        kids_first.add_pending_kid(sess, {
+            'name': 'Emma', 'school': 'PS 234', 'grade': 2,
+        })
+        blank = {'name': '', 'school': 'PS 234', 'grade': None,
+                 'nicknames': [], 'programs': []}
+        assert kids_first.is_leftover_school_prefill(blank, sess)
+        other = dict(blank, school='Camp Vega')
+        assert not kids_first.is_leftover_school_prefill(other, sess)
+        named = dict(blank, name='Jack')
+        assert not kids_first.is_leftover_school_prefill(named, sess)
+        graded = dict(blank, grade=1)
+        assert not kids_first.is_leftover_school_prefill(graded, sess)
+        empty_shelf = {'name': '', 'school': 'PS 234', 'grade': None}
+        assert not kids_first.is_leftover_school_prefill(empty_shelf, {})
+
     def test_add_then_done_keeps_kids_on_the_gmail_screen(self, client):
         _add_emma(client)
         resp = client.post('/onboard/kids', data={
@@ -134,6 +151,37 @@ class TestKidsStayInSession:
         assert 'PS 234' in html
         assert 'Continue with Google' in html
         assert 'href="/auth/google"' in html
+
+    def test_thats_everyone_with_prefilled_school_goes_to_gmail(self, client):
+        """After Emma is saved the school box still says PS 234. That's
+        everyone posts that leftover, not a second kid."""
+        _add_emma(client)
+        html = _body(client.get('/onboard/kids'))
+        assert 'value="PS 234"' in html
+        resp = client.post('/onboard/kids', data={
+            'name': '', 'school': 'PS 234', 'grade': '', 'action': 'done',
+        })
+        assert resp.status_code == 302
+        assert '/onboard/connect' in resp.headers['Location']
+        with client.session_transaction() as sess:
+            kids = kids_first.get_pending_kids(sess)
+            assert len(kids) == 1
+            assert kids[0]['name'] == 'Emma'
+            assert kids_first.kids_ready_for_gmail(sess)
+
+    def test_thats_everyone_started_second_kid_stays_for_the_name(self, client):
+        """A different school with no name is kid 2, not leftover prefill."""
+        _add_emma(client)
+        resp = client.post('/onboard/kids', data={
+            'name': '', 'school': 'Camp Vega', 'grade': '', 'action': 'done',
+        })
+        assert resp.status_code == 200
+        html = _body(resp)
+        assert 'a first name' in html
+        assert '/onboard/connect' not in (resp.headers.get('Location') or '')
+        with client.session_transaction() as sess:
+            assert len(kids_first.get_pending_kids(sess)) == 1
+            assert not kids_first.kids_step_done(sess)
 
     def test_thats_everyone_on_the_first_kid_goes_to_gmail(self, client):
         resp = client.post('/onboard/kids', data={
