@@ -389,6 +389,88 @@ def test_the_named_but_unconfirmed_class_keeps_its_date(guard_on):
     assert parsed['events'][0]['date'] == '2026-09-04'
 
 
+# Thursday 2026-08-27: CC named Theme Day today. That is the remainder
+# class, not the unnamed Ramapo-last-day class. Flipping the guard does
+# not undate it. Gmail snippet alone is enough to name it — the
+# pipeline's source index is sender+subject+body+snippet, not HTML.
+_THU_CC_SNIPPET = (
+    "Prepare and pack a themed outfit for Lucie's Ramapo Camp Theme Day "
+    "today, Thursday, August 27th"
+)
+# Shape from the real 08/27 HTML (html2text + backlinks). The Gmail
+# plain-text part of this message is the literal '...'; snippet +
+# converted HTML are what the pipeline actually indexes.
+_THU_CC_BODY = (
+    "\U0001f44b Happy Thursday, Alix! Here's your daily brief.\n\n"
+    f"  * 5 min {_THU_CC_SNIPPET} "
+    f"[\U0001f517 View instructions]({_BACKLINK})\n"
+    "  * Today \u2022 9:00 AM \u2022 **Future Stars Basketball Camp** "
+    f"(6h) for Jack [\U0001f517 View event]({_BACKLINK})\n"
+    "  * **Zoe (Andrea Mana):** 3rd Grade Parent Orientation "
+    f"[\U0001f517 View digest]({_BACKLINK})\n"
+    "  * **Oscar:** Open House at Gray Middle School "
+    f"[\U0001f517 View digest]({_BACKLINK})\n"
+    "  * **Keza:** FSCA Student Committee Kick-off "
+    f"[\U0001f517 View email]({_BACKLINK})\n"
+    "\nCC Calendar Updates\n\n"
+    "  * **New:** Last Day of Ramapo Country Day Camp \u2014 "
+    f"September 4, 2026 \u00b7 [\U0001f517 Source email]({_BACKLINK})\n"
+    "\nCC - Google Labs\n"
+)
+_THU_CC_EMAIL = {
+    'gmail_id': '1a042e121870833b',
+    'sender': 'alixgrosbard+cc@gmail.com',
+    'subject': '\U0001f48c Your Day Ahead 08/27/2026',
+    'date': '2026-08-27',
+    'body': _THU_CC_BODY,
+    'snippet': _THU_CC_SNIPPET,
+}
+
+
+def _theme_day_row():
+    return {
+        'title': 'Ramapo Country Day Camp: Theme Day',
+        'date': '2026-08-27',
+        'child': 'Lucie',
+        'gmail_id': '1a042e121870833b',
+    }
+
+
+def test_thursday_cc_is_a_roundup():
+    assert rs.is_roundup(_THU_CC_EMAIL, SELF) is True
+
+
+def test_theme_day_is_named_from_the_gmail_snippet_alone():
+    """Even if the plain-text part is the literal '...', the snippet
+    names Ramapo + Theme, so this is remainder, not fabrication.
+    source_text_index is sender+subject+body+snippet (not HTML)."""
+    assert rs.distinctive_tokens('Ramapo Country Day Camp: Theme Day') == {
+        'ramapo', 'country', 'theme'}
+    assert rs.source_names_row(_THU_CC_SNIPPET,
+                               'Ramapo Country Day Camp: Theme Day') is True
+    from camp_milestone_evidence import source_text_index
+    stub = dict(_THU_CC_EMAIL, body='...',
+                gmail_id='snippet-only')
+    idx = source_text_index([stub])
+    assert rs.source_names_row(
+        idx['snippet-only'],
+        'Ramapo Country Day Camp: Theme Day') is True
+
+
+def test_flipping_the_guard_does_not_undate_named_theme_day(guard_on, capsys):
+    """Alix's Thursday letter. Claude's rec was flip-and-Theme-Day-loses-
+    its-today-date. The row's own source names it, so named_kept, undate
+    stays 0. The follow-up is exclude round-ups from gather, not this
+    flag."""
+    parsed = {'events': [_theme_day_row()]}
+    out = _findings(parsed, emails=(_THU_CC_EMAIL,))
+    log = capsys.readouterr().out
+    assert out == []
+    assert parsed['events'][0]['date'] == '2026-08-27'
+    assert 'named_kept=1' in log
+    assert 'undate=0' in log
+
+
 def test_only_the_unnamed_class_can_lose_a_date(guard_on):
     """Structural, not a threshold: a named row never reaches the
     append, so no future tuning of the search can start eating them."""
