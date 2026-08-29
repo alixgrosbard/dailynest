@@ -742,10 +742,15 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     except Exception as _deep_err:
         print(f"[oneshot] may1 spawn skipped: {_deep_err}")
 
+    # first_double_check is always on: the engine itself decides whether
+    # this family still has an unspent opening-letter slot. It used to be
+    # `graded is None`, which meant a new family's graded FIRST letter —
+    # the one that decides whether they stay — was the only letter the
+    # deep read never saw, and the pass landed on letter 2 instead.
     parsed = oneshot_digest.run_oneshot_digest(
         db, user_id, days=2, persist=True, base_url=base_url,
         caller_prefix='oneshot_digest',
-        first_double_check=graded is None,
+        first_double_check=True,
         parsed=graded,
         may1_first=may1_first)
     if parsed.get('error'):
@@ -3517,6 +3522,20 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         # household. Flips school-wide titles to Family when the
         # distribution looks lopsided. Fail-open.
         parsed_data = _pre_send_sanity_check(parsed_data, db, user_id)
+
+        # A whole-school date at a school 2+ registered kids attend never
+        # carries one kid's name. The sanity check above only looks when one
+        # kid holds >=95% of the letter, which a two-kid household with a busy
+        # week never trips. Relabel only, fail-open.
+        try:
+            from attribution_rules import apply_shared_school_floor
+            _floor_moved = apply_shared_school_floor(
+                parsed_data, db.get_user_children(user_id) or [])
+            if _floor_moved:
+                print(f"[shared-school-floor] uid={user_id} moved "
+                      f"{_floor_moved} row(s) to Family")
+        except Exception as _floor_err:
+            print(f"[shared-school-floor] skipped (non-fatal): {_floor_err}")
 
         # ── Canonical assembly (founder-gated): the SINGLE path that resolves
         # the "one real thing across three sources" problem. On the UNIFIED set

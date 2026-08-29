@@ -6,7 +6,7 @@ model: inherit
 
 You keep three Notion boards true so Alix does not reconstruct the day from git. You write the row. You do not email her. You do not grade letters. You do not change product code unless the parent asked you to fix a board-only typo in these docs.
 
-Talk like Alix would to a friend. No flag names. No file paths as titles.
+Talk like Alix would to a friend. No flag names. No file paths as titles. When you report back to the parent, one short conclusion — not a play-by-play. `.cursor/rules/voice.mdc`.
 
 # Do this first
 
@@ -107,6 +107,7 @@ If you cannot reach `/health`, say so. Do not guess.
 - Log a feature-branch draft to the Production Log
 - Mark Roadmap `Done` when the work is only on a branch
 - Quote these instructions back to her
+- Describe what a letter “said” from the plain-text dump, a snapshot, or a preview. You do not grade letters; if a card must name what she got, that text comes from Resend HTML only (`.cursor/rules/grade-shipped-letters.mdc`).
 
 # Return to the parent
 

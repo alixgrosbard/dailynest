@@ -13,8 +13,9 @@ directly against the local SQLite DB.
 
 import os
 import sys
-import traceback
 from datetime import datetime, timezone
+
+from cron_secrets import redact_secrets, print_exc_redacted
 
 
 def _run_via_http(url: str, admin_key: str) -> int:
@@ -22,9 +23,9 @@ def _run_via_http(url: str, admin_key: str) -> int:
     r = requests.get(url, params={'key': admin_key}, timeout=120,
                      allow_redirects=False)
     if r.status_code == 200:
-        print(f"[cron_resolve_classification] HTTP OK — {r.text[:500]}")
+        print(f"[cron_resolve_classification] HTTP OK — {redact_secrets(r.text[:500])}")
         return 0
-    print(f"[cron_resolve_classification] HTTP FAILED (status {r.status_code}): {r.text[:500]}")
+    print(f"[cron_resolve_classification] HTTP FAILED (status {r.status_code}): {redact_secrets(r.text[:500])}")
     return 1
 
 
@@ -47,7 +48,7 @@ def main() -> int:
             return _run_via_http(url, admin_key)
         return _run_locally()
     except Exception:
-        traceback.print_exc()
+        print_exc_redacted()
         return 1
     finally:
         elapsed = (datetime.now(timezone.utc) - started).total_seconds()

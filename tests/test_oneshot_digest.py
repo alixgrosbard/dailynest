@@ -163,6 +163,7 @@ def test_prompt_folds_age_fit_stale_and_catalog_into_existing_rules():
     assert 'phase-in' in flat
     assert '4a. This is a KID briefing' in prompt
     assert 'adult education' in flat
+    assert 'caregiver trials' in flat
     # Folded, not appended as rules 13–20.
     assert '13.' not in prompt.split('EMAILS')[0]
     assert "this week's calendar" not in prompt

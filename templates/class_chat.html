@@ -31,7 +31,18 @@
 {% endblock %}
 
 {% block extra_head %}
+<link rel="preload" href="{{ url_for('static', filename='fonts/Inter-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
 <style>
+/* Inter stands in for SF Pro Text on machines that don't have Apple's font.
+   On iPhone/Mac, -apple-system is real San Francisco and wins first. */
+@font-face {
+    font-family: Inter;
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+    src: url("{{ url_for('static', filename='fonts/Inter-latin.woff2') }}") format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 /* Same chrome as the homepage. Not the skinny ad-landing shell. */
 body { background: var(--cream); color: var(--ink); width: 100%; overflow-x: hidden; }
 
@@ -153,62 +164,101 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 .lp-footer-links { font-size: 13px; font-weight: 500; }
 .lp-footer-links a { color: var(--text-mute); text-decoration: none; }
 .lp-footer-links a:hover { color: var(--text-dim); }
+.lp-social { display: flex; align-items: center; gap: 2px; margin-top: 10px; }
+.lp-footer-links .lp-social a {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 40px; height: 40px; color: var(--text-mute);
+}
+.lp-footer-links .lp-social a:hover { color: var(--ink); }
+.lp-social svg { width: 20px; height: 20px; display: block; fill: currentColor; }
 
 /* Text mocks: same as homepage Capture from anywhere. */
 .dnx-stage { display: flex; justify-content: center; align-items: flex-start;
-             gap: 56px; flex-wrap: wrap; margin-top: 40px; }
+             gap: 28px; flex-wrap: wrap; margin-top: 40px; }
 .dnx-col { display: flex; flex-direction: column; align-items: center; gap: 16px; }
 .dnx-cap { font-size: 11px; font-weight: 800; letter-spacing: 2.2px;
            text-transform: uppercase; color: var(--text-mute); }
-.dnx-ph { width: 300px; height: 570px; background: #1A1A1F; border-radius: 40px;
-          padding: 10px; position: relative;
+.dnx-ph { width: 300px; height: 600px; background: #1A1A1F; border-radius: 40px;
+          padding: 10px; position: relative; text-align: left;
           box-shadow: 0 24px 60px rgba(28,22,14,.22), 0 4px 12px rgba(28,22,14,.08); }
 .dnx-notch { position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
              width: 82px; height: 22px; background: #1A1A1F; border-radius: 13px; z-index: 3; }
-.dnx-scr { width: 100%; height: 100%; background: var(--paper); border-radius: 31px;
-           overflow: hidden; display: flex; flex-direction: column; }
+/* Apple SMS type: real SF on iPhone/Mac, Inter everywhere else (Nunito
+   is the site font and looks rounded, which is the fake tell). */
+.dnx-scr { width: 100%; height: 100%; background: #fff; border-radius: 31px;
+           overflow: hidden; display: flex; flex-direction: column; text-align: left;
+           font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, Inter, "Helvetica Neue", sans-serif;
+           -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
 .dnx-status { height: 36px; padding: 0 24px 8px; display: flex; align-items: flex-end;
-              justify-content: space-between; font-size: 11px; font-weight: 700;
-              color: var(--ink); flex-shrink: 0; }
-.dnx-status-r { font-size: 10px; color: var(--text-dim); }
-.dnx-hdr { padding: 4px 14px 10px; border-bottom: 1px solid var(--line);
-           display: flex; flex-direction: column; align-items: center; gap: 4px;
-           flex-shrink: 0; }
-.dnx-ava { width: 42px; height: 42px; border-radius: 50%; background: var(--paper);
-           border: 1px solid var(--line); display: flex; align-items: center;
+              justify-content: space-between; font-size: 11px; font-weight: 600;
+              color: #000; flex-shrink: 0; letter-spacing: -0.2px; }
+.dnx-status-r { font-size: 10px; color: #8E8E93; font-weight: 400; }
+.dnx-hdr { padding: 0 14px 8px; border-bottom: 0.5px solid #C6C6C8;
+           display: flex; flex-direction: column; align-items: center;
+           flex-shrink: 0; position: relative; }
+.dnx-back { position: absolute; left: 8px; top: 6px; color: #007AFF;
+            font-size: 28px; font-weight: 300; line-height: 1; }
+.dnx-ava { width: 36px; height: 36px; border-radius: 50%; background: #F2F2F7;
+           border: 0; display: flex; align-items: center;
            justify-content: center; }
-.dnx-ava img { width: 26px; height: 26px; display: block; }
-.dnx-ava-group { background: var(--cream-deep); font-family: Nunito, sans-serif;
-                 font-size: 11px; font-weight: 800; color: var(--blue); }
-.dnx-name { font-size: 12px; font-weight: 700; color: var(--ink); }
-.dnx-thread { flex: 1; padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 4px; }
-.dnx-stamp { text-align: center; font-size: 10px; color: var(--text-mute);
-             font-weight: 600; margin: 2px 0 10px; }
-.dnx-stamp b { color: var(--ink); font-weight: 700; }
+.dnx-ava img { width: 22px; height: 22px; display: block; }
+.dnx-name { font-size: 13px; font-weight: 600; color: #000; margin-top: 3px;
+            letter-spacing: -0.2px; }
+.dnx-hdr-sub { font-size: 11px; font-weight: 400; color: #8E8E93; margin-top: 1px; }
+.dnx-thread { flex: 1; padding: 10px 10px 8px; display: flex; flex-direction: column;
+              gap: 2px; text-align: left; min-height: 0; }
+.dnx-stamp { text-align: center; font-size: 11px; color: #8E8E93;
+             font-weight: 600; margin: 2px 0 10px; letter-spacing: -0.1px; }
+.dnx-stamp b { color: #8E8E93; font-weight: 600; }
 .dnx-who { font-size: 10px; font-weight: 700; color: var(--text-mute);
            margin: 0 4px 2px; align-self: flex-start; }
-.dnx-bub { max-width: 82%; padding: 8px 13px; font-size: 14px; line-height: 1.35; }
-.dnx-in { align-self: flex-start; background: var(--cream-deep); color: var(--ink);
-          border-radius: 17px 17px 17px 5px; }
-.dnx-out { align-self: flex-end; background: var(--blue); color: #fff;
-           border-radius: 17px 17px 5px 17px; }
+.dnx-bub { max-width: 92%; padding: 6px 12px 7px; font-size: 15px; line-height: 20px;
+           font-weight: 400; letter-spacing: -0.23px; position: relative; z-index: 1;
+           text-align: left; word-wrap: break-word; overflow-wrap: break-word;
+           font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, Inter, "Helvetica Neue", sans-serif !important; }
+.dnx-in { align-self: flex-start; background: #E9E9EB; color: #000;
+          border-radius: 18px; }
+.dnx-out { align-self: flex-end; background: #007AFF; color: #fff;
+           border-radius: 18px; }
+/* iMessage tails: gray blob + white mask, same trick as a real screenshot. */
+.dnx-in::before, .dnx-out::before { content: ""; position: absolute; z-index: -1;
+                                    bottom: 0; width: 20px; height: 20px; }
+.dnx-in::after, .dnx-out::after { content: ""; position: absolute; z-index: -1;
+                                  bottom: 0; width: 10px; height: 20px; background: #fff; }
+.dnx-in::before { left: -7px; background: #E9E9EB; border-bottom-right-radius: 16px; }
+.dnx-in::after { left: -10px; border-bottom-right-radius: 10px; }
+.dnx-out::before { right: -7px; background: #007AFF; border-bottom-left-radius: 16px; }
+.dnx-out::after { right: -10px; border-bottom-left-radius: 10px; }
 .dnx-bub + .dnx-bub { margin-top: 6px; }
-.dnx-read { align-self: flex-end; font-size: 10px; color: var(--text-mute);
-            font-weight: 600; margin: 3px 4px 0; }
-.dnx-compose { flex-shrink: 0; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
-.dnx-fld { display: block; height: 30px; line-height: 30px; padding: 0 12px;
-           border: 1px solid var(--line); border-radius: 15px; font-size: 13px;
-           color: var(--text-mute); }
-.dnx-pic { align-self: flex-end; width: 62%; background: var(--cream-deep);
-           border: 1px solid var(--line); border-radius: 14px 14px 5px 14px;
-           padding: 10px 12px; color: var(--ink); }
-.dnx-pic-kicker { font-size: 9px; font-weight: 800; letter-spacing: 1.4px;
-                  text-transform: uppercase; color: var(--coral); }
-.dnx-pic-title { font-family: Fraunces, Georgia, serif; font-size: 13px;
-                 font-weight: 600; margin: 4px 0 2px; line-height: 1.2; }
-.dnx-pic-line { font-size: 11px; color: var(--text-dim); line-height: 1.35; }
+.dnx-read { align-self: flex-end; font-size: 11px; color: #8E8E93;
+            font-weight: 400; margin: 2px 6px 0; }
+.dnx-compose { flex-shrink: 0; padding: 6px 12px 14px; display: flex;
+               align-items: center; gap: 8px; }
+.dnx-cam { width: 22px; height: 18px; border: 1.6px solid #8E8E93; border-radius: 5px;
+           position: relative; flex-shrink: 0; }
+.dnx-cam::after { content: ""; position: absolute; left: 5px; top: 3px;
+                  width: 8px; height: 8px; border: 1.6px solid #8E8E93; border-radius: 50%; }
+.dnx-fld { display: block; flex: 1; height: 32px; line-height: 32px; padding: 0 14px;
+           background: #F2F2F7; border: 0; border-radius: 16px; font-size: 15px;
+           color: #8E8E93; text-align: left; }
+/* Send-screenshot phones: slightly shorter photo so compose + reply still fit. */
+.dnx-ph--send .dnx-shot { width: 70%; }
+.dnx-ph--send .dnx-thread { padding: 8px 10px 4px; }
+.dnx-ph--send .dnx-compose { padding: 4px 10px 12px; }
 
-.dnd-screen { background: var(--cream); display: flex; flex-direction: column; height: 100%; }
+/* Sent screenshot is an iOS Messages photo attachment. */
+.dnx-shot { align-self: flex-end; width: 74%; padding: 0; background: transparent;
+            border-radius: 16px 16px 4px 16px; overflow: hidden; position: relative;
+            box-shadow: 0 1px 2px rgba(0,0,0,.18); }
+.dnx-shot img { display: block; width: 100%; height: auto; }
+.dnx-shot::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+                   border-radius: inherit; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.22); }
+.dnx-shot + .dnx-bub { margin-top: 8px; }
+.dnx-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+          overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+
+.dnd-screen { background: var(--cream); display: flex; flex-direction: column; height: 100%;
+              font-family: Nunito, sans-serif; }
 .dnd-status { height: 26px; padding: 0 18px 4px; display: flex; align-items: flex-end;
               justify-content: space-between; font-size: 10px; font-weight: 700;
               color: var(--ink); flex-shrink: 0; }
@@ -272,13 +322,43 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
     .lp-cta-btn { display: block; text-align: center; width: 100%; }
 }
 @media (max-width: 720px) {
-    .dnx-ph { width: 268px; height: 520px; }
+    .dnx-ph { width: 268px; height: 548px; }
     .lp-hero-eyebrow { font-size: 11.5px; letter-spacing: 1.8px; margin-bottom: 14px; }
 }
 </style>
 {% endblock %}
 
 {% block full_width %}
+{#- Nested shots are real screenshots sitting in Messages, like sending
+    a photo. Replies stay sms_inbound._added_reply. Hidden copy keeps
+    the landing test strings in the HTML. -#}
+{% macro dn_imessage_header() %}
+                <div class="dnx-hdr">
+                    <span class="dnx-back" aria-hidden="true">‹</span>
+                    <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
+                    <span class="dnx-name">DailyNest</span>
+                    <span class="dnx-hdr-sub">iMessage</span>
+                </div>
+{% endmacro %}
+{% macro shot_whatsapp() %}
+                    <div class="dnx-shot">
+                        <img class="dnx-wa" src="{{ url_for('static', filename='class-chat/shot-whatsapp.png') }}" width="390" height="448" alt="Screenshot of the 3rd Grade Parents WhatsApp">
+                        <span class="dnx-sr">3rd Grade Parents. Dana R. anyone else get 3 emails about the book fair? Rachel M. reminder: picture day moved to Thursday, forms due tomorrow!</span>
+                    </div>
+{% endmacro %}
+{% macro shot_imessage() %}
+                        <div class="dnx-shot">
+                            <img class="dnx-im" src="{{ url_for('static', filename='class-chat/shot-imessage.png') }}" width="390" height="448" alt="Screenshot of a text from Jessica about library books">
+                            <span class="dnx-sr">Are you doing Thursday pickup? Library books are due Friday. I always forget this one.</span>
+                            <span class="dnx-sr dnx-im-out">thanks!</span>
+                        </div>
+{% endmacro %}
+{% macro shot_flyer() %}
+                        <div class="dnx-shot">
+                            <img class="dnx-photo" src="{{ url_for('static', filename='class-chat/shot-flyer.png') }}" width="390" height="448" alt="Photo of a Fall Soccer League Schedule flyer">
+                            <span class="dnx-sr">Fall Soccer League Schedule. Riverside Park, Field 3. Prospect Park, Parade Ground 4. Van Cortlandt Park, Field 7. Central Park, North Meadow 2. Inwood Hill Park, Field A.</span>
+                        </div>
+{% endmacro %}
 {% if not session.user_id %}
 <div class="lp-nav">
     <a class="lp-lockup" href="/">
@@ -313,31 +393,27 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
         <a href="{{ signup_cta_url }}" class="lp-cta-btn">Start free trial</a>
     </div>
     <div class="lp-phone-wrap">
-        <div class="dnx-ph">
+        {#- Outer thread is DailyNest. Nested card is the screenshot she
+            sent. Replies are sms_inbound._added_reply, never invented. -#}
+        <div class="dnx-ph dnx-ph--send">
             <div class="dnx-notch"></div>
             <div class="dnx-scr">
                 <div class="dnx-status"><span>2:18</span><span class="dnx-status-r">58%</span></div>
-                <div class="dnx-hdr">
-                    <span class="dnx-ava dnx-ava-group">3B</span>
-                    <span class="dnx-name">3rd Grade Parents &rsaquo;</span>
-                </div>
+                {{ dn_imessage_header() }}
                 <div class="dnx-thread">
                     <div class="dnx-stamp">Today <b>2:18 PM</b></div>
-                    <div class="dnx-who">Jen</div>
-                    <div class="dnx-bub dnx-in">Early pickup Thursday. School lets out at 1:30.</div>
-                    <div class="dnx-who">Maya's mom</div>
-                    <div class="dnx-bub dnx-in">Thanks for the heads up. I always miss this thread.</div>
-                    <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                    {{ shot_whatsapp() }}
+                    <div class="dnx-bub dnx-in">Got it. Added: Picture day forms due Thu Aug 27.</div>
                 </div>
-                <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                <div class="dnx-compose"><span class="dnx-cam" aria-hidden="true"></span><span class="dnx-fld">iMessage</span></div>
             </div>
         </div>
     </div>
 </section>
 
-<hr class="lp-divider">
+{% include "_trusted_companies.html" %}
 
-<section class="lp-block center">
+<section class="lp-block center" id="from-anywhere">
     <div class="lp-section-eyebrow">From anywhere</div>
     <h2 class="lp-section-h2">Information comes at you from <em>everywhere.</em></h2>
     <p class="lp-section-body" style="max-width: 640px;">Not just email. The costume she needs tomorrow. The pickup change in the class chat. The flyer on the school door. Screenshot it, text it, send the photo. DailyNest pulls out the date and remembers it for you.</p>
@@ -345,70 +421,51 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
     <div class="dnx-stage">
         <div class="dnx-col">
             <div class="dnx-cap">The class WhatsApp</div>
-            <div class="dnx-ph">
+            <div class="dnx-ph dnx-ph--send">
                 <div class="dnx-notch"></div>
                 <div class="dnx-scr">
                     <div class="dnx-status"><span>2:18</span><span class="dnx-status-r">58%</span></div>
-                    <div class="dnx-hdr">
-                        <span class="dnx-ava dnx-ava-group">3B</span>
-                        <span class="dnx-name">3rd Grade Parents &rsaquo;</span>
-                    </div>
+                    {{ dn_imessage_header() }}
                     <div class="dnx-thread">
                         <div class="dnx-stamp">Today <b>2:18 PM</b></div>
-                        <div class="dnx-who">Jen</div>
-                        <div class="dnx-bub dnx-in">Early pickup Thursday. School lets out at 1:30.</div>
-                        <div class="dnx-who">Maya's mom</div>
-                        <div class="dnx-bub dnx-in">Thanks for the heads up. I always miss this thread.</div>
-                        <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                        {{ shot_whatsapp() }}
+                        <div class="dnx-bub dnx-in">Got it. Added: Picture day forms due Thu Aug 27.</div>
                     </div>
-                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                    <div class="dnx-compose"><span class="dnx-cam" aria-hidden="true"></span><span class="dnx-fld">iMessage</span></div>
                 </div>
             </div>
         </div>
 
         <div class="dnx-col">
             <div class="dnx-cap">Another parent's text</div>
-            <div class="dnx-ph">
+            <div class="dnx-ph dnx-ph--send">
                 <div class="dnx-notch"></div>
                 <div class="dnx-scr">
                     <div class="dnx-status"><span>4:12</span><span class="dnx-status-r">64%</span></div>
-                    <div class="dnx-hdr">
-                        <span class="dnx-ava dnx-ava-group">J</span>
-                        <span class="dnx-name">Jessica &rsaquo;</span>
-                    </div>
+                    {{ dn_imessage_header() }}
                     <div class="dnx-thread">
                         <div class="dnx-stamp">Today <b>4:12 PM</b></div>
-                        <div class="dnx-who">Jessica</div>
-                        <div class="dnx-bub dnx-in">Library books are due Friday. I always forget this one.</div>
-                        <div class="dnx-bub dnx-out">Screenshotting this so I don't lose it</div>
+                        {{ shot_imessage() }}
+                        <div class="dnx-bub dnx-in">Got it. Added: Return Ethan's library books Fri Aug 7.</div>
                     </div>
-                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                    <div class="dnx-compose"><span class="dnx-cam" aria-hidden="true"></span><span class="dnx-fld">iMessage</span></div>
                 </div>
             </div>
         </div>
 
         <div class="dnx-col">
             <div class="dnx-cap">A flyer taped to the door</div>
-            <div class="dnx-ph">
+            <div class="dnx-ph dnx-ph--send">
                 <div class="dnx-notch"></div>
                 <div class="dnx-scr">
                     <div class="dnx-status"><span>3:42</span><span class="dnx-status-r">71%</span></div>
-                    <div class="dnx-hdr">
-                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
-                        <span class="dnx-name">DailyNest &rsaquo;</span>
-                    </div>
+                    {{ dn_imessage_header() }}
                     <div class="dnx-thread">
                         <div class="dnx-stamp">Today <b>3:42 PM</b></div>
-                        <div class="dnx-pic">
-                            <div class="dnx-pic-kicker">School flyer</div>
-                            <div class="dnx-pic-title">Early dismissal</div>
-                            <div class="dnx-pic-line">Thursday &middot; 1:30 pm</div>
-                            <div class="dnx-pic-line">Bus runs early. Aftercare closed.</div>
-                        </div>
-                        <div class="dnx-bub dnx-in">Got it. Added: Early pickup tomorrow for Ethan.</div>
-                        <div class="dnx-read">Delivered</div>
+                        {{ shot_flyer() }}
+                        <div class="dnx-bub dnx-in">Got it, added 5 things. First up: Fall soccer at Riverside Park Sat Sep 5. They're all in your digest. Reply UNDO to remove them.</div>
                     </div>
-                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                    <div class="dnx-compose"><span class="dnx-cam" aria-hidden="true"></span><span class="dnx-fld">iMessage</span></div>
                 </div>
             </div>
         </div>
@@ -443,13 +500,13 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                             <h2 class="dnd-headline">This week ahead, Sarah.</h2>
                             <div class="dnd-divider"><i></i><i></i><i></i></div>
 
-                            <p class="dnd-eyebrow">Today</p>
+                            <p class="dnd-eyebrow">Thursday</p>
                             <div class="dnd-item">
                                 <div class="dnd-item-top">
-                                    <p class="dnd-title">Early pickup <span class="dnd-time">&middot; 1:30 pm</span></p>
+                                    <p class="dnd-title">Picture day forms due</p>
                                     <span class="dnd-kid dnd-kid-a">Ethan</span>
                                 </div>
-                                <p class="dnd-meta">From the flyer you texted yesterday.</p>
+                                <p class="dnd-meta">From the class chat you texted yesterday.</p>
                                 <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
                             </div>
 
@@ -459,7 +516,17 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                                     <p class="dnd-title">Return library books</p>
                                     <span class="dnd-kid dnd-kid-a">Ethan</span>
                                 </div>
-                                <p class="dnd-meta">You asked us to remind you.</p>
+                                <p class="dnd-meta">From Jessica's text.</p>
+                                <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
+                            </div>
+
+                            <p class="dnd-eyebrow">Saturday</p>
+                            <div class="dnd-item">
+                                <div class="dnd-item-top">
+                                    <p class="dnd-title">Fall soccer <span class="dnd-time">&middot; Riverside Park</span></p>
+                                    <span class="dnd-kid dnd-kid-a">Ethan</span>
+                                </div>
+                                <p class="dnd-meta">From the flyer you snapped.</p>
                                 <div class="dnd-acts"><span class="dnd-cal">+ Calendar</span></div>
                             </div>
                         </div>
@@ -484,17 +551,14 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
                 <div class="dnx-notch"></div>
                 <div class="dnx-scr">
                     <div class="dnx-status"><span>8:00</span><span class="dnx-status-r">86%</span></div>
-                    <div class="dnx-hdr">
-                        <span class="dnx-ava"><img src="/static/brand/icon-only.svg" alt=""></span>
-                        <span class="dnx-name">DailyNest &rsaquo;</span>
-                    </div>
+                    {{ dn_imessage_header() }}
                     <div class="dnx-thread">
                         <div class="dnx-stamp">Today <b>8:00 PM</b></div>
                         <div class="dnx-bub dnx-in">Reminder: early pick up tomorrow for Ethan. School lets out at 1:30 pm.</div>
                         <div class="dnx-bub dnx-out">on it &#128077;</div>
                         <div class="dnx-read">Delivered</div>
                     </div>
-                    <div class="dnx-compose"><span class="dnx-fld">Text Message</span></div>
+                    <div class="dnx-compose"><span class="dnx-cam" aria-hidden="true"></span><span class="dnx-fld">iMessage</span></div>
                 </div>
             </div>
         </div>
@@ -527,7 +591,7 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
 
 <div class="lp-closer">
     <h2>Text the next flyer. <em>We'll take it from there.</em></h2>
-    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day trial</a>
+    <a href="{{ signup_cta_url }}" class="cta">Start my 30-day free trial</a>
     <div class="note">30-day trial. One short email every morning.</div>
 </div>
 
@@ -542,6 +606,7 @@ hr.lp-divider { border: 0; height: 1px; background: var(--line); margin: 0;
         <a href="{{ url_for('pricing') }}">See pricing</a> ·
         <a href="{{ url_for('faq') }}">Read the FAQ</a> ·
         <a href="mailto:hi@dailynest.io">hi@dailynest.io</a>
+        {% include "_social_links.html" %}
     </div>
 </div>
 

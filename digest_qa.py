@@ -80,6 +80,52 @@ def _selfcheck_reporting_fix_enabled():
         in _TRUTHY
 
 
+def coverage_ack_enabled():
+    """FINDING_RESOLUTION_ENABLED — default OFF, read at call time.
+
+    One idea in two places: a finding we have RESOLVED stops being reported.
+
+    Here it means the camp/activity coverage check honours a stored
+    acknowledgement, so a question someone answered ("we looked in her inbox,
+    there is no Kappa Delta mail") drops out instead of being re-asked every
+    morning. The other arm lives in morning_report, where a per-finding repair
+    mark retires a repeat offender; before this, the ONLY retirement was a
+    positive fix signal for that USER — any admin edit anywhere on the account
+    — so which findings aged into the alarm section was down to whether anyone
+    happened to touch that customer, not to whether the finding was true.
+
+    OFF: no ack is read, no repair mark is read, and both surfaces are
+    byte-identical.
+
+    SUNSET: retire once ON two clean weeks with the repeat-offender section
+    reflecting real unresolved work, then make both reads unconditional — a
+    finding with no way to be answered is a defect, not a policy.
+    """
+    return (os.environ.get('FINDING_RESOLUTION_ENABLED') or '').strip().lower() \
+        in _TRUTHY
+
+
+def coverage_activity_match_fix_enabled():
+    """COVERAGE_ACTIVITY_MATCH_FIX — default OFF, read at call time.
+
+    The coverage check filters candidate rows down to camp-SHAPED ones, so a
+    typed activity that is not a camp ("Milton Eagles Football", "Rockets
+    Baseball", "Robotics") has no row that can ever match it and its gap can
+    never close however correctly the pipeline behaves. ON, a non-camp activity
+    is matched against every ingested row, and its message stops asserting that
+    no mail arrived — nothing in this module reads an inbox, so that sentence
+    was never something the check could know.
+
+    OFF is byte-identical.
+
+    SUNSET: pure correctness fix. Once ON two clean weeks with non-camp
+    activities clearing when their mail does arrive, delete the flag and the
+    camp-shape-only branch together.
+    """
+    return (os.environ.get('COVERAGE_ACTIVITY_MATCH_FIX') or '').strip().lower() \
+        in _TRUTHY
+
+
 def _quiet_window_guard_enabled():
     """QA_QUIET_WINDOW_GUARD — default OFF, read at call time.
 
@@ -1421,6 +1467,13 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
     coverage = []
     kids_without_camp = 0
     seen_households = set()
+    coverage_acks = set()
+    if coverage_ack_enabled() and hasattr(db, 'get_coverage_acks'):
+        try:
+            coverage_acks = set((db.get_coverage_acks() or {}).keys())
+        except Exception as e:                    # noqa: BLE001 — fail-open
+            print(f"[digest_qa] coverage-ack read failed (fail-open): {e}")
+    _match_fix = coverage_activity_match_fix_enabled()
     for u in users:
         hh = u.get("household_id") or u.get("id")  # dedup paired parents
         if hh in seen_households:
@@ -1435,7 +1488,8 @@ def run_digest_qa(db, client, send_fn, today_iso, n=8, camp_sender_domains=None,
         actions = _safe(lambda: db.get_open_action_items(uid), [])
         coverage += check_camp_coverage(
             children, list(events) + list(actions), user=email,
-            camp_sender_domains=camp_sender_domains)
+            camp_sender_domains=camp_sender_domains,
+            acked=coverage_acks, activity_match_fix=_match_fix)
         kids_without_camp += count_kids_without_camp(children)
 
     # --- PROACTIVE RECALL one-liner ---

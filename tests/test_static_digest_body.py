@@ -366,7 +366,7 @@ class TestReviewSubjectHeadline:
         assert out == 'Original subject'
         assert alerts == []
 
-    def test_headline_flag_still_alerts_when_flag_off(self, monkeypatch):
+    def test_headline_flag_does_not_email_the_founder(self, monkeypatch):
         monkeypatch.delenv('STATIC_DIGEST_BODY_ENABLED', raising=False)
         self._wire_review(monkeypatch, {
             'subject_ok': True, 'headline_ok': False,
@@ -382,7 +382,7 @@ class TestReviewSubjectHeadline:
         out = s._review_subject_headline(
             'Original subject', '<h1 class="dn-headline">5 on the calendar today.</h1>', {})
         assert out == 'Original subject'
-        assert len(alerts) == 1
+        assert alerts == []
 
     def test_review_still_runs_when_flag_off(self, monkeypatch):
         """Sanity check: with the flag off (the pre-existing default),

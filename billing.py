@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from database import Database
 import referral_codes
 import meta_capi
+import partner_deals
 
 
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
@@ -67,7 +68,8 @@ def card_free_trial_enabled() -> bool:
 
 
 def trial_days_for_cohort(cohort) -> int:
-    """Single source of truth for trial length. 30 days for everyone.
+    """Single source of truth for trial length. 30 days for everyone,
+    plus any extra days a named partner deal adds (Lindsay: +30).
 
     Every place that states or grants a trial length must call this so the
     number can never drift between the Stripe grant (billing), the
@@ -79,8 +81,10 @@ def trial_days_for_cohort(cohort) -> int:
     Static marketing pages cannot call a Python function, so they carry the
     literal. tests/test_trial_length_consistency.py asserts none of them says
     14 while this returns 30, which is the same drift guard by another means.
+    Partner extra days live in partner_deals so this file does not grow a
+    second cohort list.
     """
-    return TRIAL_DAYS
+    return TRIAL_DAYS + partner_deals.extra_trial_days(cohort)
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +108,11 @@ def trial_days_for_cohort(cohort) -> int:
 # That is what "back to school pricing" reads as to a customer, and it is
 # the standard shape for this kind of SaaS promo.
 BACK_TO_SCHOOL_PROMO_CUTOFF = '2026-09-15'  # inclusive, end of day ET
+# When the campaign went live (commit d38ed2a2). back_to_school_promo_active
+# only bounds the LATE side, which is all "is it live now?" needs. Asking
+# "was she promised this?" needs the early side too, or promo_locked_at_signup
+# would hand $119 to every account created before the campaign existed.
+BACK_TO_SCHOOL_PROMO_START = '2026-08-01'   # inclusive, start of day ET
 BACK_TO_SCHOOL_COUPON_ANNUAL_ID = 'dailynest-back-to-school-2026-annual'
 BACK_TO_SCHOOL_COUPON_MONTHLY_ID = 'dailynest-back-to-school-2026-monthly'
 # $240 -> $119 = $121 off; $24/mo -> $14/mo = $10 off. amount_off (exact
@@ -135,6 +144,64 @@ def back_to_school_promo_active(now=None) -> bool:
         return _now <= cutoff
     except Exception as e:                            # noqa: BLE001
         print(f"[back-to-school] date check failed, defaulting OFF: {e}")
+        return False
+
+
+def promo_honors_signup_date() -> bool:
+    """PROMO_HONORS_SIGNUP_DATE — KILL SWITCH, unset means ON.
+
+    Deliberately not a default-OFF feature flag, which is this repo's usual
+    shape. OFF here is not "today's safe behavior", it is "keep charging
+    customers a price they were never shown", so a flag left unflipped is the
+    defect rather than the guard against it. The only correct default is on.
+
+    Set to 0/false/no/off to restore the old behavior.
+    """
+    return (os.environ.get('PROMO_HONORS_SIGNUP_DATE') or '') \
+        .strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def promo_locked_at_signup(signed_up_at) -> bool:
+    """Was the public promo live when this customer said yes?
+
+    The card arm attaches the coupon AT CHECKOUT, which for it is signup, so
+    its price is locked the moment she agrees and duration='forever' keeps it.
+    The no-card arm has no checkout until the trial ENDS. Evaluating the promo
+    at that later moment bills her a price she was never shown: a no-card
+    customer who signs up during back-to-school and whose trial ends after the
+    cutoff loses the discount entirely, because nothing recorded that she was
+    promised it. Same promise, same price, either arm.
+
+    Bounded on BOTH sides. back_to_school_promo_active only bounds the late
+    side, because "is it live now?" never needs the early one — but every
+    account created before the campaign launched also satisfies "before the
+    cutoff", so reusing it alone would grant $119 to the entire back catalogue
+    the next time one of them added a card.
+
+    Naive timestamps are read as UTC (SQLite CURRENT_TIMESTAMP). Anything
+    unparseable returns False, so a bad value can only fall back to today's
+    behavior and never invents a discount.
+    """
+    if not signed_up_at:
+        return False
+    try:
+        import pytz
+        if isinstance(signed_up_at, datetime):
+            when = signed_up_at
+        else:
+            when = datetime.fromisoformat(
+                str(signed_up_at).strip().replace('Z', '+00:00'))
+        if when.tzinfo is None:
+            when = pytz.utc.localize(when)
+        tz = pytz.timezone('America/New_York')
+        started = tz.localize(datetime.strptime(
+            BACK_TO_SCHOOL_PROMO_START, '%Y-%m-%d'))
+        if when.astimezone(tz) < started:
+            return False
+        return back_to_school_promo_active(now=when)
+    except Exception as e:                                # noqa: BLE001
+        print(f"[back-to-school] signup-date check failed for "
+              f"{signed_up_at!r}, defaulting OFF: {e}")
         return False
 
 
@@ -358,7 +425,8 @@ def _trial_end_timestamp(existing_trial_ends_at):
 
 def create_checkout_session(user_id: str, user_email: str, base_url: str,
                             plan: str = None, cadence: str = None, cohort: str = None,
-                            existing_trial_ends_at=None) -> str:
+                            existing_trial_ends_at=None,
+                            signed_up_at=None) -> str:
     """
     Create a Stripe Checkout session for the DailyNest subscription.
     `plan` accepts 'annual' (default), 'monthly' (legacy individual), or 'household'.
@@ -377,6 +445,12 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     Already-expired trials fall through to no trial (billed now), which is the
     correct outcome for someone adding a card after we stopped her digests.
 
+    `signed_up_at` is users.created_at, and it exists for the same reason
+    `existing_trial_ends_at` does: on the no-card path this function runs
+    LONG after the customer agreed to a price. Under PROMO_HONORS_SIGNUP_DATE
+    a promo that was live at signup is still honored here. Without it, the
+    discount she was shown silently disappears when the campaign ends.
+
     Returns the checkout URL to redirect the user to.
     """
     price_id = _resolve_price_id(plan, cadence)
@@ -391,8 +465,26 @@ def create_checkout_session(user_id: str, user_email: str, base_url: str,
     # inputs _resolve_price_id used, so the coupon can never apply to a
     # price other than the one just resolved.
     _promo_coupon_id = None
-    if back_to_school_promo_active():
-        _promo_cadence = 'monthly' if (plan == 'monthly' or cadence == 'monthly') else 'annual'
+    _promo_cadence = 'monthly' if (plan == 'monthly' or cadence == 'monthly') else 'annual'
+    # The promo she was PROMISED, which is not the same question as the promo
+    # live right now once a no-card trial can put months between the two.
+    _public_promo = back_to_school_promo_active()
+    if not _public_promo and promo_honors_signup_date():
+        _public_promo = promo_locked_at_signup(signed_up_at)
+        if _public_promo:
+            print(f"[back-to-school] honoring signup-date promo for "
+                  f"user={user_id} signed_up={signed_up_at}")
+    # Named partner invite (Lindsay): 20% off, unless the public
+    # back-to-school price is cheaper — that compare lives in
+    # partner_deals.checkout_coupon_id and must weigh the SAME public promo
+    # decided above, or her people lose $119 to a worse 20%-off-$240.
+    try:
+        _promo_coupon_id = partner_deals.checkout_coupon_id(
+            cohort, _promo_cadence, public_promo_active=_public_promo)
+    except Exception as e:                            # noqa: BLE001
+        print(f"[partner-deal] coupon lookup failed, falling through: {e}")
+        _promo_coupon_id = None
+    if _promo_coupon_id is None and _public_promo:
         try:
             _promo_coupon_id = ensure_back_to_school_coupon(_promo_cadence)
         except Exception as e:                        # noqa: BLE001

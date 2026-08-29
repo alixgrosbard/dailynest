@@ -62,6 +62,8 @@ def _clear_oneshot_flags(monkeypatch):
     monkeypatch.delenv('ONESHOT_FLEET_ENABLED', raising=False)
     monkeypatch.delenv('ONESHOT_NEW_SIGNUPS_ENABLED', raising=False)
     monkeypatch.delenv('ONESHOT_CUTOVER_WAVES_ENABLED', raising=False)
+    monkeypatch.delenv('CUTOVER_REPAIR_VISIBLE_COVERAGE', raising=False)
+    monkeypatch.delenv('GRADER_HIDDEN_NOT_COVERED', raising=False)
     monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
 
 
@@ -147,6 +149,8 @@ def test_flags_registered_in_known_flags():
     assert "('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
     assert "('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED')" in src
+    assert "('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None)" in src
+    assert "('GRADER_HIDDEN_NOT_COVERED', 'bool', 'CUTOVER_REPAIR_VISIBLE_COVERAGE')" in src
     assert "('FOUNDER_CHECKIN_ENABLED', 'bool', None)" in src
     assert "('CONFLICT_HEADSUP_ENABLED', 'bool', None)" in src
     assert "('SCHOOL_CALENDAR_SPINE', 'bool', None)" in src
@@ -209,7 +213,13 @@ def test_prompt_includes_remember_as_data_not_rule_swamp():
         cut = after.find('Read every email')
         after = after[cut:] if cut >= 0 else ''
         rules = before + after
-    assert len(rules.split('\n')) < 110
+    # Count RULE lines, not the two trailing blanks that separate the
+    # block from MEMORY (it ends "\n\n"). Those are not instructions, and
+    # with the block at 108 real lines the artefact alone tripped the cap.
+    # The ceiling stays 110 real lines -- trim a rule, do not raise it.
+    rule_lines = rules.rstrip("\n").split("\n")
+    assert len(rule_lines) < 110, (
+        f"instruction block is {len(rule_lines)} lines")
 
 
 # ---------------------------------------------------------------- conserve
@@ -270,6 +280,179 @@ def test_seed_coming_up_keeps_named_kid_date_not_junk():
     assert 'Session 12 End' not in ' '.join(titles)
     assert 'picnic' not in ' '.join(titles).lower()
     assert [e['title'] for e in out['events']] == ['Picture day']
+
+
+def test_seed_coming_up_drops_past_close_camp_even_when_named():
+    """Samantha 2026-08-24: Family Camp Week 3 closed 07/10 sat on
+    Coming Up because seed only checked leftover-catalog titles. The
+    junk floor already knew this shape. A named kid does not make a
+    closed week homework."""
+    title = ('Register for Family Camp Week 3 before '
+             'registration closes 07/10/2026')
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-01',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}, {'name': 'Lucie'}],
+        as_of='2026-08-24',
+    )
+    assert title not in [e['title'] for e in out['coming_up']]
+    gym = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': "Lucie's gymnastics start",
+            'start_time': '2026-09-02',
+            'child_name': 'Lucie',
+        }],
+        children=[{'name': 'Lucie'}],
+        as_of='2026-08-24',
+    )
+    assert "Lucie's gymnastics start" in [e['title'] for e in gym['coming_up']]
+
+
+def test_seed_coming_up_drops_mini_family_cit_dump():
+    """Samantha Coming Up: Family Camp / Mini-Camp / CIT listing."""
+    title = ('Family Camp / Mini-Camp / Full Day Camp / '
+             'CIT Program start date')
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-08-31',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-08-24',
+    )
+    assert out['coming_up'] == []
+
+
+def test_seed_coming_up_drops_past_titled_camp_week():
+    """Frances 2026-08-24: June chess camp stored with a fall date."""
+    title = ('Register for Summer Chess Camp '
+             '(Week 2: June 15-18)')
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-09-01',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-08-24',
+    )
+    assert out['coming_up'] == []
+
+
+def test_seed_coming_up_keeps_future_camp_week():
+    """A still-true Family Camp week next month is Coming Up."""
+    title = 'Family Camp Week 11 (08/31/2026-09/04/2026)'
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2026-08-31',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-08-24',
+    )
+    assert title in [e['title'] for e in out['coming_up']]
+
+
+def test_conservation_drops_past_close_camp_even_with_future_deadline():
+    """Dragged-forward deadline is not homework when the title itself
+    says the camp close already passed."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Register for Family Camp Week 3 before '
+                     'registration closes 07/10/2026',
+             'deadline': '2026-09-01', 'child_name': 'Jack'},
+            {'task': "RSVP to Lucie's class picnic",
+             'deadline': '2026-08-28', 'child_name': 'Lucie'},
+        ],
+        open_events=[],
+        as_of='2026-08-24',
+        children=[{'name': 'Jack'}, {'name': 'Lucie'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('class picnic' in t for t in tasks)
+    assert not any('Family Camp Week 3' in t for t in tasks)
+
+
+def test_conservation_keeps_late_form_that_names_its_due_day():
+    """A handbook due date in the title is paperwork, not a camp
+    catalog. The few-days-late rule still applies."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[{
+            'task': 'Sign the handbook acknowledgment due August 20',
+            'deadline': '2026-08-20',
+            'child_name': 'Jack',
+        }],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Jack'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('handbook' in t.lower() for t in tasks)
+
+
+def test_conservation_keeps_late_camp_health_form():
+    """A camp health form that names a due day is paperwork, not a
+    leftover week listing — even though the title says camp."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[{
+            'task': 'Submit camp health form due August 20',
+            'deadline': '2026-08-20',
+            'child_name': 'Jack',
+        }],
+        open_events=[],
+        as_of='2026-08-23',
+        children=[{'name': 'Jack'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert any('health form' in t.lower() for t in tasks)
+
+
+def test_seed_coming_up_keeps_january_camp_on_december_letter():
+    """Month-name dates roll across New Year. A December letter that
+    says January 5 is next winter, not leftover last January."""
+    title = 'Winter Camp week of January 5'
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2027-01-05',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2026-12-20',
+    )
+    assert title in [e['title'] for e in out['coming_up']]
+
+
+def test_seed_coming_up_drops_december_camp_on_january_letter():
+    """The inverse wrap: a January letter that says December 15 is
+    last month, not next December. Store date is dragged into the
+    Coming Up window so horizon alone would keep it."""
+    title = 'Holiday Camp week of December 15'
+    out = oneshot_digest.seed_coming_up_from_store(
+        {'events': [], 'coming_up': [], 'action_items': []},
+        open_events=[{
+            'title': title,
+            'start_time': '2027-01-20',
+            'child_name': 'Jack',
+        }],
+        children=[{'name': 'Jack'}],
+        as_of='2027-01-05',
+    )
+    assert out['coming_up'] == []
 
 
 def test_stub_render_urls_strips_live_ids():
@@ -551,6 +734,17 @@ def test_jordan_synagogue_preferences_in_remember():
     assert 'Do not drop Spencer' in block
 
 
+def test_frances_staffing_preference_in_remember():
+    db = _cutover_db(email='francesmfontaine@gmail.com')
+    block = oneshot_digest.build_remember_block(
+        db, 'u1', 'francesmfontaine@gmail.com', '2026-08-14')
+    assert 'PREFERENCES' in block
+    assert 'childcare hiring are private' in block
+    assert oneshot_digest.preference_sentences_for(
+        'francesmfontaine@gmail.com') == [
+            oneshot_digest._STAFFING_PRIVATE]
+
+
 def test_congregation_adult_drops_services_keeps_tot_and_family_tickets():
     parsed = {
         'events': [
@@ -772,6 +966,28 @@ def test_attach_source_matches_paraphrased_subject():
     assert out['events'][0]['gmail_id'] == 'g-funday'
 
 
+def test_conservation_dated_confirmation_blob_stays_out():
+    """Dated leftover mail is not homework. A dated form / RSVP still is."""
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Sign Up Confirmation',
+             'deadline': '2026-08-24', 'child_name': 'Braden'},
+            {'task': 'Sign camp gratuity form',
+             'deadline': '2026-08-24', 'child_name': 'Jack'},
+            {'task': "RSVP to Mason's after-school soccer",
+             'deadline': '2026-08-26', 'child_name': 'Mason'},
+        ],
+        open_events=[],
+        as_of='2026-08-24',
+        children=[{'name': 'Braden'}, {'name': 'Jack'}, {'name': 'Mason'}],
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    assert 'Sign camp gratuity form' in tasks
+    assert any('after-school soccer' in t for t in tasks)
+    assert not any('confirmation' in t.lower() for t in tasks)
+
+
 def test_conservation_skips_photo_and_donation_catalog():
     out = oneshot_digest.conserve_open_items(
         {'events': [], 'action_items': []},
@@ -964,6 +1180,33 @@ def test_conservation_keeps_named_rec_soccer_drops_spots_fill_and_vote():
     assert 'best of georgia' not in joined
     assert not any('ufa' in t.lower() or 'unitedfa' in t.lower()
                    for t in tasks)
+
+
+def test_conservation_drops_dated_signup_confirmation_keeps_form_and_rsvp():
+    """Dated leftover mail is not homework. A form / named-kid RSVP is."""
+    kids = [{'name': 'Kid'}]
+    out = oneshot_digest.conserve_open_items(
+        {'events': [], 'action_items': []},
+        open_actions=[
+            {'task': 'Sign Up Confirmation', 'deadline': '2026-08-25',
+             'child_name': 'Family'},
+            {'task': 'Sign camp gratuity form', 'deadline': '2026-08-26',
+             'child_name': 'Kid'},
+            {'task': "RSVP for Kid's playdate", 'deadline': None,
+             'child_name': 'Kid'},
+        ],
+        open_events=[],
+        as_of='2026-08-25',
+        children=kids,
+    )
+    tasks = [a['task'] for a in out['action_items']]
+    stored = [(a.get('_store_title') or a.get('task') or '')
+              for a in out['action_items']]
+    blob = ' '.join(stored + tasks).lower()
+    assert any('gratuity' in t.lower() for t in stored)
+    assert any('rsvp' in t.lower() and 'kid' in t.lower() for t in stored)
+    assert 'sign up confirmation' not in blob
+    assert 'signup confirmation' not in blob
 
 
 # ---------------------------------------------------------------- persist / shadow
@@ -1358,6 +1601,61 @@ def test_shorten_oneshot_line_cuts_run_on_at_a_break():
     assert len(short) <= 90
     assert 'Complete student enrollment form via parent portal' in short
     assert 'upload the physical' not in short
+    assert short.count('(') == short.count(')')
+
+
+def test_clean_oneshot_title_drops_unclosed_form_aside():
+    """Jordan 2026-08-25: swim form and portal form kept a cut-off
+    parenthetical. The form name stays. Do not invent the missing fields."""
+    assert oneshot_digest._clean_oneshot_title(
+        'Complete and submit the swim lesson registration form '
+        '(family info, emergency contact'
+    ) == 'Complete and submit the swim lesson registration form'
+    assert oneshot_digest._clean_oneshot_title(
+        'Complete student enrollment form via parent portal '
+        '(add student details, select classes'
+    ) == 'Complete student enrollment form via parent portal'
+    assert oneshot_digest._clean_oneshot_title(
+        'Enroll Lyla for Summer 2027 at Camp Walden (half session)'
+    ) == 'Enroll Lyla for Summer 2027 at Camp Walden (half session)'
+
+
+def test_clean_oneshot_title_drops_dangling_by_and_colon():
+    """Allison 2026-08-25: Hunter application ended on 'by'; Plaza
+    reply ended on 'with:'."""
+    assert oneshot_digest._clean_oneshot_title(
+        'Submit Hunter College Elementary School kindergarten application '
+        'via Ravenna portal by'
+    ) == (
+        'Submit Hunter College Elementary School kindergarten application '
+        'via Ravenna portal'
+    )
+    assert oneshot_digest._clean_oneshot_title(
+        'Reply to Hellen Muturi at The Plaza with:'
+    ) == 'Reply to Hellen Muturi at The Plaza'
+
+
+def test_clean_oneshot_title_strips_leaked_mail_button_html():
+    """Lauren 2026-08-25: a chopped RSVP button leaked CSS into the
+    headline. The RSVP stays. Do not invent the picnic name."""
+    assert oneshot_digest._clean_oneshot_title(
+        '8px; font-family: arial, helvetica, sans-serif;">RSVP HERE'
+        '</span></span>'
+    ) == 'RSVP HERE'
+    assert oneshot_digest._clean_oneshot_title(
+        'Welcome Picnic 8px; font-family: arial, helvetica, sans-serif;">'
+        'RSVP HERE</span>'
+    ) == 'Welcome Picnic RSVP HERE'
+    assert oneshot_digest._clean_oneshot_title(
+        'Complete the getting-to-know-your-child survey sent home in '
+        "Isabelle's backpack after"
+    ) == (
+        'Complete the getting-to-know-your-child survey sent home in '
+        "Isabelle's backpack"
+    )
+    assert oneshot_digest._clean_oneshot_title(
+        'Wildwood Back-to-School Night'
+    ) == 'Wildwood Back-to-School Night'
 
 
 def test_shorten_oneshot_line_drops_a_dangling_and_under_the_limit():

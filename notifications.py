@@ -23,72 +23,30 @@ def _recipient() -> str:
 
 
 def send_draft_ready_email(blog_title: str, blog_page_url: str) -> None:
-    """Sent once when a new draft is generated and Status flips to Ready for Review."""
-    subject = f"New draft ready: \"{blog_title}\""
-    text_body = (
-        f"A new blog draft is ready for review.\n\n"
-        f"\"{blog_title}\"\n\n"
-        f"Open in Notion: {blog_page_url}\n"
-    )
-    html_body = _plain_html(text_body)
-    send_email(_recipient(), subject, html_body, text_body=text_body)
+    """Drafts land on the Blog board. No founder email (2026-08-28)."""
+    from founder_notify import note_quiet
+    note_quiet('blog_draft_ready', f'New draft ready: "{blog_title}"')
 
 
 def send_publish_reminder_email(blog_title: str, blog_page_url: str) -> None:
-    """Sent the morning of a post's Target publish date."""
-    subject = f"Heads up: \"{blog_title}\" goes live today"
-    text_body = (
-        f"This post is scheduled to publish today. "
-        f"Take a final look or push it live when you're ready.\n\n"
-        f"\"{blog_title}\"\n\n"
-        f"Open in Notion: {blog_page_url}\n"
-    )
-    html_body = _plain_html(text_body)
-    send_email(_recipient(), subject, html_body, text_body=text_body)
+    """Publish date lives on the board. No founder email (2026-08-28)."""
+    from founder_notify import note_quiet
+    note_quiet('blog_publish_reminder',
+               f'Heads up: "{blog_title}" goes live today')
 
 
 def send_this_weeks_post_email(pick) -> None:
-    """One post for this week. Alix should not have to open the databases."""
+    """The weekly pick is on the Blog board. No founder email (2026-08-28)."""
+    from founder_notify import note_quiet
     title = getattr(pick, "title", None) or "(untitled)"
-    why = getattr(pick, "why", "") or ""
-    url = getattr(pick, "page_url", "") or ""
     action = getattr(pick, "action", "") or ""
     if action == "publish":
-        do_next = (
-            "It's already approved. Open /admin, hit Publish on this row. "
-            "That's the whole job this week."
-        )
-        subject = f"Publish this week: \"{title}\""
+        subject = f'Publish this week: "{title}"'
     elif action == "none":
-        do_next = (
-            "Nothing timely to say this week that we do not already have live. "
-            "No hunting required — there is not a post this week."
-        )
         subject = "No blog post this week"
     else:
-        do_next = (
-            "Open the draft, skim it, flip Status to Approved if it sounds "
-            "like you. Then Publish on /admin, or leave it and I'll remind you. "
-            "The Instagram slides are in the same email if you want to post them too."
-        )
-        subject = f"This week's post: \"{title}\""
-    lines = [
-        "You do not need to go looking in Notion this week. This is the one.",
-        "",
-        why,
-        "",
-        do_next,
-    ]
-    if title and action != "none":
-        lines.extend(["", f"\"{title}\""])
-    if url:
-        lines.extend(["", f"Open in Notion: {url}"])
-    ig_block = _instagram_email_block(pick)
-    if ig_block:
-        lines.extend(["", *ig_block])
-    text_body = "\n".join(lines)
-    html_body = _plain_html(text_body)
-    send_email(_recipient(), subject, html_body, text_body=text_body)
+        subject = f'This week\'s post: "{title}"'
+    note_quiet('blog_weekly_pick', subject)
 
 
 def _instagram_email_block(pick) -> list:
@@ -114,6 +72,21 @@ def _instagram_email_block(pick) -> list:
     if caption:
         lines.extend(["", "Caption:", caption])
     return lines
+
+
+def send_post_live_email(blog_title: str, live_url: str) -> None:
+    """The board card already has the live link. No founder email (2026-08-28)."""
+    from founder_notify import note_quiet
+    note_quiet('blog_live', f'It\'s up: "{blog_title}"')
+
+
+def send_schedule_nudge_email(titles: list, board_url: str) -> None:
+    """Schedule column is the board. No founder email (2026-08-28)."""
+    if not titles:
+        return
+    from founder_notify import note_quiet
+    note_quiet('blog_schedule_nudge',
+               'Pick one to put on the site this week')
 
 
 def send_alert_email(subject: str, body: str, recipient: str = None) -> None:

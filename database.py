@@ -2219,6 +2219,25 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_user_id)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals(referred_user_id)")
 
+            # Named partner invite credits (Lindsay 2026-08-26). One row
+            # per (partner, new user) so a retried signup cannot give her
+            # two free months for the same person.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS partner_rewards (
+                    id TEXT PRIMARY KEY,
+                    partner_slug TEXT NOT NULL,
+                    referred_user_id TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    granted_at TIMESTAMP,
+                    grant_kind TEXT,
+                    grant_ref TEXT,
+                    UNIQUE (partner_slug, referred_user_id)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_partner_rewards_slug "
+                "ON partner_rewards(partner_slug)")
+
             # Child history timeline (permanent — not cleaned up)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS child_history (
@@ -4844,6 +4863,20 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email_ci(self, email: str) -> Optional[Dict]:
+        """Get a user by email, ignoring case. Empty input returns None."""
+        email = (email or '').strip().lower()
+        if not email:
+            return None
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM users WHERE lower(email) = ?", (email,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_user_by_phone(self, phone: str) -> Optional[Dict]:
         """Get a user by their verified E.164 phone (exact match). Feeds inbound
         SMS sender-matching: only a number stored on a users row can be a known
@@ -5453,6 +5486,12 @@ class Database:
                 cursor.execute(
                     "DELETE FROM referrals WHERE referrer_user_id = ? OR referred_user_id = ?",
                     (user_id, user_id)
+                )
+
+            if 'partner_rewards' in existing:
+                cursor.execute(
+                    "DELETE FROM partner_rewards WHERE referred_user_id = ?",
+                    (user_id,),
                 )
 
             # sms_pending_confirms has TWO user columns that can legitimately
@@ -10717,6 +10756,27 @@ class Database:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_active_recipients_by_email(self, email: str) -> List[Dict]:
+        """Active digest_recipients rows for this address (any household).
+
+        Used by the bare /unsubscribe rescue: a partner types the inbox
+        that gets the briefing, and we mail them a working per-row link.
+        Case-insensitive. Empty input returns [].
+        """
+        email = (email or '').strip().lower()
+        if not email:
+            return []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM digest_recipients "
+                "WHERE lower(email) = ? AND is_active = 1 "
+                "ORDER BY created_at DESC",
+                (email,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def get_recipient(self, recipient_id: str) -> Optional[Dict]:
         """Fetch ONE digest_recipients row by id, active or not.
 
@@ -14340,6 +14400,127 @@ class Database:
                 (referral_id,)
             )
 
+    def claim_partner_reward(self, partner_slug: str, referred_user_id: str) -> bool:
+        """Reserve the one credit slot for this partner + new user.
+
+        Returns True if this call won the insert (caller should grant).
+        Returns False if that pair already exists (retry / double fire).
+        """
+        reward_id = str(uuid.uuid4())
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT OR IGNORE INTO partner_rewards
+                   (id, partner_slug, referred_user_id)
+                   VALUES (?, ?, ?)""",
+                (reward_id, partner_slug, referred_user_id),
+            )
+            return cursor.rowcount == 1
+
+    def mark_partner_reward_granted(self, partner_slug: str, referred_user_id: str,
+                                    grant_kind: str, grant_ref: str) -> None:
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE partner_rewards
+                   SET granted_at = CURRENT_TIMESTAMP,
+                       grant_kind = ?, grant_ref = ?
+                   WHERE partner_slug = ? AND referred_user_id = ?""",
+                (grant_kind, grant_ref, partner_slug, referred_user_id),
+            )
+
+    def count_partner_rewards(self, partner_slug: str, granted_only: bool = False) -> int:
+        sql = "SELECT COUNT(*) FROM partner_rewards WHERE partner_slug = ?"
+        if granted_only:
+            sql += " AND granted_at IS NOT NULL"
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(sql, (partner_slug,))
+            return cursor.fetchone()[0]
+
+    def list_promo_price_exposure(self, promo_start: str, promo_cutoff: str,
+                                  limit: int = 500) -> list:
+        """Accounts promised a promo price whose checkout lands after it ends.
+
+        The exposed shape is narrow and specific: signed up inside the promo
+        window, still has NO Stripe subscription (so no coupon is attached and
+        nothing has locked their price), and a trial clock that runs past the
+        cutoff — which is when create_checkout_session finally asks about the
+        promo and finds it gone.
+
+        An account WITH a subscription is already priced and safe. A
+        grandfathered account pays nothing. Both are excluded here rather
+        than reported and explained away.
+        """
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT email, created_at, trial_ends_at, trial_card_arm,
+                          signup_cohort, is_active, stripe_customer_id
+                   FROM users
+                   WHERE COALESCE(grandfathered, 0) = 0
+                     AND (stripe_subscription_id IS NULL
+                          OR stripe_subscription_id = '')
+                     AND DATE(created_at) >= DATE(?)
+                     AND DATE(created_at) <= DATE(?)
+                     AND trial_ends_at IS NOT NULL
+                     AND DATE(trial_ends_at) > DATE(?)
+                   ORDER BY trial_ends_at ASC
+                   LIMIT ?""",
+                (promo_start, promo_cutoff, promo_cutoff, max(1, int(limit))),
+            )
+            out = []
+            for row in cursor.fetchall():
+                out.append({
+                    'email': row[0],
+                    'signed_up': row[1],
+                    'free_time_ends': row[2],
+                    'arm': row[3] or 'unassigned',
+                    'cohort': row[4] or '',
+                    'active': bool(row[5]),
+                    'started_checkout': bool(row[6]),
+                })
+            return out
+
+    def list_partner_signups(self, cohort: str, partner_slug: str = None,
+                             limit: int = 200) -> list:
+        """Who actually came through a partner's link.
+
+        Keyed off users.signup_cohort, not partner_rewards: the cohort is
+        stamped on the row at account creation, so it still answers "who
+        came from her" for a signup whose credit failed or was skipped.
+        """
+        if not cohort:
+            return []
+        slug = partner_slug or ''
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT u.email, u.created_at, u.trial_ends_at,
+                          u.stripe_customer_id, u.stripe_subscription_id,
+                          u.is_active, r.granted_at, r.grant_kind
+                   FROM users u
+                   LEFT JOIN partner_rewards r
+                     ON r.referred_user_id = u.id AND r.partner_slug = ?
+                   WHERE LOWER(COALESCE(u.signup_cohort, '')) = LOWER(?)
+                   ORDER BY u.created_at DESC
+                   LIMIT ?""",
+                (slug, cohort, max(1, int(limit))),
+            )
+            out = []
+            for row in cursor.fetchall():
+                out.append({
+                    'email': row[0],
+                    'signed_up': row[1],
+                    'trial_ends': row[2],
+                    'reached_checkout': bool(row[3]),
+                    'is_paying': bool(row[4]),
+                    'active': bool(row[5]),
+                    'partner_credited': bool(row[6]),
+                    'credit_kind': row[7],
+                })
+            return out
+
     # ============ DIGEST JOBS (error tracking) ============
 
     def create_digest_job(self, user_id: str, trigger_source: str = 'manual',
@@ -14349,8 +14530,10 @@ class Database:
         retry_count + parent_job_id are set by the watchdog auto-retry
         path (expire_stale_digest_jobs) when re-spawning an orphaned
         job that was killed mid-flight by a deploy. retry_count caps
-        retry loops so a chronically failing job doesn't retry forever
-        (current cap: retry once, then mark failed + alert).
+        retry loops so a chronically failing job doesn't retry forever.
+        How many is digest_recovery.should_retry_orphan's answer, not a
+        constant here: one with DIGEST_RETRY_LADDER off, up to
+        DIGEST_MAX_ORPHAN_RETRIES with it on.
         """
         job_id = str(uuid.uuid4())
         with self._connection() as conn:
@@ -14491,10 +14674,21 @@ class Database:
                     )
                     continue
 
-                # Step 2: Auto-retry once. retry_count == 0 means this is
-                # the original orphan. Mark failed (with a non-alerting
-                # message), schedule retry.
-                if retry_count == 0:
+                # Step 2: Respawn. retry_count == 0 is the original
+                # orphan and always retries. A row that already carries a
+                # retry used to be given up on here — which is how the
+                # founder lost her 2026-08-26 letter: the deploy at 11:31
+                # killed the retry the watchdog had spawned two minutes
+                # earlier, and nothing after that watched a 'failed' row.
+                # DIGEST_RETRY_LADDER (default OFF) lets an interrupted
+                # retry be retried again, capped. OFF = the old
+                # give-up-after-one behaviour, byte for byte.
+                try:
+                    import digest_recovery as _dr
+                    _retry_again = _dr.should_retry_orphan(retry_count)
+                except Exception:                 # noqa: BLE001 — fail-safe
+                    _retry_again = (retry_count == 0)
+                if _retry_again:
                     cursor.execute(
                         "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
                         (
@@ -14515,9 +14709,19 @@ class Database:
                     )
                     continue
 
-                # Step 3: Give up + alert. retry_count >= 1 means this
-                # is a second-time stuck job — the retry itself didn't
-                # finish. Probably a real bug, not a deploy interruption.
+                # Step 3: Give up + alert. Every retry this job was
+                # allowed has now also got stuck. Probably a real bug,
+                # not a deploy interruption. The per-failure alert below
+                # is muted by ONESHOT_FAILCLOSED_ALERTS (it storms — see
+                # jenna.p.wood 2026-08-24); the family-level "got no
+                # briefing today" mail that is NOT muted lives in
+                # digest_recovery._alert_exhausted.
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
+                )
                 cursor.execute(
                     "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
                     (
@@ -20219,6 +20423,86 @@ class Database:
             return out
         except Exception as e:                       # noqa: BLE001 — fail-soft
             print(f"[qa-repair] repairs read skipped: {e}")
+            return {}
+
+    # -- Coverage acknowledgements (2026-08-26) --
+    # The camp/activity coverage check reads EXTRACTED rows, so when a parent
+    # types an activity we will never see mail for ("tennis", "Kappa Delta"),
+    # the finding is true forever and repeats every morning. Eight of them ran
+    # 9-15 days. An acknowledgement is the missing answer: someone looked in
+    # the inbox, there was nothing there, and the question is settled for a
+    # season. It never touches children.camp — the kid really does the thing.
+    # Lives in digest_quality_events (kind='coverage_ack'); no new table.
+
+    COVERAGE_ACK_TTL_DAYS = 120
+
+    def record_coverage_ack(self, user_email: str, kid_name: str,
+                            activity: str, reason: str = None,
+                            days_checked: int = None) -> bool:
+        """Stamp "we looked in the inbox and there is nothing about this".
+        Fail-soft: an append-only note must never block the sweep."""
+        try:
+            from digest_qa_checks import coverage_ack_key
+            key = coverage_ack_key(user_email, kid_name, activity)
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] key build skipped: {e}")
+            return False
+        if not key:
+            return False
+        try:
+            import json as _json
+            detail = _json.dumps({
+                'key': key,
+                'kid': (kid_name or '')[:120],
+                'activity': (activity or '')[:200],
+                'reason': (reason or '')[:300],
+                'days_checked': int(days_checked or 0),
+            }, default=str, separators=(',', ':'))[:2000]
+            with self._connection() as conn:
+                conn.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_email, kind, detail, severity) "
+                    "VALUES (?, 'coverage_ack', ?, 'info')",
+                    (user_email, detail))
+                conn.commit()
+            return True
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] record skipped: {e}")
+            return False
+
+    def get_coverage_acks(self, lookback_days: int = None) -> Dict:
+        """{coverage_ack_key: {'acked_on','reason'}} inside the TTL.
+
+        A TTL, not forever: a family that signs up for a real provider next
+        season must be able to trip the alert again, so an unanswered question
+        comes back rather than being permanently silenced. Read-only;
+        fail-soft to {}."""
+        days = int(lookback_days or self.COVERAGE_ACK_TTL_DAYS)
+        try:
+            import json as _json
+            with self._connection() as conn:
+                rows = conn.execute(
+                    "SELECT detail, date(created_at) AS d "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'coverage_ack' "
+                    "AND created_at >= datetime('now', ?)",
+                    (f'-{days} days',)).fetchall()
+            out = {}
+            for detail, d in rows:
+                try:
+                    payload = _json.loads(detail or '') or {}
+                except (ValueError, TypeError):
+                    continue
+                key = (payload.get('key') or '').strip()
+                if not key:
+                    continue
+                prev = out.get(key)
+                if prev and str(prev.get('acked_on') or '') >= str(d or ''):
+                    continue
+                out[key] = {'acked_on': d, 'reason': payload.get('reason') or ''}
+            return out
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] read skipped: {e}")
             return {}
 
     def finding_fix_signals_since(self, lookback_days: int = 45) -> List[Dict]:

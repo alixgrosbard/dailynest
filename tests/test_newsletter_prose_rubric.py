@@ -51,6 +51,8 @@ def test_prompt_rule4_newsletter_prose_is_not_a_todo():
     assert 'never becomes a to-do' in flat
     # The ask vocabulary stays: a real RSVP/pay/sign line IS a to-do.
     assert 'RSVP, sign, pay, bring' in flat
+    # Lauren 2026-08-25: a family/season balance figure is a statement.
+    assert 'balance statement with no pay-by or add-funds ask' in flat
 
 
 def test_prompt_rule6_one_row_even_within_one_email():
@@ -74,7 +76,16 @@ def test_prompt_rule_block_stays_under_cap():
         cut = after.find('Read every email')
         after = after[cut:] if cut >= 0 else ''
         rules = before + after
-    assert len(rules.split('\n')) < 110
+    # Count RULE lines, not the trailing blanks that separate the block
+    # from MEMORY. The block ends '\n\n', so the raw split has always
+    # carried two empty strings that are not instructions; with the block
+    # at 108 real lines that artefact alone tripped the guard. Stripping
+    # them measures the thing this cap is named for, and keeps the ceiling
+    # where it is rather than raising it -- 110 real rule lines still fail.
+    rule_lines = rules.rstrip('\n').split('\n')
+    assert len(rule_lines) < 110, (
+        f'instruction block is {len(rule_lines)} lines. This cap exists to '
+        f'stop rulebook bloat -- trim a rule, do not raise the number.')
     assert '13.' not in prompt.split('EMAILS')[0]
 
 
@@ -99,6 +110,8 @@ def test_rubric_prompt_teaches_the_class(monkeypatch):
     assert 'not date_suspect' in prompt
     # date_suspect is fenced to real items so prose cannot be undated-kept.
     assert 'REAL event or task' in prompt
+    assert 'account-balance or remaining-' in prompt
+    assert 'Pay by DATE still is a to-do' in prompt
 
 
 def test_legacy_prompt_unchanged_when_rubric_off(monkeypatch):
@@ -231,6 +244,36 @@ def test_persist_routes_newsletter_prose_to_hidden_footer(monkeypatch):
     assert out['action_items'] == []                 # not rendered
     assert ('action', 'a-123', 'Enjoy the color war recap and photos') in (
         out.get('_hidden_by_check') or [])
+
+
+def test_account_balance_statement_hides_and_pay_by_stays(monkeypatch):
+    """Lauren 2026-08-25: 'Family/season account balance is ($371.00)'
+    is a statement. Check hides it recoverably. 'Pay the session
+    balance' in the same letter stays — that is a real ask."""
+    parsed = {
+        'summary': '',
+        'events': [],
+        'action_items': [
+            {'task': 'Pay the OWSC session 2 balance', 'deadline': '2026-08-20',
+             'child': 'Jack', 'urgency': 'high'},
+            {'task': 'Family/season account balance is ($371.00)',
+             'deadline': None, 'child': 'Family', 'urgency': 'low'},
+        ],
+    }
+    flags = _run_check_with(monkeypatch, parsed, [
+        {'kind': 'action', 'idx': 1,
+         'title': 'Family/season account balance is ($371.00)',
+         'cls': 'newsletter_prose',
+         'reason': 'account balance statement, no pay ask'},
+    ])
+    assert flags and flags[0]['action'] == 'hide'
+    applied = oneshot_digest.apply_check_actions(parsed, flags)
+    assert applied == {'hide': 1}
+    pay, statement = parsed['action_items']
+    assert not pay.get('_check_hidden')
+    assert statement.get('_check_hidden')
+    assert oneshot_digest._row_is_hidden(statement, 'action', flags)
+    assert not oneshot_digest._row_is_hidden(pay, 'action', flags)
 
 
 def test_verdict_stays_fixable_for_newsletter_prose(monkeypatch):

@@ -165,6 +165,12 @@ def camp_label_from_sender(sender: Optional[str]) -> Optional[str]:
     disp = re.split(r'<', sender or '', 1)[0].strip().strip('"').strip()
     if not disp or 'camp' not in disp.lower():
         return None
+    try:
+        from camp_detection import display_name_is_person_role
+        if display_name_is_person_role(disp):
+            return None
+    except Exception:
+        pass
     disp = re.split(r'\s+via\s+', disp, 1)[0].strip()
     label = _TRAILING_CAMP_RE.sub('', disp).strip()
     return label or disp

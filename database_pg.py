@@ -208,6 +208,19 @@ class PostgresDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email_ci(self, email: str) -> Optional[Dict]:
+        """Get a user by email, ignoring case. SQLite parity."""
+        email = (email or '').strip().lower()
+        if not email:
+            return None
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM users WHERE lower(email) = %s", (email,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_user_by_phone(self, phone: str) -> Optional[Dict]:
         phone = (phone or '').strip()
         if not phone:
@@ -3140,8 +3153,18 @@ class PostgresDatabase:
                     )
                     continue
 
-                # Step 2: auto-retry once.
-                if retry_count == 0:
+                # Step 2: respawn. Same predicate the SQLite backend
+                # asks (digest_recovery.should_retry_orphan), imported by
+                # name rather than re-implemented, so the two backends
+                # cannot drift on how many second chances a killed letter
+                # gets. Gated by DIGEST_RETRY_LADDER, default OFF =
+                # give up after one, exactly as before.
+                try:
+                    import digest_recovery as _dr
+                    _retry_again = _dr.should_retry_orphan(retry_count)
+                except Exception:                 # noqa: BLE001 — fail-safe
+                    _retry_again = (retry_count == 0)
+                if _retry_again:
                     cursor.execute(
                         "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
                         (
@@ -3162,7 +3185,16 @@ class PostgresDatabase:
                     )
                     continue
 
-                # Step 3: give up + alert.
+                # Step 3: give up + alert. The per-failure alert below is
+                # muted by ONESHOT_FAILCLOSED_ALERTS; the family-level
+                # "got no briefing today" mail lives in
+                # digest_recovery._alert_exhausted and is not muted.
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
+                )
                 cursor.execute(
                     "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
                     (
@@ -5036,6 +5068,22 @@ class PostgresDatabase:
         except Exception as e:
             print(f"[OnDeck] ensure_recipient_parent on add_recipient failed: {e}")
         return recipient_id
+
+    def get_active_recipients_by_email(self, email: str) -> List[Dict]:
+        """Active digest_recipients rows for this address (any household).
+        SQLite parity: database.py:get_active_recipients_by_email."""
+        email = (email or '').strip().lower()
+        if not email:
+            return []
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM digest_recipients "
+                "WHERE lower(email) = %s AND is_active = 1 "
+                "ORDER BY created_at DESC",
+                (email,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def get_user_recipients(self, user_id: str) -> List[Dict]:
         """Get all active digest recipients for a user."""
@@ -7115,6 +7163,76 @@ class PostgresDatabase:
             return out
         except Exception as e:
             print(f"[finding-fingerprint] history read skipped: {e}")
+            return {}
+
+    # -- Coverage acknowledgements (2026-08-26) --
+
+    COVERAGE_ACK_TTL_DAYS = 120
+
+    def record_coverage_ack(self, user_email: str, kid_name: str,
+                            activity: str, reason: str = None,
+                            days_checked: int = None) -> bool:
+        """Stamp "we looked in the inbox and there is nothing about this".
+        Fail-soft. SQLite twin: database.Database.record_coverage_ack."""
+        try:
+            from digest_qa_checks import coverage_ack_key
+            key = coverage_ack_key(user_email, kid_name, activity)
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] key build skipped: {e}")
+            return False
+        if not key:
+            return False
+        try:
+            detail = json.dumps({
+                'key': key,
+                'kid': (kid_name or '')[:120],
+                'activity': (activity or '')[:200],
+                'reason': (reason or '')[:300],
+                'days_checked': int(days_checked or 0),
+            }, default=str, separators=(',', ':'))[:2000]
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "INSERT INTO digest_quality_events "
+                    "(user_email, kind, detail, severity) "
+                    "VALUES (%s, 'coverage_ack', %s, 'info')",
+                    (user_email, detail))
+            return True
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] record skipped: {e}")
+            return False
+
+    def get_coverage_acks(self, lookback_days: int = None) -> Dict:
+        """{coverage_ack_key: {'acked_on','reason'}} inside the TTL.
+        Read-only; fail-soft to {}."""
+        days = int(lookback_days or self.COVERAGE_ACK_TTL_DAYS)
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT detail, created_at::date AS d "
+                    "FROM digest_quality_events "
+                    "WHERE kind = 'coverage_ack' "
+                    "AND created_at >= (NOW() AT TIME ZONE 'UTC') + %s::interval",
+                    (f'-{days} days',))
+                rows = cursor.fetchall()
+            out = {}
+            for detail, d in rows:
+                try:
+                    payload = json.loads(detail or '') or {}
+                except (ValueError, TypeError):
+                    continue
+                key = (payload.get('key') or '').strip()
+                if not key:
+                    continue
+                prev = out.get(key)
+                if prev and str(prev.get('acked_on') or '') >= str(d or ''):
+                    continue
+                out[key] = {'acked_on': str(d) if d else '',
+                            'reason': payload.get('reason') or ''}
+            return out
+        except Exception as e:                       # noqa: BLE001 — fail-soft
+            print(f"[coverage-ack] read skipped: {e}")
             return {}
 
     def finding_fix_signals_since(self, lookback_days: int = 45) -> List[Dict]:

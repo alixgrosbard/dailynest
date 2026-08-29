@@ -890,7 +890,10 @@ def _fd_find_by_line(parsed_data, line):
 _CALM_LEDE_RE = re.compile(
     r"quiet one|lighter day|nothing pressing|enjoy the downtime|"
     r"day'?s clear|nothing else pressing|\brelax\b|"
-    r"enjoy (the )?(rest|weekend|downtime)",
+    r"enjoy (the )?(rest|weekend|downtime|quiet)|"
+    r"no major items|"
+    r"no school emails found|"
+    r"no action items or events found",
     re.I)
 _MONEY_ITEM_RE = re.compile(
     r'\$\s*\d|cancellation fee|\bno refunds\b|balance due|'
@@ -977,10 +980,11 @@ def strip_calm_lede(parsed_data, force=False):
 
 def lede_contradicts_urgent(digest_text, parsed_data, today=None, force=False):
     """True when the opening says the day is quiet AND a remaining
-    row is money or due today/tomorrow. The Betty floor: do not send
-    "enjoy the downtime" over a $100 cancel due today. Flag-gated
-    (AI_REVIEW_REPLACES_HOLD) unless force=True (2.0 janitor). Never
-    raises. Caller strips; a failed strip still sends."""
+    row exists. Money or due today/tomorrow still short-circuit, and
+    any leftover Coming Up / event / action row is enough (Cavanaugh
+    2026-08-25: canned "Enjoy the quiet" over tonight's open house).
+    Flag-gated (AI_REVIEW_REPLACES_HOLD) unless force=True (2.0
+    janitor). Never raises. Caller strips; a failed strip still sends."""
     if not force and not ai_review_replaces_hold_enabled():
         return False
     try:
@@ -999,10 +1003,12 @@ def lede_contradicts_urgent(digest_text, parsed_data, today=None, force=False):
             except Exception:
                 pass
         pd = parsed_data or {}
+        has_rows = False
         for key in ('events', 'coming_up', 'action_items', 'items_to_bring'):
             for it in (pd.get(key) or []):
                 if not isinstance(it, dict):
                     continue
+                has_rows = True
                 blob = ' '.join(str(it.get(k) or '') for k in (
                     'title', 'task', 'item', 'description'))
                 money = bool(_MONEY_ITEM_RE.search(blob))
@@ -1014,7 +1020,9 @@ def lede_contradicts_urgent(digest_text, parsed_data, today=None, force=False):
                         break
                 if money or due:
                     return True
-        return False
+        # A calm canned opener over any remaining row is still a lie
+        # (Cavanaugh 2026-08-25: "Enjoy the quiet" over tonight in Coming Up).
+        return has_rows
     except Exception:
         return False
 

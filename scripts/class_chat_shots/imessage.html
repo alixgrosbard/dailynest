@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390">
+<title>iMessage screenshot</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 390px; height: 448px; overflow: hidden; background: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  .status { height: 54px; padding: 14px 22px 0; display: flex; align-items: flex-start;
+            justify-content: space-between; color: #000; position: relative; }
+  .island { position: absolute; left: 50%; top: 11px; transform: translateX(-50%);
+            width: 118px; height: 34px; background: #000; border-radius: 20px; }
+  .time { font-size: 16px; font-weight: 600; letter-spacing: -0.3px; padding-top: 4px; }
+  .sys { display: flex; align-items: center; gap: 5px; padding-top: 6px; }
+  .bars { display: flex; align-items: flex-end; gap: 2px; height: 12px; }
+  .bars i { display: block; width: 3px; background: #000; border-radius: 1px; }
+  .bars i:nth-child(1) { height: 4px; } .bars i:nth-child(2) { height: 7px; }
+  .bars i:nth-child(3) { height: 10px; } .bars i:nth-child(4) { height: 12px; }
+  .wifi { width: 15px; height: 11px; border: 2px solid #000; border-bottom: 0;
+          border-radius: 14px 14px 0 0; }
+  .bat { width: 24px; height: 12px; border: 1.5px solid #000; border-radius: 3px; position: relative; }
+  .bat::after { content: ""; position: absolute; right: -3px; top: 3px; width: 2px; height: 5px;
+                background: #000; border-radius: 0 1px 1px 0; }
+  .bat b { display: block; margin: 1.5px; height: 7px; width: 64%; background: #000; border-radius: 1px; }
+  .hdr { display: flex; flex-direction: column; align-items: center; padding: 0 16px 10px;
+         border-bottom: 0.5px solid #C6C6C8; position: relative; }
+  .back { position: absolute; left: 12px; top: 10px; color: #007AFF; font-size: 32px;
+          font-weight: 300; line-height: 1; }
+  .ava { width: 50px; height: 50px; border-radius: 50%; background: #C7C7CC; color: #fff;
+         font-size: 20px; font-weight: 600; display: flex; align-items: center; justify-content: center; }
+  .name { font-size: 14px; font-weight: 600; margin-top: 4px; }
+  .sub { font-size: 11px; color: #8E8E93; margin-top: 1px; }
+  .thread { height: 240px; padding: 12px 12px 6px; display: flex; flex-direction: column; gap: 4px; }
+  .stamp { text-align: center; font-size: 12px; color: #8E8E93; font-weight: 600; margin-bottom: 8px; }
+  .bub { max-width: 78%; padding: 9px 14px; font-size: 17px; line-height: 1.28; }
+  .in { align-self: flex-start; background: #E9E9EB; color: #000;
+        border-radius: 18px 18px 18px 5px; }
+  .out { align-self: flex-end; background: #007AFF; color: #fff;
+         border-radius: 18px 18px 5px 18px; }
+  .read { align-self: flex-end; font-size: 11px; color: #8E8E93; font-weight: 500; margin: 2px 6px 0; }
+  .compose { padding: 6px 12px 16px; display: flex; align-items: center; gap: 8px; }
+  .cam { width: 28px; height: 22px; border: 2px solid #8E8E93; border-radius: 6px; position: relative; }
+  .cam::after { content: ""; position: absolute; left: 6px; top: 4px; width: 10px; height: 10px;
+                border: 2px solid #8E8E93; border-radius: 50%; }
+  .fld { flex: 1; height: 36px; line-height: 36px; padding: 0 16px; background: #F2F2F7;
+         border-radius: 18px; font-size: 16px; color: #8E8E93; }
+  .home { width: 134px; height: 5px; background: #000; border-radius: 3px; margin: 0 auto;
+          position: relative; top: -14px; opacity: .45; }
+</style>
+</head>
+<body>
+  <div class="status">
+    <div class="island"></div>
+    <span class="time">4:12</span>
+    <span class="sys" aria-hidden="true">
+      <span class="bars"><i></i><i></i><i></i><i></i></span>
+      <span class="wifi"></span>
+      <span class="bat"><b></b></span>
+    </span>
+  </div>
+  <div class="hdr">
+    <span class="back">‹</span>
+    <span class="ava">J</span>
+    <span class="name">Jessica</span>
+    <span class="sub">iMessage</span>
+  </div>
+  <div class="thread">
+    <div class="stamp">Today 4:12 PM</div>
+    <div class="bub in">Are you doing Thursday pickup?</div>
+    <div class="bub in">Library books are due Friday. I always forget this one.</div>
+    <div class="bub out">thanks!</div>
+    <div class="read">Delivered</div>
+  </div>
+  <div class="compose">
+    <span class="cam" aria-hidden="true"></span>
+    <span class="fld">iMessage</span>
+  </div>
+  <div class="home"></div>
+</body>
+</html>

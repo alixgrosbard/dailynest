@@ -42,8 +42,10 @@ FINDINGS = [
 
 @pytest.fixture
 def grok_mode(monkeypatch):
-    """Acting check off, the Grok situation."""
+    """Acting check off, the Grok situation. Pin the kid-week editor
+    off so these tests stay about report-only, not the default editor."""
     monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    monkeypatch.setenv('ONESHOT_KID_WEEK_EDITOR', '0')
 
 
 def test_flag_default_off(monkeypatch):

@@ -18,6 +18,7 @@ from googleapiclient.discovery import build
 from database import Database
 from token_manager import TokenManager
 import referral_codes
+import partner_deals
 
 
 # OAuth scopes
@@ -590,7 +591,10 @@ def handle_oauth_callback(callback_args: dict) -> dict:
     else:
         print("[Auth] Creating new user...")
         # Cohort tagging (Mother's Day campaign + future): pass through
-        # whatever the landing page stashed in session.
+        # whatever the landing page stashed in session. A named partner
+        # cookie (/r/lindsay) can refill the session if they bounced
+        # through Google and lost it.
+        partner_deals.restore_into_session(session, request)
         cohort = session.get('signup_cohort')
         # Acquisition attribution captured at landing-page time by
         # _capture_attribution. Persist on the new user record so the
@@ -629,6 +633,10 @@ def handle_oauth_callback(callback_args: dict) -> dict:
         trial_end = datetime.now() + _td(days=trial_days)
         db.update_user_billing(user_id, trial_ends_at=trial_end.isoformat())
         print(f"[Auth] Set trial end date ({trial_days} days)")
+        try:
+            partner_deals.on_new_user(db, user_id, email, cohort=cohort)
+        except Exception as _pe:
+            print(f"[Auth] partner credit failed (non-fatal): {_pe}")
 
         # Demo-funnel conversion attribution: if this email came in
         # via the /mothers-day demo flow, link the user back to the

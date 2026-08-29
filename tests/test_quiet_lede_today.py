@@ -15,6 +15,8 @@ from digest_sender import (
     DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
     DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW,
     _lede_claims_quiet,
+    _lede_is_canned_count,
+    _lede_or_summary_claims_quiet,
     _lists_have_today_items,
 )
 
@@ -60,6 +62,15 @@ BETTY_CANCEL = {
 }
 
 
+CAVANAUGH_LEDE = (
+    "No major items found in recent emails. Enjoy the quiet!"
+)
+OPEN_HOUSE = {
+    'title': 'Fall Open House at Forestwood Middle School',
+    'date': '2026-08-25',
+}
+
+
 def test_lede_claims_quiet_catches_betty_and_founder_phrases():
     assert _lede_claims_quiet(BETTY_LEDE)
     assert _lede_claims_quiet('Nothing on your plate today. Relax.')
@@ -68,6 +79,14 @@ def test_lede_claims_quiet_catches_betty_and_founder_phrases():
     assert _lede_claims_quiet('Enjoy the quiet.')
     assert not _lede_claims_quiet('Cancel the KSD spot before the fee hits.')
     assert not _lede_claims_quiet('Picture day is Friday. Pack the uniform.')
+
+
+def test_lede_claims_quiet_catches_canned_empty_fallback():
+    assert _lede_claims_quiet(CAVANAUGH_LEDE)
+    assert _lede_claims_quiet('No major items found in recent emails.')
+    assert _lede_claims_quiet('No school emails found. Enjoy the quiet!')
+    assert _lede_or_summary_claims_quiet(
+        'No major items found in recent emails.', CAVANAUGH_LEDE)
 
 
 def test_lists_have_today_items_actions_and_events():
@@ -79,6 +98,52 @@ def test_lists_have_today_items_actions_and_events():
     assert not _lists_have_today_items(
         actions=[{'task': 'Pay camp', 'deadline': '2026-08-16'}],
         today_str='2026-08-15')
+
+
+def test_lists_have_today_items_coming_up_tonight():
+    assert _lists_have_today_items(
+        coming_up=[OPEN_HOUSE], today_str='2026-08-25')
+    assert not _lists_have_today_items(
+        coming_up=[OPEN_HOUSE], today_str='2026-08-24')
+
+
+def test_lists_have_today_items_survives_malformed_rows():
+    """A row that is not a dict must be SKIPPED, never raised on.
+
+    This veto runs inside the narrative renderer. An AttributeError here
+    does not just lose the veto -- it takes the whole morning send down for
+    that household. The guards exist; this pins them, because nothing else
+    in the suite would notice if they were refactored away.
+    """
+    for kwargs in (
+            {'actions': [42]},
+            {'this_week': ['junk']},
+            {'coming_up': [None]},
+            {'schedule_changes': [42]},
+            {'parsed_data': {'action_items': [42]}},
+            {'parsed_data': {'events': [None]}},
+            {'parsed_data': {'coming_up': ['junk']}},
+            {'parsed_data': {'schedule_changes': [42]}},
+            {'parsed_data': 'not-a-dict'},
+    ):
+        assert _lists_have_today_items(today_str='2026-08-15', **kwargs) \
+            is False, kwargs
+
+
+def test_a_readable_today_row_beside_junk_still_vetoes():
+    """Skipping garbage must not skip the real row sitting next to it."""
+    assert _lists_have_today_items(
+        actions=[42, BETTY_CANCEL], today_str='2026-08-15')
+    assert _lists_have_today_items(
+        parsed_data={'events': ['junk', {'title': 'Soccer',
+                                         'date': '2026-08-15'}]},
+        today_str='2026-08-15')
+
+
+def test_malformed_row_does_not_crash_the_narrative_render():
+    """The end-to-end shape: one bad row, the letter still gets written."""
+    out = _narr(_sender(), BETTY_LEDE, actions=[42, BETTY_CANCEL])
+    assert isinstance(out, str)
 
 
 def test_betty_quiet_lede_cut_over_today_action():
@@ -145,3 +210,90 @@ def test_non_quiet_summary_over_today_items_kept():
         actions=[BETTY_CANCEL])
     assert 'ksd' in text.lower()
     assert 'fee' in text.lower()
+
+
+def test_canned_quiet_lede_cut_over_coming_up_tonight():
+    """Cavanaugh 2026-08-25: parser-empty canned opener over tonight's
+    open house sitting in Coming Up. The form stays; the lie comes off."""
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(s, CAVANAUGH_LEDE, coming_up=[OPEN_HOUSE])
+    low = text.lower()
+    assert 'quiet' not in low
+    assert 'no major items' not in low
+
+
+def test_canned_quiet_first_sentence_cut_over_coming_up_pile():
+    """First-sentence split used to drop 'Enjoy the quiet' and miss."""
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(
+        s, CAVANAUGH_LEDE,
+        coming_up=[{'title': 'Soccer tryouts', 'date': '2026-09-10'}])
+    low = text.lower()
+    assert 'quiet' not in low
+    assert 'no major items' not in low
+
+
+def test_empty_summary_over_tonight_coming_up_does_not_say_quiet_morning():
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(s, '', coming_up=[OPEN_HOUSE])
+    low = text.lower()
+    assert 'quiet' not in low
+    assert 'all clear' not in low
+
+
+def test_oneshot_strips_canned_quiet_over_tonight_coming_up():
+    import oneshot_digest as od
+    parsed = {
+        'summary': CAVANAUGH_LEDE,
+        'events': [], 'action_items': [], 'items_to_bring': [],
+        'coming_up': [OPEN_HOUSE],
+    }
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-25') is True
+    low = (parsed.get('summary') or '').lower()
+    assert 'quiet' not in low
+    assert 'no major items' not in low
+
+
+def test_oneshot_keeps_canned_quiet_when_letter_is_empty():
+    import oneshot_digest as od
+    parsed = {
+        'summary': CAVANAUGH_LEDE,
+        'events': [], 'action_items': [], 'items_to_bring': [],
+        'coming_up': [],
+    }
+    assert od.maybe_strip_oneshot_lede(parsed, today_iso='2026-08-25') is False
+    assert 'quiet' in parsed['summary'].lower()
+
+
+AMY_LEDE = "Today's digest includes: 1 upcoming event(s)."
+
+
+def test_lede_is_canned_count_catches_parser_fallback():
+    assert _lede_is_canned_count(AMY_LEDE)
+    assert _lede_is_canned_count(
+        "Today's digest includes: 2 upcoming event(s).")
+    assert not _lede_is_canned_count(
+        'Lonestar ATX first practice is Monday.')
+
+
+def test_canned_count_lede_not_shipped_over_coming_up_pile():
+    """Amy Cherie 2026-08-25: robot count over a full letter."""
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    coming = [
+        {'title': 'Lonestar ATX: First practice', 'date': '2026-08-31'},
+        {'title': 'Dress code reminder', 'date': '2026-09-02'},
+        {'title': 'Camp enrollment Feb 2027', 'date': '2027-02-01'},
+    ]
+    text = _narr(s, AMY_LEDE, coming_up=coming)
+    low = text.lower()
+    assert "today's digest includes" not in low
+    assert 'event(s)' not in low
+
+
+def test_real_summary_over_coming_up_still_kept():
+    s = _sender(today=(2026, 8, 25, 8, 0))
+    text = _narr(
+        s, 'Lonestar ATX first practice is Monday.',
+        coming_up=[{'title': 'Lonestar ATX: First practice',
+                    'date': '2026-08-31'}])
+    assert 'lonestar' in text.lower()

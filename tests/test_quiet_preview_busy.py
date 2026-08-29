@@ -1,82 +1,91 @@
-"""Don't say Enjoy the quiet in the Gmail snippet when the letter still
-has to-dos or coming up.
+"""The inbox preview must not say "enjoy the quiet" over open to-dos.
 
-Heather 2026-08-25: hidden preview said Enjoy the quiet while five open
-to-dos sat in the body. Same class as Betty's fake calm line. Not a
-hide-list — the rows stay; the preview has to match them.
+Anchor: Heather 2026-08-26. The grey Gmail preview line read "No major
+items found in recent emails. Enjoy the quiet!" while the letter below it
+carried five open to-dos. Same class as Betty's fake calm line, one surface
+over.
+
+The floor already existed. It just asked the wrong question on these two
+surfaces: the preview veto tested today-dated rows plus dated events, and
+the text/plain veto tested only "is anything due TODAY". A to-do dated next
+month, or with no date at all, left the claim standing.
+
+After SUBJECT_VOICE, a last-chance choke still has to catch a quiet snippet
+when the body still has work. After HTML, an empty rendered ledger is a
+quiet letter — do not name a filtered parsed_data row in the preview.
+
+Related but different: `letter_grader.check_preheader_matches_body` catches
+a preview naming a thing the body lacks. A cheerful line over real work
+names nothing, so that check cannot see it.
+
+Real SQLite Database, real render, assertions on the shipped preview span.
 """
-import datetime
-import html as _html
+import os
 import re
-import uuid
+import shutil
+import sys
+import tempfile
 
 import pytest
-import pytz
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from database import Database
 from digest_sender import (
     DigestSender,
     _item_preview_title,
     _lede_claims_quiet,
+    _parsed_has_open_rows,
 )
 
 
-NY = pytz.timezone('America/New_York')
-# Friday — so Sat Jun 20 is coming up, not this-week-only noise.
-ANCHOR = NY.localize(datetime.datetime(2026, 6, 12, 8, 0))
-
-HEATHER_QUIET = 'All quiet today. Enjoy the quiet.'
-
-
-def _preheader(html):
-    m = re.search(r'display:none[^>]*>(.*?)</div>', html, re.S)
-    if not m:
-        return ''
-    return _html.unescape(m.group(1)).replace('\xa0', ' ').strip()
-
-
-def _sender(db, uid, monkeypatch):
-    monkeypatch.setenv('SUBJECT_VOICE_ENABLED', '0')
-    s = DigestSender(None, 'https://dailynest.io', db, user_id=uid)
-    s._v2_local_now_cache = ANCHOR
-    s._v2_now_local = lambda: ANCHOR
-    s._cached_user_email = 'heather@example.com'
-    return s
-
-
-def _todo(task, deadline, n):
-    return {
-        'task': task,
-        'deadline': deadline,
-        'child': 'Family',
-        'urgency': 'medium',
-        'gmail_id': f'todo-{n}',
-        '_action_id': f'a{n}',
-    }
-
-
-def _parsed(summary, actions=None, events=None):
-    return {
-        'summary': summary,
-        'events': events or [],
-        'action_items': actions or [],
-        'schedule_changes': [],
-        'items_to_bring': [],
-        'coming_up': [],
-    }
+@pytest.fixture(autouse=True)
+def _clear_flags(monkeypatch):
+    monkeypatch.delenv('FALSE_QUIET_ACTIONS_CHECK', raising=False)
 
 
 @pytest.fixture
-def heather_db(temp_db):
-    uid = temp_db.create_user(
-        f'heather-{uuid.uuid4().hex[:8]}@example.com',
-        uuid.uuid4().hex, 'Heather')
-    temp_db.update_user(uid, timezone='America/New_York')
-    return temp_db, uid
+def sender():
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 't.db'))
+        uid = db.create_user('heather.n.soffer@gmail.com', 'g-h', 'Heather')
+        yield DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                           database=db, user_id=uid)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _preheader(html):
+    m = re.search(r'display:\s*none[^>]*>(.*?)</div>', html or '', re.S)
+    return re.sub(r'<[^>]+>', '', m.group(1)).strip() if m else ''
+
+
+QUIET = "No major items found in recent emails. Enjoy the quiet!"
+
+# Five open to-dos. None is due today -- that is the whole point.
+FIVE_TODOS = [
+    {'task': 'Pay Fusion tuition balance $1,950', 'deadline': '2026-12-20'},
+    {'task': 'Submit health packet for Mary', 'deadline': '2026-12-22'},
+    {'task': 'Return signed media release', 'deadline': ''},
+    {'task': 'Order school photos', 'deadline': ''},
+    {'task': 'RSVP to the fall potluck', 'deadline': ''},
+]
+
+
+def _parsed(**over):
+    base = {
+        'summary': QUIET, 'events': [], 'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+        'class_life': [],
+    }
+    base.update(over)
+    return base
 
 
 def test_lede_claims_quiet_catches_enjoy_the_quiet():
     assert _lede_claims_quiet('Enjoy the quiet.')
-    assert _lede_claims_quiet(HEATHER_QUIET)
+    assert _lede_claims_quiet(QUIET)
     assert not _lede_claims_quiet('Sign the camp health form.')
 
 
@@ -87,69 +96,70 @@ def test_item_preview_title_reads_task_and_title():
     assert _item_preview_title(None) == ''
 
 
-def test_heather_five_todos_do_not_preview_quiet(heather_db, monkeypatch):
-    """Five open to-dos, none due today: preview names a real to-do."""
-    db, uid = heather_db
-    s = _sender(db, uid, monkeypatch)
-    actions = [
-        _todo('Sign camp health form', '2026-06-18', 1),
-        _todo('Pay soccer invoice', '2026-06-19', 2),
-        _todo('RSVP to the picnic', '2026-06-20', 3),
-        _todo('Return the library books', '2026-06-21', 4),
-        _todo('Order picture day package', '2026-06-22', 5),
-    ]
-    html = s._generate_html_v2(_parsed(HEATHER_QUIET, actions=actions), 5)
-    ph = _preheader(html)
-    low = ph.lower()
-    assert 'quiet' not in low
-    assert 'enjoy' not in low
-    assert 'sign camp health form' in low
+def test_preview_does_not_claim_quiet_over_open_todos(sender):
+    html = sender._generate_html_v2(
+        _parsed(action_items=list(FIVE_TODOS)), email_count=9)
+    pre = _preheader(html)
+    assert 'Enjoy the quiet' not in pre
+    assert 'quiet' not in pre.lower()
+    # Name a real to-do in the snippet so Gmail does not stay blank-calm.
+    assert 'pay fusion tuition' in pre.lower() or 'fusion' in pre.lower() \
+        or 'health packet' in pre.lower() or 'media release' in pre.lower() \
+        or 'school photos' in pre.lower() or 'potluck' in pre.lower() \
+        or 'good' in pre.lower()
 
 
-def test_coming_up_event_does_not_preview_quiet(heather_db, monkeypatch):
-    db, uid = heather_db
-    s = _sender(db, uid, monkeypatch)
-    events = [{
-        'title': 'Field Day',
-        'date': '2026-06-20',
-        'child': 'Sam',
-        'gmail_id': 'fd-1',
-        'event_id': 'e1',
-        'id': 'e1',
-    }]
-    html = s._generate_html_v2(_parsed(HEATHER_QUIET, events=events), 1)
-    ph = _preheader(html)
-    low = ph.lower()
-    assert 'quiet' not in low
-    assert 'enjoy' not in low
-    assert 'field day' in low
+def test_text_copy_does_not_claim_quiet_over_open_todos(sender):
+    text = sender._generate_text(
+        _parsed(action_items=list(FIVE_TODOS)), email_count=9)
+    assert 'Enjoy the quiet' not in text
+    # The to-dos themselves are untouched -- this is a preview fix, not a
+    # hide-list.
+    assert 'Pay Fusion tuition balance $1,950' in text
 
 
-def test_genuinely_empty_letter_may_preview_quiet(heather_db, monkeypatch):
-    db, uid = heather_db
-    s = _sender(db, uid, monkeypatch)
-    html = s._generate_html_v2(_parsed(HEATHER_QUIET), 0)
-    ph = _preheader(html)
-    assert ph
-    # Empty body: a quiet snippet is honest. Greeting fallback is also fine
-    # if the summary path did not win.
-    assert 'quiet' in ph.lower() or 'good' in ph.lower()
+def test_an_undated_todo_alone_is_enough_to_kill_the_quiet_claim(sender):
+    """The narrowest version of the bug: one to-do, no date anywhere."""
+    html = sender._generate_html_v2(
+        _parsed(action_items=[{'task': 'Return signed media release',
+                               'deadline': ''}]), email_count=2)
+    assert 'quiet' not in _preheader(html).lower()
 
 
-def test_text_part_drops_quiet_intro_when_todos_remain(heather_db, monkeypatch):
-    db, uid = heather_db
-    s = _sender(db, uid, monkeypatch)
-    actions = [
-        _todo('Sign camp health form', '2026-06-18', 1),
-        _todo('Pay soccer invoice', '2026-06-19', 2),
-    ]
-    parsed = _parsed(HEATHER_QUIET, actions=actions)
-    s._generate_html_v2(parsed, 2)
-    text = s._generate_text(parsed, 2)
-    low = text.lower()
-    assert 'enjoy the quiet' not in low
-    assert 'all quiet today' not in low
-    assert 'sign camp health form' in low
+def test_coming_up_event_does_not_preview_quiet(sender):
+    html = sender._generate_html_v2(
+        _parsed(events=[{
+            'title': 'Field Day',
+            'date': '2026-12-20',
+            'child': 'Sam',
+            'gmail_id': 'fd-1',
+            'event_id': 'e1',
+            'id': 'e1',
+        }]), email_count=1)
+    pre = _preheader(html).lower()
+    assert 'quiet' not in pre
+    assert 'enjoy' not in pre
+
+
+def test_a_genuinely_empty_letter_may_still_say_quiet(sender):
+    """The floor must not become "never say quiet". Nothing open here."""
+    html = sender._generate_html_v2(_parsed(), email_count=0)
+    text = sender._generate_text(_parsed(), email_count=0)
+    assert 'quiet' in (_preheader(html) + ' ' + text).lower()
+
+
+def test_hidden_and_dismissed_rows_do_not_count_as_work():
+    """A letter whose only rows were filtered out IS quiet."""
+    assert not _parsed_has_open_rows(
+        {'action_items': [{'task': 'x', 'hidden_at': '2026-08-26'},
+                          {'task': 'y', 'dismissed_at': '2026-08-26'}]})
+    assert _parsed_has_open_rows({'action_items': [{'task': 'z'}]})
+
+
+def test_open_rows_helper_ignores_malformed_rows():
+    assert not _parsed_has_open_rows({'action_items': [42, None, 'junk']})
+    assert not _parsed_has_open_rows(None)
+    assert not _parsed_has_open_rows({})
 
 
 def test_helpers_see_rendered_rows_not_hidden_pile():

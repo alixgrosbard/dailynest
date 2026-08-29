@@ -2,6 +2,14 @@
 
 Read this first. Then skim `CLAUDE.md` for product context.
 
+## How to talk (always)
+
+Succinct. ELI5. Conclusion only. Minimal back and forth. Every Cursor chat, every reply.
+
+Lead with the answer. Then only what changes what she should do. Never a play-by-play of tools or files. Do the thing — do not ask her to confirm a plan. Only ask if guessing would spend money, email a parent, or name the wrong kid.
+
+Standing rule: `.cursor/rules/voice.mdc`. Keep this line in sync with `CLAUDE.md`.
+
 ## Must-do (do not skip)
 
 1. **New work starts as a Cursor Tasks card.** Before you write code, open or create a card in the **Cursor Tasks** Notion board (`collection://3bd4f2f9-9ec5-805c-8f8f-000b583153ee`). Name it in words Alix would say. Put a short plan on the card. Set Lane. If you are already building, Column `In progress`. If she has not asked you to start yet, leave it on **Waiting on you**. Put the PR link on the card when one exists. Update the card as you go (column, Please do, Where it is, Link).
@@ -12,6 +20,8 @@ Read this first. Then skim `CLAUDE.md` for product context.
 
 4. **Update the Roadmap too** if this was a named to-do. Tick Done only when the work is actually finished.
 
+5. **Grade the letter she actually got.** That is the **HTML** Resend sent (what Gmail shows). Never the plain-text twin in the same payload, never a stored snapshot, never a local preview. If you cannot pull Resend HTML, say so — do not grade the text dump and call it the letter. Standing rule: `.cursor/rules/grade-shipped-letters.mdc`. Keep this line in sync with `CLAUDE.md`.
+
 Hand the writes to the **board-writer** subagent (`.cursor/agents/board-writer.md`). It writes the row when the thing happens. It does not email a list.
 
 ## How Alix starts work
@@ -20,9 +30,20 @@ She stays on the **Board** tab and drags a card to **Build please**, **Test plea
 
 ## What does not need a Production Log row
 
+**The Production Log is what we COMPLETED, not a findings list** (founder,
+2026-08-28). Before writing a row, ask: is there anything left to do? If
+yes, it is a Roadmap row and a Cursor Tasks card — not a Production Log
+row.
+
 - Docs-only / rename-only / whitespace
 - Memory files
 - A feature-branch draft that has **not** merged and is **not** live
+- **A bug you found and did not fix.** Roadmap, with a priority.
+- **A plan, or a PR that only contains a plan.** Cursor Tasks while it is
+  in flight, Roadmap for the intent.
+
+A finding with NO work left — how the system actually behaves, or an
+incident that is over — does belong in the Production Log.
 
 The moment it merges to `main` or is deployed, the row is required.
 

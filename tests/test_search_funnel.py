@@ -147,7 +147,7 @@ class TestPricingPage:
         resp = client.get('/pricing')
         assert resp.status_code == 200
         html = _body(resp)
-        assert 'Start your 30-day free trial' in html
+        assert 'Start my 30-day free trial' in html
         assert CARD_LINE in html
 
     def test_pricing_matches_the_homepage_offer(self, client):
@@ -206,7 +206,7 @@ class TestAdsConversionsStayOnSuccess:
 
 class TestAdLandings:
     """Calendar shoppers and 'kids schedule' clicks need their own pages.
-    Homepage scent is 'every school email, one daily summary.'"""
+    Homepage scent is 'all the kid chaos. one daily summary.'"""
 
     def test_family_calendar_leads_with_shared_calendar_not_skylight(self, client):
         html = _body(client.get('/family-calendar', headers={'User-Agent': CHROME}))
@@ -273,7 +273,54 @@ class TestAdLandings:
         assert 'super important' in html
         assert 'one short email' in html.lower()
         assert 'Library books are due Friday. I always forget this one.' in html
-        assert "Screenshotting this so I don't lose it" in html
+        assert 'Screenshotting' not in html
+        assert 'class="dnx-shot"' in html
+        assert 'shot-whatsapp.png' in html
+        assert 'shot-imessage.png' in html
+        assert 'shot-flyer.png' in html
+        assert 'dnx-ph--send' in html
+        # DailyNest reply type: SF on Apple, self-hosted Inter everywhere else.
+        # Nunito (the site font) in the bubble is the rounded fake tell.
+        assert 'Inter-latin.woff2' in html
+        assert 'font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, Inter' in html
+        assert 'dnx-wa' in html
+        assert 'dnx-im' in html
+        assert 'dnx-im-out' in html
+        assert 'dnx-photo' in html
+        assert 'Are you doing Thursday pickup?' in html
+        assert 'dnx-flyer-tape' not in html
+        assert 'Fall Soccer League Schedule' in html
+        assert 'Riverside Park, Field 3' in html
+        assert 'Prospect Park, Parade Ground 4' in html
+        assert 'Van Cortlandt Park, Field 7' in html
+        assert 'Central Park, North Meadow 2' in html
+        assert 'Inwood Hill Park, Field A' in html
+        # Outer thread is DailyNest. Nested card is the screenshot she sent.
+        import sms_inbound
+        empty = {'events': [], 'action_items': [], 'schedule_changes': [],
+                 'items_to_bring': []}
+        pic = sms_inbound._added_reply(
+            dict(empty, action_items=[{
+                'task': 'Picture day forms due', 'deadline': '2026-08-27'}]),
+            'America/New_York')
+        lib = sms_inbound._added_reply(
+            dict(empty, action_items=[{
+                'task': "Return Ethan's library books",
+                'deadline': '2026-08-07'}]),
+            'America/New_York')
+        soc = sms_inbound._added_reply(
+            dict(empty, events=[
+                {'title': 'Fall soccer at Riverside Park', 'date': '2026-09-05'},
+                {'title': 'Fall soccer at Prospect Park', 'date': '2026-09-12'},
+                {'title': 'Fall soccer at Van Cortlandt Park',
+                 'date': '2026-09-19'},
+                {'title': 'Fall soccer at Central Park', 'date': '2026-09-26'},
+                {'title': 'Fall soccer at Inwood Hill Park',
+                 'date': '2026-10-03'},
+            ]),
+            'America/New_York')
+        for reply in (pic, lib, soc):
+            assert reply in html or reply.replace("'", '&#39;') in html, reply
         assert 'Reminder: early pick up tomorrow for Ethan' in html
         assert 'Skylight' not in html
         assert 'Cozi' not in html
@@ -291,6 +338,11 @@ class TestAdLandings:
         assert 'https://dailynest.io/class-chat' in html
         assert 'https://dailynest.io/skylight' not in html
         assert 'https://dailynest.io/family-calendar' not in html
+        # Same company marks as the homepage, after the hero (not in it).
+        assert 'Working parents at' in html
+        assert 'lp-companies-marquee' in html
+        assert html.find('Working parents at') > hero_end
+        assert 'trusted by' not in html.lower()
 
     def test_class_chat_stashes_its_own_landing_path(self, client):
         with client:

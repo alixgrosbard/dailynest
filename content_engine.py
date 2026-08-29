@@ -16,7 +16,10 @@ We never paste an old scout body.
 
 Alix's Blog board is the decision, same handshake as Cursor Tasks.
 Drag to Draft this → we write that row. Drag to Publish this → we
-commit it to main (still not on the site until the next batched ship).
+put it on the site within minutes (GitHub commit plus a disk overlay
+so we do not wait for a batched ship). Drag to Publish on schedule →
+Sunday / midweek nudge only; nothing goes live until you drag it to
+Publish this.
 Sunday still picks a seasonal play only if she has not dragged Draft this
 and we have not already handed her a post this week.
 
@@ -25,7 +28,9 @@ or a fresh Competitor/Press signal). It does not write them until she
 drags Draft this, or Sunday picks one. Parked cards are not re-added.
 
 Never publishes unless she dragged Publish this (or taps Publish on
-/admin). Kill switch CONTENT_ENGINE_ENABLED (unset = on).
+/admin). Publish on schedule is a nudge, not a publish. Kill switch
+CONTENT_ENGINE_ENABLED (unset = on). Drag-to-live tick is
+BLOG_PUBLISH_NOW_ENABLED (default off).
 Sunset: delete the legacy draft-next Sunday path once this has run two
 clean weeks, or keep as a never-send kill switch.
 """
@@ -76,6 +81,7 @@ ENGINE_NOTE_RE = re.compile(
 )
 
 EVENT_THIS_WEEKS_PICK = "this_weeks_pick"
+EVENT_SCHEDULE_NUDGE = "schedule_nudge"
 MIDWEEK_NUDGE_DAYS = 3
 
 # Alix's drag board (same idea as Cursor Tasks). Her Column is the decision.
@@ -83,6 +89,7 @@ COL_IDEAS = "Ideas"
 COL_DRAFT = "Draft this"
 COL_REVIEW = "Needs my look"
 COL_PUBLISH = "Publish this"
+COL_SCHEDULE = "Publish on schedule"
 COL_LIVE = "Live"
 COL_PARKED = "Parked"
 BOARD_SKIP_TITLES = frozenset({
@@ -1299,6 +1306,10 @@ def board_publish_rows(blog_rows: Sequence[Dict]) -> List[Dict]:
     return board_rows_in(blog_rows, COL_PUBLISH)
 
 
+def board_schedule_rows(blog_rows: Sequence[Dict]) -> List[Dict]:
+    return board_rows_in(blog_rows, COL_SCHEDULE)
+
+
 def pick_from_board_row(row: Dict, action: str) -> Pick:
     if action == "draft":
         why = "You dragged this to Draft this."
@@ -1793,14 +1804,13 @@ def process_blog_board(
     ]
     if added:
         titles = "\n".join(r.get("title") or "" for r in added)
-        _notify(
-            alerter,
+        from founder_notify import note_quiet
+        note_quiet(
+            "blog_ideas",
             "New blog ideas on the board",
-            (
-                f"I put {len(added)} new idea(s) in Ideas. "
-                f"Drag one to Draft this if you want it written.\n\n"
-                f"{titles}\n\n{BLOG_BOARD_URL}"
-            ),
+        )
+        print(
+            f"[content_engine] quiet ideas n={len(added)}\n{titles}"
         )
 
     blog_rows = _sorted_by_number(notion.query_database_pages(BLOG_POSTS_DATABASE_ID))
@@ -1815,7 +1825,16 @@ def process_blog_board(
                 f"(status is {status}). Drag it to Draft this first."
             )
             out["errors"].append({"title": title, "error": msg})
-            _notify(alerter, "Couldn't publish that post yet", msg)
+            from founder_notify import with_why
+            _notify(
+                alerter,
+                "Couldn't publish that post yet",
+                with_why(
+                    msg,
+                    "You dragged a card to Publish this that is not a "
+                    "finished draft.",
+                ),
+            )
         else:
             if status == "Ready for Review":
                 try:
@@ -1823,7 +1842,7 @@ def process_blog_board(
                 except Exception as e:
                     print(f"[content_engine] Approve-before-publish failed: {e}")
             try:
-                result = publisher(row["id"], notion=notion, db=db)
+                result = publisher(row["id"], notion=notion, db=db, force=True)
             except Exception as e:
                 result = {"status": "error", "error": str(e)}
             if result.get("status") == "published":
@@ -1833,16 +1852,17 @@ def process_blog_board(
                     "commit_sha": result.get("commit_sha"),
                     "note": result.get("note"),
                 }
-                live = result.get("live_url_after_deploy") or ""
+                live = result.get("live_url") or result.get("live_url_after_deploy") or ""
                 commit = result.get("commit_url") or ""
-                _notify(
-                    alerter,
+                from founder_notify import note_quiet
+                note_quiet(
+                    "blog_published",
                     f"Published: \"{out['published']['title']}\"",
-                    (
-                        f"\"{out['published']['title']}\" is on main now. "
-                        f"It is not on the site until we ship. "
-                        f"The card moved to Live.\n\n{live}\n{commit}"
-                    ),
+                )
+                print(
+                    f"[content_engine] quiet published "
+                    f"title={out['published']['title']!r} "
+                    f"live={live} commit={commit}"
                 )
             else:
                 err = (
@@ -1855,12 +1875,16 @@ def process_blog_board(
                     "error": err,
                     "result": result.get("status"),
                 })
+                from founder_notify import with_why
                 _notify(
                     alerter,
                     f"Couldn't publish \"{title}\"",
-                    (
-                        f"Couldn't put \"{title}\" on the site. "
-                        f"I left the card in Publish this.\n\n{err}"
+                    with_why(
+                        (
+                            f"Couldn't put \"{title}\" on the site. "
+                            f"I left the card in Publish this.\n\n{err}"
+                        ),
+                        "A post you asked to go live did not.",
                     ),
                 )
 
@@ -1887,10 +1911,15 @@ def process_blog_board(
         else:
             err = result.get("error") or result.get("detail") or str(result)
             out["errors"].append({"title": title, "error": err})
+            from founder_notify import with_why
             _notify(
                 alerter,
                 f"Couldn't draft \"{title}\"",
-                f"I left the card in Draft this.\n\n{err}",
+                with_why(
+                    f"I left the card in Draft this.\n\n{err}",
+                    "The post did not get written. The board is waiting "
+                    "on a draft.",
+                ),
             )
 
     return out
@@ -2231,6 +2260,40 @@ def maybe_midweek_nudge(
         growth_rows = []
 
     pick = choose_pick(blog_rows, growth_rows, today)
+    scheduled = board_schedule_rows(blog_rows)
+    if pick.action != "publish" and scheduled:
+        already = False
+        if db is not None:
+            try:
+                already = db.has_recent_draft_event(
+                    EVENT_SCHEDULE_NUDGE, days=MIDWEEK_NUDGE_DAYS)
+            except Exception:
+                already = False
+        if not already:
+            titles = [r.get("title") or "(untitled)" for r in scheduled]
+            try:
+                from notifications import send_schedule_nudge_email
+                send_schedule_nudge_email(titles, BLOG_BOARD_URL)
+            except Exception as e:
+                print(f"[content_engine] Schedule nudge email failed: {e}")
+            try:
+                if db is not None:
+                    db.insert_draft_event(
+                        blog_page_id=scheduled[0].get("id") or "schedule",
+                        blog_title=titles[0],
+                        event_type=EVENT_SCHEDULE_NUDGE,
+                        notes=f"n={len(titles)}",
+                    )
+            except Exception:
+                pass
+            return {
+                "status": "ok",
+                "action": "schedule_nudge",
+                "titles": titles,
+                "nudge": True,
+                "email": "sent",
+            }
+
     if pick.action in ("none", "draft"):
         return {"status": "skipped", "reason": f"no shippable pick ({pick.action})"}
 

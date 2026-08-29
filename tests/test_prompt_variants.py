@@ -84,6 +84,27 @@ def test_slim_ignores_non_allowlisted(slim_on):
     assert 'Read every email below and produce' in p
 
 
+def test_kid_week_inserts_job_and_two_rules(monkeypatch):
+    monkeypatch.setenv('ONESHOT_PROMPT_VARIANT', 'kid_week')
+    monkeypatch.delenv('ONESHOT_PROMPT_VARIANT_ACCOUNTS', raising=False)
+    p = _build()
+    assert 'YOUR JOB:' in p
+    assert 'THE TWO RULES ABOVE ALL OTHERS' in p
+    assert p.index('YOUR JOB:') < p.index('THE TWO RULES ABOVE ALL OTHERS')
+    assert p.index('THE TWO RULES ABOVE ALL OTHERS') < p.index(
+        'Read every email below and produce')
+    assert p.count('YOUR JOB:') == 1
+    assert opv._insert_kid_week(p) == p
+
+
+def test_kid_week_override_any_account(variants_off):
+    p = od.build_oneshot_prompt(
+        {'display_name': 'Someone', 'email': OTHER}, KIDS, EMAILS, TODAY,
+        remember_block='', extra_rules='', variant_override='kid_week')
+    assert 'YOUR JOB:' in p
+    assert 'THE TWO RULES ABOVE ALL OTHERS' in p
+
+
 def test_rules_first_inserts_exactly_once(monkeypatch):
     monkeypatch.setenv('ONESHOT_PROMPT_VARIANT', 'rules_first')
     monkeypatch.delenv('ONESHOT_PROMPT_VARIANT_ACCOUNTS', raising=False)

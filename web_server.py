@@ -20,6 +20,7 @@ from digest_qa_checks import GMAIL_CLIP_HTML_BYTES
 from digest_schedule import (
     normalize_digest_time, normalize_timezone, is_same_time)
 import referral_codes
+import partner_deals
 import inapp_browser
 import signup_link
 import kids_first
@@ -479,6 +480,47 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] missed-digest check error (non-fatal): {e}")
             out['missed_digest_check'] = {'error': str(e)}
+
+        # Recovery pass (2026-08-26). The retry sweep above only ever
+        # looks at rows still marked 'running', so a letter whose retry
+        # was ALSO killed leaves nothing behind for it to find — that is
+        # how the founder lost her 26 Aug briefing. This asks the
+        # question that survives a restart: is this named family past
+        # their send time with no letter today? Named accounts only,
+        # gated on DIGEST_RECOVERY_ENABLED (default OFF = shadow, names
+        # who would be recovered and sends nothing). Its own try/except
+        # so it can never block the sweep.
+        try:
+            import digest_recovery as _drec
+            out['recovery'] = _drec.recovery_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] recovery pass error (non-fatal): {e}")
+            out['recovery'] = {'error': str(e)}
+
+        # Letter-ledger shadow (W3, 2026-08-28). One disk-only run per
+        # consenting family per day, and only inside the 02:00-08:00 UTC
+        # quiet band -- it spends a model call and a Gmail fetch on the
+        # one gunicorn worker, which is the shape of job that took the
+        # site down during the 7am wave on 2026-08-26. Default OFF, Alix
+        # only, sends nothing, writes no customer table. Its own
+        # try/except so it can never block the sweep.
+        try:
+            import letter_ledger_engine as _lle
+            out['letter_ledger'] = _lle.daily_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] letter-ledger tick error (non-fatal): {e}")
+            out['letter_ledger'] = {'error': str(e)}
+
+        # Nightly Digest policy gate (2026-08-28). One frozen writer result,
+        # one checker result, four deterministic policy renders. It is
+        # default OFF, restricted to named live-roster accounts, writes only
+        # shadow artifacts, and sends no customer email.
+        try:
+            import digest_policy_gate as _dpg
+            out['digest_policy_gate'] = _dpg.daily_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] digest policy gate error (non-fatal): {e}")
+            out['digest_policy_gate'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -1031,6 +1073,33 @@ def _start_scheduler():
         )
         print("[Scheduler] Demo-funnel dispatch started (every 15 min, ET window 06:47-11:00)")
 
+        # ============ BLOG BOARD PUBLISH-NOW ============
+        # Drag to Publish this → on the site within minutes. Dark until
+        # BLOG_PUBLISH_NOW_ENABLED=1 (Gate 3). Call-time read, so a Render
+        # env flip takes effect on the next tick with no redeploy.
+        def _blog_publish_now_tick():
+            try:
+                import blog_publisher
+                if not blog_publisher.publish_now_enabled():
+                    return
+                result = blog_publisher.publish_waiting_board_cards()
+                status = (result or {}).get("status")
+                if status and status not in ("idle", "skipped"):
+                    print(f"[blog-publish-now] tick {status}: "
+                          f"{(result or {}).get('title') or (result or {}).get('error') or ''}")
+            except Exception as e:
+                print(f"[blog-publish-now] tick error: {e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_blog_publish_now_tick, 'blog_publish_now'),
+            trigger=IntervalTrigger(minutes=5),
+            id='blog_publish_now',
+            name='Blog board publish-now',
+            replace_existing=True
+        )
+        print("[Scheduler] Blog publish-now tick started (every 5 min, "
+              "dark until BLOG_PUBLISH_NOW_ENABLED=1)")
+
         # ============ RIGHT-MOMENT SMS TICK (SMS PRD Phase 1) ============
         # 20:00-20:29 user-local window gating, pilot allowlist, and the
         # sms_moments idempotency claim all live inside run_moment_tick.
@@ -1296,6 +1365,96 @@ def _start_scheduler():
         )
         print("[Scheduler] Digest 2.0 scoreboard started "
               "(daily 12:15 UTC; send gated on ONESHOT_QA_REPORT_ENABLED)")
+
+        # Dress rehearsal — an hour before each family's OWN send time,
+        # write their letter early, grade it, and repair the stored rows
+        # the findings point at, so the real send reads a fixed store
+        # instead of the same broken one (founder 2026-08-26: "it should
+        # be fixed before the Digest goes out. You can start building an
+        # hour before send time so you have time."). The rehearsal letter
+        # is thrown away (persist=False) and never sent. Every repair is a
+        # recoverable hide, one tap back from the Left-out footer.
+        # Ticks every 15 minutes and acts only on who is ~1h out, so one
+        # job covers every timezone. Gated on DRESS_REHEARSAL_ENABLED;
+        # the repairs are separately gated on LETTER_REPAIR_ENABLED.
+        def _dress_rehearsal_tick():
+            try:
+                import dress_rehearsal
+                if not dress_rehearsal.dress_rehearsal_enabled():
+                    return
+                db = Database()
+                if dress_rehearsal.run_now_requested():
+                    due = dress_rehearsal.rehearsal_roster(db)
+                    print(f"[Scheduler] dress rehearsal RUN NOW: {due}")
+                else:
+                    due = dress_rehearsal.due_now(db)
+                if not due:
+                    return
+                result = dress_rehearsal.send_dress_rehearsal(
+                    db, emails=due)
+                print(f"[Scheduler] dress rehearsal for {due}: "
+                      f"{(result or {}).get('subject')}")
+            except Exception as _e:
+                print(f"[Scheduler] dress rehearsal failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_dress_rehearsal_tick, 'dress_rehearsal'),
+            trigger='interval', minutes=15,
+            # First tick shortly after boot so a fresh DRESS_REHEARSAL_
+            # RUN_NOW token is honoured in seconds, not in 15 minutes.
+            next_run_time=datetime.now(pytz.utc) + timedelta(seconds=30),
+            id='dress_rehearsal',
+            name='Dress rehearsal (1h before each send: build, grade, fix)',
+            replace_existing=True,
+        )
+        print("[Scheduler] Dress rehearsal started (every 15 min, acts "
+              "~1h before each send; gated on DRESS_REHEARSAL_ENABLED)")
+
+        # Coverage sweep — answer the "we may be missing that provider's
+        # mail" alerts by looking in the family's own inbox. Nightly at
+        # 02:20 UTC, the bottom of the counted-empty band, because this
+        # is a Gmail-and-database job on the one gunicorn worker that
+        # serves the site. The token is PEEKED before the clock test and
+        # only spent after it passes, so a token set during the morning
+        # wave survives the refusal and fires overnight instead of being
+        # silently consumed by a run that never happened.
+        def _coverage_sweep_tick():
+            try:
+                import coverage_sweep
+                token = coverage_sweep.pending_run_now_token()
+                if not token and not coverage_sweep.coverage_sweep_enabled():
+                    return
+                allowed, reason = coverage_sweep._quiet_window(
+                    datetime.utcnow())
+                if not allowed:
+                    if token:
+                        print(f"[Scheduler] coverage sweep waiting: {reason}")
+                    return
+                if token:
+                    if not coverage_sweep.consume_run_now(token):
+                        print("[Scheduler] coverage sweep: cannot remember "
+                              "the run-now token, refusing to loop")
+                        return
+                elif not coverage_sweep.claim_today():
+                    return
+                result = coverage_sweep.send_coverage_sweep(Database())
+                print(f"[Scheduler] coverage sweep: "
+                      f"{(result or {}).get('subject')}")
+            except Exception as _e:
+                print(f"[Scheduler] coverage sweep failed: {_e}")
+
+        scheduler.scheduler.add_job(
+            func=_threaded(_coverage_sweep_tick, 'coverage_sweep'),
+            trigger='interval', minutes=20,
+            # Soon after boot so a fresh COVERAGE_SWEEP_RUN_NOW token is
+            # honoured in seconds rather than in twenty minutes.
+            next_run_time=datetime.now(pytz.utc) + timedelta(seconds=45),
+            id='coverage_sweep',
+            name='Coverage sweep (are we really missing that provider?)',
+            replace_existing=True,
+        )
+        print("[Scheduler] Coverage sweep started (every 20 min, runs only "
+              "inside the quiet band; gated on COVERAGE_SWEEP_ENABLED)")
 
         def _oneshot_cutover_wave_tick():
             try:
@@ -1589,6 +1748,7 @@ def _capture_attribution(landing_path: str = None):
     """
     if 'user_id' in session:
         return  # already a user; don't overwrite original attribution
+    partner_deals.restore_into_session(session, request)
     for key in ('utm_source', 'utm_medium', 'utm_campaign', 'utm_content'):
         v = (request.args.get(key) or '').strip()
         if v:
@@ -1962,13 +2122,18 @@ def admin_paste_demo_mint_samples():
 
 @app.route('/r/<code>')
 def referral_link(code):
-    """Referral redirect: resolves a per-user code, drops the dn_ref
-    attribution cookie (30-day, apex-scoped so it survives the join.
-    subdomain hop), then sends the visitor on to the landing page.
+    """Referral redirect.
 
-    Dark until REFERRAL_FLOW_ENABLED is set (referral_codes.referral_flow_enabled) —
-    until then this is a plain no-op redirect that drops no cookie, so an
-    early/leaked link can't attribute a signup."""
+    Named partner slugs (/r/lindsay) are live now: they stash the deal on
+    the session, drop a 30-day cookie, and send the visitor home. The
+    fleet /r/<signed-code> path stays dark until REFERRAL_FLOW_ENABLED.
+    """
+    partner = partner_deals.partner_for_slug(code)
+    if partner:
+        partner_deals.stash_in_session(session, partner)
+        resp = redirect(partner_deals.landing_path(partner))
+        partner_deals.set_cookie(resp, partner)
+        return resp
     if not referral_codes.referral_flow_enabled():
         return redirect('/')
     referrer_id = referral_codes.user_id_for_referral_code(code)
@@ -2736,7 +2901,9 @@ def waitlist_signup():
         from email_service import send_email
         # provider_notify is "tell me when Outlook works," not the
         # pre-launch waitlist. That confirmation email says DailyNest
-        # isn't ready yet, which is a lie now. Still ping the founder.
+        # isn't ready yet, which is a lie now. Founder ping is off
+        # (2026-08-28) — /join is retired and bots were the only
+        # remaining waitlist traffic.
         if not provider_notify:
             try:
                 from urllib.parse import quote
@@ -2756,17 +2923,15 @@ def waitlist_signup():
             except Exception as e:
                 print(f"[Waitlist] Failed to send confirmation email to {email}: {e}")
 
-        # Notify Alix
+        # Waitlist page is retired (/join 301s home). Bot signups were
+        # still pinging the founder. Log only (2026-08-28).
+        from founder_notify import note_quiet
         try:
             count = db.get_waitlist_count()
-            send_email(
-                to='alixgrosbard@gmail.com',
-                subject=f'New waitlist signup: {email}',
-                html_body=f'<p><strong>{html.escape(email)}</strong> just joined the DailyNest waitlist (source: {html.escape(source)}).</p><p>Total on waitlist: {count}</p>',
-                text_body=f'{email} just joined the DailyNest waitlist (source: {source}).\n\nTotal on waitlist: {count}',
-            )
-        except Exception as e:
-            print(f"[Waitlist] Failed to send admin notification: {e}")
+        except Exception:
+            count = '?'
+        note_quiet('waitlist_signup', f'New waitlist signup: {email}')
+        print(f"[Waitlist] quiet {email} source={source} total={count}")
 
     thanks = ("We'll email you when we support other inboxes."
               if provider_notify
@@ -8470,6 +8635,7 @@ def signup_start():
     # (c) New. Attribution comes off the session the landing page filled in,
     # exactly as auth.handle_oauth_callback does it for the OAuth path, so an
     # ad-sourced signup is still attributable through the new entrance.
+    partner_deals.restore_into_session(session, request)
     try:
         user_id = db.create_user(
             email=email,
@@ -8498,6 +8664,8 @@ def signup_start():
         db.update_user_billing(
             user_id,
             trial_ends_at=(datetime.now() + _td(days=trial_days)).isoformat())
+        partner_deals.on_new_user(
+            db, user_id, email, cohort=session.get('signup_cohort'))
     except Exception as e:
         print(f"[Signup] trial stamp failed for {user_id}: {e!r}")
 
@@ -9229,11 +9397,15 @@ def billing_checkout():
         # CARD-FREE TRIAL: this route is the "add a card" path, so the user may
         # already be mid-trial on users.trial_ends_at. Pass that clock through
         # so Stripe pins to it instead of granting a second full trial on top.
+        # And her signup date for the same reason: this route can run months
+        # after she agreed to a promo price, and the promo may have ended in
+        # between. Without it she is billed a price she was never shown.
         url = create_checkout_session(user_id, user.get('email', ''), request.host_url,
                                       plan=plan_choice or None,
                                       cadence=cadence_choice or None,
                                       cohort=user.get('signup_cohort') or session.get('signup_cohort'),
-                                      existing_trial_ends_at=user.get('trial_ends_at'))
+                                      existing_trial_ends_at=user.get('trial_ends_at'),
+                                      signed_up_at=user.get('created_at'))
         return redirect(url)
     except Exception as e:
         # Log full Stripe error to server logs (visible in Render dashboard)
@@ -9248,6 +9420,89 @@ def billing_checkout():
         else:
             flash('Could not start checkout. Please try again.', 'error')
         return redirect(url_for('dashboard'))
+
+
+@app.route('/admin/partner-link')
+def admin_partner_link():
+    """Reprint a named partner invite URL. Admin-key protected.
+
+    /admin/partner-link?key=...&slug=lindsay
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    slug = (request.args.get('slug') or 'lindsay').strip()
+    partner = partner_deals.partner_for_slug(slug)
+    if not partner:
+        return {'error': f'no partner for slug {slug}',
+                'known': sorted(partner_deals.PARTNERS.keys())}, 404
+    db = Database()
+    return {
+        'slug': partner['slug'],
+        'name': partner['display_name'],
+        'email': partner['email'],
+        'link': partner_deals.public_url(partner),
+        'new_user_trial_days': (
+            __import__('billing').trial_days_for_cohort(partner['cohort'])),
+        'new_user_annual_percent_off': partner['annual_percent_off'],
+        'referrer_gets': 'one free month per new signup',
+        'signups_credited': db.count_partner_rewards(partner['slug'], granted_only=True),
+        'signups_pending_credit': partner_deals.pending_grant_count(db, partner['slug']),
+        # Who, not just how many. Counts come off partner_rewards, which is
+        # the credit ledger; this list comes off the cohort stamped on the
+        # account, so a signup whose credit failed still shows up here.
+        'signups': db.list_partner_signups(
+            partner['cohort'], partner_slug=partner['slug']),
+    }
+
+
+@app.route('/admin/promo-exposure')
+def admin_promo_exposure():
+    """Who was promised a promo price they are on track NOT to get.
+
+    Read-only. Answers one question with real rows instead of an estimate:
+    which accounts signed up inside the back-to-school window, have no Stripe
+    subscription yet (so nothing has locked their price), and have a trial
+    clock that runs past the cutoff — the exact shape that reaches checkout
+    after the campaign closed and gets billed list price.
+
+    Nobody is overcharged until the cutoff passes, so while the campaign is
+    still live this is a forecast and the fix has time to land. The endpoint
+    says which of those two situations it is rather than leaving it implied.
+
+    /admin/promo-exposure?key=...
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import billing as _billing
+    rows = Database().list_promo_price_exposure(
+        _billing.BACK_TO_SCHOOL_PROMO_START,
+        _billing.BACK_TO_SCHOOL_PROMO_CUTOFF)
+    partner_rows = [r for r in rows if r['cohort'].startswith('partner_')]
+    fix_on = _billing.promo_honors_signup_date()
+    return {
+        'promo_window': {
+            'start': _billing.BACK_TO_SCHOOL_PROMO_START,
+            'cutoff': _billing.BACK_TO_SCHOOL_PROMO_CUTOFF,
+            'still_live_now': _billing.back_to_school_promo_active(),
+        },
+        'fix_enabled': fix_on,
+        'status': ('protected' if fix_on else
+                   ('forecast — campaign still live, no money moved yet'
+                    if _billing.back_to_school_promo_active()
+                    else 'ACTIVE HARM — cutoff has passed and the fix is off')),
+        'at_risk_total': len(rows),
+        'at_risk_partner_invites': len(partner_rows),
+        'they_were_shown': '$119/yr (annual back-to-school)',
+        'they_would_be_billed_without_the_fix': {
+            'ordinary_signup': '$240/yr (list price, no coupon)',
+            'partner_invite': '$192/yr (20% off list, worse than $119)',
+        },
+        'at_risk': rows,
+    }
 
 
 @app.route('/admin/stripe-status')
@@ -13921,6 +14176,28 @@ def health():
     return checks, status_code
 
 
+@app.route('/deploy-safety')
+def deploy_safety():
+    """Is it safe to restart the box right now?
+
+    Deliberately keyless, like /health. Three deploys landed inside the
+    7am ET send wave on 2026-08-26 and killed the founder's briefing
+    twice over; the person shipping them could not have known, because
+    nothing would tell them. An admin route would not have helped —
+    whoever is about to deploy usually has no ADMIN_KEY to hand.
+
+    Counts and clock only, no addresses and no letter content, so this
+    is safe to leave open.
+    """
+    try:
+        import send_window
+        db = Database()
+        return send_window.restart_safety(db), 200
+    except Exception as e:
+        return {'safe_to_restart': False,
+                'verdict': f'Could not tell ({e}). Assume it is not safe.'}, 200
+
+
 def _unsub_holder_page(body: str) -> str:
     """Brand shell for the account-holder unsubscribe pages. Same cream card
     the legacy /unsubscribe page and /unsubscribe/recipient already use."""
@@ -13942,6 +14219,121 @@ _UNSUB_HOLDER_BAD_LINK = (
     "It may have expired or been copied incorrectly. You can manage "
     "your emails by replying to any DailyNest message and we'll help.</p>"
 )
+
+# Bare /unsubscribe (no token) used to be a dead error page. Partners
+# clicking the briefing footer landed here (akafenbaum, 2026-08-25).
+# GET is a form. POST emails a working link. Always the same "check
+# your inbox" copy so we do not confirm whether an address is on file.
+_UNSUB_RESCUE_BY_IP = {}
+_UNSUB_RESCUE_BY_EMAIL = {}
+_UNSUB_RESCUE_LOCK = threading.Lock()
+_UNSUB_RESCUE_EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+
+def _unsub_rescue_allowed(ip, email):
+    """5 / IP / hour, 3 / address / hour. Check before allocate."""
+    import time as _time
+    now = _time.time()
+    hour = 3600
+    ip = (ip or '')[:64] or 'unknown'
+    email = (email or '').strip().lower()
+    with _UNSUB_RESCUE_LOCK:
+        for bucket in (_UNSUB_RESCUE_BY_IP, _UNSUB_RESCUE_BY_EMAIL):
+            for key in list(bucket):
+                bucket[key] = [t for t in bucket[key] if now - t < hour]
+                if not bucket[key]:
+                    del bucket[key]
+        ip_hits = _UNSUB_RESCUE_BY_IP.get(ip) or []
+        em_hits = _UNSUB_RESCUE_BY_EMAIL.get(email) or []
+        if len(ip_hits) >= 5 or (email and len(em_hits) >= 3):
+            return False
+        _UNSUB_RESCUE_BY_IP.setdefault(ip, []).append(now)
+        if email:
+            _UNSUB_RESCUE_BY_EMAIL.setdefault(email, []).append(now)
+        return True
+
+
+def _unsub_rescue_done_page():
+    return _unsub_holder_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">Check your inbox</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">If that address gets DailyNest "
+        "mail, we sent a link to stop it. Nothing changes until you tap "
+        "the button in that note.</p>"
+    )
+
+
+def _unsub_rescue_form_page():
+    return _unsub_holder_page(
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "color:#E8726A;font-size:28px;\">Stop DailyNest emails</h1>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;"
+        "font-size:16px;line-height:1.6;\">This link is missing a piece, "
+        "so we cannot tell which inbox you mean. Type the email that "
+        "gets the briefing. We will send a working stop link there.</p>"
+        "<form method=\"post\" action=\"/unsubscribe\" style=\"margin:24px 0 0;\">"
+        "<input type=\"hidden\" name=\"rescue\" value=\"1\">"
+        "<input type=\"email\" name=\"rescue_email\" required "
+        "placeholder=\"you@email.com\" "
+        "style=\"font-family:'Nunito',sans-serif;font-size:16px;"
+        "width:100%;box-sizing:border-box;padding:12px 14px;"
+        "border:1px solid #E4DCD0;border-radius:10px;margin:0 0 14px;\">"
+        "<button type=\"submit\" style=\"font-family:'Nunito',sans-serif;"
+        "font-size:15px;font-weight:700;color:#FFFFFF;background:#4A7AE5;"
+        "border:0;border-radius:999px;padding:13px 26px;cursor:pointer;\">"
+        "Send me the link</button></form>"
+        "<p style=\"font-family:'Nunito',sans-serif;color:#6B6660;"
+        "font-size:14px;padding-top:18px;\">Or reply to any DailyNest "
+        "email and we will take you off.</p>"
+    )
+
+
+def _unsubscribe_rescue():
+    """GET-safe form + POST that emails a working unsubscribe link."""
+    if request.method != 'POST' or not (request.form.get('rescue') or '').strip():
+        return _unsub_rescue_form_page()
+
+    raw = (request.form.get('rescue_email') or '').strip()
+    email = raw.lower()
+    if not _UNSUB_RESCUE_EMAIL_RE.match(email):
+        return _unsub_rescue_form_page()
+
+    ip = request.remote_addr or ''
+    if not _unsub_rescue_allowed(ip, email):
+        return _unsub_rescue_done_page()
+
+    try:
+        from email_service import (
+            signed_unsubscribe_url, signed_recipient_unsubscribe_url,
+            send_unsubscribe_rescue_email,
+        )
+        db = Database()
+        holder = db.get_user_by_email_ci(email)
+        holder_url = ''
+        if holder and holder.get('id'):
+            holder_url = signed_unsubscribe_url(holder['id'])
+        recipient_links = []
+        for row in (db.get_active_recipients_by_email(email) or [])[:5]:
+            rid = row.get('id')
+            if not rid:
+                continue
+            if holder and row.get('user_id') == holder.get('id'):
+                continue
+            url = signed_recipient_unsubscribe_url(rid)
+            if not url:
+                continue
+            parent = db.get_user(row.get('user_id') or '') or {}
+            first = (parent.get('display_name') or '').strip().split()[:1]
+            recipient_links.append({
+                'url': url,
+                'label': first[0] if first else '',
+            })
+        send_unsubscribe_rescue_email(
+            email, holder_url=holder_url, recipient_links=recipient_links)
+    except Exception as e:
+        print(f"[unsub-rescue] lookup/send failed (non-fatal): {e}")
+    return _unsub_rescue_done_page()
 
 
 def _unsub_holder_h1(text: str) -> str:
@@ -14068,6 +14460,9 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
     query = html.escape(request.full_path, quote=True)
     action = (request.form.get('action') or '').strip()
 
+    if (request.form.get('rescue') or '').strip():
+        return _unsubscribe_rescue()
+
     # ---- RFC 8058 one-click: bare POST, no form body, wants a bare 2xx. ----
     if request.method == 'POST' and not action:
         if not valid:
@@ -14097,7 +14492,7 @@ def _unsubscribe_holder_v2(user_id: str, valid: bool):
         return ('', 200)
 
     if not valid:
-        return _unsub_holder_page(_UNSUB_HOLDER_BAD_LINK)
+        return _unsubscribe_rescue()
 
     db = Database()
     user = db.get_user(user_id)
@@ -14438,6 +14833,9 @@ def unsubscribe():
     if holder_unsubscribe_fix_enabled():
         return _unsubscribe_holder_v2(user_id, valid)
 
+    if (request.form.get('rescue') or '').strip():
+        return _unsubscribe_rescue()
+
     if valid:
         try:
             Database().mark_user_unsubscribed(user_id)
@@ -14449,13 +14847,7 @@ def unsubscribe():
         return ('', 200) if valid else ('', 400)
 
     if not valid:
-        body = (
-            "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
-            "color:#E8726A;font-size:28px;\">This link didn't work</h1>"
-            "<p style=\"font-family:'Nunito',sans-serif;color:#2D2A26;\">"
-            "It may have expired or been copied incorrectly. You can manage "
-            "your emails by replying to any DailyNest message and we'll help.</p>"
-        )
+        return _unsubscribe_rescue()
     else:
         body = (
             "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
@@ -14584,7 +14976,7 @@ def unsubscribe_recipient():
     # ---- GET: confirmation only, never a write. ----
     if request.method == 'GET':
         if not valid:
-            return _unsub_recipient_page(_UNSUB_RECIPIENT_BAD_LINK)
+            return _unsubscribe_rescue()
         confirm_body = (
             "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
             "color:#E8726A;font-size:28px;\">Stop receiving this digest?</h1>"
@@ -20112,9 +20504,11 @@ def admin_preview_drips():
     db = Database()
     user = db.get_user_by_email(email_target)
 
+    preview_user_id = None
     if user:
         user_stats = _get_user_stats(user['id'], db)
         user_name = user.get('display_name', 'there')
+        preview_user_id = user['id']
     else:
         # Sample stats for the no-real-user preview. Kept above the day-14
         # drip-4 grid threshold (>= 30 emails AND >= 3 events) so the preview
@@ -20134,6 +20528,7 @@ def admin_preview_drips():
                 drip_number=drip_number,
                 user_stats=user_stats,
                 user_name=user_name,
+                user_id=preview_user_id,
             )
             if not email_content:
                 results.append({'drip': drip_number, 'status': 'no template'})
@@ -23028,7 +23423,7 @@ def admin_oneshot_preview():
     want_memory = request.args.get('memory', '') == '1'
     want_bg = request.args.get('bg', '') == '1'
 
-    _VALID_PROMPT_VARIANTS = ('slim', 'rules_first')
+    _VALID_PROMPT_VARIANTS = ('slim', 'rules_first', 'kid_week')
     variant = (request.args.get('variant') or '').strip().lower()
     if variant and variant not in _VALID_PROMPT_VARIANTS:
         return {'error': f'unknown variant {variant!r} '
@@ -23044,7 +23439,7 @@ def admin_oneshot_preview():
                if v not in ('current',) + _VALID_PROMPT_VARIANTS]
         if bad:
             return {'error': f'unknown variants {bad} '
-                             f'(use current|slim|rules_first)'}, 400
+                             f'(use current|slim|rules_first|kid_week)'}, 400
         oneshot_digest.spawn_prompt_bench(
             user_id, target_email, days=days, variants=bench_variants)
         return jsonify({
@@ -23207,6 +23602,158 @@ def admin_oneshot_preview():
     if comparison is not None:
         payload['compare'] = comparison
     return jsonify(payload)
+
+
+@app.route('/admin/letter-ledger')
+def admin_letter_ledger():
+    """The letter ledger's shadow runs (W3).
+
+    Nothing here is in a send path. A run takes yesterday's ledger,
+    applies today's changes from mail it has not read before, renders to
+    disk, and compares against the letter that actually shipped. It
+    emails nobody and writes nothing to any customer table.
+
+    Usage: /admin/letter-ledger?key=$ADMIN_KEY
+           /admin/letter-ledger/view?key=...&file=NAME.html|NAME.json
+           /admin/letter-ledger/run?key=...&user=EMAIL
+               dry default; &execute=1 spawns the run.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import letter_ledger_engine as lle
+    from datetime import datetime as _dt
+    key_q = html.escape(admin_key)
+
+    rows = []
+    for a in lle.list_artifacts(limit=60):
+        when = _dt.utcfromtimestamp(a['mtime']).strftime('%Y-%m-%d %H:%M UTC')
+        name = html.escape(a['name'])
+        href = f'/admin/letter-ledger/view?key={key_q}&file={name}'
+        rows.append(f'<tr><td><a href="{href}">{name}</a></td>'
+                    f'<td>{when}</td><td>{a["bytes"]}</td></tr>')
+    table = ('<p>Nothing yet. A run writes one HTML letter and one JSON '
+             'report here.</p>' if not rows else
+             '<table><thead><tr><th>file</th><th>saved</th><th>bytes</th>'
+             '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table>')
+
+    scope = sorted(lle.shadow_scope())
+    run_links = []
+    for em in scope:
+        q = html.escape(em)
+        run_links.append(
+            f'<li>{q} — '
+            f'<a href="/admin/letter-ledger/run?key={key_q}&amp;user={q}">dry</a>'
+            f' · <a href="/admin/letter-ledger/run?key={key_q}&amp;user={q}'
+            f'&amp;execute=1">run now</a></li>')
+    flag = 'on' if lle.shadow_enabled() else 'off'
+    state_rows = []
+    db = Database()
+    for em in scope:
+        st = lle.load_state(em)
+        recent = (st.get('history') or [])[-3:]
+        state_rows.append(
+            f'<li>{html.escape(em)}: {len(lle.open_entries(st))} open rows, '
+            f'{len(st.get("seen_gmail_ids") or [])} emails read, last days: '
+            + (html.escape(', '.join(
+                f"{h.get('day')} ({h.get('mode')}, +{h.get('applied')}"
+                f"/-{h.get('skipped')}"
+                f"{'' if h.get('rendered', True) else ', LETTER DID NOT DRAW'})"
+                for h in recent)) or 'none')
+            + '</li>')
+
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Letter ledger</title>
+<style>
+body {{ font-family: Nunito, Arial, sans-serif; background: #FDF8F3;
+       color: #1A1A1F; margin: 0; padding: 24px; }}
+h1 {{ font-family: Fraunces, Georgia, serif; font-weight: 500; }}
+h1 em {{ font-style: italic; color: #4A7AE5; }}
+a {{ color: #4A7AE5; }}
+table {{ border-collapse: collapse; width: 100%; background: #fff;
+         border: 1px solid #E4DCD0; border-radius: 12px; }}
+th, td {{ text-align: left; padding: 8px 12px; border-bottom: 1px solid #E4DCD0;
+          font-size: 13px; vertical-align: top; }}
+th {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: #E8726A; }}
+.note {{ color: #5C5854; font-size: 14px; max-width: 660px; }}
+</style></head><body>
+<h1>Letter <em>ledger</em></h1>
+<p class="note">Flag <code>LETTER_LEDGER_SHADOW_ENABLED</code> is
+<b>{flag}</b>. This is the test run: yesterday's list plus today's
+changes, rendered to a file. It sends nothing and changes nothing on any
+account. The first morning writes the whole letter once to start the
+list; every morning after that is one question — what changed.</p>
+<h2>Where the list stands</h2>
+<ul>{''.join(state_rows) or '<li>no ledger yet</li>'}</ul>
+<h2>Run a day</h2>
+<ul>{''.join(run_links) or '<li>nobody in scope</li>'}</ul>
+<h2>Saved on disk</h2>
+{table}
+</body></html>"""
+
+
+@app.route('/admin/letter-ledger/view')
+def admin_letter_ledger_view():
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import letter_ledger_engine as lle
+    path = lle.resolve_artifact(request.args.get('file'))
+    if not path:
+        return {'error': 'not found'}, 404
+    with open(path, encoding='utf-8') as f:
+        body = f.read()
+    ctype = ('application/json' if path.endswith('.json')
+             else 'text/html; charset=utf-8')
+    return body, 200, {'Content-Type': ctype}
+
+
+@app.route('/admin/letter-ledger/run')
+def admin_letter_ledger_run():
+    """Spawn one shadow day. Dry default. Scope cannot be widened here —
+    the engine refuses anyone outside its own allowlist regardless."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import letter_ledger_engine as lle
+    raw = (request.args.get('user') or '').strip().lower()
+    if not raw:
+        return {'error': "missing 'user'"}, 400
+    if raw not in lle.shadow_scope():
+        return {'error': 'not in the letter-ledger shadow scope',
+                'user': raw, 'scope': sorted(lle.shadow_scope())}, 400
+    if not lle.shadow_enabled():
+        return {'error': 'LETTER_LEDGER_SHADOW_ENABLED is off',
+                'user': raw}, 400
+
+    db = Database()
+    user = db.get_user_by_email(raw)
+    if not user:
+        return {'error': 'no such user', 'user': raw}, 400
+    if request.args.get('execute', '') != '1':
+        return {'dry_run': True, 'user': raw, 'user_id': user['id'],
+                'would': 'take yesterday\'s ledger, apply today\'s changes, '
+                         'render to disk, and diff against the shipped letter',
+                'sends_email': False, 'writes_customer_tables': False}
+    force = request.args.get('force', '') == '1'
+    started = lle.spawn_shadow_day(
+        user['id'], raw, day=request.args.get('day'), force=force)
+    if started is None:
+        # One run per family per day, and the button is not exempt: a
+        # second click would buy a second Gmail fetch and a second model
+        # call, and the two threads would race the family's ledger file.
+        return {'started': False, 'user': raw,
+                'reason': 'today has already been run for this family',
+                'rerun_anyway': 'add &force=1'}
+    return {'started': True, 'user': raw,
+            'read_it_at': '/admin/letter-ledger'}
 
 
 @app.route('/admin/oneshot-shadows')
@@ -26209,12 +26756,58 @@ def admin_blog_publish():
         if not execute:
             return blog_publisher.preview_publish(page_id), 200
         result = blog_publisher.publish_post(page_id, force=force)
-        status_code = 200 if result.get('status') == 'published' else 400
+        status_code = 200 if result.get('status') in ('published', 'committed_not_live') else 400
         return result, status_code
     except Exception as e:
         import traceback
         traceback.print_exc()
         return {'error': f'Publish failed: {e}'}, 500
+
+
+@app.route('/admin/blog/publish-now')
+def admin_blog_publish_now():
+    """
+    Drag-to-live: publish the first Publish this card, or a given page_id.
+
+    Default dry. Flag BLOG_PUBLISH_NOW_ENABLED gates the 5-minute tick,
+    not this endpoint — /admin can always dry-run.
+
+      ?key=...                         -> status (token set? flag on? waiting cards)
+      ?key=...&page_id=...             -> dry run that row
+      ?key=...&page_id=...&execute=1   -> publish that row (force stagger)
+      ?key=...&execute=1               -> publish the waiting Publish this card
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    page_id = (request.args.get('page_id') or '').strip()
+
+    try:
+        import blog_publisher
+        status = {
+            'github_token_set': blog_publisher.github_token_configured(),
+            'publish_now_enabled': blog_publisher.publish_now_enabled(),
+        }
+        if page_id and not execute:
+            preview = blog_publisher.preview_publish(page_id)
+            preview.update(status)
+            return preview, 200
+        if not execute:
+            return status, 200
+        if page_id:
+            result = blog_publisher.publish_post(page_id, force=True)
+        else:
+            result = blog_publisher.publish_waiting_board_cards()
+        result.update(status)
+        ok = result.get('status') in ('published', 'idle', 'skipped')
+        return result, (200 if ok else 400)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {'error': f'Publish-now failed: {e}'}, 500
 
 
 @app.route('/admin/blog/debug')
@@ -27252,6 +27845,54 @@ def admin_regression_checks_run_and_alert():
     return payload, 200
 
 
+@app.route('/admin/production-log-audit')
+def admin_production_log_audit():
+    """Did anything ship without being written down?
+
+    Compares what landed on main against the SHAs recorded in the
+    Production Log, and (with &execute=1) drops ONE card on Cursor Tasks
+    naming the days nobody wrote a row for. See production_log_audit.py --
+    it never writes a Production Log row itself, and never touches a page
+    somebody else wrote.
+
+    Read-only by default. &execute=1 writes the card. &days=N (1-30).
+    &scheduled=1 is the cron's entry: it honours
+    PRODUCTION_LOG_AUDIT_ENABLED and returns a 200 skip when that is off.
+
+    Never reports a clean board it did not earn: if git or Notion cannot
+    be read, `ok` is false and the reason is named, and the cron turns
+    that into a red run rather than a quiet pass.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import production_log_audit as pla
+    from datetime import datetime as _dt
+
+    scheduled = request.args.get('scheduled') in ('1', 'true', 'yes')
+    if scheduled and not pla.audit_enabled():
+        return {'skipped': True,
+                'why': 'PRODUCTION_LOG_AUDIT_ENABLED is off'}, 200
+
+    run_at = _dt.utcnow().isoformat() + 'Z'
+    try:
+        from notion_api import NotionClient
+        client = NotionClient()
+    except Exception as e:
+        return {'ok': False, 'run_at': run_at,
+                'reason': f'Notion client unavailable: {e}'}, 500
+
+    result = pla.audit(
+        client,
+        days=pla.clamp_days(request.args.get('days'), pla.DEFAULT_DAYS),
+        write=request.args.get('execute') in ('1', 'true', 'yes'),
+        run_at=run_at)
+    result['run_at'] = run_at
+    return result, (200 if result.get('ok') else 500)
+
+
 @app.route('/admin/qa/spot-check')
 def admin_qa_spot_check():
     """Daily Digest Spot-Check (see digest_qa.py). Samples ~8 actually-sent
@@ -27503,6 +28144,67 @@ def admin_qa_morning_report():
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
 
 
+@app.route('/admin/digest-policy-gate', methods=['GET', 'POST'])
+def admin_digest_policy_gate():
+    """Read or manually run the send-free nightly policy comparison."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        abort(404)
+    import digest_policy_gate as gate
+
+    emails = [e.strip() for e in (request.args.get('email') or '').split(',')
+              if e.strip()]
+    try:
+        limit = int(request.args.get('limit') or 6)
+    except (TypeError, ValueError):
+        limit = 6
+    try:
+        days = int(request.args.get('days') or 2)
+    except (TypeError, ValueError):
+        days = 2
+
+    if request.args.get('run') in ('1', 'true', 'yes'):
+        if request.method != 'POST':
+            abort(405)
+        run_db = Database()
+        import digest_qa
+        import oneshot_qa
+        allowed_clock, clock_reason = digest_qa.quiet_window_state(
+            datetime.utcnow())
+        if not allowed_clock:
+            return jsonify({'error': clock_reason}), 409
+        configured = gate._scope()
+        live = {str(value or '').strip().lower()
+                for value in oneshot_qa.live_roster_emails(run_db)}
+        allowed_emails = configured & live
+        requested = {email.lower() for email in emails}
+        if requested and not requested.issubset(allowed_emails):
+            return jsonify({
+                'error': 'requested account is outside the configured live scope'
+            }), 400
+        chosen = sorted(requested or allowed_emails)
+        manual_root = os.path.join(gate.gate_root(), 'manual')
+        report = gate.run_batch(
+            run_db, emails=chosen, days=days, limit=limit,
+            root=manual_root)
+        artifact = gate.save_night(report, root=manual_root)
+        return jsonify({'report': report, 'artifact': artifact})
+
+    nights = gate.load_nights(limit=limit)
+    payload = {
+        'nights': nights,
+        'decision': gate.decide_winner(gate.decision_inputs(nights)),
+    }
+
+    if request.args.get('text'):
+        sections = [gate.render_family_table(family)
+                    for night in nights
+                    for family in (night.get('results') or [])]
+        return Response('\n\n'.join(sections), mimetype='text/plain')
+    return jsonify(payload)
+
+
 @app.route('/admin/oneshot-qa')
 def admin_oneshot_qa():
     """Digest 2.0 daily scoreboard (see oneshot_qa.py).
@@ -27544,6 +28246,160 @@ def admin_oneshot_qa():
             return {'error': f'{type(e).__name__}: {e}'}, 500
 
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
+
+
+@app.route('/admin/dress-rehearsal')
+def admin_dress_rehearsal():
+    """Overnight dress rehearsal, on demand (see dress_rehearsal.py).
+
+    Writes tomorrow's letters for real with persist=False, grades each
+    one with letter_grader, and reports in plain English. No customer
+    send, no customer write.
+
+    Because each rehearsal is a real model call over a real inbox, this
+    runs in a background thread and returns immediately; read the result
+    in the emailed report card (or the saved HTML under
+    /admin/oneshot-shadows).
+
+    Usage: /admin/dress-rehearsal?key=...            (who would rehearse)
+           /admin/dress-rehearsal?key=...&execute=1  (run it, email it)
+           optional &user=EMAIL   rehearse one account only
+                    &days=N       window width (1-7, default 2)
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import dress_rehearsal
+
+    db = Database()
+    one = (request.args.get('user') or '').strip().lower()
+    if one:
+        roster = [one]
+    elif request.args.get('due') in ('1', 'true', 'yes'):
+        roster = dress_rehearsal.due_now(db)
+    else:
+        roster = dress_rehearsal.rehearsal_roster(db)
+    # &fix=1 forces the repairs on for this run even while the flag is
+    # off; &fix=0 forces them off. Default follows LETTER_REPAIR_ENABLED.
+    fix_arg = request.args.get('fix')
+    repair = (None if fix_arg is None
+              else fix_arg in ('1', 'true', 'yes'))
+    try:
+        days = int(request.args.get('days', dress_rehearsal
+                                    .REHEARSAL_WINDOW_DAYS))
+    except (TypeError, ValueError):
+        days = dress_rehearsal.REHEARSAL_WINDOW_DAYS
+    days = max(1, min(days, 7))
+
+    if request.args.get('execute') not in ('1', 'true', 'yes'):
+        import letter_repair
+        return {
+            'status': 'dry',
+            'would_rehearse': roster,
+            'days': days,
+            'scheduled_run_gated_on': 'DRESS_REHEARSAL_ENABLED',
+            'rehearsal_flag_on_now':
+                dress_rehearsal.dress_rehearsal_enabled(),
+            'repairs_gated_on': 'LETTER_REPAIR_ENABLED',
+            'repair_flag_on_now': letter_repair.letter_repair_enabled(),
+            'note': ('add &execute=1 to build these letters now '
+                     '(persist=False, no customer send) and email the '
+                     'report card. &fix=1 forces repairs on for this run, '
+                     '&fix=0 forces them off, &due=1 limits to whoever is '
+                     'about an hour from their send.'),
+        }, 200
+
+    def _run():
+        try:
+            result = dress_rehearsal.send_dress_rehearsal(
+                Database(), emails=roster, days=days, repair=repair)
+            print(f"[dress-rehearsal] {result.get('subject')}")
+        except Exception as e:
+            print(f'[dress-rehearsal] failed: {e}')
+
+    threading.Thread(target=_run, name='dress-rehearsal',
+                     daemon=True).start()
+    return {
+        'status': 'started',
+        'rehearsing': roster,
+        'days': days,
+        'persist': False,
+        'send_to_customers': False,
+        'repairs': ('flag' if repair is None else
+                    ('forced on' if repair else 'forced off')),
+        'note': 'report card will be emailed when it finishes',
+    }, 200
+
+
+@app.route('/admin/coverage-sweep')
+def admin_coverage_sweep():
+    """Coverage sweep, on demand (see coverage_sweep.py).
+
+    Answers "is that provider's mail actually missing?" by searching the
+    family's own Gmail over a year, one family at a time.
+
+    Usage: /admin/coverage-sweep?key=...             (who would be swept)
+           /admin/coverage-sweep?key=...&run=1       (search, report, act
+                                                      only if the execute
+                                                      flag is on)
+           optional &execute=1  act on this run whatever the flag says
+                    &days=N     inbox window (30-730, default 365)
+                    &force=1    ignore the quiet-window refusal
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import coverage_sweep
+
+    db = Database()
+    try:
+        days = int(request.args.get('days', coverage_sweep
+                                    .DEFAULT_LOOKBACK_DAYS))
+    except (TypeError, ValueError):
+        days = coverage_sweep.DEFAULT_LOOKBACK_DAYS
+    days = max(30, min(days, 730))
+    force = request.args.get('force') in ('1', 'true', 'yes')
+    execute = (True if request.args.get('execute') in ('1', 'true', 'yes')
+               else None)
+
+    if request.args.get('run') not in ('1', 'true', 'yes'):
+        allowed, reason = coverage_sweep._quiet_window(datetime.utcnow())
+        return {
+            'status': 'dry',
+            'would_sweep': coverage_sweep.sweep_targets(db),
+            'days': days,
+            'scheduled_run_gated_on': 'COVERAGE_SWEEP_ENABLED',
+            'sweep_flag_on_now': coverage_sweep.coverage_sweep_enabled(),
+            'acts_gated_on': 'COVERAGE_SWEEP_EXECUTE',
+            'execute_flag_on_now': coverage_sweep.execute_enabled(),
+            'quiet_window_ok_now': allowed,
+            'quiet_window_reason': reason,
+            'note': ('add &run=1 to search those inboxes now and email the '
+                     'report. Without &execute=1 it reports what it would '
+                     'do and changes nothing. &force=1 ignores the '
+                     'quiet-window refusal.'),
+        }, 200
+
+    def _run():
+        try:
+            result = coverage_sweep.send_coverage_sweep(
+                Database(), days=days, execute=execute, force=force)
+            print(f"[coverage-sweep] {result.get('subject')}")
+        except Exception as e:
+            print(f'[coverage-sweep] failed: {e}')
+
+    threading.Thread(target=_run, name='coverage-sweep',
+                     daemon=True).start()
+    return {
+        'status': 'started',
+        'days': days,
+        'will_act': bool(execute) or coverage_sweep.execute_enabled(),
+        'note': 'the report will be emailed when it finishes',
+    }, 200
 
 
 @app.route('/admin/left-out')
@@ -41274,6 +42130,33 @@ _ENUM_FLAGS = {
         'family_filters', 'family_noise_llm_scope', ('on', 'off'), 'on',
         'the model call INSIDE the family-noise guard; only meaningful while '
         'FAMILY_NOISE_FILTER is on'),
+    # Three states, and the unset one depends on which keys exist, so a
+    # bool here would report "off" while ChatGPT is reading every letter.
+    # Not a bool: the question is HOW MANY opening letters get the deep
+    # read, and '0' (nobody does) has to be visible at a glance.
+    'FIRST_LETTERS_DEEP_COUNT': (
+        'oneshot_digest', 'first_letters_deep_scope',
+        ('0', '1', '2', '3', '4', '5'), '2',
+        "how many of a new family's first letters get the extra careful "
+        'read on top of the normal check: 0 = none of them. The reader '
+        'model is FIRST_LETTERS_DEEP_MODEL (unset = the same model that '
+        'does the every-morning check)'),
+    'CHECK_VENDOR': (
+        'llm_client', 'check_vendor', ('openai', 'anthropic', 'off'),
+        'anthropic',
+        'who reads each letter back before it sends: openai = ChatGPT '
+        '(CHECK_OPENAI_MODEL, default gpt-5.6-sol), anthropic = Claude, '
+        'off = nobody re-reads it and every letter ships unchecked. Unset '
+        'resolves to openai whenever OPENAI_API_KEY exists, because the '
+        "writer's vendor is never the checker's"),
+    'ONESHOT_KID_WEEK_EDITOR': (
+        'oneshot_digest', 'kid_week_editor_scope',
+        ('off', 'on', 'auto'), 'auto',
+        'second pass that edits a Grok letter before send: auto = on while '
+        'Grok writes (Claude already has a full check), on = force, off = '
+        'kill. Hides parent-life junk only when the row does not name a '
+        'registered kid and does not look like school/camp/class/team/'
+        'form/childcare'),
 }
 
 
@@ -42081,7 +42964,16 @@ _KNOWN_FLAGS = (
     # the title line, hairlines replaced by whitespace, white page.
     ('DIGEST_LAYOUT_REFRESH', 'bool', 'DIGEST_NEW_LAYOUT'),
     # scanner
-    ('PROMOTIONS_HARD_SUPPRESS_ENABLED', 'bool', None),
+    # PROMOTIONS_HARD_SUPPRESS_ENABLED removed 2026-08-28. Tier 6 / Tier 6.5
+    # (the allowlist-scoped promotions hard-suppress it gated) were RETIRED
+    # and replaced by Tier 6.7 / MARKETING_LEAK_FIX -- see smart_scanner.py
+    # "retired Tier 6 / Tier 6.5 allowlist-scoped promotions". The gate
+    # function CLAUDE.md named, smart_scanner._promotions_hard_suppress_
+    # enabled, no longer exists and nothing read the variable, so this row
+    # advertised a switch on /admin/flags that could not do anything. A
+    # registry that lists dead switches is worse than no registry: it is how
+    # someone flips one in Render and believes the fleet changed.
+    # tests/test_flag_registry_is_honest.py now fails if another one appears.
     ('MEMBERSHIP_ORG_FILTER_ENABLED', 'bool', None),
     # family-noise residue prompt (family_filters.family_noise_subject_rule_
     # enabled, 2026-08-02). The family_noise guard is 89% of the
@@ -42272,6 +43164,23 @@ _KNOWN_FLAGS = (
     # cancels leftover slots. Cap 20 in trial_experiment.force_next_n.
     # SUNSET: delete after this burst (or keep as the "next N" knob).
     ('TRIAL_NO_CARD_NEXT', 'int', None),
+    # KILL SWITCH, unset = ON (2026-08-27, billing.promo_honors_signup_date:
+    # `not in ('0','false','no','off')`). The card arm attaches the promo
+    # coupon at signup, so its price is locked and duration='forever' keeps
+    # it. The no-card arm has NO checkout until the trial ends, and
+    # create_checkout_session then asks "is the promo live now?" — months
+    # later, after the campaign closed. A back-to-school signup on the
+    # no-card arm is therefore billed $240 instead of the $119 she was shown,
+    # and a partner invite loses $119 to a worse 20%-off-$240. Honors a promo
+    # live at users.created_at, bounded on BOTH sides by
+    # BACK_TO_SCHOOL_PROMO_{START,CUTOFF} so it can never reprice the back
+    # catalogue. BACK_TO_SCHOOL_PROMO_FORCE=0 still wins over it.
+    # NOT default-OFF on purpose: off means "keep charging a price she was
+    # never shown", so an unflipped flag would BE the defect. Set 0 to revert.
+    # SUNSET: make unconditional and delete the flag once it has been on
+    # through one full promo close with no customer billed a price they were
+    # not shown.
+    ('PROMO_HONORS_SIGNUP_DATE', 'killsw', None),
     ('MISSED_DIGEST_ALERT_ENABLED', 'bool', None),
     # KILL SWITCH, and an INVERTED-SENSE one: on/unset means CRM email is
     # PAUSED (drip_scheduler: `v not in ('0','false','no','off')`, and it
@@ -42691,6 +43600,26 @@ _KNOWN_FLAGS = (
     #     Grok call. SUNSET: retire when a non-Grok checker restores the
     #     full acting path, or keep as a never-check kill switch.
     ('ONESHOT_CHECK_SAFE_ACT', 'killsw', None),
+    #   ONESHOT_CLAUDE_CHECK — Claude grades the Grok letter and may
+    #     hide recoverably (Hidden footer, one tap back). Default OFF.
+    #     Every 2.0 family (not the named morning list). Env
+    #     ONESHOT_CLAUDE_CHECK_ACCOUNTS, if set, is the only list
+    #     (narrow rollback). Writer stays Grok. Fail-open if Anthropic
+    #     is down — the letter still sends. Grok must not grade Grok.
+    #     First two letters use this same checker. SUNSET: retire when
+    #     Check is the only path, or keep as a never-check kill switch.
+    ('ONESHOT_CLAUDE_CHECK', 'bool', None),
+    #   ONESHOT_KID_WEEK_EDITOR — Grok wrote the letter; a second pass
+    #     EDITS it before send (founder 2026-08-24: she does not tap
+    #     items; a smart AI should). Unset = auto (on while Grok writes).
+    #     Set to 0 to kill. Set to 1 to force on. Fixes a wrong kid
+    #     pill / made-up date / duplicate. Hides parent-life junk only
+    #     when the row does not name a registered kid and does not look
+    #     like school/camp/class/team/form/childcare. Never hides a real
+    #     kid row (that is how Grok-grades-Grok deleted items). SUNSET:
+    #     retire when a non-Grok checker is the acting path, or keep as
+    #     the kill switch for "AI edits, Alix doesn't tap."
+    ('ONESHOT_KID_WEEK_EDITOR', 'enum', None),
     #   ONESHOT_LEAN_FALLBACK — after a provider timeout on a fat inbox,
     #     retry the daily 2.0 brief ONCE with the newest 60 emails and
     #     shorter bodies instead of sending nothing (Allison R, 2026-08-24,
@@ -42711,7 +43640,50 @@ _KNOWN_FLAGS = (
     #     letter. SUNSET: delete once a non-Grok checker is allowed
     #     to hide, or keep as a kill switch.
     ('ONESHOT_ADULT_ERRANDS_FLOOR', 'killsw', None),
+    #   ONESHOT_ADULT_ONLY_FLOOR — hide grown-up-ONLY rows (adult
+    #     volunteer/stewardship shifts, caregiver hiring) with code,
+    #     into the Hidden footer. Companion to the errands floor above,
+    #     separate flag so it rolls back on its own. Ashley Deitch's
+    #     live letter 2026-08-26 08:17 ET led with two NYC Parks
+    #     volunteer shifts in the subject, the Gmail preview line and
+    #     the whole Today section, on an account with three kids — the
+    #     writer is only ASKED to leave that out and the read-back is a
+    #     second model that missed it the same way. Never hides a row
+    #     naming a registered kid. School vocabulary (volunteer,
+    #     orientation, staff day) is deliberately NOT in the needles: a
+    #     staff-only day at her kid's school is childcare news.
+    #     Default OFF. SUNSET: retire (fold the needles into the errands
+    #     floor, delete this flag) once ON two clean weeks with no adult
+    #     row recovered from a Hidden footer — a parent tapping "add it
+    #     back" means the class is wrong, not the flag.
+    ('ONESHOT_ADULT_ONLY_FLOOR', 'bool', None),
     ('ONESHOT_SHADOW_ENABLED', 'bool', None),
+    #   LETTER_LEDGER_SHADOW_ENABLED — the letter ledger's shadow
+    #     engine (letter_ledger_engine.py, W3, 2026-08-28). Takes
+    #     yesterday's ledger, applies today's changes from mail it has
+    #     not read before, renders to disk and diffs against the letter
+    #     that actually shipped. Renders to disk, emails nobody, writes
+    #     nothing to any customer table. Alix's account only
+    #     (SHADOW_ALLOWLIST; the narrow-only LETTER_LEDGER_SHADOW_ACCOUNTS
+    #     is not registered here, same as every sibling *_ACCOUNTS env —
+    #     the live scope is printed on /admin/letter-ledger). One model call a day: the first morning is one
+    #     full brief to open the ledger, every morning after is one ops
+    #     call. Never two full writes. Read it at /admin/letter-ledger.
+    #     Default OFF; OFF is byte-identical because nothing in a send
+    #     path imports the module. SUNSET: this flag is the W3 test
+    #     harness — it retires when W4's live flag replaces it, or is
+    #     deleted outright if the go/no-go (rows saved vs mistakes
+    #     frozen) sends the design back.
+    ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    #   DIGEST_POLICY_GATE_ENABLED — overnight, send-free comparison of
+    #     four post-writer policies over the exact same writer rows and
+    #     checker findings (digest_policy_gate.py, 2026-08-28). The named
+    #     DIGEST_POLICY_GATE_ACCOUNTS list may only narrow the live 2.0
+    #     roster. One Gmail fetch, one writer call and one checker call per
+    #     family; all four renders are deterministic. Default OFF. Read at
+    #     /admin/digest-policy-gate. SUNSET: delete after the three-night
+    #     decision is made and the chosen production policy ships.
+    ('DIGEST_POLICY_GATE_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
     #     count, not a to-do. Pings the founder only when a 2.0 letter
@@ -42722,6 +43694,361 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire when 2.0 is the only path and this is the
     #     morning email, or keep as a never-send kill switch.
     ('ONESHOT_QA_REPORT_ENABLED', 'bool', None),
+    #   DRESS_REHEARSAL_ENABLED — overnight dress rehearsal
+    #     (dress_rehearsal.py, 2026-08-25). At 08:30 UTC, ahead of the
+    #     7am ET wave, write tomorrow's letters for real with
+    #     persist=False, grade each one with letter_grader, and email
+    #     the founder ONE plain-English report card. No customer send,
+    #     no customer write; the real morning wave is untouched. So a
+    #     bad letter is known hours before she reads it instead of at
+    #     the same moment. Founder-first roster capped at 6 (each
+    #     rehearsal is a real model call); DRESS_REHEARSAL_ACCOUNTS may
+    #     only narrow, DRESS_REHEARSAL_MAX sets the cap. On-demand
+    #     hatch /admin/dress-rehearsal is NOT gated on this flag.
+    #     Default OFF. SUNSET: retire when the ship gate plus this
+    #     rehearsal are the only quality surfaces and the nightly
+    #     spot-check is deleted, or keep as a never-run kill switch.
+    ('DRESS_REHEARSAL_ENABLED', 'bool', None),
+    #   STORED_CLOCK_RESTORE — keep a stated start time on a row after
+    #     its email leaves the window (stored_clock.py, 2026-08-26).
+    #     Founder on her own briefing: "these events should really have
+    #     times. they are very clearly labeled in the emails." Her Sep 9
+    #     Pre-K orientation shipped with no time; the email says 9:00am.
+    #     2.0 reads a two-day window, so a row three weeks out is only
+    #     visible to the writer as a MEMORY line — and that line was
+    #     built day-only, so the clock the first extraction saved was
+    #     never shown back. Told never to invent a time, the model
+    #     rightly returned none. 16 of 97 dated rows across the nine
+    #     letters sent 2026-08-26 carried a time. ON: the memory line
+    #     carries the stored clock, and a deterministic pass copies that
+    #     clock back onto a dated row the writer returned without one
+    #     (title + same day, the pair attach_source_from_store already
+    #     trusts). Never invents: the only clock printed is one already
+    #     saved on that same event, read out of the family's own email.
+    #     All-day rows and rows with no stored clock stay untimed. NOT a
+    #     prompt change — benched on her real Aug 11 window the writer
+    #     already states a clock it can see (6/6 runs), and a rule
+    #     insisting on it dropped the picnic row in 2 of 3 runs. Her Sep
+    #     8 picnic is still untimed and is a different defect: that row
+    #     is a merge of the picnic email with a same-morning pairing
+    #     email that has no clock, and the merge kept the wrong twin's
+    #     wording. Default OFF, byte-identical. SUNSET: retire (make
+    #     unconditional, delete the
+    #     flag) once ON two clean weeks with times on dated rows and no
+    #     report of a WRONG time — a wrong clock would mean the stored
+    #     value is untrustworthy, not that the flag is.
+    ('STORED_CLOCK_RESTORE', 'bool', None),
+    #   ONESHOT_CAMP_MILESTONE_EVIDENCE — a camp's last day is only a
+    #     date when an email says so (camp_milestone_evidence.py,
+    #     2026-08-26). Her 8:16am letter carried "Ramapo Country Day
+    #     Camp: last day" on Fri Sep 4 with a + Calendar button, so a
+    #     made-up Friday was one tap from her real calendar. The email
+    #     that row cites says "Ramapo" zero times; its only Sep 4 is an
+    #     ECFS photo-ID deadline, and the end language came from two
+    #     other lines in the same round-up. Ramapo really ended Aug 21.
+    #     ON: keep the row, drop the date (undate, the same action as a
+    #     stale camp week). Evidence is the EMAIL text, never the row's
+    #     own title/description — those are written by the model that
+    #     minted the claim. Only camps the parent TYPED, only session
+    #     ENDS ("last day to register" keeps its date), never a school's
+    #     last day of school, and a row we cannot trace to an email in
+    #     the window is left alone and logged. Default OFF is
+    #     byte-identical but still SCANS and logs one
+    #     `[camp-milestone] SHADOW candidates= would_undate=` line, so
+    #     the class can be sized from real mornings before the flip —
+    #     the same shape showed up in four of five letters sampled on
+    #     2026-08-26 and only that family's own run can say whether each
+    #     one is traceable. Read the shadow first, then flip. SUNSET:
+    #     retire (make unconditional, delete the flag) once ON two clean
+    #     weeks with no correct camp last-day row losing its date.
+    ('ONESHOT_CAMP_MILESTONE_EVIDENCE', 'bool', None),
+    #   ROUNDUP_NOT_A_SOURCE — another app's daily round-up of her mail
+    #     is not a source of record (roundup_source.py, 2026-08-26).
+    #     The Sep 4 "Ramapo Country Day Camp: last day" traced to a
+    #     Google Labs "CC" brief sent from alixgrosbard+cc@gmail.com —
+    #     a third-party AI assistant she connected to Gmail, NOT one of
+    #     our channels (ours are save@ forwards and the SMS number).
+    #     One body, ~35 unrelated items, so the writer took the ending
+    #     language from a basketball line, the date from an ECFS
+    #     photo-ID deadline, and the camp name from the roster. That
+    #     brief cites 24 source threads; 23 resolve and every one is
+    #     mail already in her own mailbox, 22 inside the window we
+    #     fetch, and SIX are our own letters — so it adds no source and
+    #     launders our own output past the "skip dailynest senders"
+    #     guard. ON: a dated row whose only cited source is a round-up
+    #     THAT NEVER MENTIONS THE ROW keeps the row and loses the date
+    #     (undate, same action as a stale camp week) — and only after a
+    #     search of the WHOLE mailbox comes back empty. A round-up that
+    #     does name the thing keeps its date and is only counted
+    #     (founder call 2026-08-26: real thing / unverifiable day is not
+    #     a strip on this ship). Detection is about SHAPE, never one
+    #     address: a
+    #     recurring brief subject with a rolling date, or an assistant
+    #     marker, PLUS many labelled items or repeated links back into
+    #     her own inbox. A forward, anything texted or sent to save@,
+    #     and school platforms (ParentSquare, Remind, CampMinder) are
+    #     exempt before any test runs — a school-platform digest IS the
+    #     school's message. NOT one row: in the HTML Resend sent her at
+    #     8:15am, SIX of 16 sourced rows cite that one round-up, and on
+    #     FOUR of the six the round-up never mentions the row's subject
+    #     at all (Ramapo, chess lessons, Mattheo's birthday, Rising
+    #     Ballers) — only baseball practice and the Sunday Club League
+    #     are named in it. THE ESCAPE HATCH IS THE POINT (Alix: "we need
+    #     to be very careful to make sure we're not deleting a date that
+    #     is buried somewhere, even if trash"). roundup_corroboration.py
+    #     issues its OWN Gmail query, not the pipeline's: it passes
+    #     `includeSpamTrash=True` AND `in:anywhere` (nothing else in this
+    #     repo passes either, so every other lookup is blind to Trash and
+    #     Spam), searches by CONTENT with no date bound at all (a camp
+    #     announces its last day in June), and carries none of the
+    #     scanner's category filters. It fails toward KEEPING: a stale
+    #     token, a 429, a timeout, a dead client or an exhausted budget
+    #     all keep the date, so a date is only removed after a search
+    #     actually ran and found nothing. Matching is lopsided the same
+    #     way — one distinctive word, a name hiding in a sending domain,
+    #     an acronym against its spelled-out form in both directions, and
+    #     any day within a week of the row's. Default OFF is
+    #     byte-identical but still scans and logs one `[roundup-source]
+    #     SHADOW roundups= candidates= unnamed_in_source= named_kept=
+    #     supported_kept= unsearchable_kept= would_undate=` line. OFF
+    #     does spend a bounded number of Gmail calls (12 searches / 60
+    #     hydrations per run, only when a round-up is present and only
+    #     for unnamed rows) — that is the price of an honest shadow
+    #     count. READ IT BEFORE FLIPPING, and watch `unsearchable_kept`
+    #     most: a rising one means the escape hatch is degrading rather
+    #     than passing, and the counts stop meaning what they say.
+    #     SUNSET: retire (make unconditional, delete the flag) once ON
+    #     two clean weeks with no real dated row losing its date — a
+    #     parent asking where a date went means the shape test is too
+    #     wide. Revisit the named-but-unconfirmed class separately, on
+    #     the shadow numbers, never by loosening this one.
+    ('ROUNDUP_NOT_A_SOURCE', 'bool', None),
+    #   ROUNDUP_NEVER_EVIDENCE — a machine-written round-up is never
+    #     primary evidence (roundup_source.py, 2026-08-28). The parent
+    #     flag only undates a round-up that does NOT name the row, so a
+    #     confident named Theme Day (Alix, 2026-08-27, Google Labs CC)
+    #     kept its date and led the subject. ON (chained): named claims
+    #     undate too, and the kid pill blanks — keep the row. A parent
+    #     forwarding one to save@ stays exempt. Default OFF with the
+    #     parent ON is the 2026-08-26 ship, byte-identical. SUNSET:
+    #     fold into the parent once ON two clean weeks with no real
+    #     dated row losing its date.
+    ('ROUNDUP_NEVER_EVIDENCE', 'bool', 'ROUNDUP_NOT_A_SOURCE'),
+    #   MISSING_DATES_W0 — near-term events arriving with no date when
+    #     the source mail has one (missing_dates.py, 2026-08-28). Mark
+    #     Anfang's 2026-08-27 letter (Resend HTML): Game 1 vs Yonkers
+    #     Force and East River imaging rendered Ongoing, while the same
+    #     team's Week 2 (Sep 19) and Game 6 (Oct 17) were dated. Fills
+    #     only when the cited mail states exactly one date next to this
+    #     row's own words. Never invents. Never reads a round-up.
+    #     Default OFF is byte-identical (shadow logs would_fill).
+    #     SUNSET: retire once ON two clean weeks with near-term undated
+    #     rows down and no wrong filled date.
+    ('MISSING_DATES_W0', 'bool', None),
+    #   CHECK_VENDOR — who re-reads a letter before it sends (2026-08-26).
+    #     The writer's vendor is never the checker's: a model that grades
+    #     its own letter hid real kid rows. Grok writes; ChatGPT reads it
+    #     back (gpt-5.6-sol, override with CHECK_OPENAI_MODEL). Unset =
+    #     ChatGPT whenever OPENAI_API_KEY exists, else Claude. 'off'
+    #     means nobody re-reads and every letter ships unchecked. The
+    #     read always fails open — a dead checker never blocks a send,
+    #     and the dress rehearsal says out loud that nobody read it.
+    #     SUNSET: retire when one checker has been clean for two weeks
+    #     and the losing branch is deleted, or keep as the vendor switch
+    #     for the next time an account goes dark.
+    ('CHECK_VENDOR', 'enum', None),
+    #   FIRST_LETTERS_DEEP_COUNT — the extra careful read of a new
+    #     family's OPENING letters (2026-08-27, founder: "an
+    #     extraordinarily careful AI review... worth it for the first 2
+    #     digests of a new customer"). The reviewer already existed, but
+    #     one claim per ACCOUNT plus `first_double_check=graded is None`
+    #     meant the graded FIRST letter — the one that decides whether a
+    #     family stays — was the only letter it never saw, and the pass
+    #     landed on letter 2 instead. Now one claim PER LETTER for the
+    #     first N (default 2), on both the graded first-letter path and
+    #     the ordinary one. Companion env FIRST_LETTERS_DEEP_MODEL buys a
+    #     stronger, pricier reader for exactly these letters without
+    #     touching the every-morning check. Every run reports to the
+    #     founder, clean ones included — a reviewer that only writes home
+    #     on findings cannot be told apart from one that never ran, which
+    #     is how this gap hid. Still fail-open and it never holds a send.
+    #     SUNSET: the per-letter claim and the always-report are a
+    #     correctness fix, not a rollout — once ON two clean weeks with
+    #     opening-letter reports arriving for both letters, delete the
+    #     count knob and make 2 unconditional. Keep the model override.
+    ('FIRST_LETTERS_DEEP_COUNT', 'enum', None),
+    #   DEEP_REVIEW_ALL_DIGESTS — kill switch, unset = ON. Founder
+    #     directive 2026-08-27: "every new digest must get a careful
+    #     review and fix", after the opening-letters fix was scoped to a
+    #     family's first two letters. The careful read already runs
+    #     INLINE and BEFORE the letter is saved or sent, so this needs
+    #     no waiting room and no human in the loop — the gate limiting
+    #     it to opening letters was the only thing in the way.
+    #     Opening letters keep their founder report (clean ones too);
+    #     every other letter is read and fixed but only logged, because
+    #     ~60 identical "clean" notes a morning would bury the one that
+    #     is not. Real per-letter cost: one extra model call per family
+    #     per morning on top of the ordinary check — the trade the
+    #     directive makes deliberately. Set to `0` to fall back to
+    #     opening letters only. Fail-open and it never holds a send.
+    #     SUNSET: retire once this has run two clean weeks and the
+    #     careful read is simply what every letter gets; then fold it
+    #     into the send path and delete the switch, keeping it only as
+    #     the lever for a cost emergency.
+    ('DEEP_REVIEW_ALL_DIGESTS', 'killsw', None),
+    #   LETTER_REPAIR_ENABLED — the rehearsal is allowed to FIX what it
+    #     found (letter_repair.py, 2026-08-26), so a bad row does not
+    #     persist into the next letter. Recoverable hides only: a
+    #     duplicate folds (exactly one copy, and only when the survivor
+    #     is a named row), a grown-up item hides, a wrong kid label is
+    #     BLANKED (never re-guessed). Nothing is ever deleted, and the
+    #     store's own dismiss / user-kept refusals still stand. A lying
+    #     subject or a truncated title is reported, never "repaired" —
+    #     hiding a row to cover a formatting bug would delete a real
+    #     item. Default OFF: the rehearsal reports what it WOULD fix.
+    #     SUNSET: retire once ON two clean weeks with no repaired row
+    #     recovered from a Left-out footer.
+    ('LETTER_REPAIR_ENABLED', 'bool', 'DRESS_REHEARSAL_ENABLED'),
+    #   DIGEST_RECOVERY_ENABLED — a family whose letter never went out
+    #     today gets it anyway (digest_recovery.py, 2026-08-26). Runs
+    #     inside the existing watchdog sweep, every 10 minutes: is this
+    #     NAMED family past their send time with no letter today? Then
+    #     write and send the real one. Exists because the stale-job
+    #     sweep only watches rows still marked 'running', so a retry
+    #     that is itself killed leaves nothing behind — which is how
+    #     the founder lost her 26 Aug briefing to three deploys landing
+    #     in her send window. DIGEST_RECOVERY_ACCOUNTS names who may be
+    #     recovered; empty means nobody, and there is no fleet-wide
+    #     setting. Safe to run over and over: a letter already in
+    #     digest_history today is an authoritative stop, and the day is
+    #     capped at 3 attempts. DIGEST_RECOVERY_RUN_NOW is a free-text
+    #     token (same idiom as DRESS_REHEARSAL_RUN_NOW, honoured value
+    #     remembered on the disk) that relaxes the has-their-send-time-
+    #     passed test only — every other guard still applies. Default
+    #     OFF = shadow: the sweep names who WOULD be recovered and
+    #     sends nothing. SUNSET: retire when digest work moves off the
+    #     web worker (convergence plan B7) and a restart can no longer
+    #     kill a letter, or keep as the never-recover kill switch.
+    ('DIGEST_RECOVERY_ENABLED', 'bool', None),
+    #   DIGEST_RETRY_LADDER — an orphaned digest job that is ITSELF
+    #     interrupted gets retried again instead of being abandoned
+    #     (digest_recovery.should_retry_orphan, asked by both database
+    #     backends, 2026-08-26). Before this, the watchdog retried once
+    #     and gave up; on 26 Aug the deploy at 11:31 UTC killed the
+    #     retry spawned at 11:29 and the letter was simply dropped.
+    #     Capped by DIGEST_MAX_ORPHAN_RETRIES (default 2, max 4).
+    #     Default OFF = the old give-up-after-one behaviour, byte for
+    #     byte. SUNSET: correctness floor, not a rollout — make the
+    #     ladder unconditional and delete this flag plus the
+    #     give-up-after-one branch in both backends once it has been ON
+    #     two clean weeks with no rise in duplicate-send reports.
+    ('DIGEST_RETRY_LADDER', 'bool', None),
+    #   FINDING_RESOLUTION_ENABLED — a QA finding someone has ANSWERED
+    #     stops being reported (digest_qa.coverage_ack_enabled, 2026-08-26).
+    #     Two arms, one idea. In the morning report, a finding carrying
+    #     its own repair mark retires as a repeat offender; that mark has
+    #     existed since 29 Jul and nothing ever read it, so the only way
+    #     out was a positive fix signal anywhere on that CUSTOMER's
+    #     account — which made "is this in the alarm section" a question
+    #     about whether anyone touched that customer, not about whether
+    #     the finding was still true. In the coverage check, a stored
+    #     acknowledgement ("we looked in her inbox, there is no Kappa
+    #     Delta mail") suppresses that one question for 120 days. It never
+    #     touches children.camp: the kid really does the thing. Eight of
+    #     these ran 9-15 consecutive days with nobody able to act on
+    #     them. Default OFF = both reads skipped, byte-identical.
+    #     SUNSET: retire once ON two clean weeks with the repeat-offender
+    #     section showing only real unresolved work, then make both reads
+    #     unconditional — a finding with no way to be answered is a
+    #     defect, not a policy.
+    ('FINDING_RESOLUTION_ENABLED', 'bool', None),
+    #   COVERAGE_ACTIVITY_MATCH_FIX — the activity-coverage check can
+    #     actually clear for a non-camp activity
+    #     (digest_qa_checks.check_camp_coverage, 2026-08-26). It filters
+    #     candidate rows down to camp-SHAPED ones, so a typed "Milton
+    #     Eagles Football" or "Robotics" has no row that can ever match
+    #     it and its gap cannot close however correctly the pipeline
+    #     behaves. ON, a non-camp activity is matched against every
+    #     ingested row, and its sentence stops asserting that no mail
+    #     arrived — nothing in that module reads an inbox, so that was
+    #     never something the check could know. Rewording changes the
+    #     finding's fingerprint, so those alerts restart at day one;
+    #     run the sweep before flipping this, or set
+    #     COVERAGE_SWEEP_MIN_DAYS=0 for that run. Default OFF =
+    #     byte-identical. SUNSET: pure correctness fix. Once ON two clean
+    #     weeks with non-camp activities clearing when their mail
+    #     arrives, delete the flag and the camp-shape-only branch.
+    ('COVERAGE_ACTIVITY_MATCH_FIX', 'bool', None),
+    #   COVERAGE_SWEEP_ENABLED — the scheduled run of the coverage sweep
+    #     (coverage_sweep.py, 2026-08-26), which establishes the TRUTH
+    #     behind "we may be missing that provider's mail": for each
+    #     flagged (family, kid, activity) it searches that family's own
+    #     Gmail over a year and says which of four states it is in — we
+    #     read the mail and got nothing out of it, the mail arrived and
+    #     we dropped it, the mail predates anything we scanned, or there
+    #     is nothing there and the alert is wrong. One family at a time
+    #     and never a thread fan-out, a hard Gmail-call cap and a hard
+    #     wall-clock bound checked before every call, and it refuses to
+    #     start outside digest_qa.quiet_window_state — this shape of job
+    #     took the site down on the morning of 26 Aug. A refusal does not
+    #     spend the COVERAGE_SWEEP_RUN_NOW token, so a token set at noon
+    #     fires overnight. COVERAGE_SWEEP_ACCOUNTS may only narrow.
+    #     Default OFF. SUNSET: this is remediation for one fortnight of
+    #     alerts, not a standing job. Delete it once the coverage check
+    #     has run two clean weeks with no alert older than two days — a
+    #     permanent sweep would mean the check is still lying.
+    ('COVERAGE_SWEEP_ENABLED', 'bool', None),
+    #   COVERAGE_SWEEP_EXECUTE — the sweep is allowed to ACT. Two
+    #     actions, and only two: clear our read-receipts for mail we
+    #     stored but got nothing out of, so the next scan re-reads it;
+    #     and record "there is nothing in this inbox to find" so that one
+    #     question stops being asked. Nothing is ever deleted and the
+    #     parent's typed activity is never touched. Default OFF = the
+    #     sweep reports every verdict and every action it would take and
+    #     changes nothing, which is the report to read first.
+    #     Deliberately NOT chained to COVERAGE_SWEEP_ENABLED: the
+    #     on-demand hatch honours this flag on its own, so chaining would
+    #     have this page report effective:false for a switch that still
+    #     acts. SUNSET: dies with COVERAGE_SWEEP_ENABLED.
+    ('COVERAGE_SWEEP_EXECUTE', 'bool', None),
+    #   SHARED_SCHOOL_FAMILY_FLOOR — a whole-school date at a school two
+    #     or more registered kids attend never carries one kid's name
+    #     (attribution_rules.py, 2026-08-26). Founder on her own 8:16am
+    #     briefing: "both lucie and jack go to ECFS. that is registered
+    #     in my account so the brain should know that by the information
+    #     i've entered." Her Sep 10 "Ethical Culture Fieldston School:
+    #     First day of school" shipped tagged Lucie, which reads as Jack
+    #     not going, on the biggest school date of the year. Two
+    #     independent defects, both closed by this one flag. First, the
+    #     shared all-school detector has known "last day of school"
+    #     since it was written and never knew "first day" — so the row
+    #     was never a school-wide title and the existing demote could
+    #     not fire; the first-day family of phrases (first day,
+    #     back-to-school night, picture day, curriculum night, meet the
+    #     teacher) is taught to the FLOOR only, never to the shared
+    #     detector, whose ~20 callers do not ask whether siblings share
+    #     a school — widening there would take a sole enrollee's picture
+    #     day off that kid and move bytes for families this bug never
+    #     touched. Second, 2.0 returns at main.py:2183, BEFORE both
+    #     guards that own this question (the parser's own demote, and
+    #     the pre-send sanity check — which anyway only looks when one
+    #     kid holds 95% of the letter, so a normal two-kid week never
+    #     trips it), leaving a prompt sentence as the only defence; this
+    #     adds a deterministic floor on the 2.0 producer, the 1.0
+    #     pre-send path, and the render pill, so a row resurfaced from
+    #     the store is covered too. RELABEL ONLY — never hides, drops or
+    #     re-dates a row, and never fills a blank. Abstains wherever one
+    #     name could still be right: a sole enrollee at that school, a
+    #     row naming a kid, a row carrying a grade band (Lucie's Pre-K
+    #     transition grid), a row a different org owns (Becky's Temple
+    #     Sholom bulletin relaying another school's first day), and a
+    #     row we cannot tell is about school at all. Default OFF =
+    #     byte-identical. SUNSET: retire (make unconditional, delete the
+    #     flag and the flag-gated pattern list) once ON two clean weeks
+    #     with no report of a real single-kid school row losing its kid
+    #     — a kid's name wrongly replaced by Family would mean the
+    #     abstains are too loose, not that the floor is wrong.
+    ('SHARED_SCHOOL_FAMILY_FLOOR', 'bool', None),
     #   ONESHOT_FLEET_ENABLED — Digest 2.0 for every active family except
     #     those parked (`users.oneshot_blocked_at`). Default OFF. Chained
     #     to ONESHOT_DIGEST_ENABLED. Daily waves are the 2-week path; do
@@ -42739,6 +44066,31 @@ _KNOWN_FLAGS = (
     ('ONESHOT_FLEET_ENABLED', 'bool', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_NEW_SIGNUPS_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
     ('ONESHOT_CUTOVER_WAVES_ENABLED', 'killsw', 'ONESHOT_DIGEST_ENABLED'),
+    #   CUTOVER_REPAIR_VISIBLE_COVERAGE — the cutover repairer measures
+    #     "the letter already has this item" from VISIBLE rows only,
+    #     matching the grader's own coverage (score_cutover). Without it,
+    #     a row the pre-send checker hid still "covers" a stored kid item,
+    #     so the repair refuses the copy-back, the re-grade still reads
+    #     missing, and the family fails a fail no one can fix — the
+    #     2026-08-27 5-of-5 wave signature. Default OFF = the old
+    #     all-rows coverage, byte-identical. SUNSET: pure correctness
+    #     fix — once ON two clean weeks with repaired-then-passed grades
+    #     appearing and no repeat same-title miss-fails, make visible-only
+    #     unconditional and delete the flag with the all-rows branch.
+    ('CUTOVER_REPAIR_VISIBLE_COVERAGE', 'bool', None),
+    #   GRADER_HIDDEN_NOT_COVERED — a 2.0 row the pre-send checker HID no
+    #     longer satisfies a stored kid item at the compare() step. Without
+    #     it, compare() matches the hidden row one-to-one, the stored item
+    #     never reaches only_in_pipeline, no miss is recorded, and the
+    #     family grades PASS while the parent never sees that line — the
+    #     quiet twin of the 2026-08-27 fail wave. Measured blast radius:
+    #     a plain non-enrolled EVENT (to-dos are already re-added by
+    #     conserve_open_items, whose action horizon is 14 days; the event
+    #     horizon is 0 by design). CHAINED to CUTOVER_REPAIR_VISIBLE_COVERAGE
+    #     because alone it converts a silent pass into an un-fixable fail.
+    #     Default OFF = byte-identical. SUNSET: retire together with the
+    #     repair flag — make both unconditional in one change.
+    ('GRADER_HIDDEN_NOT_COVERED', 'bool', 'CUTOVER_REPAIR_VISIBLE_COVERAGE'),
     #   FOUNDER_CHECKIN_ENABLED — Alix digest-1 / digest-5 notes for NEW
     #     onboarding customers (needs onboarding_completed_at). Default OFF.
     #     Does NOT send to 2.0 LIVE_ALLOWLIST friends (founder 2026-08-15:
@@ -42763,6 +44115,14 @@ _KNOWN_FLAGS = (
     #     path once this has run two clean weeks, or keep as a never-send
     #     kill switch.
     ('CONTENT_ENGINE_ENABLED', 'killsw', None),
+    #   BLOG_PUBLISH_NOW_ENABLED — drag Publish this, the post is on the
+    #     site within minutes (GitHub commit + disk overlay, Live URL
+    #     written only after the overlay). Default OFF. 5-minute tick.
+    #     Weekly timer stays a nudge; daily board processor is the safety
+    #     net if a tick is missed. SUNSET: ON 2 clean weeks of drag-to-
+    #     live, then this is the only publish path, or keep as a never-on
+    #     kill switch. Gate 3 of the publish-means-publish card.
+    ('BLOG_PUBLISH_NOW_ENABLED', 'bool', None),
     #   CHECK_RUBRIC_ENABLED — the 2.0 check call returns named classes
     #     with per-class ACTIONS instead of one flat "flag" list where
     #     every finding meant hide. wrong_kid RELABELS (blank pill, row
@@ -42775,6 +44135,119 @@ _KNOWN_FLAGS = (
     #     SUNSET: retire once ON 2 clean weeks with no rise in
     #     Hidden-footer recoveries, then delete the pre-rubric branch.
     ('CHECK_RUBRIC_ENABLED', 'bool', None),
+    #   CHECK_ROW_EVIDENCE — the rubric check payload also carries each
+    #     row's own description and the sender's verbatim source_subject,
+    #     so wrong_kid / adult / marketing / date_suspect are judged
+    #     against the sender's words instead of the cleaned title alone
+    #     (the Ashley class: 'Volunteer at Field Day' reads kid-adjacent
+    #     as a title; the subject 'Adult volunteers needed' settles it).
+    #     Default OFF = byte-identical check payload and prompt. NOTE:
+    #     also gated in code on rubric mode (CHECK_RUBRIC_ENABLED or the
+    #     force_rubric call paths), which this one-parent registry
+    #     cannot express — effective:true here does not alone mean live.
+    #     SUNSET: retire (make the evidence unconditional, delete the
+    #     flag) once ON two clean weeks with no rise in wrong hides on
+    #     /admin/oneshot-qa.
+    ('CHECK_ROW_EVIDENCE', 'bool', None),
+    #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
+    #     / hide / fold) must carry a verbatim quote from that row's own
+    #     evidence, and code verifies the quote actually appears in
+    #     EXACTLY what the checker was shown (the payload row's fields
+    #     including its source_excerpt — never the raw email, whose
+    #     quoted-reply tails and wrong-email resolutions the checker
+    #     never saw). No quote or an unfound quote = the finding
+    #     downgrades to report-only ([check-quote] logs 'missing' vs
+    #     'unfound' apart — a model that stops emitting quotes must not
+    #     read as a clean day) and the row stays exactly as written.
+    #     Round-up bodies are excluded from evidence upstream (see
+    #     CHECK_ROW_EVIDENCE), independent of ROUNDUP_NOT_A_SOURCE —
+    #     that flag governs undating; this exclusion only ever makes the
+    #     checker more conservative. Chained to CHECK_ROW_EVIDENCE.
+    #     SUNSET: retire with CHECK_ROW_EVIDENCE once ON two clean weeks
+    #     with the [check-quote] downgrade log showing only junk
+    #     findings withheld.
+    ('CHECK_QUOTE_VERIFY', 'bool', 'CHECK_ROW_EVIDENCE'),
+    #   CHECK_UNCERTAIN_CLASS — the rubric gains `uncertain`: a real-
+    #     looking row the evidence cannot place (not provably junk, not
+    #     provably this family's). Action `demote` marks the row and the
+    #     subject/preview pickers skip marked rows, so an unsure item
+    #     stays in the letter but never leads it. Default OFF = the
+    #     class is never offered, nothing marked, byte-identical; a
+    #     model volunteering the class while OFF is coerced to report-
+    #     only. NOTE: also gated in code on rubric mode, which this
+    #     registry cannot express — effective:true here does not alone
+    #     mean live. SUNSET: retire (fold the class into the standing
+    #     rubric) once ON two clean weeks with no real kid item demoted
+    #     out of a headline it deserved.
+    ('CHECK_UNCERTAIN_CLASS', 'bool', None),
+    # WRONG-HIDE AUDIT (2026-08-27). The first instrument that measures
+    # what we MISS rather than what is wrong in the letter. In this
+    # system a miss is almost always a HIDE, so it samples the Left-out
+    # pile across CONSENTING accounts (weekly_number.CONSENTED_ACCOUNTS,
+    # imported by name; WRONG_HIDE_AUDIT_ACCOUNTS may only narrow) and
+    # asks a model that did not write the letter whether each hidden row
+    # was genuinely that family's kid content. Reports one number, the
+    # wrong-hide rate, plus the examples behind it. NEVER ACTS: it
+    # cannot unhide, edit or send anything — un-hiding is a
+    # customer-visible change and belongs to a human. Measures RECORDED
+    # hides only; a row the writer never minted leaves no trace, so the
+    # number is a FLOOR on our miss rate, never the whole of it, and the
+    # report says so. SUNSET: a standing instrument, not a rollout flag
+    # — it retires only if the wrong-hide rate is driven to ~0 and stays
+    # there; otherwise keep as the never-run kill switch.
+    ('WRONG_HIDE_AUDIT_ENABLED', 'bool', None),
+    # JUNK_FLOOR_BEATS_STORE (2026-08-27). Junk that reaches the store
+    # stops being immortal. Proven on Ashley Deitch's held 7am letter:
+    # her PlacePartner/ParkTenders row shipped 8/26, entered the store as
+    # an open item, and the next morning conserve re-added it stamped
+    # `_conserved` while `adult_only_findings` skipped it for being a
+    # store-floor row -- so the same adult row led her whole Today
+    # section two mornings running, the day AFTER the floor for it
+    # shipped. Two halves: (a) conserve does not re-add a row a junk
+    # floor would hide on sight; (b) a NEEDLE-matched junk floor
+    # (adult_only_findings + junk_needle_findings) may act on a stored
+    # row. Scoped to needles on the row's OWN text, never a model
+    # verdict -- the same line apply_check_actions already draws for its
+    # twin guard. A parent's real conserved to-do is untouched, and a
+    # stored row naming a registered kid still survives. Hides stay
+    # recoverable via the Hidden footer. OFF = byte-identical. SUNSET:
+    # retire (make both halves unconditional, delete the flag) once ON
+    # two clean weeks with no real conserved to-do lost -- a parent
+    # re-adding a hidden item means the needle list is wrong, not the
+    # precedence.
+    ('JUNK_FLOOR_BEATS_STORE', 'bool', None),
+    # FIRST_DAY_CONSERVE (2026-08-27). A registered kid's own first/last
+    # day of SCHOOL gets the same 60-day conserve horizon that Pre-K
+    # phase-in schedules and enrolled after-school programs already get.
+    # Built the same day the fleet amnesia baseline was measured (six
+    # families, delivered Aug 26 -> Aug 27, nothing tapped: 27% of rows
+    # vanish overnight) and two of those vanished rows were literally
+    # "First Day of School" (Jenna's Munsey Park, Betty's Breck).
+    # School only -- camp first/last days stay camp_week_authority.py's
+    # territory. Named registered kid only. OFF = byte-identical. SUNSET:
+    # retire (make unconditional, delete the flag) once ON two clean
+    # weeks across back-to-school with no wrongly-conserved first-day
+    # row reported. See oneshot_digest._FIRST_LAST_DAY_SCHOOL_RE and
+    # tests/test_first_day_conserve.py.
+    ('FIRST_DAY_CONSERVE', 'bool', None),
+    # SCHOOL EVENTS NEVER HIDDEN (2026-08-29). Founder: school rows never
+    # vanish unless they're not relevant or wrong. Wrong was already a
+    # fix, not a removal (wrong kid relabels, bad date undates, duplicate
+    # folds to a survivor); not-relevant hides (stale / dismissed / adult
+    # / civic) still work. What this blocks is a checker calling a school
+    # row JUNK — marketing / newsletter-prose / parent-admin / legacy
+    # classless hides on a row that reads school-shaped or names a
+    # registered kid's own school downgrade to report-only, and a
+    # future-dated first/last day of school never hides at all. Also
+    # teaches the first-day keeper "First Day at <registered school>"
+    # (Frances 2026-08-28: both her first-day rows vanished with no
+    # Hidden footer). OFF = byte-identical. SUNSET: retire (make
+    # unconditional, delete the flag) once ON two clean weeks with no
+    # school-junk complaint traced to a downgraded hide. See
+    # oneshot_digest.school_guard_flags and
+    # tests/test_school_events_never_hidden.py.
+    ('SCHOOL_EVENTS_NEVER_HIDDEN', 'bool', None),
+    ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
     # CONFLICT_HEADSUP_ACCOUNTS / SCHOOL_CALENDAR_ACCOUNTS may only narrow.
@@ -43083,6 +44556,12 @@ _KNOWN_FLAGS = (
     # SCOPES are unchanged. SUNSET: delete once she picks new-signup vs
     # optional, or if the Google screen is a no.
     ('CALENDAR_CONNECT_ENABLED', 'killsw', None),
+    # 2026-08-25: partner footer was a dead /unsubscribe (Jordan /
+    # akafenbaum). Unset = ON so a co-parent's briefing gets a working
+    # stop link. Set 0 to restore the old footer. SUNSET: delete once
+    # this is the only footer, or keep as a never-rewrite kill switch.
+    ('RECIPIENT_UNSUBSCRIBE_ENABLED', 'killsw', None),
+    ('HOLDER_UNSUBSCRIBE_FIX', 'bool', None),
 )
 
 

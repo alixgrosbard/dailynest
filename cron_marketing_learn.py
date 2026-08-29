@@ -20,8 +20,9 @@ See docs/superpowers/specs/2026-06-05-learned-marketing-senders-design.md.
 import os
 import sys
 import time
-import traceback
 from datetime import datetime
+
+from cron_secrets import redact_secrets, print_exc_redacted
 
 
 def _run(base_url: str, admin_key: str) -> int:
@@ -30,10 +31,10 @@ def _run(base_url: str, admin_key: str) -> int:
         r = requests.get(base_url, params={'key': admin_key, 'execute': '1'},
                          timeout=60, allow_redirects=False)
     except Exception as e:
-        print(f"[cron_marketing_learn] kickoff FAILED: {e}")
+        print(f"[cron_marketing_learn] kickoff FAILED: {redact_secrets(e)}")
         return 1
     if r.status_code != 200:
-        print(f"[cron_marketing_learn] kickoff status {r.status_code}: {r.text[:300]}")
+        print(f"[cron_marketing_learn] kickoff status {r.status_code}: {redact_secrets(r.text[:300])}")
         return 1
     # Poll until the background job finishes (cap ~12 min).
     for _ in range(48):
@@ -43,7 +44,7 @@ def _run(base_url: str, admin_key: str) -> int:
                              timeout=60, allow_redirects=False)
             body = p.json()
         except Exception as e:
-            print(f"[cron_marketing_learn] poll error (continuing): {e}")
+            print(f"[cron_marketing_learn] poll error (continuing): {redact_secrets(e)}")
             continue
         status = body.get('status')
         if status == 'done':
@@ -71,7 +72,7 @@ def main() -> int:
     try:
         return _run(url, admin_key)
     except Exception:
-        traceback.print_exc()
+        print_exc_redacted()
         return 1
 
 

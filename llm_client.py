@@ -7,6 +7,12 @@ are NOT wired here — one brain to test, not twenty.
 Read at call time. Rollback = unset. SUNSET: retire when 2.0+Grok is
 the only path, or when Anthropic is restored and the founder picks a
 winner — delete the flag and the losing branch.
+
+THE CHECKER IS A DIFFERENT VENDOR FROM THE WRITER. Always. A model
+that grades its own letter hid real kid rows, so the writer's vendor is
+never the checker's vendor. Grok writes; ChatGPT reads it back
+(CHECK_VENDOR, 2026-08-26 — the Anthropic organisation was disabled, so
+for two days nothing read anything at all).
 """
 
 from __future__ import annotations
@@ -14,6 +20,7 @@ from __future__ import annotations
 import os
 
 DEFAULT_GROK_MODEL = 'grok-4.6'
+DEFAULT_CHECK_OPENAI_MODEL = 'gpt-5.6-sol'
 # Anthropic SDK appends /v1/messages. Official xAI Anthropic-compat
 # examples use https://api.x.ai (no /v1). Override if a ping 404s.
 DEFAULT_XAI_ANTHROPIC_BASE_URL = 'https://api.x.ai'
@@ -127,3 +134,280 @@ def make_client(timeout=120.0, api_key=None, **kwargs):
         kw['api_key'] = api_key
     kw.update(kwargs)
     return anthropic.Anthropic(**kw)
+
+
+def writer_vendor():
+    """Who writes the letter: 'xai' when Grok is on, else 'anthropic'."""
+    return 'xai' if oneshot_xai_enabled() else 'anthropic'
+
+
+def check_openai_model():
+    raw = (os.environ.get('CHECK_OPENAI_MODEL') or '').strip()
+    return raw or DEFAULT_CHECK_OPENAI_MODEL
+
+
+def check_vendor():
+    """Who reads the letter back: 'openai' | 'anthropic' | 'off'.
+
+    CHECK_VENDOR wins when set. Unset means ChatGPT whenever an OpenAI
+    key exists, and Claude otherwise, because the checker must come from
+    a different house than the writer.
+    """
+    raw = (os.environ.get('CHECK_VENDOR') or '').strip().lower()
+    if raw in ('openai', 'chatgpt', 'gpt'):
+        return 'openai'
+    if raw in ('anthropic', 'claude'):
+        return 'anthropic'
+    if raw in ('off', 'none', 'no', '0', 'false'):
+        return 'off'
+    if (os.environ.get('OPENAI_API_KEY') or '').strip():
+        return 'openai'
+    return 'anthropic'
+
+
+def check_vendor_is_writer_vendor():
+    """True when the checker would be grading its own house's letter.
+
+    Only an explicit CHECK_VENDOR can get here — the default picker
+    avoids it. Callers log it; nothing silently disables the check,
+    because a same-vendor read still beats no read.
+    """
+    vendor = check_vendor()
+    if vendor == 'off':
+        return False
+    return vendor == writer_vendor()
+
+
+_PLAIN_CHECK_ERRORS = (
+    ('insufficient_quota',
+     'the ChatGPT account has no credit — add billing to the OpenAI '
+     'account and the second reader starts working'),
+    ('exceeded your current quota',
+     'the ChatGPT account has no credit — add billing to the OpenAI '
+     'account and the second reader starts working'),
+    ('billing_not_active',
+     'the ChatGPT account has no billing set up yet'),
+    ('organization has been disabled',
+     'the Claude account is switched off'),
+    ('invalid_api_key',
+     'the key for the checker was rejected'),
+    ('incorrect api key',
+     'the key for the checker was rejected'),
+    ('model_not_found',
+     'the checker was pointed at a model this account cannot use'),
+    ('does not exist or you do not have access',
+     'the checker was pointed at a model this account cannot use'),
+    ('rate limit',
+     'the checker got rate-limited and gave up'),
+)
+
+
+def plain_check_error(exc):
+    """One human sentence for why nobody read the letter.
+
+    The founder needs "the ChatGPT account has no credit" to read as a
+    billing errand, not a stack trace she cannot act on. Unknown errors
+    pass through unchanged — inventing a friendly label for something we
+    do not recognise would be worse than the raw text.
+    """
+    raw = str(exc or '').strip()
+    low = raw.lower()
+    for needle, plain in _PLAIN_CHECK_ERRORS:
+        if needle in low:
+            # No raw tail: this string is read in an email, and half a
+            # truncated JSON error at the end of it helps nobody. The
+            # caller still logs the raw text next to it.
+            return plain
+    return raw[:300]
+
+
+def _is_reasoning_model(model):
+    """gpt-5 (Sol included) and the o-series think before they answer."""
+    name = (model or '').strip().lower()
+    return (name.startswith('gpt-5') or name.startswith('o1')
+            or name.startswith('o3') or name.startswith('o4'))
+
+
+def _flatten_content(content):
+    """Anthropic content (str or list of blocks) → one plain string."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in (content or []):
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict):
+            text = block.get('text')
+            if isinstance(text, str) and text:
+                parts.append(text)
+    return '\n'.join(parts)
+
+
+class _TextBlock:
+    type = 'text'
+
+    def __init__(self, text):
+        self.text = text or ''
+
+
+class _Usage:
+    def __init__(self, input_tokens=0, output_tokens=0):
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+
+
+class _OpenAIReply:
+    """OpenAI chat completion wearing an Anthropic response's clothes.
+
+    `_response_text` walks `.content` blocks; `claude_usage.log` reads
+    `.usage.input_tokens` / `.output_tokens`. Both keep working.
+    """
+
+    def __init__(self, resp, model):
+        text = ''
+        try:
+            text = (resp.choices[0].message.content or '')
+        except Exception:
+            text = ''
+        self.content = [_TextBlock(text)]
+        self.model = getattr(resp, 'model', None) or model
+        usage = getattr(resp, 'usage', None)
+        self.usage = _Usage(
+            getattr(usage, 'prompt_tokens', 0) or 0,
+            getattr(usage, 'completion_tokens', 0) or 0)
+        self.stop_reason = None
+        self._raw = resp
+
+
+class _OpenAIMessages:
+    """`.messages.create(...)` in Anthropic's shape, over OpenAI's SDK.
+
+    Differences that actually bite, all handled by retry rather than a
+    model-name list that goes stale: gpt-5 reasoning models want
+    `max_completion_tokens` instead of `max_tokens`, and several reject
+    `temperature` outright.
+    """
+
+    _ANTHROPIC_ONLY = ('stop_sequences', 'top_k', 'metadata', 'system',
+                       'thinking', 'tools', 'tool_choice')
+    # Reasoning tokens are spent out of the same budget as the reply, so
+    # a 1,024-token cap can come back empty with the whole allowance
+    # burnt on thinking. Same trap Sonnet 5 set on Jordan.
+    _REASONING_FLOOR = 8000
+
+    def __init__(self, inner, default_model):
+        self._inner = inner
+        self._default_model = default_model
+
+    def _model(self, model):
+        name = (model or '').strip()
+        lower = name.lower()
+        if not name or lower.startswith('claude-') or lower.startswith('grok-'):
+            return self._default_model
+        return name
+
+    def create(self, **kw):
+        kw = dict(kw)
+        chat = []
+        system = kw.pop('system', None)
+        if system:
+            chat.append({'role': 'system',
+                         'content': _flatten_content(system)})
+        for msg in (kw.pop('messages', None) or []):
+            chat.append({'role': (msg.get('role') or 'user'),
+                         'content': _flatten_content(msg.get('content'))})
+        model = self._model(kw.pop('model', None))
+        reasoning = _is_reasoning_model(model)
+        args = {'model': model, 'messages': chat}
+        max_tokens = kw.pop('max_tokens', None)
+        if max_tokens:
+            budget = int(max_tokens)
+            if reasoning:
+                budget = max(budget, self._REASONING_FLOOR)
+            args['max_completion_tokens'] = budget
+        temperature = kw.pop('temperature', None)
+        # Reasoning models 400 on any temperature but the default. The
+        # retry below would recover, but that is a wasted round trip on
+        # every single letter.
+        if temperature is not None and not reasoning:
+            args['temperature'] = temperature
+        for name in self._ANTHROPIC_ONLY:
+            kw.pop(name, None)
+        args.update(kw)
+
+        for _ in range(4):
+            try:
+                resp = self._inner.chat.completions.create(**args)
+                return _OpenAIReply(resp, model)
+            except Exception as e:
+                msg = str(e).lower()
+                if 'temperature' in args and 'temperature' in msg:
+                    args.pop('temperature', None)
+                    continue
+                if ('max_completion_tokens' in args
+                        and ('max_completion_tokens' in msg
+                             or 'max_tokens' in msg)):
+                    args['max_tokens'] = args.pop('max_completion_tokens')
+                    continue
+                if 'max_tokens' in args and 'max_tokens' in msg:
+                    args.pop('max_tokens', None)
+                    continue
+                raise
+        return _OpenAIReply(
+            self._inner.chat.completions.create(**args), model)
+
+
+class _OpenAICheckClient:
+    """Anthropic-shaped stand-in so `run_check` needs no vendor branch."""
+
+    vendor = 'openai'
+
+    def __init__(self, inner, default_model):
+        self._inner = inner
+        self.messages = _OpenAIMessages(inner, default_model)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def make_openai_check_client(timeout=180.0, api_key=None, **kwargs):
+    """ChatGPT as the second reader. Missing key raises so the caller
+    fails open and the letter still sends."""
+    import openai
+    key = (api_key or os.environ.get('OPENAI_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError('the letter double-check needs OPENAI_API_KEY')
+    kw = {'api_key': key, 'timeout': timeout}
+    kw.update(kwargs)
+    inner = openai.OpenAI(**kw)
+    return _OpenAICheckClient(inner, check_openai_model())
+
+
+def make_anthropic_check_client(timeout=180.0, api_key=None, **kwargs):
+    """Stock Anthropic for the letter checker. Never the xAI remap."""
+    import anthropic
+    key = (api_key or os.environ.get('ANTHROPIC_API_KEY') or '').strip()
+    if not key:
+        raise RuntimeError(
+            'ONESHOT_CLAUDE_CHECK needs ANTHROPIC_API_KEY')
+    kw = {'timeout': timeout, 'api_key': key}
+    kw.update(kwargs)
+    return anthropic.Anthropic(**kw)
+
+
+def make_check_client(timeout=180.0, api_key=None, **kwargs):
+    """A checker from a different house than the writer.
+
+    Grok writes; ChatGPT reads it back. A missing key or an off switch
+    raises so the caller can fail open and still send the letter.
+    """
+    vendor = check_vendor()
+    if vendor == 'off':
+        raise RuntimeError('the letter double-check is switched off')
+    if check_vendor_is_writer_vendor():
+        print(f'[check-vendor] WARNING: {vendor} is grading its own letter')
+    if vendor == 'openai':
+        return make_openai_check_client(
+            timeout=timeout, api_key=api_key, **kwargs)
+    return make_anthropic_check_client(
+        timeout=timeout, api_key=api_key, **kwargs)

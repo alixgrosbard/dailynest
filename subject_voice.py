@@ -256,6 +256,110 @@ _CLOSURE_RE = re.compile(
     r'\b(no (?:camp|school|session|classes)|(?:camp|school)s?\s+(?:is\s+|will\s+be\s+)?closed|'
     r'day off|not in session|closed for)\b', re.I)
 
+# "First day of school" (not camp). Used so a Wednesday letter cannot
+# render a guessed "school is closed today" when first day is tomorrow.
+_FIRST_DAY_SCHOOL_RE = re.compile(
+    r'\bfirst day\b(?:\s+\w+){0,8}\s+\bschool\b|'
+    r'\bschool\b(?:\s+\w+){0,8}\s+\bfirst day\b',
+    re.I)
+
+# Published school-calendar rows that mean the child does not go.
+_HARD_SCHOOL_CLOSED_KINDS = frozenset({'no_school', 'pd_day'})
+
+
+def looks_like_school_closure(text: str) -> bool:
+    """True when the words would support a 'school is closed' claim.
+
+    Camp-only closures are excluded so 'No camp today' stays its own
+    template. 'Early dismissal' does not match.
+    """
+    core = (text or '').strip()
+    if not core or not _CLOSURE_RE.search(core):
+        return False
+    low = core.lower()
+    if 'school' not in low:
+        return False
+    return True
+
+
+def _stamped_from_school_calendar(item: Dict) -> bool:
+    if item.get('_school_calendar') or item.get('published_closure'):
+        return True
+    src = (item.get('source') or '').strip().lower()
+    if src == 'school_calendar':
+        return True
+    subj = (item.get('source_subject') or '').strip().lower()
+    return subj == 'published school calendar'
+
+
+def is_hard_school_closure(item: Optional[Dict]) -> bool:
+    """True when a published calendar marked a day the child does not go.
+
+    Newsletter / parser 'no school' text is not enough. A published
+    half-day, conference, or first day is still a school day — stamping
+    it from the calendar must not become 'School closed today'.
+    """
+    if not isinstance(item, dict):
+        return False
+    kind = (item.get('_school_calendar_kind') or '').strip().lower()
+    if kind:
+        return kind in _HARD_SCHOOL_CLOSED_KINDS
+    # Legacy stamp with no kind: still a published closed day.
+    return _stamped_from_school_calendar(item)
+
+
+def should_block_school_closed_lead(text: str, item: Optional[Dict] = None) -> bool:
+    """True when this must not lead the inbox as school-closed."""
+    if not looks_like_school_closure(text):
+        return False
+    return not is_hard_school_closure(item)
+
+
+def has_upcoming_first_day_of_school(items, today_iso: str) -> bool:
+    """True when this letter already has first day of school after today."""
+    today = (today_iso or '')[:10]
+    if not today:
+        return False
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        title = (it.get('title') or it.get('text') or it.get('change')
+                 or it.get('task') or '')
+        if not _FIRST_DAY_SCHOOL_RE.search(title):
+            continue
+        if re.search(r'\bcamp\b', title, re.I):
+            continue
+        date = (it.get('date') or it.get('deadline')
+                or it.get('start_time') or '')[:10]
+        if date and date > today:
+            return True
+    return False
+
+
+def should_hide_guessed_today_school_closed(item, today_iso: str,
+                                           first_day_coming: bool) -> bool:
+    """Hide a guessed 'no school today' row when first day is still ahead.
+
+    Does not hide a published calendar day. Does not hide a first-day row.
+    Future 'No School' dates still render in Coming Up.
+    """
+    if not first_day_coming or not isinstance(item, dict):
+        return False
+    date = (item.get('date') or '')[:10]
+    today = (today_iso or '')[:10]
+    # Undated "No School" banners still sit in the near-term box. Treat
+    # them like today when first day is still ahead.
+    if date and date != today:
+        return False
+    text = (item.get('title') or item.get('change') or item.get('text')
+            or item.get('task') or '')
+    if not looks_like_school_closure(text):
+        return False
+    if is_hard_school_closure(item):
+        return False
+    return True
+
+
 _APPT_RE = re.compile(
     r'\b(parent-?teacher conference|conference|appointment|dentist|dental|'
     r'doctor|pediatrician|orthodontist|check-?up|checkup|physical|'
@@ -348,8 +452,17 @@ _APPT_LABELS = [
     (re.compile(r'\bassessment\b', re.I), 'assessment'),
 ]
 
+# "Fall Conference sign-ups open" is not the conference. Danielle
+# 2026-08-25: subject said Mila's parent-teacher conference on Sep 22;
+# the row was sign-ups opening that day. Same class as "before first day"
+# is not first day today.
+_APPT_SIGNUP_RE = re.compile(
+    r'\b(sign[- ]?ups?|sign up|register|registration|opens?|opening)\b', re.I)
+
 
 def _appt_label(text: str) -> Optional[str]:
+    if _APPT_SIGNUP_RE.search(text or ''):
+        return None
     for rx, label in _APPT_LABELS:
         if rx.search(text or ''):
             return label
@@ -504,14 +617,20 @@ def _compose_one(item: Dict, rel: Tuple[str, str],
     when = _when_word(rel)
 
     # --- closure (schedule change or explicit closure text) --------------
-    if kind == 'schedule_change' or _CLOSURE_RE.search(core):
+    # Camp closures may still lead from newsletter text. School-closed
+    # NEVER leads unless a published school calendar marked that day
+    # closed. A schedule change that merely contains the word "school"
+    # (early dismissal, first-day hours) is not a closure.
+    _closure_hit = _CLOSURE_RE.search(core)
+    if _closure_hit or kind == 'schedule_change':
         low = core.lower()
-        if 'camp' in low:
+        sent = None
+        if _closure_hit and 'camp' in low:
             sent = f"No camp {when}"
-        elif 'school' in low:
+        elif looks_like_school_closure(core):
+            if not is_hard_school_closure(item):
+                return None
             sent = f"School closed {when}"
-        else:
-            sent = None
         if sent and len(sent) <= max_len:
             return ('closure', sent)
         # A schedule change that isn't a camp/school closure isn't a
@@ -794,6 +913,93 @@ def compose_subject_voice(candidate_items: List[Dict], kids: List[str],
     # claiming the day is clear. Item 4b already forbade it when a today
     # item existed; this forbids the phrase even on a genuinely empty today.
     return None
+
+
+def looks_like_canceled_lead(text: str) -> bool:
+    return bool(re.search(
+        r'\b(canceled|cancelled|called off)\b', text or '', re.I))
+
+
+def looks_like_first_day_today_claim(text: str) -> bool:
+    return bool(re.search(
+        r'first day .{0,40}\btoday\b|\btoday\b.{0,20}first day',
+        text or '', re.I))
+
+
+def claim_item_for_subject(text: str,
+                           candidates: Optional[List[Dict]] = None
+                           ) -> Optional[Dict]:
+    """The candidate that makes a hard claim honest, or None.
+
+    A published closed day, a dated first-day row, or a canceled row
+    with a date / source email can keep the claim. A snack sitting
+    next to an unsourced 'canceled today' does not. Unsure → None,
+    and the caller uses the neutral briefing subject.
+    """
+    if not should_use_neutral_subject(text):
+        return None
+    for it in candidates or []:
+        if isinstance(it, dict) and not should_use_neutral_subject(text, it):
+            return it
+    return None
+
+
+def should_use_neutral_subject(text: str, item: Optional[Dict] = None) -> bool:
+    """True when the subject asserts closed / first-day-today / canceled
+    without a source. The caller then uses `neutral_briefing_subject`.
+
+    School-closed needs the published calendar. First-day-today that is
+    really "before first day" (Charles 2026-08-24) is a lie. Canceled
+    needs a dated row or the source email. Unsure → do not claim.
+    """
+    t = (text or '').strip()
+    if not t:
+        return False
+    if looks_like_school_closure(t) and not is_hard_school_closure(item):
+        return True
+    if looks_like_first_day_today_claim(t):
+        if not isinstance(item, dict):
+            return True
+        raw = (item.get('text') or item.get('title') or '')
+        m = _FIRST_DAY_RE.search(raw or '')
+        if not m:
+            return True
+        if _first_day_is_relative(raw, m.start()):
+            return True
+        date = (item.get('date') or item.get('deadline') or '')[:10]
+        if not date:
+            # Composed "first day ... today" with no dated row is a lie.
+            return True
+    if looks_like_canceled_lead(t):
+        if not isinstance(item, dict):
+            return True
+        raw = (item.get('text') or item.get('title') or '')
+        if not looks_like_canceled_lead(raw):
+            return True
+        has_date = bool((item.get('date') or item.get('deadline') or '')[:10])
+        has_src = bool(item.get('gmail_id') or item.get('source_email_id'))
+        if not has_date and not has_src:
+            return True
+    return False
+
+
+item_that_sources_subject = claim_item_for_subject
+
+
+def neutral_briefing_subject(now_local, n_things: int = 0) -> str:
+    """When a hard claim has no source: Your Tuesday briefing: 3 things."""
+    try:
+        weekday = now_local.strftime('%A')
+    except Exception:
+        weekday = 'daily'
+    try:
+        n = int(n_things or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n <= 0:
+        return f'Your {weekday} briefing'
+    thing = 'thing' if n == 1 else 'things'
+    return f'Your {weekday} briefing: {n} {thing}'
 
 
 def compose_preheader_companion(next_items: List[Dict],

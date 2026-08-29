@@ -1823,6 +1823,19 @@ def _subject_lead_enabled(email: str) -> bool:
     return v not in ('false', '0', 'no', 'off')
 
 
+def _subject_demoted(item) -> bool:
+    """CHECK_UNCERTAIN_CLASS (oneshot_digest): the second reader marked
+    this row `uncertain` — it stays in the body but never leads the
+    subject or preview. The marker is only ever written when that flag
+    is on, so its absence is the OFF state and no flag read is needed
+    here. Bucket copies are dict(row) shallow copies, so the marker
+    survives into every picker this guards."""
+    try:
+        return bool(isinstance(item, dict) and item.get('_check_uncertain'))
+    except Exception:
+        return False
+
+
 # SUBJECT_VOICE (2026-07-06). The "assistant voice" subject-line lever: instead
 # of the mechanical "Today: <title> + N more" lead, compose a hand-written
 # SENTENCE from a fixed template set (see subject_voice.py), filling slots ONLY
@@ -2021,9 +2034,12 @@ _QUIET_LEDE_RE = re.compile(
     r'lighter day|'
     r'nothing (?:new|came|much|else|pressing|on (?:your|the) (?:plate|list))|'
     r'no (?:new|updates)|'
+    r'no major items|'
+    r'no school emails found|'
+    r'no action items or events found|'
     r'came through|'
     r'slow day|'
-    r'enjoy the (?:downtime|day|morning|evening)|'
+    r'enjoy the (?:downtime|day|morning|evening|quiet)|'
     r"day'?s clear|"
     r'all clear|'
     r'on your plate'
@@ -2044,6 +2060,31 @@ def _item_preview_title(item) -> str:
             or '').strip()
 
 
+def _lede_or_summary_claims_quiet(first: str, full: str) -> bool:
+    """Quiet-claim on the first sentence OR the whole opener.
+
+    Cavanaugh 2026-08-25: the canned fallback is two sentences, 'No major
+    items found in recent emails. Enjoy the quiet!' The renderer keeps
+    only the first sentence, which never said 'quiet', so the Betty floor
+    never fired while Coming Up still had tonight's open house.
+    """
+    return _lede_claims_quiet(first) or _lede_claims_quiet(full)
+
+
+_CANNED_COUNT_LEDE_RE = re.compile(
+    r"(?i)^today'?s digest includes:")
+
+
+def _lede_is_canned_count(text: str) -> bool:
+    """True for the parser's robotic count line.
+
+    Amy Cherie 2026-08-25: 'Today's digest includes: 1 upcoming event(s).'
+    sat over 23 real rows. That line counts THIS run's parse, not the
+    letter. Drop it and let the rows speak.
+    """
+    return bool(text) and bool(_CANNED_COUNT_LEDE_RE.search(text.strip()))
+
+
 def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
     """True if this row is dated today, or an in-progress range covering today."""
     start = (item.get(date_key) or '')[:10]
@@ -2054,10 +2095,16 @@ def _item_spans_today(item: dict, today_str: str, date_key: str) -> bool:
 
 
 def _lists_have_today_items(actions=None, this_week=None, today_str='',
-                            schedule_changes=None, parsed_data=None) -> bool:
+                            schedule_changes=None, parsed_data=None,
+                            coming_up=None) -> bool:
     """True when a Today row will render (action due today, event today,
-    in-progress range, or schedule change today). Also accepts raw
-    parsed_data so the text/plain intro can use the same veto."""
+    in-progress range, schedule change today, or a today-dated Coming Up
+    row). Also accepts raw parsed_data so the text/plain intro can use
+    the same veto.
+
+    Coming Up is a bucket, not a date. Tonight's open house can sit there
+    (Cavanaugh 2026-08-25) and still be today.
+    """
     # Malformed rows are skipped, never raised on: this helper runs inside
     # the narrative renderer, whose contract is that garbage input degrades
     # to a plain summary (tests/test_narrative_grounding.py exception path).
@@ -2067,6 +2114,10 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
                                                          'deadline'):
                 return True
         for e in this_week or []:
+            if isinstance(e, dict) and _item_spans_today(e, today_str,
+                                                         'date'):
+                return True
+        for e in coming_up or []:
             if isinstance(e, dict) and _item_spans_today(e, today_str,
                                                          'date'):
                 return True
@@ -2088,6 +2139,32 @@ def _lists_have_today_items(actions=None, this_week=None, today_str='',
             if isinstance(s, dict) \
                     and (s.get('date') or '')[:10] == today_str:
                 return True
+    return False
+
+
+def _row_is_live(row) -> bool:
+    """A parsed row that will still be somewhere in the letter.
+
+    Hidden and dismissed rows do not count: a letter whose only rows were
+    filtered out IS quiet, and may still say so.
+    """
+    return (isinstance(row, dict)
+            and not row.get('hidden_at')
+            and not row.get('dismissed_at'))
+
+
+def _parsed_has_open_rows(parsed_data) -> bool:
+    """True when the letter still carries a live to-do or dated row.
+
+    The companion to `_lists_have_today_items`, which answers the narrower
+    "is anything due TODAY". A quiet claim is a lie over ANY open row, not
+    only a today-dated one — Heather 2026-08-26 previewed "Enjoy the quiet"
+    over five open to-dos, none of which were due that day.
+    """
+    pd = parsed_data if isinstance(parsed_data, dict) else {}
+    for key in ('action_items', 'events', 'coming_up', 'schedule_changes'):
+        if any(_row_is_live(r) for r in (pd.get(key) or [])):
+            return True
     return False
 
 
@@ -3719,6 +3796,10 @@ class DigestSender:
         # Digest 2.0 shadow/preview: HTML render must not mark_hidden on
         # the source account. Default off = customer sends unchanged.
         self._oneshot_read_only = False
+        # Stronger policy-lab mode: no nested AI and no telemetry or
+        # one-time-state writes. Normal sends and ordinary previews are
+        # unchanged unless render_oneshot_html(strict_shadow=True) sets it.
+        self._strict_shadow_render = False
         # Digest 2.0 LIVE send (persist=True, real Hide / Did-it URLs).
         # Shares render rules with shadows (60-day horizon, no 1.0 editor)
         # via _is_oneshot_render. Default off.
@@ -5582,6 +5663,11 @@ class DigestSender:
         # the HTML narrative anchored Thursday. One user-tz anchor.
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         _text_intro = parsed_data.get('summary', 'No updates today.')
+        # Same salutation strip the HTML narrative and the preheader apply.
+        # This part shipped it raw, so the text/plain copy read "Hey ypearse,"
+        # even after the HTML stopped. Strip only — an intro that was ONLY a
+        # salutation empties out, which the branches below already handle.
+        _text_intro = _strip_salutation(_text_intro)
         if _summary_truncation_guard_enabled() and _text_intro:
             try:
                 _txt_clean = _drop_trailing_incomplete_sentence(_text_intro)
@@ -5596,11 +5682,18 @@ class DigestSender:
         except Exception as _qs_e:
             print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
         try:
-            if (_lede_claims_quiet(_text_intro)
-                    and (self._v2_letter_has_visible_work(parsed_data)
-                         or _lists_have_today_items(
-                             today_str=self._v2_now_local().strftime('%Y-%m-%d'),
-                             parsed_data=parsed_data))):
+            # _lists_have_today_items only answers "is anything due TODAY".
+            # An open to-do dated later, or with no date at all, left the
+            # claim standing (Heather 2026-08-26). Any live row contradicts
+            # a quiet intro, so ask the wider question here too. After HTML,
+            # the rendered ledger is the body truth (a filtered pile is not
+            # work she can see).
+            if _lede_claims_quiet(_text_intro) and (
+                    _lists_have_today_items(
+                        today_str=self._v2_now_local().strftime('%Y-%m-%d'),
+                        parsed_data=parsed_data)
+                    or _parsed_has_open_rows(parsed_data)
+                    or self._v2_letter_has_visible_work(parsed_data)):
                 _text_intro = ''
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
@@ -6270,7 +6363,8 @@ class DigestSender:
                         self, '_v2_voice_computed', False):
                     voice, _ph = self._v2_compose_voice(parsed_data)
                 if voice:
-                    return voice
+                    return self._sourced_or_neutral_subject(
+                        voice, parsed_data)
             except Exception as _sve:
                 print(f"[subject voice] failed, using lead lever: {_sve}")
 
@@ -6279,7 +6373,8 @@ class DigestSender:
             try:
                 lead = self._v2_subject_lead(parsed_data)
                 if lead:
-                    return lead
+                    return self._sourced_or_neutral_subject(
+                        lead, parsed_data)
             except Exception as _sle:
                 print(f"[subject lead] failed, using legacy subject: {_sle}")
 
@@ -6517,6 +6612,15 @@ class DigestSender:
                         return True
             except Exception:
                 pass
+            # Unpublished "school closed" / "no school" never leads the inbox.
+            # Published calendar days still may. Fail-open on import error.
+            try:
+                from subject_voice import should_block_school_closed_lead
+                if should_block_school_closed_lead(
+                        t, item if isinstance(item, dict) else None):
+                    return True
+            except Exception:
+                pass
         except Exception:
             return False
         return False
@@ -6605,30 +6709,40 @@ class DigestSender:
             applied = (f'\nApplied corrected subject: "{sub_sugg}" '
                        f'(was "{base_subject}").')
         try:
-            import notifications
-            notifications.send_alert_email(
-                f'DailyNest subject/headline review flagged: {user_email}',
-                '\n'.join([
-                    f'The pre-send review flagged the digest for {user_email} '
-                    '(sent anyway, win-back gate):',
-                    '',
-                    f'SUBJECT: {base_subject}',
-                    f'HEADLINE: {headline}',
-                    '',
-                    'Issues:',
-                    *[f'- {i}' for i in issues],
-                    (review.get('suggested_headline')
-                     and f'\nSuggested headline: {review["suggested_headline"]}'
-                     or ''),
-                    applied,
-                ]))
+            from founder_notify import note_quiet
+            note_quiet(
+                'headline_review',
+                f'DailyNest subject/headline review flagged: {user_email}')
         except Exception as _ae:
-            print(f"[subject-review] founder alert failed (non-fatal): {_ae}")
+            print(f"[subject-review] quiet-note failed (non-fatal): {_ae}")
         print(f"[subject-review] FLAGGED user={user_email} "
               f"subject_ok={review.get('subject_ok')} "
               f"headline_ok={review.get('headline_ok')} "
               f"issues={issues} applied_subject={bool(applied)}")
         return new_subject
+
+    @staticmethod
+    def _voice_closure_stamp(src):
+        """Carry published-calendar marks onto a voice candidate.
+
+        Without this, a real closed day from the school calendar looks
+        like a newsletter guess and cannot lead.
+        """
+        if not isinstance(src, dict):
+            return {}
+        out = {}
+        if src.get('_school_calendar'):
+            out['_school_calendar'] = True
+        src_val = (src.get('source') or '').strip()
+        if src_val:
+            out['source'] = src_val
+        kind = (src.get('_school_calendar_kind') or '').strip()
+        if kind:
+            out['_school_calendar_kind'] = kind
+        subj = (src.get('source_subject') or '').strip()
+        if subj.lower() == 'published school calendar':
+            out['source_subject'] = subj
+        return out
 
     def _v2_subject_voice_candidates(self, parsed_data: Dict) -> list:
         """Normalized candidate dicts for subject_voice, drawn from the SAME
@@ -6674,8 +6788,10 @@ class DigestSender:
                 for kind, it in rendered:
                     if not isinstance(it, dict):
                         continue
+                    if _subject_demoted(it):
+                        continue
                     if kind == 'event':
-                        out.append({
+                        _ev = {
                             'kind': 'event',
                             'text': it.get('title') or '',
                             'child_name': (it.get('child')
@@ -6683,9 +6799,11 @@ class DigestSender:
                             'date': it.get('date') or it.get('start_time') or '',
                             'item_type': (it.get('event_type')
                                           or it.get('item_type') or ''),
-                        })
+                        }
+                        _ev.update(self._voice_closure_stamp(it))
+                        out.append(_ev)
                     elif kind == 'action':
-                        out.append({
+                        _ac = {
                             'kind': 'action',
                             'text': it.get('task') or it.get('title') or '',
                             'child_name': (it.get('child')
@@ -6693,7 +6811,9 @@ class DigestSender:
                             'date': it.get('deadline') or it.get('date') or '',
                             'item_type': (it.get('item_type')
                                           or it.get('action_type') or ''),
-                        })
+                        }
+                        _ac.update(self._voice_closure_stamp(it))
+                        out.append(_ac)
             elif _empty_truth:
                 # Body-truth says EMPTY: no operational candidates at all.
                 # Schedule changes (always-rendered block) are still added
@@ -6709,22 +6829,30 @@ class DigestSender:
                 else:
                     _sc, _acts, _tw, _cu = self._v2_bucket_items(parsed_data)
                 for e in list(_tw or []) + list(_cu or []):
-                    out.append({
+                    if _subject_demoted(e):
+                        continue
+                    _ev = {
                         'kind': 'event', 'text': e.get('title') or '',
                         'child_name': (e.get('child')
                                        or e.get('child_name') or ''),
                         'date': e.get('date') or e.get('start_time') or '',
                         'item_type': e.get('event_type') or '',
-                    })
+                    }
+                    _ev.update(self._voice_closure_stamp(e))
+                    out.append(_ev)
                 for a in list(_acts or []):
-                    out.append({
+                    if _subject_demoted(a):
+                        continue
+                    _ac = {
                         'kind': 'action', 'text': a.get('task') or '',
                         'child_name': (a.get('child')
                                        or a.get('child_name') or ''),
                         'date': a.get('deadline') or a.get('date') or '',
                         'item_type': (a.get('item_type')
                                       or a.get('action_type') or ''),
-                    })
+                    }
+                    _ac.update(self._voice_closure_stamp(a))
+                    out.append(_ac)
             # Schedule changes render in their own block (not op-row tracked);
             # add them so a closure can lead the voice subject.
             cached = getattr(self, '_v2_last_buckets', None)
@@ -6732,14 +6860,16 @@ class DigestSender:
             if _sc is None:
                 _sc, _a2, _t2, _c2 = self._v2_bucket_items(parsed_data)
             for s in list(_sc or []):
-                out.append({
+                _sc_item = {
                     'kind': 'schedule_change',
                     'text': s.get('change') or s.get('title') or '',
                     'child_name': (s.get('child')
                                    or s.get('child_name') or ''),
                     'date': s.get('date') or '',
                     'item_type': 'schedule_change',
-                })
+                }
+                _sc_item.update(self._voice_closure_stamp(s))
+                out.append(_sc_item)
         except Exception as _cand_err:
             print(f"[subject-voice] candidate build skipped "
                   f"(non-fatal): {_cand_err}")
@@ -6751,7 +6881,7 @@ class DigestSender:
             for g in (getattr(self, '_v2_general_school_items', None) or []):
                 if not isinstance(g, dict):
                     continue
-                out.append({
+                _g = {
                     'kind': 'event' if (g.get('title')
                                         and not g.get('task')) else 'action',
                     'text': (g.get('title') or g.get('task')
@@ -6762,7 +6892,9 @@ class DigestSender:
                              or g.get('start_time') or ''),
                     'item_type': (g.get('event_type') or g.get('item_type')
                                   or ''),
-                })
+                }
+                _g.update(self._voice_closure_stamp(g))
+                out.append(_g)
         except Exception as _gsc_e:
             print(f"[subject-voice] general-school candidates skipped "
                   f"(non-fatal): {_gsc_e}")
@@ -6843,6 +6975,55 @@ class DigestSender:
         self._kid_stop_tokens_cache = tokens
         return tokens
 
+    def _school_stop_tokens(self) -> frozenset:
+        """This household's school-name tokens. Sharing a school name is
+        not evidence two events are the same event.
+
+        Becky 2026-08-28: "Riverside School: First Day of School" has
+        four real words, and two of them are the school's own name. A
+        Riverside welcome-back two days earlier shared exactly those
+        two, so the stale-today filter deleted the first-day row on
+        the morning it happened. Fail-open to empty (no roster / no
+        db → subtract nothing). Source is `children.school` the parent
+        typed, via the same roster `_render_children` already loads.
+        """
+        cached = getattr(self, '_school_stop_tokens_cache', None)
+        if cached is not None:
+            return cached
+        tokens = set()
+        try:
+            from school_items_gap import school_tokens as _school_tokens
+            for child in (self._render_children() or []):
+                tokens.update(_school_tokens(child.get('school') or ''))
+        except Exception as e:
+            print(f"[school-stop] derivation skipped (non-fatal): {e}")
+            tokens = set()
+        frozen = frozenset(tokens)
+        self._school_stop_tokens_cache = frozen
+        return frozen
+
+    def _sourced_or_neutral_subject(self, subject, parsed_data=None):
+        """Hard claims (closed / first-day-today / canceled) need a source.
+        Unsure → Your Tuesday briefing: 3 things. Fail-open to the original."""
+        try:
+            from subject_voice import (
+                should_use_neutral_subject, neutral_briefing_subject,
+                claim_item_for_subject)
+            item = getattr(self, '_v2_voice_lead_item', None)
+            if item is None and parsed_data is not None:
+                try:
+                    item = claim_item_for_subject(
+                        subject,
+                        self._v2_subject_voice_candidates(parsed_data))
+                except Exception:
+                    item = None
+            if should_use_neutral_subject(subject, item):
+                n = int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+                return neutral_briefing_subject(self._v2_now_local(), n)
+        except Exception:
+            pass
+        return subject
+
     def _v2_compose_voice(self, parsed_data: Dict):
         """Compute the assistant-voice subject + preheader companion.
 
@@ -6864,6 +7045,17 @@ class DigestSender:
             if subject and 'all clear' in subject.lower():
                 print('[subject-voice] dropped banned all-clear headline')
                 subject = None
+            if subject:
+                try:
+                    lead_item = _sv.claim_item_for_subject(
+                        subject, candidates)
+                    self._v2_voice_lead_item = lead_item
+                    if _sv.should_use_neutral_subject(subject, lead_item):
+                        n = int(getattr(
+                            self, '_v2_rendered_op_row_count', 0) or 0)
+                        subject = _sv.neutral_briefing_subject(now_local, n)
+                except Exception:
+                    pass
             if not subject:
                 return (None, None)
             # Preheader companion: the next survivors, excluding the one whose
@@ -6922,6 +7114,38 @@ class DigestSender:
         else:
             schedule_changes, actions, this_week, coming_up = \
                 self._v2_bucket_items(parsed_data)
+        # Body-true lead (Alix 2026-08-25): if the HTML already rendered,
+        # pick the subject from rows that actually showed. Courtney's
+        # preheader named this-morning orientation from an early list
+        # while Today was empty. Empty tracker list = the body had no
+        # op rows; do not fall back to buckets. None = unit test / no
+        # prior render — keep the bucket path.
+        _rendered_ops = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(_rendered_ops, list):
+            this_week = [
+                it for kind, it in _rendered_ops
+                if kind == 'event' and isinstance(it, dict)
+                and not _subject_demoted(it)
+            ]
+            coming_up = []
+            # `actions` is deliberately NOT filtered by _subject_demoted:
+            # in this function it feeds only the has_today_todo honesty
+            # check (Allison 2026-08-25 — never claim "Your day's clear"
+            # over a visible to-do) and is never NAMED in the subject.
+            # Filtering demoted rows here could only make the subject
+            # lie about a to-do the parent can see under Today.
+            actions = [
+                it for kind, it in _rendered_ops
+                if kind == 'action' and isinstance(it, dict)
+            ]
+        else:
+            # Bucket path (no prior render): same rule — an uncertain-
+            # marked EVENT may not lead the subject; actions stay
+            # unfiltered for the honesty check above.
+            this_week = [e for e in (this_week or [])
+                         if not _subject_demoted(e)]
+            coming_up = [e for e in (coming_up or [])
+                         if not _subject_demoted(e)]
 
         _now = self._v2_now_local()
         today_str = _now.strftime('%Y-%m-%d')
@@ -7117,8 +7341,26 @@ class DigestSender:
             break
 
         # No leadable EVENT. Founder rule: the subject leads with events only,
-        # so we do NOT fall back to a to-do here. Clean empty-day voice instead.
+        # so we do NOT fall back to a to-do here. Empty-day voice is
+        # "Your day's clear" — unless Today still has a dated to-do. Allison
+        # 2026-08-25: subject said the day was clear while HTML Today had
+        # a library-book return. Don't name the to-do; don't lie that
+        # Today is empty. Count is body-true when the HTML render ran.
         if not lead_text:
+            has_today_todo = False
+            for a in (actions or []):
+                iso = (a.get('deadline') or a.get('date') or '')[:10]
+                if iso == today_str:
+                    has_today_todo = True
+                    break
+            if has_today_todo and (
+                    not rendered_available or rendered_count > 0):
+                try:
+                    from subject_voice import neutral_briefing_subject
+                    n = rendered_count if rendered_available else 0
+                    return neutral_briefing_subject(_now, n)
+                except Exception:
+                    pass
             return "Your day's clear"
 
         # WHEN prefix from the chosen event's distance.
@@ -7926,8 +8168,10 @@ class DigestSender:
 
     def _is_oneshot_render(self) -> bool:
         """2.0 shadow OR live 2.0. Same render rules (60-day horizon, skip
-        the 1.0 editor / today-safety / byte-trim) without dummy Hide links.
-        Shadows also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
+        the 1.0 editor / leftover-todo safety / byte-trim) without dummy
+        Hide links. Today-dated EVENTS still ride the today safety net
+        (Alix 2026-08-25: a dated email belongs on the letter). Shadows
+        also set `_oneshot_read_only` so Hide / Did-it stay `#`."""
         return bool(getattr(self, '_oneshot_read_only', False)
                     or getattr(self, '_oneshot_path', False))
 
@@ -9292,7 +9536,7 @@ class DigestSender:
             for k in ('action_items', 'events', 'coming_up',
                       'schedule_changes'):
                 for it in pd.get(k) or []:
-                    if _item_preview_title(it):
+                    if _item_preview_title(it) and _row_is_live(it):
                         return True
         return False
 
@@ -9317,10 +9561,27 @@ class DigestSender:
             for k in ('action_items', 'events', 'coming_up',
                       'schedule_changes'):
                 for it in pd.get(k) or []:
+                    if not _row_is_live(it):
+                        continue
                     title = _item_preview_title(it)
                     if title:
                         return title
         return ''
+
+    def _v2_rendered_today_events(self, today_str: str) -> list:
+        """EVENT dicts dated today that survived into the rendered body.
+        Preheader/subject may name these; they may not name a bucket row
+        that never showed. Fail-open to []."""
+        out: list = []
+        try:
+            for kind, it in (getattr(self, '_v2_rendered_op_items', None) or []):
+                if kind != 'event' or not isinstance(it, dict):
+                    continue
+                if (it.get('date') or it.get('start_time') or '')[:10] == today_str:
+                    out.append(it)
+        except Exception:
+            pass
+        return out
 
     def _v2_rendered_today_actions(self, today_str: str) -> list:
         """HIDE_AUTHORITY_ENABLED helper: the ACTION dicts whose deadline is
@@ -9832,10 +10093,11 @@ class DigestSender:
             # Best-effort mark — if the mark fails, the footer might
             # re-fire on retry. Acceptable: better to repeat a footer
             # once than to suppress it forever on a transient error.
-            try:
-                self.db.mark_activation_footer_sent(p['id'])
-            except Exception as e:
-                print(f"[LUP footer] mark_sent failed for pattern {p['id']}: {e}")
+            if not getattr(self, '_strict_shadow_render', False):
+                try:
+                    self.db.mark_activation_footer_sent(p['id'])
+                except Exception as e:
+                    print(f"[LUP footer] mark_sent failed for pattern {p['id']}: {e}")
 
         return (
             '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
@@ -9868,6 +10130,8 @@ class DigestSender:
         even if the underlying pending_events/action_items row gets
         edited or deleted later. Best-effort — failure must not block
         the digest."""
+        if getattr(self, '_strict_shadow_render', False):
+            return
         try:
             import json as _json
             item_id = (
@@ -10371,6 +10635,14 @@ class DigestSender:
             if (w in self._ORG_NAME_TOKENS
                     or w.rstrip('s') in self._ORG_NAME_TOKENS
                     or (w.endswith('ies') and w[:-3] + 'y' in self._ORG_NAME_TOKENS)):
+                # 'CAMP: Molly Davis, Camp Director' contains 'camp' but is
+                # a person with a job title, not a program (Meg 2026-08-25).
+                try:
+                    from camp_detection import display_name_is_person_role
+                    if display_name_is_person_role(name):
+                        return False
+                except Exception:
+                    pass
                 return True
         return False
 
@@ -10809,6 +11081,30 @@ class DigestSender:
         except Exception:
             return False
 
+    def _v2_title_names_other_registered(self, org: str, title: str) -> bool:
+        """True when the title names a registered school/camp that is not
+        `org`. Alix 2026-08-25: 'ECFS Welcome Picnic' from a Ramapo
+        sender is Fieldston, not camp. Uses the family's typed names
+        plus acronyms (ECFS). Fail-safe to False."""
+        try:
+            from oneshot_digest import text_names_org
+            t = (title or '').strip()
+            if not t:
+                return False
+            org_l = (org or '').strip().lower()
+            for name in self._v2_registered_org_names():
+                if not name or name.strip().lower() == org_l:
+                    continue
+                if org_l and name.strip().lower() in org_l:
+                    continue
+                if org_l and org_l in name.strip().lower():
+                    continue
+                if text_names_org(t, name):
+                    return True
+            return False
+        except Exception:
+            return False
+
     def _detected_camp_names(self) -> list:
         """The user's active (non-dismissed) detected-camp canonical names, for
         FIX 3 org-name canonicalization. Cached per DigestSender so a digest with
@@ -10852,10 +11148,27 @@ class DigestSender:
         generic/automated/bulk/bare senders, so forwarded + bulk senders
         self-exclude (no prefix). Fail-open to the unchanged title."""
         item = item or {}
+        try:
+            from oneshot_digest import strip_foreign_org_prefix_from_names
+            title = strip_foreign_org_prefix_from_names(
+                title or '', self._v2_registered_org_names())
+        except Exception:
+            pass
+        try:
+            from camp_detection import strip_person_role_title_prefix
+            title = strip_person_role_title_prefix(title or '')
+        except Exception:
+            pass
         if not _program_prefix_enabled():
             if off_passthrough:
                 return title
             # Legacy event-row pipeline, preserved verbatim for a dark rollback.
+            try:
+                org = self._v2_extract_org_name(item.get('source_sender') or '')
+                if org and self._v2_title_names_other_registered(org, title):
+                    return title
+            except Exception:
+                pass
             try:
                 from activity_normalize import enrich_camp_title
                 title = enrich_camp_title(title, item.get('source_sender'))
@@ -10899,6 +11212,8 @@ class DigestSender:
                 return title          # no-double-prefix guard
             if self._v2_title_names_other_institution(org, t):
                 return title          # never stamp org A onto org B's title
+            if self._v2_title_names_other_registered(org, t):
+                return title          # ECFS picnic is not a Ramapo row
             return f"{org}: {t}"
         except Exception as e:
             print(f"[v2 program-prefix] skipped (non-fatal): {e}")
@@ -11122,6 +11437,24 @@ class DigestSender:
         # This is the same `child or child_name` fallback used throughout the
         # renderer. Byte-identical when `child` is set.
         raw = (item.get('child') or item.get('child_name') or '').strip()
+        # SHARED_SCHOOL_FAMILY_FLOOR (default OFF): last stop for a whole-school
+        # date wearing one sibling's name. The producers are floored upstream,
+        # but a row resurfaced from the store was labelled on an earlier day and
+        # never passes through them again — this is the only place every rendered
+        # row is guaranteed to arrive. Relabel only; the stored value is
+        # untouched, exactly like the adult-unlabel branch below. Fail-open.
+        try:
+            from attribution_rules import shared_school_demotes_to_family
+            if raw and shared_school_demotes_to_family(
+                    title or item.get('title') or item.get('task') or '',
+                    raw, self._general_school_children(),
+                    item.get('description') or ''):
+                print(f"[shared-school-floor] pill {raw!r} -> Family "
+                      f"(sibling shares that school)")
+                raw = 'Family'
+        except Exception as _ssf_e:
+            print(f"[shared-school-floor] pill branch skipped "
+                  f"(non-fatal): {_ssf_e}")
         # ADULT_GUESS_UNLABEL (default OFF, judge_consumer): the judge ruled an
         # ADULT is the subject of this row and the row's kid label is a guess
         # ('inferred'), so the PILL is suppressed here — at the one chokepoint
@@ -14869,6 +15202,24 @@ class DigestSender:
                     except Exception as _echo_e:
                         print(f"[row-title-echo] folded line kept "
                               f"(non-fatal): {_echo_e}")
+                # A fold can keep an email AND its later correction, which
+                # ships two different clock times for one event stacked under
+                # one heading — a parent cannot tell when to collect their
+                # kid. Keep the survivor's line (the most informative text,
+                # already chosen upstream) and drop the contradicting twin;
+                # the full email is still one tap away on "See email".
+                try:
+                    from description_hygiene import contradicts_on_time as _cot
+                    _conflict = next(
+                        (k for k in _fl_clean if _cot(_t, k)), None)
+                except Exception as _cot_e:
+                    _conflict = None
+                    print(f"[time-conflict] folded line kept "
+                          f"(non-fatal): {_cot_e}")
+                if _conflict is not None:
+                    print(f"[time-conflict] dropped folded line {_t[:70]!r} "
+                          f"— contradicts {_conflict[:70]!r} on {title[:50]!r}")
+                    continue
                 _seen_fl.add(_t.lower())
                 _fl_clean.append(_t)
             if _echo_dropped:
@@ -14959,8 +15310,19 @@ class DigestSender:
                 _why_plain = _unescape_entities(
                     re.sub(r'\s+', ' ', _why_plain)).strip()
                 if _why_plain:
+                    from description_hygiene import (
+                        contradicts_on_time as _cot_x)
                     _deduped = []
                     for _ln in _fl_clean:
+                        # Same fold, across fields: the why-subtitle carries
+                        # one clock time and a folded line the corrected one.
+                        # The why-subtitle is the row's primary description,
+                        # so it wins and the contradicting line goes.
+                        if _cot_x(_ln, _why_plain):
+                            print(f"[time-conflict] dropped folded line "
+                                  f"{_ln[:70]!r} — contradicts the why-line "
+                                  f"on {title[:50]!r}")
+                            continue
                         _new = suppress_sentences_present_in(_ln, [_why_plain])
                         if (_new or '').strip():
                             _deduped.append(_new)
@@ -16833,11 +17195,17 @@ class DigestSender:
         # Skips schedule_change rows (they render in their own block).
         # Skips dismissed/done rows. Skips already-passed-time rows.
         # Logs every re-injection so the trace surfaces in Render logs.
+        #
+        # 2.0 used to skip this whole net: leftover 1.0 to-dos flooded
+        # Today (the pantry leak 2.0 was built to stop). Alix 2026-08-25:
+        # a dated email belongs on the letter. Keep today-dated EVENTS;
+        # still skip leftover to-dos.
         # ============================================================
         try:
             if (self.user_id and self.db
-                    and not self._is_oneshot_render()):
+                    and not getattr(self, '_strict_shadow_render', False)):
                 import sqlite3 as _sq_safety
+                _oneshot = self._is_oneshot_render()
                 existing_event_ids = {
                     (ev.get('event_id') or ev.get('_event_id') or ev.get('id') or '')
                     for ev in this_week_events
@@ -16916,12 +17284,22 @@ class DigestSender:
                         if eid in existing_event_ids:
                             continue
                         if eid and eid in intentional_drops:
+                            # 2.0: yesterday's similar title must not delete
+                            # a store row dated today (Courtney: Aug 24
+                            # orientation ate Aug 25). Missing today is
+                            # worse than a possible duplicate. 1.0 keeps
+                            # the skip — that's the May 9 conference case.
+                            if not _oneshot:
+                                print(
+                                    f"[today_safety] skipping re-injection of "
+                                    f"{eid[:8]} — intentionally dropped "
+                                    f"(stale-today or canonical collapse)"
+                                )
+                                continue
                             print(
-                                f"[today_safety] skipping re-injection of "
-                                f"{eid[:8]} — intentionally dropped "
-                                f"(stale-today or canonical collapse)"
+                                f"[today_safety] 2.0 keeping store-dated-today "
+                                f"{eid[:8]} even after a yesterday twin"
                             )
-                            continue
                         ev = dict(_row)
                         ev['date'] = _row.get('start_time') or today_str
                         # UNKNOWN_LABEL_BLANK_ENABLED: coercion site D. Verbatim
@@ -16941,73 +17319,74 @@ class DigestSender:
                             f"title={(_row.get('title') or '')[:60]!r}"
                         )
 
-                    if _hide_auth:
+                    if not _oneshot:
+                        if _hide_auth:
+                            _safety_cur.execute(
+                                """SELECT count(*) FROM action_items
+                                   WHERE user_id = ?
+                                     AND substr(deadline, 1, 10) = ?
+                                     AND (done IS NULL OR done = 0)
+                                     AND dismissed_at IS NULL
+                                     AND hidden_at IS NOT NULL
+                                     AND user_unhidden_at IS NULL""",
+                                (self.user_id, today_str),
+                            )
+                            _n_hidden_act = (_safety_cur.fetchone() or [0])[0] or 0
+                            if _n_hidden_act:
+                                print(f"[today_safety] hide-authority: "
+                                      f"{_n_hidden_act} hidden row(s) NOT re-injected")
+
                         _safety_cur.execute(
-                            """SELECT count(*) FROM action_items
+                            """SELECT * FROM action_items
                                WHERE user_id = ?
                                  AND substr(deadline, 1, 10) = ?
                                  AND (done IS NULL OR done = 0)
-                                 AND dismissed_at IS NULL
-                                 AND hidden_at IS NOT NULL
-                                 AND user_unhidden_at IS NULL""",
+                                 AND dismissed_at IS NULL"""
+                            + _hide_pred,
                             (self.user_id, today_str),
                         )
-                        _n_hidden_act = (_safety_cur.fetchone() or [0])[0] or 0
-                        if _n_hidden_act:
-                            print(f"[today_safety] hide-authority: "
-                                  f"{_n_hidden_act} hidden row(s) NOT re-injected")
-
-                    _safety_cur.execute(
-                        """SELECT * FROM action_items
-                           WHERE user_id = ?
-                             AND substr(deadline, 1, 10) = ?
-                             AND (done IS NULL OR done = 0)
-                             AND dismissed_at IS NULL"""
-                        + _hide_pred,
-                        (self.user_id, today_str),
-                    )
-                    _canon_dropped_actions = getattr(
-                        self, '_v2_canonical_dropped_action_ids', set())
-                    for _row in _safety_cur.fetchall():
-                        _row = dict(_row)
-                        aid = _row.get('item_id') or ''
-                        if aid in existing_action_ids:
-                            continue
-                        if aid and aid in _canon_dropped_actions:
+                        _canon_dropped_actions = getattr(
+                            self, '_v2_canonical_dropped_action_ids', set())
+                        for _row in _safety_cur.fetchall():
+                            _row = dict(_row)
+                            aid = _row.get('item_id') or ''
+                            if aid in existing_action_ids:
+                                continue
+                            if aid and aid in _canon_dropped_actions:
+                                print(
+                                    f"[today_safety] skipping re-injection of action "
+                                    f"{aid[:8]} — dropped by canonical collapse"
+                                )
+                                continue
+                            a = {
+                                'task': _row.get('task') or '',
+                                'deadline': _row.get('deadline') or '',
+                                'urgency': _row.get('urgency') or 'low',
+                                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site E.
+                                # Verbatim off_value preserves the legacy expression
+                                # byte-for-byte.
+                                'child': self._v2_blank_child_value(
+                                    _row.get('child_name'), _row.get('child_name') or 'Family'),
+                                'gmail_id': _row.get('source_email_id') or '',
+                                'source_subject_full': _row.get('source_subject') or '',
+                                '_action_id': aid,
+                                '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
+                                # Carry hide-state so the defense-in-depth render
+                                # screen in _v2_render_sorted_rows can drop a still-
+                                # hidden row that leaks past this query (harmless
+                                # extra keys when HIDE_AUTHORITY_ENABLED is OFF).
+                                'hidden_at': _row.get('hidden_at'),
+                                'user_unhidden_at': _row.get('user_unhidden_at'),
+                            }
+                            if _has_passed_today(a.get('deadline')):
+                                continue
+                            actions.append(a)
+                            _injected += 1
                             print(
-                                f"[today_safety] skipping re-injection of action "
-                                f"{aid[:8]} — dropped by canonical collapse"
+                                f"[today_safety] re-injected ACTION {aid[:8]} "
+                                f"kid={_row.get('child_name')!r} "
+                                f"task={(_row.get('task') or '')[:60]!r}"
                             )
-                            continue
-                        a = {
-                            'task': _row.get('task') or '',
-                            'deadline': _row.get('deadline') or '',
-                            'urgency': _row.get('urgency') or 'low',
-                            # UNKNOWN_LABEL_BLANK_ENABLED: coercion site E.
-                            # Verbatim off_value preserves the legacy expression
-                            # byte-for-byte.
-                            'child': self._v2_blank_child_value(
-                                _row.get('child_name'), _row.get('child_name') or 'Family'),
-                            'gmail_id': _row.get('source_email_id') or '',
-                            'source_subject_full': _row.get('source_subject') or '',
-                            '_action_id': aid,
-                            '_done_url': f"{self.base_url}/done/{aid}" if aid else '',
-                            # Carry hide-state so the defense-in-depth render
-                            # screen in _v2_render_sorted_rows can drop a still-
-                            # hidden row that leaks past this query (harmless
-                            # extra keys when HIDE_AUTHORITY_ENABLED is OFF).
-                            'hidden_at': _row.get('hidden_at'),
-                            'user_unhidden_at': _row.get('user_unhidden_at'),
-                        }
-                        if _has_passed_today(a.get('deadline')):
-                            continue
-                        actions.append(a)
-                        _injected += 1
-                        print(
-                            f"[today_safety] re-injected ACTION {aid[:8]} "
-                            f"kid={_row.get('child_name')!r} "
-                            f"task={(_row.get('task') or '')[:60]!r}"
-                        )
                     if _injected:
                         print(
                             f"[today_safety] {_injected} today item(s) re-injected for user {self.user_id} "
@@ -17174,7 +17553,46 @@ class DigestSender:
         except Exception as _scg_e:
             print(f"[v2 SC near-term gate] skipped (non-fatal): {_scg_e}")
 
+        try:
+            schedule_changes, this_week_events, coming_up_events = (
+                self._v2_drop_guessed_school_closed_before_first_day(
+                    schedule_changes, this_week_events, coming_up_events,
+                    actions, today_str))
+        except Exception as _scd_e:
+            print(f"[school-closed] first-day body guard skipped "
+                  f"(non-fatal): {_scd_e}")
+
         return schedule_changes, actions, this_week_events, coming_up_events
+
+    def _v2_drop_guessed_school_closed_before_first_day(
+            self, schedule_changes, this_week_events, coming_up_events,
+            actions, today_str):
+        """Do not render a guessed 'school closed today' when first day is later.
+
+        Inbox subject is gated separately. This only drops TODAY rows that
+        look like a school closure, are not from the published calendar,
+        and sit in a letter that already has first day of school ahead.
+        A real first-day row is never hidden. Fail-open.
+        """
+        from subject_voice import (
+            has_upcoming_first_day_of_school,
+            should_hide_guessed_today_school_closed,
+        )
+        pool = (list(schedule_changes or [])
+                + list(this_week_events or [])
+                + list(coming_up_events or [])
+                + list(actions or []))
+        first_coming = has_upcoming_first_day_of_school(pool, today_str)
+        if not first_coming:
+            return schedule_changes, this_week_events, coming_up_events
+
+        def _keep(it):
+            return not should_hide_guessed_today_school_closed(
+                it, today_str, True)
+
+        sc = [s for s in (schedule_changes or []) if _keep(s)]
+        tw = [e for e in (this_week_events or []) if _keep(e)]
+        return sc, tw, coming_up_events
 
     @staticmethod
     def _v2_normalize_text(text: str) -> str:
@@ -19851,7 +20269,23 @@ class DigestSender:
 
         Date check is implicit — caller already loaded only past
         anchors. Stop word list mirrors _v2_dedup_events for parity.
+
+        Becky 2026-08-28: a first/last day of school is never cancelled
+        this way, and a shared school name is not evidence of sameness.
+        FIRST_DAY_CONSERVE would not have saved her — that flag keeps a
+        row overnight; this drop happens while today's letter is written.
         """
+        # A kid's own first/last day of SCHOOL is never a stale
+        # restatement of a recent other school email. A duplicate for
+        # one extra morning is cheaper than a missing first day.
+        # Camp first/last days stay on the series-opener path below.
+        try:
+            from oneshot_digest import _is_first_last_day_of_school
+            if _is_first_last_day_of_school(today_ev.get('title') or ''):
+                return False
+        except Exception:
+            pass
+
         # Effective kid recovery on both sides — past_anchor's
         # child_name field maps to 'child' for _v2_effective_kid.
         today_kid = self._v2_effective_kid(today_ev)
@@ -19872,6 +20306,12 @@ class DigestSender:
             'a', 'an', 'the', 'or', 'and', 'for', 'with', 'to',
             'of', 'in', 'is', 'on', 'at', 'be', 'this', 'that',
             'family',
+            # School-type words are how every email from the same campus
+            # names itself. They are not evidence two events are the same
+            # event. Roster-specific tokens (Riverside, Fieldston) come
+            # from _school_stop_tokens below.
+            'school', 'schools', 'academy', 'elementary',
+            'campus', 'preparatory', 'prep', 'lower', 'upper',
         }
         # This household's own kid names, per the flag. The distinctive-token
         # guard at the bottom of this function is what separates two same-kid
@@ -19879,10 +20319,11 @@ class DigestSender:
         # sibling name is not evidence of sameness. Flag OFF -> the founder-name
         # literal that used to sit inside STOP.
         _kid_stop = self._kid_stop_tokens()
+        _school_stop = self._school_stop_tokens()
         today_words = (set(self._v2_normalize_text(today_ev.get('title') or '').split())
-                       - STOP - _kid_stop)
+                       - STOP - _kid_stop - _school_stop)
         past_words = (set(self._v2_normalize_text(past_anchor.get('title') or '').split())
-                      - STOP - _kid_stop)
+                      - STOP - _kid_stop - _school_stop)
         if not today_words or not past_words:
             return False
         shared = today_words & past_words
@@ -19909,6 +20350,27 @@ class DigestSender:
                     if len(w) > 1 and w not in _GENERIC and not _ord.match(w)}
         t_distinct, p_distinct = _distinct(today_words), _distinct(past_words)
         if t_distinct and p_distinct and not (t_distinct & p_distinct):
+            return False
+        # Yesterday's "first day" / "week begins" is not today's session
+        # of the same camp. Alix 2026-08-25: Future Stars Basketball Camp
+        # today was dropped because yesterday stored "… first day". Meg:
+        # Swim Team Party dropped by "Saltaire Camp Week 8 begins".
+        # Same morning: "Neuropsychological Re-Evaluation with Dr. Keren
+        # Adler" (Aug 24) ate today's "Evaluation with Keren Adler".
+        # "Re-Evaluation" hyphen-splits to leftover `re`. A long extra
+        # qualifier (neuropsychological) is the same class: day-1 of a
+        # 2-day appointment, not a restatement. Missing today is worse
+        # than a possible duplicate.
+        _SERIES_OPENER = {
+            'first', 'begins', 'begin', 'opening', 'starts', 'start',
+            're',
+        }
+        _HONORIFIC = {'dr', 'phd', 'ph', 'md', 'jr', 'sr', 'mr', 'mrs', 'ms'}
+        past_extra = (p_distinct - t_distinct) - _HONORIFIC
+        if past_extra & _SERIES_OPENER:
+            return False
+        if len(t_distinct & p_distinct) >= 2 and any(
+                len(w) >= 10 for w in past_extra):
             return False
         return True
 
@@ -20137,6 +20599,8 @@ class DigestSender:
         corrupt an item (the #1 fear). Bounded: one Haiku call, titles+dates
         only (never email bodies), hard input cap, max_tokens small. Any error
         is a no-op. Returns '' when gated off / on any failure."""
+        if getattr(self, '_strict_shadow_render', False):
+            return ''
         try:
             if (self._cached_user_email or '') not in _COHERENCE_REVIEW_EMAILS:
                 return ''
@@ -20703,7 +21167,8 @@ class DigestSender:
         _now_nar = self._v2_now_local()
         _today_str_nar = _now_nar.strftime('%Y-%m-%d')
         _today_busy = _lists_have_today_items(
-            actions, this_week, _today_str_nar, schedule_changes)
+            actions, this_week, _today_str_nar, schedule_changes,
+            coming_up=coming_up)
         _lookback_busy = self._v2_first_lookback_busy()
         # COUNTDOWN NARRATIVE (HERO_HORIZON_ENABLED, cohort-gated, fail-open):
         # pair with the countdown hero, computed from the SAME survivor items, so
@@ -20752,6 +21217,11 @@ class DigestSender:
             if first_sentence and not first_sentence.rstrip('"\')').endswith(
                     ('.', '!', '?', '…')):
                 first_sentence = ''
+            # Parser fallback `_generate_simple_summary` is a count of THIS
+            # run, not a letter. Never ship it as the opener (Amy 2026-08-25).
+            if _lede_is_canned_count(first_sentence) \
+                    or _lede_is_canned_count(cleaned):
+                first_sentence = ''
             # Guard against a false-"quiet" summary. The LLM summary reflects
             # THIS run's parse (often "nothing new came through" on an evening
             # with no fresh mail), but the digest below can be full of upcoming
@@ -20766,14 +21236,16 @@ class DigestSender:
             _fq_has_content = bool(_today_busy or this_week or coming_up) or (
                 _false_quiet_actions_check_enabled() and bool(actions)
             )
-            _false_quiet = (
-                _lede_claims_quiet(first_sentence) and _fq_has_content
-            )
-            # Cut the intro entirely when it claims quiet/relax/nothing-on-
-            # her-plate AND Today has rows. Do not replace it with another
-            # "Quiet morning" sentence — the hero already names the day.
-            if _today_busy and _lede_claims_quiet(
-                    first_sentence or cleaned or raw_summary):
+            _quiet_claim = _lede_or_summary_claims_quiet(
+                first_sentence, cleaned or raw_summary)
+            _false_quiet = _quiet_claim and _fq_has_content
+            # Cut the intro when it claims quiet/relax/nothing-on-her-plate
+            # AND the letter still has rows (Today, this week, or Coming Up).
+            # Do not replace it with another "Quiet morning" sentence — the
+            # hero already names the day. Cavanaugh 2026-08-25: canned
+            # "No major items found... Enjoy the quiet!" over tonight's
+            # open house in Coming Up.
+            if _quiet_claim and _fq_has_content:
                 return ''
             # Evening stale-today guard (2026-06-10): the 9:15 PM digest hero
             # said "Today is a big one -- make sure you're at 79th St." about
@@ -20866,11 +21338,13 @@ class DigestSender:
                     text = ("Schedule change to flag at the top. Worth a look before tomorrow."
                             if _eve else
                             "Schedule change to flag at the top. Skim the alert below before the day gets going.")
-                elif actions_today or events_today:
+                elif actions_today or events_today or _today_busy:
                     # Shortened May 9 2026 to remove count-word
                     # duplication with the coral hero, which already
                     # states the count (e.g. "3 on the calendar today"
                     # or "Jack: Soccer practice").
+                    # `_today_busy` also covers a today-dated Coming Up
+                    # row (tonight's open house bucketed past Today).
                     text = ("Here's everything coming up."
                             if getattr(self, '_is_sunday_send', False)
                             else "Plus a quick look at the rest of your week.")
@@ -22077,7 +22551,8 @@ class DigestSender:
             self._saturday_closing_cache = FALLBACKS[idx]
             return self._saturday_closing_cache
 
-        api_key = os.environ.get('ANTHROPIC_API_KEY')
+        api_key = (None if getattr(self, '_strict_shadow_render', False)
+                   else os.environ.get('ANTHROPIC_API_KEY'))
         if not api_key:
             import hashlib as _hashlib
             seed = f"{self.user_id or 'anon'}:{self._v2_now_local().strftime('%Y-%m-%d')}"  # user-tz anchor (defect 1)
@@ -22334,11 +22809,14 @@ class DigestSender:
         (its render-only drops aren't persisted), and force-adds any item not
         already present in rendered_lists. Returns
         (today_events, today_actions, added_count). Fail-open: returns the inputs
-        unchanged on any error."""
+        unchanged on any error.
+
+        2.0: events only. Leftover 1.0 to-dos stay out of Today (the pantry
+        leak). A store row dated today still lands on the letter.
+        """
         if not (self.db and self.user_id):
             return today_events, today_actions, 0
-        if self._is_oneshot_render():
-            return today_events, today_actions, 0
+        _oneshot = self._is_oneshot_render()
         try:
             def _key(it):
                 t = it.get('title') or it.get('task') or it.get('item') or ''
@@ -22472,23 +22950,24 @@ class DigestSender:
                 seen.add(_key(x))
                 today_events.append(x)
                 added += 1
-            for a in ac:
-                x = dict(a)
-                x.setdefault('deadline', a.get('deadline') or '')
-                # UNKNOWN_LABEL_BLANK_ENABLED: coercion site G. Compute first —
-                # setdefault's 2nd arg is evaluated eagerly regardless, so this
-                # is semantically identical to inlining the call, but computing
-                # it separately keeps the verbatim off_value legible.
-                x.setdefault('child', self._v2_blank_child_value(
-                    a.get('child_name'), a.get('child_name') or 'Family'))
-                x.setdefault('task', a.get('task') or a.get('item') or '')
-                x.setdefault('_action_id', a.get('item_id') or '')
-                x.setdefault('gmail_id', a.get('source_email_id') or '')
-                if _key(x) in seen:
-                    continue
-                seen.add(_key(x))
-                today_actions.append(x)
-                added += 1
+            if not _oneshot:
+                for a in ac:
+                    x = dict(a)
+                    x.setdefault('deadline', a.get('deadline') or '')
+                    # UNKNOWN_LABEL_BLANK_ENABLED: coercion site G. Compute first —
+                    # setdefault's 2nd arg is evaluated eagerly regardless, so this
+                    # is semantically identical to inlining the call, but computing
+                    # it separately keeps the verbatim off_value legible.
+                    x.setdefault('child', self._v2_blank_child_value(
+                        a.get('child_name'), a.get('child_name') or 'Family'))
+                    x.setdefault('task', a.get('task') or a.get('item') or '')
+                    x.setdefault('_action_id', a.get('item_id') or '')
+                    x.setdefault('gmail_id', a.get('source_email_id') or '')
+                    if _key(x) in seen:
+                        continue
+                    seen.add(_key(x))
+                    today_actions.append(x)
+                    added += 1
             return today_events, today_actions, added
         except Exception as e:
             print(f"[today safety-net] helper skipped (non-fatal): {e}")
@@ -23604,7 +24083,8 @@ class DigestSender:
         try:
             import qc_quality_review as _editor
             _ed_mode = _editor.editor_mode(self._cached_user_email or '')
-            if _ed_mode != 'off':
+            if (_ed_mode != 'off'
+                    and not getattr(self, '_strict_shadow_render', False)):
                 self._editor_shadow = (_ed_mode == 'shadow')
                 _apply = _editor.editor_should_apply(self._cached_user_email or '')
                 if self._is_oneshot_render():
@@ -24163,7 +24643,8 @@ class DigestSender:
             import os as _tsn_os
             _tsn_on = (_tsn_os.environ.get('TODAY_SAFETY_NET', '1').strip().lower()
                        in ('1', 'true', 'yes', 'on'))
-            if _tsn_on:
+            if (_tsn_on
+                    and not getattr(self, '_strict_shadow_render', False)):
                 _tsn_today = self._v2_now_local().strftime('%Y-%m-%d')
                 today_events, today_actions, _tsn_added = self._v2_today_safety_net(
                     _tsn_today, today_events, today_actions,
@@ -25085,14 +25566,20 @@ class DigestSender:
         # Fail-open. If the survivor tracker was never populated (a subject/
         # preheader built without a prior op-row render), fall back to raw.
         _ph_today_actions = today_actions
+        _ph_today_events = today_events
+        _body_truth = getattr(self, '_v2_rendered_op_items', None)
         try:
-            if (_hide_authority_enabled()
-                    and getattr(self, '_v2_rendered_op_items', None) is not None):
+            if isinstance(_body_truth, list):
+                _ph_today_actions = self._v2_rendered_today_actions(today_str)
+                _ph_today_events = self._v2_rendered_today_events(today_str)
+            elif (_hide_authority_enabled()
+                    and _body_truth is not None):
                 _ph_today_actions = self._v2_rendered_today_actions(today_str)
         except Exception as _hae:
             print(f"[hide-authority] preheader survivor filter skipped "
                   f"(non-fatal): {_hae}")
             _ph_today_actions = today_actions
+            _ph_today_events = today_events
 
         # FIX 2a/2c (2026-07-08): the preheader is the inbox-preview snippet.
         # It must never trail off with an ellipsis or a dangling connector, and
@@ -25122,8 +25609,18 @@ class DigestSender:
             except Exception as _ph_e:
                 print(f"[v2 preheader rsvp-promote] skipped (non-fatal): {_ph_e}")
             preheader = preheader_clean(_ph_task, 120)
+        elif _ph_today_events:
+            preheader = preheader_clean(
+                (_ph_today_events[0].get('title') or ''), 120)
         elif parsed_data.get('summary'):
-            _ph_summary = parsed_data.get('summary') or ''
+            # The AI summary is written with a salutation the HTML narrative
+            # already strips. The preheader is the Gmail preview line, so an
+            # unstripped one is the first thing she reads: ypearse@gmail.com
+            # has no Google profile name, `auth.py` stores the email localpart
+            # as display_name, and the prompt then addressed her as "ypearse"
+            # — real sends 2026-08-11/12 previewed "Hey ypearse, ...". Same
+            # helper, same surface contract, pick/complete-only (FIX 2a).
+            _ph_summary = _strip_salutation(parsed_data.get('summary') or '')
             try:
                 if (_quiet_summary_coherence_enabled()
                         and _digest_is_empty(parsed_data)):
@@ -25132,13 +25629,32 @@ class DigestSender:
                 print(f"[quiet-summary] preheader guard skipped "
                       f"(non-fatal): {_qs_e}")
             try:
+                # `actions` is the WHOLE open to-do list, not just today's.
+                # Heather 2026-08-26: the preview said "Enjoy the quiet" over
+                # five open to-dos, none of them dated today, so every term
+                # below except this one was empty and the claim shipped.
+                # A to-do she still owes is not a quiet morning.
                 if (_lede_claims_quiet(_ph_summary)
-                        and (today_actions or today_events)):
+                        and (today_actions or today_events
+                             or this_week or coming_up or actions)):
                     _ph_summary = (
-                        (today_events[0].get('title') or '')
-                        if today_events else '')
+                        (_ph_today_events[0].get('title') or '')
+                        if _ph_today_events else
+                        ((today_events[0].get('title') or '')
+                         if today_events else
+                         ((coming_up[0].get('title') or '')
+                          if coming_up else '')))
             except Exception as _ql_e:
                 print(f"[quiet-lede] preheader veto skipped (non-fatal): {_ql_e}")
+            # Courtney 2026-08-25: summary said "this morning" while Today
+            # was empty. If the body already rendered and has no today row,
+            # do not preview a today claim from the leftover summary.
+            if (isinstance(_body_truth, list)
+                    and not _ph_today_actions and not _ph_today_events
+                    and re.search(
+                        r'\b(this morning|today|tonight)\b',
+                        _ph_summary or '', re.I)):
+                _ph_summary = ''
             if _summary_truncation_guard_enabled():
                 try:
                     _ph_clean = _drop_trailing_incomplete_sentence(_ph_summary)
@@ -25436,19 +25952,21 @@ class DigestSender:
                 self._v2_last_la_row_sink = list(_la_row_sink)
                 # Quality OS: decide + record, then peel leftovers.
                 try:
-                    import quality_os as _qos
-                    _today = None
-                    try:
-                        _today = self._v2_now_local().strftime('%Y-%m-%d')
-                    except Exception:
+                    if not getattr(self, '_strict_shadow_render', False):
+                        import quality_os as _qos
                         _today = None
-                    _uemail = ''
-                    if self.db and self.user_id and hasattr(self.db, 'get_user'):
-                        _uemail = ((self.db.get_user(self.user_id) or {})
-                                   .get('email') or '')
-                    _qos.note_size_emergency(
-                        self.db, self.user_id, _uemail, html_out,
-                        parsed_data, today_iso=_today)
+                        try:
+                            _today = self._v2_now_local().strftime('%Y-%m-%d')
+                        except Exception:
+                            _today = None
+                        _uemail = ''
+                        if (self.db and self.user_id
+                                and hasattr(self.db, 'get_user')):
+                            _uemail = ((self.db.get_user(self.user_id) or {})
+                                       .get('email') or '')
+                        _qos.note_size_emergency(
+                            self.db, self.user_id, _uemail, html_out,
+                            parsed_data, today_iso=_today)
                 except Exception as _qos_e:
                     print(f'[quality-os] size note skipped (non-fatal): {_qos_e}')
                 # Hands: drop leftovers first, then whale-30.

@@ -1,0 +1,13 @@
+{
+  "id": "erin_sunday",
+  "as_of": "2026-08-24",
+  "children": [{"name": "Kid"}],
+  "open_actions": [
+    {"task": "Sign Up Confirmation", "deadline": "2026-08-24", "child_name": "Family"},
+    {"task": "Sign camp gratuity form", "deadline": "2026-08-25", "child_name": "Kid"},
+    {"task": "RSVP for Kid's playdate", "deadline": null, "child_name": "Kid"}
+  ],
+  "open_events": [],
+  "must_keep": ["Sign camp gratuity form", "RSVP for Kid"],
+  "must_drop": ["Sign Up Confirmation"]
+}

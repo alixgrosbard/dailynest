@@ -17,6 +17,7 @@ import re
 
 __all__ = ['dedup_repeated_sentences', 'suppress_sentences_present_in',
            'title_restatement_norm', 'restates_title',
+           'contradicts_on_time',
            'split_sentences', 'is_sentence_shaped']
 
 
@@ -317,6 +318,61 @@ def restates_title(line, title) -> bool:
         new_toks = [w for w in (_echo_token_key(x) for x in ln.split())
                     if w not in t_toks]
         return not any(_is_informative_token(w) for w in new_toks)
+    except Exception:
+        return False
+
+
+_CLOCK_RE = re.compile(
+    r'\b\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?|\b\d{1,2}\s*[ap]\.?m\.?', re.I)
+_DASHES_RE = re.compile(r'[‐-―−]')
+
+
+def _clock_skeleton(line: str) -> str:
+    """The sentence with every clock time replaced by a placeholder.
+
+    ONLY clock times — never bare integers. "Session 1" and "Session 2" are
+    two real sessions and must keep their own lines; "Practice 4:00-6:00 PM"
+    and "Practice 4:00-5:30 PM" are one practice described twice.
+    """
+    s = _DASHES_RE.sub('-', (line or ''))
+    s = _CLOCK_RE.sub(' <t> ', s)
+    return re.sub(r'\s+', ' ', re.sub(r'[^a-z0-9<>\- ]', '', s.lower())).strip()
+
+
+def contradicts_on_time(line, other) -> bool:
+    """True when two sub-lines of ONE row say the same thing with DIFFERENT
+    clock times — the row that shipped "Practice 4:00-6:00 PM in Boyd." and
+    "Practice 4:00-5:30 PM in Boyd." stacked under one heading, leaving a
+    parent unable to tell when to collect their kid.
+
+    These arise from a fold: `event_consolidation` merges twins of one event
+    and exposes the loser's text as a folded line, so an email and its later
+    correction both render. Two contradicting times are strictly worse than
+    one possibly-stale time, which is still one tap from "See email" — so the
+    caller keeps the FIRST (survivor / why-subtitle) line and drops the twin.
+
+    Deliberately narrow, because dropping a line is deleting information:
+      * both sides must actually contain a clock time;
+      * the non-time remainder must match exactly once times are folded out;
+      * that remainder must carry real words, so two bare times never collapse;
+      * identical strings are NOT a contradiction (the caller's exact-dupe
+        pass owns those, and this must not change what it does).
+
+    Fail-open: returns False (keep both lines) on anything unexpected.
+    """
+    try:
+        a, b = (line or '').strip(), (other or '').strip()
+        if not a or not b or a.lower() == b.lower():
+            return False
+        if not (_CLOCK_RE.search(a) and _CLOCK_RE.search(b)):
+            return False
+        ska, skb = _clock_skeleton(a), _clock_skeleton(b)
+        if not ska or ska != skb:
+            return False
+        # Real words either side of the times, not just "<t> - <t>".
+        words = [w for w in ska.split() if w not in ('<t>', '-')
+                 and any(c.isalpha() for c in w)]
+        return len(words) >= 2
     except Exception:
         return False
 

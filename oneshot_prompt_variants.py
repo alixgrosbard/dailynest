@@ -21,6 +21,10 @@ placement and size, not new policy:
   slim         — the rulebook rewritten at roughly half size, her two
                  rules first, same JSON schema byte-for-byte so
                  _normalize_parsed and everything downstream is unmoved.
+  kid_week     — current full rulebook + the two rules on top + one job
+                 sentence: this letter is for taking care of THESE kids
+                 this week. Not a skip-list (no flights / synagogue /
+                 hospital). When unsure, leave it out.
 
 Bench: scripts/oneshot_prompt_bench.py. Benched 2026-08-24 on the
 founder's real 2-day window (52 emails: 44 must-stay-out incl. a planted
@@ -32,7 +36,7 @@ the only wobble (a friend's forwarded camp email) flipped run-to-run on
 every variant equally — model variance, not a variant property.
 
 LIVE WIRING — `ONESHOT_PROMPT_VARIANT` (default unset = current prompt,
-byte-identical): set to `slim` or `rules_first` to switch the 2.0
+byte-identical): set to `slim`, `rules_first`, or `kid_week` to switch the 2.0
 writer's prompt for accounts in PROMPT_VARIANT_ALLOWLIST (founder only).
 `ONESHOT_PROMPT_VARIANT_ACCOUNTS` may only NARROW that allowlist. Read
 at call time via build_oneshot_prompt's tail (all three call sites: the
@@ -49,7 +53,7 @@ import os
 
 PROMPT_VARIANT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
-_VALID_VARIANTS = ('rules_first', 'slim')
+_VALID_VARIANTS = ('rules_first', 'slim', 'kid_week')
 
 
 def prompt_variant_for(email):
@@ -93,6 +97,8 @@ def apply_variant(base_prompt, user_profile, children, emails, today_iso,
         return build_slim_prompt(
             user_profile, children, emails, today_iso,
             remember_block=remember_block, extra_rules=extra_rules)
+    if variant == 'kid_week':
+        return _insert_kid_week(base_prompt)
     return _insert_two_rules(base_prompt)
 
 
@@ -114,13 +120,43 @@ B. If an item is aimed at an age, grade, or stage that fits NONE of the
 _INSERT_MARKER = 'Read every email below and produce'
 
 
-def _insert_two_rules(base):
-    """Idempotent top-insert of the two rules into the current prompt.
+def _insert_before_read(base, block):
+    """Idempotent insert of `block` just before the read-the-emails line.
     Falls back to the unmodified prompt if the marker ever disappears —
     a silently-current 'variant' is better than a crash."""
-    if TWO_RULES_BLOCK in base or _INSERT_MARKER not in base:
+    if block in base or _INSERT_MARKER not in base:
         return base
-    return base.replace(_INSERT_MARKER, TWO_RULES_BLOCK + _INSERT_MARKER, 1)
+    return base.replace(_INSERT_MARKER, block + _INSERT_MARKER, 1)
+
+
+def _insert_two_rules(base):
+    """Idempotent top-insert of the two rules into the current prompt."""
+    return _insert_before_read(base, TWO_RULES_BLOCK)
+
+
+JOB_BLOCK = """YOUR JOB:
+This letter is only for taking care of THESE registered kids this week.
+Include what a parent needs to show up, pack, sign, pay, RSVP, or arrange
+care for their school, camp, class, team, or a program they attend.
+Leave out the parent's own life admin even when a child's name is on the
+email. If you are not sure it belongs, leave it out.
+
+"""
+
+
+def _insert_kid_week(base):
+    """Full current rulebook + job sentence + the two rules, loud at top."""
+    return _insert_before_read(base, JOB_BLOCK + TWO_RULES_BLOCK)
+
+
+def build_kid_week_prompt(user_profile, children, emails, today_iso,
+                          remember_block='', extra_rules=None):
+    """Current prompt + job sentence + two rules. Used by the offline bench."""
+    import oneshot_digest
+    base = oneshot_digest.build_oneshot_prompt(
+        user_profile, children, emails, today_iso,
+        remember_block=remember_block, extra_rules=extra_rules)
+    return _insert_kid_week(base)
 
 
 def build_rules_first_prompt(user_profile, children, emails, today_iso,
@@ -253,4 +289,5 @@ VARIANTS = {
     'current': None,  # bench calls build_oneshot_prompt directly
     'rules_first': build_rules_first_prompt,
     'slim': build_slim_prompt,
+    'kid_week': build_kid_week_prompt,
 }

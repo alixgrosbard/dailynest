@@ -18,6 +18,7 @@ import pytest
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 
 _TEMPLATES = [
+    'templates/_social_links.html',
     'templates/landing.html',
     'templates/for_parents.html',
     'templates/about.html',
@@ -93,15 +94,15 @@ def test_texting_section_is_above_pricing(app):
     footer, i.e. AFTER the buy decision, so the differentiator arrived too
     late to influence it."""
     html = _r2_html(app)
-    i_text = html.find('We text you first')
+    i_text = html.find('The night before, we text you')
     i_price = html.find('<!-- PRICING -->')
     assert i_text > 0 and i_price > 0
     assert i_text < i_price, 'texting must come before the price'
 
 
 def test_texting_section_shows_both_directions(app):
-    """The headline promises two things ("We text you first. You send us
-    the rest."), so one mockup would prove only half of it."""
+    """The heading leads with the night-before text. The section still
+    sells both directions, so one mockup would prove only half of it."""
     html = _r2_html(app)
     assert '8:00 PM, the night before' in html      # we text her
     assert 'Any time, from anywhere' in html        # she texts us
@@ -118,7 +119,7 @@ def test_texting_mockup_reply_matches_what_we_actually_send(app):
 
 def test_texting_copy_has_no_em_dashes(app):
     html = _r2_html(app)
-    i = html.find('We text you first')
+    i = html.find('The night before, we text you')
     assert '—' not in html[i - 200:i + 900]
 
 
@@ -156,7 +157,7 @@ def test_founder_section_order_2026_08_01(app):
         ('Hero', 'lp-hero-kicker'),
         ('Testimonial', 'Lauren, mom of 2'),
         ('How It Works', 'How it works'),
-        ('Texting', 'We text you first'),
+        ('Texting', 'The night before, we text you'),
         ('Security', 'CASA VERIFIED'),
         ('Share the load', 'Share the load'),
         ('Pricing', '<!-- PRICING -->'),

@@ -122,6 +122,64 @@ _ALL_SCHOOL_PATTERNS = [
 ]
 
 
+# SHARED_SCHOOL_FAMILY_FLOOR (default OFF) — the first/last-day asymmetry.
+#
+# The list above has known "last day of school" since it was written and has
+# never known "first day of school", so the single most important school date
+# of the year was not a school-wide title at all. Founder 2026-08-26: her
+# 8:16am letter put "Ethical Culture Fieldston School: First day of school" on
+# Lucie alone, and both Jack and Lucie are registered at that school.
+#
+# Kept in its own list, read ONLY by the shared-school floor, rather than
+# appended to _ALL_SCHOOL_PATTERNS. is_all_school_title has ~20 callers and none
+# of them asks the shared-school question: step 6c of the parser
+# (apply_attribution_rules) relabels an all-school title to Family with no
+# sibling test, which would take a sole enrollee's picture day off that kid and
+# break the "one kid at that school keeps their name" half of the bar; and
+# digest_sender._v2_is_general_school would move first-day and picture-day rows
+# into the compact General School block for every family. Widening the shared
+# detector would buy nothing the floor does not already do and would move bytes
+# in letters this bug never touched.
+#
+# Deliberately NOT here: bare "orientation" (her own "Pre-K Orientation for
+# Parents" is genuinely Lucie's), and "half day" / "early dismissal" (a
+# schedule disruption owns its own path, and real ones arrive grade-banded —
+# "K-5 Early Release").
+_FIRST_DAY_PATTERNS = [
+    re.compile(r'\bfirst\s+day\s+of\s+(?:school|classes)\b', re.IGNORECASE),
+    re.compile(r'\b(?:first|last)\s+day\s+of\s+.{0,24}school\s+year\b',
+               re.IGNORECASE),
+    re.compile(r'\bopening\s+day\s+of\s+school\b', re.IGNORECASE),
+    re.compile(r'\bback[\s\-]?to[\s\-]?school\s+night\b', re.IGNORECASE),
+    re.compile(r'\b(?:picture|photo)\s+day\b', re.IGNORECASE),
+    re.compile(r'\bcurriculum\s+night\b', re.IGNORECASE),
+    re.compile(r'\bmeet[\s\-]the[\s\-]teachers?\b', re.IGNORECASE),
+]
+
+
+def shared_school_family_floor_enabled() -> bool:
+    """Gate for the shared-school Family floor, vocabulary included.
+    One flag so a single unset rolls the whole thing back.
+    Read at call time."""
+    return os.environ.get(
+        'SHARED_SCHOOL_FAMILY_FLOOR', '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+
+
+def is_whole_school_title_for_floor(title: Optional[str]) -> bool:
+    """The floor's own whole-school test: everything the shared detector already
+    knows, PLUS the start-of-year vocabulary it never learned. Only the floor
+    reads this, so a match can do exactly one thing — hand a whole-school date
+    at a shared school to the household."""
+    if is_all_school_title(title):
+        return True
+    if not title or not isinstance(title, str):
+        return False
+    if not shared_school_family_floor_enabled():
+        return False
+    return any(pat.search(title) for pat in _FIRST_DAY_PATTERNS)
+
+
 def is_all_school_title(title: Optional[str]) -> bool:
     """True when title indicates a school-wide / all-grades /
     parent-organization event that should be tagged Family, not
@@ -675,6 +733,149 @@ def _is_only_kid_at_their_school(kid_name, children_list):
             if isinstance(c, dict)
             and (c.get('school') or '').strip().lower() == sch]
     return len(same) == 1
+
+
+# --- Shared-school Family floor (SHARED_SCHOOL_FAMILY_FLOOR) -----------------
+# A whole-school date at a school TWO OR MORE registered kids attend must never
+# carry one kid's name. `apply_attribution_rules` already gets this right, but
+# it runs inside the parser, and Digest 2.0 returns at main.py:2183 — before
+# both the parser and the pre-send sanity check. On 2.0 nothing but a prompt
+# sentence stood between the writer and the pill.
+#
+# RELABEL ONLY. This never hides, drops, folds or re-dates a row, and it never
+# fills a blank — it only removes a name that cannot be right. It abstains in
+# every direction where one name could still be correct: a sole enrollee, a row
+# naming a kid, a row carrying a grade band, a row a different organisation
+# owns, and a row we cannot tell is about school at all.
+
+# Buckets to walk, and where each keeps its human text.
+_FLOOR_BUCKETS = (
+    ('events', 'title'),
+    ('action_items', 'task'),
+    ('items_to_bring', 'item'),
+    ('schedule_changes', 'change'),
+)
+
+_GENERIC_LABELS = ('', 'family', 'both', 'unknown', 'none')
+
+
+def _floor_org_prefix(title):
+    """The 'Org: ' owner a title claims for itself, normalized. '' when the
+    title claims none. Bounded so a prose sentence with a colon in it is not
+    read as an organisation name."""
+    head = (title or '').split(':', 1)[0]
+    if head == (title or '') or len(head) > 60:
+        return ''
+    words = head.split()
+    if not 1 <= len(words) <= 7:
+        return ''
+    from grade_utils import _normalize_school_text
+    return _normalize_school_text(head)
+
+
+def shared_school_demotes_to_family(title, kid_name, children,
+                                    description: str = '') -> bool:
+    """True when this row is a whole-school date at a school `kid_name` shares
+    with at least one sibling, so one kid's name on it is wrong.
+
+    Every condition below is an abstain, not a hide — a False here leaves the
+    row exactly as it arrived."""
+    if not shared_school_family_floor_enabled():
+        return False
+    title = (title or '').strip()
+    kid = (kid_name or '').strip()
+    if not title or not kid or kid.lower() in _GENERIC_LABELS:
+        return False
+    if not children:
+        return False
+
+    # The kid must be on the roster with a school on file, and share it. A kid
+    # with no school on file tells us nothing about who else attends.
+    kid_row = next((c for c in children
+                    if isinstance(c, dict)
+                    and (c.get('name') or '').strip().lower() == kid.lower()),
+                   None)
+    if not kid_row:
+        return False
+    school = (kid_row.get('school') or '').strip()
+    if not school:
+        return False
+    sharing = [c for c in children
+               if isinstance(c, dict)
+               and (c.get('school') or '').strip().lower() == school.lower()]
+    if len(sharing) < 2:
+        return False  # sole enrollee — the date really is this kid's
+
+    if not is_whole_school_title_for_floor(title):
+        return False
+
+    from grade_utils import title_explicit_grade, _school_named_in_text
+
+    # A grade band is a cohort by definition, so it is never the whole school.
+    # This is what keeps Lucie's Pre-K transition grid on Lucie.
+    if title_explicit_grade(title):
+        return False
+
+    # The row must name no registered kid. "Jack's first day of school" is
+    # Jack's, whatever the vocabulary says.
+    for c in sharing:
+        nm = (c.get('name') or '').strip()
+        if nm and re.search(r'\b' + re.escape(nm.split()[0]) + r'\b',
+                            title, re.IGNORECASE):
+            return False
+
+    # A different organisation owning the row wins. Becky's Temple Sholom
+    # bulletin relayed North Mianus's first day; that is not her shared
+    # school's date, and "Camp Ramapo: Picture Day" is not school at all.
+    prefix = _floor_org_prefix(title)
+    if prefix:
+        from grade_utils import _normalize_school_text
+        norm_school = _normalize_school_text(school)
+        if not (prefix in norm_school or norm_school in prefix):
+            return False
+
+    # Finally, we must be able to tell this row is about school — the shared
+    # school by name, or the word itself. Keeps a bare "Picture Day" from a
+    # camp out of the floor's reach.
+    blob = '%s %s' % (title, description or '')
+    if not (_school_named_in_text(school, blob)
+            or re.search(r'\bschool\b', blob, re.IGNORECASE)):
+        return False
+    return True
+
+
+def apply_shared_school_floor(parsed, children) -> int:
+    """Relabel every whole-school row wrongly carrying one sibling's name to
+    'Family'. Mutates `parsed` in place; returns how many rows moved.
+
+    Fail-open and never raises: a floor that throws must not cost a family
+    their letter."""
+    moved = 0
+    try:
+        if not shared_school_family_floor_enabled():
+            return 0
+        if not isinstance(parsed, dict) or not children:
+            return 0
+        for bucket, text_key in _FLOOR_BUCKETS:
+            for it in (parsed.get(bucket) or []):
+                if not isinstance(it, dict):
+                    continue
+                # action_items loaded from the DB carry the kid in child_name.
+                key = 'child' if it.get('child') else (
+                    'child_name' if it.get('child_name') else 'child')
+                kid = (it.get(key) or '').strip()
+                if not shared_school_demotes_to_family(
+                        it.get(text_key), kid, children,
+                        it.get('description') or ''):
+                    continue
+                it[key] = 'Family'
+                it['_routing_source'] = 'shared_school_family_floor'
+                moved += 1
+                print('[shared-school-floor] %s -> Family (%s shares '
+                      'their school) %r' % (kid, kid, (it.get(text_key) or '')[:80]))
+    except Exception as e:
+        print('[shared-school-floor] skipped (non-fatal): %s' % e)
+    return moved
 
 
 # --- Age-based friend-party attribution -------------------------------------

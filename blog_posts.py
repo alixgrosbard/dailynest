@@ -9,6 +9,143 @@ import re
 
 BLOG_POSTS = [
     {
+        "slug": "what-dailynest-asks-google-for",
+        "title": "What DailyNest asks Google for",
+        "date": "2026-08-27",
+        "meta_description": "When you connect your Gmail, Google shows you a permission screen. It looks like this: [Screenshot: Google OAuth consent screen showing \"DailyNest wants...",
+        "content": """
+<p>When you connect your Gmail, Google shows you a permission screen. It looks like this: [Screenshot: Google OAuth consent screen showing "DailyNest wants access to your Google Account" with the scope "View your email messages and settings."] That's the only permission DailyNest requests. In Google's developer documentation, the technical name is gmail.readonly. In English: DailyNest can look at messages in your inbox. It cannot send mail, delete mail, mark mail as read, move mail to folders, change your settings, or touch your account in any other way. If DailyNest tried to send an email from your account, Google would refuse the request. The permission isn't there.</p>
+
+<h2>What read-only actually means</h2>
+
+<p>Read-only is the most restrictive useful permission Google offers for Gmail. Here's what's on the other side of the wall:</p>
+
+<ul>
+<li><strong>Send:</strong> No. DailyNest cannot email anyone from your account.</li><li><strong>Delete:</strong> No. DailyNest cannot remove a message, archive it, or send it to trash.</li><li><strong>Modify:</strong> No. DailyNest cannot mark messages read or unread, add labels, or change anything about how a message appears in your inbox.</li><li><strong>Settings:</strong> No. DailyNest cannot change your filters, forwarding rules, signature, or vacation responder.</li><li><strong>Contacts:</strong> No. Contacts are a separate permission. DailyNest does not request it.</li><li><strong>Drive, Calendar, Docs:</strong> No. Separate permissions. Not requested.</li>
+</ul>
+
+<p>If you open Gmail after connecting DailyNest, your inbox looks identical. Nothing has been touched.</p>
+
+<h2>What DailyNest sees, and what it ignores</h2>
+
+<p>Read-only access technically lets an app see every message in your inbox. DailyNest does not use that. When you set up your account, you tell DailyNest which senders to pay attention to. The school. The after-school program. The pediatrician. The team mailer. The room parent. You add them by email address or domain. DailyNest only processes messages from those approved senders. Everything else is ignored at the processing layer:</p>
+
+<ul>
+<li>Work email</li><li>Personal email from friends and family</li><li>Group chats forwarded to your inbox</li><li>Sephora receipts, Amazon receipts, Uber receipts</li><li>Newsletters</li><li>Bank statements</li><li>Anything from a sender you didn't approve</li>
+</ul>
+
+<p>You can add or remove senders any time from your dashboard. Remove a sender, and DailyNest stops processing their email immediately.</p>
+
+<h2>Where the data goes during processing</h2>
+
+<p>When an email arrives from an approved sender, here's what happens: 1. DailyNest pulls the message from Gmail via Google's API. 1. The message is processed in memory on DailyNest's servers, hosted on AWS in the United States. 1. DailyNest extracts the relevant facts: dates, deadlines, what's required, which kid it's about. 1. Those facts go into your morning briefing. 1. The original email content is deleted from DailyNest's systems within 24 hours. The structured facts (Tuesday is picture day, Lily needs a white shirt) are stored so the briefing can reference them. The raw email body is not retained. DailyNest does not sell your data. DailyNest does not share it with advertisers. DailyNest does not use your email to train AI models, its own or anyone else's. The processing models are commercial APIs operating under zero-retention agreements, which means the model providers do not store or train on the content DailyNest sends them.</p>
+
+<h2>Deleting your account</h2>
+
+<p>If you cancel, your data is deleted within 30 days. That includes the structured facts, your sender list, your account information, and any briefings DailyNest generated for you. Backups roll off within 90 days. You don't have to email anyone to make this happen. There's a delete button in your account settings. Use it and the data is gone.</p>
+
+<h2>How to revoke access from Google's side</h2>
+
+<p>You don't have to trust DailyNest's delete button. You can cut DailyNest off at the Google level any time, and Google will enforce it whether DailyNest cooperates or not. [Screenshot: Google Account permissions page at myaccount.google.com/permissions, showing connected apps with a "Remove Access" option.] The steps: 1. Go to <strong>myaccount.google.com/permissions</strong>. 1. Find DailyNest in the list of apps with access to your account. 1. Click <strong>Remove Access</strong>. The moment you click it, DailyNest's API token is revoked. The next time DailyNest tries to fetch an email from your account, Google returns an error and DailyNest gets nothing. There's no workaround on the app's side. Google holds the keys. If you want both, revoke access in Google and delete your account in DailyNest. The first cuts off the connection. The second clears anything DailyNest had already processed.</p>
+
+<h2>The short version</h2>
+
+<p>DailyNest reads. It does not write, send, delete, or change anything. It only processes email from senders you approve. The raw content is deleted within 24 hours. The structured facts are deleted within 30 days of cancellation. You can revoke access from Google directly, and Google will enforce it. That's the entire technical picture. If something here is unclear or you want a permission DailyNest doesn't currently support documented in more detail, email privacy@dailynest.com and a person will answer.</p>
+""",
+    },
+    {
+        "slug": "best-back-to-school-apps-for-parents-in-2026-reviewed-honestly-includi",
+        "title": "Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours)",
+        "date": "2026-08-26",
+        "meta_description": "Working headline: The Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours, Which We Put First) Every August, a new crop of...",
+        "content": """
+<p><strong>Working headline:</strong> The Best Back-to-School Apps for Parents in 2026, Reviewed Honestly (Including Ours, Which We Put First) Every August, a new crop of "best family organizer" lists shows up, usually written by whichever app is ranking itself first. We're not going to pretend to be different. DailyNest is ours, so it's first on this list. Everything after it is still reviewed straight, real prices, real limitations, including a look at where DailyNest itself doesn't try to be everything.</p>
+
+<h3>DailyNest (dailynest.io) — $[X]/month</h3>
+
+<p>Reads the inbox and sorts every email by what’s coming up soonest and by kid. So a parent running three kids through three schools gets one briefing organized the way her actual week is organized, not one shared stream she still has to untangle herself. The honest limitation: it does one job. No meal planning, no chore charts, no wall display. Just the school, camp, and activity email, triaged by kid, every morning. It has a text feature, so you can text it something on the go or screenshot the WhatsApp conversation and text it to DailyNest and the dates will be in the Digest.</p>
+
+<h3>Skylight Calendar 2 (skylight.frame.io) — hardware from roughly $380, plus a paid Magic Import subscription</h3>
+
+<p>[Verify hardware price directly on Skylight's site before publish; figure sourced from a competitor's comparison, not checked firsthand.] A physical wall display, and the best-looking option here by a wide margin. Automation is a subscription feature layered on top of hardware you have to buy first, and it still relies on you forwarding the emails that matter.</p>
+
+<h3>Sense (getsense.ai) — free tier, Premium at $59.99/year</h3>
+
+<p>The most aggressive player in the category on SEO, and the most complete free tier. Forward a school email and it lands on a shared family calendar automatically, plus meal planning and a kid rewards system. Everything lands on one calendar for the whole household. If you're trying to find out which of your three kids has the field trip Thursday, you're still the one doing the sorting.</p>
+
+<h3>Kinmory (kinmory.ai) — free tier, $6.99/month, $16.99/month</h3>
+
+<p>The newest entrant, built by a Hangzhou-based team. Sells automated "Email AI Listening" as a paid upgrade, while its own blog content pitches typing updates in by hand, or photographing a flyer, as the more responsible choice. Worth knowing which pitch you're getting before you pick a tier.</p>
+
+<h3>Ohai (ohai.ai) — free tier, Premium from $9.99/month</h3>
+
+<p>A text-first AI assistant, not an app you open. Backed by Care.com's founder, with a school-calendar database covering more than 67,000 US schools. Built for people who'd rather text an assistant than tap through screens. Doesn't organize by child; it's one running conversation for the whole household.</p>
+
+<h3>Cozi (cozi.com) — free with ads, Cozi Gold at $39/year</h3>
+
+<p>The app most families already have. Cozi Gold removes the ads and adds a month view and birthday tracker. It does not read, sort, or automate anything from your inbox. You are still the one opening every school email and typing the event in yourself.</p>
+
+<h3>Nori (heynori.com) — hardware, launch pricing advertised as $110 off</h3>
+
+<p>[Verify current price before publish.] Another smart display, this one voice-controlled, with pay-per-use AI after a trial. It does not read or process school email at all. Closer to a family whiteboard with a voice assistant bolted on than an inbox solution.</p>
+
+<h3>Fambot (fambot.com) — free while in beta, price unannounced</h3>
+
+<p>Gmail and Google Calendar based, turns school email into a daily plan sent by text. Every ad it runs leads with "free while in beta," and its own FAQ doesn't say what happens to the price once beta ends. Worth trying now if you don't mind a number that isn't set yet. None of these apps are wrong to use. Most of them are solving a real version of the same problem. The honest difference is whether the app treats your family as one undifferentiated inbox, or as the specific kids whose names are actually on the emails, which is why DailyNest is at the top of this list and not an afterthought at the bottom of it. <strong>CTA (placeholder, confirm before publish):</strong> Try DailyNest free for [X] days. No screenshots, no forwarding, sorted by kid from the first briefing. [Verify before publish: DailyNest's actual price and trial terms, Skylight and Nori hardware prices against their own current sites, and reconfirm none of the seven competitor prices above have changed since Aug 4.]</p>
+""",
+    },
+    {
+        "slug": "milo-shut-down",
+        "title": "Milo shut down",
+        "date": "2026-08-25",
+        "meta_description": "Avni Patel Thompson posted the note on Substack. Eighteen months in, YC-backed, $60 a month ($40 for beta users), the family assistant that was going to...",
+        "content": """
+<p>Avni Patel Thompson posted the note on Substack. Eighteen months in, YC-backed, $60 a month ($40 for beta users), the family assistant that was going to read your texts, photograph your flyers, and hold the whole logistical mess of a household in one place.</p>
+
+<p>The line from her note that matters: "we're still too early."</p>
+
+<p>She's right. And she's also being generous to the category. Milo didn't fail because families don't need help. Milo failed because the pitch was help with all of it, and all of it is a surface area no product can cover without breaking trust the first time it drops a pickup.</p>
+
+<h2>The ambition was the bug</h2>
+
+<p>An assistant that does everything has a thousand ways to be wrong. It reads your texts, so it has an opinion on your marriage. It photographs the flyer Ethan crumpled at the bottom of his backpack, so it has to guess whether "pajama day" is Thursday or next Thursday. It manages the calendar, so when it misses one thing, it has missed the only thing.</p>
+
+<p>One missed pickup kills trust in all of it. That's the math.</p>
+
+<p>You can build a beautiful demo of a do-everything family AI. You cannot build a working mother's willingness to hand over the whole operating system of her home to something that was wrong about speech therapy on Tuesday.</p>
+
+<h2>What DailyNest does instead</h2>
+
+<p>DailyNest reads the school emails. That's it.</p>
+
+<p>Read-only access to Gmail. You approve the senders: the school, the coaches, the pediatrician, the room parent, the activity mailer. Everything else is invisible. In the morning you get one briefing, sorted by kid. Picture day Wednesday. Nut-free Thursday. Permission slip due Friday. Lily's field trip needs a check.</p>
+
+<p>No chatbot. No texts. No photographing flyers on the counter. No opinion on your marriage.</p>
+
+<p>The narrow scope isn't a limitation we're apologizing for. It's the lesson.</p>
+
+<h2>For the families coming from Milo</h2>
+
+<p>Some honest notes.</p>
+
+<p>What you'll recognize: the 10:47 p.m. triage of forty-seven school emails, handled before you wake up. The mental spreadsheet of which kid needs what on which day, off your plate. The feeling that someone competent is reading the inbox so you don't have to.</p>
+
+<p>What you'll miss: Milo did more. It read your texts. It photographed the paper flyer Ethan handed you at drop-off. DailyNest doesn't do either. It reads Gmail. If the school still sends paper, the school still sends paper.</p>
+
+<p>What you won't miss: $60 a month. DailyNest is $20 a month, billed annually, with thirty days to decide. If it hasn't made your mornings quieter, email and get a refund.</p>
+
+<h2>The category isn't dead. The pitch was.</h2>
+
+<p>Avni built something ambitious and shipped it for eighteen months before calling it. That's more than most founders do. The Substack note is worth reading in full at joinmilo.substack.com; the homepage still shows live pricing, which is the kind of thing that happens when a small team is winding down and grief is louder than the CMS.</p>
+
+<p>The families she was building for still need the help. The help just has to be narrower than the problem, so that when it works, it works completely.</p>
+
+<p>One email. The school ones. In the morning. With coffee.</p>
+
+<p>That's the whole thing.</p>
+""",
+    },
+    {
         "slug": "what-dailynest-is",
         "title": "What DailyNest is",
         "date": "2026-08-23",
@@ -439,14 +576,28 @@ BLOG_POSTS = [
 
 
 def get_all_posts():
-    """Return all blog posts, sorted by date descending."""
-    return sorted(BLOG_POSTS, key=lambda p: p["date"], reverse=True)
+    """Return all blog posts, sorted by date descending.
+
+    Copies the in-repo list so request handlers can stamp preview /
+    date_formatted without mutating BLOG_POSTS, then merges any
+    just-published overlay rows (see blog_live.py).
+    """
+    posts = [dict(p) for p in BLOG_POSTS]
+    try:
+        from blog_live import merge_overlay
+        posts = merge_overlay(posts)
+    except Exception as e:
+        print(f"[blog_posts] overlay merge skipped: {e}")
+    return sorted(posts, key=lambda p: p["date"], reverse=True)
 
 
 def get_post_by_slug(slug):
     """Return a single blog post by slug, or None."""
-    for post in BLOG_POSTS:
-        if post["slug"] == slug:
+    want = (slug or "").strip()
+    if not want:
+        return None
+    for post in get_all_posts():
+        if post.get("slug") == want:
             return post
     return None
 

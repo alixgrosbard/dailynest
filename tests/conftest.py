@@ -95,6 +95,8 @@ _MISSING_MODULES = [
     "cryptography.fernet",
     # anthropic (used by smart_scanner)
     "anthropic",
+    # openai (used by llm_client for the letter checker only)
+    "openai",
 ]
 
 for mod_name in _MISSING_MODULES:
@@ -159,6 +161,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 
 # ============ Fixtures ============
+
+@pytest.fixture(autouse=True)
+def _deterministic_check_vendor(monkeypatch):
+    """Who checks a letter depends on which API keys exist, so a key in
+    the developer's shell would otherwise change what the suite asserts.
+    Tests that care set these themselves."""
+    for name in ('CHECK_VENDOR', 'CHECK_OPENAI_MODEL', 'OPENAI_API_KEY'):
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture
 def temp_dir():

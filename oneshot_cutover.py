@@ -99,6 +99,27 @@ def oneshot_cutover_waves_enabled():
     return _kill_default_on('ONESHOT_CUTOVER_WAVES_ENABLED')
 
 
+def repair_visible_coverage_enabled():
+    """Repair counts only rows the parent will SEE as coverage, matching
+    the grader (score_cutover's visible-only coverage). Default OFF =
+    the old all-rows coverage, byte-identical. Sunset: pure correctness
+    fix — once ON two clean weeks, make visible-only unconditional and
+    delete this flag with the all-rows branch."""
+    return _truthy(os.environ.get('CUTOVER_REPAIR_VISIBLE_COVERAGE'))
+
+
+def grader_hidden_not_covered_enabled():
+    """A row the pre-send checker hid does not satisfy a stored kid item
+    at the compare() step, so the miss is seen instead of swallowed and
+    repair copies the row back. CHAINED to the repair fix: without
+    visible-only repair coverage this turns a silent pass into an
+    un-fixable fail. Default OFF = byte-identical. Sunset: retire with
+    CUTOVER_REPAIR_VISIBLE_COVERAGE — when that becomes unconditional,
+    make this unconditional in the same change and delete both flags."""
+    return (_truthy(os.environ.get('GRADER_HIDDEN_NOT_COVERED'))
+            and repair_visible_coverage_enabled())
+
+
 def wave_size():
     raw = (os.environ.get('ONESHOT_CUTOVER_WAVE_SIZE') or '').strip()
     if not raw:
@@ -171,8 +192,9 @@ def is_named_kid_item(item, roster_names, children=None):
     return oneshot_digest._title_names_roster_kid(title, kids)
 
 
-def _is_skippable_title(title, children=None):
-    if oneshot_digest._conserve_is_catalog_noise(title, children=children):
+def _is_skippable_title(title, children=None, as_of=None):
+    if oneshot_digest._conserve_is_catalog_noise(
+            title, children=children, as_of=as_of):
         return True
     try:
         if oneshot_digest._CONGREGATION_ADULT_RE.search(title or ''):
@@ -202,7 +224,8 @@ def _collapse_duplicate_misses(missed):
     return kept
 
 
-def _undated_homework_is_a_miss(task, children=None, child_name=None):
+def _undated_homework_is_a_miss(task, children=None, child_name=None,
+                                as_of=None):
     """Allison Hamilton 2026-08-23: every still-true 1.0 to-do was
     undated. Skipping all undated rows let 2.0 drop both Awana forms,
     cafeteria, portraits, the leotard, and the PTO reply and still
@@ -210,7 +233,8 @@ def _undated_homework_is_a_miss(task, children=None, child_name=None):
     "share the schedule / coordinate therapy" leftovers stay not-a-miss
     (Josh 2026-08-21)."""
     t = (task or '').strip()
-    if not t or oneshot_digest._conserve_is_catalog_noise(t, children=children):
+    if not t or oneshot_digest._conserve_is_catalog_noise(
+            t, children=children, as_of=as_of):
         return False
     low = t.lower()
     if 'share ' in low or 'coordinat' in low:
@@ -220,7 +244,7 @@ def _undated_homework_is_a_miss(task, children=None, child_name=None):
     if oneshot_digest._OPEN_HOMEWORK_RE.search(t):
         return True
     return oneshot_digest._looks_like_open_homework(
-        t, children=children, child_name=child_name)
+        t, children=children, child_name=child_name, as_of=as_of)
 
 
 def _in_event_horizon(day, as_of):
@@ -309,9 +333,15 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
     result['pipeline_actions'] = len(pipe_actions)
     result['oneshot_actions'] = len(oneshot_actions)
 
+    _os_events = oneshot_events + oneshot_coming
+    _os_actions = oneshot_actions
+    if grader_hidden_not_covered_enabled():
+        _os_events = [r for r in _os_events
+                      if not oneshot_digest._row_is_hidden(r, 'event', flags)]
+        _os_actions = [r for r in _os_actions
+                       if not oneshot_digest._row_is_hidden(r, 'action', flags)]
     compared = oneshot_digest.compare(
-        {'events': oneshot_events + oneshot_coming,
-         'action_items': oneshot_actions},
+        {'events': _os_events, 'action_items': _os_actions},
         {'events': pipe_events, 'action_items': pipe_actions},
     )
 
@@ -349,7 +379,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('action_items', _in_action_horizon)):
         claimed_ids = set()
         for title in (compared.get(kind) or {}).get('only_in_pipeline') or []:
-            if _is_skippable_title(title, children=children):
+            if _is_skippable_title(title, children=children, as_of=as_of):
                 continue
             conserved_kind = 'action' if kind == 'action_items' else 'event'
             if any(
@@ -392,7 +422,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             if kind == 'action_items' and not day:
                 if not _undated_homework_is_a_miss(
                         title, children=children,
-                        child_name=_item_child(item)):
+                        child_name=_item_child(item), as_of=as_of):
                     continue
             claimed_ids.add(id(item))
             missed.append({
@@ -424,7 +454,7 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
             ('events', _in_event_horizon),
             ('action_items', _in_action_horizon)):
         for title in (compared.get(kind) or {}).get('only_in_oneshot') or []:
-            if _is_skippable_title(title, children=children):
+            if _is_skippable_title(title, children=children, as_of=as_of):
                 continue
             item = _oneshot_item_for_title(kind, title)
             if not is_named_kid_item(item, roster, children=children):
@@ -450,7 +480,8 @@ def score_cutover(pipeline_parsed, oneshot_result, children=None,
         for item in rows:
             if not is_named_kid_item(item, roster, children=children):
                 continue
-            if _is_skippable_title(_item_title(item), children=children):
+            if _is_skippable_title(
+                    _item_title(item), children=children, as_of=as_of):
                 continue
             if kind == 'events' and not horizon_fn(_item_date(item), as_of):
                 continue
@@ -945,7 +976,7 @@ def pipeline_window_parsed(db, user_id, as_of=None, days=14):
 
 
 def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
-                          children=None):
+                          children=None, as_of=None, flags=None):
     """If 2.0 dropped a still-true saved kid line, copy it back in.
 
     One pass. Does not invent. Does not touch a crashed letter.
@@ -955,18 +986,30 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
     parsed = oneshot_result or {}
     if parsed.get('error') or not missed:
         return parsed, []
+    if flags is None:
+        flags = list(parsed.get('_check_flags') or [])
     events = list(parsed.get('events') or [])
     coming = list(parsed.get('coming_up') or [])
     actions = list(parsed.get('action_items') or [])
     conserved = list(parsed.get('_conserved') or [])
-    existing_e = [
-        oneshot_digest._item_title(row, 'event')
-        for row in events + coming]
-    existing_e_kids = [
-        _item_child(row) for row in events + coming]
-    existing_a = [
-        oneshot_digest._item_title(row, 'action') for row in actions]
-    existing_a_kids = [_item_child(row) for row in actions]
+    if repair_visible_coverage_enabled():
+        existing_e = oneshot_digest._visible_titles(
+            events + coming, 'event', flags)
+        existing_e_kids = oneshot_digest._visible_kids(
+            events + coming, 'event', flags)
+        existing_a = oneshot_digest._visible_titles(
+            actions, 'action', flags)
+        existing_a_kids = oneshot_digest._visible_kids(
+            actions, 'action', flags)
+    else:
+        existing_e = [
+            oneshot_digest._item_title(row, 'event')
+            for row in events + coming]
+        existing_e_kids = [
+            _item_child(row) for row in events + coming]
+        existing_a = [
+            oneshot_digest._item_title(row, 'action') for row in actions]
+        existing_a_kids = [_item_child(row) for row in actions]
     pipe_events = list((pipeline_parsed or {}).get('events') or [])
     pipe_actions = list((pipeline_parsed or {}).get('action_items') or [])
     added = []
@@ -997,7 +1040,8 @@ def repair_cutover_misses(oneshot_result, pipeline_parsed, missed,
 
     for miss in missed:
         title = (miss.get('title') or '').strip()
-        if not title or _is_skippable_title(title, children=children):
+        if not title or _is_skippable_title(
+                title, children=children, as_of=as_of):
             continue
         kind = (miss.get('kind') or 'event').strip().lower()
         if kind == 'action':
@@ -1114,7 +1158,7 @@ def copy_back_store_misses(parsed, open_events=None, open_actions=None,
     if not missed:
         return parsed
     repaired, added = repair_cutover_misses(
-        parsed, pipe, missed, children=children)
+        parsed, pipe, missed, children=children, as_of=as_of, flags=flags)
     if not added:
         return parsed
     print('[oneshot] copied %d saved kid item%s back into the letter' % (
@@ -1147,7 +1191,8 @@ def grade_user(db, user, client=None, emails=None, persist_grade=True,
             and not (oneshot_result or {}).get('error')):
         oneshot_result, added = repair_cutover_misses(
             oneshot_result, pipeline_parsed, grade['missed'],
-            children=children)
+            children=children, as_of=as_of,
+            flags=(oneshot_result or {}).get('_check_flags'))
         if added:
             grade = score_cutover(
                 pipeline_parsed, oneshot_result, children=children,
@@ -1692,6 +1737,7 @@ def compose_daily_report(summary, today=None, remaining=None, days_left=None,
 
 
 def _notify_wave(summary, db=None, today=None):
+    import founder_notify
     remaining = summary.get('remaining')
     if remaining is None and db is not None:
         try:
@@ -1703,6 +1749,13 @@ def _notify_wave(summary, db=None, today=None):
         days_left=summary.get('days_left'),
         halted=summary.get('halted'),
         halt_reason_text=summary.get('halt_reason'))
+    if not founder_notify.cutover_wave_needs_email(summary):
+        founder_notify.note_quiet('cutover_progress', subject)
+        print('[cutover] quiet skipped=%s halted=%s promoted=%s remaining=%s'
+              % (summary.get('skipped'), summary.get('halted'),
+                 summary.get('promoted'), remaining))
+        return
+    body = founder_notify.with_why(body, founder_notify.cutover_why(summary))
     try:
         from notifications import send_alert_email
         send_alert_email(subject, body)
@@ -1875,12 +1928,10 @@ def compose_new_user_note(decision, user=None):
 
 
 def _notify_new_user(decision, user):
-    subject, body = compose_new_user_note(decision, user)
-    try:
-        from notifications import send_alert_email
-        send_alert_email(subject, body)
-    except Exception as e:
-        print(f'[cutover] new-user notify failed: {e}')
+    subject, _body = compose_new_user_note(decision, user)
+    from founder_notify import note_quiet
+    note_quiet('oneshot_new_user', subject)
+    print('[cutover] quiet new-user %s' % (subject,))
 
 
 def board_rows(db):

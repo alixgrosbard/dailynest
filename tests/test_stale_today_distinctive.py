@@ -49,3 +49,111 @@ def test_generic_placeholder_still_shadowed():
     today = _ev("Doctor Appointment", 'Jack')
     past = {'title': "Doctor Appointment", 'child_name': 'Jack'}
     assert s._v2_today_event_is_stale(today, past) is True
+
+
+def test_camp_first_day_does_not_shadow_todays_session():
+    """Alix 2026-08-25: yesterday's Future Stars first-day row ate
+    today's camp session. Same camp, new day — keep it."""
+    s = _s()
+    today = _ev('Future Stars: Basketball Camp', 'Jack')
+    past = {'title': 'Future Stars: Basketball Camp first day',
+            'child_name': 'Jack'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_camp_week_begins_does_not_shadow_todays_named_session():
+    """Meg 2026-08-25: 'Saltaire Camp Week 8 begins' ate today's
+    Swim Team Party and Wild Animal Rescue."""
+    s = _s()
+    past = {'title': 'Saltaire Camp Week 8 begins — Louie',
+            'child_name': 'Louie'}
+    assert s._v2_today_event_is_stale(
+        _ev('Saltaire Camp: Swim Team Party', 'Louie'), past) is False
+    assert s._v2_today_event_is_stale(
+        _ev('Saltaire Camp: Wild Animal Rescue Visit', 'Louie'), past) is False
+
+
+def test_reeval_does_not_shadow_todays_session():
+    """Meg 2026-08-25: yesterday's Adler re-eval ate today's evaluation.
+    Subject said the eval was today; Today showed only the payment."""
+    s = _s()
+    today = _ev('Evaluation with Keren Adler, Ph.D.', 'Eddie')
+    past = {'title': 'Neuropsychological Re-Evaluation with Dr. Keren Adler',
+            'child_name': 'Eddie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_long_qualifier_eval_does_not_shadow_todays_session():
+    """Same 2-day Adler eval if yesterday omitted the Re- hyphen."""
+    s = _s()
+    today = _ev('Evaluation with Keren Adler, Ph.D.', 'Eddie')
+    past = {'title': 'Neuropsychological Evaluation with Dr. Keren Adler',
+            'child_name': 'Eddie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_same_eval_restatement_still_shadowed():
+    s = _s()
+    today = _ev('Evaluation with Keren Adler', 'Eddie')
+    past = {'title': 'Evaluation with Keren Adler', 'child_name': 'Eddie'}
+    assert s._v2_today_event_is_stale(today, past) is True
+
+
+def test_becky_riverside_first_day_not_shadowed_by_welcome_back():
+    """Becky 2026-08-28: first day of school was in the letter, then
+    deleted because a Riverside welcome-back two days earlier shared
+    the school name. The overnight first-day keep would not have saved
+    her — this drop is while today's letter is written."""
+    s = _s()
+    today = _ev('Riverside School: First Day of School', 'Millie')
+    past = {'title': 'Riverside School Welcome Back', 'child_name': 'Millie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_first_day_of_school_never_cancelled_even_by_same_title():
+    # A duplicate first-day row for one extra morning is cheaper than
+    # a missing first day. Drift protection yields on this class.
+    s = _s()
+    today = _ev('Riverside School: First Day of School')
+    past = {'title': 'Riverside School: First Day of School',
+            'child_name': 'Family'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_last_day_of_school_never_cancelled():
+    s = _s()
+    today = _ev('Breck School: Last Day of School')
+    past = {'title': 'Breck School Spring Celebration',
+            'child_name': 'Family'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_shared_school_name_is_not_sameness():
+    """Picture Day and Welcome Back at the same school are not the
+    same event. The school's own name must not be the whole match."""
+    s = _s()
+    s._render_children_cache = [
+        {'name': 'Millie', 'school': 'Riverside School'},
+    ]
+    today = _ev('Riverside School: Picture Day', 'Millie')
+    past = {'title': 'Riverside School Welcome Back', 'child_name': 'Millie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_shared_school_name_without_roster_still_not_sameness():
+    # 'school' itself is a type-word, not evidence. Even with no roster
+    # loaded, Riverside Picture Day must not fall to a welcome-back.
+    s = _s()
+    today = _ev('Riverside School: Picture Day', 'Millie')
+    past = {'title': 'Riverside School Welcome Back', 'child_name': 'Millie'}
+    assert s._v2_today_event_is_stale(today, past) is False
+
+
+def test_same_school_event_restatement_still_shadowed():
+    s = _s()
+    s._render_children_cache = [
+        {'name': 'Millie', 'school': 'Riverside School'},
+    ]
+    today = _ev('Riverside Curriculum Night', 'Millie')
+    past = {'title': 'Riverside Curriculum Night', 'child_name': 'Millie'}
+    assert s._v2_today_event_is_stale(today, past) is True

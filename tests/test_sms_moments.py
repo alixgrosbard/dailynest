@@ -1052,7 +1052,7 @@ def _capture_emails(monkeypatch):
     return sent
 
 
-def test_morning_report_emails_tonights_text(temp_db, monkeypatch):
+def test_morning_report_emails_founder_once(temp_db, monkeypatch):
     uid = _make_pilot_user(temp_db)
     _add_surfaced_event(temp_db, uid, 'Favorite Team Day at camp',
                         kid='Lucie')
@@ -1060,56 +1060,132 @@ def test_morning_report_emails_tonights_text(temp_db, monkeypatch):
     result = sms_moments.run_morning_report_tick(temp_db, MORNING)
     assert result['emailed'] == [PILOT_EMAIL]
     assert len(sent) == 1
+    assert sent[0]['to'] == PILOT_EMAIL
     assert '1 text queued' in sent[0]['subject']
-    assert 'Lucie' in sent[0]['html']
+    assert 'Favorite Team Day' in sent[0]['html']
+    lock = temp_db.get_sms_moment(
+        uid, '2026-07-09', sms_moments.DAILY_RECAP_PURPOSE)
+    assert lock['status'] == 'sent'
 
 
-def test_morning_report_silent_night(temp_db, monkeypatch):
+def test_morning_report_silent_night_still_emails(temp_db, monkeypatch):
     _make_pilot_user(temp_db)
     sent = _capture_emails(monkeypatch)
-    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    result = sms_moments.run_morning_report_tick(temp_db, MORNING)
     assert len(sent) == 1
-    assert '0 texts queued, 1 silent' in sent[0]['subject']
+    assert '0 texts queued' in sent[0]['subject']
     assert 'Silent night' in sent[0]['html']
+    assert result['emailed'] == [PILOT_EMAIL]
 
 
-def test_morning_report_consolidates_cohort(temp_db, monkeypatch):
-    """Open beta: N users in the same morning window = ONE summary email,
-    not N emails."""
-    for n in range(3):
-        uid = _make_pilot_user(temp_db, email=f'beta{n}@example.com')
-        if n == 0:
-            _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='K',
-                                event_id=f'ev{n}')
+def test_morning_report_all_timezones_in_one_email(temp_db, monkeypatch):
+    """ET + PT land in the same 8:30am ET recap — not two emails."""
+    et = _make_pilot_user(temp_db, email=PILOT_EMAIL, tz='America/New_York')
+    pt = _make_pilot_user(temp_db, email='west@example.com',
+                          tz='America/Los_Angeles')
+    _add_surfaced_event(temp_db, et, 'Spirit Day', kid='K', event_id='ev-et')
     sent = _capture_emails(monkeypatch)
-    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    result = sms_moments.run_morning_report_tick(temp_db, MORNING)
     assert len(sent) == 1
-    assert '1 text queued, 2 silent' in sent[0]['subject']
-    assert 'beta0@example.com' in sent[0]['html']
-    assert 'beta2@example.com' in sent[0]['html']
+    assert sorted(result['emailed']) == [PILOT_EMAIL, 'west@example.com']
+    html = sent[0]['html']
+    assert PILOT_EMAIL in html and 'west@example.com' in html
+    assert 'Spirit Day' in html
+    assert 'Silent night' in html
+    # A later tick (Pacific's old 8am window) must not send again.
+    later = sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 11, 30)))
+    assert later['emailed'] == []
+    assert ('*', 'already_sent_today') in later['skipped']
+    assert len(sent) == 1
 
 
 def test_morning_report_once_per_day(temp_db, monkeypatch):
     _make_pilot_user(temp_db)
     sent = _capture_emails(monkeypatch)
-    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    first = sms_moments.run_morning_report_tick(temp_db, MORNING)
     second = sms_moments.run_morning_report_tick(
-        temp_db, NY.localize(datetime(2026, 7, 9, 8, 45)))
+        temp_db, NY.localize(datetime(2026, 7, 9, 11, 5)))
+    assert len(first['emailed']) == 1
     assert len(sent) == 1
-    assert (PILOT_EMAIL, 'already_reported_today') in second['skipped']
+    assert ('*', 'already_sent_today') in second['skipped']
+    assert second['emailed'] == []
 
 
-def test_morning_report_outside_window_noop(temp_db, monkeypatch):
+def test_morning_report_afternoon_never_sends(temp_db, monkeypatch):
+    """A restart at 3pm (or 10:37pm, which is what happened on
+    2026-08-27) must not mail a preview of tonight's texts. The recap
+    says 'flag it before tonight'; after the window that is a lie."""
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    sent = _capture_emails(monkeypatch)
+    result = sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 15, 5)))
+    assert sent == []
+    assert result['emailed'] == []
+    assert ('*', 'after_recap_window') in result['skipped']
+    assert sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 22, 37)))['emailed'] == []
+
+
+def test_morning_report_late_skip_does_not_spend_tomorrow(temp_db,
+                                                          monkeypatch):
+    """The window check runs BEFORE the claim, so an afternoon tick
+    leaves the day unclaimed and the next morning still gets its one
+    recap."""
     _make_pilot_user(temp_db)
     sent = _capture_emails(monkeypatch)
     sms_moments.run_morning_report_tick(
-        temp_db, NY.localize(datetime(2026, 7, 9, 9, 1)))
+        temp_db, NY.localize(datetime(2026, 7, 9, 15, 5)))
     assert sent == []
+    result = sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 10, 8, 30)))
+    assert len(sent) == 1
+    assert result['emailed'] == [PILOT_EMAIL]
+
+
+def test_morning_report_subject_counts_already_sent_texts(temp_db,
+                                                          monkeypatch):
+    """A parent whose text already went out still shows in the body, so
+    the subject has to count them. On 2026-08-27 the subject said
+    '1 text queued' over a body carrying five."""
+    uid = _make_pilot_user(temp_db)
+    _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
+    # Their evening claim is already spent for this local day.
+    temp_db.claim_sms_moment(uid, '2026-07-09', sms_moments.PURPOSE, '[]')
+    temp_db.stamp_sms_moment(uid, '2026-07-09', 'sent', sms_moments.PURPOSE)
+    sent = _capture_emails(monkeypatch)
+    sms_moments.run_morning_report_tick(temp_db, MORNING)
+    assert len(sent) == 1
+    assert '1 text queued' in sent[0]['subject']
+    assert '0 silent' in sent[0]['subject']
+    assert 'Spirit Day' in sent[0]['html']
+    assert 'Silent night' not in sent[0]['html']
+
+
+def test_morning_report_before_8am_et_noop(temp_db, monkeypatch):
+    _make_pilot_user(temp_db)
+    sent = _capture_emails(monkeypatch)
+    result = sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 7, 30)))
+    assert sent == []
+    assert result['emailed'] == []
+    assert ('*', 'before_recap_hour') in result['skipped']
+
+
+def test_morning_report_late_morning_still_sends(temp_db, monkeypatch):
+    """Missed the 8am tick — 9:01 ET still sends the day's one recap."""
+    _make_pilot_user(temp_db)
+    sent = _capture_emails(monkeypatch)
+    result = sms_moments.run_morning_report_tick(
+        temp_db, NY.localize(datetime(2026, 7, 9, 9, 1)))
+    assert len(sent) == 1
+    assert result['emailed'] == [PILOT_EMAIL]
 
 
 def test_morning_report_does_not_block_evening_send(temp_db, monkeypatch):
-    """The morning claim uses its own purpose — the evening send for the
-    same local day must still go out."""
+    """The daily recap claim is its own purpose — the evening text for
+    the same local day must still go out."""
     uid = _make_pilot_user(temp_db)
     _add_surfaced_event(temp_db, uid, 'Spirit Day', kid='Lucie')
     _capture_emails(monkeypatch)

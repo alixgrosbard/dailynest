@@ -229,15 +229,45 @@ def _annotate_findings(findings, history=None, fixed_lookup=None):
     return out
 
 
-def split_repeat_offenders(annotated):
+def repaired_lookup(repairs, history=None):
+    """{fingerprint} whose repair mark is NEWER than its first sighting.
+
+    `db.record_finding_repaired` has existed since 2026-07-29 and this report
+    never read it, so the only way a repeat offender could retire was a
+    positive fix signal somewhere on that USER's account. A per-finding mark is
+    the direct answer to "this one is resolved". Later re-occurrence still
+    re-opens it: a repair stamped BEFORE the finding's first sighting proves
+    nothing about it, so it is ignored.
+    """
+    history = history or {}
+    out = set()
+    for fp, repaired_at in (repairs or {}).items():
+        fp = (fp or '').strip()
+        if not fp:
+            continue
+        rep_dt = _parse_dt(repaired_at)
+        if rep_dt is None:
+            continue
+        first_seen = _parse_dt((history.get(fp) or {}).get('first_seen'))
+        if first_seen is None or rep_dt >= first_seen:
+            out.add(fp)
+    return out
+
+
+def split_repeat_offenders(annotated, repaired=None):
     """Partition annotated findings into (repeat_offenders, fresh). A finding is
     a repeat offender once it's been seen on >= _REPEAT_OFFENDER_DAYS distinct
     days AND has not been marked fixed. Fixed findings never repeat-offend — the
-    disposition retires them. Repeat offenders sort oldest-first (most days
-    unfixed leads)."""
+    disposition retires them. `repaired` is the set of fingerprints carrying
+    their own repair mark (FINDING_RESOLUTION_ENABLED); they retire too.
+    Repeat offenders sort oldest-first (most days unfixed leads)."""
+    repaired = repaired or set()
     repeats, fresh = [], []
     for item in annotated:
         row, fp, days, fixed = item
+        if fp in repaired and not fixed:
+            fixed = True
+            item = (row, fp, days, True)
         if not fixed and days >= _REPEAT_OFFENDER_DAYS:
             repeats.append(item)
         else:
@@ -912,6 +942,73 @@ def waiting_on_you_lines(path=None):
     return ['WAITING ON YOU'] + [f"  - {it}" for it in items]
 
 
+FOUNDER_EMAILS = frozenset({'alixgrosbard@gmail.com'})
+
+
+def _parse_created_at(raw):
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        dt = raw
+        if dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+        return dt
+    s = str(raw).strip()
+    if not s:
+        return None
+    s = s.replace('T', ' ')
+    if s.endswith('Z'):
+        s = s[:-1]
+    s = s.split('+')[0].strip()
+    s = s.split('.')[0]
+    s = s[:19]
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(s if fmt != '%Y-%m-%d' else s[:10], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def new_families_lines(db, now=None, hours=24):
+    """Who signed up in the last day. Rides Morning QA so they do not
+    each get their own ping. Empty = omit the section."""
+    now = now or datetime.utcnow()
+    if getattr(now, 'tzinfo', None) is not None:
+        now = now.replace(tzinfo=None)
+    cutoff = now - timedelta(hours=hours)
+    try:
+        users = db.get_active_users() or []
+    except Exception as e:                            # noqa: BLE001
+        print(f"[morning-report] new families read failed (fail-open): {e}")
+        return []
+    rows = []
+    for u in users:
+        email = (u.get('email') or '').strip().lower()
+        if not email or email in FOUNDER_EMAILS:
+            continue
+        created = _parse_created_at(u.get('created_at'))
+        if created is None or created < cutoff:
+            continue
+        name = (u.get('display_name') or u.get('name') or '').strip()
+        who = f"{name} <{email}>" if name else email
+        kid_bit = ''
+        if hasattr(db, 'get_user_children'):
+            try:
+                kids = db.get_user_children(u.get('id') or u.get('user_id')) or []
+                names = [((k.get('name') or '').strip()) for k in kids]
+                names = [n for n in names if n]
+                if names:
+                    kid_bit = ' — ' + ', '.join(names)
+            except Exception:
+                kid_bit = ''
+        rows.append((created, f"  - {who}{kid_bit}"))
+    if not rows:
+        return []
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return ['NEW FAMILIES (last 24h)'] + [line for _when, line in rows]
+
+
 # ---------------------------------------------------------------------------
 # ASSEMBLY
 # ---------------------------------------------------------------------------
@@ -993,9 +1090,22 @@ def build_morning_report(db, notion_client=None, today_iso=None,
         except Exception as e:                        # noqa: BLE001 — fail-open
             print(f"[morning-report] fix-signal read failed: {e}")
 
+    # A finding can carry its OWN repair mark (record_finding_repaired). That
+    # mark existed for a month before anything here read it, which left a
+    # per-user fix signal as the only retirement path — see
+    # digest_qa.coverage_ack_enabled for why that is not a resolution.
+    repaired = set()
+    try:
+        from digest_qa import coverage_ack_enabled as _resolution_enabled
+        if _resolution_enabled() and hasattr(db, 'get_finding_repairs'):
+            repaired = repaired_lookup(db.get_finding_repairs() or {},
+                                       history=history)
+    except Exception as e:                            # noqa: BLE001 — fail-open
+        print(f"[morning-report] repair-mark read failed (fail-open): {e}")
+
     annotated = _annotate_findings(findings, history=history,
                                    fixed_lookup=_fixed_lookup(fix_signals))
-    repeats, fresh = split_repeat_offenders(annotated)
+    repeats, fresh = split_repeat_offenders(annotated, repaired=repaired)
     repeat_lines = repeat_offenders_lines(repeats)
     found_lines = found_last_night_lines(fresh)
 
@@ -1055,6 +1165,13 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     # --- WAITING ON YOU ---
     waiting_lines = waiting_on_you_lines(needs_founder_path)
 
+    # --- NEW FAMILIES (folded off their own ping, 2026-08-28) ---
+    try:
+        family_lines = new_families_lines(db)
+    except Exception as e:                            # noqa: BLE001
+        print(f"[morning-report] new families section failed (fail-open): {e}")
+        family_lines = []
+
     # --- Subject ---
     n_found = len(fresh)
     n_repeat = len(repeats)
@@ -1108,6 +1225,8 @@ def build_morning_report(db, notion_client=None, today_iso=None,
     blocks += handled_lines + [""]
     if reported_lines:
         blocks += reported_lines + [""]
+    if family_lines:
+        blocks += family_lines + [""]
     blocks += waiting_lines + [""]
     blocks.append("Full detail lives in the Production Log and "
                   "/admin/regression-checks.")
