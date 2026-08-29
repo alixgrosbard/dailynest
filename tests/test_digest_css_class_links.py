@@ -327,6 +327,45 @@ def _high_volume_parsed(s, n_event_days=11, n_action_days=5):
             'schedule_changes': [], 'items_to_bring': [], 'coming_up': []}
 
 
+def _fixture_that_clips(s, ceiling=95000):
+    """Grow the fixture until the OFF render genuinely clips, and say so if
+    it cannot.
+
+    This test has been hand-retuned three times (8,5 -> 11,5 -> ...) and has
+    left main red for days each time, because the fixture's byte size is a
+    moving target: rows keep rendering leaner (a kid's name moving from a
+    title to a pill, a lede getting stripped), so a hardcoded item count
+    silently stops reproducing the incident. The failure then reads as a
+    real regression when it is only arithmetic.
+
+    Nothing about the incident depends on the number 11. What it depends on
+    is a real multi-kid household digest sitting ABOVE the clip-warn line
+    and BELOW the byte-budget ladder, so search for that window instead of
+    asserting a guess. Returns (parsed, size_off).
+    """
+    last = None
+    for event_days in range(8, 31):
+        parsed = _high_volume_parsed(s, n_event_days=event_days)
+        with _incident_era_budget():
+            os.environ.pop('DIGEST_CSS_CLASS_LINKS_ENABLED', None)
+            size = len(s._generate_html_v2(parsed, email_count=45)
+                       .encode('utf-8'))
+        last = (event_days, size)
+        if size >= ceiling:
+            # Past the window: a bigger fixture would trip the byte-budget
+            # trim ladder, which changes WHICH rows render and defeats the
+            # zero-information-loss comparison.
+            break
+        if size > INCIDENT_CLIP_WARN_BYTES:
+            return parsed, size
+    raise AssertionError(
+        f'no fixture size reproduces the clip incident: the largest tried '
+        f'was {last} bytes against a {INCIDENT_CLIP_WARN_BYTES}-byte warn '
+        f'line and a {ceiling}-byte ceiling. If rows have got so lean that '
+        f'a 3-kid month cannot clip, that is a real finding about the '
+        f'renderer, not a fixture to widen.')
+
+
 def test_high_volume_household_over_clip_threshold_with_flag_off():
     """Sanity/precondition: this fixture genuinely reproduces the incident
     shape — a real multi-kid household digest that clears the FINAL_BYTE_
@@ -336,9 +375,7 @@ def test_high_volume_household_over_clip_threshold_with_flag_off():
     tmp = tempfile.mkdtemp()
     try:
         s = _sender_with_db(tmp)
-        with _incident_era_budget():
-            html = s._generate_html_v2(_high_volume_parsed(s), email_count=45)
-        size = len(html.encode('utf-8'))
+        _parsed, size = _fixture_that_clips(s)
         assert size > INCIDENT_CLIP_WARN_BYTES, (
             f'fixture too small to reproduce the clip incident ({size} '
             f'bytes) — widen it')
@@ -358,7 +395,7 @@ def test_high_volume_household_clears_clip_threshold_with_flag_on():
     tmp = tempfile.mkdtemp()
     try:
         s = _sender_with_db(tmp)
-        parsed = _high_volume_parsed(s)
+        parsed, _ = _fixture_that_clips(s)
 
         with _incident_era_budget():
             os.environ.pop('DIGEST_CSS_CLASS_LINKS_ENABLED', None)
