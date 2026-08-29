@@ -2,8 +2,8 @@
 
 ## Goal
 
-Decide which post-writer policy removes the most junk without deleting a
-school row. The comparison must isolate policy effects from model wobble and
+Decide which post-writer policy removes the most junk without deleting
+important kid-related information. The comparison must isolate policy effects from model wobble and
 must never send or persist customer-facing changes.
 
 ## One frozen run
@@ -26,11 +26,16 @@ No policy may call the writer or checker again.
 | `no_second_reader` | None |
 | `as_shipped` | Every acting finding returned by the checker |
 | `bulk_and_duplicates` | Only `marketing`, `newsletter_prose`, and `duplicate` findings that hide or fold |
-| `protect_school` | Same as `as_shipped`, except a hide or fold targeting a school row becomes report-only |
+| `protect_kid_info` | Same as `as_shipped`, except a hide or fold targeting protected kid information becomes report-only |
 
-A school row is detected from the row's title, task, description, location,
-source subject, and the registered children's school names using the existing
-`school_items_gap` detector. The gate does not add a production school rule.
+Every writer row is presumed protected. A row becomes eligible for removal only
+when the checker explicitly identifies it as a removable junk class and the
+row itself has no kid-care signal. Registered child names, registered school
+names, and row text or metadata protect school, childcare, after-school,
+sports and leagues, arts, tutoring and clubs, camps, appointments, parties,
+deadlines, forms, kid payments, schedule, location and cancellation changes,
+and required gear or supplies. This is an experiment-only classifier and does
+not add a production removal rule.
 
 ## Family table
 
@@ -38,7 +43,7 @@ Each policy row reports:
 
 - visible rows kept;
 - rows dropped;
-- school rows lost, listed by title, child, and date;
+- protected kid-information rows lost, listed by title, child, and date;
 - checker-identified junk rows still visible, listed by title, child, and date;
 - junk rows removed;
 - the rendered subject and HTML artifact name.
@@ -53,10 +58,10 @@ An inconclusive family makes the night inconclusive.
 
 For one night:
 
-1. Exclude every policy that lost any school row.
+1. Exclude every policy that lost any protected kid-information row.
 2. Among the remaining policies, find the unique policy that removed the most
    checker-identified junk.
-3. If every policy lost a school row, return `guard_failed` and do not pick.
+3. If every policy lost protected kid information, return `guard_failed` and do not pick.
 4. If the lead is tied, return `tie` and do not pick.
 
 The gate names a winner only when the same unique policy wins on three
@@ -77,7 +82,7 @@ ties, and guard failures all return no winner with a reason.
 
 ## Explicit non-goals
 
-- This gate does not measure mail the writer omitted.
+- This gate does not measure important kid mail the writer omitted.
 - The checker is the source of the junk labels for this policy comparison; it
   is not declared ground truth for end-to-end Digest quality.
 - This gate does not promote the letter ledger or change a customer send.

@@ -16,7 +16,7 @@
 - All policies receive deep copies of the same parsed letter and findings.
 - Nothing sends, writes a customer table, or mutates the source account.
 - An inconclusive family or night cannot produce a winner.
-- A school-row loss disqualifies a policy; no fallback tie-break is allowed.
+- Losing any protected kid information disqualifies a policy; no fallback tie-break is allowed.
 - The live Digest renderer is used in read-only mode for every policy.
 - New work remains default off and scoped through a narrow-only account list.
 
@@ -31,7 +31,7 @@
 - Delete: `tests/test_shadow_flag_ab.py`
 
 **Interfaces:**
-- Consumes: `oneshot_digest.CHECK_ACTIONS`, `oneshot_digest.apply_check_actions`, `school_items_gap.school_tokens`, and `school_items_gap.is_schoolish`.
+- Consumes: `oneshot_digest.CHECK_ACTIONS`, `oneshot_digest.apply_check_actions`, registered-child matching, kid-care signals, `school_items_gap.school_tokens`, and `school_items_gap.is_schoolish`.
 - Produces: `select_policy_flags(policy, findings, parsed, children) -> list[dict]`, `evaluate_policies(parsed, findings, children, render_policy) -> dict`, and `render_family_table(result) -> str`.
 
 - [ ] **Step 1: Write failing tests for the four policy selections**
@@ -52,8 +52,8 @@ def test_four_policies_use_one_frozen_finding_set():
     assert out['policies']['no_second_reader']['rows_dropped'] == 0
     assert out['policies']['as_shipped']['rows_dropped'] == 2
     assert out['policies']['bulk_and_duplicates']['rows_dropped'] == 2
-    assert out['policies']['protect_school']['rows_dropped'] == 1
-    assert out['policies']['protect_school']['school_rows_lost'] == []
+    assert out['policies']['protect_kid_info']['rows_dropped'] == 1
+    assert out['policies']['protect_kid_info']['protected_rows_lost'] == []
 ```
 
 - [ ] **Step 2: Run the policy tests and verify RED**
@@ -67,7 +67,7 @@ Expected: collection fails because `digest_policy_gate` does not exist.
 ```python
 POLICY_ORDER = (
     'no_second_reader', 'as_shipped',
-    'bulk_and_duplicates', 'protect_school')
+    'bulk_and_duplicates', 'protect_kid_info')
 
 def select_policy_flags(policy, findings, parsed, children):
     normalized = normalize_findings(findings)
@@ -77,8 +77,8 @@ def select_policy_flags(policy, findings, parsed, children):
         return [f for f in normalized
                 if f['cls'] in BULK_OR_DUPLICATE
                 and f['action'] in DROP_ACTIONS]
-    if policy == 'protect_school':
-        protected = school_row_refs(parsed, children)
+    if policy == 'protect_kid_info':
+        protected = protected_kid_refs(parsed, children, findings)
         return [f for f in normalized
                 if not (f['action'] in DROP_ACTIONS
                         and row_ref(f) in protected)]
@@ -104,7 +104,7 @@ def test_same_title_rows_are_counted_by_kind_and_index():
                         'child': 'John', 'date': '2026-09-01'}]
 ```
 
-- [ ] **Step 5: Implement row snapshots, school loss, junk standing, and table rendering**
+- [ ] **Step 5: Implement row snapshots, protected-information loss, junk standing, and table rendering**
 
 `evaluate_policies` must call `copy.deepcopy` for the parsed letter and flags,
 apply the selected flags, invoke the injected renderer once, and compare each
@@ -150,9 +150,9 @@ def test_same_safe_junk_leader_wins_three_consecutive_nights():
         'nights': ['2026-08-28', '2026-08-29', '2026-08-30'],
     }
 
-def test_every_policy_losing_school_returns_guard_failed():
+def test_every_policy_losing_protected_information_returns_guard_failed():
     out = gate.summarize_night('2026-08-28', [
-        _family_result(all_policies_school_loss=True)])
+        _family_result(all_policies_protected_loss=True)])
     assert out['night_winner'] is None
     assert out['night_status'] == 'guard_failed'
 ```
@@ -165,7 +165,7 @@ Expected: failures because the history functions do not exist.
 
 - [ ] **Step 3: Implement aggregation, tie refusal, and consecutive-date validation**
 
-The nightly winner is the unique zero-school-loss policy with the greatest
+The nightly winner is the unique zero-protected-loss policy with the greatest
 `junk_removed` total across conclusive families. `decide_winner` examines the
 latest three reports only, rejects gaps with `status='nonconsecutive'`, and
 requires the same non-null `night_winner` on every night.
@@ -348,7 +348,7 @@ Run: `python3 -m pytest -q`
 Run: `git diff --check && git status --short && git diff origin/main...HEAD --stat`
 
 Confirm tests would fail for an extra writer call, an extra checker call, a
-school hide escaping the guard, an inconclusive night winning, a nonconsecutive
+kid-information hide escaping the guard, an inconclusive night winning, a nonconsecutive
 streak winning, a tied policy winning, or an unauthenticated report read.
 
 - [ ] **Step 4: Request code review and resolve every critical or important finding**

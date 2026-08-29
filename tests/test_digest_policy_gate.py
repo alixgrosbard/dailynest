@@ -8,6 +8,8 @@ or an extra model call changes a consumer-visible result.
 import os
 import sys
 
+import pytest
+
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -43,13 +45,13 @@ def _render(parsed, policy):
 
 
 def test_four_policies_use_one_frozen_finding_set():
-    """A school hide is the production change this catches: the protected
+    """A kid-information hide is the production change this catches: the protected
     policy must reject it while the shipped and bulk policies apply the same
     frozen finding set."""
     parsed = {
         'events': [_event('First Day at Sacred Heart', 'Jack', '2026-09-08')],
         'action_items': [
-            _action('Congressman internship', 'Millie', '2026-09-10')],
+            _action('Congressman internship', '', '2026-09-10')],
     }
     findings = [
         _finding('event', 0, 'marketing', 'hide',
@@ -64,8 +66,40 @@ def test_four_policies_use_one_frozen_finding_set():
     assert out['policies']['no_second_reader']['rows_dropped'] == 0
     assert out['policies']['as_shipped']['rows_dropped'] == 2
     assert out['policies']['bulk_and_duplicates']['rows_dropped'] == 2
-    assert out['policies']['protect_school']['rows_dropped'] == 1
-    assert out['policies']['protect_school']['school_rows_lost'] == []
+    assert out['policies']['protect_kid_info']['rows_dropped'] == 1
+    assert out['policies']['protect_kid_info']['protected_rows_lost'] == []
+
+
+@pytest.mark.parametrize('row', [
+    _event('First day of school', 'Jack', '2026-09-08'),
+    _event('Childcare closes early', '', '2026-09-09'),
+    _event('After-school pickup at 4:30', '', '2026-09-10'),
+    _event('Soccer league game', '', '2026-09-11'),
+    _event('Ballet rehearsal', '', '2026-09-12'),
+    _event('Music tutoring session', '', '2026-09-13'),
+    _event('Camp visiting day', '', '2026-09-14'),
+    _event('Pediatrician appointment', '', '2026-09-15'),
+    _event('Birthday party for Mia', '', '2026-09-16'),
+    _action('Pay and submit permission form', '', '2026-09-17'),
+    _event('Practice moved to North Field', '', '2026-09-18'),
+    _action('Bring shin guards and water bottle', '', '2026-09-19'),
+])
+def test_protect_kid_info_keeps_every_product_category(row):
+    """Dropping protection for any product category makes that real kid row
+    disappear when the checker mistakenly labels it marketing."""
+    kind = 'event' if 'title' in row else 'action'
+    parsed = {
+        'events': [row] if kind == 'event' else [],
+        'action_items': [row] if kind == 'action' else [],
+    }
+    title = row.get('title') or row.get('task')
+    findings = [_finding(kind, 0, 'marketing', 'hide', title)]
+
+    out = gate.evaluate_policies(parsed, findings, _children(), _render)
+
+    protected = out['policies']['protect_kid_info']
+    assert protected['rows_dropped'] == 0
+    assert protected['protected_rows_lost'] == []
 
 
 def test_shipped_and_protected_policies_start_from_actual_shipped_actions():
@@ -86,7 +120,7 @@ def test_shipped_and_protected_policies_start_from_actual_shipped_actions():
     assert [row['title'] for row in
             out['policies']['as_shipped']['dropped_rows']] == [
                 'Pay adult credit card']
-    assert out['policies']['protect_school']['dropped_rows'] == \
+    assert out['policies']['protect_kid_info']['dropped_rows'] == \
         out['policies']['as_shipped']['dropped_rows']
 
 
@@ -137,13 +171,13 @@ def test_junk_standing_and_removed_are_named_not_just_counted():
                 'First Day at Sacred Heart', 'Pay adult credit card']
     assert out['policies']['as_shipped']['junk_removed'] == 2
     assert out['policies']['as_shipped']['junk_rows_standing'] == []
-    assert out['policies']['protect_school']['junk_removed'] == 1
+    assert out['policies']['protect_kid_info']['junk_removed'] == 1
     assert [row['title'] for row in
-            out['policies']['protect_school']['junk_rows_standing']] == [
+            out['policies']['protect_kid_info']['junk_rows_standing']] == [
                 'First Day at Sacred Heart']
 
 
-def test_family_table_lists_school_loss_with_title_child_and_date():
+def test_family_table_lists_protected_loss_with_title_child_and_date():
     result = {
         'email': 'parent@example.com',
         'day': '2026-08-28',
@@ -152,7 +186,7 @@ def test_family_table_lists_school_loss_with_title_child_and_date():
             'as_shipped': {
                 'rows_kept': 4,
                 'rows_dropped': 1,
-                'school_rows_lost': [{
+                'protected_rows_lost': [{
                     'kind': 'event', 'index': 0,
                     'title': 'First Day at Sacred Heart',
                     'child': 'Jack', 'date': '2026-09-08'}],
@@ -168,28 +202,28 @@ def test_family_table_lists_school_loss_with_title_child_and_date():
     assert 'First Day at Sacred Heart | Jack | 2026-09-08' in text
 
 
-def _family_policy_result(junk, school=0):
+def _family_policy_result(junk, protected=0):
     return {
         'rows_kept': 10 - junk,
         'rows_dropped': junk,
-        'school_rows_lost': [
-            {'title': f'School row {n}', 'child': 'Jack',
+        'protected_rows_lost': [
+            {'title': f'Kid information {n}', 'child': 'Jack',
              'date': '2026-09-01', 'kind': 'event', 'index': n}
-            for n in range(school)],
+            for n in range(protected)],
         'junk_removed': junk,
         'junk_rows_standing': [],
     }
 
 
-def _family_result(email='parent@example.com', *, leader='protect_school',
-                   all_school_loss=False, conclusive=True):
+def _family_result(email='parent@example.com', *, leader='protect_kid_info',
+                   all_protected_loss=False, conclusive=True):
     policies = {}
     for name in gate.POLICY_ORDER:
         junk = 1
         if name == leader:
             junk = 4
-        school = 1 if all_school_loss else 0
-        policies[name] = _family_policy_result(junk, school=school)
+        protected = 1 if all_protected_loss else 0
+        policies[name] = _family_policy_result(junk, protected=protected)
     return {'email': email, 'conclusive': conclusive, 'policies': policies}
 
 
@@ -201,13 +235,13 @@ def test_night_picks_unique_safe_policy_that_removed_most_junk():
 
     assert summary['conclusive'] is True
     assert summary['night_status'] == 'leader'
-    assert summary['night_winner'] == 'protect_school'
-    assert summary['policies']['protect_school']['junk_removed'] == 8
+    assert summary['night_winner'] == 'protect_kid_info'
+    assert summary['policies']['protect_kid_info']['junk_removed'] == 8
 
 
-def test_every_policy_losing_school_returns_guard_failed():
+def test_every_policy_losing_protected_information_returns_guard_failed():
     summary = gate.summarize_night('2026-08-28', [
-        _family_result(all_school_loss=True),
+        _family_result(all_protected_loss=True),
     ])
 
     assert summary['night_winner'] is None
@@ -245,7 +279,7 @@ def test_gap_or_different_leader_cannot_win_three_nights():
     ]
     changed = [
         _night('2026-08-28'),
-        _night('2026-08-29', winner='protect_school'),
+        _night('2026-08-29', winner='protect_kid_info'),
         _night('2026-08-30'),
     ]
 

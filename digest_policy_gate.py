@@ -20,13 +20,33 @@ POLICY_ORDER = (
     'no_second_reader',
     'as_shipped',
     'bulk_and_duplicates',
-    'protect_school',
+    'protect_kid_info',
 )
 
 BULK_OR_DUPLICATE = frozenset({
     'marketing', 'newsletter_prose', 'duplicate',
 })
 DROP_ACTIONS = frozenset({'hide', 'fold'})
+UNPROTECTED_CLASSES = frozenset({
+    'marketing', 'newsletter_prose', 'duplicate', 'adult', 'civic',
+    'parent_admin', 'stale', 'dismissed_returning',
+})
+_KID_INFO_RE = re.compile(
+    r'\b('
+    r'school|teacher|class|lesson|tutor(?:ing)?|homework|field[- ]?trip|'
+    r'childcare|daycare|after[- ]?school|pickup|drop[- ]?off|babysitter|nanny|'
+    r'sport|sports|league|team|practice|game|match|tournament|roster|'
+    r'soccer|baseball|basketball|football|lacrosse|tennis|swim|hockey|'
+    r'ballet|dance|music|piano|violin|choir|theater|theatre|club|'
+    r'camp|doctor|pediatrician|dentist|orthodontist|therap(?:y|ist)|'
+    r'medical|appointment|checkup|birthday|party|playdate|sleepover|social|'
+    r'deadline|due|form|permission|waiver|rsvp|register|registration|'
+    r'enroll|enrollment|tuition|'
+    r'rescheduled|schedule change|moved to|location change|venue change|'
+    r'cancel(?:led|ed|lation)?|closed|closes early|'
+    r'bring|wear|pack|gear|supplies|uniform|equipment|instrument|costume'
+    r')\b',
+    re.I)
 _NIGHT_FILE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})\.json$')
 _MUTATING_DB_PREFIXES = (
     'add_', 'claim_', 'cleanup_', 'complete_', 'create_', 'delete_',
@@ -90,7 +110,9 @@ def _snapshot(ref, row):
     }
 
 
-def _school_refs(parsed, children):
+def _kid_signal_refs(parsed, children):
+    """Rows whose own words unmistakably concern taking care of a kid."""
+    from oneshot_digest import looks_like_kid_week, row_names_registered_kid
     from school_items_gap import is_schoolish, school_tokens
 
     school_name_tokens = set()
@@ -100,10 +122,26 @@ def _school_refs(parsed, children):
     out = set()
     for ref, row in _rows(parsed):
         text = ' '.join(str((row or {}).get(key) or '') for key in (
-            'title', 'task', 'description', 'location', 'source_subject'))
-        if is_schoolish(text, school_name_tokens):
+            'title', 'task', 'description', 'location', 'source_subject',
+            'notes', 'activity_type', 'category'))
+        if (row_names_registered_kid(row, children)
+                or looks_like_kid_week(row)
+                or is_schoolish(text, school_name_tokens)
+                or _KID_INFO_RE.search(text)):
             out.add(ref)
     return out
+
+
+def _protected_refs(parsed, children, findings):
+    """Presume writer rows important unless clearly junk and not kid-shaped."""
+    refs = {ref for ref, _row in _rows(parsed)}
+    explicit_junk = {
+        _row_ref(f) for f in _normalize_findings(findings)
+        if f.get('cls') in UNPROTECTED_CLASSES
+        and f.get('action') in DROP_ACTIONS
+        and _row_ref(f) is not None
+    }
+    return (refs - explicit_junk) | _kid_signal_refs(parsed, children)
 
 
 def _normalize_findings(findings):
@@ -135,11 +173,11 @@ def select_policy_flags(policy, findings, parsed, children,
         return [f for f in normalized
                 if f.get('cls') in BULK_OR_DUPLICATE
                 and f.get('action') in DROP_ACTIONS]
-    if policy == 'protect_school':
-        school = _school_refs(parsed, children)
+    if policy == 'protect_kid_info':
+        protected = _protected_refs(parsed, children, findings)
         return [f for f in shipped
                 if not (f.get('action') in DROP_ACTIONS
-                        and _row_ref(f) in school)]
+                        and _row_ref(f) in protected)]
     raise ValueError(f'unknown policy: {policy}')
 
 
@@ -149,7 +187,7 @@ def evaluate_policies(parsed, findings, children, render_policy,
     from oneshot_digest import apply_check_actions
 
     base = copy.deepcopy(parsed or {})
-    school = _school_refs(base, children)
+    protected = _protected_refs(base, children, findings)
     normalized = _normalize_findings(findings)
     junk_refs = {
         _row_ref(f) for f in normalized
@@ -168,8 +206,8 @@ def evaluate_policies(parsed, findings, children, render_policy,
             if (row or {}).get('_check_hidden')
         ]
         hidden_refs = {(row['kind'], row['index']) for row in dropped}
-        school_lost = [row for row in dropped
-                       if (row['kind'], row['index']) in school]
+        protected_lost = [row for row in dropped
+                          if (row['kind'], row['index']) in protected]
         junk_standing = [
             _snapshot(ref, row)
             for ref, row in _rows(work)
@@ -181,7 +219,7 @@ def evaluate_policies(parsed, findings, children, render_policy,
                              if not (row or {}).get('_check_hidden')),
             'rows_dropped': len(dropped),
             'dropped_rows': dropped,
-            'school_rows_lost': school_lost,
+            'protected_rows_lost': protected_lost,
             'junk_rows_standing': junk_standing,
             'junk_removed': len(junk_refs & hidden_refs),
             'subject': rendered.get('subject') or '',
@@ -335,21 +373,21 @@ def render_family_table(result):
         f"## {result.get('email') or '(unknown family)'} | "
         f"{result.get('day') or '(unknown day)'}",
         '',
-        '| Policy | Kept | Dropped | School lost | Junk removed | Junk standing |',
+        '| Policy | Kept | Dropped | Protected info lost | Junk removed | Junk standing |',
         '|---|---:|---:|---:|---:|---:|',
     ]
     for policy, data in (result.get('policies') or {}).items():
-        school_lost = list((data or {}).get('school_rows_lost') or [])
+        protected_lost = list((data or {}).get('protected_rows_lost') or [])
         junk_standing = list((data or {}).get('junk_rows_standing') or [])
         lines.append(
             f"| {policy} | {int((data or {}).get('rows_kept') or 0)} | "
             f"{int((data or {}).get('rows_dropped') or 0)} | "
-            f"{len(school_lost)} | "
+            f"{len(protected_lost)} | "
             f"{int((data or {}).get('junk_removed') or 0)} | "
             f"{len(junk_standing)} |")
-        if school_lost:
-            lines.append(f"\n### {policy}: school rows lost")
-            lines.extend(f"- {_row_line(row)}" for row in school_lost)
+        if protected_lost:
+            lines.append(f"\n### {policy}: protected information lost")
+            lines.extend(f"- {_row_line(row)}" for row in protected_lost)
         if junk_standing:
             lines.append(f"\n### {policy}: junk still standing")
             lines.extend(f"- {_row_line(row)}" for row in junk_standing)
@@ -372,7 +410,7 @@ def summarize_night(day, results):
         total = {
             'rows_kept': 0,
             'rows_dropped': 0,
-            'school_rows_lost': [],
+            'protected_rows_lost': [],
             'junk_removed': 0,
         }
         for family in results:
@@ -380,10 +418,10 @@ def summarize_night(day, results):
             total['rows_kept'] += int(data.get('rows_kept') or 0)
             total['rows_dropped'] += int(data.get('rows_dropped') or 0)
             total['junk_removed'] += int(data.get('junk_removed') or 0)
-            for row in data.get('school_rows_lost') or []:
+            for row in data.get('protected_rows_lost') or []:
                 item = dict(row)
                 item['email'] = family.get('email') or ''
-                total['school_rows_lost'].append(item)
+                total['protected_rows_lost'].append(item)
         summary['policies'][policy] = total
 
     if not summary['conclusive']:
@@ -391,7 +429,7 @@ def summarize_night(day, results):
 
     safe = [
         policy for policy in POLICY_ORDER
-        if not summary['policies'][policy]['school_rows_lost']
+        if not summary['policies'][policy]['protected_rows_lost']
     ]
     if not safe:
         summary['night_status'] = 'guard_failed'
