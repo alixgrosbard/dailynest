@@ -44211,6 +44211,23 @@ _KNOWN_FLAGS = (
     # row reported. See oneshot_digest._FIRST_LAST_DAY_SCHOOL_RE and
     # tests/test_first_day_conserve.py.
     ('FIRST_DAY_CONSERVE', 'bool', None),
+    # SCHOOL EVENTS NEVER HIDDEN (2026-08-29). Founder: school rows never
+    # vanish unless they're not relevant or wrong. Wrong was already a
+    # fix, not a removal (wrong kid relabels, bad date undates, duplicate
+    # folds to a survivor); not-relevant hides (stale / dismissed / adult
+    # / civic) still work. What this blocks is a checker calling a school
+    # row JUNK — marketing / newsletter-prose / parent-admin / legacy
+    # classless hides on a row that reads school-shaped or names a
+    # registered kid's own school downgrade to report-only, and a
+    # future-dated first/last day of school never hides at all. Also
+    # teaches the first-day keeper "First Day at <registered school>"
+    # (Frances 2026-08-28: both her first-day rows vanished with no
+    # Hidden footer). OFF = byte-identical. SUNSET: retire (make
+    # unconditional, delete the flag) once ON two clean weeks with no
+    # school-junk complaint traced to a downgraded hide. See
+    # oneshot_digest.school_guard_flags and
+    # tests/test_school_events_never_hidden.py.
+    ('SCHOOL_EVENTS_NEVER_HIDDEN', 'bool', None),
     ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0
     # only. Default OFF, founder-only frozenset (alixgrosbard); env
