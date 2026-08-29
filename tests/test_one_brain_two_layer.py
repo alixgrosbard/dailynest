@@ -1,6 +1,7 @@
 """One editorial brain plus complete two-layer Digest 2.0 contract."""
 
 import copy
+import inspect
 import json
 import os
 import sys
@@ -14,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import oneshot_digest
 import digest_autofix
 import digest_safety_gate
+import main
 from digest_qa_checks import Finding
 from digest_sender import DigestSender
 from digest_lint import lint_digest_html
@@ -793,6 +795,17 @@ def test_one_brain_render_error_never_falls_back_to_legacy(monkeypatch):
     monkeypatch.setattr(sender, '_generate_html_v2', broken)
     with pytest.raises(RuntimeError, match='one-brain renderer failed'):
         sender._generate_html({'_one_brain_two_layer': True}, 1)
+
+
+def test_one_brain_dual_trial_error_never_falls_into_legacy(monkeypatch):
+    """Catches the new-user send wrapper swallowing a render failure."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    assert main._one_brain_dual_trial_must_fail_closed(FOUNDER) is True
+    assert main._one_brain_dual_trial_must_fail_closed(OUTSIDER) is False
+    source = inspect.getsource(main.run_digest_for_user)
+    assert '_one_brain_dual_trial_must_fail_closed(user_email)' in source
+    assert 'raise\n            print(f"[Digest] dual trial skipped' in source
 
 
 def test_flag_off_keeps_existing_html_text_and_subject(monkeypatch):

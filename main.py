@@ -704,6 +704,12 @@ def _already_sent_recently(db, user_id, job_id, user_email=''):
     return False
 
 
+def _one_brain_dual_trial_must_fail_closed(user_email):
+    """A one-brain trial may fail, but it may never become a 1.0 send."""
+    import oneshot_digest
+    return oneshot_digest.one_brain_two_layer_enabled_for(user_email)
+
+
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                              recipient_emails, config, graded=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
@@ -2306,6 +2312,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                     f"{((_dual.get('grade') or {}).get('winner') or '')}"
                 )
         except Exception as _dual_err:
+            if _one_brain_dual_trial_must_fail_closed(user_email):
+                print(f"[one-brain] dual trial failed closed for "
+                      f"{user_email}: {_dual_err}")
+                raise
             print(f"[Digest] dual trial skipped (non-fatal): {_dual_err}")
 
         if not emails:
@@ -5799,5 +5809,4 @@ def run_week_ahead_for_user(user_id: str, job_id: str = None, test_mode: bool = 
             pass
 
         raise
-
 

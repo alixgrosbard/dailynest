@@ -55,6 +55,8 @@ Post-render model review, HTML duplicate autofix, the four-set assembly contract
 
 Parent-owned dismissal or hide state is the sole post-writer exclusion and applies identically to the HTML body, plain-text body, and subject. If the dedicated renderer crashes, the send fails rather than silently routing the same rows through the legacy renderer and its old policy stack.
 
+The same fail-closed rule applies to a new family's dual-trial wrapper. Once a one-brain account enters that flow, any trial or render exception stops that send instead of falling through to a freshly generated 1.0 letter.
+
 ### Rollout boundary
 
 The behavior is off by default and limited to Alix's founder account. The allowlist can only be narrowed by configuration. Turning the flag off restores the existing prompt, normalization, mutation, and rendering path without payload drift.
@@ -83,3 +85,4 @@ Passing tests and an open pull request prove code behavior only. They do not pro
 14. Turning on both default-off experiments cannot make the policy gate render a one-brain letter or report contradictory row counts.
 15. Parent-owned hidden rows cannot survive in the subject after leaving both bodies.
 16. A one-brain renderer error cannot silently fall back to the legacy renderer.
+17. A one-brain new-user dual-trial error cannot fall through to the 1.0 pipeline.
