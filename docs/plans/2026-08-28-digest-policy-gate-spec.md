@@ -28,13 +28,15 @@ No policy may call the writer or checker again.
 | `bulk_and_duplicates` | Only `marketing`, `newsletter_prose`, and `duplicate` findings that hide or fold |
 | `protect_kid_info` | Same as `as_shipped`, except a hide or fold targeting protected kid information becomes report-only |
 
-Every writer row is presumed protected. A row becomes eligible for removal only
-when the checker explicitly identifies it as a removable junk class and the
-row itself has no kid-care signal. Registered child names, registered school
+Every writer row is presumed protected. A checker label alone cannot remove
+that protection. A row becomes eligible for removal only when it is stale or
+already dismissed, is an exact duplicate with a non-dropped survivor, or has
+both a removable junk label and independent deterministic non-kid evidence in
+its own text. Registered child names, registered school
 names, and row text or metadata protect school, childcare, after-school,
 sports and leagues, arts, tutoring and clubs, camps, appointments, parties,
 deadlines, forms, kid payments, schedule, location and cancellation changes,
-and required gear or supplies. This is an experiment-only classifier and does
+and required gear or supplies. Ambiguous rows stay protected. This is an experiment-only classifier and does
 not add a production removal rule.
 
 ## Family table

@@ -31,6 +31,16 @@ UNPROTECTED_CLASSES = frozenset({
     'marketing', 'newsletter_prose', 'duplicate', 'adult', 'civic',
     'parent_admin', 'stale', 'dismissed_returning',
 })
+_CLEAR_NON_KID_RE = re.compile(
+    r'\b('
+    r'sale|discount|coupon|promo(?:tion)?|shop now|limited time|'
+    r'credit card|bank statement|account balance|rewards points|'
+    r'airline|flight|hotel|rental car|'
+    r'election|campaign fundraiser|political donation|'
+    r'trash pickup|water bill|utility bill|road closure|'
+    r'adult[- ]only|parents? night out|gala|staffing|job opening'
+    r')\b',
+    re.I)
 _KID_INFO_RE = re.compile(
     r'\b('
     r'school|teacher|class|lesson|tutor(?:ing)?|homework|field[- ]?trip|'
@@ -132,16 +142,67 @@ def _kid_signal_refs(parsed, children):
     return out
 
 
-def _protected_refs(parsed, children, findings):
-    """Presume writer rows important unless clearly junk and not kid-shaped."""
-    refs = {ref for ref, _row in _rows(parsed)}
-    explicit_junk = {
-        _row_ref(f) for f in _normalize_findings(findings)
-        if f.get('cls') in UNPROTECTED_CLASSES
-        and f.get('action') in DROP_ACTIONS
-        and _row_ref(f) is not None
+def _row_equivalence_key(ref, row):
+    title = re.sub(r'[^a-z0-9]+', ' ', _title(row).lower()).strip()
+    child = re.sub(
+        r'[^a-z0-9]+', ' ', str((row or {}).get('child') or '').lower()
+    ).strip()
+    return ref[0], title, child, _date(row)
+
+
+def _verified_duplicate_refs(parsed, findings):
+    """Duplicate targets with an exact, non-dropped survivor."""
+    rows = {ref: row for ref, row in _rows(parsed)}
+    normalized = _normalize_findings(findings)
+    all_drop_refs = {
+        _row_ref(f) for f in normalized
+        if f.get('action') in DROP_ACTIONS and _row_ref(f) is not None
     }
-    return (refs - explicit_junk) | _kid_signal_refs(parsed, children)
+    verified = set()
+    for finding in normalized:
+        ref = _row_ref(finding)
+        if (finding.get('cls') != 'duplicate' or ref not in rows
+                or finding.get('action') not in DROP_ACTIONS):
+            continue
+        key = _row_equivalence_key(ref, rows[ref])
+        if key[1] and any(
+                other_ref != ref
+                and other_ref not in all_drop_refs
+                and _row_equivalence_key(other_ref, other_row) == key
+                for other_ref, other_row in rows.items()):
+            verified.add(ref)
+    return verified
+
+
+def _protected_refs(parsed, children, findings):
+    """Presume writer rows important unless code can prove non-kid junk."""
+    refs = {ref for ref, _row in _rows(parsed)}
+    rows = {ref: row for ref, row in _rows(parsed)}
+    kid_signals = _kid_signal_refs(parsed, children)
+    verified_duplicates = _verified_duplicate_refs(parsed, findings)
+    explicit_junk = set()
+    for finding in _normalize_findings(findings):
+        ref = _row_ref(finding)
+        cls = finding.get('cls')
+        if (ref is None
+                or finding.get('action') not in DROP_ACTIONS
+                or cls not in UNPROTECTED_CLASSES):
+            continue
+        if cls == 'duplicate':
+            if ref in verified_duplicates:
+                explicit_junk.add(ref)
+            continue
+        if ref in kid_signals:
+            continue
+        if cls in ('stale', 'dismissed_returning'):
+            explicit_junk.add(ref)
+            continue
+        text = ' '.join(str((rows.get(ref) or {}).get(key) or '') for key in (
+            'title', 'task', 'description', 'location', 'source_subject',
+            'notes', 'activity_type', 'category'))
+        if _CLEAR_NON_KID_RE.search(text):
+            explicit_junk.add(ref)
+    return refs - explicit_junk
 
 
 def _normalize_findings(findings):
@@ -260,10 +321,13 @@ def _render_letter(db, user_id, parsed, policy):
     return {'html': html_value, 'subject': subject}
 
 
-def _as_shipped_flags(findings, parsed, children, email):
+def _as_shipped_flags(findings, parsed, children, email, day_value=None):
     """Apply the live editor's permissions to the one frozen check result."""
-    from oneshot_digest import select_live_check_actions
-    return select_live_check_actions(findings, parsed, children, email)
+    from oneshot_digest import school_guard_flags, select_live_check_actions
+    acting = select_live_check_actions(findings, parsed, children, email)
+    return school_guard_flags(
+        acting, parsed, children, as_of=day_value,
+        label='digest-policy-gate-school-guard')
 
 
 def run_for_email(db, email, day=None, days=2, *, fetch_emails=None,
@@ -296,7 +360,8 @@ def run_for_email(db, email, day=None, days=2, *, fetch_emails=None,
         parsed['_policy_gate_frozen_at'] = frozen_at
         findings = checker(parsed, children, day_value, user_id, emails)
         shipped = _as_shipped_flags(
-            findings, parsed, children, user.get('email') or email)
+            findings, parsed, children, user.get('email') or email,
+            day_value=day_value)
         out = evaluate_policies(
             parsed, findings, children,
             lambda work, policy: renderer(

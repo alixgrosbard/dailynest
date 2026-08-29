@@ -51,13 +51,13 @@ def test_four_policies_use_one_frozen_finding_set():
     parsed = {
         'events': [_event('First Day at Sacred Heart', 'Jack', '2026-09-08')],
         'action_items': [
-            _action('Congressman internship', '', '2026-09-10')],
+            _action('Congressman campaign fundraiser', '', '2026-09-10')],
     }
     findings = [
         _finding('event', 0, 'marketing', 'hide',
                  'First Day at Sacred Heart'),
         _finding('action', 0, 'marketing', 'hide',
-                 'Congressman internship'),
+                 'Congressman campaign fundraiser'),
     ]
 
     out = gate.evaluate_policies(parsed, findings, _children(), _render)
@@ -102,6 +102,62 @@ def test_protect_kid_info_keeps_every_product_category(row):
     assert protected['protected_rows_lost'] == []
 
 
+def test_checker_junk_label_alone_cannot_make_ambiguous_writer_row_unprotected():
+    """Trusting the same checker's label as the protection decision would let
+    one mistaken label both authorize and conceal a real deletion."""
+    parsed = {
+        'events': [_event('Important update', '', '2026-09-20')],
+        'action_items': [],
+    }
+    findings = [
+        _finding('event', 0, 'marketing', 'hide', 'Important update'),
+    ]
+
+    out = gate.evaluate_policies(parsed, findings, _children(), _render)
+
+    protected = out['policies']['protect_kid_info']
+    assert protected['rows_dropped'] == 0
+    assert protected['protected_rows_lost'] == []
+
+
+def test_protect_kid_info_folds_only_a_verified_exact_duplicate():
+    parsed = {
+        'events': [
+            _event('Team photo', 'Jack', '2026-09-20'),
+            _event('Team photo', 'Jack', '2026-09-20'),
+        ],
+        'action_items': [],
+    }
+    findings = [
+        _finding('event', 1, 'duplicate', 'fold', 'Team photo'),
+    ]
+
+    out = gate.evaluate_policies(parsed, findings, _children(), _render)
+
+    protected = out['policies']['protect_kid_info']
+    assert protected['rows_dropped'] == 1
+    assert protected['protected_rows_lost'] == []
+
+
+def test_protect_kid_info_refuses_false_duplicate_across_children():
+    parsed = {
+        'events': [
+            _event('Team photo', 'Jack', '2026-09-20'),
+            _event('Team photo', 'Millie', '2026-09-21'),
+        ],
+        'action_items': [],
+    }
+    findings = [
+        _finding('event', 1, 'duplicate', 'fold', 'Team photo'),
+    ]
+
+    out = gate.evaluate_policies(parsed, findings, _children(), _render)
+
+    protected = out['policies']['protect_kid_info']
+    assert protected['rows_dropped'] == 0
+    assert protected['protected_rows_lost'] == []
+
+
 def test_shipped_and_protected_policies_start_from_actual_shipped_actions():
     parsed = {
         'events': [_event('First Day at Sacred Heart', 'Jack', '2026-09-08')],
@@ -122,6 +178,27 @@ def test_shipped_and_protected_policies_start_from_actual_shipped_actions():
                 'Pay adult credit card']
     assert out['policies']['protect_kid_info']['dropped_rows'] == \
         out['policies']['as_shipped']['dropped_rows']
+
+
+def test_as_shipped_includes_the_live_school_guard(monkeypatch):
+    """Adding a downstream production guard must change the lab's as-shipped
+    row too, or the comparison is no longer against what customers receive."""
+    monkeypatch.setenv('SCHOOL_EVENTS_NEVER_HIDDEN', '1')
+    parsed = {
+        'events': [_event('First Day at Sacred Heart', 'Jack', '2026-09-08')],
+        'action_items': [],
+    }
+    findings = [
+        _finding('event', 0, 'marketing', 'hide',
+                 'First Day at Sacred Heart'),
+    ]
+
+    acting = gate._as_shipped_flags(
+        findings, parsed, _children(), 'parent@example.com',
+        day_value='2026-08-29')
+
+    assert acting[0]['action'] == 'report'
+    assert acting[0]['school_guard'] is True
 
 
 def test_same_title_rows_are_counted_by_kind_and_index():
