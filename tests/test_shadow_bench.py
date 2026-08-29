@@ -106,6 +106,9 @@ def test_tick_refuses_outside_the_quiet_window(monkeypatch):
 
 # --- the school guard -------------------------------------------------------
 
+# Every probe below is one Cursor ran against the first version of this
+# classifier on PR #226. They are kept verbatim so the next rewrite has to
+# clear the same bar.
 @pytest.mark.parametrize('text', [
     'First Day at Sacred Heart',
     'first day of school (PS 198)',
@@ -115,6 +118,23 @@ def test_tick_refuses_outside_the_quiet_window(monkeypatch):
     'Upload medication form to Magnus Health',
     'Parent-teacher conferences',
     'Kindergarten orientation',
+    # Cursor's "too thin" probes: the rows the 2026-08-28 review actually
+    # cared about, none of which the first version matched.
+    'Delayed opening Tuesday',
+    'Snack duty Friday',
+    'Room parent volunteer signup',
+    'Spirit week pajama day',
+    'Theme Day: Pajama Day',
+    'PTO meeting Thursday',
+    'Kindergarten picnic',
+    'Welcome picnic at PS 198',
+    'After-school pickup change',
+    # Cursor's commerce-veto probes: a real school row that happens to
+    # carry a shopping word, including an unsubscribe footer.
+    'First day of school - buy lunch on MySchoolBucks',
+    'School picture day: order now',
+    'Friday bake sale at dismissal',
+    'Class list (unsubscribe below)',
 ])
 def test_real_school_rows_are_protected(text):
     assert shadow_bench.looks_school_critical(text) is True
@@ -122,10 +142,21 @@ def test_real_school_rows_are_protected(text):
 
 @pytest.mark.parametrize('text', [
     'Back to school sale, 40% off',
-    'Shop our back to school deals',
+    'Shop now: back to school deals',
     'Yankee Trails charter quote #39088',
     'Fwd: There is Still Time to Join Us This Summer',
     '',
+    # Cursor's "too wide" probes: camp and travel-sports admin. If shipped
+    # hides these -- and it should -- counting them as school losses makes
+    # shipped look worse than it is.
+    'Soccer conference championship',
+    'Camp orientation Saturday',
+    'GYFL registration due',
+    'Camp tuition reminder',
+    'Enroll in fall soccer',
+    'Leadership conference for parents',
+    'Yoga studio half day workshop',
+    'Carpool for travel baseball',
 ])
 def test_bulk_mail_is_not_a_school_row(text):
     """An instrument that lies in our favour is worse than no instrument:
@@ -471,3 +502,81 @@ def test_the_report_email_actually_calls_a_function_that_exists():
     into the except and the run would have looked healthy in the logs."""
     import email_service
     assert hasattr(email_service, 'send_email')
+
+
+# --- what "lost" and "junk" actually mean (Cursor, PR #226) -----------------
+
+def test_an_undated_school_row_counts_as_lost():
+    """keep_school withheld only hide and fold, so undate still stripped the
+    day. A first day that keeps its place and loses its date has not
+    survived in any sense a parent would recognise -- that is exactly how a
+    dated school morning becomes Ongoing."""
+    parsed = {
+        'events': [{'title': 'First Day of School', 'child': 'Jack',
+                    'date': '2026-09-08', 'description': ''}],
+        'action_items': [],
+    }
+    flags = [{'title': 'First Day of School', 'cls': 'date_suspect',
+              'action': 'undate', 'kind': 'event', 'idx': 0}]
+    rendered = [shadow_bench.render_variant(parsed, flags, v)
+                for v in shadow_bench.VARIANTS]
+    scores = shadow_bench.score_variants(rendered, flags)
+    assert scores['shipped']['school_lost'] == 1
+    assert scores['shipped']['school_undated_rows'][0]['title'] \
+        == 'First Day of School'
+    assert scores['keep_school']['school_lost'] == 0, (
+        'keep_school must refuse an undate on a school row, not only a hide')
+
+
+def test_junk_kept_counts_every_class_the_checker_would_remove():
+    """JUNK_CLASSES is what junk_only may ACT on. It was never the whole of
+    what the checker calls junk -- adult, civic, parent_admin and stale are
+    the flights, the adult volunteer asks and the leftover camp dump. Scored
+    against the narrow set, junk_only could win a night that still showed a
+    parent garbage."""
+    parsed = {
+        'events': [{'title': 'Delta flight to Dublin', 'child': '',
+                    'date': '2026-09-02', 'description': ''}],
+        'action_items': [],
+    }
+    flags = [{'title': 'Delta flight to Dublin', 'cls': 'parent_admin',
+              'action': 'hide', 'kind': 'event', 'idx': 0}]
+    rendered = [shadow_bench.render_variant(parsed, flags, v)
+                for v in shadow_bench.VARIANTS]
+    scores = shadow_bench.score_variants(rendered, flags)
+    assert scores['junk_only']['junk_kept'] == 1
+    assert scores['junk_only']['junk_kept_classes'] == ['parent_admin']
+    assert scores['shipped']['junk_kept'] == 0
+
+
+def test_junk_is_counted_by_row_not_by_title():
+    """A paraphrase misses and two rows sharing a title are
+    indistinguishable, which is the same trap the check rubric already
+    learned about hides."""
+    parsed = {
+        'events': [
+            {'title': 'Newsletter', 'child': '', 'date': '', 'description': 'a'},
+            {'title': 'Newsletter', 'child': '', 'date': '', 'description': 'b'},
+        ],
+        'action_items': [],
+    }
+    flags = [{'title': 'Newsletter', 'cls': 'marketing', 'action': 'hide',
+              'kind': 'event', 'idx': 1}]
+    removals = shadow_bench._acting_removals(flags)
+    assert removals == {('event', 1): 'marketing'}
+
+
+def test_the_report_says_what_the_number_is_not():
+    """The named rows are the ones that matched wording, not the ones a
+    parent would miss. The report has to say so or the recommendation reads
+    as a letter grade."""
+    result = {'status': 'ok', 'email': 'a@b.com', 'emails_read': 10,
+              'findings': 0, 'finding_classes': {},
+              'scores': {v: {'rows': 1, 'removed': 0, 'school_lost': 0,
+                             'junk_kept': 0, 'school_lost_rows': [],
+                             'school_undated_rows': []}
+                         for v in shadow_bench.VARIANTS}}
+    rec = shadow_bench.recommend([result])
+    body = shadow_bench._plain_report([result], rec, 'r1')
+    assert 'matched by wording' in body
+    assert 'check them against the letters' in body

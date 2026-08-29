@@ -112,66 +112,114 @@ VARIANTS = ('raw', 'shipped', 'junk_only', 'keep_school')
 
 VARIANT_BLURB = {
     'raw': 'nobody re-reads the letter; every row the writer wrote ships',
-    'shipped': 'exactly what customers get today',
+    'shipped': 'the checker acting as it does today',
     'junk_only': 'the checker may only drop bulk mail and duplicate rows',
     'keep_school': 'as shipped, except it may never drop a school row',
 }
 
-# A row a parent would be angry to lose. Deliberately generous: this is the
-# safety side of the trade, and the cost of one extra kept row is one extra
-# line in a letter, while the cost of a missed one is a child at the wrong
-# place on the wrong morning.
-_SCHOOL_PATTERNS = (
-    r'\bfirst day\b', r'\blast day\b', r'\bback[- ]to[- ]school\b',
-    r'\bopen house\b', r'\borientation\b', r'\bmeet the teacher\b',
-    r'\bmeet[- ]and[- ]greet\b', r'\bcurriculum night\b',
-    r'\bparent[- ]teacher\b', r'\bconference[s]?\b',
+# WHAT COUNTS AS A ROW A PARENT WOULD BE ANGRY TO LOSE.
+#
+# Rewritten 2026-08-29 after Cursor's adversarial review of PR #226, which
+# probed the first version and found it wrong in BOTH directions at once:
+#
+#   too wide -- one generic admin word, with nothing school-shaped nearby,
+#     counted as a lost school row: "Soccer conference championship",
+#     "Camp orientation Saturday", "GYFL registration due", "Camp tuition
+#     reminder", "Carpool for travel baseball". If `shipped` hides those
+#     (and it should) `school_lost` ticks up and shipped looks worse than
+#     it is -- the instrument lying in our favour, in the other direction.
+#
+#   too thin -- the rows the 2026-08-28 review actually cared about did not
+#     match at all: delayed opening, snack duty, room parent signup, spirit
+#     week / pajama day, PTO meeting, kindergarten picnic, after-school
+#     pickup change, "Welcome picnic at PS 198" (a school by NAME, with the
+#     word "school" nowhere in it).
+#
+# So: two tiers. A STRONG pattern is school-specific on its own. A GENERIC
+# admin word (conference, orientation, registration, tuition, carpool, half
+# day) only counts when something school-shaped sits next to it -- otherwise
+# it is camp and travel-sports admin, which is a different question.
+_SCHOOL_STRONG = (
+    r'\bfirst day\b', r'\blast day\b',
+    r'\bopen house\b', r'\bback[- ]to[- ]school night\b',
+    r'\bcurriculum night\b', r'\bmeet the teacher\b',
+    r'\bparent[- ]teacher\b',
     r'\bpermission slip\b', r'\bconsent form\b', r'\bhealth form\b',
     r'\bimmuni[sz]ation\b', r'\bphysical form\b', r'\bmedication form\b',
-    r'\bregistration\b', r'\benroll', r'\bsupply list\b',
-    r'\bschool suppl', r'\bbus route\b', r'\bbus stop\b', r'\bcarpool\b',
-    r'\bdismissal\b', r'\bearly release\b', r'\bhalf day\b',
+    r'\bsupply list\b', r'\bschool suppl',
+    r'\bbus route\b', r'\bbus stop\b',
+    r'\bdismissal\b', r'\bearly release\b', r'\bdelayed opening\b',
+    r'\bdelayed start\b', r'\btwo[- ]hour delay\b',
     r'\bpicture day\b', r'\bphoto day\b', r'\bschool photo',
-    # Alix lost "Picture retake day" between the morning letter and the
-    # evening preview on 2026-08-28. The retake IS the last chance.
     r'\bpicture retake\b', r'\bretake day\b', r'\bphoto retake\b',
     r'\bfield trip\b', r'\bschool closed\b', r'\bno school\b',
-    r'\bclass list\b', r'\bclassroom assignment\b', r'\bteacher assignment\b',
-    r'\btuition\b', r'\breport card\b', r'\bback pack\b', r'\bbackpack\b',
+    r'\bclass list\b', r'\bclassroom assignment\b',
+    r'\bteacher assignment\b', r'\breport card\b',
+    # The 8/28 misses. _KID_WEEK_KEEP_RE already knew most of these; the
+    # first version reinvented a narrower school-only regex and lost them.
+    r'\bpta\b', r'\bpto\b', r'\broom parent\b', r'\bsnack duty\b',
+    r'\bspirit week\b', r'\bpajama day\b', r'\btheme day\b',
+    r'\bafter[- ]school\b', r'\bafterschool\b',
+    r'\bpre[- ]?k\b', r'\bkindergarten\b',
+    r'\bhomeroom\b', r'\bschool nurse\b', r'\bschool picture',
 )
-_SCHOOL_RE = re.compile('|'.join(_SCHOOL_PATTERNS), re.I)
-# A bare mention of the word "school" is not enough on its own -- half a
-# marketing blast says "back to school sale" -- but a school word next to a
-# date or a form word is.
-_SCHOOL_WORD_RE = re.compile(r'\bschool\b|\bgrade\b|\bteacher\b|\bclassroom\b',
-                             re.I)
+_SCHOOL_STRONG_RE = re.compile('|'.join(_SCHOOL_STRONG), re.I)
+
+# Words that are school admin ONLY when something school-shaped is nearby.
+_SCHOOL_GENERIC_RE = re.compile(
+    r'\bconference[s]?\b|\borientation\b|\bregistration\b|\benroll'
+    r'|\btuition\b|\bcarpool\b|\bhalf day\b|\bpicnic\b|\bassembly\b'
+    r'|\bvolunteer\b|\bsign[- ]?up\b|\bconcert\b|\bpicture[s]?\b', re.I)
+
+# The anchor. "PS 198" and "P.S. 198" are schools by name with no school
+# word in them -- the Frances case -- as are the common school suffixes.
+_SCHOOL_ANCHOR_RE = re.compile(
+    r'\bschool\b|\bgrade\b|\bteacher\b|\bclassroom\b|\bclass\b'
+    r'|\bpta\b|\bpto\b|\bkindergarten\b|\bpre[- ]?k\b'
+    r'|\belementary\b|\bmiddle school\b|\bhigh school\b|\bacademy\b'
+    r'|\bp\.?\s?s\.?\s?\d{1,3}\b', re.I)
+
 _ACTION_WORD_RE = re.compile(
     r'\bform\b|\bsign\b|\bsubmit\b|\bdue\b|\bdeadline\b|\brsvp\b|'
     r'\breturn\b|\bbring\b|\bpay\b|\bupload\b', re.I)
 
-
-# The one thing that must NOT read as school-critical: a shop selling back-
-# to-school stock. "Back to school sale, 40% off" hits three school words and
-# is the single most common bulk-mail subject in August. Without this the
-# guard would protect junk, inflate the school-lost count, and make the
-# shipped policy look worse than it is -- an instrument lying in our favour
-# is worse than no instrument.
+# The commerce veto, NARROWED. The first version vetoed on bare `sale`,
+# `buy`, `order now` and `unsubscribe`, and Cursor probed the cost:
+# "Friday bake sale at dismissal", "School picture day: order now", "First
+# day of school -- buy lunch on MySchoolBucks" and a plain unsubscribe
+# FOOTER in the description all stopped counting as school rows. Those are
+# the ones that lie in our favour -- shipped drops a real school row,
+# school_lost stays 0, shipped looks clean.
+#
+# So it now matches only what is unambiguously a flyer, and it can never
+# override a STRONG pattern: picture day is picture day whether or not the
+# email also says "order now".
 _COMMERCE_RE = re.compile(
-    r'\b\d{1,3}%\s*off\b|\bsale\b|\bshop\b|\bcoupon\b|\bdiscount\b|'
-    r'\border now\b|\bbuy\b|\bdeal[s]?\b|\bpromo\b|\bfree shipping\b|'
-    r'\bsubscribe\b|\bunsubscribe\b', re.I)
+    r'\b\d{1,3}%\s*off\b|\bfree shipping\b|\bcoupon\b|\bpromo code\b'
+    r'|\bback[- ]to[- ]school sale\b|\bshop now\b|\bdoorbuster\b'
+    r'|\bclearance\b|\blimited time offer\b', re.I)
 
 
 def looks_school_critical(title, description=''):
-    """Would a parent be angry if this row silently vanished?"""
+    """Would a parent be angry if this row silently vanished?
+
+    Generous on the school side, because the cost of one extra kept row is
+    one extra line and the cost of a missed one is a child in the wrong
+    place on the wrong morning. Strict about camp and travel-sports admin,
+    because counting those as school losses would make the shipped policy
+    look worse than it is.
+    """
     text = f'{title or ""} {description or ""}'.strip()
     if not text:
         return False
+    if _SCHOOL_STRONG_RE.search(text):
+        return True
     if _COMMERCE_RE.search(text):
         return False
-    if _SCHOOL_RE.search(text):
+    if _SCHOOL_GENERIC_RE.search(text) and _SCHOOL_ANCHOR_RE.search(text):
         return True
-    return bool(_SCHOOL_WORD_RE.search(text) and _ACTION_WORD_RE.search(text))
+    return bool(_SCHOOL_ANCHOR_RE.search(text)
+                and _ACTION_WORD_RE.search(text))
 
 
 def _flag_cls(flag):
@@ -223,9 +271,14 @@ def select_flags(flags, variant, parsed):
     if variant == 'junk_only':
         return [f for f in flags if _flag_cls(f) in JUNK_CLASSES]
     if variant == 'keep_school':
+        # 'undate' belongs here with hide and fold. A first day that keeps
+        # its row but loses its date has not survived in any sense a parent
+        # would recognise -- the date is the thing she plans around, and an
+        # undated school morning rendering as Ongoing is exactly the failure
+        # this policy exists to prevent (Cursor, PR #226).
         out = []
         for f in flags:
-            if _flag_action(f) in ('hide', 'fold') \
+            if _flag_action(f) in ('hide', 'fold', 'undate') \
                     and _flag_targets_school(f, parsed):
                 continue
             out.append(f)
@@ -287,33 +340,75 @@ def _row_key(row):
     return (row['kind'], row['idx'])
 
 
+def _acting_removals(flags):
+    """Every finding that would take a row off the letter, by (kind, idx).
+
+    Counting "junk still standing" by TITLE was wrong twice over: a
+    paraphrase misses, and two rows sharing a title are indistinguishable
+    (Cursor, PR #226). Rows are addressed the way the rest of this file
+    addresses them -- by index.
+    """
+    out = {}
+    for f in flags or []:
+        if not isinstance(f, dict):
+            continue
+        if _flag_action(f) not in ('hide', 'fold'):
+            continue
+        idx = f.get('idx')
+        kind = (str(f.get('kind') or '')).strip().lower()
+        if isinstance(idx, int) and kind in ('event', 'action'):
+            out[(kind, idx)] = _flag_cls(f) or 'unclassified'
+    return out
+
+
 def score_variants(rendered, flags):
-    """What each policy cost and bought, against the writer's own letter."""
+    """What each policy cost and bought, against the writer's own letter.
+
+    Two things this deliberately measures, both added after Cursor's review:
+
+      - a school row that KEPT its place but LOST its date counts as a
+        loss. Undating a first day is not survival;
+      - "junk still standing" means every row ANY acting finding would have
+        removed and this policy kept -- not only the three shape classes.
+        JUNK_CLASSES is what junk_only is allowed to ACT on; it was never
+        the whole of what the checker calls junk (adult, civic,
+        parent_admin and stale are the flights, the adult volunteer asks
+        and the leftover camp dump), and scoring against the narrow set let
+        junk_only win a night that still showed a parent garbage.
+    """
     by_name = {r['variant']: r for r in rendered}
     base = by_name.get('raw')
     if base is None:
         return {}
     base_keys = {_row_key(r): r for r in base['rows']}
-    junk_titles = {
-        (str(f.get('title') or '')).strip().lower()
-        for f in (flags or [])
-        if isinstance(f, dict) and _flag_cls(f) in JUNK_CLASSES
-    }
+    removals = _acting_removals(flags)
     out = {}
     for name, r in by_name.items():
-        kept = {_row_key(x) for x in r['rows']}
+        kept = {_row_key(x): x for x in r['rows']}
         removed = [base_keys[k] for k in base_keys if k not in kept]
         school_lost = [x for x in removed
                        if looks_school_critical(x['title'], x['description'])]
-        junk_kept = [x for x in r['rows']
-                     if x['title'].strip().lower() in junk_titles]
+        # Kept, but the day is gone.
+        undated = []
+        for k, row in kept.items():
+            was = base_keys.get(k)
+            if not was:
+                continue
+            if was.get('date') and not row.get('date') \
+                    and looks_school_critical(row['title'],
+                                              row['description']):
+                undated.append(row)
+        junk_kept = [x for k, x in kept.items() if k in removals]
         out[name] = {
             'rows': r['row_count'],
             'removed': len(removed),
             'removed_rows': removed,
-            'school_lost': len(school_lost),
+            'school_lost': len(school_lost) + len(undated),
             'school_lost_rows': school_lost,
+            'school_undated_rows': undated,
             'junk_kept': len(junk_kept),
+            'junk_kept_classes': sorted({removals[k] for k in kept
+                                         if k in removals}),
         }
     return out
 
@@ -399,7 +494,8 @@ def recommend(results):
     totals = {}
     for v in VARIANTS:
         totals[v] = {'rows': 0, 'removed': 0, 'school_lost': 0,
-                     'junk_kept': 0, 'school_lost_rows': []}
+                     'junk_kept': 0, 'school_lost_rows': [],
+                     'school_undated_rows': []}
         for r in ok:
             s = r['scores'].get(v)
             if not s:
@@ -410,6 +506,9 @@ def recommend(results):
             totals[v]['junk_kept'] += s['junk_kept']
             for row in s['school_lost_rows']:
                 totals[v]['school_lost_rows'].append(
+                    {'family': r['email'], **row})
+            for row in s.get('school_undated_rows', []):
+                totals[v]['school_undated_rows'].append(
                     {'family': r['email'], **row})
 
     safe = [v for v in VARIANTS if totals[v]['school_lost'] == 0]
@@ -466,10 +565,18 @@ def _plain_report(results, rec, run_id):
             lines.append(f"  {v}: {VARIANT_BLURB.get(v, '')}")
         lines.append('')
 
+    lines.append('What "school lost" counts: a row that vanished, or one '
+                 'that kept its place and lost its date. It is matched by '
+                 'wording, so read the named rows -- not the number -- and '
+                 'check them against the letters.')
+    lines.append('')
     lost = []
     for v in VARIANTS:
-        for row in (totals.get(v, {}) or {}).get('school_lost_rows', []):
+        t = totals.get(v, {}) or {}
+        for row in t.get('school_lost_rows', []):
             lost.append((v, row))
+        for row in t.get('school_undated_rows', []):
+            lost.append((v, dict(row, title=f"{row['title']} (lost its date)")))
     if lost:
         lines.append('School rows a policy would have dropped:')
         for v, row in lost[:25]:

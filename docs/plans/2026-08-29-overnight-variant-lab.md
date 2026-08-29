@@ -36,7 +36,7 @@ the existing consent list (founder + two who consented 2026-08-03):
 | policy | what it means |
 |---|---|
 | `raw` | nobody re-reads the letter |
-| `shipped` | exactly what customers get today |
+| `shipped` | the checker acting as it does today |
 | `junk_only` | may drop only bulk mail and duplicate rows |
 | `keep_school` | as shipped, except it may never drop a school row |
 
@@ -53,16 +53,59 @@ Two model calls per family per night, whatever the variant count.
 
 ## The school guard
 
-`looks_school_critical` is deliberately generous: first/last day, open house,
-conferences, forms, registration, bus, dismissal, picture day (and retake
-day — Alix lost that one on the 28th), supply lists, class lists.
+Rewritten after Cursor's adversarial review of PR #226, which probed the
+first version and found it wrong in **both directions at once**.
 
-It carries one negative guard that matters more than the positives: anything
-reading as commerce (`40% off`, `sale`, `shop`, `coupon`) is **not** a school
-row, however many school words it contains. Without it, "Back to school sale"
-would be protected, the school-lost count would be inflated with junk, and
-the shipped policy would look worse than it is. **An instrument that lies in
-our favour is worse than no instrument.**
+**Too wide.** One generic admin word with nothing school-shaped nearby
+counted as a lost school row — "Soccer conference championship", "Camp
+orientation Saturday", "GYFL registration due", "Carpool for travel
+baseball". If `shipped` hides those (and it should) `school_lost` ticks up
+and shipped looks worse than it is.
+
+**Too thin.** The rows the 2026-08-28 review actually cared about did not
+match at all: delayed opening, snack duty, room parent signup, spirit week,
+PTO meeting, kindergarten picnic, after-school pickup, and "Welcome picnic
+at PS 198" — a school by NAME with the word "school" nowhere in it.
+
+So it is now two tiers. A **strong** pattern is school-specific on its own.
+A **generic** admin word (conference, orientation, registration, tuition,
+carpool, half day, picnic) counts only with a school anchor beside it —
+including `P.S. 198`-shaped names.
+
+The commerce veto is **narrowed and subordinate**. The first version vetoed
+on bare `sale`, `buy`, `order now` and `unsubscribe`, which quietly dropped
+"Friday bake sale at dismissal", "School picture day: order now", "First day
+of school — buy lunch on MySchoolBucks", and any row carrying an unsubscribe
+footer in its description. Those are the ones that lie in our favour: shipped
+drops a real school row, `school_lost` stays 0, shipped looks clean. It now
+matches only unambiguous flyer language, and it can never override a strong
+pattern — picture day is picture day whether or not the email says "order
+now".
+
+Every one of Cursor's 24 probes is pinned as a test, verbatim, so the next
+rewrite has to clear the same bar.
+
+## What "lost" and "junk" mean
+
+**A school row that keeps its place and loses its date counts as lost.**
+`keep_school` originally withheld only `hide` and `fold`, so `undate` still
+stripped the day: a first day "survived", `school_lost` stayed 0, and the
+recommendation could crown `keep_school` on a night when the date — the
+thing she plans around — was gone. That is how a dated school morning
+becomes Ongoing.
+
+**"Junk still standing" means every row any acting finding would have
+removed**, not only the three shape classes. `JUNK_CLASSES` is what
+`junk_only` is allowed to ACT on; it was never the whole of what the checker
+calls junk (`adult`, `civic`, `parent_admin`, `stale` are the flights, the
+adult volunteer asks and the leftover camp dump). Scored against the narrow
+set, `junk_only` could win a night that still showed a parent garbage. Rows
+are counted by index, never by title — a paraphrase misses and twins are
+indistinguishable.
+
+**The report says what the number is not.** The named rows are the ones that
+matched wording, not the ones a parent would miss. The recommendation is a
+starting point for reading the letters, not a letter grade.
 
 ## What it cannot do
 
