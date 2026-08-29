@@ -6,6 +6,7 @@ can touch a customer is the day it stops being a lab.
 import copy
 import os
 import re
+import time
 
 import pytest
 
@@ -240,3 +241,106 @@ def test_report_is_plain_english_with_no_flag_names():
     for shouty in ('SHADOW_BENCH_ENABLED', 'CHECK_RUBRIC_ENABLED',
                    'oneshot_digest', '.py'):
         assert shouty not in body, f'{shouty} is not something Alix says'
+
+
+# --- the night claim (Bugbot, PR #226) --------------------------------------
+
+@pytest.fixture
+def bench_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(shadow_bench, 'BENCH_DIR', str(tmp_path))
+    return tmp_path
+
+
+def test_only_one_ticker_can_claim_a_slot(bench_dir):
+    """The watchdog ticks from two places -- the cron every 10 minutes and
+    the in-process scheduler every 5. A read-then-write lets both start and
+    the one worker does two full Gmail-plus-model passes."""
+    first = shadow_bench.claim_attempt('2026-08-29')
+    second = shadow_bench.claim_attempt('2026-08-29')
+    third = shadow_bench.claim_attempt('2026-08-29')
+    assert first == 1
+    assert second == 2, 'a failed first attempt must leave a second try'
+    assert third is None, 'and not an unbounded number of them'
+
+
+def test_a_failed_night_can_try_again(bench_dir, monkeypatch):
+    """Stamping before the run and never clearing it means a timeout, a
+    worker kill or an exception all read as 'ran': no artifact, no email,
+    and no second attempt until tomorrow."""
+    monkeypatch.setenv('SHADOW_BENCH_ENABLED', '1')
+    import digest_qa
+    monkeypatch.setattr(digest_qa, 'quiet_window_state',
+                        lambda now=None: (True, 'quiet'))
+    calls = []
+    monkeypatch.setattr(shadow_bench, 'spawn_bench',
+                        lambda db, **kw: calls.append(kw))
+
+    assert shadow_bench.daily_tick(db=None).startswith('started (attempt 1)')
+    # Nothing marked done -- the run failed or was killed.
+    assert shadow_bench.daily_tick(db=None).startswith('started (attempt 2)')
+    assert shadow_bench.daily_tick(db=None) == 'no attempt left tonight'
+    assert len(calls) == 2
+
+
+def test_a_completed_night_is_not_repeated(bench_dir, monkeypatch):
+    monkeypatch.setenv('SHADOW_BENCH_ENABLED', '1')
+    import digest_qa
+    monkeypatch.setattr(digest_qa, 'quiet_window_state',
+                        lambda now=None: (True, 'quiet'))
+    monkeypatch.setattr(shadow_bench, 'spawn_bench', lambda db, **kw: None)
+
+    assert shadow_bench.daily_tick(db=None).startswith('started')
+    shadow_bench.mark_done()
+    assert shadow_bench.daily_tick(db=None) == 'already ran today'
+
+
+def test_claim_fails_closed_when_the_disk_is_unreadable(monkeypatch):
+    """A lab that cannot claim cannot promise it is not running twice."""
+    monkeypatch.setattr(shadow_bench, '_bench_dir',
+                        lambda: (_ for _ in ()).throw(OSError('no disk')))
+    assert shadow_bench.claim_attempt('2026-08-29') is None
+
+
+def test_the_tick_never_runs_the_bench_inline(bench_dir, monkeypatch):
+    """cron_watchdog times out at 60s and a bench night is minutes of Gmail
+    and model calls on the one gunicorn worker. Holding that thread, or
+    having it killed mid-run, is the 2026-08-26 outage."""
+    monkeypatch.setenv('SHADOW_BENCH_ENABLED', '1')
+    import digest_qa
+    monkeypatch.setattr(digest_qa, 'quiet_window_state',
+                        lambda now=None: (True, 'quiet'))
+
+    def _boom(*a, **k):
+        raise AssertionError('run_bench must never be called on the '
+                             'watchdog thread')
+
+    monkeypatch.setattr(shadow_bench, 'run_bench', _boom)
+    started = {}
+    monkeypatch.setattr(shadow_bench, 'spawn_bench',
+                        lambda db, **kw: started.update(kw))
+    shadow_bench.daily_tick(db=None)
+    assert started, 'the tick must hand the work to spawn_bench'
+
+
+def test_spawn_marks_done_only_after_a_run_completes(bench_dir, monkeypatch):
+    ran = []
+    monkeypatch.setattr(shadow_bench, 'run_bench',
+                        lambda db, **kw: ran.append(1))
+    shadow_bench.spawn_bench(db=None, today='2026-08-29', attempt=1)
+    for _ in range(200):
+        if shadow_bench.already_ran_today('2026-08-29'):
+            break
+        time.sleep(0.01)
+    assert ran == [1]
+    assert shadow_bench.already_ran_today('2026-08-29')
+
+
+def test_spawn_does_not_mark_done_when_the_run_raises(bench_dir, monkeypatch):
+    def _boom(db, **kw):
+        raise RuntimeError('gmail died')
+
+    monkeypatch.setattr(shadow_bench, 'run_bench', _boom)
+    shadow_bench.spawn_bench(db=None, today='2026-08-29', attempt=1)
+    time.sleep(0.3)
+    assert not shadow_bench.already_ran_today('2026-08-29'), (
+        'a crashed run must not count as tonight being finished')

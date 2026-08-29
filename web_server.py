@@ -23659,6 +23659,11 @@ def admin_shadow_bench():
         # A bench run makes model calls and a Gmail read on the one
         # gunicorn worker, so it goes to a background thread rather than
         # holding a request open past the timeout.
+        #
+        # Deliberately NOT sb.spawn_bench: this is an operator asking for a
+        # run NOW, so it must neither spend one of tonight's two attempt
+        # slots nor write the terminal marker -- doing either would silently
+        # cancel the scheduled night.
         import threading
 
         def _go():

@@ -593,26 +593,108 @@ def _email_founder(payload):
         print(f'[shadow-bench] report email skipped (non-fatal): {e}')
 
 
-def _stamp_path():
-    return os.path.join(_bench_dir(), 'last_run_date.txt')
+# A night is claimed, not stamped. Three things had to be true at once and
+# the first cut got all three wrong (Bugbot, PR #226):
+#
+#   1. The claim must be ATOMIC. The watchdog ticks from two places -- the
+#      dailynest-watchdog cron every 10 minutes AND the in-process scheduler
+#      every 5 -- so a read-then-write both see "no run yet", both start, and
+#      the one gunicorn worker does two full Gmail-plus-model passes. That is
+#      precisely the load this lab exists to keep away from the send window.
+#   2. A FAILED night must be able to try again. Stamping before the run and
+#      never clearing it means a timeout, a worker kill or an exception all
+#      count as "ran": no artifact, no email, and no second attempt until
+#      tomorrow.
+#   3. But not forever. An attempt that fails the same way every ten minutes
+#      until 08:00 is a model bill, not a retry.
+#
+# One mechanism answers all three: N attempt slots per day, each claimed with
+# O_CREAT|O_EXCL (the same idiom as letter_ledger_engine.claim_day), plus a
+# terminal `.done` marker written only after a run actually completes.
+MAX_ATTEMPTS_PER_NIGHT = 2
+
+
+def _today_utc():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d')
+
+
+def _done_path(today):
+    return os.path.join(_bench_dir(), f'{today}.done')
+
+
+def _attempt_path(today, n):
+    return os.path.join(_bench_dir(), f'{today}.attempt{n}')
 
 
 def already_ran_today(today=None):
-    today = today or datetime.now(timezone.utc).strftime('%Y-%m-%d')
-    try:
-        with open(_stamp_path()) as fh:
-            return fh.read().strip() == today
-    except Exception:
-        return False
+    """True once a run has COMPLETED today. An in-flight or failed attempt is
+    not a completed run."""
+    return os.path.exists(_done_path(today or _today_utc()))
 
 
-def stamp_ran_today(today=None):
-    today = today or datetime.now(timezone.utc).strftime('%Y-%m-%d')
+def claim_attempt(today=None, max_attempts=MAX_ATTEMPTS_PER_NIGHT):
+    """Claim one attempt slot for tonight, atomically.
+
+    Returns the attempt number, or None when the night is finished or every
+    slot is spoken for. Fails CLOSED: if the disk cannot be read or written
+    we decline to run, because a lab that cannot claim cannot promise it is
+    not running twice.
+    """
+    today = today or _today_utc()
     try:
-        with open(_stamp_path(), 'w') as fh:
-            fh.write(today)
+        if already_ran_today(today):
+            return None
+        for n in range(1, max_attempts + 1):
+            try:
+                fd = os.open(_attempt_path(today, n),
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                continue
+            with os.fdopen(fd, 'w') as fh:
+                fh.write(datetime.now(timezone.utc).isoformat())
+            return n
+        return None
     except Exception as e:
-        print(f'[shadow-bench] could not stamp run (non-fatal): {e}')
+        print(f'[shadow-bench] could not claim a run slot, '
+              f'so not starting (non-fatal): {e}')
+        return None
+
+
+def mark_done(today=None):
+    """Write the terminal marker. Only a completed run may call this."""
+    today = today or _today_utc()
+    try:
+        with open(_done_path(today), 'w') as fh:
+            fh.write(datetime.now(timezone.utc).isoformat())
+    except Exception as e:
+        print(f'[shadow-bench] could not mark the night done '
+              f'(non-fatal): {e}')
+
+
+def spawn_bench(db, days=DEFAULT_DAYS, accounts=None, notify=True,
+                attempt=None, today=None):
+    """Run tonight's bench on a background daemon thread.
+
+    NEVER inline on the caller's thread. The watchdog sweep runs on the one
+    gunicorn worker and `cron_watchdog` times out at 60 seconds, while a
+    bench night is a Gmail fetch plus two model calls per family -- minutes.
+    Holding the worker for that, or having it killed mid-run, is the
+    2026-08-26 outage this lab was built to avoid reproducing.
+    """
+    import threading
+    today = today or _today_utc()
+
+    def _go():
+        try:
+            run_bench(db, days=days, accounts=accounts, notify=notify)
+            mark_done(today)
+        except Exception as e:
+            # The attempt slot stays claimed, so this failure costs one of
+            # tonight's two tries and the next tick may use the other.
+            print(f'[shadow-bench] attempt {attempt} failed (non-fatal): {e}')
+
+    threading.Thread(target=_go, daemon=True,
+                     name=f'shadow-bench-{today}').start()
 
 
 def daily_tick(db, now_utc=None):
@@ -620,7 +702,8 @@ def daily_tick(db, now_utc=None):
 
     Refuses outside the quiet window, because this spends model calls and a
     Gmail fetch on the one gunicorn worker -- the shape of job that took the
-    site down during the 7am wave on 2026-08-26.
+    site down during the 7am wave on 2026-08-26. Never blocks the sweep: the
+    run itself goes to a background thread.
     """
     if not bench_enabled():
         return 'off'
@@ -631,12 +714,11 @@ def daily_tick(db, now_utc=None):
             return f'outside the quiet window: {why}'
     except Exception as e:
         return f'could not read the clock, so not starting: {e}'
-    if already_ran_today():
+    today = _today_utc()
+    if already_ran_today(today):
         return 'already ran today'
-    stamp_ran_today()
-    try:
-        run_bench(db)
-        return 'ran'
-    except Exception as e:
-        print(f'[shadow-bench] nightly run failed (non-fatal): {e}')
-        return f'failed: {e}'
+    attempt = claim_attempt(today)
+    if attempt is None:
+        return 'no attempt left tonight'
+    spawn_bench(db, attempt=attempt, today=today)
+    return f'started (attempt {attempt})'
