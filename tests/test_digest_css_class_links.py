@@ -36,7 +36,9 @@ import re
 import shutil
 import sys
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta
+
+import pytz
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
@@ -48,6 +50,14 @@ from database import Database
 # high-volume tests pin 78,000 so they still measure "same rows, fewer
 # bytes" instead of tracking every later Gmail-math change.
 INCIDENT_CLIP_WARN_BYTES = 78_000
+# Mid-morning Tuesday Eastern. The high-volume pair is calendar-sensitive:
+# Friday evening drops today's rows as stale and "this week" shrinks, so
+# the same 39 items that clear 78k at 2pm fall to 73,580 at 11pm and CI
+# goes red. Pinning the clock is the durable fix; retuning event/action
+# days only lasts until the next evening run. pytz.localize, not tzinfo=
+# on the constructor — that path is LMT and off by ~56 minutes.
+_HIGH_VOLUME_NOW = pytz.timezone('America/New_York').localize(
+    datetime(2026, 8, 25, 10, 0, 0))
 from digest_sender import (
     DigestSender, _dn_link_css_rules, _dn_style_attr, _DN_LINK_CLASSES,
     _DN_LINK_STYLES,
@@ -293,8 +303,11 @@ def _high_volume_parsed(s, n_event_days=11, n_action_days=5):
     so only ACTION days move the number materially; and one more action
     day puts the ON render at 78,549, over the line, which breaks the
     other half of the pair. (9, 6) is the only size where OFF clips
-    (79,560) and ON clears (73,212). If this drifts again, re-measure both
-    renders across a grid before changing a knob -- do not just add days."""
+    (79,560) and ON clears (73,212). If the *shape* of the render drifts,
+    re-measure both sides across a grid before changing a knob -- do not
+    just add days. If CI goes red at night or on a weekend with the same
+    knobs, the clock moved: keep (11, 5) and check _HIGH_VOLUME_NOW."""
+    s._v2_local_now_cache = _HIGH_VOLUME_NOW
     today = s._v2_now_local()
     events, idx = [], 0
     for day in range(n_event_days):
