@@ -7605,7 +7605,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     user_id, parsed, children, emails, today_iso,
                     client, model, user=user, injected=emails_injected,
                     school_retry_emails=school_retry_emails,
-                    school_retry_may1_emails=school_retry_may1_emails)
+                    school_retry_may1_emails=school_retry_may1_emails,
+                    one_brain=one_brain)
                 parsed = recover_published_school_days(
                     parsed, children, today_iso)
 
@@ -8897,7 +8898,7 @@ def _merge_school_lookback(parsed, extra_parsed):
 def maybe_school_item_lookback(
         user_id, parsed, children, emails, today_iso, client, model,
         user=None, injected=False, school_retry_emails=None,
-        school_retry_may1_emails=None):
+        school_retry_may1_emails=None, one_brain=None):
     """If they listed a school and this letter has no school item, look
     back again — Sept 1 first, then May 1 if still nothing.
 
@@ -8936,7 +8937,8 @@ def maybe_school_item_lookback(
         extra_parsed = _brief_gathered(
             user, children, extra, today_iso, client, model, user_id,
             remember_block=_LOOKBACK_REMEMBER,
-            caller='oneshot_digest.school_%s' % until)
+            caller='oneshot_digest.school_%s' % until,
+            one_brain=one_brain)
         current = _merge_school_lookback(current, extra_parsed)
         current['_email_count'] = int(current.get('_email_count') or 0) + len(extra)
         current['_school_lookback'] = until

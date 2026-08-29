@@ -15,7 +15,7 @@ DailyNest must cover all important kid-related information: school, childcare, a
 
 The nightly policy gate in PR #227 measures deletion policies. It is not the customer architecture. PR #227 merged while this work was under review, so this branch is rebased on top of it without modifying, replacing, or duplicating the gate.
 
-Strict-shadow calls from that policy gate explicitly use the existing writer and renderer contract even if the customer architecture flag is on for the same founder account. This prevents the customer renderer from ignoring the lab's synthetic hide marks and corrupting its comparison. The separation lives in the architecture entry point, not in the gate's code or rules.
+Strict-shadow calls from that policy gate explicitly use the existing writer and renderer contract even if the customer architecture flag is on for the same founder account. The isolation value is carried through daily, chunked May-1, and school-lookback writing paths. This prevents the customer renderer from ignoring the lab's synthetic hide marks and corrupting its comparison. The separation lives in the architecture entry point, not in the gate's code or rules.
 
 ## Architecture
 
@@ -53,6 +53,8 @@ The renderer receives the writer's rows after deterministic validation and prese
 
 Post-render model review, HTML duplicate autofix, the four-set assembly contract, learned hide policy, and size trimming do not act on this path. The existing audit manifest and read-only quality checks remain observational.
 
+Parent-owned dismissal or hide state is the sole post-writer exclusion and applies identically to the HTML body, plain-text body, and subject. If the dedicated renderer crashes, the send fails rather than silently routing the same rows through the legacy renderer and its old policy stack.
+
 ### Rollout boundary
 
 The behavior is off by default and limited to Alix's founder account. The allowlist can only be narrowed by configuration. Turning the flag off restores the existing prompt, normalization, mutation, and rendering path without payload drift.
@@ -79,3 +81,5 @@ Passing tests and an open pull request prove code behavior only. They do not pro
 12. Deterministic safety checks may report findings but cannot hold a one-brain letter.
 13. The architecture diff does not alter the merged policy gate from PR #227.
 14. Turning on both default-off experiments cannot make the policy gate render a one-brain letter or report contradictory row counts.
+15. Parent-owned hidden rows cannot survive in the subject after leaving both bodies.
+16. A one-brain renderer error cannot silently fall back to the legacy renderer.

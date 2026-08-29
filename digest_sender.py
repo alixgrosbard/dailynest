@@ -4976,6 +4976,14 @@ class DigestSender:
             print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
         return True
 
+    @staticmethod
+    def _one_brain_row_is_visible(item) -> bool:
+        """Parent-owned hides apply consistently to every letter surface."""
+        if not isinstance(item, dict) or item.get('dismissed_at'):
+            return False
+        if item.get('hidden_at') and not item.get('user_unhidden_at'):
+            return False
+        return True
 
     def _generate_subject(self, parsed_data: Dict) -> str:
         if (parsed_data or {}).get('_one_brain_two_layer'):
@@ -4983,7 +4991,7 @@ class DigestSender:
             for kind, key in (('event', 'events'),
                               ('action', 'action_items')):
                 for item in parsed_data.get(key) or []:
-                    if not isinstance(item, dict):
+                    if not self._one_brain_row_is_visible(item):
                         continue
                     if item.get('_editorial_layer') != 'must_know':
                         continue
@@ -5092,6 +5100,10 @@ class DigestSender:
             try:
                 return self._generate_html_v2(parsed_data, email_count)
             except Exception as e:
+                if (parsed_data or {}).get('_one_brain_two_layer'):
+                    print(f'[one-brain] HTML render failed; refusing legacy '
+                          f'fallback: {e}')
+                    raise
                 import traceback
                 print(f"[digest v2] HTML render error, falling back to v1: {e}")
                 traceback.print_exc()
@@ -5703,11 +5715,7 @@ class DigestSender:
         buckets = {'must_know': [], 'worth_knowing': []}
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             for item in parsed_data.get(key) or []:
-                if not isinstance(item, dict):
-                    continue
-                if item.get('dismissed_at'):
-                    continue
-                if item.get('hidden_at') and not item.get('user_unhidden_at'):
+                if not self._one_brain_row_is_visible(item):
                     continue
                 layer = str(item.get('_editorial_layer') or '').strip().lower()
                 if layer not in buckets:
@@ -24087,13 +24095,9 @@ class DigestSender:
         worth_actions, worth_events = [], []
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             for item in parsed_data.get(key) or []:
-                if not isinstance(item, dict):
-                    continue
                 # Parent-owned deletion remains authoritative. Checker and
                 # learned-policy metadata does not.
-                if item.get('dismissed_at'):
-                    continue
-                if item.get('hidden_at') and not item.get('user_unhidden_at'):
+                if not self._one_brain_row_is_visible(item):
                     continue
                 layer = str(item.get('_editorial_layer') or '').strip().lower()
                 target = ('must' if layer == 'must_know' else 'worth')

@@ -151,6 +151,29 @@ def test_policy_gate_isolation_reaches_chunked_first_letter(monkeypatch):
     assert parsed.get('_one_brain_two_layer') is not True
 
 
+def test_policy_gate_isolation_reaches_school_lookback(monkeypatch):
+    """Catches the school retry recomputing the founder flag on its own."""
+    captured = []
+    monkeypatch.setattr(
+        oneshot_digest, 'children_have_listed_school', lambda _kids: True)
+    monkeypatch.setattr(
+        oneshot_digest, 'letter_has_school_item', lambda *_args: False)
+    monkeypatch.setattr(
+        oneshot_digest, 'gather_school_lookback_emails',
+        lambda *_args, **_kwargs: EMAILS)
+
+    def fake_brief(*_args, **kwargs):
+        captured.append(kwargs.get('one_brain'))
+        return {'events': [], 'action_items': []}
+
+    monkeypatch.setattr(oneshot_digest, '_brief_gathered', fake_brief)
+    oneshot_digest.maybe_school_item_lookback(
+        'u1', {'events': [], 'action_items': []}, CHILDREN, [],
+        '2026-08-29', MagicMock(), 'claude-sonnet-4-6',
+        user={'email': FOUNDER}, one_brain=False)
+    assert captured == [False, False]
+
+
 def test_one_brain_normalization_preserves_writer_layers():
     """Catches a downstream component reclassifying the writer's rows."""
     parsed = oneshot_digest._normalize_parsed({
@@ -740,6 +763,36 @@ def test_one_brain_subject_leads_from_writer_must_know_layer():
     subject = _one_brain_sender()._generate_subject(parsed)
     assert 'Writer-selected essential' in subject
     assert 'Sooner but long-tail' not in subject
+
+
+def test_one_brain_subject_uses_the_same_visible_rows_as_body():
+    """Catches a parent-hidden row surviving only in the subject line."""
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Hidden essential', 'date': '2026-09-01',
+            '_editorial_layer': 'must_know', 'hidden_at': '2026-08-29',
+        }, {
+            'title': 'Visible essential', 'date': '2026-09-02',
+            '_editorial_layer': 'must_know',
+        }],
+        'action_items': [],
+    }
+    subject = _one_brain_sender()._generate_subject(parsed)
+    assert 'Visible essential' in subject
+    assert 'Hidden essential' not in subject
+
+
+def test_one_brain_render_error_never_falls_back_to_legacy(monkeypatch):
+    """Catches a one-brain crash silently sending through old policy."""
+    sender = _one_brain_sender()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError('one-brain renderer failed')
+
+    monkeypatch.setattr(sender, '_generate_html_v2', broken)
+    with pytest.raises(RuntimeError, match='one-brain renderer failed'):
+        sender._generate_html({'_one_brain_two_layer': True}, 1)
 
 
 def test_flag_off_keeps_existing_html_text_and_subject(monkeypatch):
