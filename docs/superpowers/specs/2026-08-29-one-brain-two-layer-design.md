@@ -1,0 +1,74 @@
+# One Brain, Two Layers Design
+
+Date: 2026-08-29
+Status: Approved for implementation by Alix's instruction to build the architecture
+
+## Problem
+
+Digest 2.0 already has an evidence ledger, a single writer, and a capable renderer. The failure is downstream ownership. After the writer approves kid information, later model readers, semantic filters, caps, recovery passes, deduplicators, and renderer bucketing can reinterpret, hide, relabel, reroute, fold, omit, or re-inject rows. Brevity is achieved partly by deletion, so families can lose important information without a clear owner.
+
+DailyNest must cover all important kid-related information: school, childcare, after-school programs, sports and leagues, ballet, music, tutoring, clubs, camps, medical and other appointments, parties and social events, deadlines, forms, payments, schedule, location, and cancellation changes, plus required gear and supplies.
+
+## Verified active path
+
+`main.py` selects Digest 2.0 with `oneshot_digest.user_on_live_path` and calls `_run_oneshot_live_digest`. `oneshot_digest.py` writes and then mutates the letter. `digest_sender.py` performs further bucketing, folding, filtering, routing, reinjection, and size reduction before rendering. Legacy parsing and promotion are bypassed for established 2.0 users and are not part of this change.
+
+The nightly policy gate in draft PR #227 measures deletion policies. It is not the customer architecture and will not be modified, closed, replaced, or duplicated here.
+
+## Architecture
+
+### Editorial authority
+
+The Digest 2.0 writer is the only component allowed to decide whether a supported kid-related fact belongs in the briefing and whether it is essential or long-tail context.
+
+Each writer row carries an editorial layer:
+
+* `must_know`: the short briefing of urgent, changed, due, or soon information.
+* `worth_knowing`: every other important kid-related item that deserves a home.
+
+If the writer omits or emits an invalid layer, normalization keeps the row and defaults it to `worth_knowing`. Brevity may change presentation density, never row presence.
+
+### Deterministic validation
+
+The new mode permits only corrections that can be proved from source evidence or exact structure:
+
+* remove an unsupported child name without selecting a replacement child;
+* remove a date that provably conflicts with its weekday;
+* collapse an exact duplicate while keeping one survivor;
+* attach source and tracking metadata without changing editorial meaning.
+
+Semantic judgments such as "junk," "adult-only," "stale," "not relevant," or "probably the same event" remain outside the acting send path. Model checkers may be used for measurement, but do not edit the customer letter in this mode.
+
+Persistence is also non-editorial. It may attach IDs needed for Hide, Done, and calendar affordances, but an older dismissal match, a database dedup result, or a write failure cannot remove a writer-approved row from the current letter.
+
+### Renderer contract
+
+The renderer receives the writer's rows after deterministic validation and presents exactly two content sections. It does not choose a new section, reassign a child, delete a row for length, or bring back a row from another store.
+
+`Must know` uses the full branded row presentation. `Worth knowing` uses a denser visual treatment while preserving the row title, child label when supported, date or time when supported, description, and action or source links. Each approved row renders exactly once.
+
+Post-render model review, HTML duplicate autofix, the four-set assembly contract, learned hide policy, and size trimming do not act on this path. The existing audit manifest and read-only quality checks remain observational.
+
+### Rollout boundary
+
+The behavior is off by default and limited to Alix's founder account. The allowlist can only be narrowed by configuration. Turning the flag off restores the existing prompt, normalization, mutation, and rendering path without payload drift.
+
+This change adds no human review hold, queue, waiting room, or send-path pause.
+
+## Evidence boundaries
+
+Passing tests and an open pull request prove code behavior only. They do not prove a production send changed. Production truth requires a merged and deployed commit, active flag state, send logs, and received HTML. The Production Log therefore remains unchanged until those facts exist.
+
+## Acceptance criteria
+
+1. Flag-off output is unchanged for representative writer and renderer inputs.
+2. Flag-on writer instructions cover the full kid-information scope and require one of two layers.
+3. Unsupported child names are removed and never replaced with a guessed child.
+4. Every non-duplicate writer row appears exactly once under the writer-selected layer.
+5. Semantic post-writer filters, caps, recovery passes, model editors, learned hides, fuzzy folds, and size cutters cannot remove or reclassify rows in the new mode.
+6. Persistence failure and stored dedup or dismissal policy cannot remove a writer-approved row from the current letter.
+7. Provable weekday/date conflicts and exact duplicates are still corrected without deleting a supported time.
+8. A representative 59-row letter keeps all unique rows and remains below Gmail's clipping boundary through denser rendering, not deletion.
+9. Normal sends remain unchanged when the flag is off.
+10. No human hold is introduced.
+11. PR #227 remains untouched.

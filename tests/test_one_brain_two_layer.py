@@ -1,0 +1,675 @@
+"""One editorial brain plus complete two-layer Digest 2.0 contract."""
+
+import copy
+import json
+import os
+import sys
+from datetime import datetime
+from unittest.mock import MagicMock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest
+import digest_autofix
+from digest_sender import DigestSender
+from digest_lint import lint_digest_html
+import web_server
+
+
+FOUNDER = 'alixgrosbard@gmail.com'
+OUTSIDER = 'parent@example.com'
+CHILDREN = [
+    {'name': 'Jack', 'nicknames': ['Jackie'], 'school': 'PS 87',
+     'grade': '1st', 'activities': ['soccer']},
+    {'name': 'Lucie', 'nicknames': [], 'school': 'PS 87',
+     'grade': 'Pre-K', 'activities': ['ballet']},
+]
+EMAILS = [{
+    'sender': 'Coach <coach@example.com>',
+    'subject': 'The whole kid week',
+    'date': 'Fri, 28 Aug 2026 09:00:00 -0400',
+    'body': 'Soccer moved. Bring cleats. The form and payment are due.',
+}]
+
+
+def _prompt(email):
+    return oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': email}, CHILDREN, EMAILS,
+        '2026-08-29')
+
+
+def test_one_brain_flag_is_default_off_and_founder_only(monkeypatch):
+    """Catches an unset or broad rollout exposing an unproved send path."""
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is False
+
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is True
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
+
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', OUTSIDER)
+    assert oneshot_digest.one_brain_two_layer_enabled_for(FOUNDER) is False
+    assert oneshot_digest.one_brain_two_layer_enabled_for(OUTSIDER) is False
+
+
+def test_flag_off_keeps_the_existing_writer_contract(monkeypatch):
+    """Catches accidental prompt drift on normal sends."""
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+    before = _prompt(FOUNDER)
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '0')
+    after = _prompt(FOUNDER)
+    assert after == before
+    assert 'usually under 15 rows' in after
+    assert '"layer"' not in after
+
+
+def test_flag_on_writer_owns_complete_kid_scope_and_layer(monkeypatch):
+    """Catches a prompt that still deletes long-tail kid information."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    prompt = _prompt(FOUNDER)
+    flat = ' '.join(prompt.lower().split())
+
+    assert '"layer": "must_know|worth_knowing"' in prompt
+    assert 'usually under 15 rows' not in prompt
+    assert 'usually 4–5' not in prompt
+    for phrase in (
+        'school', 'childcare', 'after-school', 'sports and leagues',
+        'ballet, music, tutoring, and clubs', 'camps',
+        'medical and other appointments', 'parties and social events',
+        'deadlines, forms, and payments',
+        'schedule, location, or cancellation changes',
+        'required gear and supplies',
+    ):
+        assert phrase in flat
+    assert 'every important kid-related item' in flat
+    assert 'must know' in flat and 'worth knowing' in flat
+    assert 'nanny hiring / caregiver trials' not in flat
+    assert 'caregiver schedules and trials' in flat
+
+
+def test_flag_does_not_change_prompt_for_non_allowlisted_account(monkeypatch):
+    """Catches the feature flag leaking beyond the founder boundary."""
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+    expected = _prompt(OUTSIDER)
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    assert _prompt(OUTSIDER) == expected
+
+
+def test_one_brain_normalization_preserves_writer_layers():
+    """Catches a downstream component reclassifying the writer's rows."""
+    parsed = oneshot_digest._normalize_parsed({
+        'summary': 'A complete letter.',
+        'events': [
+            {'title': 'Soccer moved', 'date': '2026-08-31',
+             'child': 'Jack', 'layer': 'must_know'},
+            {'title': 'Fall music calendar', 'date': None,
+             'child': 'Family', 'layer': 'worth_knowing'},
+        ],
+        'action_items': [
+            {'task': 'Pack cleats', 'deadline': '2026-08-31',
+             'child': 'Jack', 'layer': 'must_know'},
+        ],
+    }, CHILDREN, one_brain=True)
+
+    assert [e['_editorial_layer'] for e in parsed['events']] == [
+        'must_know', 'worth_knowing']
+    assert parsed['action_items'][0]['_editorial_layer'] == 'must_know'
+
+
+def test_one_brain_invalid_or_missing_layer_keeps_row_as_worth_knowing():
+    """Catches malformed layer data causing deletion or top-layer inflation."""
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [
+            {'title': 'Club calendar', 'child': 'Family', 'layer': 'urgent'},
+            {'title': 'Ballet recital details', 'child': 'Lucie'},
+        ],
+        'action_items': [],
+    }, CHILDREN, one_brain=True)
+
+    assert len(parsed['events']) == 2
+    assert [e['_editorial_layer'] for e in parsed['events']] == [
+        'worth_knowing', 'worth_knowing']
+
+
+def test_one_brain_normalization_does_not_truncate_writer_information():
+    """Catches the old title and detail caps deleting approved information."""
+    long_title = 'Music club packing instructions ' + ('very specific ' * 8)
+    long_detail = 'Bring the violin, blue folder, signed form, and fee. ' * 4
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': long_title, 'child': 'Jack', 'layer': 'worth_knowing',
+            'description': long_detail,
+        }],
+        'action_items': [{
+            'task': long_title, 'child': 'Jack', 'layer': 'must_know',
+            'description': long_detail,
+        }],
+    }, CHILDREN, one_brain=True)
+    assert parsed['events'][0]['title'] == long_title.strip()
+    assert parsed['events'][0]['description'] == long_detail.strip()
+    assert parsed['action_items'][0]['task'] == long_title.strip()
+    assert parsed['action_items'][0]['description'] == long_detail.strip()
+
+
+def test_one_brain_validator_removes_unsupported_child_and_never_picks_one():
+    """Catches the old unique-grade relabeler choosing a child post-writer."""
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': 'Pre-K family orientation', 'date': '2026-09-01',
+            'child': 'Spencer', 'layer': 'must_know',
+            'description': 'For Pre-K families.',
+        }],
+        'action_items': [{
+            'task': 'Return the first-grade form', 'child': 'both',
+            'layer': 'must_know', 'description': 'For first grade.',
+        }],
+    }, CHILDREN, one_brain=True)
+
+    assert parsed['events'][0]['child'] == 'Unknown'
+    assert parsed['action_items'][0]['child'] == 'Unknown'
+
+
+def test_one_brain_validator_does_not_choose_between_shared_nicknames():
+    """Catches roster order turning ambiguous evidence into a kid choice."""
+    children = [
+        {'name': 'Alexandra', 'nicknames': ['Alex']},
+        {'name': 'Alexander', 'nicknames': ['Alex']},
+    ]
+    parsed = oneshot_digest._normalize_parsed({
+        'events': [{
+            'title': 'Alex has practice', 'child': 'Alex',
+            'layer': 'must_know',
+        }],
+        'action_items': [],
+    }, children, one_brain=True)
+    assert parsed['events'][0]['child'] == 'Unknown'
+
+
+def test_flag_off_normalization_is_byte_for_byte_unchanged():
+    """Catches the new contract leaking into the current mutation path."""
+    data = {
+        'events': [{'title': 'Pre-K orientation', 'child': '',
+                    'description': 'Pre-K families attend.'}],
+        'action_items': [],
+    }
+    before = oneshot_digest._normalize_parsed(copy.deepcopy(data), CHILDREN)
+    after = oneshot_digest._normalize_parsed(
+        copy.deepcopy(data), CHILDREN, one_brain=False)
+    assert after == before
+    assert '_editorial_layer' not in after['events'][0]
+
+
+def test_one_brain_deterministic_finalizer_keeps_semantic_long_tail():
+    """Catches any legacy 'junk' judgment deleting writer-approved rows."""
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Nanny trial for the new school routine',
+            'date': '2026-09-02', 'child': 'Family',
+            'description': 'A childcare plan the writer approved.',
+            '_editorial_layer': 'worth_knowing',
+        }],
+        'action_items': [{
+            'task': 'Pay the ballet invoice', 'deadline': '2026-09-04',
+            'child': 'Lucie', '_editorial_layer': 'must_know',
+        }],
+    }
+    out = oneshot_digest.finalize_one_brain_letter(
+        copy.deepcopy(parsed), CHILDREN, '2026-08-29')
+    assert [e['title'] for e in out['events']] == [
+        'Nanny trial for the new school routine']
+    assert [a['task'] for a in out['action_items']] == [
+        'Pay the ballet invoice']
+
+
+def test_one_brain_deterministic_finalizer_undates_provable_weekday_conflict():
+    """Catches a provably wrong date surviving the safety validator."""
+    parsed = {
+        'events': [{
+            'title': 'Tuesday soccer practice',
+            'date': '2026-08-31',  # Monday
+            'time': '4:00 PM',
+            'child': 'Jack', '_editorial_layer': 'must_know',
+        }],
+        'action_items': [],
+    }
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, CHILDREN, '2026-08-29')
+    assert out['events'][0]['date'] is None
+    assert out['events'][0]['time'] == '4:00 PM'
+    assert out['events'][0]['title'] == 'Tuesday soccer practice'
+
+
+def test_one_brain_deterministic_finalizer_collapses_only_exact_twins():
+    """Catches both duplicate spam and fuzzy deletion of distinct rows."""
+    exact = {
+        'title': 'Soccer practice', 'date': '2026-09-01',
+        'time': '4:00 PM', 'child': 'Jack', 'description': 'Bring cleats.',
+        '_editorial_layer': 'worth_knowing',
+    }
+    distinct = dict(exact, time='5:00 PM')
+    parsed = {
+        'events': [dict(exact), dict(exact), distinct],
+        'action_items': [],
+    }
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, CHILDREN, '2026-08-29')
+    assert len(out['events']) == 2
+    assert [e['time'] for e in out['events']] == ['4:00 PM', '5:00 PM']
+
+
+def _writer_client(payload):
+    client = MagicMock()
+    block = MagicMock()
+    block.type = 'text'
+    block.text = json.dumps(payload)
+    response = MagicMock()
+    response.content = [block]
+    response.usage.input_tokens = 100
+    response.usage.output_tokens = 50
+    client.messages.create.return_value = response
+    return client
+
+
+def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
+    """Catches recovery, checker, cap, or attribution code editing the letter."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('downstream interpreter ran in one-brain mode')
+
+    for name in (
+        'recover_unfinished_signups', 'recover_rsvp_asks',
+        'recover_standing_class_events', 'recover_published_school_days',
+        'conserve_open_items', 'seed_coming_up_from_store',
+        'apply_congregation_adult', 'apply_other_family_ceremonies',
+        'apply_foreign_org_prefix_strip', '_cap_action_items', 'run_check',
+        'run_pre_send_deep_review', '_fold_visible_duplicates',
+        'attach_clock_from_store', '_apply_oneshot_attribution_fixes',
+        '_promote_blob_titles',
+    ):
+        monkeypatch.setattr(oneshot_digest, name, forbidden)
+    monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: True)
+    monkeypatch.setattr(oneshot_digest, 'claude_check_for', lambda _e: False)
+
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_open_action_items.return_value = [{
+        'task': 'Stored component tries to re-inject this'}]
+    db.get_week_ahead_events.return_value = [{
+        'title': 'Stored component tries to re-inject this'}]
+    payload = {
+        'summary': 'The writer owns this letter.',
+        'events': [{
+            'title': 'School picture day', 'date': '2026-09-01',
+            'child': 'Jack', 'layer': 'must_know',
+        }],
+        'action_items': [{
+            'task': 'Pay ballet tuition', 'deadline': '2026-09-03',
+            'child': 'Lucie', 'layer': 'worth_knowing',
+        }],
+    }
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=_writer_client(payload), emails=EMAILS,
+        persist=False, as_of='2026-08-29', check=True,
+        first_double_check=True)
+
+    assert 'error' not in out
+    assert out['_one_brain_two_layer'] is True
+    assert [e['title'] for e in out['events']] == ['School picture day']
+    assert [a['task'] for a in out['action_items']] == ['Pay ballet tuition']
+    assert out['_check_flags'] == []
+
+
+def test_one_brain_empty_preview_does_not_reinject_stored_school_rows(
+        monkeypatch):
+    """Catches the no-email preview taking a separate recovery back door."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('school recovery ran')
+
+    monkeypatch.setattr(
+        oneshot_digest, 'recover_published_school_days', forbidden)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    out = oneshot_digest.run_oneshot(db, 'u1', emails=[])
+    assert 'error' not in out
+    assert out['_one_brain_two_layer'] is True
+    assert out['events'] == []
+
+
+def test_one_brain_persistence_never_removes_writer_rows(monkeypatch):
+    """Catches store dedup, old dismissals, or write errors editing the letter."""
+    db = MagicMock()
+    db.add_action_item.side_effect = RuntimeError('store unavailable')
+    db.add_pending_event.return_value = 'event-existing'
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('stored policy tried to suppress a writer row')
+
+    db.is_action_done.side_effect = forbidden
+    db.is_action_dismissed.side_effect = forbidden
+    db.is_event_dismissed.side_effect = forbidden
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Childcare trial', 'date': '2026-09-01',
+            'child': 'Family', '_editorial_layer': 'must_know',
+        }],
+        'action_items': [{
+            'task': 'Bring the medical form', 'deadline': '2026-09-02',
+            'child': 'Jack', '_editorial_layer': 'worth_knowing',
+        }],
+    }
+
+    out = oneshot_digest.persist_one_brain_letter(
+        db, 'u1', copy.deepcopy(parsed), 'https://dailynest.io')
+
+    assert [e['title'] for e in out['events']] == ['Childcare trial']
+    assert out['events'][0]['event_id'] == 'event-existing'
+    assert [a['task'] for a in out['action_items']] == [
+        'Bring the medical form']
+    assert '_action_id' not in out['action_items'][0]
+
+
+def _one_brain_sender():
+    sender = DigestSender(
+        gmail_client=None, base_url='https://dailynest.io',
+        database=None, user_id=None)
+    sender._use_v2_layout = True
+    sender._oneshot_read_only = True
+    sender._render_variant = 'new'
+    sender._force_layout_refresh = True
+    sender._cached_user_email = FOUNDER
+    return sender
+
+
+def test_one_brain_renderer_uses_writer_layers_and_renders_each_row_once():
+    """Catches renderer bucketing, rerouting, or duplicating approved rows."""
+    parsed = {
+        '_one_brain_two_layer': True,
+        'summary': 'One short briefing and a complete long tail.',
+        'events': [{
+            'title': 'Picture day tomorrow', 'date': '2026-09-01',
+            'time': '9:00 AM', 'child': 'Jack',
+            'location': 'PS 87 auditorium',
+            'description': 'Wear the blue shirt.',
+            '_editorial_layer': 'must_know',
+        }, {
+            'title': 'Fall soccer calendar', 'date': '2026-09-20',
+            'child': 'Jack', 'description': 'League dates through October.',
+            '_editorial_layer': 'worth_knowing',
+        }],
+        'action_items': [{
+            'task': 'Pay ballet tuition', 'deadline': '2026-09-03',
+            'child': 'Lucie', 'description': 'The invoice is in the email.',
+            '_editorial_layer': 'must_know',
+        }, {
+            'task': 'Save the pediatrician paperwork', 'deadline': None,
+            'child': 'Lucie', 'description': 'Bring it to the appointment.',
+            '_editorial_layer': 'worth_knowing',
+        }],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+    }
+
+    html = _one_brain_sender()._generate_html_v2(parsed, 4)
+    must_at = html.index('Must know')
+    worth_at = html.index('Worth knowing')
+    assert must_at < html.index('Picture day tomorrow') < worth_at
+    assert must_at < html.index('Pay ballet tuition') < worth_at
+    assert worth_at < html.index('Fall soccer calendar')
+    assert worth_at < html.index('Save the pediatrician paperwork')
+    for text in (
+        'Picture day tomorrow', 'Pay ballet tuition', 'Fall soccer calendar',
+        'Save the pediatrician paperwork', 'Wear the blue shirt.',
+        'PS 87 auditorium',
+        'League dates through October.', 'The invoice is in the email.',
+        'Bring it to the appointment.',
+    ):
+        assert html.count(text) == 1
+
+
+def test_one_brain_letter_keeps_recipient_personalization():
+    """Catches the new shell addressing a co-parent as the account holder."""
+    sender = _one_brain_sender()
+    sender._recipient_first_name_override = 'Aaron'
+    sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'summary': 'Hi Alix! Soccer moved to the east field.',
+        'events': [{
+            'title': 'Soccer moved', 'date': '2026-09-01',
+            '_editorial_layer': 'must_know',
+        }],
+        'action_items': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+    assert 'Good morning, Aaron' in html
+    assert 'Hi Alix' not in html
+    assert 'Soccer moved to the east field.' in html
+
+
+def test_one_brain_renderer_bypasses_legacy_interpreters(monkeypatch):
+    """Catches a future caller feeding one-brain rows back through old policy."""
+    sender = _one_brain_sender()
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('legacy renderer interpreter ran')
+
+    for name in (
+        '_v2_bucket_items', '_v2_hide_authority_screen',
+        '_lup_filter_for_render', '_v2_render_sanity_filter',
+        '_v2_event_render_sanity_filter',
+        '_v2_oneshot_leftover_fit_if_needed',
+        '_v2_oneshot_whale_cut_to_30',
+    ):
+        monkeypatch.setattr(sender, name, forbidden)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'summary': 'The writer decided.',
+        'events': [{
+            'title': 'A row old policy dislikes', 'date': '2026-09-02',
+            'child': 'Family', '_editorial_layer': 'worth_knowing',
+        }],
+        'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+    }
+    html = sender._generate_html_v2(parsed, 1)
+    assert 'A row old policy dislikes' in html
+
+
+def test_one_brain_renderer_keeps_render_manifest_conservation(monkeypatch):
+    """Catches the new pure renderer becoming invisible to row auditing."""
+    sender = _one_brain_sender()
+    monkeypatch.setattr(sender, '_manifest_write_allowed', lambda: True)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Soccer moved', 'date': '2026-09-02',
+            'child': 'Jack', '_editorial_layer': 'must_know',
+        }],
+        'action_items': [{
+            'task': 'Bring ballet shoes', 'deadline': '2026-09-03',
+            'child': 'Lucie', '_editorial_layer': 'worth_knowing',
+        }],
+    }
+
+    html = sender._generate_html_v2(parsed, 2)
+    manifest = sender._build_render_manifest(html)
+
+    assert manifest['conservation_ok'] is True
+    assert manifest['manifest_row_count'] == 2
+    assert manifest['html_row_count'] == 2
+    assert {row['kind'] for row in manifest['rows']} == {'event', 'action'}
+
+
+def test_one_brain_skips_post_render_contract_subtraction(monkeypatch):
+    """Catches a later contract deleting a writer-approved rendered row."""
+    sender = _one_brain_sender()
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('assembly contract ran in one-brain mode')
+
+    monkeypatch.setattr(sender, '_assembly_contract_check', forbidden)
+    parsed = {'_one_brain_two_layer': True}
+    assert sender._post_render_contract_check(
+        '<div>writer row</div>', 'Writer subject', 'writer text', parsed
+    ) == ('<div>writer row</div>', 'Writer subject')
+
+
+def test_one_brain_skips_post_render_model_and_autofix_policy(monkeypatch):
+    """Catches later surface readers or HTML duplicate policy editing output."""
+    sender = _one_brain_sender()
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('post-writer policy ran in one-brain mode')
+
+    monkeypatch.setattr(sender, '_apply_editor_surface_verdicts', forbidden)
+    monkeypatch.setattr(sender, '_review_subject_headline', forbidden)
+    monkeypatch.setattr(digest_autofix, 'enabled', forbidden)
+    parsed = {'_one_brain_two_layer': True}
+
+    assert sender._post_render_editor_surfaces(
+        'Writer subject', '<div>writer row</div>', parsed
+    ) == ('Writer subject', '<div>writer row</div>')
+    assert sender._post_render_subject_review(
+        'Writer subject', '<div>writer row</div>', parsed
+    ) == 'Writer subject'
+    assert sender._post_render_autofix(
+        '<div>writer row</div>', parsed
+    ) == '<div>writer row</div>'
+
+
+def test_one_brain_text_part_has_the_same_two_complete_layers():
+    """Catches plain-text clients receiving the old reordered architecture."""
+    parsed = {
+        '_one_brain_two_layer': True,
+        'summary': 'One letter in two layers.',
+        'events': [{
+            'title': 'Must event', 'date': '2026-09-01', 'child': 'Jack',
+            'description': 'Must detail.', '_editorial_layer': 'must_know',
+        }, {
+            'title': 'Worth event', 'date': '2026-09-20', 'child': 'Lucie',
+            'description': 'Worth detail.',
+            '_editorial_layer': 'worth_knowing',
+        }],
+        'action_items': [{
+            'task': 'Must action', 'deadline': '2026-09-02', 'child': 'Jack',
+            'description': 'Action detail.', '_editorial_layer': 'must_know',
+        }],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+    }
+    text = _one_brain_sender()._generate_text(parsed, 3)
+    must_at = text.index('MUST KNOW')
+    worth_at = text.index('WORTH KNOWING')
+    assert must_at < text.index('Must event') < worth_at
+    assert must_at < text.index('Must action') < worth_at
+    assert worth_at < text.index('Worth event')
+    for value in ('Must event', 'Must detail.', 'Must action',
+                  'Action detail.', 'Worth event', 'Worth detail.'):
+        assert text.count(value) == 1
+
+
+def test_one_brain_subject_leads_from_writer_must_know_layer():
+    """Catches subject policy selecting a Worth knowing row over the writer."""
+    parsed = {
+        '_one_brain_two_layer': True,
+        'summary': 'The writer decided what leads.',
+        'events': [{
+            'title': 'Writer-selected essential', 'date': '2026-09-20',
+            '_editorial_layer': 'must_know',
+        }, {
+            'title': 'Sooner but long-tail', 'date': '2026-09-01',
+            '_editorial_layer': 'worth_knowing',
+        }],
+        'action_items': [],
+    }
+    subject = _one_brain_sender()._generate_subject(parsed)
+    assert 'Writer-selected essential' in subject
+    assert 'Sooner but long-tail' not in subject
+
+
+def test_flag_off_keeps_existing_html_text_and_subject(monkeypatch):
+    """Catches any payload drift for normal sends when the new flag is off."""
+    parsed = {
+        'summary': 'Existing letter.',
+        'events': [{
+            'title': 'Existing event', 'date': '2026-09-01',
+            'child': 'Jack', 'description': 'Existing detail.',
+        }],
+        'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+    }
+
+    def render(flag_value):
+        if flag_value is None:
+            monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+        else:
+            monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', flag_value)
+        sender = _one_brain_sender()
+        sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
+        return (sender._generate_html_v2(copy.deepcopy(parsed), 1),
+                sender._generate_text(copy.deepcopy(parsed), 1),
+                sender._generate_subject(copy.deepcopy(parsed)))
+
+    assert render(None) == render('0')
+
+
+def test_one_brain_flag_is_visible_in_admin_registry():
+    """Catches an enabled behavior that production cannot report honestly."""
+    names = {name for name, _kind, _chain in web_server._KNOWN_FLAGS}
+    assert 'ONESHOT_ONE_BRAIN_TWO_LAYER' in names
+
+
+def test_one_brain_adds_no_manual_review_hold():
+    """Catches the architecture accidentally re-entering a waiting room."""
+    sender = _one_brain_sender()
+    sender._oneshot_path = True
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{'title': 'A real kid row'}],
+        'action_items': [],
+    }
+    assert sender._oneshot_live_skips_manual_park(parsed) is True
+
+
+def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
+    """Catches brevity being achieved by deletion instead of dense rendering."""
+    events = []
+    for idx in range(59):
+        events.append({
+            'title': f'Kid information row {idx + 1:02d}',
+            'date': f'2026-09-{(idx % 28) + 1:02d}',
+            'time': '4:00 PM',
+            'child': 'Jack' if idx % 2 == 0 else 'Lucie',
+            'description': f'Complete source-backed detail {idx + 1:02d}.',
+            '_editorial_layer': ('must_know' if idx < 4
+                                 else 'worth_knowing'),
+            'gmail_id': f'msg-{idx + 1}',
+        })
+    parsed = {
+        '_one_brain_two_layer': True,
+        'summary': 'Four essentials, plus everything else worth keeping.',
+        'events': events, 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+    }
+
+    html = _one_brain_sender()._generate_html_v2(parsed, 59)
+    for idx in range(59):
+        assert html.count(f'Kid information row {idx + 1:02d}') == 1
+        assert html.count(f'Complete source-backed detail {idx + 1:02d}.') == 1
+    # Stay under DailyNest's own conservative pre-send ceiling, not merely
+    # Gmail's larger clipping boundary.
+    assert len(html.encode('utf-8')) < 61_608
+    assert lint_digest_html(html, {'oneshot': True}) == []
