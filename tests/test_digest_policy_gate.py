@@ -512,6 +512,73 @@ def test_shipped_selector_uses_the_live_kid_week_editor(monkeypatch):
         [finding], {}, [], 'parent@example.com') == sentinel
 
 
+def _selector_findings():
+    return [_finding('event', 0, 'marketing', 'hide', 'Amex charge')]
+
+
+def test_live_selector_model_check_lets_every_finding_act(monkeypatch):
+    """The standing checker (Claude / ChatGPT) is allowed to act. The
+    policy lab's as_shipped row uses this same function, so a fork
+    here would make the nightly comparison lie about what shipped."""
+    import oneshot_digest
+    findings = _selector_findings()
+    monkeypatch.setattr(oneshot_digest, 'claude_check_for', lambda email: True)
+    monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    monkeypatch.setattr(
+        oneshot_digest, 'check_report_only_enabled', lambda: True)
+    assert oneshot_digest.select_live_check_actions(
+        findings, {}, [], 'parent@example.com') == findings
+
+
+def test_live_selector_report_only_acts_on_nothing(monkeypatch):
+    """Look-but-don't-touch must win over the kid-week editor. Otherwise
+    flipping report-only still hides rows."""
+    import oneshot_digest
+    findings = _selector_findings()
+    monkeypatch.setattr(oneshot_digest, 'claude_check_for', lambda email: False)
+    monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    monkeypatch.setattr(
+        oneshot_digest, 'check_report_only_enabled', lambda: True)
+    monkeypatch.setattr(oneshot_digest, 'kid_week_editor_enabled', lambda: True)
+    monkeypatch.setattr(
+        oneshot_digest, 'editor_act_flags',
+        lambda *a, **k: [_finding('event', 0, 'adult', 'hide', 'acted')])
+    assert oneshot_digest.select_live_check_actions(
+        findings, {}, [], 'parent@example.com') == []
+
+
+def test_live_selector_with_every_acting_flag_off_changes_nothing(monkeypatch):
+    """Grok writing, editor killed, safe-act off: findings are recorded
+    elsewhere and must not enter _check_flags."""
+    import oneshot_digest
+    monkeypatch.setattr(oneshot_digest, 'claude_check_for', lambda email: False)
+    monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    monkeypatch.setattr(
+        oneshot_digest, 'check_report_only_enabled', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'kid_week_editor_enabled', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'check_safe_act_enabled', lambda: False)
+    assert oneshot_digest.select_live_check_actions(
+        _selector_findings(), {}, [], 'parent@example.com') == []
+    assert oneshot_digest.select_live_check_actions(
+        None, {}, [], 'parent@example.com') == []
+
+
+def test_live_selector_safe_act_runs_only_when_the_editor_is_off(monkeypatch):
+    import oneshot_digest
+    findings = _selector_findings()
+    safe = [{**findings[0], 'reason': 'safe-act'}]
+    monkeypatch.setattr(oneshot_digest, 'claude_check_for', lambda email: False)
+    monkeypatch.setattr(oneshot_digest, 'model_check_enabled', lambda: False)
+    monkeypatch.setattr(
+        oneshot_digest, 'check_report_only_enabled', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'kid_week_editor_enabled', lambda: False)
+    monkeypatch.setattr(oneshot_digest, 'check_safe_act_enabled', lambda: True)
+    monkeypatch.setattr(
+        oneshot_digest, 'grok_safe_flags', lambda flags: safe)
+    assert oneshot_digest.select_live_check_actions(
+        findings, {}, [], 'parent@example.com') == safe
+
+
 def test_batch_keeps_running_when_one_family_is_inconclusive(monkeypatch):
     seen = []
 
@@ -748,6 +815,76 @@ def test_admin_gate_reads_history_and_can_run_named_family(monkeypatch):
     assert response.get_json()['report'] == report
 
 
+def test_admin_run_must_be_a_post_inside_the_quiet_window(monkeypatch):
+    """A GET must not spend a Gmail fetch or a model call, and a click
+    during the 7am wave must not take the site down the way that shape
+    of job did on 2026-08-26."""
+    monkeypatch.setenv('ADMIN_KEY', 'secret')
+    monkeypatch.setenv('SCHEDULER_DISABLED', '1')
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ACCOUNTS', 'parent@example.com')
+    import web_server
+    client = web_server.app.test_client()
+    monkeypatch.setattr(
+        'oneshot_qa.live_roster_emails',
+        lambda db: ['parent@example.com'])
+
+    assert client.get(
+        '/admin/digest-policy-gate?key=secret&run=1').status_code == 405
+
+    monkeypatch.setattr(
+        'digest_qa.quiet_window_state', lambda now: (False, 'send window'))
+    busy = client.post('/admin/digest-policy-gate?key=secret&run=1')
+    assert busy.status_code == 409
+    assert busy.get_json()['error'] == 'send window'
+
+
+def test_admin_run_refuses_a_family_off_the_live_roster(monkeypatch):
+    """The env list may only narrow. A typed address that is not on
+    both the named list and the live 2.0 roster must not fetch."""
+    monkeypatch.setenv('ADMIN_KEY', 'secret')
+    monkeypatch.setenv('SCHEDULER_DISABLED', '1')
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ACCOUNTS', 'parent@example.com')
+    import web_server
+    client = web_server.app.test_client()
+    monkeypatch.setattr(
+        'oneshot_qa.live_roster_emails',
+        lambda db: ['parent@example.com'])
+    monkeypatch.setattr(
+        'digest_qa.quiet_window_state', lambda now: (True, 'quiet'))
+    ran = []
+    monkeypatch.setattr(
+        gate, 'run_batch',
+        lambda db, **kwargs: ran.append(kwargs) or {'results': []})
+
+    response = client.post(
+        '/admin/digest-policy-gate?key=secret&run=1&email=stranger@example.com')
+    assert response.status_code == 400
+    assert 'outside' in response.get_json()['error']
+    assert ran == []
+
+
+def test_empty_accounts_list_runs_nobody(tmp_path, monkeypatch):
+    """Unset DIGEST_POLICY_GATE_ACCOUNTS is not 'the whole roster'.
+    Empty narrows to nobody, so a forgotten env cannot spend a model
+    call on every 2.0 family during the quiet window."""
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ENABLED', '1')
+    monkeypatch.delenv('DIGEST_POLICY_GATE_ACCOUNTS', raising=False)
+    monkeypatch.setattr(
+        'digest_qa.quiet_window_state', lambda now: (True, 'quiet'))
+    calls = []
+    monkeypatch.setattr(
+        gate, 'run_batch',
+        lambda db, **kwargs: calls.append(kwargs) or {})
+
+    out = gate.daily_tick(
+        object(), now_utc=__import__('datetime').datetime(2026, 8, 29, 3),
+        root=tmp_path, roster=['allowed@example.com', 'other@example.com'],
+        spawn=lambda target: target())
+
+    assert out['skipped'] == 'empty scoped roster'
+    assert calls == []
+
+
 # ---------------------------------------------------------------------------
 # Review findings on PR #227 (2026-08-29). Each of these is a probe that
 # failed against 988c2af.
@@ -781,6 +918,17 @@ def test_stale_needs_a_past_date_not_the_models_word():
         assert _protected(title, 'stale', 'hide', row_date='2026-09-08')
         assert _protected(title, 'stale', 'hide', row_date='')
         assert not _protected(title, 'stale', 'hide', row_date='2026-08-01')
+
+
+def test_dismissed_returning_needs_a_past_date_too():
+    """Same hole, other label. The model's word that she already
+    dismissed it is not independent proof the row is in the past."""
+    assert _protected(
+        'Fall Fun Run', 'dismissed_returning', 'hide', row_date='2026-09-08')
+    assert _protected(
+        'Fall Fun Run', 'dismissed_returning', 'hide', row_date='')
+    assert not _protected(
+        'Fall Fun Run', 'dismissed_returning', 'hide', row_date='2026-08-01')
 
 
 def test_a_row_with_no_date_is_never_provably_stale():
