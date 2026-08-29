@@ -20,6 +20,7 @@ names nothing, so that check cannot see it.
 
 Real SQLite Database, real render, assertions on the shipped preview span.
 """
+import datetime
 import os
 import re
 import shutil
@@ -127,10 +128,15 @@ def test_an_undated_todo_alone_is_enough_to_kill_the_quiet_claim(sender):
 
 
 def test_coming_up_event_does_not_preview_quiet(sender):
+    # Inside the usual Coming Up window (not months out, which the
+    # letter would drop). Same class as Heather: work later this week,
+    # none of it due today.
+    soon = (sender._v2_now_local() + datetime.timedelta(days=8)
+            ).strftime('%Y-%m-%d')
     html = sender._generate_html_v2(
         _parsed(events=[{
             'title': 'Field Day',
-            'date': '2026-12-20',
+            'date': soon,
             'child': 'Sam',
             'gmail_id': 'fd-1',
             'event_id': 'e1',
