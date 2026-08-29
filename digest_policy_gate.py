@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 from datetime import date, datetime
+import hashlib
 import json
 import os
 import re
@@ -300,6 +301,8 @@ def run_batch(db, emails=None, day=None, days=2, limit=None, root=None):
     results = [run_for_email(db, email, day=day_value, days=days)
                for email in chosen]
     summary = summarize_night(day_value, results)
+    fingerprint = experiment_fingerprint(chosen)
+    summary['fingerprint'] = fingerprint
     processed = [result.get('email') or '' for result in results]
     if processed != chosen:
         summary['conclusive'] = False
@@ -310,6 +313,7 @@ def run_batch(db, emails=None, day=None, days=2, limit=None, root=None):
         if value.get('day') != day_value]
     return {
         'day': day_value,
+        'fingerprint': fingerprint,
         'expected_emails': chosen,
         'processed_emails': processed,
         'results': results,
@@ -433,6 +437,14 @@ def decide_winner(nights, required_nights=3):
                 or not night.get('night_winner')):
             return {'winner': None, 'status': 'night_not_eligible',
                     'blocking_night': day_value}
+    fingerprints = [night.get('fingerprint') for night in chosen]
+    if any(fingerprints) and (not all(fingerprints)
+                              or len(set(fingerprints)) != 1):
+        return {
+            'winner': None,
+            'status': 'experiment_changed',
+            'nights': days,
+        }
     leaders = [n['night_winner'] for n in chosen]
     if len(set(leaders)) != 1:
         return {'winner': None, 'status': 'different_leaders',
@@ -457,6 +469,37 @@ def decision_inputs(reports):
                 'night_winner': None,
             })
     return out
+
+
+def experiment_fingerprint(emails):
+    """Hash code, Digest flags, and roster so a changed product resets."""
+    digest = hashlib.sha256()
+    source_root = os.path.dirname(os.path.abspath(__file__))
+    names = sorted(
+        name for name in os.listdir(source_root)
+        if name.endswith('.py') or name == 'config.yaml')
+    for name in names:
+        path = os.path.join(source_root, name)
+        try:
+            with open(path, 'rb') as handle:
+                digest.update(name.encode('utf-8') + b'\0')
+                for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                    digest.update(chunk)
+        except OSError:
+            digest.update(f'{name}:unreadable'.encode('utf-8'))
+    relevant_prefixes = (
+        'ONESHOT_', 'CHECK_', 'DIGEST_EDITOR_', 'DATE_', 'ROUNDUP_',
+        'MISSING_DATES_', 'FIRST_DAY_', 'SCHOOL_', 'ADAPTIVE_COMING_UP_',
+    )
+    for key in sorted(
+            key for key in os.environ
+            if key.startswith(relevant_prefixes)):
+        digest.update(
+            f'env:{key}={os.environ.get(key) or ""}\0'.encode('utf-8'))
+    for email in sorted(str(value or '').strip().lower()
+                        for value in emails or []):
+        digest.update(f'roster:{email}\0'.encode('utf-8'))
+    return digest.hexdigest()[:24]
 
 
 def gate_root(root=None):

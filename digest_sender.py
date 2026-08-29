@@ -17135,7 +17135,8 @@ class DigestSender:
         # still skip leftover to-dos.
         # ============================================================
         try:
-            if self.user_id and self.db:
+            if (self.user_id and self.db
+                    and not getattr(self, '_strict_shadow_render', False)):
                 import sqlite3 as _sq_safety
                 _oneshot = self._is_oneshot_render()
                 existing_event_ids = {
@@ -24575,7 +24576,8 @@ class DigestSender:
             import os as _tsn_os
             _tsn_on = (_tsn_os.environ.get('TODAY_SAFETY_NET', '1').strip().lower()
                        in ('1', 'true', 'yes', 'on'))
-            if _tsn_on:
+            if (_tsn_on
+                    and not getattr(self, '_strict_shadow_render', False)):
                 _tsn_today = self._v2_now_local().strftime('%Y-%m-%d')
                 today_events, today_actions, _tsn_added = self._v2_today_safety_net(
                     _tsn_today, today_events, today_actions,

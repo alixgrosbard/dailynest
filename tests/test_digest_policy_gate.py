@@ -253,6 +253,19 @@ def test_gap_or_different_leader_cannot_win_three_nights():
     assert gate.decide_winner(changed)['status'] == 'different_leaders'
 
 
+def test_code_flag_or_roster_change_resets_the_three_night_streak():
+    nights = [
+        {**_night('2026-08-28'), 'fingerprint': 'version-a'},
+        {**_night('2026-08-29'), 'fingerprint': 'version-b'},
+        {**_night('2026-08-30'), 'fingerprint': 'version-b'},
+    ]
+
+    decision = gate.decide_winner(nights)
+
+    assert decision['winner'] is None
+    assert decision['status'] == 'experiment_changed'
+
+
 def test_inconclusive_or_tied_night_cannot_enter_the_streak():
     tied = [
         _night('2026-08-28'),
@@ -501,6 +514,23 @@ def test_strict_renderer_blocks_every_other_nested_model(monkeypatch):
 
     assert closing
     assert calls == []
+
+
+def test_strict_renderer_does_not_reinject_rows_from_live_customer_store(
+        temp_db):
+    from datetime import datetime
+    import oneshot_digest
+    uid = temp_db.create_user('freeze@example.com', 'g-freeze', 'Parent')
+    day = '2026-08-29'
+    temp_db.add_pending_event(
+        'store-only-event', 'Store-only school event', day,
+        user_id=uid, child_name='Jack')
+
+    html, _text, _subject = oneshot_digest.render_oneshot_html(
+        temp_db, uid, {'events': [], 'action_items': []},
+        now=datetime.fromisoformat(day + 'T07:00:00'), strict_shadow=True)
+
+    assert 'Store-only school event' not in html
 
 
 def test_save_night_keeps_policy_html_as_separate_artifacts(tmp_path):
