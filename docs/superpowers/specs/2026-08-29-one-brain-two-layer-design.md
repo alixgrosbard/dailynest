@@ -65,6 +65,8 @@ The behavior is off by default and limited to Alix's founder account. The allowl
 
 The older prompt-variant experiment does not run when the one-brain flag is active. Otherwise `slim` can rebuild the prompt without the layer schema and silently turn the whole letter into Worth knowing. Flag-off prompt-variant behavior remains unchanged.
 
+The first-letter school retry remains available when a family listed a school but the May 1 gather found no school item. Its extra writer output is merged through the same one-brain exact-identity finalizer, so the retry can recover missing school information without restoring fuzzy post-writer deletion.
+
 This change adds no human review hold, queue, waiting room, or send-path pause. Existing deterministic safety checks still run and log findings, but the one-brain contract is explicitly send-only even if the rollout later expands beyond the founder exemption.
 
 ## Evidence boundaries
@@ -94,3 +96,4 @@ The separate policy gate owns model-policy comparison. The architecture does not
 17. A one-brain new-user dual-trial error cannot fall through to the 1.0 pipeline.
 18. The older slim prompt experiment cannot replace the one-brain layer contract.
 19. A published school-calendar fact omitted by the writer survives in Worth knowing without a model recovery pass.
+20. The one-brain first letter runs the documented school lookback when needed and preserves non-identical rows from both writer passes.

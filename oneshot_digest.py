@@ -7622,13 +7622,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     client = _oneshot_client(model)
                 except Exception as e:
                     print(f'[oneshot] school-lookback client skipped: {e}')
+            parsed, emails = maybe_school_item_lookback(
+                user_id, parsed, children, emails, today_iso,
+                client, model, user=user, injected=emails_injected,
+                school_retry_emails=school_retry_emails,
+                school_retry_may1_emails=school_retry_may1_emails,
+                one_brain=one_brain)
             if not one_brain:
-                parsed, emails = maybe_school_item_lookback(
-                    user_id, parsed, children, emails, today_iso,
-                    client, model, user=user, injected=emails_injected,
-                    school_retry_emails=school_retry_emails,
-                    school_retry_may1_emails=school_retry_may1_emails,
-                    one_brain=one_brain)
                 parsed = recover_published_school_days(
                     parsed, children, today_iso)
 
@@ -8906,11 +8906,14 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             if chunks else None)
 
 
-def _merge_school_lookback(parsed, extra_parsed):
+def _merge_school_lookback(parsed, extra_parsed, one_brain=False,
+                           children=None, today_iso=None):
     """Union a school-retry chunk onto the first letter. Keep metadata."""
     if not extra_parsed:
         return parsed
-    merged = _union_parsed([parsed, extra_parsed])
+    merged = _union_parsed(
+        [parsed, extra_parsed], one_brain=one_brain,
+        children=children, today_iso=today_iso)
     for k, v in (parsed or {}).items():
         if str(k).startswith('_'):
             merged.setdefault(k, v)
@@ -8961,7 +8964,9 @@ def maybe_school_item_lookback(
             remember_block=_LOOKBACK_REMEMBER,
             caller='oneshot_digest.school_%s' % until,
             one_brain=one_brain)
-        current = _merge_school_lookback(current, extra_parsed)
+        current = _merge_school_lookback(
+            current, extra_parsed, one_brain=bool(one_brain),
+            children=children, today_iso=today_iso)
         current['_email_count'] = int(current.get('_email_count') or 0) + len(extra)
         current['_school_lookback'] = until
         return current, extra

@@ -49,7 +49,8 @@
 5. Persist affordance IDs without allowing store dedup or write failures to remove rows, while honoring a parent's own Done or Dismiss tap only on an exact stored-row match.
 6. Keep cross-day continuity inside the writer by feeding it open to-dos and future stored kid facts, never by post-writer re-injection.
 7. Bind Done, Hide, and calendar controls only when the returned store row exactly matches the writer row.
-8. Run focused and nearby Digest 2.0 tests to green.
+8. Keep the documented first-letter school retry, but merge its writer output through the exact-only one-brain finalizer.
+9. Run focused and nearby Digest 2.0 tests to green.
 
 ### Task 4: Render exactly two complete layers
 
