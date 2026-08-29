@@ -174,10 +174,29 @@ _SCHOOL_GENERIC_RE = re.compile(
 # The anchor. "PS 198" and "P.S. 198" are schools by name with no school
 # word in them -- the Frances case -- as are the common school suffixes.
 _SCHOOL_ANCHOR_RE = re.compile(
-    r'\bschool\b|\bgrade\b|\bteacher\b|\bclassroom\b|\bclass\b'
+    r'\bschool\b|\bgrade\b|\bteacher\b|\bclassroom\b'
     r'|\bpta\b|\bpto\b|\bkindergarten\b|\bpre[- ]?k\b'
     r'|\belementary\b|\bmiddle school\b|\bhigh school\b|\bacademy\b'
     r'|\bp\.?\s?s\.?\s?\d{1,3}\b', re.I)
+
+# Bare `class` was an anchor in the first rewrite and had to go: "swim class
+# registration" is not school (Cursor, PR #226). `classroom` stays, and a
+# class LIST is a strong pattern in its own right.
+#
+# `academy` had the same problem for the same reason -- "soccer academy
+# tuition" -- but it cannot simply be dropped, because plenty of real
+# schools are named one. So instead of narrowing the anchor, the GENERIC
+# tier now carries an activity veto: registration, tuition, sign-ups and
+# picnics belonging to a sport, a studio or a camp are that thing's admin,
+# not school. The veto never touches the STRONG tier, so a school's own
+# picture day or early dismissal is safe however much soccer is in the
+# same email.
+_ACTIVITY_RE = re.compile(
+    r'\bswim\w*|\bsoccer\b|\bbasketball\b|\bbaseball\b|\bsoftball\b'
+    r'|\bhockey\b|\blacrosse\b|\bfootball\b|\btennis\b|\bgolf\b'
+    r'|\bgymnastic\w*|\bdance\b|\bballet\b|\bkarate\b|\btaekwondo\b'
+    r'|\bmartial arts\b|\byoga\b|\bpilates\b|\bcheer\b|\bcamp\b'
+    r'|\bsleepaway\b|\btravel team\b|\bclub team\b|\bstudio\b', re.I)
 
 _ACTION_WORD_RE = re.compile(
     r'\bform\b|\bsign\b|\bsubmit\b|\bdue\b|\bdeadline\b|\brsvp\b|'
@@ -215,6 +234,8 @@ def looks_school_critical(title, description=''):
     if _SCHOOL_STRONG_RE.search(text):
         return True
     if _COMMERCE_RE.search(text):
+        return False
+    if _ACTIVITY_RE.search(text):
         return False
     if _SCHOOL_GENERIC_RE.search(text) and _SCHOOL_ANCHOR_RE.search(text):
         return True

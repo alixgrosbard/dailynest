@@ -135,6 +135,10 @@ def test_tick_refuses_outside_the_quiet_window(monkeypatch):
     'School picture day: order now',
     'Friday bake sale at dismissal',
     'Class list (unsubscribe below)',
+    # ...and the activity veto must never reach the STRONG tier: a school's
+    # own picture day survives however much soccer is in the same email.
+    'Picture day - soccer team photos too',
+    'Early dismissal before the swim meet',
 ])
 def test_real_school_rows_are_protected(text):
     assert shadow_bench.looks_school_critical(text) is True
@@ -157,6 +161,13 @@ def test_real_school_rows_are_protected(text):
     'Leadership conference for parents',
     'Yoga studio half day workshop',
     'Carpool for travel baseball',
+    # Bugbot round 3: bare `class` and `academy` as anchors reopened the
+    # too-wide hole the rewrite was meant to close.
+    'Swim class registration',
+    'Soccer academy tuition',
+    'Sign up for dance class',
+    'Gymnastics studio enrollment',
+    'Cheer squad registration',
 ])
 def test_bulk_mail_is_not_a_school_row(text):
     """An instrument that lies in our favour is worse than no instrument:
