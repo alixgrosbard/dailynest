@@ -71,9 +71,18 @@ our favour is worse than no instrument.**
   `digest_recovery.py` and `letter_ledger_engine.py`. OFF is byte-identical
   by construction, not by flag discipline.
 - Nothing persists to a customer table. Nothing is emailed to a customer.
-- Consent is the hard boundary. `SHADOW_BENCH_ACCOUNTS` may only NARROW the
-  frozenset; an address outside it is refused and named in the run, never
+- The scope is a NAMED list, never "every customer". Founder, 2026-08-29:
+  *"dont just test on my account, you need to run shadow tests on others."*
+  One inbox cannot answer a fleet question — the 2026-08-28 test found the
+  school-day loss on **Frances**, not on the founder, so a founder-only lab
+  would have reported a clean night. `SHADOW_BENCH_ACCOUNTS` may only NARROW
+  the frozenset; an address outside it is refused and named in the run, never
   silently admitted.
+- What makes reading nine inboxes safe is not the size of the list and not
+  that a run happens to be read-only: it is that a run cannot reach a parent.
+  `persist=False`, no customer table written, and the single report email
+  goes to the founder — pinned by test, including one that asserts the only
+  address the lab ever writes to is hers.
 - It refuses to start outside the quiet window, because it spends a model
   call and a Gmail read on the one gunicorn worker — the shape of job that
   took the site down during the 7am wave on 2026-08-26.

@@ -43,11 +43,26 @@ import re
 import time
 from datetime import datetime, timezone
 
-# Consent is the hard boundary, same rule and same frozenset the weekly
-# number runs under. SHADOW_BENCH_ACCOUNTS may only NARROW this; an
-# address outside it is refused and named, never silently admitted.
+# WHO THIS MAY READ. Founder directive 2026-08-29: *"dont just test on my
+# account, you need to run shadow tests on others."* One family's inbox
+# cannot answer a question about the fleet -- the 2026-08-28 five-family
+# test found the school-day loss on FRANCES, not on the founder, and a
+# founder-only lab would have reported a clean night.
+#
+# The scope is the families already on Digest 2.0 (oneshot_digest.LIVE_
+# ALLOWLIST) -- the same nine whose letters this lab reasons about, and the
+# same set Cursor rendered admin previews for on 2026-08-28. It is a NAMED
+# list, never "every customer": the boundary is that somebody chose each
+# address, not that a run happens to be read-only.
+#
+# What keeps this safe is not the size of the list, it is that a run cannot
+# reach a parent: persist=False, no customer table written, one report email
+# and it goes to the founder. Those are pinned by test, not by care.
+#
+# SHADOW_BENCH_ACCOUNTS may only NARROW this; an address outside it is
+# refused and NAMED in the run, never silently admitted.
 try:
-    from weekly_number import CONSENTED_ACCOUNTS as BENCH_ALLOWLIST
+    from oneshot_digest import LIVE_ALLOWLIST as BENCH_ALLOWLIST
 except Exception:      # pragma: no cover - import-time safety only
     BENCH_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
 
@@ -60,7 +75,7 @@ BENCH_DIR = os.environ.get(
 DEFAULT_DAYS = 2
 # A night's run is capped so a bad window cannot turn into an unbounded
 # model bill on the one gunicorn worker.
-MAX_FAMILIES = 6
+MAX_FAMILIES = 9
 
 
 def bench_enabled():
@@ -587,8 +602,12 @@ def _email_founder(payload):
                 'font-size:13px;line-height:1.5;white-space:pre-wrap">'
                 + (body.replace('&', '&amp;').replace('<', '&lt;')
                    .replace('>', '&gt;')) + '</pre>')
-        email_service.sendgrid_send(
-            to_email=to, subject=subject, html_content=html)
+        # email_service.send_email, NOT the sendgrid_send alias: that name
+        # does not exist in this module, and because the whole helper is
+        # fail-open the report would have vanished into the except with the
+        # run looking perfectly healthy in the logs.
+        email_service.send_email(to=to, subject=subject, html_body=html,
+                                 text_body=body)
         print(f'[shadow-bench] report emailed to {to}')
     except Exception as e:
         print(f'[shadow-bench] report email skipped (non-fatal): {e}')
@@ -667,7 +686,11 @@ def claim_attempt(today=None, max_attempts=MAX_ATTEMPTS_PER_NIGHT):
 # the one worker ran two benches at once -- the very load the claim exists to
 # prevent. The counter bounds how many times a night may be ATTEMPTED; the
 # lock bounds how many may be RUNNING, and that is exactly one.
-RUN_LOCK_STALE_SECONDS = 45 * 60
+# Nine families, run strictly one at a time (never a thread fan-out -- one
+# gunicorn worker), is up to ~40 minutes of Gmail and model calls. The stale
+# window has to sit comfortably beyond a real night or a slow run would be
+# declared dead and a second one started on top of it.
+RUN_LOCK_STALE_SECONDS = 120 * 60
 
 
 def _lock_path():

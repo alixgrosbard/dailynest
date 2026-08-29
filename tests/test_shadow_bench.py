@@ -55,11 +55,44 @@ def test_scope_can_only_narrow(monkeypatch):
         'dropped and never silently admitted')
 
 
-def test_scope_default_is_the_consent_list(monkeypatch):
+def test_scope_default_is_the_named_list(monkeypatch):
     monkeypatch.delenv('SHADOW_BENCH_ACCOUNTS', raising=False)
     allowed, refused = shadow_bench.bench_scope()
     assert refused == []
     assert set(allowed) <= set(shadow_bench.BENCH_ALLOWLIST)
+
+
+def test_the_lab_reads_more_than_one_family():
+    """Founder 2026-08-29: 'dont just test on my account'. One inbox cannot
+    answer a fleet question -- the 2026-08-28 test found the school-day loss
+    on Frances, not on the founder, so a founder-only lab would have
+    reported a clean night."""
+    assert len(shadow_bench.BENCH_ALLOWLIST) > 1
+    assert 'alixgrosbard@gmail.com' in shadow_bench.BENCH_ALLOWLIST
+
+
+def test_the_list_is_named_never_every_customer():
+    """Read-only is not the boundary; somebody choosing each address is."""
+    import oneshot_digest
+    assert shadow_bench.BENCH_ALLOWLIST == oneshot_digest.LIVE_ALLOWLIST
+    assert isinstance(shadow_bench.BENCH_ALLOWLIST, frozenset)
+
+
+def test_a_run_never_addresses_a_customer(monkeypatch):
+    """The whole safety argument in one assertion: whoever the lab READS,
+    the only address it ever WRITES to is the founder's."""
+    sent = []
+    import email_service
+    monkeypatch.setattr(email_service, 'send_email',
+                        lambda **kw: sent.append(kw))
+    monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
+    shadow_bench._email_founder({'run_id': 'r1', 'report': 'hello',
+                                 'recommendation': {'winner': 'raw'}})
+    assert len(sent) == 1
+    assert sent[0]['to'] == 'alixgrosbard@gmail.com'
+    for family in shadow_bench.BENCH_ALLOWLIST:
+        if family != 'alixgrosbard@gmail.com':
+            assert sent[0]['to'] != family
 
 
 def test_tick_refuses_outside_the_quiet_window(monkeypatch):
@@ -430,3 +463,11 @@ def test_the_run_thread_releases_the_lock_even_when_it_crashes(
     assert not os.path.exists(shadow_bench._lock_path()), (
         'a crashed run must not leave the lab locked until the lock goes '
         'stale 45 minutes later')
+
+
+def test_the_report_email_actually_calls_a_function_that_exists():
+    """It was calling email_service.sendgrid_send, which this module does
+    not define. The helper is fail-open, so the report would have vanished
+    into the except and the run would have looked healthy in the logs."""
+    import email_service
+    assert hasattr(email_service, 'send_email')
