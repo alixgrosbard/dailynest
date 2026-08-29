@@ -12,9 +12,15 @@ because the code also reads them through helpers (``env_flag('X')``,
 This file is the measurement. It does not delete anything. It answers:
 
 - which switches are registered
-- which are actually read (the name as a quoted string, every helper)
+- which are actually read (the name as a quoted string, every helper, with
+  the reading module's own reachability from an entry point checked — a
+  read inside a module nothing imports is as dead as no read at all)
 - which have a stated retirement condition
 - when a live ``/admin/flags`` dump is handed in, which are on in production
+- the REVERSE direction: names read via the flag idioms that are NOT on
+  the admin page at all (``unregistered_env_reads`` / ``--report``) — a
+  gap named in the 2026-08-28 review: this file used to check only
+  "is a registered name read", never "is a read name registered".
 
 A switch that is ON in production cannot just be deleted. Making it
 permanent is a real change and needs its own test.
@@ -31,15 +37,83 @@ from collections import Counter
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 
-# Deliberately inert, and the CODE says so. Same list as PR 214's honesty
-# test. A name may only sit here when the owning module explains why it is
-# not wired — never to silence a switch someone forgot to wire.
+# Deliberately inert, and the CODE says so. A name may only sit here when
+# the owning module explains why it is not wired — never to silence a
+# switch someone forgot to wire. Each record needs an owner, a reason, a
+# removal condition, an expiry, and (once one exists) an issue/PR link —
+# a bare reason string with no expiry is how an exemption outlives the
+# thing it was written for (2026-08-28 review).
 KNOWN_INERT = {
-    'WEEKLY_NUMBER_RUNS': (
-        'weekly_number.configured_runs() returns 1 unconditionally; '
-        'the median-of-N path is not wired.'
-    ),
+    'WEEKLY_NUMBER_RUNS': {
+        'reason': (
+            'weekly_number.configured_runs() returns 1 unconditionally; '
+            'the median-of-N path is not wired.'
+        ),
+        'owner': 'hub',
+        'removal_condition': (
+            'the median-of-N path is wired, or the flag is deleted with '
+            'the always-1 branch'
+        ),
+        'expiry': '2026-10-15',
+        'issue': None,
+    },
+    'WRONG_HIDE_AUDIT_ENABLED': {
+        'reason': (
+            'wrong_hide_audit.py has sampling/prompt/parse/summary '
+            'helpers, all tested, but no admin route or cron runs them '
+            'end to end (2026-08-28 review). See the module docstring.'
+        ),
+        'owner': 'hub',
+        'removal_condition': (
+            'an admin route (read-only, per the module\'s NEVER ACTS '
+            'guarantee) is wired and calls the full audit, or the flag '
+            'and module are deleted if the P0 is dropped'
+        ),
+        'expiry': '2026-09-15',
+        'issue': None,
+    },
+    'DUAL_WRITE_ENABLED': {
+        'reason': (
+            'dual_write.DualWriteDatabase is built and tested but nothing '
+            'outside tests/ instantiates it yet (2026-08-28 review). Its '
+            'own charter gates wiring on Checkpoint 3, not this pass.'
+        ),
+        'owner': 'hub',
+        'removal_condition': (
+            'Checkpoint 3 (per docs/postgres/CHARTER.md) wires a real '
+            'Database call site through DualWriteDatabase'
+        ),
+        'expiry': '2026-11-01',
+        'issue': None,
+    },
 }
+
+
+def _validate_known_inert():
+    """A record with no expiry, or an expiry that has already passed
+    silently, is exactly how this list rots. Fail loud, not quiet."""
+    import datetime
+    today = datetime.date.today()
+    problems = []
+    for name, rec in KNOWN_INERT.items():
+        if not isinstance(rec, dict):
+            problems.append(f'{name}: not a record (owner/reason/expiry)')
+            continue
+        for field in ('reason', 'owner', 'removal_condition', 'expiry'):
+            if not rec.get(field):
+                problems.append(f'{name}: missing {field!r}')
+        expiry = rec.get('expiry')
+        if expiry:
+            try:
+                exp_date = datetime.date.fromisoformat(expiry)
+            except ValueError:
+                problems.append(f'{name}: expiry {expiry!r} is not YYYY-MM-DD')
+            else:
+                if exp_date < today:
+                    problems.append(
+                        f'{name}: expired {expiry} — re-justify with a new '
+                        'expiry or wire/delete the flag')
+    return problems
 
 # Files whose reads can change what a parent sees (the letter, a CRM email,
 # an SMS). Used to split "a parent could notice" from "admin/ops only".
@@ -148,39 +222,180 @@ def python_sources(root=None, registry_src=None):
     return out
 
 
+def _strip_comments(text):
+    """Drop full-line `#` comments before searching for a quoted name.
+
+    Keeps trailing/inline comments (`x = 1  # NAME mentioned here`) as a
+    deliberate looseness — an inline comment beside real code is rarely
+    the ONLY mention, and stripping mid-line risks eating real strings on
+    a line with a `#` inside a string literal. What this closes is the
+    common case: a flag whose last read was deleted but survives in a
+    standalone comment or docstring paragraph above the code that used to
+    read it (2026-08-28 review: 'comments count as reads' was a real gap).
+    """
+    return '\n'.join(
+        line for line in text.splitlines()
+        if not line.lstrip().startswith('#')
+    )
+
+
 def _quoted_in(name, text):
     return ("'%s'" % name) in text or ('"%s"' % name) in text
 
 
-def classify_path(rel):
+# Entry points the app actually runs from. A module not reachable from one
+# of these (by static import, directly or transitively) never executes in
+# the running product or a cron job — a flag read only inside such a module
+# is dead in exactly the way PROMOTIONS_HARD_SUPPRESS_ENABLED was, even
+# though the NAME appears in a real .py file (2026-08-28 review: the
+# concrete miss was WRONG_HIDE_AUDIT_ENABLED, read only inside
+# wrong_hide_audit.py, which nothing imports).
+_ENTRY_MODULES = {'web_server', 'main'}
+
+_IMPORT_RE = re.compile(
+    r'^\s*(?:from\s+([A-Za-z_][\w]*)\s+import\b'
+    r'|import\s+([A-Za-z_][\w]*)\b)', re.M)
+
+
+def _module_name(rel):
+    """repo-relative path -> the module name it would be imported as, or
+    None for paths that are never imported by name (tests, scripts,
+    migrations, non-.py)."""
+    rel = rel.replace('\\', '/')
+    if not rel.endswith('.py'):
+        return None
+    parts = rel.split('/')
+    if parts[0] in ('tests', 'scripts', 'migrations'):
+        return None
+    if len(parts) == 1:
+        return parts[0][:-3]
+    return None  # nested packages aren't used top-level in this repo
+
+
+def _entry_points(root=None):
+    root = root or _ROOT
+    names = set(_ENTRY_MODULES)
+    for path in glob.glob(os.path.join(root, 'cron_*.py')):
+        names.add(os.path.splitext(os.path.basename(path))[0])
+    return names
+
+
+def reachable_modules(sources, root=None):
+    """BFS over static imports from the entry points. Static only — an
+    importlib.import_module(dynamic_name) call is invisible to this, which
+    is why it is a floor (a module CAN be more reachable than this says)
+    and not a ceiling, same posture as the quoted-string read check."""
+    mod_text = {}
+    for rel, text in sources.items():
+        m = _module_name(rel)
+        if m:
+            mod_text[m] = text
+    seen = set()
+    frontier = list(_entry_points(root))
+    while frontier:
+        name = frontier.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        text = mod_text.get(name)
+        if text is None:
+            continue
+        for m in _IMPORT_RE.finditer(text):
+            imported = m.group(1) or m.group(2)
+            if imported in mod_text and imported not in seen:
+                frontier.append(imported)
+    return seen
+
+
+def classify_path(rel, reachable=None):
     base = os.path.basename(rel)
     parts = rel.replace('\\', '/').split('/')
     if parts[0] == 'tests' or base.startswith('test_'):
         return 'test'
     if parts[0] == 'scripts':
         return 'script'
+    if parts[0] == 'migrations':
+        return 'migration'
     if base in _LETTER:
         return 'letter'
     if base in _CRM:
         return 'crm'
+    if reachable is not None:
+        mod = _module_name(rel)
+        if mod is not None and mod not in reachable:
+            return 'orphan_module'
     return 'other'
 
 
-def attach_reads(flags, sources):
+def attach_reads(flags, sources, reachable=None):
     for f in flags:
-        hits = {'letter': [], 'crm': [], 'other': [], 'test': [], 'script': []}
+        hits = {'letter': [], 'crm': [], 'other': [], 'test': [],
+                'script': [], 'migration': [], 'orphan_module': []}
         for rel, text in sources.items():
-            if not _quoted_in(f['name'], text):
+            if not _quoted_in(f['name'], _strip_comments(text)):
                 continue
-            hits[classify_path(rel)].append(rel)
+            hits[classify_path(rel, reachable)].append(rel)
         f['reads'] = {k: sorted(v) for k, v in hits.items()}
         f['product_reads'] = (
             hits['letter'] + hits['crm'] + hits['other']
         )
         f['any_read'] = bool(
             f['product_reads'] or hits['test'] or hits['script']
+            or hits['migration'] or hits['orphan_module']
         )
         f['parent_could_notice'] = bool(hits['letter'] or hits['crm'])
+
+
+# Config keys read from the environment that are NOT feature flags — API
+# credentials, connection strings, per-service IDs, the deploy pointer.
+# The reverse scan below finds every ALL_CAPS name passed to the flag-read
+# idioms; this is the exception list so a secret or an ordinary setting is
+# not reported as an "unregistered flag" (2026-08-28 review point: the
+# audit checked registered names for a reader, never checked code for an
+# unregistered switch). Extend this list by hand when the scan finds a
+# real false positive — never to silence a genuine unregistered flag.
+NON_FLAG_CONFIG_KEYS = {
+    'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY',
+    'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OAUTH_REDIRECT_URI',
+    'SECRET_KEY', 'ADMIN_KEY', 'ENCRYPTION_KEY',
+    'STRIPE_SECRET_KEY', 'STRIPE_PRICE_ID', 'STRIPE_WEBHOOK_SECRET',
+    'STRIPE_HOUSEHOLD_ANNUAL_PRICE_ID', 'STRIPE_HOUSEHOLD_MONTHLY_PRICE_ID',
+    'STRIPE_REFERRAL_COUPON_ID',
+    'RESEND_API_KEY', 'DATABASE_PATH', 'NOTION_API_KEY', 'NOTIFY_EMAIL',
+    'DATABASE_URL', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
+    'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET', 'R2_ENDPOINT',
+    'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER',
+    'BRIEFING_TRIGGER_URL', 'BLOG_DRAFTER_TRIGGER_URL',
+    'PUBLISH_REMINDER_TRIGGER_URL', 'LUP_AGGREGATOR_TRIGGER_URL',
+    'REGRESSION_CHECKS_TRIGGER_URL', 'SENDER_BINDINGS_TRIGGER_URL',
+    'WEEKLY_NUMBER_TRIGGER_URL', 'PYTHON_VERSION', 'PORT',
+    'PRESEND_REVIEW_MODEL', 'CHECK_OPENAI_MODEL',
+    'FIRST_LETTERS_DEEP_MODEL', 'JUDGE_SHADOW_MODEL',
+}
+
+_ENV_READ_RE = re.compile(
+    r"(?:os\.environ\.get|env_flag|_env_int|_lk_on)\(\s*"
+    r"['\"]([A-Z][A-Z0-9_]{3,})['\"]")
+
+
+def unregistered_env_reads(sources, registered_names):
+    """ALL_CAPS names passed to the common env-read idioms that are
+    neither registered in _KNOWN_FLAGS nor in NON_FLAG_CONFIG_KEYS.
+
+    Floor, not ceiling: only catches these four call shapes, keyed on
+    literal string arguments (a name built from a variable is invisible,
+    same limitation as the forward scan has on dynamic reads)."""
+    found = {}
+    for rel, text in sources.items():
+        if rel.startswith(('tests/', 'scripts/')) or rel.split('/')[0] in (
+                'tests', 'scripts'):
+            continue
+        for m in _ENV_READ_RE.finditer(_strip_comments(text)):
+            name = m.group(1)
+            if name in registered_names or name in NON_FLAG_CONFIG_KEYS:
+                continue
+            found.setdefault(name, set()).add(rel)
+    return {name: sorted(rels) for name, rels in found.items()}
 
 
 def attach_docs(flags, root=None):
@@ -257,10 +472,21 @@ def wave_for(f):
     if not f['any_read']:
         return 0, 'dead_row'
     reads = f.get('reads') or {}
-    if not f['product_reads'] and reads.get('script'):
-        # One-shot backfills. Not dead — they are how those jobs run.
-        return 6, 'ops_script_only'
-    if not f['product_reads'] and f['any_read']:
+    if not f['product_reads']:
+        if reads.get('script'):
+            # One-shot backfills. Not dead — they are how those jobs run.
+            return 6, 'ops_script_only'
+        if reads.get('migration'):
+            # Named inside a migrations/*.py file. Often just a docstring
+            # note about the flag a related script reads (verify by hand —
+            # this bucket does not distinguish real code from prose).
+            return 6, 'migration_only'
+        if reads.get('orphan_module'):
+            # Real code, in a real module, that nothing imports from an
+            # entry point. Setting this in Render runs nothing — same
+            # class as PROMOTIONS_HARD_SUPPRESS_ENABLED, just one hop
+            # further away (2026-08-28: WRONG_HIDE_AUDIT_ENABLED).
+            return 0, 'orphan_module_only'
         return 0, 'tests_only'
     bucket = f.get('prod_bucket') or 'unmeasured'
     if f.get('in_flip_plan') and bucket in (
@@ -314,10 +540,17 @@ def summarize(flags):
         'ops_script_only': [
             f['name'] for f in flags if f['wave_label'] == 'ops_script_only'
         ],
+        'migration_only': [
+            f['name'] for f in flags if f['wave_label'] == 'migration_only'
+        ],
+        'orphan_module_only': [
+            f['name'] for f in flags
+            if f['wave_label'] == 'orphan_module_only'
+        ],
     }
 
 
-def render_markdown(flags, extra_note=''):
+def render_markdown(flags, extra_note='', reverse=None):
     s = summarize(flags)
     lines = []
     a = lines.append
@@ -382,6 +615,11 @@ def render_markdown(flags, extra_note=''):
          'On the admin page, nothing in the code reads it. Flipping it in Render does nothing.'),
         (0, 'tests_only',
          'Only a test mentions it. No live product path.'),
+        (0, 'orphan_module_only',
+         'Read by real code, but nothing imports that module from an '
+         'entry point (web_server.py, main.py, a cron_*.py). Setting it '
+         'in Render runs nothing, same as a fully dead row — the code '
+         'just has one more hop of distance.'),
         (1, 'dark_never_on',
          'Default off, and production has never turned it on. Deleting removes a path that has never run.'),
         (1, 'explicitly_off',
@@ -400,6 +638,10 @@ def render_markdown(flags, extra_note=''):
          'A number or a three-way choice, not a simple on/off.'),
         (6, 'ops_script_only',
          'Only a one-shot script reads it (backfills). Keep — that is the job switch.'),
+        (6, 'migration_only',
+         'Only mentioned inside migrations/*.py. Often just a docstring '
+         'note about a flag a real script reads elsewhere — check by '
+         'hand before assuming it is wired.'),
         (7, 'prod_unmeasured',
          'Could not see production. Do not guess.'),
         (8, 'waiting_in_flip_plan',
@@ -421,7 +663,7 @@ def render_markdown(flags, extra_note=''):
     a('## Wave 0 — do these first (a parent cannot notice)')
     a('')
     dead = [f for f in flags if f['wave_label'] in (
-        'dead_row', 'tests_only')]
+        'dead_row', 'tests_only', 'orphan_module_only')]
     if not dead:
         a('None on this measurement, other than any already in flight in PR 214.')
         a('')
@@ -496,8 +738,37 @@ def render_markdown(flags, extra_note=''):
         'dead_row',
         'tests_only',
         'ops_script_only',
+        'migration_only',
+        'orphan_module_only',
     )]
     _table(a, rest)
+    a('')
+    a('## Read in code, but not on the admin page')
+    a('')
+    a('The other direction: names passed to `os.environ.get(...)`, '
+      '`env_flag(...)`, `_env_int(...)` or `_lk_on(...)` that are NOT in '
+      '`_KNOWN_FLAGS` and not in this file\'s `NON_FLAG_CONFIG_KEYS` '
+      'exception list. **Not individually verified** — this is a raw '
+      'scan, the same floor-not-ceiling caveat as everything else here. '
+      'Some of these are real unregistered flags (Render can set them and '
+      'the fleet changes, with `/admin/flags` unable to say so); some are '
+      'ordinary settings this file\'s exception list has not learned yet. '
+      'Check each by hand before registering or excepting it.')
+    a('')
+    if reverse:
+        a(f'**{len(reverse)}** names found.')
+        a('')
+        a('| Name | Seen in |')
+        a('|---|---|')
+        for name in sorted(reverse):
+            rels = reverse[name]
+            shown = ', '.join(f'`{r}`' for r in rels[:3])
+            if len(rels) > 3:
+                shown += f', +{len(rels) - 3} more'
+            a(f'| `{name}` | {shown} |')
+    else:
+        a('_Not run this pass — pass `--report` on the CLI, or call '
+          '`unregistered_env_reads` directly._')
     a('')
     a('## How to re-run')
     a('')
@@ -533,7 +804,8 @@ def build(root=None, prod=None):
     src = open(src_path, errors='ignore').read()
     flags = parse_registry(src)
     sources = python_sources(root, src)
-    attach_reads(flags, sources)
+    reachable = reachable_modules(sources, root)
+    attach_reads(flags, sources, reachable)
     attach_docs(flags, root)
     if prod is not None:
         overlay_prod(flags, prod)
@@ -550,6 +822,9 @@ def main(argv=None):
     p.add_argument('--prod', help='JSON from GET /admin/flags')
     p.add_argument('--out', help='Write markdown here')
     p.add_argument('--json', dest='json_out', help='Write machine JSON here')
+    p.add_argument('--report', action='store_true',
+                    help='also run the reverse scan (env reads not on the '
+                         'admin page) and include it in --out / print it')
     args = p.parse_args(argv)
     prod = None
     extra = ''
@@ -561,8 +836,19 @@ def main(argv=None):
     else:
         extra = ('Production on/off was **not** handed to this run. '
                  'Do not guess which switches are on.')
+    known_inert_problems = _validate_known_inert()
+    if known_inert_problems:
+        print('KNOWN_INERT problems:', file=sys.stderr)
+        for p_ in known_inert_problems:
+            print(' ', p_, file=sys.stderr)
     flags = build(prod=prod)
-    md = render_markdown(flags, extra_note=extra)
+    reverse = None
+    if args.report:
+        src = open(os.path.join(_ROOT, 'web_server.py'), errors='ignore').read()
+        sources = python_sources(_ROOT, src)
+        registered = {f['name'] for f in flags}
+        reverse = unregistered_env_reads(sources, registered)
+    md = render_markdown(flags, extra_note=extra, reverse=reverse)
     summary = summarize(flags)
     if args.out:
         os.makedirs(os.path.dirname(os.path.abspath(args.out)) or '.',
@@ -595,6 +881,10 @@ def main(argv=None):
     print('ops_script_only', summary['ops_script_only'])
     print('has_sunset', summary['has_sunset'], 'no_sunset', summary['no_sunset'])
     print('parent_could_notice', summary['parent_could_notice'])
+    print('migration_only', summary['migration_only'])
+    print('orphan_module_only', summary['orphan_module_only'])
+    if reverse is not None:
+        print('unregistered_env_reads', len(reverse), sorted(reverse)[:20])
     if args.out:
         print('wrote', args.out)
     return 0

@@ -19,6 +19,17 @@ the environment and whatever evidence it is handed, and reports a
 status. A step whose gate cannot be evaluated reports 'unknown' and
 stays blocked — never 'ready'. Optimism about our own readiness is the
 failure mode this exists to prevent.
+
+BUG FIXED 2026-08-28 (Codex review of the flag-audit branch): the first
+step in the chain has no `requires` entry, so nothing depended on it
+proving out first. The loop's fallback branch treated "no dependency
+blocks me" as "I am ready" — with ZERO evidence, `status(env={})`
+reported CHECK_ROW_EVIDENCE as 'ready' to flip, exactly the optimism the
+docstring above says this module exists to prevent. A step with no
+upstream dependency still has ITS OWN gate (here: "the code is deployed,
+check /health matches main"), and that gate needs its own evidence —
+`evidence[flag]['gate_confirmed'] = True` — before the step can report
+'ready'. No evidence means 'unknown', per the stated rule.
 """
 
 from __future__ import annotations
@@ -86,6 +97,7 @@ ROLLOUT = [
                   "removes a row, so nothing can disappear."),
         'rollback': 'Unset it. The class is never offered again.',
         'blast': 'Subject line and opening line only. No row is ever removed.',
+        'requires': 'CHECK_QUOTE_VERIFY',
     },
 ]
 
@@ -102,15 +114,22 @@ def _flag_on(name, env=None) -> bool:
 def status(env=None, evidence=None):
     """Where each step stands, in order.
 
-    `evidence` is what a human or a job has established, e.g.
-    {'CHECK_ROW_EVIDENCE': {'clean_cycles': 1}}. A step with no evidence
-    recorded is 'unknown', never 'ready' — we do not assume our own
-    readiness.
+    `evidence` is what a human or a job has established, keyed by flag:
+      - {'clean_cycles': N} — this step has been ON for N full send
+        cycles with nothing wrong. Read by the step BELOW it (its
+        `requires` dependent) to decide whether it may become 'ready'.
+      - {'gate_confirmed': True} — this step's OWN gate (read from its
+        `gate` text) has been checked and holds. Only meaningful for a
+        step with no `requires` — the first link in the chain has no
+        upstream evidence to inherit, so it needs its own.
+    A step with neither is 'unknown', never 'ready' — we do not assume
+    our own readiness, and we do not assume a step is safe just because
+    nothing states otherwise.
     """
     env = env if env is not None else os.environ
     evidence = evidence or {}
+    rows_by_flag = {}
     out = []
-    prior_ok = True
     for step in ROLLOUT:
         flag = step['flag']
         on = _flag_on(flag, env)
@@ -126,6 +145,7 @@ def status(env=None, evidence=None):
             'blast': step['blast'],
             'clean_cycles': ev.get('clean_cycles'),
         }
+        requires = step.get('requires')
         if on:
             row['state'] = 'on'
             cycles = ev.get('clean_cycles')
@@ -133,20 +153,33 @@ def status(env=None, evidence=None):
                 f'On. {cycles} clean send cycle(s) recorded.' if cycles
                 else 'On. No clean cycle recorded yet — watch before the '
                      'next flip.')
-            # A later step may only proceed once THIS one has proven out.
-            prior_ok = bool(cycles)
-        elif not prior_ok:
-            # The gate for THIS step is the step above proving out — not
-            # anything about this one. Conflating the two reported a step
-            # as blocked when its own gate was already met.
-            row['state'] = 'blocked'
-            row['note'] = ('Waiting on the step above: it needs to be on '
-                           'and clean for a full send cycle first.')
-        else:
+        elif requires:
+            dep = rows_by_flag.get(requires)
+            dep_clean = bool(dep and dep['state'] == 'on'
+                              and dep.get('clean_cycles'))
+            if dep_clean:
+                row['state'] = 'ready'
+                row['note'] = 'Next. The gate above it is met.'
+            else:
+                row['state'] = 'blocked'
+                row['note'] = (
+                    f'Waiting on {requires}: it needs to be on and clean '
+                    'for a full send cycle first.')
+        elif ev.get('gate_confirmed'):
+            # No upstream dependency, but a human/job has recorded that
+            # THIS step's own gate (see `gate` above) was checked.
             row['state'] = 'ready'
-            row['note'] = 'Next. The gate above it is met.'
-            # Only ever ONE next move: everything below waits on this.
-            prior_ok = False
+            row['note'] = "Next. Its own gate has been confirmed."
+        else:
+            # No dependency to wait on, and nothing has confirmed this
+            # step's own gate. This is the case the bug fixed 2026-08-28
+            # got wrong: absence of a blocker is not evidence of
+            # readiness.
+            row['state'] = 'unknown'
+            row['note'] = ('Needs a read: nobody has confirmed this '
+                           "step's own gate yet — see 'Before flipping' "
+                           'below.')
+        rows_by_flag[flag] = row
         out.append(row)
     return out
 

@@ -18,119 +18,80 @@ A dead row is worse than a missing one. A missing flag is invisible; a dead
 flag is someone flipping it in Render during an incident, watching the
 dashboard say `set: true`, and believing the fleet changed.
 
+REVISED 2026-08-28 (second review, same day): this file used to carry its
+OWN copy of the registry parser and the quoted-string reachability scan,
+independent of `scripts/flag_inventory.py`. Two implementations of "is this
+flag read anywhere" drift: this one counted a bare comment mention as a
+read and never checked whether the READING MODULE ITSELF is reachable from
+an entry point (the concrete miss: WRONG_HIDE_AUDIT_ENABLED is read by
+real code inside `wrong_hide_audit.py`, which nothing imports — dead in
+the same way a fully unread flag is dead, just one hop further away). This
+file now delegates to `scripts.flag_inventory`, which has both fixes, so
+there is exactly one implementation of the reachability check to keep
+correct, and this file's only job is being the fast CI gate on top of it.
+
 WHAT THIS TEST DOES NOT CLAIM
 
-It does not check that a flag WORKS, or that its gate is reachable, or that
-its documentation is accurate. It checks one thing: the name appears
-somewhere in the code as a string, so that something could read it. That is
-a floor, not a ceiling -- but it is the floor that was breached, and it is
-cheap enough to hold forever.
+It does not check that a flag WORKS, or that its documentation is
+accurate. It checks that the name is read by something a real entry point
+can reach. That is a floor, not a ceiling -- but it is the floor that was
+breached, and it is cheap enough to hold forever.
 
 The counterpart worth remembering: 283 flags are registered as of this
 writing, against a stated moratorium. This test does not fix that. It only
 makes sure the list we use to reason about it is true.
 """
 
-import glob
 import os
-import re
 import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-
-# Flags that are deliberately inert, each with the reason and the place the
-# reason is written down. A name may only sit here when the code itself says
-# it is not wired -- never to silence a flag someone simply forgot to wire.
-KNOWN_INERT = {
-    # weekly_number.configured_runs() returns 1 unconditionally and its
-    # docstring explains why: the median-of-N path is not wired, and
-    # returning the raw env value would let the report footer claim "N runs
-    # per account" for a run that only happened once. Registered so an
-    # operator's intent stays visible on /admin/flags.
-    'WEEKLY_NUMBER_RUNS',
-}
-
-
-def _registry_block():
-    src = open(os.path.join(_ROOT, 'web_server.py'), errors='ignore').read()
-    m = re.search(r'_KNOWN_FLAGS = \((.*?)\n\)\n', src, re.S)
-    assert m, '_KNOWN_FLAGS not found in web_server.py'
-    return src, m.group(1)
-
-
-def registered_flags():
-    _src, block = _registry_block()
-    # Entries are ('NAME', kind, chain). Names are SCREAMING_SNAKE and at
-    # least four characters, which excludes the kind/chain strings.
-    return sorted({n for n in re.findall(r"\(\s*'([A-Z][A-Z0-9_]{3,})'", block)})
-
-
-def _python_sources_without_the_registry():
-    """Every .py in the repo, with the registry block itself removed.
-
-    Scripts and tests count: a flag read only by `scripts/` is wired (three
-    BACKFILL_* flags are exactly that, and an earlier version of this scan
-    wrongly called them dead by looking only at the repo root).
-    """
-    out = {}
-    src, block = _registry_block()
-    for path in glob.glob(os.path.join(_ROOT, '**', '*.py'), recursive=True):
-        rel = os.path.relpath(path, _ROOT)
-        if rel.startswith(('.git', 'node_modules', '.venv', 'venv')):
-            continue
-        try:
-            text = open(path, errors='ignore').read()
-        except OSError:
-            continue
-        if rel == 'web_server.py':
-            text = text.replace(block, '')
-        out[rel] = text
-    return out
+import scripts.flag_inventory as inv  # noqa: E402
 
 
 class TestEveryRegisteredFlagIsReachable(unittest.TestCase):
 
     def test_no_registered_flag_is_dead(self):
-        """A registered flag must appear as a quoted string somewhere, so
-        that something can read it.
+        """A registered flag must be read by code a real entry point
+        (web_server.py, main.py, a cron_*.py) can reach -- not merely
+        mentioned in a comment, or read only inside a module nothing
+        imports.
 
         Flags are read through helpers (`env_flag('X')`, `_lk_on('X')`,
-        `_env_int('X', ...)`) as often as through `os.environ.get('X')`, so
-        this looks for the NAME as a string rather than for one idiom. An
-        earlier scan that looked only for `os.environ.get` reported 71 dead
-        flags, essentially all of them false.
+        `_env_int('X', ...)`) as often as through `os.environ.get('X')`,
+        so this looks for the NAME as a quoted string rather than for one
+        idiom. An earlier scan that looked only for `os.environ.get`
+        reported 71 dead flags, essentially all of them false.
         """
-        sources = _python_sources_without_the_registry()
-        dead = []
-        for name in registered_flags():
-            if name in KNOWN_INERT:
-                continue
-            quoted = any(("'%s'" % name) in t or ('"%s"' % name) in t
-                         for t in sources.values())
-            if not quoted:
-                dead.append(name)
+        flags = inv.build()
+        dead = [f['name'] for f in flags
+                if f['wave_label'] in ('dead_row', 'orphan_module_only')]
         self.assertEqual(dead, [], (
-            'These flags are on /admin/flags but nothing in the code reads '
-            'them, so setting them in Render does nothing:\n  %s\n\n'
+            'These flags are on /admin/flags but nothing a running entry '
+            'point can reach reads them, so setting them in Render does '
+            'nothing:\n  %s\n\n'
             'Either wire the flag, delete the row, or -- if it is inert on '
-            'purpose and the CODE says so -- add it to KNOWN_INERT with the '
-            'reason.' % '\n  '.join(dead)))
+            'purpose and the CODE says so -- add it to KNOWN_INERT in '
+            'scripts/flag_inventory.py with owner/reason/removal_condition'
+            '/expiry.' % '\n  '.join(dead)))
 
     def test_the_retired_promotions_flag_stays_gone(self):
         """The specific row this test was written for. Tier 6 / Tier 6.5
         were retired in favour of Tier 6.7 (MARKETING_LEAK_FIX); the switch
         outlived them by weeks while CLAUDE.md still described it as live."""
-        self.assertNotIn('PROMOTIONS_HARD_SUPPRESS_ENABLED', registered_flags())
+        names = {f['name'] for f in inv.parse_registry()}
+        self.assertNotIn('PROMOTIONS_HARD_SUPPRESS_ENABLED', names)
 
-    def test_known_inert_entries_are_still_registered(self):
-        """A name parked in KNOWN_INERT must still BE a flag. Otherwise the
-        exemption quietly outlives the thing it exempts -- the same drift
-        this file exists to catch."""
-        reg = set(registered_flags())
-        stale = sorted(n for n in KNOWN_INERT if n not in reg)
+    def test_known_inert_is_honest(self):
+        """Delegates to the shared validator: every KNOWN_INERT entry
+        needs owner/reason/removal_condition/an unexpired expiry, and
+        every excused name must still be a registered flag."""
+        problems = inv._validate_known_inert()
+        names = {f['name'] for f in inv.parse_registry()}
+        stale = sorted(n for n in inv.KNOWN_INERT if n not in names)
+        self.assertEqual(problems, [], problems)
         self.assertEqual(stale, [], (
             'KNOWN_INERT names flags that are no longer registered: %s. '
             'Remove them from the exemption list.' % stale))
@@ -138,9 +99,10 @@ class TestEveryRegisteredFlagIsReachable(unittest.TestCase):
     def test_the_scan_actually_finds_flags(self):
         """Guard against the scan silently matching nothing and passing --
         the failure mode that would make every assertion above vacuous."""
-        flags = registered_flags()
+        flags = inv.parse_registry()
         self.assertGreater(len(flags), 200, 'flag registry parse looks broken')
-        self.assertIn('FIRST_DAY_CONSERVE', flags)
+        names = {f['name'] for f in flags}
+        self.assertIn('FIRST_DAY_CONSERVE', names)
 
     def test_a_planted_dead_flag_would_be_caught(self):
         """Proves the check bites rather than passing vacuously.
@@ -150,9 +112,11 @@ class TestEveryRegisteredFlagIsReachable(unittest.TestCase):
         would pass by finding itself. That is the first version of this
         test, and it is the same shape of mistake the file is about.
         """
-        sources = _python_sources_without_the_registry()
+        src = open(os.path.join(inv._ROOT, 'web_server.py'),
+                   errors='ignore').read()
+        sources = inv.python_sources(inv._ROOT, src)
         planted = 'ZZ_NOT_A_REAL' + '_FLAG_' + '2026'
-        quoted = any(("'%s'" % planted) in t or ('"%s"' % planted) in t
+        quoted = any(inv._quoted_in(planted, inv._strip_comments(t))
                      for t in sources.values())
         self.assertFalse(quoted, 'the planted name should appear nowhere')
 

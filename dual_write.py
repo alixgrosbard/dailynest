@@ -19,6 +19,15 @@ not get turned on before the fall capture window closes (target: after the
 September class audit is green, realistically October) and never without
 Checkpoint 3's explicit hub sign-off.
 
+NOT WIRED (2026-08-28): "safe to have instantiated with the switch off"
+above describes the design; today nothing actually instantiates a
+`DualWriteDatabase` anywhere outside `tests/test_dual_write.py` — no
+caller wraps the primary `Database` with this class yet. Setting
+DUAL_WRITE_ENABLED in Render today does nothing, on top of the class's
+own inert-when-off design. Registered as KNOWN_INERT in
+scripts/flag_inventory.py pending that wiring, which per the charter is
+Checkpoint 3's decision, not this pass's.
+
 WHY THIS ISN'T "JUST CALL THE SAME METHOD TWICE" FOR EVERY WRITE METHOD —
 the id-generation problem (a real design constraint, not a style choice):
 ~28 of database.py's write methods generate their own primary key inside

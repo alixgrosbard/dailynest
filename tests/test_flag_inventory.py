@@ -182,3 +182,191 @@ def test_full_build_against_the_repo():
     assert all('wave_label' in f for f in flags)
     # Without a prod dump, we do not invent on/off.
     assert all(f['prod_bucket'] == 'unmeasured' for f in flags)
+
+
+# ---- 2026-08-28 review (Codex): comments/tests counted as reads, module
+# reachability was never checked, KNOWN_INERT had no expiry, and there was
+# no reverse scan for an unregistered switch. ----
+
+def test_comment_only_mention_is_not_a_read(tmp_path):
+    """A flag whose last real read was deleted but survives in a comment
+    or docstring paragraph must not count as read."""
+    (tmp_path / 'web_server.py').write_text(textwrap.dedent("""\
+        _KNOWN_FLAGS = (
+            ('COMMENT_ONLY_FLAG', 'bool', None),
+        )
+        """))
+    (tmp_path / 'gate.py').write_text(textwrap.dedent("""\
+        # COMMENT_ONLY_FLAG used to gate this. Retired, read deleted.
+        def on():
+            return False
+        """))
+    src = (tmp_path / 'web_server.py').read_text()
+    flags = inv.parse_registry(src)
+    sources = inv.python_sources(str(tmp_path), src)
+    reachable = inv.reachable_modules(sources, str(tmp_path))
+    inv.attach_reads(flags, sources, reachable)
+    by = {f['name']: f for f in flags}
+    assert by['COMMENT_ONLY_FLAG']['any_read'] is False
+
+
+def test_orphan_module_read_is_not_treated_as_live(tmp_path):
+    """The concrete miss from the review: WRONG_HIDE_AUDIT_ENABLED is read
+    by real code inside wrong_hide_audit.py, but nothing imports that
+    module from web_server.py, main.py, or a cron_*.py entry point.
+    Setting the flag in Render runs nothing — same as a dead row, one hop
+    further away."""
+    (tmp_path / 'web_server.py').write_text(textwrap.dedent("""\
+        _KNOWN_FLAGS = (
+            ('ORPHAN_FLAG', 'bool', None),
+        )
+        import os
+        """))
+    (tmp_path / 'orphan_module.py').write_text(textwrap.dedent("""\
+        import os
+        def on():
+            return os.environ.get('ORPHAN_FLAG')
+        """))
+    src = (tmp_path / 'web_server.py').read_text()
+    flags = inv.parse_registry(src)
+    sources = inv.python_sources(str(tmp_path), src)
+    reachable = inv.reachable_modules(sources, str(tmp_path))
+    assert 'orphan_module' not in reachable
+    inv.attach_reads(flags, sources, reachable)
+    by = {f['name']: f for f in flags}
+    assert by['ORPHAN_FLAG']['any_read'] is True  # a real read exists...
+    assert not by['ORPHAN_FLAG']['product_reads']  # ...but not a live one
+    wave, label = inv.wave_for(by['ORPHAN_FLAG'])
+    assert (wave, label) == (0, 'orphan_module_only')
+
+
+def test_reachable_module_read_still_counts_as_live(tmp_path):
+    """The other half of the same check: a flag read inside a module
+    web_server.py actually imports must NOT be demoted."""
+    (tmp_path / 'web_server.py').write_text(textwrap.dedent("""\
+        import wired_module
+        _KNOWN_FLAGS = (
+            ('WIRED_FLAG', 'bool', None),
+        )
+        """))
+    (tmp_path / 'wired_module.py').write_text(textwrap.dedent("""\
+        import os
+        def on():
+            return os.environ.get('WIRED_FLAG')
+        """))
+    src = (tmp_path / 'web_server.py').read_text()
+    flags = inv.parse_registry(src)
+    sources = inv.python_sources(str(tmp_path), src)
+    reachable = inv.reachable_modules(sources, str(tmp_path))
+    assert 'wired_module' in reachable
+    inv.attach_reads(flags, sources, reachable)
+    by = {f['name']: f for f in flags}
+    assert by['WIRED_FLAG']['product_reads'] == ['wired_module.py']
+
+
+def test_migration_only_read_is_its_own_bucket(tmp_path):
+    """A name mentioned only inside migrations/*.py (often just a
+    docstring note about a flag a real script reads) must not be silently
+    folded into ordinary 'other' prod-code reads."""
+    (tmp_path / 'web_server.py').write_text(textwrap.dedent("""\
+        _KNOWN_FLAGS = (
+            ('MIGRATION_MENTIONED_FLAG', 'bool', None),
+        )
+        """))
+    (tmp_path / 'migrations').mkdir()
+    (tmp_path / 'migrations' / '0001_note.py').write_text(
+        '"""applied under the \'MIGRATION_MENTIONED_FLAG\' flag."""\n')
+    src = (tmp_path / 'web_server.py').read_text()
+    flags = inv.parse_registry(src)
+    sources = inv.python_sources(str(tmp_path), src)
+    reachable = inv.reachable_modules(sources, str(tmp_path))
+    inv.attach_reads(flags, sources, reachable)
+    by = {f['name']: f for f in flags}
+    assert by['MIGRATION_MENTIONED_FLAG']['reads']['migration'] == [
+        'migrations/0001_note.py']
+    assert not by['MIGRATION_MENTIONED_FLAG']['product_reads']
+    wave, label = inv.wave_for(by['MIGRATION_MENTIONED_FLAG'])
+    assert (wave, label) == (6, 'migration_only')
+
+
+def test_known_inert_requires_owner_reason_condition_and_expiry():
+    problems = inv._validate_known_inert()
+    assert problems == [], (
+        'KNOWN_INERT entries must carry owner/reason/removal_condition/'
+        f'expiry and an unexpired date: {problems}')
+
+
+def test_known_inert_missing_field_is_caught():
+    saved = dict(inv.KNOWN_INERT)
+    try:
+        inv.KNOWN_INERT['_TEST_INCOMPLETE'] = {'reason': 'because'}
+        problems = inv._validate_known_inert()
+        assert any('_TEST_INCOMPLETE' in p for p in problems)
+    finally:
+        inv.KNOWN_INERT.clear()
+        inv.KNOWN_INERT.update(saved)
+
+
+def test_known_inert_expired_entry_is_caught():
+    saved = dict(inv.KNOWN_INERT)
+    try:
+        inv.KNOWN_INERT['_TEST_EXPIRED'] = {
+            'reason': 'x', 'owner': 'x', 'removal_condition': 'x',
+            'expiry': '2020-01-01', 'issue': None,
+        }
+        problems = inv._validate_known_inert()
+        assert any('expired' in p for p in problems)
+    finally:
+        inv.KNOWN_INERT.clear()
+        inv.KNOWN_INERT.update(saved)
+
+
+def test_reverse_scan_finds_an_unregistered_name(tmp_path):
+    (tmp_path / 'web_server.py').write_text(textwrap.dedent("""\
+        _KNOWN_FLAGS = (
+            ('REGISTERED_FLAG', 'bool', None),
+        )
+        """))
+    (tmp_path / 'gate.py').write_text(textwrap.dedent("""\
+        import os
+        def a():
+            return os.environ.get('REGISTERED_FLAG')
+        def b():
+            return os.environ.get('SNUCK_IN_UNREGISTERED')
+        """))
+    src = (tmp_path / 'web_server.py').read_text()
+    flags = inv.parse_registry(src)
+    sources = inv.python_sources(str(tmp_path), src)
+    names = {f['name'] for f in flags}
+    found = inv.unregistered_env_reads(sources, names)
+    assert 'SNUCK_IN_UNREGISTERED' in found
+    assert 'REGISTERED_FLAG' not in found
+
+
+def test_reverse_scan_respects_the_config_key_exception_list(tmp_path):
+    (tmp_path / 'web_server.py').write_text(
+        "_KNOWN_FLAGS = (\n)\n")
+    (tmp_path / 'gate.py').write_text(textwrap.dedent("""\
+        import os
+        def a():
+            return os.environ.get('ADMIN_KEY')
+        """))
+    src = (tmp_path / 'web_server.py').read_text()
+    sources = inv.python_sources(str(tmp_path), src)
+    found = inv.unregistered_env_reads(sources, set())
+    assert 'ADMIN_KEY' not in found  # a secret, not a feature flag
+
+
+def test_reverse_scan_against_the_real_repo_finds_known_gaps():
+    """Confirms the reverse scan is wired to the real repo and finds real,
+    previously-invisible gaps — not just its own unit-test fixtures. Pins
+    a specific one named in the 2026-08-28 review rather than asserting a
+    brittle exact count."""
+    flags = inv.parse_registry()
+    names = {f['name'] for f in flags}
+    src = open(os.path.join(inv._ROOT, 'web_server.py'),
+               errors='ignore').read()
+    sources = inv.python_sources(inv._ROOT, src)
+    found = inv.unregistered_env_reads(sources, names)
+    assert len(found) > 50
+    assert 'CIVIC_CONTENT_FILTER' in found

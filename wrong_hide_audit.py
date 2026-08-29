@@ -45,6 +45,13 @@ Flag: WRONG_HIDE_AUDIT_ENABLED (default OFF). SUNSET: this is a standing
 instrument, not a rollout flag — it retires only if the wrong-hide rate
 is driven to ~0 and stays there, at which point the pile is trustworthy
 and the sampling is waste. Keep as the never-run kill switch otherwise.
+
+NOT WIRED (2026-08-28): the sampling, prompting, parsing and summary
+helpers below are built and tested, but nothing calls them end to end —
+no admin route or cron loads hidden rows, runs the audit, and produces a
+report. Setting WRONG_HIDE_AUDIT_ENABLED in Render today does nothing.
+Registered as KNOWN_INERT in scripts/flag_inventory.py pending that
+wiring; see docs/audits/ for the finding this note is attached to.
 """
 
 from __future__ import annotations

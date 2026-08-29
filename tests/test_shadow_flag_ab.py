@@ -186,8 +186,20 @@ def test_plan_is_ordered_and_first_step_is_evidence():
         'CHECK_ROW_EVIDENCE', 'CHECK_QUOTE_VERIFY', 'CHECK_UNCERTAIN_CLASS']
 
 
-def test_nothing_on_means_step_one_is_next():
-    nxt = flag_rollout.next_step(env={})
+def test_nothing_on_and_no_evidence_means_nothing_is_ready():
+    """Bug fixed 2026-08-28 (Codex review): with zero evidence, the first
+    step used to report 'ready' just because nothing blocked it — the
+    absence of a blocker was read as proof of readiness. It must report
+    'unknown' until its own gate ('the code is deployed, /health matches
+    main') is actually confirmed."""
+    rows = {r['flag']: r for r in flag_rollout.status(env={})}
+    assert rows['CHECK_ROW_EVIDENCE']['state'] == 'unknown'
+    assert flag_rollout.next_step(env={}) is None
+
+
+def test_confirming_the_first_steps_own_gate_makes_it_ready():
+    ev = {'CHECK_ROW_EVIDENCE': {'gate_confirmed': True}}
+    nxt = flag_rollout.next_step(env={}, evidence=ev)
     assert nxt['flag'] == 'CHECK_ROW_EVIDENCE'
 
 
@@ -222,6 +234,13 @@ def test_every_step_says_what_to_watch_and_how_to_undo():
 
 
 def test_plain_text_names_the_next_move():
-    text = flag_rollout.render_plain(env={})
+    ev = {'CHECK_ROW_EVIDENCE': {'gate_confirmed': True}}
+    text = flag_rollout.render_plain(env={}, evidence=ev)
     assert 'NEXT: CHECK_ROW_EVIDENCE' in text
     assert 'Undo:' in text
+
+
+def test_plain_text_with_no_evidence_asks_for_a_read_not_a_flip():
+    text = flag_rollout.render_plain(env={})
+    assert 'NEXT: nothing' in text
+    assert 'needs a read' in text
