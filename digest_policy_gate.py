@@ -531,6 +531,123 @@ def render_family_table(result):
     return '\n'.join(lines)
 
 
+def render_night_report(report):
+    """The whole night in words, whether or not a streak is running.
+
+    Founder 2026-08-29: "tell me the results after 1 day and let's take it
+    from there." The three-night streak is the bar for CHANGING the product;
+    it is not the bar for being told what happened. Those were the same thing
+    while the only outputs were a disk artifact and an admin page nobody is
+    going to open at 6am, so night one would have reported nothing at all.
+    """
+    report = report or {}
+    summary = report.get('summary') or {}
+    decision = report.get('decision') or {}
+    day = summary.get('day') or report.get('day') or ''
+    results = [r for r in (report.get('results') or []) if isinstance(r, dict)]
+    failed = [r for r in results if not r.get('conclusive')]
+
+    lines = [f'Digest policy comparison for {day}.', '']
+    lines.append('We wrote each family one letter, then showed that same '
+                 'letter four ways to see what the second reader costs.')
+    lines.append('')
+
+    status = summary.get('night_status') or 'inconclusive'
+    if status == 'leader':
+        lines.append(f"TONIGHT'S LEADER: {summary.get('night_winner')}")
+    elif status == 'tie':
+        lines.append('NO LEADER TONIGHT: '
+                     + ', '.join(summary.get('tied_policies') or [])
+                     + ' removed the same amount of junk without losing '
+                       'protected information.')
+    elif status == 'guard_failed':
+        lines.append('NO LEADER TONIGHT: every policy lost protected kid '
+                     'information, including the one built to protect it. '
+                     'That is the thing to look at, not the winner.')
+    else:
+        lines.append('NO RESULT TONIGHT: not every family produced a '
+                     'comparable letter, so nothing is comparable.')
+    lines.append('')
+
+    lines.append(f"{'policy':<22}{'kept':>7}{'dropped':>9}"
+                 f"{'kid info lost':>15}{'junk removed':>14}")
+    for policy in POLICY_ORDER:
+        data = (summary.get('policies') or {}).get(policy) or {}
+        lines.append(
+            f"{policy:<22}{int(data.get('rows_kept') or 0):>7}"
+            f"{int(data.get('rows_dropped') or 0):>9}"
+            f"{len(data.get('protected_rows_lost') or []):>15}"
+            f"{int(data.get('junk_removed') or 0):>14}")
+    lines.append('')
+
+    for policy in POLICY_ORDER:
+        lost = (summary.get('policies') or {}).get(policy, {}).get(
+            'protected_rows_lost') or []
+        if not lost:
+            continue
+        lines.append(f'What {policy} would have cost a parent:')
+        for row in lost[:20]:
+            how = {'removed': 'gone',
+                   'date_stripped': f"lost its date ({row.get('lost_value')})",
+                   'child_blanked': f"lost {row.get('lost_value')}'s name"}.get(
+                       row.get('loss') or 'removed', 'gone')
+            lines.append(f"  {row.get('email') or ''}: "
+                         f"{row.get('title') or '(untitled)'} -- {how}")
+        if len(lost) > 20:
+            lines.append(f'  ...and {len(lost) - 20} more.')
+        lines.append('')
+
+    if failed:
+        lines.append('Families with no comparable letter tonight:')
+        for r in failed:
+            lines.append(f"  {r.get('email') or ''}: {r.get('error') or 'unknown'}")
+        lines.append('')
+
+    streak = decision.get('status') or 'insufficient_nights'
+    if decision.get('winner'):
+        lines.append(f"THREE CLEAN NIGHTS AGREE: {decision['winner']}. "
+                     f"This is the one to make real.")
+    else:
+        plain = {
+            'insufficient_nights': 'not enough nights yet',
+            'nonconsecutive': 'the nights are not consecutive',
+            'night_not_eligible': 'one of the last three nights had no leader',
+            'different_leaders': 'the last three nights disagree',
+            'experiment_changed': 'the code or roster changed, so the count '
+                                  'restarted',
+        }.get(streak, streak)
+        lines.append(f'Not ready to name a winner: {plain}.')
+    lines.append('')
+    lines.append('Nothing was sent to a customer. Nothing was saved to '
+                 'anyone\'s account.')
+    return '\n'.join(lines)
+
+
+def email_night_report(report):
+    """One email, to the founder only. Never to a customer. Fail-open."""
+    try:
+        import email_service
+        to = (os.environ.get('NOTIFY_EMAIL')
+              or 'alixgrosbard@gmail.com').strip()
+        summary = (report or {}).get('summary') or {}
+        head = summary.get('night_winner') or (
+            summary.get('night_status') or 'no result')
+        body = render_night_report(report)
+        html = ('<pre style="font-family:ui-monospace,Menlo,monospace;'
+                'font-size:13px;line-height:1.5;white-space:pre-wrap">'
+                + (body.replace('&', '&amp;').replace('<', '&lt;')
+                   .replace('>', '&gt;')) + '</pre>')
+        email_service.send_email(
+            to=to, subject=f"Digest policy comparison: {head}",
+            html_body=html, text_body=body)
+        print(f'[digest-policy-gate] report emailed to {to}')
+        return True
+    except Exception as exc:
+        print(f'[digest-policy-gate] report email skipped '
+              f'(non-fatal): {exc}')
+        return False
+
+
 def summarize_night(day, results):
     """Aggregate family tables and apply the fixed one-night rule."""
     results = [r for r in (results or []) if isinstance(r, dict)]
@@ -842,8 +959,10 @@ def daily_tick(db, now_utc=None, *, root=None, roster=None, spawn=None):
 
     def work():
         try:
-            save_night(run_batch(
-                db, emails=emails, day=day_value, root=root), root=root)
+            report = run_batch(
+                db, emails=emails, day=day_value, root=root)
+            save_night(report, root=root)
+            email_night_report(report)
             _mark_day_done(day_value, root=root)
         except Exception as exc:
             # The attempt slot stays spent, so this costs one of tonight's

@@ -879,3 +879,79 @@ def test_whole_kid_rows_survive_a_junk_label(title):
     school. A checker label alone must not remove any of these."""
     assert _protected(title, 'parent_admin', 'hide')
     assert _protected(title, 'marketing', 'hide')
+
+
+# --- night one has to say something (founder 2026-08-29) -------------------
+
+def _report_night(status, winner=None, lost=None, decision_status='insufficient_nights'):
+    policies = {p: {'rows_kept': 10, 'rows_dropped': 0,
+                    'protected_rows_lost': [], 'junk_removed': 0}
+                for p in gate.POLICY_ORDER}
+    if lost:
+        policies['as_shipped']['protected_rows_lost'] = lost
+    return {
+        'day': '2026-08-29',
+        'summary': {'day': '2026-08-29', 'families': 3, 'conclusive': True,
+                    'night_status': status, 'night_winner': winner,
+                    'policies': policies},
+        'decision': {'winner': None, 'status': decision_status},
+        'results': [{'email': 'a@b.com', 'conclusive': True}],
+    }
+
+
+def test_night_one_reports_even_with_no_streak():
+    """The three-night streak is the bar for CHANGING the product. It is not
+    the bar for being told what happened -- and while the only outputs were
+    a disk file and an admin page, night one reported nothing at all."""
+    body = gate.render_night_report(_report_night('leader', 'protect_kid_info'))
+    assert "TONIGHT'S LEADER: protect_kid_info" in body
+    assert 'Not ready to name a winner: not enough nights yet.' in body
+    assert 'Nothing was sent to a customer.' in body
+
+
+def test_a_night_where_every_policy_loses_says_so():
+    body = gate.render_night_report(_report_night('guard_failed'))
+    assert 'built to protect it' in body
+    assert 'NO LEADER TONIGHT' in body
+
+
+def test_the_report_names_what_a_parent_would_have_lost():
+    """Not a count. The row, the family, and WHICH fact went."""
+    body = gate.render_night_report(_report_night('leader', 'protect_kid_info', lost=[
+        {'email': 'f@b.com', 'title': 'First Day of School',
+         'loss': 'date_stripped', 'lost_value': '2026-09-08'},
+        {'email': 'f@b.com', 'title': 'Soccer practice',
+         'loss': 'child_blanked', 'lost_value': 'Jack'},
+        {'email': 'f@b.com', 'title': 'Snack duty', 'loss': 'removed'},
+    ]))
+    assert 'First Day of School -- lost its date (2026-09-08)' in body
+    assert "Soccer practice -- lost Jack's name" in body
+    assert 'Snack duty -- gone' in body
+
+
+def test_a_named_winner_after_three_nights_reads_differently():
+    report = _report_night('leader', 'protect_kid_info')
+    report['decision'] = {'winner': 'protect_kid_info', 'status': 'winner'}
+    body = gate.render_night_report(report)
+    assert 'THREE CLEAN NIGHTS AGREE: protect_kid_info' in body
+
+
+def test_the_report_email_goes_only_to_the_founder(monkeypatch):
+    sent = []
+    import email_service
+    monkeypatch.setattr(email_service, 'send_email',
+                        lambda **kw: sent.append(kw))
+    monkeypatch.delenv('NOTIFY_EMAIL', raising=False)
+    assert gate.email_night_report(_report_night('leader', 'protect_kid_info'))
+    assert len(sent) == 1
+    assert sent[0]['to'] == 'alixgrosbard@gmail.com'
+
+
+def test_a_dead_mailer_never_blocks_the_report_night(monkeypatch):
+    import email_service
+
+    def _boom(**kwargs):
+        raise RuntimeError('resend down')
+
+    monkeypatch.setattr(email_service, 'send_email', _boom)
+    assert gate.email_night_report(_report_night('leader')) is False
