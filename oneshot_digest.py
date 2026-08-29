@@ -3516,6 +3516,21 @@ def school_guard_flags(flags, parsed, children, as_of=None,
         print(f'[{label}] kept {downgraded} school row(s) a hide would '
               f'have removed')
     return out
+def select_live_check_actions(findings, parsed, children, user_email):
+    """The production policy deciding which checker findings may act.
+
+    The policy lab calls this too, so its `as_shipped` row cannot drift from
+    the send path while both continue to use the same frozen findings.
+    """
+    if claude_check_for(user_email) or model_check_enabled():
+        return list(findings or [])
+    if check_report_only_enabled():
+        return []
+    if kid_week_editor_enabled():
+        return editor_act_flags(findings, parsed, children)
+    if check_safe_act_enabled():
+        return grok_safe_flags(findings)
+    return []
 
 
 _CHECK_RUBRIC = (
@@ -4998,7 +5013,7 @@ def _quote_verified(quote, hay_parts):
 
 def run_check(parsed, children, today_iso, client, model, user_id=None,
               caller='oneshot_digest.check', force_rubric=False,
-              emails=None):
+              emails=None, raise_on_error=False):
     """Cheap second call over the whole briefing. Fail-open (empty flag
     list) if the call fails — the brief already exists.
 
@@ -5297,6 +5312,8 @@ def run_check(parsed, children, today_iso, client, model, user_id=None,
         print(f'[oneshot] check call failed (fail-open) model={model}: '
               f'{reason} :: {str(e)[:200]}')
         record_check_outage(reason)
+        if raise_on_error:
+            raise RuntimeError(f'checker outage: {reason}') from e
         return []
 
 
@@ -7029,7 +7046,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                        caller_prefix='oneshot_digest', check=True, as_of=None,
                        first_double_check=False, parsed=None,
                        may1_first=False, school_retry_emails=None,
-                       school_retry_may1_emails=None):
+                       school_retry_may1_emails=None, strict_shadow=False):
     """Digest 2.0 engine. persist=False for shadows (no customer-state writes).
     Fail-closed on the brief call: returns {'error': ...} and the caller
     must not send. Never raises. `as_of` is for offline tests.
@@ -7102,7 +7119,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         try:
             import school_calendar as _sc
-            if _sc.enabled_for(user_email):
+            if not strict_shadow and _sc.enabled_for(user_email):
                 _sc.refresh_for_user(db, user_id)
                 _sc.seed_presets_for_user(db, user_id, children)
         except Exception as e:
@@ -7336,11 +7353,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         force_rubric=_acting_editor or _acting_safe,
                         emails=emails)
                     parsed['_check_report_only'] = findings
-                    if _acting_editor:
-                        hide_flags = editor_act_flags(
-                            findings, parsed, children)
-                    elif _acting_safe:
-                        hide_flags = grok_safe_flags(findings)
+                    hide_flags = select_live_check_actions(
+                        findings, parsed, children, user_email)
                     if findings:
                         _counts = {}
                         for _f in findings:
@@ -7647,7 +7661,7 @@ def list_shadow_artifacts(limit=40):
 
 
 def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
-                        now=None):
+                        now=None, strict_shadow=False):
     """Same v2 renderer the live 2.0 send uses. No send, no digest_history.
 
     Format bar is Alix's live 2.0 digest (Today / Tomorrow / Later, then
@@ -7671,6 +7685,7 @@ def render_oneshot_html(db, user_id, parsed, base_url='https://dailynest.io',
     # editor paths from marking stored rows hidden if today-safety
     # re-injects a DB-backed id.
     sender._oneshot_read_only = True
+    sender._strict_shadow_render = bool(strict_shadow)
     if now is not None:
         sender._v2_local_now_cache = now
     html = sender._generate_html_v2(parsed, parsed.get('_email_count', 0))
@@ -8730,4 +8745,3 @@ def maybe_spawn_cutover_deep_scan(user_id, user_email):
     except Exception as e:
         print(f'[oneshot] may1 spawn skipped (non-fatal): {e}')
     return False
-

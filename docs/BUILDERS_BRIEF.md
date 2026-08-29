@@ -85,7 +85,7 @@ verify with `wc -l` before quoting a number, it grows weekly.
 | `letter_repair.py` | Fixes what the grader finds, in the store, recoverably. |
 | `oneshot_cutover.py` | The nightly grade-then-promote waves. |
 | `flag_rollout.py` | The flip plan: what's on, what's next, what we're waiting for. |
-| `shadow_flag_ab.py` | Test a switch on real mail before a customer sees it. |
+| `digest_policy_gate.py` | Compare four downstream policies on one frozen real-mail letter, without sending. |
 | `wrong_hide_audit.py` | Measures what we *miss*, not what's wrong in the letter. |
 | `claude_parser.py` | 1.0 extraction. Legacy, but still live for un-migrated families. |
 | `smart_scanner.py` | 1.0 first-pass classifier. Under the rule moratorium. |
