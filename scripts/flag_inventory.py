@@ -820,6 +820,13 @@ def build(root=None, prod=None):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('--prod', help='JSON from GET /admin/flags')
+    p.add_argument('--prod-note', help=(
+        'What to say about the --prod dump\'s provenance (when it was '
+        'read, what commit was live). REQUIRED with --prod — there is no '
+        'default, because a hardcoded default here is exactly how the '
+        '2026-08-28 doc ended up claiming a specific date and commit SHA '
+        'for a LATER live read that was neither: the note must describe '
+        'THIS run\'s dump, never be copied from a previous one.'))
     p.add_argument('--out', help='Write markdown here')
     p.add_argument('--json', dest='json_out', help='Write machine JSON here')
     p.add_argument('--report', action='store_true',
@@ -829,10 +836,13 @@ def main(argv=None):
     prod = None
     extra = ''
     if args.prod:
+        if not args.prod_note:
+            raise SystemExit(
+                '--prod requires --prod-note describing when this dump '
+                'was taken and, if known, what commit was live. Do not '
+                'reuse a note written for a different run.')
         prod = json.load(open(args.prod))
-        extra = ('Production on/off is from a live `/admin/flags` read on '
-                 '28 Aug 2026, after health matched `5e4d1f46` (the then-live '
-                 'commit).')
+        extra = 'Production on/off: ' + args.prod_note
     else:
         extra = ('Production on/off was **not** handed to this run. '
                  'Do not guess which switches are on.')

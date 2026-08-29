@@ -6,19 +6,19 @@ Measured first. Nothing in this file is a delete.
 
 **283** switches are on the admin page.
 
-- **210** can change a letter or a parent email.
-- **73** are admin / ops / measurement.
-- **106** have a written retirement condition. **177** do not.
-- Kind split: {'bool': 227, 'killsw': 41, 'enum': 6, 'int': 9}
+- **211** can change a letter or a parent email.
+- **72** are admin / ops / measurement.
+- **107** have a written retirement condition. **176** do not.
+- Kind split: {'bool': 226, 'killsw': 41, 'enum': 7, 'int': 9}
 
-Production on/off is from a live `/admin/flags` read on 28 Aug 2026, after health matched `5e4d1f46` (the then-live commit).
+Production on/off: a live /admin/flags dump Alix pasted into this session on 2026-08-29. The deployed commit at read time was not captured alongside the dump — cross-check `curl https://dailynest.io/health` against `git rev-parse origin/main` before treating a borderline flag's state as current if time has passed since this read.
 
 ## What to do next
 
 1. Merge PR 214 (the dead promotions switch + the honesty test).
-2. Look at the 57 never-on switches. The 19 that cannot change a letter are the cheapest to take out. The 38 that could change a letter still need a yes, even though they have never been on.
-3. Do not mass-delete the 153 that are already on (65 with a retirement note, 88 without). Making those permanent is a real change.
-4. Write retirement notes for the 88 that are on with none, before anyone proposes deleting them.
+2. Look at the 53 never-on switches. The 16 that cannot change a letter are the cheapest to take out. The 37 that could change a letter still need a yes, even though they have never been on.
+3. Do not mass-delete the 155 that are already on (66 with a retirement note, 89 without). Making those permanent is a real change.
+4. Write retirement notes for the 89 that are on with none, before anyone proposes deleting them.
 
 ## What the first scan got wrong
 
@@ -32,24 +32,21 @@ The "parent could notice" column is a file-based guess (letter and email modules
 
 | Wave | What | Count | Parent could notice? |
 |---|---|---|---|
-| 0 | On the admin page, nothing in the code reads it. Flipping it in Render does nothing. **(dead_row)** | 1 | 0 of 1 |
-| 1 | Default off, and production has never turned it on. Deleting removes a path that has never run. **(dark_never_on)** | 57 | 38 of 57 |
+| 1 | Default off, and production has never turned it on. Deleting removes a path that has never run. **(dark_never_on)** | 53 | 37 of 53 |
 | 1 | Someone set it off on purpose. Do not make the on-path permanent. **(explicitly_off)** | 9 | 5 of 9 |
 | 2 | Marked on, but a parent switch is off, so it currently does nothing. **(on_but_parent_off)** | 2 | 0 of 2 |
 | 2 | A default-on switch that was turned off. Leave it — that off is a decision. **(killswitch_parked_off)** | 1 | 0 of 1 |
 | 3 | Already the normal behavior (default on). Making it permanent only removes the emergency off. **(killswitch_already_the_default)** | 40 | 35 of 40 |
-| 4 | On in production, and someone wrote when it may be retired. Still a real change to make permanent. **(on_in_prod_has_sunset)** | 65 | 50 of 65 |
-| 5 | On in production, no written retirement. Leave until we write one. **(on_in_prod_no_sunset)** | 88 | 69 of 88 |
-| 6 | A number or a three-way choice, not a simple on/off. **(not_an_on_off)** | 14 | 11 of 14 |
+| 4 | On in production, and someone wrote when it may be retired. Still a real change to make permanent. **(on_in_prod_has_sunset)** | 66 | 51 of 66 |
+| 5 | On in production, no written retirement. Leave until we write one. **(on_in_prod_no_sunset)** | 89 | 69 of 89 |
+| 6 | A number or a three-way choice, not a simple on/off. **(not_an_on_off)** | 15 | 12 of 15 |
 | 6 | Only a one-shot script reads it (backfills). Keep — that is the job switch. **(ops_script_only)** | 3 | 0 of 3 |
 | 8 | Dark, but it is on the ordered flip list. Do not delete — it is next to turn on. **(waiting_in_flip_plan)** | 2 | 2 of 2 |
-| 9 | Registered so the admin page shows the intent; the code itself says it is not wired. **(inert_on_purpose)** | 1 | 0 of 1 |
+| 9 | Registered so the admin page shows the intent; the code itself says it is not wired. **(inert_on_purpose)** | 3 | 0 of 3 |
 
 ## Wave 0 — do these first (a parent cannot notice)
 
-PR 214 already removes the promotions switch that had been doing nothing for weeks, and adds a test so the class cannot come back quietly. Anything else in this list is the same class.
-
-- `PROMOTIONS_HARD_SUPPRESS_ENABLED` (bool, dead_row)
+None on this measurement, other than any already in flight in PR 214.
 
 ## Wave 1 — dark in production (never turned on)
 
@@ -69,7 +66,6 @@ Default off, and production has not turned it on. Deleting the switch means dele
 | `DESC_SENTENCE_FIDELITY` | bool | bool_dark | no | yes |  |
 | `DIGEST_GATE_STRICT` | bool | bool_dark | no | yes |  |
 | `FAMILY_NOISE_SUBJECT_RULE` | bool | bool_dark | no | yes |  |
-| `GRADER_HIDDEN_NOT_COVERED` | bool | bool_dark | yes | yes |  |
 | `GRADE_AGE_QUALIFIER_VETO` | bool | bool_dark | no | yes |  |
 | `GRADE_SIBLING_RESCUE_SCHOOL_TEXT` | bool | bool_dark | no | yes |  |
 | `GRADE_STALENESS_ABSTAIN` | bool | bool_dark | no | yes |  |
@@ -99,7 +95,6 @@ Default off, and production has not turned it on. Deleting the switch means dele
 | `BLOG_PUBLISH_NOW_ENABLED` | bool | bool_dark | yes | no |  |
 | `CLASS_AUDIT_PHASE_IN_FLOOR` | bool | bool_dark | no | no |  |
 | `COVERAGE_SWEEP_EXECUTE` | bool | bool_dark | yes | no |  |
-| `DUAL_WRITE_ENABLED` | bool | bool_dark | no | no |  |
 | `GMAIL_INLINE_IMAGE_OCR_ENABLED` | bool | bool_dark | no | no |  |
 | `GRADE_PROMPT_CARD_ENABLED` | bool | bool_dark | no | no |  |
 | `KEEP_PROVENANCE_VETO_ENABLED` | bool | bool_dark | no | no |  |
@@ -107,13 +102,11 @@ Default off, and production has not turned it on. Deleting the switch means dele
 | `ONESHOT_CAMP_MILESTONE_EVIDENCE` | bool | bool_dark | yes | no |  |
 | `PASTE_DEMO_ENABLED` | bool | bool_dark | no | no |  |
 | `PASTE_DEMO_LIVE_ENABLED` | bool | bool_dark | no | no |  |
-| `PRODUCTION_LOG_AUDIT_ENABLED` | bool | bool_dark | no | no |  |
 | `PROVENANCE_FLOOR_ENABLED` | bool | bool_dark | yes | no |  |
 | `QA_QUIET_WINDOW_GUARD` | bool | bool_dark | no | no |  |
 | `SMS_FREETEXT_CORRECTION_ENABLED` | bool | bool_dark | no | no |  |
 | `USER_LOCAL_AS_OF` | bool | bool_dark | no | no |  |
 | `WEEKLY_NUMBER_SEND_ENABLED` | bool | bool_dark | no | no |  |
-| `WRONG_HIDE_AUDIT_ENABLED` | bool | bool_dark | yes | no |  |
 
 ## Also wave 1 — set off on purpose. Do not delete.
 
@@ -206,6 +199,7 @@ Making any of these permanent is a real product change: we lose the off switch. 
 | `FIRST_DIGEST_AI_AUTOFIX_ENABLED` | bool | bool_flipped_on | yes | yes |  |
 | `FIRST_DIGEST_BROWNOUT_FLOOR_ENABLED` | bool | bool_flipped_on | yes | yes |  |
 | `FOUNDER_CHECKIN_ENABLED` | bool | bool_flipped_on | yes | yes |  |
+| `GRADER_HIDDEN_NOT_COVERED` | bool | bool_flipped_on | yes | yes |  |
 | `GRADE_GUARD_NAMELIST_FULL` | bool | bool_flipped_on | yes | yes |  |
 | `HEADLINE_COMMA_FIX_ENABLED` | bool | bool_flipped_on | yes | yes |  |
 | `JUDGE_KEEPFLOOR_PAYMENT_MEDICAL` | bool | bool_flipped_on | yes | yes |  |
@@ -338,6 +332,7 @@ Write the retirement condition before anyone proposes deleting these.
 | `PHASE_IN_GROUP_SCOPE` | bool | bool_flipped_on | no | no |  |
 | `PRESEND_AUTOFIX_ENABLED` | bool | bool_flipped_on | no | no |  |
 | `PRESERVE_UNREACHABLE_ACTIONS` | bool | bool_flipped_on | no | no |  |
+| `PRODUCTION_LOG_AUDIT_ENABLED` | bool | bool_flipped_on | no | no |  |
 | `SIGNUP_LINK_CONNECT` | bool | bool_flipped_on | no | no |  |
 | `SMS_ENABLED` | bool | bool_flipped_on | no | no |  |
 | `SMS_INBOUND_ENABLED` | bool | bool_flipped_on | no | no |  |
@@ -353,6 +348,7 @@ Write the retirement condition before anyone proposes deleting these.
 | `FAMILY_NOISE_FILTER` | enum | enum | no | yes |  |
 | `FAMILY_NOISE_LLM` | enum | enum | no | yes |  |
 | `JUDGE_SWEEP_SCOPE` | enum | enum | no | yes |  |
+| `DUAL_WRITE_ENABLED` | bool | bool_dark | no | no |  |
 | `TRIAL_NO_CARD_NEXT` | int | int | yes | no |  |
 | `CRITIC_SWEEP_ENABLED` | killsw | killsw_turned_off | no | no |  |
 | `JUDGE_MAX_PER_LIST` | int | int | no | yes |  |
@@ -362,13 +358,161 @@ Write the retirement condition before anyone proposes deleting these.
 | `WEEKLY_NUMBER_MAX_EMAILS` | int | int | no | no |  |
 | `WEEKLY_NUMBER_RUNS` | int | int | no | no |  |
 | `SCAN_MAX_FETCH` | int | int | no | yes |  |
+| `ONESHOT_KID_WEEK_EDITOR` | enum | enum | yes | yes |  |
 | `CHECK_VENDOR` | enum | enum | yes | yes |  |
 | `FIRST_LETTERS_DEEP_COUNT` | enum | enum | yes | yes |  |
 | `LETTER_REPAIR_ENABLED` | bool | chained_ineffective | yes | no |  |
 | `CHECK_QUOTE_VERIFY` | bool | bool_dark | yes | yes | yes |
 | `CHECK_UNCERTAIN_CLASS` | bool | bool_dark | yes | yes | yes |
+| `WRONG_HIDE_AUDIT_ENABLED` | bool | bool_dark | yes | no |  |
 | `WEEKLY_NUMBER_BUDGET_MIN` | int | int | no | no |  |
 | `ENTITLEMENT_WARN_INTERLOCK` | bool | chained_ineffective | yes | no |  |
+
+## Read in code, but not on the admin page
+
+The other direction: names passed to `os.environ.get(...)`, `env_flag(...)`, `_env_int(...)` or `_lk_on(...)` that are NOT in `_KNOWN_FLAGS` and not in this file's `NON_FLAG_CONFIG_KEYS` exception list. **Not individually verified** — this is a raw scan, the same floor-not-ceiling caveat as everything else here. Some of these are real unregistered flags (Render can set them and the fleet changes, with `/admin/flags` unable to say so); some are ordinary settings this file's exception list has not learned yet. Check each by hand before registering or excepting it.
+
+**137** names found.
+
+| Name | Seen in |
+|---|---|
+| `ACCOUNT_DIAG_DISABLED` | `web_server.py` |
+| `ADMIN_ALERT_EMAIL` | `web_server.py` |
+| `ASSEMBLY_CONTRACT` | `digest_sender.py` |
+| `ATTRIBUTION_CLUE_ROUTING` | `claude_parser.py` |
+| `BACKUP_ENABLED` | `backup_service.py`, `morning_report.py` |
+| `BACKUP_ENCRYPTION_KEY` | `backup_service.py` |
+| `BACK_TO_SCHOOL_PROMO_FORCE` | `billing.py` |
+| `BASE_URL` | `account_diagnostics.py`, `web_server.py` |
+| `CAMP_CUE_EXTEND_ENABLED` | `claude_parser.py`, `web_server.py` |
+| `CAMP_FIRSTDAY_SENDER_BUCKET` | `digest_sender.py` |
+| `CAMP_GUIDE_EXTRACT` | `claude_parser.py` |
+| `CAMP_GUIDE_V2` | `claude_parser.py` |
+| `CAMP_LINK_FETCH_ENABLED` | `link_fetcher.py` |
+| `CAMP_LOGISTICS_BULLETS` | `digest_sender.py` |
+| `CAMP_RANGE_FIRSTDAY_ENABLED` | `claude_parser.py` |
+| `CAMP_RECAP_FOLD` | `claude_parser.py` |
+| `CAMP_SESSION_SAFE_DATE` | `claude_parser.py` |
+| `CAMP_TRANSPORT_EXTRACT` | `claude_parser.py` |
+| `CAMP_WEEK_AUTHORITY_GUARD_ENABLED` | `camp_week_authority.py` |
+| `CAMP_WHY_CAP_ENABLED` | `digest_sender.py`, `web_server.py` |
+| `CANCELLATION_COMPANION_FOLD` | `digest_sender.py` |
+| `CAPTURE_LOG_ENABLED` | `smart_scanner.py` |
+| `CAP_PRIORITY_ENABLED` | `digest_sender.py` |
+| `CIVIC_CONTENT_FILTER` | `civic_content.py` |
+| `CODE_TEST_SENDS_DISABLED` | `web_server.py` |
+| `COVERAGE_SWEEP_ACCOUNTS` | `coverage_sweep.py` |
+| `COVERAGE_SWEEP_MAX_GMAIL_CALLS` | `coverage_sweep.py` |
+| `COVERAGE_SWEEP_MAX_SECONDS` | `coverage_sweep.py` |
+| `COVERAGE_SWEEP_MIN_DAYS` | `coverage_sweep.py` |
+| `COVERAGE_SWEEP_RUN_NOW` | `coverage_sweep.py` |
+| `DAILYNEST_ADMIN_KEY` | `eval/live_check.py` |
+| `DAILYNEST_BASE_URL` | `eval/live_check.py` |
+| `DASHBOARD_KIDS_LAYOUT_ENABLED` | `web_server.py` |
+| `DASH_RANGE_TO_WORD` | `digest_autofix.py`, `digest_sender.py` |
+| `DATE_RECONCILE` | `main.py` |
+| `DEDUP_REVIVE_BLANK_VISIBLE` | `database.py` |
+| `DIGEST_EDITOR_MODE` | `qc_quality_review.py` |
+| `DIGEST_EDITOR_MODEL` | `qc_quality_review.py` |
+| `DIGEST_MAX_ORPHAN_RETRIES` | `digest_recovery.py` |
+| `DIGEST_QA_TRIGGER_URL` | `cron_digest_qa.py` |
+| `DIGEST_RECOVERY_ACCOUNTS` | `digest_recovery.py` |
+| `DIGEST_RECOVERY_RUN_NOW` | `digest_recovery.py` |
+| `DOLLAR_GUARD_ENABLED` | `dollar_guard.py` |
+| `DRESS_REHEARSAL_ACCOUNTS` | `dress_rehearsal.py` |
+| `DRESS_REHEARSAL_MAX` | `dress_rehearsal.py` |
+| `DRESS_REHEARSAL_RUN_NOW` | `dress_rehearsal.py` |
+| `DUPLICATE_SEND_GUARD` | `main.py` |
+| `ENABLE_ADMIN_RESET` | `web_server.py` |
+| `EVENT_CLUSTERING_ENABLED` | `digest_sender.py` |
+| `FALSE_QUIET_ACTIONS_CHECK` | `digest_sender.py` |
+| `FIRST_DAY_YEAR_SANITY_ENABLED` | `date_sanity.py` |
+| `FOLD_STATUS_SUBJECT_GUARD` | `digest_sender.py` |
+| `FORWARD_IN_ADDRESS` | `drip_emails.py`, `email_service.py` |
+| `FORWARD_IN_GROUNDING_ENABLED` | `forward_in.py` |
+| `FROM_EMAIL` | `email_service.py` |
+| `FROM_NAME` | `email_service.py` |
+| `GENERIC_TITLE_ORG` | `digest_sender.py` |
+| `GITHUB_TOKEN` | `blog_publisher.py` |
+| `GOOGLE_TOKEN_JSON` | `gmail_client.py` |
+| `GRADE_ADVANCE_PROMPT` | `web_server.py` |
+| `HEALTHFORMS_UNSTICK` | `healthforms_unstick.py` |
+| `HOMEPAGE_R2` | `web_server.py` |
+| `HORIZON_ACTION_POSS_FIX` | `digest_sender.py` |
+| `ICS_HARDENING_ENABLED` | `ics_parser.py` |
+| `IDEMPOTENCY_KEY_FULL_PAYLOAD_ENABLED` | `digest_sender.py` |
+| `INBOX_HEALTH_DISCLOSURE_ENABLED` | `inbox_health.py` |
+| `INSTRUCTION_CROSS_DEDUP` | `digest_sender.py` |
+| `JINA_API_KEY` | `link_fetcher.py` |
+| `JUDGE_PARALLELISM` | `judge_consumer.py`, `judge_sweep.py` |
+| `JUDGE_SHADOW` | `judge_shadow.py` |
+| `LANDING_V3_ENABLED` | `web_server.py` |
+| `LEDGER_CLASSIFY_MODEL` | `smart_scanner.py`, `web_server.py` |
+| `LETTER_LEDGER_SHADOW_ACCOUNTS` | `letter_ledger_engine.py` |
+| `MARKETING_LEARN_TRIGGER_URL` | `cron_marketing_learn.py` |
+| `META_CAPI_ACCESS_TOKEN` | `meta_capi.py` |
+| `MOTHERS_DAY_OFFER_END_ISO` | `web_server.py` |
+| `NARRATIVE_GROUNDING_ENABLED` | `digest_sender.py` |
+| `NEWSLETTER_FETCH_RELAY` | `link_fetcher.py` |
+| `NEWSLETTER_LINK_FOLLOW` | `link_fetcher.py` |
+| `ONBOARD_REQUIRED_FIELDS` | `web_server.py` |
+| `ONESHOT_CAMP_WEEK_STALE` | `oneshot_digest.py` |
+| `ONESHOT_CLAUDE_CHECK_ACCOUNTS` | `oneshot_digest.py` |
+| `ONESHOT_CLAUDE_CHECK_MODEL` | `oneshot_digest.py` |
+| `ONESHOT_CROSS_SHAPE_TWINS` | `oneshot_digest.py` |
+| `ONESHOT_CUTOVER_WAVE_SIZE` | `oneshot_cutover.py` |
+| `ONESHOT_JSON_NUDGE_RETRY` | `oneshot_digest.py` |
+| `ONESHOT_PROMPT_VARIANT` | `oneshot_prompt_variants.py` |
+| `ONESHOT_PROMPT_VARIANT_ACCOUNTS` | `oneshot_prompt_variants.py` |
+| `ONESHOT_SESSION_TWIN_FOLD` | `oneshot_digest.py` |
+| `ONESHOT_TITLED_DATE_STALE` | `oneshot_digest.py` |
+| `ONESHOT_XAI_MODEL` | `llm_client.py` |
+| `PARENT_ACTIONABLE_TIGHTEN_ENABLED` | `todo_promotion.py` |
+| `PARTY_INVITE_REFRAME` | `claude_parser.py` |
+| `PG_POOL_MAX` | `database_pg.py` |
+| `PG_POOL_MIN` | `database_pg.py` |
+| `PRESEND_ALERTS_TO_TREND` | `digest_safety_gate.py` |
+| `PRESEND_AUTOFIX_ALLOWLIST` | `digest_autofix.py` |
+| `PREVIEW_REVIEW_EMAIL` | `main.py`, `web_server.py` |
+| `PRODUCTION_LOG_AUDIT_DAYS` | `cron_production_log_audit.py` |
+| `PRODUCTION_LOG_AUDIT_TRIGGER_URL` | `cron_production_log_audit.py` |
+| `PROGRAM_PREFIX_DOMAIN_GUESS_ENABLED` | `digest_sender.py` |
+| `PUBLIC_BASE_URL` | `demo_funnel.py` |
+| `QUOTE_STRIP_DATE_GUARD` | `claude_parser.py` |
+| `R2_ENDPOINT_URL` | `backup_service.py` |
+| `REAUTH_RESCUE_ENABLED` | `email_service.py` |
+| `REMEMBER_STORED_DETAIL` | `oneshot_digest.py` |
+| `RENDER_CONTRACT` | `digest_sender.py` |
+| `RENDER_GIT_COMMIT` | `digest_safety_gate.py`, `web_server.py` |
+| `RENDER_PROBES_DISABLED` | `web_server.py` |
+| `RESEND_409_FYI_ENABLED` | `main.py` |
+| `RESEND_INBOUND_WEBHOOK_SECRET` | `web_server.py` |
+| `RESEND_WEBHOOK_SECRET` | `web_server.py` |
+| `RESOLVE_CLASSIFICATION_TRIGGER_URL` | `cron_resolve_classification.py` |
+| `ROSTER_RECONFIRM_PROMPT` | `web_server.py` |
+| `SCHEDULER_DISABLED` | `web_server.py` |
+| `SEND_HOLD_FIRST_TIMEOUT_MINUTES` | `send_hold_review.py` |
+| `SEND_HOLD_TIMEOUT_MINUTES` | `send_hold_review.py` |
+| `SHADOW_FLAG_AB_ACCOUNTS` | `shadow_flag_ab.py` |
+| `SMS_BUSINESS_CITY` | `sms_service.py` |
+| `SMS_BUSINESS_STATE` | `sms_service.py` |
+| `SMS_BUSINESS_STREET` | `sms_service.py` |
+| `SMS_BUSINESS_ZIP` | `sms_service.py` |
+| `SMS_OPT_IN_IMAGE_URL` | `sms_service.py` |
+| `SOURCE_LEDGER_ENABLED` | `smart_scanner.py` |
+| `STRIPE_PRICE_ID_MONTHLY` | `billing.py` |
+| `SUBJECT_VOICE_FIRSTDAY_GUARD` | `subject_voice.py` |
+| `SUMMARY_TRUNCATION_GUARD_ENABLED` | `digest_sender.py` |
+| `THEME_EVENT_SYNTHESIS` | `claude_parser.py` |
+| `TODAY_SAFETY_NET` | `digest_sender.py` |
+| `TODO_HYGIENE_ENABLED` | `todo_hygiene.py` |
+| `TRUNC_TWIN_FIX` | `title_utils.py` |
+| `TWILIO_PHONE_NUMBER` | `sms_service.py`, `web_server.py` |
+| `WATCHDOG_TRIGGER_URL` | `cron_watchdog.py` |
+| `WEEKLY_NUMBER_ACCOUNTS` | `weekly_number.py` |
+| `WINBACK_APPROVED` | `email_service.py` |
+| `WRONG_HIDE_AUDIT_ACCOUNTS` | `wrong_hide_audit.py` |
+| `XAI_ANTHROPIC_BASE_URL` | `llm_client.py`, `oneshot_xai_compare.py` |
 
 ## How to re-run
 

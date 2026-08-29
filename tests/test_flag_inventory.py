@@ -10,6 +10,8 @@ import os
 import sys
 import textwrap
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
@@ -182,6 +184,19 @@ def test_full_build_against_the_repo():
     assert all('wave_label' in f for f in flags)
     # Without a prod dump, we do not invent on/off.
     assert all(f['prod_bucket'] == 'unmeasured' for f in flags)
+
+
+def test_prod_dump_requires_a_note_describing_this_run(tmp_path):
+    """The bug this pins: an earlier version hardcoded 'read on 28 Aug
+    2026, after health matched 5e4d1f46' as the provenance note for EVERY
+    --prod run, so a later regeneration with a different live dump still
+    claimed the same date and commit. --prod without --prod-note must
+    refuse to run rather than silently mislabel a new dump with stale
+    provenance."""
+    prod_path = tmp_path / 'prod.json'
+    prod_path.write_text('{"flags": {}}')
+    with pytest.raises(SystemExit):
+        inv.main(['--prod', str(prod_path)])
 
 
 # ---- 2026-08-28 review (Codex): comments/tests counted as reads, module
