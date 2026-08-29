@@ -7,10 +7,14 @@ import sys
 from datetime import datetime
 from unittest.mock import MagicMock
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import oneshot_digest
 import digest_autofix
+import digest_safety_gate
+from digest_qa_checks import Finding
 from digest_sender import DigestSender
 from digest_lint import lint_digest_html
 import web_server
@@ -71,7 +75,7 @@ def test_flag_on_writer_owns_complete_kid_scope_and_layer(monkeypatch):
     prompt = _prompt(FOUNDER)
     flat = ' '.join(prompt.lower().split())
 
-    assert '"layer": "must_know|worth_knowing"' in prompt
+    assert prompt.count('"layer": "must_know|worth_knowing"') == 2
     assert 'usually under 15 rows' not in prompt
     assert 'usually 4–5' not in prompt
     for phrase in (
@@ -87,6 +91,16 @@ def test_flag_on_writer_owns_complete_kid_scope_and_layer(monkeypatch):
     assert 'must know' in flat and 'worth knowing' in flat
     assert 'nanny hiring / caregiver trials' not in flat
     assert 'caregiver schedules and trials' in flat
+    assert 'future stored items that are still true' in flat
+    assert 'must appear' in flat
+
+
+def test_one_brain_prompt_contract_cannot_silently_miss_a_patch():
+    """Catches prompt drift silently removing a required architecture rule."""
+    with pytest.raises(RuntimeError, match='one-brain prompt contract drift'):
+        oneshot_digest._required_one_brain_prompt_replace(
+            'prompt without the required anchor', 'missing anchor',
+            'replacement', 'test anchor')
 
 
 def test_flag_does_not_change_prompt_for_non_allowlisted_account(monkeypatch):
@@ -168,7 +182,14 @@ def test_one_brain_validator_removes_unsupported_child_and_never_picks_one():
     }, CHILDREN, one_brain=True)
 
     assert parsed['events'][0]['child'] == 'Unknown'
-    assert parsed['action_items'][0]['child'] == 'Unknown'
+    assert parsed['action_items'][0]['child'] == 'Family'
+
+
+@pytest.mark.parametrize('alias', ['family', 'both', 'all', 'everyone',
+                                   'household'])
+def test_one_brain_validator_keeps_provable_family_aliases(alias):
+    """Catches harmless whole-family wording losing attribution."""
+    assert oneshot_digest._normalize_child_one_brain(alias, CHILDREN) == 'Family'
 
 
 def test_one_brain_validator_does_not_choose_between_shared_nicknames():
@@ -327,6 +348,50 @@ def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
     assert out['_check_flags'] == []
 
 
+def test_one_brain_writer_receives_cross_day_store_memory(monkeypatch):
+    """Catches the two-day inbox window hiding still-open family facts."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_dismissed_titles.return_value = []
+    db.get_open_action_items.return_value = [{
+        'task': 'Return the camp medical form',
+        'deadline': '2026-09-08', 'child_name': 'Jack',
+    }]
+    db.get_week_ahead_events.return_value = [{
+        'title': 'Soccer season begins',
+        'start_time': '2026-09-12 09:00', 'child_name': 'Jack',
+    }]
+    db.get_digest_history.return_value = []
+    client = _writer_client({
+        'summary': 'The writer saw the stored facts.',
+        'events': [{
+            'title': 'Soccer season begins', 'date': '2026-09-12',
+            'time': '9:00 AM', 'child': 'Jack', 'layer': 'worth_knowing',
+        }],
+        'action_items': [{
+            'task': 'Return the camp medical form',
+            'deadline': '2026-09-08', 'child': 'Jack',
+            'layer': 'must_know',
+        }],
+    })
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=EMAILS, persist=False,
+        as_of='2026-08-29')
+
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'OPEN TO-DOS' in prompt
+    assert 'Return the camp medical form' in prompt
+    assert 'FUTURE STORED ITEMS' in prompt
+    assert 'Soccer season begins' in prompt
+    assert [row['title'] for row in out['events']] == [
+        'Soccer season begins']
+
+
 def test_one_brain_empty_preview_does_not_reinject_stored_school_rows(
         monkeypatch):
     """Catches the no-email preview taking a separate recovery back door."""
@@ -353,6 +418,10 @@ def test_one_brain_persistence_never_removes_writer_rows(monkeypatch):
     db = MagicMock()
     db.add_action_item.side_effect = RuntimeError('store unavailable')
     db.add_pending_event.return_value = 'event-existing'
+    db.get_pending_event.return_value = {
+        'event_id': 'event-existing', 'title': 'Childcare trial',
+        'start_time': '2026-09-01', 'child_name': 'Family',
+    }
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError('stored policy tried to suppress a writer row')
@@ -379,6 +448,39 @@ def test_one_brain_persistence_never_removes_writer_rows(monkeypatch):
     assert out['events'][0]['event_id'] == 'event-existing'
     assert [a['task'] for a in out['action_items']] == [
         'Bring the medical form']
+    assert '_action_id' not in out['action_items'][0]
+
+
+def test_one_brain_persistence_does_not_bind_fuzzy_unrelated_ids():
+    """Catches Done or Hide controls mutating a different stored row."""
+    db = MagicMock()
+    db.add_action_item.return_value = 'action-existing'
+    db.get_action_item.return_value = {
+        'item_id': 'action-existing', 'task': 'Pay a different invoice',
+        'deadline': '2026-09-02', 'child_name': 'Jack',
+    }
+    db.add_pending_event.return_value = 'event-existing'
+    db.get_pending_event.return_value = {
+        'event_id': 'event-existing', 'title': 'A different trial',
+        'start_time': '2026-09-01', 'child_name': 'Family',
+    }
+    parsed = {
+        'events': [{
+            'title': 'Childcare trial', 'date': '2026-09-01',
+            'child': 'Family', '_editorial_layer': 'must_know',
+        }],
+        'action_items': [{
+            'task': 'Bring the medical form', 'deadline': '2026-09-02',
+            'child': 'Jack', '_editorial_layer': 'worth_knowing',
+        }],
+    }
+
+    out = oneshot_digest.persist_one_brain_letter(
+        db, 'u1', copy.deepcopy(parsed), 'https://dailynest.io')
+
+    assert out['events'][0]['title'] == 'Childcare trial'
+    assert 'event_id' not in out['events'][0]
+    assert out['action_items'][0]['task'] == 'Bring the medical form'
     assert '_action_id' not in out['action_items'][0]
 
 
@@ -642,6 +744,39 @@ def test_one_brain_adds_no_manual_review_hold():
         'action_items': [],
     }
     assert sender._oneshot_live_skips_manual_park(parsed) is True
+
+
+def test_one_brain_safety_checks_can_never_create_a_hold(monkeypatch):
+    """Catches the deterministic safety gate becoming a waiting room."""
+    monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
+    finding = Finding(
+        check_id='test_catastrophic', layer='render',
+        severity='catastrophic', message='Test-only broken render.')
+    monkeypatch.setattr(
+        digest_safety_gate, 'run_checks',
+        lambda *_args, **_kwargs: [finding])
+    monkeypatch.setattr(
+        digest_safety_gate, 'process_stale_holds', lambda _db: None)
+    db = MagicMock()
+    db.get_user.return_value = {'email': OUTSIDER}
+    db.get_open_hold_for_user.return_value = None
+
+    result = digest_safety_gate.evaluate_and_act(
+        db=db, user_id='u1', html='<div>letter</div>', text_body='letter',
+        subject='DailyNest', parsed_data={'_one_brain_two_layer': True},
+        recipients=[OUTSIDER], never_hold=True)
+
+    assert result['action'] == 'send'
+    db.create_held_digest.assert_not_called()
+
+
+def test_one_brain_sender_marks_safety_gate_send_only():
+    """Catches the live sender forgetting the no-hold architecture marker."""
+    sender = _one_brain_sender()
+    assert sender._one_brain_safety_gate_never_holds({
+        '_one_brain_two_layer': True}) is True
+    assert sender._one_brain_safety_gate_never_holds({}) is False
 
 
 def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():

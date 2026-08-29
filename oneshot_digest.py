@@ -760,6 +760,15 @@ def _calendar_context(today_iso):
     return today_line, strip
 
 
+def _required_one_brain_prompt_replace(prompt, old, new, label):
+    """Apply one architecture patch or fail loudly on prompt drift."""
+    count = prompt.count(old)
+    if count != 1:
+        raise RuntimeError(
+            f'one-brain prompt contract drift: {label} matched {count} times')
+    return prompt.replace(old, new, 1)
+
+
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None,
                          variant_override=None) -> str:
@@ -932,15 +941,20 @@ from. "source_subject" is that email's subject line.
         # The writer is the editorial authority. The layer is presentation,
         # not a second relevance decision. Keep the old prompt byte-identical
         # for every account outside this narrow mode.
-        out = out.replace(
+        out = _required_one_brain_prompt_replace(
+            out,
             '"child": str, "location": str,\n      "description":',
             '"child": str, "location": str,\n      '
-            '"layer": "must_know|worth_knowing",\n      "description":')
-        out = out.replace(
+            '"layer": "must_know|worth_knowing",\n      "description":',
+            'events layer schema')
+        out = _required_one_brain_prompt_replace(
+            out,
             '"urgency": "low|medium|high", "source_subject": str,',
             '"urgency": "low|medium|high", '
-            '"layer": "must_know|worth_knowing", "source_subject": str,')
-        out = out.replace(
+            '"layer": "must_know|worth_knowing", "source_subject": str,',
+            'actions layer schema')
+        out = _required_one_brain_prompt_replace(
+            out,
             'A weekday briefing is\n   usually under 15 rows; cut newsletter '
             'events, never a real to-do.',
             'Do not use a row cap. Every important kid-related item must '
@@ -952,18 +966,38 @@ from. "source_subject" is that email's subject line.
             'and leagues; ballet, music, tutoring, and clubs; camps; medical '
             'and other appointments; parties and social events; deadlines, '
             'forms, and payments; schedule, location, or cancellation '
-            'changes; and required gear and supplies.')
-        out = out.replace(
+            'changes; and required gear and supplies.',
+            'complete two-layer scope')
+        out = _required_one_brain_prompt_replace(
+            out,
             'a short UNDATED to-do list (usually 4–5: open a\n   form, pay, '
             'schedule, watch-for).',
-            'an UNDATED to-do list (open a form, pay, schedule, watch-for).')
-        out = out.replace(
+            'an UNDATED to-do list (open a form, pay, schedule, watch-for).',
+            'undated row cap')
+        out = _required_one_brain_prompt_replace(
+            out,
             'fundraisers, alumni events, nanny hiring / caregiver trials, and',
-            'fundraisers and alumni events unrelated to the kids, and')
-        out = out.replace(
+            'fundraisers and alumni events unrelated to the kids, and',
+            'childcare exclusion')
+        out = _required_one_brain_prompt_replace(
+            out,
             'Important kid information includes school; childcare;',
             'Important kid information includes school; childcare, including '
-            'caregiver schedules and trials;')
+            'caregiver schedules and trials;',
+            'childcare scope')
+        out = _required_one_brain_prompt_replace(
+            out,
+            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            'FUTURE\n    STORED ITEMS are candidate facts — include a row if '
+            'it is still true,\n    still for THESE kids, and still a real '
+            'upcoming date. A May-enrolled September class stays.',
+            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            'FUTURE\n    STORED ITEMS that are still true, still for THESE '
+            'kids, and still a real\n    upcoming date are important and MUST '
+            'appear too. Put them in Worth knowing\n    unless urgency or '
+            'timing makes them Must know. A May-enrolled September class '
+            'stays.',
+            'cross-day continuity')
 
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
@@ -2133,7 +2167,7 @@ def _normalize_child_one_brain(value, children):
     """Validate against the roster without inferring a different child."""
     raw = str(value or '').strip()
     low = raw.lower()
-    if low == 'family':
+    if low in ('family', 'both', 'all', 'everyone', 'household'):
         return 'Family'
     if low in ('', 'unknown', 'n/a', 'none'):
         return 'Unknown'
@@ -7210,6 +7244,39 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     return parsed
 
 
+def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
+                               kind):
+    """Bind a control only when it provably targets this writer row."""
+    if not returned_id:
+        return False
+    if returned_id == proposed_id:
+        return True
+    try:
+        if kind == 'action':
+            stored = db.get_action_item(returned_id)
+            title_key, stored_title_key = 'task', 'task'
+            date_key, stored_date_key = 'deadline', 'deadline'
+        else:
+            stored = db.get_pending_event(returned_id)
+            title_key, stored_title_key = 'title', 'title'
+            date_key, stored_date_key = 'date', 'start_time'
+    except Exception:
+        return False
+    if not isinstance(stored, dict):
+        return False
+
+    def _words(value):
+        return ' '.join(str(value or '').split()).casefold()
+
+    return (
+        _words(writer_row.get(title_key)) == _words(stored.get(stored_title_key))
+        and str(writer_row.get(date_key) or '')[:10]
+        == str(stored.get(stored_date_key) or '')[:10]
+        and _words(writer_row.get('child'))
+        == _words(stored.get('child_name') or stored.get('child'))
+    )
+
+
 def persist_one_brain_letter(db, user_id, parsed, base_url):
     """Persist affordance IDs without letting stored policy edit the letter.
 
@@ -7227,8 +7294,9 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         task = str(item.get('task') or '').strip()
         if task:
             try:
+                proposed_id = str(uuid.uuid4())
                 action_id = db.add_action_item(
-                    item_id=str(uuid.uuid4()), task=task, user_id=user_id,
+                    item_id=proposed_id, task=task, user_id=user_id,
                     deadline=item.get('deadline'),
                     urgency=item.get('urgency') or 'medium',
                     child_name=item.get('child'),
@@ -7236,9 +7304,14 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     source_subject=item.get('source_subject') or '',
                     item_type='action',
                     parent_actionable=item.get('parent_actionable', 1))
-                if action_id:
+                if _same_persisted_writer_row(
+                        db, action_id, proposed_id, item, 'action'):
                     item['_action_id'] = action_id
                     item['_done_url'] = f'{base_url}/done/{action_id}'
+                elif action_id:
+                    print(f'[one-brain] action affordance omitted because '
+                          f'stored row did not exactly match uid={user_id} '
+                          f'task={task!r}')
             except Exception as exc:
                 print(f'[one-brain] persist-action failed but row kept '
                       f'uid={user_id} task={task!r}: {exc}')
@@ -7253,16 +7326,22 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
         title = str(item.get('title') or '').strip()
         if title:
             try:
+                proposed_id = str(uuid.uuid4())
                 event_id = db.add_pending_event(
-                    event_id=str(uuid.uuid4()), title=title,
+                    event_id=proposed_id, title=title,
                     start_time=item.get('date') or '',
                     description=item.get('description') or '',
                     child_name=item.get('child'),
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject') or '',
                     user_id=user_id)
-                if event_id:
+                if _same_persisted_writer_row(
+                        db, event_id, proposed_id, item, 'event'):
                     item['event_id'] = event_id
+                elif event_id:
+                    print(f'[one-brain] event affordance omitted because '
+                          f'stored row did not exactly match uid={user_id} '
+                          f'title={title!r}')
             except Exception as exc:
                 print(f'[one-brain] persist-event failed but row kept '
                       f'uid={user_id} title={title!r}: {exc}')

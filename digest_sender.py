@@ -4519,6 +4519,13 @@ class DigestSender:
                 # None when no pre-render review ran.
                 presend_ai_leftovers=getattr(
                     self, '_presend_ai_leftovers', None),
+                # The one-brain architecture keeps deterministic safety
+                # findings visible but never parks a family letter for a
+                # person to review. This is tied to the letter contract, not
+                # to today's founder-only allowlist, so a future narrow
+                # rollout cannot accidentally reintroduce a waiting room.
+                never_hold=self._one_brain_safety_gate_never_holds(
+                    parsed_data),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "
@@ -8313,6 +8320,11 @@ class DigestSender:
         if not getattr(self, '_oneshot_path', False):
             return False
         return True
+
+    @staticmethod
+    def _one_brain_safety_gate_never_holds(parsed_data) -> bool:
+        """The one-brain contract can be checked, but it never waits."""
+        return bool((parsed_data or {}).get('_one_brain_two_layer'))
 
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which

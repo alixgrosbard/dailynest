@@ -2304,7 +2304,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                      base_url='https://dailynest.io',
                      rendered_op_row_count=None, rendered_count_available=False,
                      render_horizon_date=None, trigger_source=None,
-                     presend_ai_leftovers=None, final_trim_dates=None):
+                     presend_ai_leftovers=None, final_trim_dates=None,
+                     never_hold=False):
     """Single entry point, called by digest_sender.generate_and_send right
     before the send loop. Returns {'action': 'send'|'hold', ...}. NEVER
     raises — any internal failure resolves to {'action': 'send'}.
@@ -2319,6 +2320,10 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
     every other existing caller passes) never runs those checks. The
     parameter keeps its historical name so no caller signature moves; it
     no longer carries raw digest_jobs trigger-source values.
+
+    never_hold: run the deterministic checks and record their findings, but
+    never create a held_digests row or pause delivery. Used by the one-brain
+    architecture, where safety remains visible but nobody reviews a queue.
 
     Verdicts (all logged with the greppable '[safety-gate]' prefix):
       - PASS            -> send; auto-release any stale open hold (a fresh
@@ -2466,9 +2471,11 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # Quality OS: Digest 2.0 never parks. Hide/fold/strip already
         # ran. Leftover peel already ran. A Today/Tomorrow whale sends
         # oversized. 1.0 still holds a truly broken letter.
-        if oneshot_never_holds(user_email):
+        if never_hold or oneshot_never_holds(user_email):
             if hold_findings or catastrophic or major or alerts:
-                print(f'[safety-gate] 2.0 fix-and-send — sending despite '
+                reason = ('one-brain send-only' if never_hold
+                          else '2.0 fix-and-send')
+                print(f'[safety-gate] {reason} — sending despite '
                       f'{[f.check_id for f in (hold_findings or findings)]} '
                       f'for {user_email or user_id}')
                 try:

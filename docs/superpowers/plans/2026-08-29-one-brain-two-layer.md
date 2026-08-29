@@ -47,7 +47,9 @@
 3. Route flag-on output through a deterministic-only finalizer: exact duplicate collapse, unsupported child removal, weekday/date correction, and metadata attachment only.
 4. Skip acting model checker/editor calls, recovery passes, semantic hides, caps, fuzzy folds, saved-row copyback, child-attribution reassignment, and post-render policy in this mode.
 5. Persist affordance IDs without allowing store dedup, older dismissal matches, or write failures to remove rows from the current letter.
-6. Run focused and nearby Digest 2.0 tests to green.
+6. Keep cross-day continuity inside the writer by feeding it open to-dos and future stored kid facts, never by post-writer re-injection.
+7. Bind Done, Hide, and calendar controls only when the returned store row exactly matches the writer row.
+8. Run focused and nearby Digest 2.0 tests to green.
 
 ### Task 4: Render exactly two complete layers
 
@@ -68,7 +70,7 @@
 * Modify existing tests only when an existing contract needs a focused regression fixture.
 
 1. Capture representative flag-off prompt, normalized payload, and HTML output and compare them with the unflagged path.
-2. Verify the send path contains no review hold, waiting state, or new external dependency.
+2. Verify deterministic safety checks can report findings but can never hold a one-brain letter, independent of the founder exemption.
 3. Run all Digest 2.0, sender, flag-registry, and honesty tests.
 4. Run the full test suite.
 

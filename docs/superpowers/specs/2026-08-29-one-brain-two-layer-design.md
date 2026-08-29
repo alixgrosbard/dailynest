@@ -13,7 +13,7 @@ DailyNest must cover all important kid-related information: school, childcare, a
 
 `main.py` selects Digest 2.0 with `oneshot_digest.user_on_live_path` and calls `_run_oneshot_live_digest`. `oneshot_digest.py` writes and then mutates the letter. `digest_sender.py` performs further bucketing, folding, filtering, routing, reinjection, and size reduction before rendering. Legacy parsing and promotion are bypassed for established 2.0 users and are not part of this change.
 
-The nightly policy gate in draft PR #227 measures deletion policies. It is not the customer architecture and will not be modified, closed, replaced, or duplicated here.
+The nightly policy gate in PR #227 measures deletion policies. It is not the customer architecture. PR #227 merged while this work was under review, so this branch is rebased on top of it without modifying, replacing, or duplicating the gate.
 
 ## Architecture
 
@@ -41,6 +41,8 @@ Semantic judgments such as "junk," "adult-only," "stale," "not relevant," or "pr
 
 Persistence is also non-editorial. It may attach IDs needed for Hide, Done, and calendar affordances, but an older dismissal match, a database dedup result, or a write failure cannot remove a writer-approved row from the current letter.
 
+The writer receives the existing open-to-do and future-event memory before it writes. In this mode, still-true future kid facts must remain in one of the two layers. This keeps cross-day continuity inside the same editorial brain instead of copying stored rows into the letter after the writer.
+
 ### Renderer contract
 
 The renderer receives the writer's rows after deterministic validation and presents exactly two content sections. It does not choose a new section, reassign a child, delete a row for length, or bring back a row from another store.
@@ -53,7 +55,7 @@ Post-render model review, HTML duplicate autofix, the four-set assembly contract
 
 The behavior is off by default and limited to Alix's founder account. The allowlist can only be narrowed by configuration. Turning the flag off restores the existing prompt, normalization, mutation, and rendering path without payload drift.
 
-This change adds no human review hold, queue, waiting room, or send-path pause.
+This change adds no human review hold, queue, waiting room, or send-path pause. Existing deterministic safety checks still run and log findings, but the one-brain contract is explicitly send-only even if the rollout later expands beyond the founder exemption.
 
 ## Evidence boundaries
 
@@ -67,8 +69,10 @@ Passing tests and an open pull request prove code behavior only. They do not pro
 4. Every non-duplicate writer row appears exactly once under the writer-selected layer.
 5. Semantic post-writer filters, caps, recovery passes, model editors, learned hides, fuzzy folds, and size cutters cannot remove or reclassify rows in the new mode.
 6. Persistence failure and stored dedup or dismissal policy cannot remove a writer-approved row from the current letter.
-7. Provable weekday/date conflicts and exact duplicates are still corrected without deleting a supported time.
-8. A representative 59-row letter keeps all unique rows and remains below Gmail's clipping boundary through denser rendering, not deletion.
-9. Normal sends remain unchanged when the flag is off.
-10. No human hold is introduced.
-11. PR #227 remains untouched.
+7. A stored fuzzy match cannot attach a Done, Hide, or calendar control to a different row.
+8. Provable weekday/date conflicts and exact duplicates are still corrected without deleting a supported time.
+9. Open to-dos and still-true future stored items reach the writer, which alone decides their layer.
+10. A representative 59-row letter keeps all unique rows and remains below Gmail's clipping boundary through denser rendering, not deletion.
+11. Normal sends remain unchanged when the flag is off.
+12. Deterministic safety checks may report findings but cannot hold a one-brain letter.
+13. The architecture diff does not alter the merged policy gate from PR #227.
