@@ -190,3 +190,34 @@ def test_helpers_see_rendered_rows_not_hidden_pile():
     del s._v2_rendered_op_items
     assert s._v2_letter_has_visible_work(hidden) is True
     assert s._v2_busy_preview_line(hidden) == 'RSVP to the picnic'
+
+
+def test_snippet_names_visible_row_not_quiet_lede():
+    s = DigestSender.__new__(DigestSender)
+    s._v2_rendered_op_items = [
+        ('action', {'task': 'Early dismissal all clear at 2pm'}),
+        ('action', {'task': 'Pay soccer invoice'}),
+    ]
+    assert s._v2_snippet_names_visible_row(
+        'Early dismissal all clear at 2pm') is True
+    assert s._v2_snippet_names_visible_row('Enjoy the quiet.') is False
+    assert s._v2_snippet_names_visible_row('Also: Pay soccer invoice') is True
+
+
+def test_real_all_clear_row_keeps_its_preview(sender):
+    """A schedule change that says all clear is work, not a fake calm line."""
+    html = sender._generate_html_v2(
+        _parsed(
+            schedule_changes=[{
+                'change': 'Early dismissal all clear at 2pm',
+                'date': sender._v2_now_local().strftime('%Y-%m-%d'),
+            }],
+            action_items=[{'task': 'Pay soccer invoice',
+                           'deadline': '2026-12-20'}],
+        ),
+        email_count=3)
+    pre = _preheader(html).lower()
+    assert 'all clear' in pre
+    # Must not have swapped the real line for a different to-do.
+    assert 'pay soccer' not in pre
+

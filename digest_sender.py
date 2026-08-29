@@ -9568,6 +9568,51 @@ class DigestSender:
                         return title
         return ''
 
+    def _v2_snippet_names_visible_row(self, snippet: str, parsed_data=None) -> bool:
+        """True when the inbox snippet already names a row she will see.
+
+        The quiet-lede matcher is for AI copy. A real row that happens to
+        say "all clear" or "on your plate" is work, not a fake calm line.
+        """
+        raw = re.sub(r'\s+', ' ', (snippet or '').replace('\xa0', ' ')).strip().lower()
+        if len(raw) < 4:
+            return False
+        titles = []
+        seen = set()
+
+        def _add(title):
+            t = (title or '').strip()
+            key = t.lower()
+            if t and key not in seen:
+                seen.add(key)
+                titles.append(t)
+
+        rendered = getattr(self, '_v2_rendered_op_items', None)
+        if isinstance(rendered, list):
+            try:
+                for _kind, it in rendered:
+                    _add(_item_preview_title(it))
+            except Exception:
+                pass
+        pd = parsed_data if isinstance(parsed_data, dict) else {}
+        # Schedule changes can headline the preview and sit outside the
+        # op-item ledger.
+        for it in (pd.get('schedule_changes') or []):
+            if _row_is_live(it):
+                _add(_item_preview_title(it))
+        if not isinstance(rendered, list) and pd:
+            for k in ('action_items', 'events', 'coming_up'):
+                for it in pd.get(k) or []:
+                    if _row_is_live(it):
+                        _add(_item_preview_title(it))
+        for title in titles:
+            nt = re.sub(r'\s+', ' ', title).strip().lower()
+            if len(nt) < 4:
+                continue
+            if raw.startswith(nt[:40]) or nt.startswith(raw[:40]) or nt in raw:
+                return True
+        return False
+
     def _v2_rendered_today_events(self, today_str: str) -> list:
         """EVENT dicts dated today that survived into the rendered body.
         Preheader/subject may name these; they may not name a bucket row
@@ -25694,9 +25739,13 @@ class DigestSender:
         # coming-up / on-your-list morning still shipped a quiet snippet.
         # Floor: a quiet-claiming preview never ships when the body still
         # has work. Not a hide-list — we keep the rows and tell the truth.
+        # Skip when the snippet already names a visible row: "all clear"
+        # in a real schedule-change title is work, not a fake calm line.
         try:
             if (_lede_claims_quiet(preheader)
-                    and self._v2_letter_has_visible_work(parsed_data)):
+                    and self._v2_letter_has_visible_work(parsed_data)
+                    and not self._v2_snippet_names_visible_row(
+                        preheader, parsed_data)):
                 alt = self._v2_busy_preview_line(parsed_data)
                 preheader = ((preheader_clean(alt, 120) if alt else '')
                              or self._v2_greeting())
