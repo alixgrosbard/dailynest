@@ -8,6 +8,7 @@ or an extra model call changes a consumer-visible result.
 import os
 import time
 import sys
+import types
 
 import pytest
 
@@ -778,14 +779,56 @@ def test_admin_gate_reads_history_and_can_run_named_family(monkeypatch):
         lambda db: ['parent@example.com'])
     monkeypatch.setattr(
         'digest_qa.quiet_window_state', lambda now: (True, 'quiet'))
+    monkeypatch.setattr(gate, 'email_night_report', lambda value: True)
+    # The run is backgrounded: a batch is tens of minutes and gunicorn's
+    # timeout is 600s, so held inline the caller saw a dead request while
+    # the work carried on invisibly. Run the thread body directly here.
+    started = []
+    monkeypatch.setattr(
+        'threading.Thread',
+        lambda target=None, **kwargs: types.SimpleNamespace(
+            start=lambda: started.append(target() if target else None)))
     response = client.post(
         '/admin/digest-policy-gate?key=secret&run=1&email=Parent@Example.com')
 
     assert response.status_code == 200
+    body = response.get_json()
+    assert body['status'] == 'started'
+    assert body['accounts'] == ['parent@example.com']
+    assert body['send'] is False
     assert calls[0]['emails'] == ['parent@example.com']
     assert calls[1]['saved'] == report
     assert calls[1]['root'].endswith('/manual')
-    assert response.get_json()['report'] == report
+
+
+def test_admin_run_refuses_a_send_window_unless_forced(monkeypatch):
+    """The clock guard keeps this heavy job off the one worker during a
+    send wave. `force=1` is for a window the guard does not know about --
+    18:00-20:00 UTC carries zero families -- and it must be explicit."""
+    monkeypatch.setenv('ADMIN_KEY', 'secret')
+    monkeypatch.setenv('SCHEDULER_DISABLED', '1')
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ACCOUNTS', 'parent@example.com')
+    import web_server
+    client = web_server.app.test_client()
+    monkeypatch.setattr(
+        'oneshot_qa.live_roster_emails', lambda db: ['parent@example.com'])
+    monkeypatch.setattr(
+        'digest_qa.quiet_window_state', lambda now: (False, 'it is the wave'))
+
+    refused = client.post('/admin/digest-policy-gate?key=secret&run=1')
+    assert refused.status_code == 409
+
+    monkeypatch.setattr(gate, 'run_batch', lambda db, **kwargs: {'day': 'x'})
+    monkeypatch.setattr(gate, 'save_night', lambda value, **kwargs: 'p')
+    monkeypatch.setattr(gate, 'email_night_report', lambda value: True)
+    monkeypatch.setattr(
+        'threading.Thread',
+        lambda target=None, **kwargs: types.SimpleNamespace(
+            start=lambda: target() if target else None))
+    forced = client.post(
+        '/admin/digest-policy-gate?key=secret&run=1&force=1')
+    assert forced.status_code == 200
+    assert forced.get_json()['forced'] is True
 
 
 # ---------------------------------------------------------------------------

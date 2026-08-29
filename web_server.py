@@ -28170,10 +28170,20 @@ def admin_digest_policy_gate():
         run_db = Database()
         import digest_qa
         import oneshot_qa
+        # The clock guard exists so this heavy job cannot land on the one
+        # gunicorn worker during a send wave. `force=1` is for running it
+        # from a window the guard does not know about -- 18:00-20:00 UTC
+        # carries zero families in send_window.SEND_CENSUS_UTC and is the
+        # afternoon slot deploys already use -- and it logs loudly rather
+        # than passing quietly.
+        force = request.args.get('force') in ('1', 'true', 'yes')
         allowed_clock, clock_reason = digest_qa.quiet_window_state(
             datetime.utcnow())
-        if not allowed_clock:
+        if not allowed_clock and not force:
             return jsonify({'error': clock_reason}), 409
+        if not allowed_clock:
+            print(f'[digest-policy-gate] FORCED run outside the quiet '
+                  f'window ({clock_reason})')
         configured = gate._scope()
         live = {str(value or '').strip().lower()
                 for value in oneshot_qa.live_roster_emails(run_db)}
@@ -28185,11 +28195,35 @@ def admin_digest_policy_gate():
             }), 400
         chosen = sorted(requested or allowed_emails)
         manual_root = os.path.join(gate.gate_root(), 'manual')
-        report = gate.run_batch(
-            run_db, emails=chosen, days=days, limit=limit,
-            root=manual_root)
-        artifact = gate.save_night(report, root=manual_root)
-        return jsonify({'report': report, 'artifact': artifact})
+        # A batch is one Gmail fetch plus two model calls PER FAMILY, run
+        # strictly one at a time: tens of minutes. Held inline it blew
+        # straight through gunicorn's 600s timeout, so the caller saw a
+        # dead request while the work carried on invisibly. Background it
+        # and hand back the artifact path to read when it lands.
+        import threading as _gate_threading
+
+        def _run_manual():
+            try:
+                report = gate.run_batch(
+                    run_db, emails=chosen, days=days, limit=limit,
+                    root=manual_root)
+                gate.save_night(report, root=manual_root)
+                gate.email_night_report(report)
+            except Exception as exc:
+                print(f'[digest-policy-gate] manual run failed: {exc}')
+
+        _gate_threading.Thread(target=_run_manual, daemon=True).start()
+        return jsonify({
+            'status': 'started',
+            'accounts': chosen,
+            'days': days,
+            'forced': bool(force),
+            'persist': False,
+            'send': False,
+            'note': ('running in the background; the report is emailed to '
+                     'the founder and saved under the manual folder. Read '
+                     'it back here when it finishes.'),
+        })
 
     nights = gate.load_nights(limit=limit)
     payload = {
