@@ -899,17 +899,10 @@ def ai_editor_review(now, timezone: str, kids: List[Dict], sections: Dict,
         prompt = build_prompt(now_str, timezone, kids, sections, surfaces,
                               dismissed_titles or [])
         client = anthropic.Anthropic(timeout=60)   # bounded; daemon thread
-        # The editor died on EVERY run in prod (2026-08-28 shadow test: five
-        # families, five identical no-ops) with "Messages.create() got an
-        # unexpected keyword argument 'temperature'". The SDK build on the box
-        # has no such kwarg; the model-side guard cannot see an SDK-side
-        # rejection. One shared retry helper, already carrying the nightly QA
-        # reviewers, so the rule cannot drift a third time.
-        from digest_spotcheck import _create_dropping_rejected_temperature
-        resp = _create_dropping_rejected_temperature(client, {
-            'model': EDITOR_MODEL, 'max_tokens': 2048, 'temperature': 0,
-            'messages': [{'role': 'user', 'content': prompt}],
-        })
+        resp = client.messages.create(
+            model=EDITOR_MODEL, max_tokens=2048, temperature=0,
+            messages=[{'role': 'user', 'content': prompt}],
+        )
         text = ''.join(getattr(b, 'text', '') for b in resp.content)
         rows, surface_verdicts = parse_editor_response(text)
         print(f"[editor] {len(rows)} row decisions, "

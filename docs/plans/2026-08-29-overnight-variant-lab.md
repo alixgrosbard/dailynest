@@ -88,13 +88,21 @@ our favour is worse than no instrument.**
 a checker policy is chosen and made unconditional — a standing lab would mean
 the decision was never made.
 
-## Shipped alongside
+## NOT shipped alongside — and why
 
-`qc_quality_review.ai_editor_review` — the "second AI pass" — had been dying
-on **every** run with `Messages.create() got an unexpected keyword argument
-'temperature'` since it shipped, so it had never once returned a decision.
-The nightly QA reviewers already carry a shared retry for exactly this
-(`digest_spotcheck._create_dropping_rejected_temperature`); the editor now
-uses it too. Separately, 2.0 still forces `apply=False` on that editor, so
-this fix makes the pass *work*, not *act* — that second gate is a deliberate
-product decision and is untouched here.
+`qc_quality_review.ai_editor_review` (the "second AI pass") has been dying on
+**every** run since it shipped with `Messages.create() got an unexpected
+keyword argument 'temperature'`, so it has never once returned a decision.
+The one-line fix is written and parked on `claude/editor-temperature-fix-parked`.
+
+**It is deliberately not in this PR.** Prod logs show the editor running
+during the 23:00 UTC wave — real customer sends — which means
+`DIGEST_EDITOR_MODE` is set to something other than `off`. Whether the fix
+would change a customer's letter depends on WHICH non-off value it is
+(`shadow` applies nothing; `founder-live` and `fleet` apply), and that cannot
+be read from code: `/admin/flags` is the only honest source.
+
+So the fix would revive a dormant row-hiding stage on live letters with no
+measurement behind it — precisely the move the 2026-08-29 freeze exists to
+stop. It waits until the lab has a number and someone decides whether that
+stage should exist at all.
