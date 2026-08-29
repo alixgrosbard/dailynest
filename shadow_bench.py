@@ -40,6 +40,7 @@ import copy
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 
 # Consent is the hard boundary, same rule and same frozenset the weekly
@@ -660,6 +661,66 @@ def claim_attempt(today=None, max_attempts=MAX_ATTEMPTS_PER_NIGHT):
         return None
 
 
+# The attempt COUNTER and the in-flight LOCK are two different questions,
+# and conflating them was the hole in the first fix: slots alone let the
+# 5-minute tick claim attempt 2 while attempt 1 was still fetching Gmail, so
+# the one worker ran two benches at once -- the very load the claim exists to
+# prevent. The counter bounds how many times a night may be ATTEMPTED; the
+# lock bounds how many may be RUNNING, and that is exactly one.
+RUN_LOCK_STALE_SECONDS = 45 * 60
+
+
+def _lock_path():
+    return os.path.join(_bench_dir(), 'running.lock')
+
+
+def acquire_run_lock():
+    """Take the single in-flight lock. True only if we now hold it.
+
+    A lock older than RUN_LOCK_STALE_SECONDS is assumed to belong to a worker
+    that was killed before its release could run -- without that, one restart
+    mid-bench would silence the lab permanently. Takeover is still safe under
+    a race: both contenders may unlink (the loser's unlink simply fails) but
+    only one can win the O_EXCL create that follows.
+    """
+    path = _lock_path()
+    for _attempt in (1, 2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(path)
+            except OSError:
+                return False
+            if age < RUN_LOCK_STALE_SECONDS:
+                return False
+            print(f'[shadow-bench] taking over a lock {int(age)}s old; a '
+                  f'previous run was probably killed mid-flight')
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            continue
+        except Exception as e:
+            print(f'[shadow-bench] could not take the run lock, '
+                  f'so not starting (non-fatal): {e}')
+            return False
+        with os.fdopen(fd, 'w') as fh:
+            fh.write(f'{os.getpid()} {datetime.now(timezone.utc).isoformat()}')
+        return True
+    return False
+
+
+def release_run_lock():
+    try:
+        os.unlink(_lock_path())
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f'[shadow-bench] could not release the run lock '
+              f'(non-fatal, it will go stale): {e}')
+
+
 def mark_done(today=None):
     """Write the terminal marker. Only a completed run may call this."""
     today = today or _today_utc()
@@ -672,7 +733,7 @@ def mark_done(today=None):
 
 
 def spawn_bench(db, days=DEFAULT_DAYS, accounts=None, notify=True,
-                attempt=None, today=None):
+                attempt=None, today=None, holds_lock=False):
     """Run tonight's bench on a background daemon thread.
 
     NEVER inline on the caller's thread. The watchdog sweep runs on the one
@@ -680,6 +741,9 @@ def spawn_bench(db, days=DEFAULT_DAYS, accounts=None, notify=True,
     bench night is a Gmail fetch plus two model calls per family -- minutes.
     Holding the worker for that, or having it killed mid-run, is the
     2026-08-26 outage this lab was built to avoid reproducing.
+
+    `holds_lock` says the caller already took the in-flight lock and this
+    thread now owns releasing it, whatever happens.
     """
     import threading
     today = today or _today_utc()
@@ -692,9 +756,18 @@ def spawn_bench(db, days=DEFAULT_DAYS, accounts=None, notify=True,
             # The attempt slot stays claimed, so this failure costs one of
             # tonight's two tries and the next tick may use the other.
             print(f'[shadow-bench] attempt {attempt} failed (non-fatal): {e}')
+        finally:
+            if holds_lock:
+                release_run_lock()
 
-    threading.Thread(target=_go, daemon=True,
-                     name=f'shadow-bench-{today}').start()
+    try:
+        threading.Thread(target=_go, daemon=True,
+                         name=f'shadow-bench-{today}').start()
+    except Exception as e:
+        # The thread never started, so nothing will ever reach that finally.
+        if holds_lock:
+            release_run_lock()
+        print(f'[shadow-bench] could not start the run thread: {e}')
 
 
 def daily_tick(db, now_utc=None):
@@ -717,8 +790,18 @@ def daily_tick(db, now_utc=None):
     today = _today_utc()
     if already_ran_today(today):
         return 'already ran today'
-    attempt = claim_attempt(today)
+    # Lock BEFORE slot: a slot is cheap to hold and impossible to hand back
+    # cleanly, so taking one and then discovering a run is already in flight
+    # would burn a night's try on nothing.
+    if not acquire_run_lock():
+        return 'a run is already in flight'
+    try:
+        attempt = claim_attempt(today)
+    except Exception:
+        release_run_lock()
+        raise
     if attempt is None:
+        release_run_lock()
         return 'no attempt left tonight'
-    spawn_bench(db, attempt=attempt, today=today)
+    spawn_bench(db, attempt=attempt, today=today, holds_lock=True)
     return f'started (attempt {attempt})'

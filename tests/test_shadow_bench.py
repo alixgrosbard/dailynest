@@ -272,8 +272,13 @@ def test_a_failed_night_can_try_again(bench_dir, monkeypatch):
     monkeypatch.setattr(digest_qa, 'quiet_window_state',
                         lambda now=None: (True, 'quiet'))
     calls = []
-    monkeypatch.setattr(shadow_bench, 'spawn_bench',
-                        lambda db, **kw: calls.append(kw))
+
+    def _fake_spawn(db, **kw):
+        calls.append(kw)
+        if kw.get('holds_lock'):
+            shadow_bench.release_run_lock()
+
+    monkeypatch.setattr(shadow_bench, 'spawn_bench', _fake_spawn)
 
     assert shadow_bench.daily_tick(db=None).startswith('started (attempt 1)')
     # Nothing marked done -- the run failed or was killed.
@@ -287,7 +292,9 @@ def test_a_completed_night_is_not_repeated(bench_dir, monkeypatch):
     import digest_qa
     monkeypatch.setattr(digest_qa, 'quiet_window_state',
                         lambda now=None: (True, 'quiet'))
-    monkeypatch.setattr(shadow_bench, 'spawn_bench', lambda db, **kw: None)
+    monkeypatch.setattr(
+        shadow_bench, 'spawn_bench',
+        lambda db, **kw: shadow_bench.release_run_lock())
 
     assert shadow_bench.daily_tick(db=None).startswith('started')
     shadow_bench.mark_done()
@@ -316,8 +323,12 @@ def test_the_tick_never_runs_the_bench_inline(bench_dir, monkeypatch):
 
     monkeypatch.setattr(shadow_bench, 'run_bench', _boom)
     started = {}
-    monkeypatch.setattr(shadow_bench, 'spawn_bench',
-                        lambda db, **kw: started.update(kw))
+
+    def _fake_spawn(db, **kw):
+        started.update(kw)
+        shadow_bench.release_run_lock()
+
+    monkeypatch.setattr(shadow_bench, 'spawn_bench', _fake_spawn)
     shadow_bench.daily_tick(db=None)
     assert started, 'the tick must hand the work to spawn_bench'
 
@@ -344,3 +355,78 @@ def test_spawn_does_not_mark_done_when_the_run_raises(bench_dir, monkeypatch):
     time.sleep(0.3)
     assert not shadow_bench.already_ran_today('2026-08-29'), (
         'a crashed run must not count as tonight being finished')
+
+
+# --- one run at a time (Bugbot round 2, PR #226) ----------------------------
+
+def test_a_second_tick_cannot_start_while_a_run_is_in_flight(
+        bench_dir, monkeypatch):
+    """The attempt counter bounds how many times a night may be ATTEMPTED.
+    It says nothing about how many may be RUNNING. Without a separate lock
+    the 5-minute tick claims attempt 2 while attempt 1 is still fetching
+    Gmail, and the one worker runs two benches at once."""
+    monkeypatch.setenv('SHADOW_BENCH_ENABLED', '1')
+    import digest_qa
+    monkeypatch.setattr(digest_qa, 'quiet_window_state',
+                        lambda now=None: (True, 'quiet'))
+    # spawn_bench that does NOT release: the run is still going.
+    monkeypatch.setattr(shadow_bench, 'spawn_bench', lambda db, **kw: None)
+
+    assert shadow_bench.daily_tick(db=None).startswith('started (attempt 1)')
+    assert shadow_bench.daily_tick(db=None) == 'a run is already in flight'
+    assert shadow_bench.daily_tick(db=None) == 'a run is already in flight'
+
+
+def test_a_refused_tick_does_not_burn_a_nights_try(bench_dir, monkeypatch):
+    """A slot is impossible to hand back cleanly, so it must not be taken
+    before we know a run can actually start."""
+    monkeypatch.setenv('SHADOW_BENCH_ENABLED', '1')
+    import digest_qa
+    monkeypatch.setattr(digest_qa, 'quiet_window_state',
+                        lambda now=None: (True, 'quiet'))
+    monkeypatch.setattr(shadow_bench, 'spawn_bench', lambda db, **kw: None)
+
+    shadow_bench.daily_tick(db=None)          # attempt 1, still running
+    for _ in range(5):
+        shadow_bench.daily_tick(db=None)      # all refused
+    shadow_bench.release_run_lock()           # the run finally ends, failed
+    assert shadow_bench.daily_tick(db=None).startswith('started (attempt 2)')
+
+
+def test_only_one_of_two_racing_lock_takers_wins(bench_dir):
+    assert shadow_bench.acquire_run_lock() is True
+    assert shadow_bench.acquire_run_lock() is False
+    shadow_bench.release_run_lock()
+    assert shadow_bench.acquire_run_lock() is True
+
+
+def test_a_stale_lock_is_taken_over(bench_dir, monkeypatch):
+    """Otherwise one restart mid-bench silences the lab permanently."""
+    assert shadow_bench.acquire_run_lock() is True
+    old = time.time() - (shadow_bench.RUN_LOCK_STALE_SECONDS + 60)
+    os.utime(shadow_bench._lock_path(), (old, old))
+    assert shadow_bench.acquire_run_lock() is True, (
+        'a lock left by a killed worker must not block the lab forever')
+
+
+def test_a_fresh_lock_is_never_taken_over(bench_dir):
+    assert shadow_bench.acquire_run_lock() is True
+    assert shadow_bench.acquire_run_lock() is False
+
+
+def test_the_run_thread_releases_the_lock_even_when_it_crashes(
+        bench_dir, monkeypatch):
+    def _boom(db, **kw):
+        raise RuntimeError('gmail died')
+
+    monkeypatch.setattr(shadow_bench, 'run_bench', _boom)
+    assert shadow_bench.acquire_run_lock() is True
+    shadow_bench.spawn_bench(db=None, today='2026-08-29', attempt=1,
+                             holds_lock=True)
+    for _ in range(200):
+        if not os.path.exists(shadow_bench._lock_path()):
+            break
+        time.sleep(0.01)
+    assert not os.path.exists(shadow_bench._lock_path()), (
+        'a crashed run must not leave the lab locked until the lock goes '
+        'stale 45 minutes later')
