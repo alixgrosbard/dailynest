@@ -28144,7 +28144,7 @@ def admin_qa_morning_report():
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
 
 
-@app.route('/admin/digest-policy-gate')
+@app.route('/admin/digest-policy-gate', methods=['GET', 'POST'])
 def admin_digest_policy_gate():
     """Read or manually run the send-free nightly policy comparison."""
     admin_key = request.args.get('key', '')
@@ -28165,16 +28165,37 @@ def admin_digest_policy_gate():
         days = 2
 
     if request.args.get('run') in ('1', 'true', 'yes'):
+        if request.method != 'POST':
+            abort(405)
+        run_db = Database()
+        import digest_qa
+        import oneshot_qa
+        allowed_clock, clock_reason = digest_qa.quiet_window_state(
+            datetime.utcnow())
+        if not allowed_clock:
+            return jsonify({'error': clock_reason}), 409
+        configured = gate._scope()
+        live = {str(value or '').strip().lower()
+                for value in oneshot_qa.live_roster_emails(run_db)}
+        allowed_emails = configured & live
+        requested = {email.lower() for email in emails}
+        if requested and not requested.issubset(allowed_emails):
+            return jsonify({
+                'error': 'requested account is outside the configured live scope'
+            }), 400
+        chosen = sorted(requested or allowed_emails)
+        manual_root = os.path.join(gate.gate_root(), 'manual')
         report = gate.run_batch(
-            Database(), emails=emails or None, days=days, limit=limit)
-        artifact = gate.save_night(report)
+            run_db, emails=chosen, days=days, limit=limit,
+            root=manual_root)
+        artifact = gate.save_night(report, root=manual_root)
         return jsonify({'report': report, 'artifact': artifact})
 
     nights = gate.load_nights(limit=limit)
-    summaries = [night.get('summary') for night in nights
-                 if isinstance(night, dict)
-                 and isinstance(night.get('summary'), dict)]
-    payload = {'nights': nights, 'decision': gate.decide_winner(summaries)}
+    payload = {
+        'nights': nights,
+        'decision': gate.decide_winner(gate.decision_inputs(nights)),
+    }
 
     if request.args.get('text'):
         sections = [gate.render_family_table(family)

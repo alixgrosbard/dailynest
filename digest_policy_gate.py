@@ -27,6 +27,33 @@ BULK_OR_DUPLICATE = frozenset({
 })
 DROP_ACTIONS = frozenset({'hide', 'fold'})
 _NIGHT_FILE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})\.json$')
+_MUTATING_DB_PREFIXES = (
+    'add_', 'claim_', 'cleanup_', 'complete_', 'create_', 'delete_',
+    'expire_', 'insert_', 'log_', 'mark_', 'persist_', 'record_',
+    'revoke_', 'save_', 'set_', 'store_', 'update_', 'upsert_', 'write_',
+)
+
+
+class _ReadOnlyDb:
+    """Delegate reads while recording and refusing customer-state writes."""
+
+    def __init__(self, db):
+        self._db = db
+        self.attempts = []
+
+    def __getattr__(self, name):
+        value = getattr(self._db, name)
+        if callable(value) and name.startswith(_MUTATING_DB_PREFIXES):
+            def refused(*args, **kwargs):
+                self.attempts.append(name)
+                raise RuntimeError(f'strict shadow write attempt: {name}')
+            return refused
+        return value
+
+    def assert_clean(self):
+        if self.attempts:
+            raise RuntimeError(
+                'strict shadow write attempt: ' + ', '.join(self.attempts))
 
 
 def _row_ref(flag):
@@ -93,26 +120,30 @@ def _normalize_findings(findings):
     return out
 
 
-def select_policy_flags(policy, findings, parsed, children):
+def select_policy_flags(policy, findings, parsed, children,
+                        shipped_flags=None):
     """Return the acting findings one named policy may apply."""
     normalized = _normalize_findings(findings)
     if policy == 'no_second_reader':
         return []
+    shipped = (_normalize_findings(shipped_flags)
+               if shipped_flags is not None else normalized)
     if policy == 'as_shipped':
-        return normalized
+        return shipped
     if policy == 'bulk_and_duplicates':
         return [f for f in normalized
                 if f.get('cls') in BULK_OR_DUPLICATE
                 and f.get('action') in DROP_ACTIONS]
     if policy == 'protect_school':
         school = _school_refs(parsed, children)
-        return [f for f in normalized
+        return [f for f in shipped
                 if not (f.get('action') in DROP_ACTIONS
                         and _row_ref(f) in school)]
     raise ValueError(f'unknown policy: {policy}')
 
 
-def evaluate_policies(parsed, findings, children, render_policy):
+def evaluate_policies(parsed, findings, children, render_policy,
+                      shipped_flags=None):
     """Apply and render all policies from one frozen writer/checker result."""
     from oneshot_digest import apply_check_actions
 
@@ -127,7 +158,8 @@ def evaluate_policies(parsed, findings, children, render_policy):
     for policy in POLICY_ORDER:
         work = copy.deepcopy(base)
         flags = copy.deepcopy(select_policy_flags(
-            policy, findings, base, children))
+            policy, findings, base, children,
+            shipped_flags=shipped_flags))
         apply_check_actions(work, flags)
         dropped = [
             _snapshot(ref, row)
@@ -162,62 +194,80 @@ def _fetch_emails(user_id, days):
     return _fetch_window_emails(user_id, days)
 
 
-def _write_letter(db, user_id, days, emails):
+def _write_letter(db, user_id, days, emails, day_value=None):
     from oneshot_digest import run_oneshot_digest
     return run_oneshot_digest(
         db, user_id, days=days, emails=emails, persist=False, check=False,
-        caller_prefix='digest_policy_gate')
+        caller_prefix='digest_policy_gate', strict_shadow=True,
+        as_of=day_value)
 
 
 def _check_letter(parsed, children, day_value, user_id, emails):
     from llm_client import make_check_client
-    from oneshot_digest import (
-        check_model_name, clear_check_outage, last_check_outage, run_check)
-    clear_check_outage()
-    findings = run_check(
+    from oneshot_digest import check_model_name, run_check
+    return run_check(
         parsed, children, day_value, make_check_client(timeout=180.0),
         check_model_name(), user_id=user_id,
-        caller='digest_policy_gate.check', force_rubric=True, emails=emails)
-    outage = last_check_outage()
-    if outage:
-        raise RuntimeError(
-            f"checker outage: {outage.get('reason') or 'unknown failure'}")
-    return findings
+        caller='digest_policy_gate.check', force_rubric=True, emails=emails,
+        raise_on_error=True)
 
 
 def _render_letter(db, user_id, parsed, policy):
     from oneshot_digest import render_oneshot_html
-    html_value, _text, subject = render_oneshot_html(db, user_id, parsed)
+    frozen = (parsed or {}).get('_policy_gate_frozen_at')
+    now = datetime.fromisoformat(frozen) if frozen else None
+    html_value, _text, subject = render_oneshot_html(
+        db, user_id, parsed, now=now, strict_shadow=True)
     return {'html': html_value, 'subject': subject}
+
+
+def _as_shipped_flags(findings, parsed, children, email):
+    """Apply the live editor's permissions to the one frozen check result."""
+    from oneshot_digest import select_live_check_actions
+    return select_live_check_actions(findings, parsed, children, email)
 
 
 def run_for_email(db, email, day=None, days=2, *, fetch_emails=None,
                   write_letter=None, check_letter=None, render_letter=None):
     """Build one frozen family letter and compare deterministic policies."""
     day_value = str(day or datetime.utcnow().date())[:10]
+    frozen_at = datetime.utcnow().replace(microsecond=0).isoformat()
     try:
         user = db.get_user_by_email_ci(email)
         if not user:
             raise ValueError('family not found')
         user_id = user['id']
         children = db.get_user_children(user_id) or []
+        guarded_db = _ReadOnlyDb(db)
         fetch = fetch_emails or _fetch_emails
         writer = write_letter or _write_letter
         checker = check_letter or _check_letter
         renderer = render_letter or _render_letter
 
         emails = fetch(user_id, days)
-        parsed = writer(db, user_id, days, emails)
+        if write_letter is None:
+            parsed = writer(
+                guarded_db, user_id, days, emails, day_value=day_value)
+        else:
+            parsed = writer(guarded_db, user_id, days, emails)
+        guarded_db.assert_clean()
         if not isinstance(parsed, dict) or parsed.get('error'):
             raise RuntimeError(str((parsed or {}).get('error') or
                                    'writer returned no letter'))
+        parsed['_policy_gate_frozen_at'] = frozen_at
         findings = checker(parsed, children, day_value, user_id, emails)
+        shipped = _as_shipped_flags(
+            findings, parsed, children, user.get('email') or email)
         out = evaluate_policies(
             parsed, findings, children,
-            lambda work, policy: renderer(db, user_id, work, policy))
+            lambda work, policy: renderer(
+                guarded_db, user_id, work, policy),
+            shipped_flags=shipped)
+        guarded_db.assert_clean()
         return {
             'email': email,
             'day': day_value,
+            'frozen_at': frozen_at,
             'conclusive': True,
             **out,
         }
@@ -225,13 +275,14 @@ def run_for_email(db, email, day=None, days=2, *, fetch_emails=None,
         return {
             'email': email,
             'day': day_value,
+            'frozen_at': frozen_at,
             'conclusive': False,
             'error': f'{type(exc).__name__}: {str(exc)[:240]}',
             'policies': {},
         }
 
 
-def run_batch(db, emails=None, day=None, days=2, limit=6, root=None):
+def run_batch(db, emails=None, day=None, days=2, limit=None, root=None):
     """Run families sequentially so the web worker never fans out calls."""
     day_value = str(day or datetime.utcnow().date())[:10]
     if emails is None:
@@ -244,17 +295,23 @@ def run_batch(db, emails=None, day=None, days=2, limit=6, root=None):
         if value and value not in seen:
             seen.add(value)
             chosen.append(value)
-    chosen = chosen[:max(0, int(limit or 0))]
+    if limit is not None:
+        chosen = chosen[:max(0, int(limit or 0))]
     results = [run_for_email(db, email, day=day_value, days=days)
                for email in chosen]
     summary = summarize_night(day_value, results)
-    prior_summaries = []
-    for report in load_nights(root=root):
-        prior = report.get('summary') if isinstance(report, dict) else None
-        if isinstance(prior, dict) and prior.get('day') != day_value:
-            prior_summaries.append(prior)
+    processed = [result.get('email') or '' for result in results]
+    if processed != chosen:
+        summary['conclusive'] = False
+        summary['night_status'] = 'inconclusive'
+        summary['night_winner'] = None
+    prior_summaries = [
+        value for value in decision_inputs(load_nights(root=root))
+        if value.get('day') != day_value]
     return {
         'day': day_value,
+        'expected_emails': chosen,
+        'processed_emails': processed,
         'results': results,
         'summary': summary,
         'decision': decide_winner(prior_summaries + [summary]),
@@ -381,6 +438,25 @@ def decide_winner(nights, required_nights=3):
         return {'winner': None, 'status': 'different_leaders',
                 'nights': days, 'leaders': leaders}
     return {'winner': leaders[0], 'status': 'winner', 'nights': days}
+
+
+def decision_inputs(reports):
+    """Keep unreadable or malformed files as explicit streak blockers."""
+    out = []
+    for report in reports or []:
+        if not isinstance(report, dict):
+            continue
+        summary = report.get('summary')
+        if isinstance(summary, dict):
+            out.append(summary)
+        elif report.get('day'):
+            out.append({
+                'day': str(report.get('day'))[:10],
+                'conclusive': False,
+                'night_status': report.get('night_status') or 'inconclusive',
+                'night_winner': None,
+            })
+    return out
 
 
 def gate_root(root=None):

@@ -3788,6 +3788,10 @@ class DigestSender:
         # Digest 2.0 shadow/preview: HTML render must not mark_hidden on
         # the source account. Default off = customer sends unchanged.
         self._oneshot_read_only = False
+        # Stronger policy-lab mode: no nested AI and no telemetry or
+        # one-time-state writes. Normal sends and ordinary previews are
+        # unchanged unless render_oneshot_html(strict_shadow=True) sets it.
+        self._strict_shadow_render = False
         # Digest 2.0 LIVE send (persist=True, real Hide / Did-it URLs).
         # Shares render rules with shadows (60-day horizon, no 1.0 editor)
         # via _is_oneshot_render. Default off.
@@ -10022,10 +10026,11 @@ class DigestSender:
             # Best-effort mark — if the mark fails, the footer might
             # re-fire on retry. Acceptable: better to repeat a footer
             # once than to suppress it forever on a transient error.
-            try:
-                self.db.mark_activation_footer_sent(p['id'])
-            except Exception as e:
-                print(f"[LUP footer] mark_sent failed for pattern {p['id']}: {e}")
+            if not getattr(self, '_strict_shadow_render', False):
+                try:
+                    self.db.mark_activation_footer_sent(p['id'])
+                except Exception as e:
+                    print(f"[LUP footer] mark_sent failed for pattern {p['id']}: {e}")
 
         return (
             '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
@@ -10058,6 +10063,8 @@ class DigestSender:
         even if the underlying pending_events/action_items row gets
         edited or deleted later. Best-effort — failure must not block
         the digest."""
+        if getattr(self, '_strict_shadow_render', False):
+            return
         try:
             import json as _json
             item_id = (
@@ -20524,6 +20531,8 @@ class DigestSender:
         corrupt an item (the #1 fear). Bounded: one Haiku call, titles+dates
         only (never email bodies), hard input cap, max_tokens small. Any error
         is a no-op. Returns '' when gated off / on any failure."""
+        if getattr(self, '_strict_shadow_render', False):
+            return ''
         try:
             if (self._cached_user_email or '') not in _COHERENCE_REVIEW_EMAILS:
                 return ''
@@ -22474,7 +22483,8 @@ class DigestSender:
             self._saturday_closing_cache = FALLBACKS[idx]
             return self._saturday_closing_cache
 
-        api_key = os.environ.get('ANTHROPIC_API_KEY')
+        api_key = (None if getattr(self, '_strict_shadow_render', False)
+                   else os.environ.get('ANTHROPIC_API_KEY'))
         if not api_key:
             import hashlib as _hashlib
             seed = f"{self.user_id or 'anon'}:{self._v2_now_local().strftime('%Y-%m-%d')}"  # user-tz anchor (defect 1)
@@ -24005,7 +24015,8 @@ class DigestSender:
         try:
             import qc_quality_review as _editor
             _ed_mode = _editor.editor_mode(self._cached_user_email or '')
-            if _ed_mode != 'off':
+            if (_ed_mode != 'off'
+                    and not getattr(self, '_strict_shadow_render', False)):
                 self._editor_shadow = (_ed_mode == 'shadow')
                 _apply = _editor.editor_should_apply(self._cached_user_email or '')
                 if self._is_oneshot_render():
@@ -25854,19 +25865,21 @@ class DigestSender:
                 self._v2_last_la_row_sink = list(_la_row_sink)
                 # Quality OS: decide + record, then peel leftovers.
                 try:
-                    import quality_os as _qos
-                    _today = None
-                    try:
-                        _today = self._v2_now_local().strftime('%Y-%m-%d')
-                    except Exception:
+                    if not getattr(self, '_strict_shadow_render', False):
+                        import quality_os as _qos
                         _today = None
-                    _uemail = ''
-                    if self.db and self.user_id and hasattr(self.db, 'get_user'):
-                        _uemail = ((self.db.get_user(self.user_id) or {})
-                                   .get('email') or '')
-                    _qos.note_size_emergency(
-                        self.db, self.user_id, _uemail, html_out,
-                        parsed_data, today_iso=_today)
+                        try:
+                            _today = self._v2_now_local().strftime('%Y-%m-%d')
+                        except Exception:
+                            _today = None
+                        _uemail = ''
+                        if (self.db and self.user_id
+                                and hasattr(self.db, 'get_user')):
+                            _uemail = ((self.db.get_user(self.user_id) or {})
+                                       .get('email') or '')
+                        _qos.note_size_emergency(
+                            self.db, self.user_id, _uemail, html_out,
+                            parsed_data, today_iso=_today)
                 except Exception as _qos_e:
                     print(f'[quality-os] size note skipped (non-fatal): {_qos_e}')
                 # Hands: drop leftovers first, then whale-30.
