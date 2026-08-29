@@ -404,6 +404,15 @@ def one_brain_two_layer_enabled_for(email):
     return _norm_email(email) in allowed
 
 
+def _one_brain_enabled_for_run(email, caller_prefix, strict_shadow=False):
+    """Keep the customer architecture out of the separate policy lab."""
+    caller = str(caller_prefix or '')
+    if strict_shadow and (caller == 'digest_policy_gate'
+                          or caller.startswith('digest_policy_gate.')):
+        return False
+    return one_brain_two_layer_enabled_for(email)
+
+
 def lookback_days_to_may1(as_of=None):
     """Most recent May 1, with a 120-day floor.
 
@@ -771,7 +780,8 @@ def _required_one_brain_prompt_replace(prompt, old, new, label):
 
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None,
-                         variant_override=None) -> str:
+                         variant_override=None,
+                         one_brain_override=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -937,7 +947,10 @@ from. "source_subject" is that email's subject line.
 
 {emails_block}"""
 
-    if one_brain_two_layer_enabled_for(email):
+    one_brain = (one_brain_two_layer_enabled_for(email)
+                 if one_brain_override is None
+                 else bool(one_brain_override))
+    if one_brain:
         # The writer is the editorial authority. The layer is presentation,
         # not a second relevance decision. Keep the old prompt byte-identical
         # for every account outside this narrow mode.
@@ -2365,7 +2378,7 @@ def _provider_unwell(exc):
 
 
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
-                 remember, caller):
+                 remember, caller, one_brain=None):
     """One daily-brief call. On a provider-unwell error, retry ONCE with
     a lean window. Returns (parsed, resp, data, used_lean).
 
@@ -2375,7 +2388,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     one extra attempt."""
     source = emails or []
     prompt = build_oneshot_prompt(
-        user, children, source, today_iso, remember_block=remember)
+        user, children, source, today_iso, remember_block=remember,
+        one_brain_override=one_brain)
     used_lean = False
     try:
         resp = _messages_create(
@@ -2394,7 +2408,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         used_lean = True
         prompt = build_oneshot_prompt(
             user, children, _lean_emails(source), today_iso,
-            remember_block=remember)
+            remember_block=remember, one_brain_override=one_brain)
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
         _log_oneshot_call(resp, f'{caller}.lean', model, user_id)
@@ -2402,8 +2416,9 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             client, model, prompt, resp, user_id, f'{caller}.lean')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    one_brain = one_brain_two_layer_enabled_for(
-        (user or {}).get('email'))
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, source, children)
@@ -7401,7 +7416,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         user_email = user.get('email') or ''
-        one_brain = one_brain_two_layer_enabled_for(user_email)
+        one_brain = _one_brain_enabled_for_run(
+            user_email, caller_prefix, strict_shadow=strict_shadow)
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
 
         if parsed is not None:
@@ -7539,7 +7555,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             try:
                 parsed, resp, data, _used_lean = _brief_daily(
                     user, children, emails or [], today_iso, client, model,
-                    user_id, remember, f'{caller_prefix}.brief')
+                    user_id, remember, f'{caller_prefix}.brief',
+                    one_brain=one_brain)
             except ValueError as e:
                 return {'error': str(e)}
             try:

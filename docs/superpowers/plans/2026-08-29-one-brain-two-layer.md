@@ -81,8 +81,9 @@
 * Do not modify: Production Log until merge and deployment evidence exist
 
 1. Review the complete diff against the design and PR #227's unchanged state.
-2. Commit, push, and open a draft PR with code-versus-production evidence clearly separated.
-3. Update Cursor Tasks with the PR and test evidence. Move Roadmap to testing. Leave Production Log unchanged and record why.
-4. Ask Claude Fable to review the exact base and head commits against this design.
-5. Address all critical and important findings, rerun verification, push, and request re-review.
-6. Report the draft PR number. Do not merge or deploy.
+2. Prove strict-shadow policy-gate runs stay on the existing comparison renderer even when the founder's customer-architecture flag is enabled.
+3. Commit, push, and open a draft PR with code-versus-production evidence clearly separated.
+4. Update Cursor Tasks with the PR and test evidence. Move Roadmap to testing. Leave Production Log unchanged and record why.
+5. Ask Claude Fable to review the exact base and head commits against this design.
+6. Address all critical and important findings, rerun verification, push, and request re-review.
+7. Report the draft PR number. Do not merge or deploy.

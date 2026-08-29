@@ -15,6 +15,8 @@ DailyNest must cover all important kid-related information: school, childcare, a
 
 The nightly policy gate in PR #227 measures deletion policies. It is not the customer architecture. PR #227 merged while this work was under review, so this branch is rebased on top of it without modifying, replacing, or duplicating the gate.
 
+Strict-shadow calls from that policy gate explicitly use the existing writer and renderer contract even if the customer architecture flag is on for the same founder account. This prevents the customer renderer from ignoring the lab's synthetic hide marks and corrupting its comparison. The separation lives in the architecture entry point, not in the gate's code or rules.
+
 ## Architecture
 
 ### Editorial authority
@@ -76,3 +78,4 @@ Passing tests and an open pull request prove code behavior only. They do not pro
 11. Normal sends remain unchanged when the flag is off.
 12. Deterministic safety checks may report findings but cannot hold a one-brain letter.
 13. The architecture diff does not alter the merged policy gate from PR #227.
+14. Turning on both default-off experiments cannot make the policy gate render a one-brain letter or report contradictory row counts.

@@ -111,6 +111,23 @@ def test_flag_does_not_change_prompt_for_non_allowlisted_account(monkeypatch):
     assert _prompt(OUTSIDER) == expected
 
 
+def test_policy_gate_shadow_never_uses_customer_architecture(monkeypatch):
+    """Catches the separate measurement lab rendering one-brain rows."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+
+    assert oneshot_digest._one_brain_enabled_for_run(
+        FOUNDER, 'digest_policy_gate', strict_shadow=True) is False
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN, EMAILS,
+        '2026-08-29', one_brain_override=False)
+    assert '"layer": "must_know|worth_knowing"' not in prompt
+    assert 'usually under 15 rows' in prompt
+
+    assert oneshot_digest._one_brain_enabled_for_run(
+        FOUNDER, 'oneshot_digest', strict_shadow=False) is True
+
+
 def test_one_brain_normalization_preserves_writer_layers():
     """Catches a downstream component reclassifying the writer's rows."""
     parsed = oneshot_digest._normalize_parsed({
