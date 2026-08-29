@@ -8,10 +8,11 @@ between their rendered outputs comes from policy alone.
 from __future__ import annotations
 
 import copy
-from datetime import date
+from datetime import date, datetime
 import json
 import os
 import re
+import threading
 
 
 POLICY_ORDER = (
@@ -156,6 +157,110 @@ def evaluate_policies(parsed, findings, children, render_policy):
     return {'policies': policies}
 
 
+def _fetch_emails(user_id, days):
+    from oneshot_digest import _fetch_window_emails
+    return _fetch_window_emails(user_id, days)
+
+
+def _write_letter(db, user_id, days, emails):
+    from oneshot_digest import run_oneshot_digest
+    return run_oneshot_digest(
+        db, user_id, days=days, emails=emails, persist=False, check=False,
+        caller_prefix='digest_policy_gate')
+
+
+def _check_letter(parsed, children, day_value, user_id, emails):
+    from llm_client import make_check_client
+    from oneshot_digest import (
+        check_model_name, clear_check_outage, last_check_outage, run_check)
+    clear_check_outage()
+    findings = run_check(
+        parsed, children, day_value, make_check_client(timeout=180.0),
+        check_model_name(), user_id=user_id,
+        caller='digest_policy_gate.check', force_rubric=True, emails=emails)
+    outage = last_check_outage()
+    if outage:
+        raise RuntimeError(
+            f"checker outage: {outage.get('reason') or 'unknown failure'}")
+    return findings
+
+
+def _render_letter(db, user_id, parsed, policy):
+    from oneshot_digest import render_oneshot_html
+    html_value, _text, subject = render_oneshot_html(db, user_id, parsed)
+    return {'html': html_value, 'subject': subject}
+
+
+def run_for_email(db, email, day=None, days=2, *, fetch_emails=None,
+                  write_letter=None, check_letter=None, render_letter=None):
+    """Build one frozen family letter and compare deterministic policies."""
+    day_value = str(day or datetime.utcnow().date())[:10]
+    try:
+        user = db.get_user_by_email_ci(email)
+        if not user:
+            raise ValueError('family not found')
+        user_id = user['id']
+        children = db.get_user_children(user_id) or []
+        fetch = fetch_emails or _fetch_emails
+        writer = write_letter or _write_letter
+        checker = check_letter or _check_letter
+        renderer = render_letter or _render_letter
+
+        emails = fetch(user_id, days)
+        parsed = writer(db, user_id, days, emails)
+        if not isinstance(parsed, dict) or parsed.get('error'):
+            raise RuntimeError(str((parsed or {}).get('error') or
+                                   'writer returned no letter'))
+        findings = checker(parsed, children, day_value, user_id, emails)
+        out = evaluate_policies(
+            parsed, findings, children,
+            lambda work, policy: renderer(db, user_id, work, policy))
+        return {
+            'email': email,
+            'day': day_value,
+            'conclusive': True,
+            **out,
+        }
+    except Exception as exc:
+        return {
+            'email': email,
+            'day': day_value,
+            'conclusive': False,
+            'error': f'{type(exc).__name__}: {str(exc)[:240]}',
+            'policies': {},
+        }
+
+
+def run_batch(db, emails=None, day=None, days=2, limit=6, root=None):
+    """Run families sequentially so the web worker never fans out calls."""
+    day_value = str(day or datetime.utcnow().date())[:10]
+    if emails is None:
+        from oneshot_qa import live_roster_emails
+        emails = live_roster_emails(db)
+    chosen = []
+    seen = set()
+    for email in emails or []:
+        value = str(email or '').strip().lower()
+        if value and value not in seen:
+            seen.add(value)
+            chosen.append(value)
+    chosen = chosen[:max(0, int(limit or 0))]
+    results = [run_for_email(db, email, day=day_value, days=days)
+               for email in chosen]
+    summary = summarize_night(day_value, results)
+    prior_summaries = []
+    for report in load_nights(root=root):
+        prior = report.get('summary') if isinstance(report, dict) else None
+        if isinstance(prior, dict) and prior.get('day') != day_value:
+            prior_summaries.append(prior)
+    return {
+        'day': day_value,
+        'results': results,
+        'summary': summary,
+        'decision': decide_winner(prior_summaries + [summary]),
+    }
+
+
 def _row_line(row):
     return (f"{row.get('title') or '(untitled)'} | "
             f"{row.get('child') or 'Family'} | "
@@ -292,10 +397,27 @@ def save_night(report, root=None):
     date.fromisoformat(day_value)
     folder = gate_root(root)
     os.makedirs(folder, exist_ok=True)
+    published = copy.deepcopy(report or {})
+    artifact_folder = os.path.join(folder, 'artifacts', day_value)
+    for family_index, family in enumerate(published.get('results') or []):
+        safe_email = re.sub(
+            r'[^a-z0-9.-]+', '_',
+            str((family or {}).get('email') or 'unknown').lower()).strip('_')
+        for policy, data in ((family or {}).get('policies') or {}).items():
+            if not isinstance(data, dict) or 'html' not in data:
+                continue
+            os.makedirs(artifact_folder, exist_ok=True)
+            filename = f'{family_index:02d}_{safe_email}_{policy}.html'
+            artifact_path = os.path.join(artifact_folder, filename)
+            artifact_tmp = artifact_path + '.tmp'
+            with open(artifact_tmp, 'w', encoding='utf-8') as handle:
+                handle.write(str(data.pop('html') or ''))
+            os.replace(artifact_tmp, artifact_path)
+            data['artifact'] = os.path.relpath(artifact_path, folder)
     path = os.path.join(folder, f'{day_value}.json')
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as handle:
-        json.dump(report, handle, indent=1, sort_keys=True)
+        json.dump(published, handle, indent=1, sort_keys=True)
     os.replace(tmp, path)
     return path
 
@@ -334,3 +456,74 @@ def load_nights(root=None, limit=30):
                 'error': f'{type(exc).__name__}: {str(exc)[:160]}',
             })
     return nights
+
+
+def _enabled():
+    return (os.environ.get('DIGEST_POLICY_GATE_ENABLED') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def _scope():
+    return {
+        value.strip().lower()
+        for value in (os.environ.get('DIGEST_POLICY_GATE_ACCOUNTS') or '').split(',')
+        if value.strip()
+    }
+
+
+def _claim_day(day_value, root=None):
+    claims = os.path.join(gate_root(root), 'claims')
+    os.makedirs(claims, exist_ok=True)
+    path = os.path.join(claims, day_value)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
+
+
+def daily_tick(db, now_utc=None, *, root=None, roster=None, spawn=None):
+    """Start one off-path nightly comparison in the shared quiet window."""
+    out = {'started': [], 'skipped': ''}
+    if not _enabled():
+        out['skipped'] = 'flag off'
+        return out
+    import digest_qa
+    now = now_utc or datetime.utcnow()
+    allowed, reason = digest_qa.quiet_window_state(now)
+    if not allowed:
+        out['skipped'] = reason
+        return out
+    if roster is None:
+        from oneshot_qa import live_roster_emails
+        roster = live_roster_emails(db)
+    scope = _scope()
+    emails = sorted({
+        str(email or '').strip().lower() for email in roster or []
+        if str(email or '').strip().lower() in scope
+    })
+    if not emails:
+        out['skipped'] = 'empty scoped roster'
+        return out
+    day_value = now.strftime('%Y-%m-%d')
+    try:
+        if not _claim_day(day_value, root=root):
+            out['skipped'] = 'already claimed'
+            return out
+    except OSError as exc:
+        out['skipped'] = f'claim failed: {type(exc).__name__}: {exc}'
+        return out
+
+    def work():
+        try:
+            save_night(run_batch(
+                db, emails=emails, day=day_value, root=root), root=root)
+        except Exception as exc:
+            print(f'[digest-policy-gate] nightly run failed: {exc}')
+
+    start = spawn or (
+        lambda target: threading.Thread(target=target, daemon=True).start())
+    start(work)
+    out['started'] = emails
+    return out

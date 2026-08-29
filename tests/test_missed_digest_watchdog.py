@@ -514,11 +514,17 @@ class TestSweepWiring:
             _orig_init(self, db_path=db_path)
         monkeypatch.setattr(Database, '__init__', _patched)
         import web_server
+        import digest_policy_gate as dpg
+        monkeypatch.setattr(
+            dpg, 'daily_tick',
+            lambda db: {'started': ['parent@example.com'], 'skipped': ''})
         out = web_server.run_watchdog_sweep()
         assert 'missed_digest_check' in out
         mdc = out['missed_digest_check']
         assert 'households_checked' in mdc and 'missed' in mdc
         assert mdc['enabled'] in (True, False)
+        assert out['digest_policy_gate'] == {
+            'started': ['parent@example.com'], 'skipped': ''}
 
         # Fail-soft: the check exploding never breaks the retry sweep.
         monkeypatch.setattr(mdw, 'check_missed_digests',

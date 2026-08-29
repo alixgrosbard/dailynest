@@ -266,3 +266,187 @@ def test_malformed_night_is_inconclusive_not_silently_skipped(tmp_path):
         'night_status': 'unreadable',
         'error': 'invalid JSON',
     }]
+
+
+def test_family_run_fetches_writes_and_checks_once_then_renders_four_policies():
+    calls = {'fetch': 0, 'write': 0, 'check': 0, 'render': []}
+
+    class FakeDb:
+        def get_user_by_email_ci(self, email):
+            return {'id': 'user-1', 'email': email}
+
+        def get_user_children(self, user_id):
+            assert user_id == 'user-1'
+            return _children()
+
+    def fetch(user_id, days):
+        calls['fetch'] += 1
+        assert (user_id, days) == ('user-1', 2)
+        return [{'subject': 'School starts', 'body': 'September 8'}]
+
+    def write(db, user_id, days, emails):
+        calls['write'] += 1
+        assert emails[0]['subject'] == 'School starts'
+        return {
+            'events': [_event('First Day at Sacred Heart', 'Jack',
+                              '2026-09-08')],
+            'action_items': [],
+        }
+
+    def check(parsed, children, day, user_id, emails):
+        calls['check'] += 1
+        assert day == '2026-08-28'
+        return [_finding('event', 0, 'marketing', 'hide',
+                         'First Day at Sacred Heart')]
+
+    def render(db, user_id, parsed, policy):
+        calls['render'].append(policy)
+        return _render(parsed, policy)
+
+    result = gate.run_for_email(
+        FakeDb(), 'parent@example.com', day='2026-08-28', days=2,
+        fetch_emails=fetch, write_letter=write, check_letter=check,
+        render_letter=render)
+
+    assert result['conclusive'] is True
+    assert calls == {
+        'fetch': 1,
+        'write': 1,
+        'check': 1,
+        'render': list(gate.POLICY_ORDER),
+    }
+
+
+def test_default_checker_marks_a_fail_open_outage_inconclusive(monkeypatch):
+    import llm_client
+    import oneshot_digest
+    monkeypatch.setattr(llm_client, 'make_check_client', lambda **kwargs: object())
+    monkeypatch.setattr(oneshot_digest, 'check_model_name', lambda: 'checker')
+    monkeypatch.setattr(oneshot_digest, 'clear_check_outage', lambda: None)
+    monkeypatch.setattr(oneshot_digest, 'run_check', lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        oneshot_digest, 'last_check_outage',
+        lambda: {'reason': 'vendor unavailable'})
+
+    with __import__('pytest').raises(RuntimeError, match='vendor unavailable'):
+        gate._check_letter({}, [], '2026-08-28', 'user-1', [])
+
+
+def test_batch_keeps_running_when_one_family_is_inconclusive(monkeypatch):
+    seen = []
+
+    def run_one(db, email, **kwargs):
+        seen.append(email)
+        if email == 'broken@example.com':
+            return {'email': email, 'day': '2026-08-28',
+                    'conclusive': False, 'error': 'writer failed',
+                    'policies': {}}
+        return _family_result(email=email)
+
+    monkeypatch.setattr(gate, 'run_for_email', run_one)
+
+    report = gate.run_batch(
+        object(), emails=['ok@example.com', 'broken@example.com',
+                          'later@example.com'], day='2026-08-28')
+
+    assert seen == ['ok@example.com', 'broken@example.com',
+                    'later@example.com']
+    assert len(report['results']) == 3
+    assert report['summary']['conclusive'] is False
+    assert report['decision']['winner'] is None
+
+
+def test_save_night_keeps_policy_html_as_separate_artifacts(tmp_path):
+    report = {
+        'day': '2026-08-28',
+        'results': [{
+            'email': 'Parent+Test@example.com',
+            'conclusive': True,
+            'policies': {
+                'no_second_reader': {'html': '<p>Frozen letter</p>'},
+            },
+        }],
+        'summary': {},
+    }
+
+    gate.save_night(report, root=tmp_path)
+    saved = gate.load_nights(root=tmp_path)[0]
+    policy = saved['results'][0]['policies']['no_second_reader']
+
+    assert 'html' not in policy
+    assert policy['artifact'].startswith('artifacts/2026-08-28/')
+    artifact = tmp_path / policy['artifact']
+    assert artifact.read_text(encoding='utf-8') == '<p>Frozen letter</p>'
+    assert 'parent_test_example.com' in artifact.name
+
+
+def test_daily_tick_is_flagged_scoped_and_claimed_once(tmp_path, monkeypatch):
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ENABLED', '1')
+    monkeypatch.setenv(
+        'DIGEST_POLICY_GATE_ACCOUNTS',
+        'allowed@example.com, outside@example.com')
+    monkeypatch.setattr(
+        'digest_qa.quiet_window_state', lambda now: (True, 'quiet'))
+    calls = []
+
+    def batch(db, **kwargs):
+        calls.append(kwargs['emails'])
+        return {
+            'day': kwargs['day'], 'results': [],
+            'summary': {'day': kwargs['day'], 'conclusive': False,
+                        'night_status': 'inconclusive'},
+            'decision': {'winner': None, 'status': 'insufficient_nights'},
+        }
+
+    monkeypatch.setattr(gate, 'run_batch', batch)
+    spawn_now = lambda target: target()
+
+    first = gate.daily_tick(
+        object(), now_utc=__import__('datetime').datetime(2026, 8, 28, 2),
+        root=tmp_path, roster=['allowed@example.com'], spawn=spawn_now)
+    second = gate.daily_tick(
+        object(), now_utc=__import__('datetime').datetime(2026, 8, 28, 2),
+        root=tmp_path, roster=['allowed@example.com'], spawn=spawn_now)
+
+    assert first['started'] == ['allowed@example.com']
+    assert second['skipped'] == 'already claimed'
+    assert calls == [['allowed@example.com']]
+    assert len(gate.load_nights(root=tmp_path)) == 1
+
+
+def test_admin_gate_reads_history_and_can_run_named_family(monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'secret')
+    monkeypatch.setenv('SCHEDULER_DISABLED', '1')
+    import web_server
+    client = web_server.app.test_client()
+    saved = [{
+        'day': '2026-08-28',
+        'summary': _night('2026-08-28'),
+        'decision': {'winner': None, 'status': 'insufficient_nights'},
+    }]
+    monkeypatch.setattr(gate, 'load_nights', lambda **kwargs: saved)
+
+    assert client.get('/admin/digest-policy-gate').status_code == 404
+    response = client.get('/admin/digest-policy-gate?key=secret')
+    assert response.status_code == 200
+    assert response.get_json()['nights'] == saved
+
+    report = {
+        'day': '2026-08-28', 'results': [],
+        'summary': _night('2026-08-28'),
+        'decision': {'winner': None, 'status': 'insufficient_nights'},
+    }
+    calls = []
+    monkeypatch.setattr(
+        gate, 'run_batch',
+        lambda db, **kwargs: calls.append(kwargs) or report)
+    monkeypatch.setattr(
+        gate, 'save_night',
+        lambda value: calls.append({'saved': value}) or '/tmp/report.json')
+    response = client.get(
+        '/admin/digest-policy-gate?key=secret&run=1&email=Parent@Example.com')
+
+    assert response.status_code == 200
+    assert calls[0]['emails'] == ['Parent@Example.com']
+    assert calls[1] == {'saved': report}
+    assert response.get_json()['report'] == report

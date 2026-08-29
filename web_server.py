@@ -510,6 +510,17 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] letter-ledger tick error (non-fatal): {e}")
             out['letter_ledger'] = {'error': str(e)}
+
+        # Nightly Digest policy gate (2026-08-28). One frozen writer result,
+        # one checker result, four deterministic policy renders. It is
+        # default OFF, restricted to named live-roster accounts, writes only
+        # shadow artifacts, and sends no customer email.
+        try:
+            import digest_policy_gate as _dpg
+            out['digest_policy_gate'] = _dpg.daily_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] digest policy gate error (non-fatal): {e}")
+            out['digest_policy_gate'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -28133,66 +28144,44 @@ def admin_qa_morning_report():
     return {'status': 'ok', 'subject': subject, 'text': text}, 200
 
 
-@app.route('/admin/shadow-flag-ab')
-def admin_shadow_flag_ab():
-    """Prove a switch is safe on REAL mail before a customer sees it.
-
-    Founder 2026-08-27: "customers shouldn't be testing ground."
-
-    Builds each family's real letter with persist=False and check=False,
-    then runs the pre-send checker over that same briefing TWICE —
-    switches off (today's behaviour) then on — and diffs what the checker
-    DID to the rows. The writer is not re-run, so any difference is the
-    switch's doing and nothing else.
-
-    SENDS NOTHING. Emails nobody, writes no customer state. The result
-    is returned as JSON and written to the shadow artifact folder.
-
-    The number that decides a flip is rows_newly_acted: rows the new
-    setting would hide/relabel/undate that today's setting leaves alone.
-    An inconclusive family does NOT pass the gate — an absent answer is
-    not a clean one.
-
-    Usage: /admin/shadow-flag-ab?key=...
-           &email=a@b.com          one family (repeatable, comma-sep)
-           &flags=CHECK_QUOTE_VERIFY   test a subset, default all three
-           &limit=6  &days=2
-           &text=1                 plain-English report instead of JSON
-    """
+@app.route('/admin/digest-policy-gate')
+def admin_digest_policy_gate():
+    """Read or manually run the send-free nightly policy comparison."""
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         abort(404)
-    import shadow_flag_ab
+    import digest_policy_gate as gate
 
     emails = [e.strip() for e in (request.args.get('email') or '').split(',')
               if e.strip()]
-    flags = [f.strip() for f in (request.args.get('flags') or '').split(',')
-             if f.strip()] or None
     try:
-        limit = int(request.args.get('limit') or
-                    shadow_flag_ab.DEFAULT_MAX_FAMILIES)
+        limit = int(request.args.get('limit') or 6)
     except (TypeError, ValueError):
-        limit = shadow_flag_ab.DEFAULT_MAX_FAMILIES
+        limit = 6
     try:
-        days = int(request.args.get('days') or shadow_flag_ab.DEFAULT_DAYS)
+        days = int(request.args.get('days') or 2)
     except (TypeError, ValueError):
-        days = shadow_flag_ab.DEFAULT_DAYS
+        days = 2
 
-    report = shadow_flag_ab.run_batch(
-        db, emails=emails or None, days=days, limit=limit, flags_on=flags)
-    text = shadow_flag_ab.render_plain(report)
-    try:
-        import oneshot_digest
-        report['artifact'] = oneshot_digest.save_shadow_artifact(
-            'shadow-flag-ab', '[shadow-ab] switch test',
-            '<pre>' + html.escape(text) + '</pre>') or ''
-    except Exception as _art_e:
-        print(f'[shadow-ab] artifact save skipped: {_art_e}')
+    if request.args.get('run') in ('1', 'true', 'yes'):
+        report = gate.run_batch(
+            Database(), emails=emails or None, days=days, limit=limit)
+        artifact = gate.save_night(report)
+        return jsonify({'report': report, 'artifact': artifact})
+
+    nights = gate.load_nights(limit=limit)
+    summaries = [night.get('summary') for night in nights
+                 if isinstance(night, dict)
+                 and isinstance(night.get('summary'), dict)]
+    payload = {'nights': nights, 'decision': gate.decide_winner(summaries)}
 
     if request.args.get('text'):
-        return Response(text, mimetype='text/plain')
-    return jsonify(report)
+        sections = [gate.render_family_table(family)
+                    for night in nights
+                    for family in (night.get('results') or [])]
+        return Response('\n\n'.join(sections), mimetype='text/plain')
+    return jsonify(payload)
 
 
 @app.route('/admin/oneshot-qa')
@@ -43665,6 +43654,15 @@ _KNOWN_FLAGS = (
     #     deleted outright if the go/no-go (rows saved vs mistakes
     #     frozen) sends the design back.
     ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    #   DIGEST_POLICY_GATE_ENABLED — overnight, send-free comparison of
+    #     four post-writer policies over the exact same writer rows and
+    #     checker findings (digest_policy_gate.py, 2026-08-28). The named
+    #     DIGEST_POLICY_GATE_ACCOUNTS list may only narrow the live 2.0
+    #     roster. One Gmail fetch, one writer call and one checker call per
+    #     family; all four renders are deterministic. Default OFF. Read at
+    #     /admin/digest-policy-gate. SUNSET: delete after the three-night
+    #     decision is made and the chosen production policy ships.
+    ('DIGEST_POLICY_GATE_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
     #     count, not a to-do. Pings the founder only when a 2.0 letter
