@@ -3396,6 +3396,126 @@ def editor_act_flags(flags, parsed, children):
     return out
 
 
+# Hide classes that mean "this row is not relevant" — the half of the
+# founder's 2026-08-29 rule ("school rows never vanish unless they're not
+# relevant or wrong") that keeps its hides. "Wrong" was already a FIX, not
+# a removal: wrong_kid relabels, date_suspect undates, duplicate folds to
+# a surviving copy. What is NOT here is the junk vocabulary (marketing,
+# newsletter_prose, parent_admin, and legacy classless hides) — a checker
+# calling a school row junk is the class that ate Frances's two
+# first-day-of-school rows on 2026-08-28.
+SCHOOL_HIDE_OK_CLASSES = frozenset({
+    'stale', 'dismissed_returning', 'adult', 'civic',
+})
+
+
+def school_events_never_hidden_enabled():
+    """SCHOOL_EVENTS_NEVER_HIDDEN (default OFF, read at call time).
+
+    Founder 2026-08-29: school rows never vanish unless they're not
+    relevant or wrong. ON, a hide finding aimed at a row that reads as
+    school (school-shaped words, or the name of a registered kid's own
+    school) survives only when its class is in SCHOOL_HIDE_OK_CLASSES;
+    junk-class and classless hides downgrade to report-only — flagged,
+    logged, still in the letter. A registered kid's own first/last day
+    of school dated today-or-later never hides at all: it is relevant by
+    definition until the day has passed. Fold / relabel / undate /
+    demote pass through untouched — they keep a copy by construction.
+    OFF = byte-identical. SUNSET: retire (make unconditional, delete the
+    flag) once ON two clean weeks with no school-junk complaint traced
+    to a downgraded hide."""
+    raw = (os.environ.get('SCHOOL_EVENTS_NEVER_HIDDEN') or '').strip().lower()
+    return raw in ('1', 'true', 'yes', 'on')
+
+
+def _registered_school_tokens(children):
+    """Distinctive tokens of every registered kid's school name.
+    Imported by name from school_items_gap (measurement-parity rule) so
+    the guard and the school-items gap finder cannot drift on what
+    counts as the school's name."""
+    try:
+        from school_items_gap import school_tokens
+    except Exception:
+        return frozenset()
+    toks = set()
+    for c in children or []:
+        try:
+            toks |= set(school_tokens((c or {}).get('school')))
+        except Exception:
+            continue
+    return frozenset(toks)
+
+
+def _school_guard_blob(row, flag):
+    """Text the school test reads: the row's own words plus the sender's
+    verbatim subject (a cleaned title can drop the school name the
+    subject still carries); the flag's own title when the row cannot be
+    resolved (a title-matched legacy hide still hides at render, so it
+    must still be guardable)."""
+    if isinstance(row, dict):
+        return ' '.join((_row_blob(row),
+                         str(row.get('source_subject') or '')))
+    return str((flag or {}).get('title') or '')
+
+
+def _is_school_row(row, flag, school_toks):
+    try:
+        from school_items_gap import is_schoolish
+    except Exception:
+        return False
+    return bool(is_schoolish(_school_guard_blob(row, flag), school_toks))
+
+
+def school_guard_flags(flags, parsed, children, as_of=None,
+                       label='school-guard'):
+    """SCHOOL_EVENTS_NEVER_HIDDEN: downgrade junk-class hides on school
+    rows to report-only. Returns the input list unchanged when the flag
+    is OFF. The effective-hide test matches _hides_only exactly (action
+    None = a legacy classless flag the renderer hides by title)."""
+    if not flags or not school_events_never_hidden_enabled():
+        return flags
+    toks = _registered_school_tokens(children)
+    as_of = (as_of or datetime.now().strftime('%Y-%m-%d'))[:10]
+    out = []
+    downgraded = 0
+    for f in flags:
+        if not isinstance(f, dict) or f.get('action') not in (None, 'hide'):
+            out.append(f)
+            continue
+        row = _flag_row(parsed, f)
+        if not _is_school_row(row, f, toks):
+            out.append(f)
+            continue
+        cls = (f.get('cls') or '').strip().lower()
+        title = ''
+        if isinstance(row, dict):
+            title = _item_title(
+                row, 'event' if row.get('title') else 'action')
+        title = title or (f.get('title') or '')
+        first_day = (_is_first_last_day_of_school(title)
+                     or _is_first_last_day_at_named_school(title, children))
+        date = ''
+        if isinstance(row, dict):
+            date = str(row.get('date') or row.get('deadline') or '')[:10]
+        # An undated or future first/last day is relevant by definition;
+        # only a passed one may be stale.
+        future_first_day = first_day and (not date or date >= as_of)
+        if cls in SCHOOL_HIDE_OK_CLASSES and not future_first_day:
+            out.append(f)
+            continue
+        g = dict(f)
+        g['action'] = 'report'
+        g['school_guard'] = True
+        out.append(g)
+        downgraded += 1
+        print(f'[{label}] hide -> report on school row '
+              f'cls={cls or "none"!r} title={str(title)[:80]!r}')
+    if downgraded:
+        print(f'[{label}] kept {downgraded} school row(s) a hide would '
+              f'have removed')
+    return out
+
+
 _CHECK_RUBRIC = (
     "  wrong_kid    — row names/labels a kid the evidence does not support,\n"
     "                 including a grade or school that fits a different\n"
@@ -6010,6 +6130,26 @@ def _is_first_last_day_of_school(title):
     return bool(_FIRST_LAST_DAY_SCHOOL_RE.search(title or ''))
 
 
+def _is_first_last_day_at_named_school(title, children):
+    """"First Day at Sacred Heart (SH91)" -- the generic pattern wants
+    "of school"; a title that names the kid's own registered school
+    instead of the word is the same highest-stakes date (Frances,
+    2026-08-28: both her first-day rows vanished and this title shape
+    was one of them). Camp stays out by construction: the name must
+    match a registered children.school, so "First day at Camp Birchwood"
+    only qualifies if Birchwood is literally the school on file. Only
+    consulted when SCHOOL_EVENTS_NEVER_HIDDEN is on, so OFF stays
+    byte-identical."""
+    t = title or ''
+    if not re.search(r'\b(?:first|last)\s+day\b', t, re.IGNORECASE):
+        return False
+    toks = _registered_school_tokens(children)
+    if not toks:
+        return False
+    low = t.lower()
+    return any(re.search(r'\b%s\b' % re.escape(tok), low) for tok in toks)
+
+
 def first_day_conserve_enabled():
     """FIRST_DAY_CONSERVE (default OFF). Gives a registered kid's own
     first/last day of school the same 60-day conserve horizon that
@@ -6378,7 +6518,10 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         first_last_day = (
             first_day_conserve_enabled()
             and kid.strip().lower() in registered
-            and _is_first_last_day_of_school(title))
+            and (_is_first_last_day_of_school(title)
+                 or (school_events_never_hidden_enabled()
+                     and _is_first_last_day_at_named_school(
+                         title, children))))
         horizon = (REMEMBER_EVENT_HORIZON_DAYS
                    if (enrolled or phase_in or first_last_day)
                    else event_horizon_days)
@@ -6935,6 +7078,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                         hide_flags = list(hide_flags) + extra
                     parsed['_check_flags'] = hide_flags
                     parsed['_first_double_check'] = extra
+            # A new family's pre-graded first letter gets the same school
+            # rule as every other path (no-op when the flag is OFF).
+            if school_events_never_hidden_enabled():
+                try:
+                    hide_flags = school_guard_flags(
+                        hide_flags, parsed, children, as_of=today_iso)
+                    parsed['_check_flags'] = hide_flags
+                except Exception as _sg_e:
+                    print(f'[school-guard] skipped (non-fatal): {_sg_e}')
             if persist:
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
@@ -7231,6 +7383,15 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if extra:
                 hide_flags = list(hide_flags or []) + extra
             parsed['_first_double_check'] = extra
+        # SCHOOL_EVENTS_NEVER_HIDDEN: junk-class hides aimed at school
+        # rows become report-only BEFORE anything reads the flags —
+        # apply_check_actions, persist_parsed, and the render-time
+        # title-hide all consume this same list.
+        try:
+            hide_flags = school_guard_flags(
+                hide_flags, parsed, children, as_of=today_iso)
+        except Exception as _sg_e:
+            print(f'[school-guard] skipped (non-fatal): {_sg_e}')
         parsed['_check_flags'] = hide_flags
         # Rubric actions that are NOT hides (relabel a wrong pill, drop an
         # unsupported date) apply to the rows themselves before persist or
@@ -7266,6 +7427,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
             _detected += cross_shape_twin_findings(parsed)
             if _detected:
+                # The deterministic floors obey the same school rule as
+                # the model checker: a junk-class hide on a school row
+                # becomes report-only (no-op when the flag is OFF).
+                _detected = school_guard_flags(
+                    _detected, parsed, children, as_of=today_iso,
+                    label='school-guard-detect')
                 _dcounts = {}
                 for _f in _detected:
                     _dcounts[_f['cls']] = _dcounts.get(_f['cls'], 0) + 1
