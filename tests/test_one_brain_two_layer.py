@@ -128,6 +128,29 @@ def test_policy_gate_shadow_never_uses_customer_architecture(monkeypatch):
         FOUNDER, 'oneshot_digest', strict_shadow=False) is True
 
 
+def test_policy_gate_isolation_reaches_chunked_first_letter(monkeypatch):
+    """Catches a future May-1 lab run bypassing the isolation boundary."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    client = _writer_client({
+        'summary': 'Existing lab contract.',
+        'events': [{
+            'title': 'Soccer season begins', 'date': '2026-09-12',
+            'child': 'Jack', 'layer': 'worth_knowing',
+        }],
+        'action_items': [],
+    })
+
+    parsed = oneshot_digest._brief_gathered(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN, EMAILS,
+        '2026-08-29', client, 'claude-sonnet-4-6', 'u1',
+        caller='digest_policy_gate.may1', one_brain=False)
+
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert '"layer": "must_know|worth_knowing"' not in prompt
+    assert parsed.get('_one_brain_two_layer') is not True
+
+
 def test_one_brain_normalization_preserves_writer_layers():
     """Catches a downstream component reclassifying the writer's rows."""
     parsed = oneshot_digest._normalize_parsed({

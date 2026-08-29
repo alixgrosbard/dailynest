@@ -7538,7 +7538,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 chunked = _brief_gathered(
                     user, children, emails, today_iso, client, model,
                     user_id, remember_block=lookback_remember,
-                    caller=f'{caller_prefix}.may1')
+                    caller=f'{caller_prefix}.may1', one_brain=one_brain)
                 if chunked is None:
                     return {'error': 'may1 first-letter brief returned nothing'}
                 parsed = chunked
@@ -8825,19 +8825,22 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
 
 
 def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
-                 caller='oneshot_digest.deep', remember_block=None):
+                 caller='oneshot_digest.deep', remember_block=None,
+                 one_brain=None):
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
-        else _LOOKBACK_REMEMBER)
+        else _LOOKBACK_REMEMBER,
+        one_brain_override=one_brain)
     resp = _messages_create(client, **_oneshot_create_kwargs(model, prompt))
     _log_oneshot_call(resp, caller, model, user_id)
     data, resp = _extract_json_or_nudge(
         client, model, prompt, resp, user_id, caller)
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    one_brain = one_brain_two_layer_enabled_for(
-        (user or {}).get('email'))
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, emails, children)
@@ -8853,25 +8856,28 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
 
 def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
-                    caller='oneshot_digest.may1'):
+                    caller='oneshot_digest.may1', one_brain=None):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
         return None
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
     chunks = []
     n = max(1, int(DEEP_SCAN_CHUNK))
     for i in range(0, len(emails), n):
         try:
             chunks.append(_brief_chunk(
                 user, children, emails[i:i + n], today_iso, client, model,
-                user_id, caller=caller, remember_block=remember_block))
+                user_id, caller=caller, remember_block=remember_block,
+                one_brain=one_brain))
         except Exception as chunk_err:
             print(f'[oneshot] {caller} chunk {i} failed (keep others): '
                   f'{chunk_err}')
     return (_union_parsed(
         chunks,
-        one_brain=one_brain_two_layer_enabled_for(
-            (user or {}).get('email')),
+        one_brain=one_brain,
         children=children,
         today_iso=today_iso)
             if chunks else None)
