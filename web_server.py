@@ -3496,16 +3496,21 @@ def auth_google():
     prompt_override = 'none' if prompt_qs == 'none' else None
     # New signup cannot hop to Google until at least one kid is saved.
     # /fix-account (force_consent), silent recovery (prompt=none), the
-    # mailed connect link (connect_account_id), a live session, and the
-    # returning-user cookies are existing-customer paths and keep going
-    # to Gmail.
+    # mailed connect link (connect_account_id), a live session, the
+    # returning-user cookies, and Sign in (?signin=1 from /auth/login)
+    # are existing-customer paths and keep going to Gmail. A parent on
+    # a new phone has no cookies; Sign in is still how she gets back in.
+    # Cold /auth/google (an old ad, a bookmark) still goes to kids first.
     #
     # Instagram/Facebook in-app, after kids: bounce to the Connect Gmail
     # retry page so a deny cannot dead-end her inside a webview that
     # cannot see her saved password. Chrome with kids continues to Google.
+    signin = (request.args.get('signin') or '').strip() in (
+        '1', 'true', 'yes')
     existing_gmail_ok = (
         force
         or prompt_override == 'none'
+        or signin
         or bool(session.get('connect_account_id'))
         or bool(session.get('user_id'))
         or request.cookies.get('dn_authed') == '1'

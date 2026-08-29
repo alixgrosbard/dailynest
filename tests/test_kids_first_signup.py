@@ -296,6 +296,27 @@ class TestKidsStayInSession:
         assert resp.status_code == 200
         html = _body(resp)
         assert 'Connect your Gmail to get started' in html
+        assert 'signin=1' in html
+        assert 'href="/auth/google?signin=1"' in html
+
+    def test_sign_in_google_goes_to_google_without_kids(self, client, monkeypatch):
+        """A returning parent on a new phone has no cookies. Sign in
+        still has to reach Google, not the kid form."""
+        def _auth_url(force_consent=False, prompt_override=None):
+            return 'https://accounts.google.com/o/oauth2/auth?x=1', 'st'
+
+        monkeypatch.setattr('web_server.get_authorization_url', _auth_url)
+        resp = client.get('/auth/google?signin=1', headers={'User-Agent': CHROME})
+        assert resp.status_code == 302
+        assert 'accounts.google.com' in resp.headers['Location']
+        assert '/onboard/kids' not in resp.headers['Location']
+
+    def test_connect_gmail_button_has_no_signin_skip(self, client):
+        _add_emma(client)
+        client.post('/onboard/kids', data={'action': 'done'})
+        html = _body(client.get('/onboard/connect'))
+        assert 'href="/auth/google"' in html
+        assert 'signin=1' not in html
 
     def test_chrome_google_without_kids_goes_to_the_kid_form(self, client):
         resp = client.get('/auth/google', headers={'User-Agent': CHROME})
