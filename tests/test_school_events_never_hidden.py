@@ -169,6 +169,32 @@ class TestGuard(unittest.TestCase):
         out = self._guard(flags, parsed)
         self.assertEqual(out[0]['action'], 'hide')
 
+    def test_adults_only_school_event_still_hides(self):
+        # "Grown-ups only" is not relevant to kid-week whoever hosts it —
+        # the deterministic adult_only detector keeps its hide even on a
+        # school-named row.
+        parsed = {'events': [
+            {'title': 'Sacred Heart Parents Gala (adults only)',
+             'child': '', 'date': '2026-09-20'}], 'action_items': []}
+        flags = [{'cls': 'adult_only', 'action': 'hide', 'kind': 'event',
+                  'idx': 0,
+                  'title': 'Sacred Heart Parents Gala (adults only)'}]
+        out = self._guard(flags, parsed)
+        self.assertEqual(out[0]['action'], 'hide')
+
+    def test_adult_errand_on_school_row_downgrades(self):
+        # adult_errand needles are parent-life vocabulary; on a row that
+        # reads school-shaped a match is more likely a misfire than a
+        # real errand, so the row stays and is flagged instead.
+        parsed = {'action_items': [
+            {'task': 'Complete Sacred Heart medical form for Vivi',
+             'child': 'Vivi', 'deadline': '2026-09-05'}], 'events': []}
+        flags = [{'cls': 'adult_errand', 'action': 'hide', 'kind': 'action',
+                  'idx': 0,
+                  'title': 'Complete Sacred Heart medical form for Vivi'}]
+        out = self._guard(flags, parsed)
+        self.assertEqual(out[0]['action'], 'report')
+
     def test_non_school_junk_still_hides(self):
         parsed = {'events': [
             {'title': 'Nordstrom Anniversary Sale ends soon',

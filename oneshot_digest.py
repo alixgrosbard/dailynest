@@ -3400,12 +3400,14 @@ def editor_act_flags(flags, parsed, children):
 # founder's 2026-08-29 rule ("school rows never vanish unless they're not
 # relevant or wrong") that keeps its hides. "Wrong" was already a FIX, not
 # a removal: wrong_kid relabels, date_suspect undates, duplicate folds to
-# a surviving copy. What is NOT here is the junk vocabulary (marketing,
-# newsletter_prose, parent_admin, and legacy classless hides) — a checker
-# calling a school row junk is the class that ate Frances's two
-# first-day-of-school rows on 2026-08-28.
+# a surviving copy. adult_only is the deterministic twin of the rubric's
+# adult (the row's own text says grown-ups only). What is NOT here is the
+# junk vocabulary (marketing, newsletter_prose, parent_admin,
+# adult_errand, junk_needles_floor, billing_activity_mash, and legacy
+# classless hides) — a checker calling a school row junk is the class
+# that ate Frances's two first-day-of-school rows on 2026-08-28.
 SCHOOL_HIDE_OK_CLASSES = frozenset({
-    'stale', 'dismissed_returning', 'adult', 'civic',
+    'stale', 'dismissed_returning', 'adult', 'civic', 'adult_only',
 })
 
 
