@@ -27,6 +27,14 @@ BULK_OR_DUPLICATE = frozenset({
     'marketing', 'newsletter_prose', 'duplicate',
 })
 DROP_ACTIONS = frozenset({'hide', 'fold'})
+# Removal is not the only way to lose kid information. An `undate` strips
+# the day off a row that stays in the letter -- it renders as Ongoing, and
+# the date is the thing a parent plans around. A `relabel` blanks the child.
+# Both used to be invisible here: protect_kid_info applied them to protected
+# rows and `protected_rows_lost` counted nothing, so a policy could strip the
+# date off every school row in the letter and still satisfy the win
+# condition ("cannot win if it loses any protected kid information").
+DAMAGING_ACTIONS = frozenset({'hide', 'fold', 'undate', 'relabel'})
 UNPROTECTED_CLASSES = frozenset({
     'marketing', 'newsletter_prose', 'duplicate', 'adult', 'civic',
     'parent_admin', 'stale', 'dismissed_returning',
@@ -174,7 +182,26 @@ def _verified_duplicate_refs(parsed, findings):
     return verified
 
 
-def _protected_refs(parsed, children, findings):
+def _row_is_past(row, as_of=None):
+    """Independent, checkable evidence that a row has already happened.
+
+    Deliberately strict: anything we cannot read as a date strictly before
+    the run day is NOT past. A missing date is the common case for exactly
+    the rows worth keeping (an open form, a standing to-do), and treating
+    'no date' as 'expired' would be the same shape of mistake this module
+    exists to prevent.
+    """
+    value = _date(row)
+    if not value:
+        return False
+    try:
+        return date.fromisoformat(value) < (
+            date.fromisoformat(as_of) if as_of else date.today())
+    except (TypeError, ValueError):
+        return False
+
+
+def _protected_refs(parsed, children, findings, as_of=None):
     """Presume writer rows important unless code can prove non-kid junk."""
     refs = {ref for ref, _row in _rows(parsed)}
     rows = {ref: row for ref, row in _rows(parsed)}
@@ -195,7 +222,26 @@ def _protected_refs(parsed, children, findings):
         if ref in kid_signals:
             continue
         if cls in ('stale', 'dismissed_returning'):
-            explicit_junk.add(ref)
+            # These two used to need no corroboration at all, which put a
+            # hole straight through this module's central promise: "the
+            # same checker cannot make a row safe to delete merely by
+            # calling it junk". Under every other label a row without a kid
+            # signal still had to match _CLEAR_NON_KID_RE; under these two
+            # the model's word was enough, so the guard's whole strength
+            # collapsed back onto _KID_INFO_RE's vocabulary for exactly the
+            # label that matters most. Probed before the fix: "Fall Fun
+            # Run" and "Mrs. Alvarez sent the reading log" are protected as
+            # parent_admin and deletable as stale. Frances's 2026-08-28
+            # letter carried three stale findings on the night two first
+            # days of school disappeared.
+            #
+            # Unlike a vocabulary match, staleness has a fact behind it, so
+            # ask for the fact: the row's own date must be in the past
+            # relative to the run day. No date, an unparseable date, or a
+            # future date is not provably stale and the row stays
+            # protected. A row that is genuinely last week still drops.
+            if _row_is_past(rows.get(ref), as_of):
+                explicit_junk.add(ref)
             continue
         text = ' '.join(str((rows.get(ref) or {}).get(key) or '') for key in (
             'title', 'task', 'description', 'location', 'source_subject',
@@ -221,7 +267,7 @@ def _normalize_findings(findings):
 
 
 def select_policy_flags(policy, findings, parsed, children,
-                        shipped_flags=None):
+                        shipped_flags=None, as_of=None):
     """Return the acting findings one named policy may apply."""
     normalized = _normalize_findings(findings)
     if policy == 'no_second_reader':
@@ -235,20 +281,27 @@ def select_policy_flags(policy, findings, parsed, children,
                 if f.get('cls') in BULK_OR_DUPLICATE
                 and f.get('action') in DROP_ACTIONS]
     if policy == 'protect_kid_info':
-        protected = _protected_refs(parsed, children, findings)
+        protected = _protected_refs(parsed, children, findings, as_of=as_of)
         return [f for f in shipped
-                if not (f.get('action') in DROP_ACTIONS
+                if not (f.get('action') in DAMAGING_ACTIONS
                         and _row_ref(f) in protected)]
     raise ValueError(f'unknown policy: {policy}')
 
 
+def _row_facts(work):
+    """The two facts a row can lose without being removed."""
+    return {ref: (_date(row), str((row or {}).get('child') or '').strip())
+            for ref, row in _rows(work)}
+
+
 def evaluate_policies(parsed, findings, children, render_policy,
-                      shipped_flags=None):
+                      shipped_flags=None, as_of=None):
     """Apply and render all policies from one frozen writer/checker result."""
     from oneshot_digest import apply_check_actions
 
     base = copy.deepcopy(parsed or {})
-    protected = _protected_refs(base, children, findings)
+    protected = _protected_refs(base, children, findings, as_of=as_of)
+    base_facts = _row_facts(base)
     normalized = _normalize_findings(findings)
     junk_refs = {
         _row_ref(f) for f in normalized
@@ -259,7 +312,7 @@ def evaluate_policies(parsed, findings, children, render_policy,
         work = copy.deepcopy(base)
         flags = copy.deepcopy(select_policy_flags(
             policy, findings, base, children,
-            shipped_flags=shipped_flags))
+            shipped_flags=shipped_flags, as_of=as_of))
         apply_check_actions(work, flags)
         dropped = [
             _snapshot(ref, row)
@@ -267,8 +320,27 @@ def evaluate_policies(parsed, findings, children, render_policy,
             if (row or {}).get('_check_hidden')
         ]
         hidden_refs = {(row['kind'], row['index']) for row in dropped}
-        protected_lost = [row for row in dropped
+        protected_lost = [dict(row, loss='removed') for row in dropped
                           if (row['kind'], row['index']) in protected]
+        # A protected row that stayed in the letter can still have been
+        # damaged. Losing the day is not survival -- an undated first day
+        # renders as Ongoing -- and losing the child is the wrong-kid
+        # defect wearing a different coat. Both count, and both are named
+        # so the report says WHICH fact went.
+        for ref, row in _rows(work):
+            if ref not in protected or ref in hidden_refs:
+                continue
+            was_date, was_child = base_facts.get(ref, ('', ''))
+            now_date, now_child = _date(row), str(
+                (row or {}).get('child') or '').strip()
+            if was_date and not now_date:
+                protected_lost.append(
+                    dict(_snapshot(ref, row), loss='date_stripped',
+                         lost_value=was_date))
+            if was_child and not now_child:
+                protected_lost.append(
+                    dict(_snapshot(ref, row), loss='child_blanked',
+                         lost_value=was_child))
         junk_standing = [
             _snapshot(ref, row)
             for ref, row in _rows(work)
@@ -366,7 +438,7 @@ def run_for_email(db, email, day=None, days=2, *, fetch_emails=None,
             parsed, findings, children,
             lambda work, policy: renderer(
                 guarded_db, user_id, work, policy),
-            shipped_flags=shipped)
+            shipped_flags=shipped, as_of=day_value)
         guarded_db.assert_clean()
         return {
             'email': email,
@@ -693,16 +765,45 @@ def _scope():
     }
 
 
-def _claim_day(day_value, root=None):
+MAX_ATTEMPTS_PER_NIGHT = 2
+
+
+def _claim_day(day_value, root=None, max_attempts=MAX_ATTEMPTS_PER_NIGHT):
+    """Claim one ATTEMPT at tonight, atomically.
+
+    A single claim file written before the run and never released meant a
+    timeout, a killed worker or an exception all read as 'already claimed':
+    that night produced no artifact and did not try again, which for a gate
+    that needs three CONSECUTIVE nights is not a lost run, it is a lost
+    streak. So the night gets a small, bounded number of tries. A run that
+    fails the same way every tick until 08:00 is a model bill, not a retry.
+
+    Returns the attempt number, or None when the night is spoken for.
+    """
     claims = os.path.join(gate_root(root), 'claims')
     os.makedirs(claims, exist_ok=True)
-    path = os.path.join(claims, day_value)
+    if os.path.exists(os.path.join(claims, f'{day_value}.done')):
+        return None
+    for attempt in range(1, max(1, int(max_attempts)) + 1):
+        path = os.path.join(claims, f'{day_value}.attempt{attempt}')
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return attempt
+    return None
+
+
+def _mark_day_done(day_value, root=None):
+    """Terminal marker. Only a completed run may write it."""
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        return False
-    os.close(fd)
-    return True
+        claims = os.path.join(gate_root(root), 'claims')
+        os.makedirs(claims, exist_ok=True)
+        with open(os.path.join(claims, f'{day_value}.done'), 'w') as handle:
+            handle.write(datetime.utcnow().isoformat())
+    except OSError as exc:
+        print(f'[digest-policy-gate] could not mark night done: {exc}')
 
 
 def daily_tick(db, now_utc=None, *, root=None, roster=None, spawn=None):
@@ -730,19 +831,25 @@ def daily_tick(db, now_utc=None, *, root=None, roster=None, spawn=None):
         return out
     day_value = now.strftime('%Y-%m-%d')
     try:
-        if not _claim_day(day_value, root=root):
+        attempt = _claim_day(day_value, root=root)
+        if attempt is None:
             out['skipped'] = 'already claimed'
             return out
     except OSError as exc:
         out['skipped'] = f'claim failed: {type(exc).__name__}: {exc}'
         return out
+    out['attempt'] = attempt
 
     def work():
         try:
             save_night(run_batch(
                 db, emails=emails, day=day_value, root=root), root=root)
+            _mark_day_done(day_value, root=root)
         except Exception as exc:
-            print(f'[digest-policy-gate] nightly run failed: {exc}')
+            # The attempt slot stays spent, so this costs one of tonight's
+            # tries and the next tick may use the other.
+            print(f'[digest-policy-gate] nightly run attempt {attempt} '
+                  f'failed: {exc}')
 
     start = spawn or (
         lambda target: threading.Thread(target=target, daemon=True).start())

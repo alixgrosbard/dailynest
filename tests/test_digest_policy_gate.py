@@ -746,3 +746,136 @@ def test_admin_gate_reads_history_and_can_run_named_family(monkeypatch):
     assert calls[1]['saved'] == report
     assert calls[1]['root'].endswith('/manual')
     assert response.get_json()['report'] == report
+
+
+# ---------------------------------------------------------------------------
+# Review findings on PR #227 (2026-08-29). Each of these is a probe that
+# failed against 988c2af.
+# ---------------------------------------------------------------------------
+
+_REVIEW_KIDS = [{'name': 'Jack', 'school': 'Breck School', 'grade': '1'}]
+
+
+def _one_row(title, cls, action, child='', row_date='2026-09-08'):
+    parsed = {'events': [{'title': title, 'child': child,
+                          'date': row_date, 'description': ''}],
+              'action_items': []}
+    flags = [{'title': title, 'cls': cls, 'action': action,
+              'kind': 'event', 'idx': 0}]
+    return parsed, flags
+
+
+def _protected(title, cls, action, row_date='2026-09-08', as_of='2026-08-29'):
+    parsed, flags = _one_row(title, cls, action, row_date=row_date)
+    return ('event', 0) in gate._protected_refs(
+        parsed, _REVIEW_KIDS, flags, as_of=as_of)
+
+
+def test_stale_needs_a_past_date_not_the_models_word():
+    """The module's promise is that the checker cannot make a row safe to
+    delete merely by calling it junk. `stale` used to need no corroboration,
+    so the guard collapsed back onto _KID_INFO_RE's vocabulary for exactly
+    that label -- and Frances's 2026-08-28 letter carried three stale
+    findings on the night two first days of school disappeared."""
+    for title in ('Fall Fun Run', 'Mrs. Alvarez sent the reading log'):
+        assert _protected(title, 'stale', 'hide', row_date='2026-09-08')
+        assert _protected(title, 'stale', 'hide', row_date='')
+        assert not _protected(title, 'stale', 'hide', row_date='2026-08-01')
+
+
+def test_a_row_with_no_date_is_never_provably_stale():
+    """A missing date is the common case for an open form or a standing
+    to-do. Reading 'no date' as 'expired' is the same shape of mistake this
+    module exists to prevent."""
+    assert not gate._row_is_past({'title': 'x'},
+                                               as_of='2026-08-29')
+    assert not gate._row_is_past({'date': 'sometime'},
+                                               as_of='2026-08-29')
+    assert gate._row_is_past({'date': '2026-08-01'},
+                                           as_of='2026-08-29')
+
+
+def test_undate_on_a_protected_row_is_withheld_and_counted():
+    """Removal is not the only way to lose kid information. An undated first
+    day renders as Ongoing, and the date is what a parent plans around. Both
+    halves matter: protect_kid_info must refuse it, and as_shipped must be
+    scored as having lost something."""
+    parsed, flags = _one_row('First Day of School', 'date_suspect', 'undate',
+                             child='Jack')
+    withheld = gate.select_policy_flags(
+        'protect_kid_info', flags, parsed, _REVIEW_KIDS,
+        shipped_flags=flags, as_of='2026-08-29')
+    assert withheld == []
+
+    out = gate.evaluate_policies(
+        parsed, flags, _REVIEW_KIDS,
+        lambda work, policy: {'subject': '', 'html': ''},
+        shipped_flags=flags, as_of='2026-08-29')
+    shipped_lost = out['policies']['as_shipped']['protected_rows_lost']
+    assert [r['loss'] for r in shipped_lost] == ['date_stripped']
+    assert shipped_lost[0]['lost_value'] == '2026-09-08'
+    assert out['policies']['protect_kid_info']['protected_rows_lost'] == []
+
+
+def test_relabel_blanking_a_child_is_withheld_and_counted():
+    """The wrong-kid defect wearing a different coat."""
+    parsed, flags = _one_row('Soccer practice', 'wrong_kid', 'relabel',
+                             child='Jack')
+    out = gate.evaluate_policies(
+        parsed, flags, _REVIEW_KIDS,
+        lambda work, policy: {'subject': '', 'html': ''},
+        shipped_flags=flags, as_of='2026-08-29')
+    shipped_lost = out['policies']['as_shipped']['protected_rows_lost']
+    assert [r['loss'] for r in shipped_lost] == ['child_blanked']
+    assert shipped_lost[0]['lost_value'] == 'Jack'
+    assert out['policies']['protect_kid_info']['protected_rows_lost'] == []
+
+
+def test_a_crashed_night_gets_a_second_try_but_not_endless_ones(tmp_path):
+    """One claim written before the run and never released meant a timeout,
+    a killed worker or an exception all read as 'already claimed'. For a
+    gate needing three CONSECUTIVE nights that is not a lost run, it is a
+    lost streak."""
+    root = str(tmp_path)
+    assert gate._claim_day('2026-08-29', root=root) == 1
+    assert gate._claim_day('2026-08-29', root=root) == 2
+    assert gate._claim_day('2026-08-29', root=root) is None
+
+
+def test_a_finished_night_is_not_reattempted(tmp_path):
+    root = str(tmp_path)
+    assert gate._claim_day('2026-08-29', root=root) == 1
+    gate._mark_day_done('2026-08-29', root=root)
+    assert gate._claim_day('2026-08-29', root=root) is None
+
+
+# --- whole-kid coverage, from Cursor's three review rounds on PR #226 ------
+# These cost three rounds to find. They are the boundary between "a parent
+# would be angry to lose this" and "this is camp or travel-sports admin",
+# and they belong wherever that boundary is drawn.
+
+@pytest.mark.parametrize('title', [
+    'First Day at Sacred Heart',
+    'first day of school (PS 198)',
+    'Welcome picnic at PS 198',
+    'Delayed opening Tuesday',
+    'Snack duty Friday',
+    'Room parent volunteer signup',
+    'Spirit week pajama day',
+    'PTO meeting Thursday',
+    'Kindergarten picnic',
+    'After-school pickup change',
+    'Picture retake day',
+    'Submit overdue health enrollment to Breck School',
+    'Upload medication form to Magnus Health',
+    'Soccer practice moved to Thursday',
+    'Ballet recital costume due',
+    'Dentist appointment for Jack',
+    'Birthday party RSVP',
+    'Bring a labeled water bottle Friday',
+])
+def test_whole_kid_rows_survive_a_junk_label(title):
+    """Alix's correction: this is every important kid thing, not only
+    school. A checker label alone must not remove any of these."""
+    assert _protected(title, 'parent_admin', 'hide')
+    assert _protected(title, 'marketing', 'hide')
