@@ -1787,11 +1787,11 @@ def index():
                 session.clear()
         except Exception:
             session.clear()
-    return render_template(
+    return _funnel_page(render_template(
         'landing.html',
         landing_v3=_landing_v3_active(),
         preview_r2=_homepage_r2_active(),
-    )
+    ), 'landing')
 
 
 def _landing_v3_active():
@@ -1955,12 +1955,12 @@ def landing_back_to_school():
     if ref:
         session['referrer_id'] = ref
     _capture_attribution(landing_path='/back-to-school')
-    return render_template(
+    return _funnel_page(render_template(
         'landing.html',
         hero_variant='back-to-school',
         landing_v3=_landing_v3_active(),
         preview_r2=True,
-    )
+    ), 'landing')
 
 
 @app.route('/try')
@@ -2685,6 +2685,52 @@ def _signup_carry_args():
         if val:
             out[key] = val
     return out
+
+
+_FUNNEL_COOKIE = 'dn_funnel'
+
+
+def _funnel_visitor_id():
+    """Stable anonymous id for pre-account signup steps. Not a user row."""
+    raw = (request.cookies.get(_FUNNEL_COOKIE) or '').strip()
+    if re.fullmatch(r'[0-9a-f]{16}', raw):
+        return raw
+    return secrets.token_hex(8)
+
+
+def _log_preaccount_funnel(step):
+    """Landing / kids / Gmail before an account exists.
+
+    onboarding_step_events used to start only after Google created a user,
+    so an ad click that bounced on the homepage was invisible. Cookie id
+    `anon:…` fills that hole. Logged-in customers are skipped. Best-effort.
+    """
+    if session.get('user_id') and not _signup_session_active():
+        return None
+    vid = _funnel_visitor_id()
+    try:
+        Database().log_onboarding_step(f'anon:{vid}', step)
+    except Exception as e:
+        print(f"[funnel] {step} log failed: {e!r}")
+    return vid
+
+
+def _stamp_funnel_cookie(resp, visitor_id):
+    if not visitor_id:
+        return resp
+    resp.set_cookie(
+        _FUNNEL_COOKIE, visitor_id,
+        max_age=30 * 24 * 60 * 60,
+        httponly=True, secure=True, samesite='Lax', path='/',
+    )
+    return resp
+
+
+def _funnel_page(html_or_resp, step):
+    """Log a pre-account step and pin the cookie on the response."""
+    resp = (html_or_resp if hasattr(html_or_resp, 'set_cookie')
+            else make_response(html_or_resp))
+    return _stamp_funnel_cookie(resp, _log_preaccount_funnel(step))
 
 
 def _wants_email_first_signup() -> bool:
@@ -3473,28 +3519,35 @@ def auth_google():
     # values (e.g. prompt=consent) should go through ?force_consent=1.
     prompt_qs = (request.args.get('prompt') or '').strip().lower()
     prompt_override = 'none' if prompt_qs == 'none' else None
-    # Instagram/Facebook in-app, first-time: do not send her into Google
-    # from a webview that cannot see her saved password. /fix-account
-    # (force_consent), silent recovery (prompt=none), and the mailed
-    # connect link (connect_account_id) are existing-customer paths and
-    # keep going to Google.
+    # New signup cannot hop to Google until at least one kid is saved.
+    # /fix-account (force_consent), silent recovery (prompt=none), the
+    # mailed connect link (connect_account_id), a live session, the
+    # returning-user cookies, and Sign in (?signin=1 from /auth/login)
+    # are existing-customer paths and keep going to Gmail. A parent on
+    # a new phone has no cookies; Sign in is still how she gets back in.
+    # Cold /auth/google (an old ad, a bookmark) still goes to kids first.
     #
-    # Kids-then-Gmail (2026-08-22): a Meta first-timer with no kids yet
-    # lands on the kid form, not the email-link /start door. If she
-    # already typed kids, bounce to the Connect Gmail retry page so a
-    # deny cannot dead-end her.
-    if (_wants_email_first_signup()
-            and not force
-            and prompt_override != 'none'
-            and not session.get('connect_account_id')
-            and not session.get('user_id')
-            and request.cookies.get('dn_authed') != '1'
-            and not _verify_remember_token(
-                request.cookies.get(REMEMBER_COOKIE_NAME))):
-        if kids_first.kids_ready_for_gmail(session):
+    # Instagram/Facebook in-app, after kids: bounce to the Connect Gmail
+    # retry page so a deny cannot dead-end her inside a webview that
+    # cannot see her saved password. Chrome with kids continues to Google.
+    signin = (request.args.get('signin') or '').strip() in (
+        '1', 'true', 'yes')
+    existing_gmail_ok = (
+        force
+        or prompt_override == 'none'
+        or signin
+        or bool(session.get('connect_account_id'))
+        or bool(session.get('user_id'))
+        or request.cookies.get('dn_authed') == '1'
+        or bool(_verify_remember_token(
+            request.cookies.get(REMEMBER_COOKIE_NAME)))
+    )
+    if not existing_gmail_ok:
+        if not kids_first.kids_ready_for_gmail(session):
+            return redirect(url_for('onboard_kids', **_signup_carry_args()))
+        if _wants_email_first_signup():
             return redirect(url_for('onboard_connect', show_login='1',
                                     gmail_retry='1'))
-        return redirect(url_for('onboard_kids', **_signup_carry_args()))
     authorization_url, state = get_authorization_url(
         force_consent=force, prompt_override=prompt_override,
     )
@@ -4220,8 +4273,7 @@ def _onboard_children_v2_context(db, user_id, form=None, children=None,
         pre_auth=pre_auth,
         inapp=inapp,
         form_action=url_for('onboard_kids') if pre_auth else url_for('onboard_children'),
-        skip_url=(url_for('onboard_kids', skip='1') if pre_auth
-                  else url_for('onboard_schedule')),
+        skip_url=(None if pre_auth else url_for('onboard_schedule')),
         form_values={
             'name': (form.get('name') or '').strip(),
             'nicknames': (form.get('nicknames') or '').strip(),
@@ -4302,7 +4354,8 @@ def onboard_kids():
 
     Answers sit in the session until OAuth creates the account. School
     and grade are required (name too — Digest cannot route without it).
-    Nickname and camp stay collapsed.
+    Nickname and camp stay collapsed. Skip-to-Gmail is gone: at least
+    one saved kid before /onboard/connect.
     """
     _capture_signup_plan_params()
     inapp_cookies = []
@@ -4314,10 +4367,10 @@ def onboard_kids():
         return redirect(url_for('onboard_children'))
 
     if request.method == 'GET':
-        if (request.args.get('skip') or '').strip() == '1':
-            kids_first.mark_kids_done(session)
-            return redirect(url_for('onboard_connect'))
-        return _render_onboard_kids(inapp_cookies=inapp_cookies)
+        # skip=1 used to stamp the step done and hop to Connect Gmail
+        # with zero kids. Ignore it. The form is the only way forward.
+        return _funnel_page(_render_onboard_kids(inapp_cookies=inapp_cookies),
+                            'kids')
 
     action = (request.form.get('action') or '').strip()
     if action == 'remove':
@@ -4325,12 +4378,20 @@ def onboard_kids():
         return redirect(url_for('onboard_kids'))
 
     if action == 'skip':
-        kids_first.mark_kids_done(session)
-        return redirect(url_for('onboard_connect'))
+        flash(
+            "Add at least one kid (name, school, and grade) before "
+            "Connect Gmail.",
+            'error',
+        )
+        return _render_onboard_kids(inapp_cookies=inapp_cookies)
 
     kid = _kid_from_onboard_form(request.form)
     missing = _pending_kid_missing_fields(kid)
-    if missing:
+    leftover_prefill = (
+        action == 'done'
+        and kids_first.is_leftover_school_prefill(kid, session)
+    )
+    if missing and not leftover_prefill:
         flash(
             f"Add {' and '.join(missing)} for {kid.get('name') or 'this kid'} so "
             "we can send their emails to the right place.",
@@ -4346,6 +4407,14 @@ def onboard_kids():
             flash(f"Added {kid['name']}.", 'success')
 
     if action == 'done':
+        if not kids_first.has_pending_kids(session):
+            flash(
+                "Add at least one kid (name, school, and grade) before "
+                "Connect Gmail.",
+                'error',
+            )
+            return _render_onboard_kids(form=request.form,
+                                       inapp_cookies=inapp_cookies)
         kids_first.mark_kids_done(session)
         return redirect(url_for('onboard_connect'))
 
@@ -4385,14 +4454,14 @@ def onboard_connect():
         kids_waiting=True,
     )
     if inapp is None and not inapp_cookies:
-        return render_template('login.html', **login_kw)
+        return _funnel_page(render_template('login.html', **login_kw), 'gmail')
     resp = make_response(
         render_template('login.html', inapp=inapp, **login_kw))
     for name, value in inapp_cookies:
         resp.set_cookie(name, value, max_age=30 * 24 * 60 * 60,
                         httponly=True, secure=True, samesite='Lax',
                         domain='.dailynest.io')
-    return resp
+    return _funnel_page(resp, 'gmail')
 
 
 @app.route('/onboard/children', methods=['GET', 'POST'])
@@ -44941,7 +45010,7 @@ def _paid_search_landing(landing_path, template):
     if ref:
         session['referrer_id'] = ref
     _capture_attribution(landing_path=landing_path)
-    return render_template(template)
+    return _funnel_page(render_template(template), 'landing')
 
 
 @app.route('/family-calendar')
