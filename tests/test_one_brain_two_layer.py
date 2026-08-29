@@ -105,6 +105,21 @@ def test_one_brain_prompt_contract_cannot_silently_miss_a_patch():
             'replacement', 'test anchor')
 
 
+def test_one_brain_prompt_cannot_be_replaced_by_legacy_slim_variant(
+        monkeypatch):
+    """Catches the older slim experiment silently deleting the layer schema."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    monkeypatch.setenv('ONESHOT_PROMPT_VARIANT', 'slim')
+    monkeypatch.delenv('ONESHOT_PROMPT_VARIANT_ACCOUNTS', raising=False)
+
+    prompt = _prompt(FOUNDER)
+
+    assert prompt.count('"layer": "must_know|worth_knowing"') == 2
+    assert 'Do not use a row cap.' in prompt
+    assert 'caregiver schedules and trials' in prompt
+
+
 def test_flag_does_not_change_prompt_for_non_allowlisted_account(monkeypatch):
     """Catches the feature flag leaking beyond the founder boundary."""
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
@@ -369,7 +384,7 @@ def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
 
     for name in (
         'recover_unfinished_signups', 'recover_rsvp_asks',
-        'recover_standing_class_events', 'recover_published_school_days',
+        'recover_standing_class_events',
         'conserve_open_items', 'seed_coming_up_from_store',
         'apply_congregation_adult', 'apply_other_family_ceremonies',
         'apply_foreign_org_prefix_strip', '_cap_action_items', 'run_check',
@@ -457,17 +472,45 @@ def test_one_brain_writer_receives_cross_day_store_memory(monkeypatch):
         'Soccer season begins']
 
 
-def test_one_brain_empty_preview_does_not_reinject_stored_school_rows(
+def test_one_brain_keeps_provable_published_school_days_as_worth_knowing(
         monkeypatch):
-    """Catches the no-email preview taking a separate recovery back door."""
+    """Catches the writer omitting an authoritative childcare-planning date."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
     monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = [{
+        'name': 'Jack', 'school': 'Ethical Culture Fieldston School',
+        'grade': '1st',
+    }]
+    db.get_dismissed_titles.return_value = []
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+    db.get_digest_history.return_value = []
+    client = _writer_client({
+        'summary': 'The writer covered the inbox.',
+        'events': [],
+        'action_items': [],
+    })
 
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError('school recovery ran')
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=EMAILS, persist=False,
+        as_of='2026-08-29')
 
-    monkeypatch.setattr(
-        oneshot_digest, 'recover_published_school_days', forbidden)
+    closure = next(
+        row for row in out['events']
+        if row['title'] == 'Yom Kippur - school closed')
+    assert closure['date'] == '2026-09-21'
+    assert closure['_school_calendar'] is True
+    assert closure['_editorial_layer'] == 'worth_knowing'
+
+
+def test_one_brain_empty_preview_does_not_reinject_stored_school_rows(
+        monkeypatch):
+    """Catches the no-email preview inventing a calendar row without a preset."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
     db = MagicMock()
     db.get_user.return_value = {
         'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
@@ -547,6 +590,73 @@ def test_one_brain_persistence_does_not_bind_fuzzy_unrelated_ids():
     assert 'event_id' not in out['events'][0]
     assert out['action_items'][0]['task'] == 'Bring the medical form'
     assert '_action_id' not in out['action_items'][0]
+
+
+def test_one_brain_honors_parent_done_and_dismiss_only_on_exact_store_match():
+    """Catches a parent's own taps reappearing while machine hides stay inert."""
+    db = MagicMock()
+    db.add_action_item.side_effect = ['done-action', 'dismissed-action',
+                                      'visible-action']
+    stored_actions = {
+        'done-action': {
+            'item_id': 'done-action', 'task': 'Return medical form',
+            'deadline': '2026-09-02', 'child_name': 'Jack',
+            'done': 1, 'done_at': '2026-08-28 08:00:00',
+            'dismissed_at': None,
+        },
+        'dismissed-action': {
+            'item_id': 'dismissed-action', 'task': 'Pay ballet tuition',
+            'deadline': '2026-09-03', 'child_name': 'Lucie',
+            'done': 0, 'dismissed_at': '2026-08-28 09:00:00',
+        },
+        'visible-action': {
+            'item_id': 'visible-action', 'task': 'Pack soccer cleats',
+            'deadline': '2026-09-04', 'child_name': 'Jack',
+            'done': 0, 'dismissed_at': None,
+            'hidden_at': '2026-08-28 10:00:00',
+            'hidden_reason': 'judge_relevance',
+        },
+    }
+    db.get_action_item.side_effect = stored_actions.get
+    db.add_pending_event.return_value = 'dismissed-event'
+    db.get_pending_event.return_value = {
+        'event_id': 'dismissed-event', 'title': 'Class party',
+        'start_time': '2026-09-05', 'child_name': 'Family',
+        'dismissed_at': '2026-08-28 11:00:00',
+    }
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Class party', 'date': '2026-09-05',
+            'child': 'Family', '_editorial_layer': 'must_know',
+        }],
+        'action_items': [{
+            'task': 'Return medical form', 'deadline': '2026-09-02',
+            'child': 'Jack', '_editorial_layer': 'must_know',
+        }, {
+            'task': 'Pay ballet tuition', 'deadline': '2026-09-03',
+            'child': 'Lucie', '_editorial_layer': 'worth_knowing',
+        }, {
+            'task': 'Pack soccer cleats', 'deadline': '2026-09-04',
+            'child': 'Jack', '_editorial_layer': 'worth_knowing',
+        }],
+    }
+
+    out = oneshot_digest.persist_one_brain_letter(
+        db, 'u1', copy.deepcopy(parsed), 'https://dailynest.io')
+
+    assert len(out['events']) == 1
+    assert len(out['action_items']) == 3
+    assert out['events'][0]['dismissed_at']
+    assert out['action_items'][0]['done'] == 1
+    assert out['action_items'][1]['dismissed_at']
+    assert 'hidden_at' not in out['action_items'][2]
+
+    html = _one_brain_sender()._generate_html_v2(out, 4)
+    assert 'Return medical form' not in html
+    assert 'Pay ballet tuition' not in html
+    assert 'Class party' not in html
+    assert 'Pack soccer cleats' in html
 
 
 def _one_brain_sender():

@@ -37,11 +37,13 @@ The new mode permits only corrections that can be proved from source evidence or
 * remove an unsupported child name without selecting a replacement child;
 * remove a date that provably conflicts with its weekday;
 * collapse an exact duplicate while keeping one survivor;
+* restore a published school-calendar fact when the writer misses it, placing
+  it in `worth_knowing` rather than making a new urgency judgment;
 * attach source and tracking metadata without changing editorial meaning.
 
 Semantic judgments such as "junk," "adult-only," "stale," "not relevant," or "probably the same event" remain outside the acting send path. Model checkers may be used for measurement, but do not edit the customer letter in this mode.
 
-Persistence is also non-editorial. It may attach IDs needed for Hide, Done, and calendar affordances, but an older dismissal match, a database dedup result, or a write failure cannot remove a writer-approved row from the current letter.
+Persistence is also non-editorial. It may attach IDs needed for Hide, Done, and calendar affordances. When and only when the returned stored row exactly matches the writer row, it also carries forward the parent's own Done or Dismiss tap. Machine-generated hidden state is not copied. A fuzzy database match or a write failure cannot remove a writer-approved row from the current letter.
 
 The writer receives the existing open-to-do and future-event memory before it writes. In this mode, still-true future kid facts must remain in one of the two layers. This keeps cross-day continuity inside the same editorial brain instead of copying stored rows into the letter after the writer.
 
@@ -53,7 +55,7 @@ The renderer receives the writer's rows after deterministic validation and prese
 
 Post-render model review, HTML duplicate autofix, the four-set assembly contract, learned hide policy, and size trimming do not act on this path. The existing audit manifest and read-only quality checks remain observational.
 
-Parent-owned dismissal or hide state is the sole post-writer exclusion and applies identically to the HTML body, plain-text body, and subject. If the dedicated renderer crashes, the send fails rather than silently routing the same rows through the legacy renderer and its old policy stack.
+Parent-owned Done, Dismiss, or explicit hide state is the sole post-writer exclusion and applies identically to the HTML body, plain-text body, and subject. If the dedicated renderer crashes, the send fails rather than silently routing the same rows through the legacy renderer and its old policy stack.
 
 The same fail-closed rule applies to a new family's dual-trial wrapper. Once a one-brain account enters that flow, any trial or render exception stops that send instead of falling through to a freshly generated 1.0 letter.
 
@@ -61,11 +63,15 @@ The same fail-closed rule applies to a new family's dual-trial wrapper. Once a o
 
 The behavior is off by default and limited to Alix's founder account. The allowlist can only be narrowed by configuration. Turning the flag off restores the existing prompt, normalization, mutation, and rendering path without payload drift.
 
+The older prompt-variant experiment does not run when the one-brain flag is active. Otherwise `slim` can rebuild the prompt without the layer schema and silently turn the whole letter into Worth knowing. Flag-off prompt-variant behavior remains unchanged.
+
 This change adds no human review hold, queue, waiting room, or send-path pause. Existing deterministic safety checks still run and log findings, but the one-brain contract is explicitly send-only even if the rollout later expands beyond the founder exemption.
 
 ## Evidence boundaries
 
 Passing tests and an open pull request prove code behavior only. They do not prove a production send changed. Production truth requires a merged and deployed commit, active flag state, send logs, and received HTML. The Production Log therefore remains unchanged until those facts exist.
+
+The separate policy gate owns model-policy comparison. The architecture does not add a second reader or shadow conserver. Exact post-writer loss is measured by the existing deterministic render manifest and received-HTML verification, which answer whether an approved row survived rendering without making a relevance judgment.
 
 ## Acceptance criteria
 
@@ -74,7 +80,7 @@ Passing tests and an open pull request prove code behavior only. They do not pro
 3. Unsupported child names are removed and never replaced with a guessed child.
 4. Every non-duplicate writer row appears exactly once under the writer-selected layer.
 5. Semantic post-writer filters, caps, recovery passes, model editors, learned hides, fuzzy folds, and size cutters cannot remove or reclassify rows in the new mode.
-6. Persistence failure and stored dedup or dismissal policy cannot remove a writer-approved row from the current letter.
+6. Persistence failure and stored dedup policy cannot remove a writer-approved row; an exact matching parent Done or Dismiss tap remains authoritative.
 7. A stored fuzzy match cannot attach a Done, Hide, or calendar control to a different row.
 8. Provable weekday/date conflicts and exact duplicates are still corrected without deleting a supported time.
 9. Open to-dos and still-true future stored items reach the writer, which alone decides their layer.
@@ -86,3 +92,5 @@ Passing tests and an open pull request prove code behavior only. They do not pro
 15. Parent-owned hidden rows cannot survive in the subject after leaving both bodies.
 16. A one-brain renderer error cannot silently fall back to the legacy renderer.
 17. A one-brain new-user dual-trial error cannot fall through to the 1.0 pipeline.
+18. The older slim prompt experiment cannot replace the one-brain layer contract.
+19. A published school-calendar fact omitted by the writer survives in Worth knowing without a model recovery pass.

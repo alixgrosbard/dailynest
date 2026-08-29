@@ -4981,6 +4981,8 @@ class DigestSender:
         """Parent-owned hides apply consistently to every letter surface."""
         if not isinstance(item, dict) or item.get('dismissed_at'):
             return False
+        if item.get('done') in (True, 1, '1'):
+            return False
         if item.get('hidden_at') and not item.get('user_unhidden_at'):
             return False
         return True

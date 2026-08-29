@@ -44251,8 +44251,10 @@ _KNOWN_FLAGS = (
     # founder-only hardcoded allowlist; the accounts env may only narrow.
     # The writer owns relevance and layer. Downstream code may correct only
     # provable facts and exact duplicates. OFF is byte-identical. SUNSET:
-    # after two clean founder weeks with zero writer-approved rows lost,
-    # widen deliberately, then retire when this is the only 2.0 path.
+    # after two clean founder weeks with zero writer-approved rows lost in
+    # the deterministic render manifest plus received-HTML verification,
+    # widen deliberately, then retire when this is the only 2.0 path. The
+    # separate policy gate owns comparison policy; do not add a second reader.
     ('ONESHOT_ONE_BRAIN_TWO_LAYER', 'bool', None),
     ('PRODUCTION_LOG_AUDIT_ENABLED', 'bool', None),
     # CONFLICT HEADS-UP + SCHOOL CALENDAR SPINE (2026-08-15). Digest 2.0

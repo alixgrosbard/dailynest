@@ -1015,14 +1015,15 @@ from. "source_subject" is that email's subject line.
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
     # admin-bench-only (preview surfaces, no persist). Fail-open to `out`.
-    try:
-        import oneshot_prompt_variants as _opv
-        out = _opv.apply_variant(
-            out, user_profile, children, emails, today_iso,
-            remember_block=remember_block, extra_rules=extra_rules,
-            variant_override=variant_override)
-    except Exception as _variant_err:
-        print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    if not one_brain:
+        try:
+            import oneshot_prompt_variants as _opv
+            out = _opv.apply_variant(
+                out, user_profile, children, emails, today_iso,
+                remember_block=remember_block, extra_rules=extra_rules,
+                variant_override=variant_override)
+        except Exception as _variant_err:
+            print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
     return out
 
 
@@ -2532,12 +2533,12 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
                 '_email_count': 0, '_model': model or _config_model(),
             }
+            today_iso = datetime.now().strftime('%Y-%m-%d')
+            parsed = recover_published_school_days(
+                parsed, children, today_iso)
             if one_brain:
                 return finalize_one_brain_letter(
-                    parsed, children,
-                    today_iso=datetime.now().strftime('%Y-%m-%d'))
-            parsed = recover_published_school_days(
-                parsed, children, datetime.now().strftime('%Y-%m-%d'))
+                    parsed, children, today_iso=today_iso)
             return parsed
 
         today_iso = datetime.now().strftime('%Y-%m-%d')
@@ -2561,9 +2562,9 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = recover_unfinished_signups(parsed, emails, children)
             parsed = recover_rsvp_asks(parsed, emails, children)
             parsed = recover_standing_class_events(parsed, emails, children)
-            parsed = recover_published_school_days(
-                parsed, children, today_iso)
             parsed = apply_shared_school_family_floor(parsed, children)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
         if one_brain:
             parsed = finalize_one_brain_letter(
@@ -7111,11 +7112,12 @@ def _one_brain_exact_identity(row, kind):
 def finalize_one_brain_letter(parsed, children, today_iso=None):
     """Apply provable corrections without making editorial judgments.
 
-    This is the only post-writer mutation pass in one-brain mode. It may
-    validate a roster label, undate a weekday contradiction, and collapse
-    byte-equivalent editorial facts. It never selects a child, injects a
-    stored row, applies a semantic relevance class, changes a layer, or caps
-    the letter.
+    This is the only post-writer editorial-normalization pass in one-brain
+    mode. It may validate a roster label, undate a weekday contradiction,
+    and collapse byte-equivalent editorial facts. It never selects a child,
+    injects a stored row, applies a semantic relevance class, changes a
+    layer, or caps the letter. The separate published-school-calendar floor
+    adds only authoritative dated facts and defaults them to Worth knowing.
     """
     parsed = parsed or {}
     parsed.setdefault('events', [])
@@ -7259,13 +7261,13 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     return parsed
 
 
-def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
-                               kind):
-    """Bind a control only when it provably targets this writer row."""
+def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
+                                   kind):
+    """Return exact stored match metadata, or None when identity is unsafe."""
     if not returned_id:
-        return False
+        return None
     if returned_id == proposed_id:
-        return True
+        return {}
     try:
         if kind == 'action':
             stored = db.get_action_item(returned_id)
@@ -7276,27 +7278,37 @@ def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
             title_key, stored_title_key = 'title', 'title'
             date_key, stored_date_key = 'date', 'start_time'
     except Exception:
-        return False
+        return None
     if not isinstance(stored, dict):
-        return False
+        return None
 
     def _words(value):
         return ' '.join(str(value or '').split()).casefold()
 
-    return (
+    matches = (
         _words(writer_row.get(title_key)) == _words(stored.get(stored_title_key))
         and str(writer_row.get(date_key) or '')[:10]
         == str(stored.get(stored_date_key) or '')[:10]
         and _words(writer_row.get('child'))
         == _words(stored.get('child_name') or stored.get('child'))
     )
+    return stored if matches else None
+
+
+def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
+                               kind):
+    """Bind a control only when it provably targets this writer row."""
+    return _persisted_writer_row_if_exact(
+        db, returned_id, proposed_id, writer_row, kind) is not None
 
 
 def persist_one_brain_letter(db, user_id, parsed, base_url):
     """Persist affordance IDs without letting stored policy edit the letter.
 
-    Database dedup, an older dismissal, or a write failure may affect durable
-    state, but none may remove a row the writer approved for this send.
+    Database dedup or a write failure may affect durable state, but neither
+    may remove a row the writer approved for this send. A parent's own Done
+    or Dismiss tap is copied only from an exact stored-row identity match and
+    is applied later by every render surface.
     """
     import uuid
     base_url = (base_url or 'https://dailynest.io').rstrip('/')
@@ -7319,10 +7331,18 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     source_subject=item.get('source_subject') or '',
                     item_type='action',
                     parent_actionable=item.get('parent_actionable', 1))
-                if _same_persisted_writer_row(
-                        db, action_id, proposed_id, item, 'action'):
+                stored = _persisted_writer_row_if_exact(
+                    db, action_id, proposed_id, item, 'action')
+                if stored is not None:
                     item['_action_id'] = action_id
                     item['_done_url'] = f'{base_url}/done/{action_id}'
+                    # A parent's own Did it / Hide tap is authority, not a
+                    # downstream relevance verdict. Copy only those durable
+                    # parent states from an exact identity match. Machine
+                    # hidden_at metadata deliberately stays out of the letter.
+                    for field in ('done', 'done_at', 'dismissed_at'):
+                        if field in stored:
+                            item[field] = stored.get(field)
                 elif action_id:
                     print(f'[one-brain] action affordance omitted because '
                           f'stored row did not exactly match uid={user_id} '
@@ -7350,9 +7370,12 @@ def persist_one_brain_letter(db, user_id, parsed, base_url):
                     source_email_id=item.get('gmail_id') or '',
                     source_subject=item.get('source_subject') or '',
                     user_id=user_id)
-                if _same_persisted_writer_row(
-                        db, event_id, proposed_id, item, 'event'):
+                stored = _persisted_writer_row_if_exact(
+                    db, event_id, proposed_id, item, 'event')
+                if stored is not None:
                     item['event_id'] = event_id
+                    if 'dismissed_at' in stored:
+                        item['dismissed_at'] = stored.get('dismissed_at')
                 elif event_id:
                     print(f'[one-brain] event affordance omitted because '
                           f'stored row did not exactly match uid={user_id} '
@@ -7588,9 +7611,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             except Exception:
                 pass
 
-        if not one_brain:
-            parsed = recover_published_school_days(
-                parsed, children, today_iso)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso)
 
         if gathered_via_may1:
             parsed['_may1_first'] = True

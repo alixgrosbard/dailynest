@@ -44,9 +44,9 @@
 
 1. Write failing integration tests with rows that legacy semantic checks would hide, relabel, cap, or re-inject.
 2. Prove the tests fail on the existing mutation pipeline.
-3. Route flag-on output through a deterministic-only finalizer: exact duplicate collapse, unsupported child removal, weekday/date correction, and metadata attachment only.
+3. Route flag-on output through a deterministic-only finalizer: exact duplicate collapse, unsupported child removal, weekday/date correction, published school-calendar facts, and metadata attachment only.
 4. Skip acting model checker/editor calls, recovery passes, semantic hides, caps, fuzzy folds, saved-row copyback, child-attribution reassignment, and post-render policy in this mode.
-5. Persist affordance IDs without allowing store dedup, older dismissal matches, or write failures to remove rows from the current letter.
+5. Persist affordance IDs without allowing store dedup or write failures to remove rows, while honoring a parent's own Done or Dismiss tap only on an exact stored-row match.
 6. Keep cross-day continuity inside the writer by feeding it open to-dos and future stored kid facts, never by post-writer re-injection.
 7. Bind Done, Hide, and calendar controls only when the returned store row exactly matches the writer row.
 8. Run focused and nearby Digest 2.0 tests to green.
