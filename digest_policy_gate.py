@@ -14,6 +14,7 @@ import json
 import os
 import re
 import threading
+import time
 
 
 POLICY_ORDER = (
@@ -66,33 +67,59 @@ _KID_INFO_RE = re.compile(
     r')\b',
     re.I)
 _NIGHT_FILE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})\.json$')
+# Every write the lab intercepts. Nothing on this list ever reaches the
+# database.
 _MUTATING_DB_PREFIXES = (
     'add_', 'claim_', 'cleanup_', 'complete_', 'create_', 'delete_',
     'expire_', 'insert_', 'log_', 'mark_', 'persist_', 'record_',
     'revoke_', 'save_', 'set_', 'store_', 'update_', 'upsert_', 'write_',
 )
+# ...but only SOME of them mean something is wrong. The 2.0 engine writes
+# telemetry as it goes -- log_quality_event fires on an ordinary run -- and
+# the first version raised on the attempt, so on the very first live night
+# SEVEN of nine families died with "strict shadow write attempt:
+# log_quality_event" and the report was four rows of zeros.
+#
+# Refusing the write was right. Killing the family for trying was not: a
+# quality-event row is our own ledger, not the parent's letter, and the lab
+# is not made safer by discarding the measurement it exists to take.
+#
+# So the guard now blocks every write and only FAILS the run for one that
+# would have touched customer state -- what a parent sees or what the
+# product does next. Telemetry is refused quietly and counted.
+_CUSTOMER_STATE_PREFIXES = (
+    'add_', 'claim_', 'cleanup_', 'complete_', 'create_', 'delete_',
+    'expire_', 'insert_', 'mark_', 'persist_', 'revoke_', 'save_',
+    'set_', 'store_', 'update_', 'upsert_', 'write_',
+)
 
 
 class _ReadOnlyDb:
-    """Delegate reads while recording and refusing customer-state writes."""
+    """Delegate reads. Refuse every write; fail only on customer state."""
 
     def __init__(self, db):
         self._db = db
         self.attempts = []
+        self.telemetry_attempts = []
 
     def __getattr__(self, name):
         value = getattr(self._db, name)
         if callable(value) and name.startswith(_MUTATING_DB_PREFIXES):
+            fatal = name.startswith(_CUSTOMER_STATE_PREFIXES)
+
             def refused(*args, **kwargs):
-                self.attempts.append(name)
-                raise RuntimeError(f'strict shadow write attempt: {name}')
+                # Refused either way -- the write never happens.
+                (self.attempts if fatal
+                 else self.telemetry_attempts).append(name)
+                return None
             return refused
         return value
 
     def assert_clean(self):
         if self.attempts:
             raise RuntimeError(
-                'strict shadow write attempt: ' + ', '.join(self.attempts))
+                'strict shadow write attempt: '
+                + ', '.join(sorted(set(self.attempts))))
 
 
 def _row_ref(flag):
@@ -883,6 +910,71 @@ def _scope():
 
 
 MAX_ATTEMPTS_PER_NIGHT = 2
+# Attempt slots bound how many times a night may be TRIED. They say nothing
+# about how many may be RUNNING, and on the first live night that gap showed
+# itself immediately: the watchdog ticks from two places (the cron every ten
+# minutes, the in-process scheduler every five), both claimed a slot, both
+# ran the whole roster, and the founder got the same report twice two
+# minutes apart -- two Gmail passes and two model calls per family on the
+# one gunicorn worker, which is the load this claim exists to prevent.
+#
+# Bugbot caught this exact shape once already today, in the other lab. It
+# came back because attempt slots were added here without the lock that
+# went with them.
+RUN_LOCK_STALE_SECONDS = 120 * 60
+
+
+def _lock_path(root=None):
+    claims = os.path.join(gate_root(root), 'claims')
+    os.makedirs(claims, exist_ok=True)
+    return os.path.join(claims, 'running.lock')
+
+
+def acquire_run_lock(root=None):
+    """Take the single in-flight lock. True only if we now hold it.
+
+    A lock older than RUN_LOCK_STALE_SECONDS belonged to a worker that was
+    killed before it could release -- without that, one restart mid-run
+    would silence the lab for good. Takeover stays safe under a race: both
+    contenders may unlink, the loser's unlink simply fails, and only one can
+    win the O_EXCL create that follows.
+    """
+    path = _lock_path(root)
+    for _attempt in (1, 2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(path)
+            except OSError:
+                return False
+            if age < RUN_LOCK_STALE_SECONDS:
+                return False
+            print(f'[digest-policy-gate] taking over a lock {int(age)}s old; '
+                  f'a previous run was probably killed mid-flight')
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            continue
+        except OSError as exc:
+            print(f'[digest-policy-gate] could not take the run lock, so '
+                  f'not starting: {exc}')
+            return False
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(f'{os.getpid()} {datetime.utcnow().isoformat()}')
+        return True
+    return False
+
+
+def release_run_lock(root=None):
+    try:
+        os.unlink(_lock_path(root))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f'[digest-policy-gate] could not release the run lock '
+              f'(it will go stale): {exc}')
 
 
 def _claim_day(day_value, root=None, max_attempts=MAX_ATTEMPTS_PER_NIGHT):
@@ -947,13 +1039,21 @@ def daily_tick(db, now_utc=None, *, root=None, roster=None, spawn=None):
         out['skipped'] = 'empty scoped roster'
         return out
     day_value = now.strftime('%Y-%m-%d')
+    # Lock BEFORE the slot: a slot cannot be handed back cleanly, so taking
+    # one and then finding a run already in flight would burn a night's try
+    # on nothing.
+    if not acquire_run_lock(root=root):
+        out['skipped'] = 'a run is already in flight'
+        return out
     try:
         attempt = _claim_day(day_value, root=root)
-        if attempt is None:
-            out['skipped'] = 'already claimed'
-            return out
     except OSError as exc:
+        release_run_lock(root=root)
         out['skipped'] = f'claim failed: {type(exc).__name__}: {exc}'
+        return out
+    if attempt is None:
+        release_run_lock(root=root)
+        out['skipped'] = 'already claimed'
         return out
     out['attempt'] = attempt
 
@@ -969,9 +1069,16 @@ def daily_tick(db, now_utc=None, *, root=None, roster=None, spawn=None):
             # tries and the next tick may use the other.
             print(f'[digest-policy-gate] nightly run attempt {attempt} '
                   f'failed: {exc}')
+        finally:
+            release_run_lock(root=root)
 
     start = spawn or (
         lambda target: threading.Thread(target=target, daemon=True).start())
-    start(work)
+    try:
+        start(work)
+    except Exception:
+        # The thread never started, so nothing will reach that finally.
+        release_run_lock(root=root)
+        raise
     out['started'] = emails
     return out

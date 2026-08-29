@@ -6,6 +6,7 @@ or an extra model call changes a consumer-visible result.
 """
 
 import os
+import time
 import sys
 
 import pytest
@@ -550,6 +551,48 @@ def test_nightly_batch_has_no_silent_family_cap(monkeypatch):
 
 
 def test_swallowed_customer_write_attempt_makes_family_inconclusive():
+    """A write the engine swallows must still fail the family.
+
+    The example is deliberately a CUSTOMER-STATE write. It used to be
+    log_quality_event, which the 2.0 engine emits on every ordinary run --
+    so on the first live night (2026-08-29) seven of nine families died on
+    their own telemetry and the report was four rows of zeros. The rule
+    being pinned here is right; the example was the one write that could
+    never be a bug.
+    """
+    writes = []
+
+    class FakeDb:
+        def get_user_by_email_ci(self, email):
+            return {'id': 'user-1', 'email': email}
+
+        def get_user_children(self, user_id):
+            return []
+
+        def add_action_item(self, **kwargs):
+            writes.append(kwargs)
+
+    def writer(db, user_id, days, emails):
+        try:
+            db.add_action_item(title='should-never-write')
+        except Exception:
+            pass
+        return {'events': [], 'action_items': []}
+
+    result = gate.run_for_email(
+        FakeDb(), 'parent@example.com', day='2026-08-28',
+        fetch_emails=lambda user_id, days: [], write_letter=writer,
+        check_letter=lambda *args: [], render_letter=lambda *args: {})
+
+    assert writes == []
+    assert result['conclusive'] is False
+    assert 'write attempt' in result['error']
+
+
+def test_telemetry_does_not_make_a_family_inconclusive():
+    """The other half of the same rule, and the half the first live night
+    got wrong: a refused quality-event write is not a reason to throw away
+    the measurement the lab exists to take."""
     writes = []
 
     class FakeDb:
@@ -563,20 +606,17 @@ def test_swallowed_customer_write_attempt_makes_family_inconclusive():
             writes.append(kwargs)
 
     def writer(db, user_id, days, emails):
-        try:
-            db.log_quality_event(kind='should-never-write')
-        except Exception:
-            pass
+        db.log_quality_event(kind='ordinary telemetry')
         return {'events': [], 'action_items': []}
 
     result = gate.run_for_email(
         FakeDb(), 'parent@example.com', day='2026-08-28',
         fetch_emails=lambda user_id, days: [], write_letter=writer,
-        check_letter=lambda *args: [], render_letter=lambda *args: {})
+        check_letter=lambda *args: [],
+        render_letter=lambda *args: {'html': '', 'subject': ''})
 
-    assert writes == []
-    assert result['conclusive'] is False
-    assert 'write attempt' in result['error']
+    assert writes == [], 'the write must still never reach the database'
+    assert result['conclusive'] is True
 
 
 def test_strict_renderer_never_starts_the_nested_digest_editor(
@@ -955,3 +995,109 @@ def test_a_dead_mailer_never_blocks_the_report_night(monkeypatch):
 
     monkeypatch.setattr(email_service, 'send_email', _boom)
     assert gate.email_night_report(_report_night('leader')) is False
+
+
+# --- first live night, 2026-08-29 ------------------------------------------
+# Both of these were found by running it for real. Seven of nine families
+# died on the first, and the founder got the same report twice from the
+# second.
+
+class _TelemetryDb:
+    def __init__(self):
+        self.written = []
+
+    def get_user(self, uid):
+        return {'id': uid}
+
+    def log_quality_event(self, **kwargs):
+        self.written.append('log_quality_event')
+
+    def record_check_outage(self, reason):
+        self.written.append('record_check_outage')
+
+    def add_action_item(self, **kwargs):
+        self.written.append('add_action_item')
+
+
+def test_telemetry_is_refused_without_killing_the_family():
+    """The 2.0 engine logs quality events on an ordinary run. Raising on the
+    attempt killed seven of nine families on the first live night and the
+    report was four rows of zeros. Refusing the write was right; failing the
+    measurement for trying was not."""
+    real = _TelemetryDb()
+    guarded = gate._ReadOnlyDb(real)
+    assert guarded.log_quality_event(kind='x') is None
+    assert guarded.record_check_outage('y') is None
+    assert real.written == [], 'the write must never reach the database'
+    guarded.assert_clean()
+    assert guarded.telemetry_attempts == [
+        'log_quality_event', 'record_check_outage']
+
+
+def test_a_customer_state_write_still_fails_the_run():
+    """The guard is not weakened: anything that would touch what a parent
+    sees is still fatal, and still never written."""
+    real = _TelemetryDb()
+    guarded = gate._ReadOnlyDb(real)
+    assert guarded.add_action_item(title='x') is None
+    assert real.written == []
+    with pytest.raises(RuntimeError, match='add_action_item'):
+        guarded.assert_clean()
+
+
+def test_reads_pass_straight_through():
+    guarded = gate._ReadOnlyDb(_TelemetryDb())
+    assert guarded.get_user('u1') == {'id': 'u1'}
+
+
+def test_only_one_run_at_a_time(tmp_path):
+    """Two watchdog tickers both claimed a slot, both ran the whole roster,
+    and the founder got the same report twice two minutes apart."""
+    root = str(tmp_path)
+    assert gate.acquire_run_lock(root=root) is True
+    assert gate.acquire_run_lock(root=root) is False
+    gate.release_run_lock(root=root)
+    assert gate.acquire_run_lock(root=root) is True
+
+
+def test_a_stale_lock_is_taken_over(tmp_path):
+    """Otherwise one restart mid-run silences the lab permanently."""
+    root = str(tmp_path)
+    assert gate.acquire_run_lock(root=root) is True
+    old = time.time() - (gate.RUN_LOCK_STALE_SECONDS + 60)
+    os.utime(gate._lock_path(root), (old, old))
+    assert gate.acquire_run_lock(root=root) is True
+
+
+def test_the_tick_refuses_while_a_run_is_in_flight(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ACCOUNTS', 'a@b.com')
+    import digest_qa
+    monkeypatch.setattr(digest_qa, 'quiet_window_state',
+                        lambda now=None: (True, 'quiet'))
+    started = []
+    first = gate.daily_tick(None, root=root, roster=['a@b.com'],
+                            spawn=lambda target: started.append(target))
+    assert first['started'] == ['a@b.com']
+    second = gate.daily_tick(None, root=root, roster=['a@b.com'],
+                             spawn=lambda target: started.append(target))
+    assert second['skipped'] == 'a run is already in flight'
+    assert len(started) == 1
+
+
+def test_a_refused_tick_does_not_burn_a_nights_try(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_POLICY_GATE_ACCOUNTS', 'a@b.com')
+    import digest_qa
+    monkeypatch.setattr(digest_qa, 'quiet_window_state',
+                        lambda now=None: (True, 'quiet'))
+    gate.daily_tick(None, root=root, roster=['a@b.com'], spawn=lambda t: None)
+    for _ in range(4):
+        gate.daily_tick(None, root=root, roster=['a@b.com'],
+                        spawn=lambda t: None)
+    gate.release_run_lock(root=root)
+    again = gate.daily_tick(None, root=root, roster=['a@b.com'],
+                            spawn=lambda t: None)
+    assert again['attempt'] == 2
