@@ -1,0 +1,642 @@
+"""THE OVERNIGHT VARIANT LAB (2026-08-29).
+
+The founder's question, in her words: "we can't test on paying customers.
+Can you figure out a way to try various things, run shadow tests overnight
+and wake up with a recommendation?"
+
+WHAT THIS IS. Once a night, inside the quiet window, for a small set of
+CONSENTING accounts, this writes one letter and then renders it several
+different ways -- with the pre-send checker on, off, and two middle
+policies -- and reports what each policy costs and buys. It emails one
+plain-English recommendation and nothing else.
+
+WHY IT EXISTS. On 2026-08-28 a five-family shadow test found two real
+school days ("First Day at Sacred Heart", "first day of school (PS 198)")
+present in Thursday's delivered letter and absent from Friday's, with 59
+acting check findings on that family and no way to say which one did it.
+Five stages all get a vote on removing a row and no single surface says
+what each one costs. This is that surface.
+
+WHAT IT IS NOT. It is not a filter, a rule, or a stage. Nothing here runs
+in a send path, nothing writes a customer table, nothing is emailed to a
+customer. It reads mail and writes files.
+
+THE MEASUREMENT IS ISOLATED ON PURPOSE. One Gmail fetch and ONE writer call
+per family; every variant is rendered from that SAME writer output. So a
+difference between two variants is the checker policy and nothing else --
+never the writer's own run-to-run wobble, which is what made "did today's
+merges help?" unanswerable by hand.
+
+COST. Two model calls per family per night (one writer, one checker),
+whatever the variant count. Three families is ~6 calls a night.
+
+THE ONE THING THAT MUST NOT BREAK: this must never be able to change what
+a parent receives. It is import-isolated from every send path, pinned by a
+test, and every entry point is gated on SHADOW_BENCH_ENABLED plus the
+consent frozenset below.
+"""
+
+import copy
+import json
+import os
+import re
+from datetime import datetime, timezone
+
+# Consent is the hard boundary, same rule and same frozenset the weekly
+# number runs under. SHADOW_BENCH_ACCOUNTS may only NARROW this; an
+# address outside it is refused and named, never silently admitted.
+try:
+    from weekly_number import CONSENTED_ACCOUNTS as BENCH_ALLOWLIST
+except Exception:      # pragma: no cover - import-time safety only
+    BENCH_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
+
+BENCH_DIR = os.environ.get(
+    'SHADOW_BENCH_DIR',
+    os.path.join(os.path.dirname(
+        os.environ.get('DATABASE_PATH', '/var/data/dailynest.db')),
+        'shadow_bench'))
+
+DEFAULT_DAYS = 2
+# A night's run is capped so a bad window cannot turn into an unbounded
+# model bill on the one gunicorn worker.
+MAX_FAMILIES = 6
+
+
+def bench_enabled():
+    """Read at call time. Default OFF."""
+    return (os.environ.get('SHADOW_BENCH_ENABLED', '') or '').strip().lower() \
+        in ('1', 'true', 'yes', 'on')
+
+
+def bench_scope():
+    """The families tonight's run may touch. NARROW-ONLY."""
+    raw = (os.environ.get('SHADOW_BENCH_ACCOUNTS', '') or '').strip()
+    if not raw:
+        return sorted(BENCH_ALLOWLIST), []
+    asked = [a.strip().lower() for a in raw.split(',') if a.strip()]
+    allowed = [a for a in asked if a in BENCH_ALLOWLIST]
+    refused = [a for a in asked if a not in BENCH_ALLOWLIST]
+    return sorted(set(allowed)), sorted(set(refused))
+
+
+# ---------------------------------------------------------------------------
+# The policies under test.
+#
+# Each is a rule for which of the checker's OWN findings get to act. The
+# checker is run once and asked nothing different; only what we let it do
+# changes. That keeps the comparison honest -- a variant can never "find"
+# something another variant did not see.
+# ---------------------------------------------------------------------------
+
+# Classes a shape test can settle: this is bulk mail, or this is the same
+# row twice. No judgment about whose child it is or whether it still matters.
+JUNK_CLASSES = frozenset({'marketing', 'newsletter_prose', 'duplicate'})
+
+VARIANTS = ('raw', 'shipped', 'junk_only', 'keep_school')
+
+VARIANT_BLURB = {
+    'raw': 'nobody re-reads the letter; every row the writer wrote ships',
+    'shipped': 'exactly what customers get today',
+    'junk_only': 'the checker may only drop bulk mail and duplicate rows',
+    'keep_school': 'as shipped, except it may never drop a school row',
+}
+
+# A row a parent would be angry to lose. Deliberately generous: this is the
+# safety side of the trade, and the cost of one extra kept row is one extra
+# line in a letter, while the cost of a missed one is a child at the wrong
+# place on the wrong morning.
+_SCHOOL_PATTERNS = (
+    r'\bfirst day\b', r'\blast day\b', r'\bback[- ]to[- ]school\b',
+    r'\bopen house\b', r'\borientation\b', r'\bmeet the teacher\b',
+    r'\bmeet[- ]and[- ]greet\b', r'\bcurriculum night\b',
+    r'\bparent[- ]teacher\b', r'\bconference[s]?\b',
+    r'\bpermission slip\b', r'\bconsent form\b', r'\bhealth form\b',
+    r'\bimmuni[sz]ation\b', r'\bphysical form\b', r'\bmedication form\b',
+    r'\bregistration\b', r'\benroll', r'\bsupply list\b',
+    r'\bschool suppl', r'\bbus route\b', r'\bbus stop\b', r'\bcarpool\b',
+    r'\bdismissal\b', r'\bearly release\b', r'\bhalf day\b',
+    r'\bpicture day\b', r'\bphoto day\b', r'\bschool photo',
+    # Alix lost "Picture retake day" between the morning letter and the
+    # evening preview on 2026-08-28. The retake IS the last chance.
+    r'\bpicture retake\b', r'\bretake day\b', r'\bphoto retake\b',
+    r'\bfield trip\b', r'\bschool closed\b', r'\bno school\b',
+    r'\bclass list\b', r'\bclassroom assignment\b', r'\bteacher assignment\b',
+    r'\btuition\b', r'\breport card\b', r'\bback pack\b', r'\bbackpack\b',
+)
+_SCHOOL_RE = re.compile('|'.join(_SCHOOL_PATTERNS), re.I)
+# A bare mention of the word "school" is not enough on its own -- half a
+# marketing blast says "back to school sale" -- but a school word next to a
+# date or a form word is.
+_SCHOOL_WORD_RE = re.compile(r'\bschool\b|\bgrade\b|\bteacher\b|\bclassroom\b',
+                             re.I)
+_ACTION_WORD_RE = re.compile(
+    r'\bform\b|\bsign\b|\bsubmit\b|\bdue\b|\bdeadline\b|\brsvp\b|'
+    r'\breturn\b|\bbring\b|\bpay\b|\bupload\b', re.I)
+
+
+# The one thing that must NOT read as school-critical: a shop selling back-
+# to-school stock. "Back to school sale, 40% off" hits three school words and
+# is the single most common bulk-mail subject in August. Without this the
+# guard would protect junk, inflate the school-lost count, and make the
+# shipped policy look worse than it is -- an instrument lying in our favour
+# is worse than no instrument.
+_COMMERCE_RE = re.compile(
+    r'\b\d{1,3}%\s*off\b|\bsale\b|\bshop\b|\bcoupon\b|\bdiscount\b|'
+    r'\border now\b|\bbuy\b|\bdeal[s]?\b|\bpromo\b|\bfree shipping\b|'
+    r'\bsubscribe\b|\bunsubscribe\b', re.I)
+
+
+def looks_school_critical(title, description=''):
+    """Would a parent be angry if this row silently vanished?"""
+    text = f'{title or ""} {description or ""}'.strip()
+    if not text:
+        return False
+    if _COMMERCE_RE.search(text):
+        return False
+    if _SCHOOL_RE.search(text):
+        return True
+    return bool(_SCHOOL_WORD_RE.search(text) and _ACTION_WORD_RE.search(text))
+
+
+def _flag_cls(flag):
+    return (str(flag.get('cls') or '')).strip().lower()
+
+
+def _flag_action(flag):
+    action = (str(flag.get('action') or '')).strip().lower()
+    if action:
+        return action
+    try:
+        import oneshot_digest
+        return oneshot_digest.CHECK_ACTIONS.get(_flag_cls(flag), 'report')
+    except Exception:
+        return 'report'
+
+
+def _flag_targets_school(flag, parsed):
+    """Does this finding point at a row that looks school-critical?"""
+    title = str(flag.get('title') or '')
+    if looks_school_critical(title):
+        return True
+    idx = flag.get('idx')
+    kind = (str(flag.get('kind') or '')).strip().lower()
+    if not isinstance(idx, int):
+        return False
+    rows = (parsed.get('action_items') if kind == 'action'
+            else parsed.get('events')) or []
+    if 0 <= idx < len(rows):
+        row = rows[idx] or {}
+        return looks_school_critical(
+            row.get('title') or row.get('item') or row.get('task') or '',
+            row.get('description') or '')
+    return False
+
+
+def select_flags(flags, variant, parsed):
+    """The findings this policy lets act. Everything else is report-only.
+
+    Downgrading is deliberate rather than dropping: the finding still exists
+    and is still counted, so the report can say what each policy DECLINED to
+    do, not merely what it did.
+    """
+    flags = [f for f in (flags or []) if isinstance(f, dict)]
+    if variant == 'raw':
+        return []
+    if variant == 'shipped':
+        return list(flags)
+    if variant == 'junk_only':
+        return [f for f in flags if _flag_cls(f) in JUNK_CLASSES]
+    if variant == 'keep_school':
+        out = []
+        for f in flags:
+            if _flag_action(f) in ('hide', 'fold') \
+                    and _flag_targets_school(f, parsed):
+                continue
+            out.append(f)
+        return out
+    raise ValueError(f'unknown variant {variant!r}')
+
+
+# ---------------------------------------------------------------------------
+# Rendering one variant off a shared writer output.
+# ---------------------------------------------------------------------------
+
+def _row_title(row, kind):
+    import oneshot_digest
+    return oneshot_digest._item_title(row, kind)
+
+
+def surviving_rows(parsed, flags):
+    """The rows this variant's letter would actually show."""
+    import oneshot_digest
+    out = []
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        for i, row in enumerate(parsed.get(key) or []):
+            if oneshot_digest._row_is_hidden(row, kind, flags):
+                continue
+            out.append({
+                'kind': kind,
+                'idx': i,
+                'title': _row_title(row, kind),
+                'child': (row.get('child') or '').strip(),
+                'date': (row.get('date') or row.get('deadline') or ''),
+                'description': (row.get('description') or '')[:300],
+            })
+    return out
+
+
+def render_variant(parsed, flags, variant):
+    """Apply a policy to a COPY of the writer's letter. Never mutates the
+    shared original -- every variant must start from the same bytes."""
+    import oneshot_digest
+    letter = copy.deepcopy(parsed)
+    acting = select_flags(flags, variant, letter)
+    applied = {}
+    try:
+        applied = oneshot_digest.apply_check_actions(letter, acting) or {}
+    except Exception as e:
+        print(f'[shadow-bench] apply skipped for {variant} (non-fatal): {e}')
+    rows = surviving_rows(letter, acting)
+    return {
+        'variant': variant,
+        'blurb': VARIANT_BLURB.get(variant, ''),
+        'acting_findings': len(acting),
+        'applied': applied,
+        'rows': rows,
+        'row_count': len(rows),
+    }
+
+
+def _row_key(row):
+    return (row['kind'], row['idx'])
+
+
+def score_variants(rendered, flags):
+    """What each policy cost and bought, against the writer's own letter."""
+    by_name = {r['variant']: r for r in rendered}
+    base = by_name.get('raw')
+    if base is None:
+        return {}
+    base_keys = {_row_key(r): r for r in base['rows']}
+    junk_titles = {
+        (str(f.get('title') or '')).strip().lower()
+        for f in (flags or [])
+        if isinstance(f, dict) and _flag_cls(f) in JUNK_CLASSES
+    }
+    out = {}
+    for name, r in by_name.items():
+        kept = {_row_key(x) for x in r['rows']}
+        removed = [base_keys[k] for k in base_keys if k not in kept]
+        school_lost = [x for x in removed
+                       if looks_school_critical(x['title'], x['description'])]
+        junk_kept = [x for x in r['rows']
+                     if x['title'].strip().lower() in junk_titles]
+        out[name] = {
+            'rows': r['row_count'],
+            'removed': len(removed),
+            'removed_rows': removed,
+            'school_lost': len(school_lost),
+            'school_lost_rows': school_lost,
+            'junk_kept': len(junk_kept),
+        }
+    return out
+
+
+# ---------------------------------------------------------------------------
+# One family, one night.
+# ---------------------------------------------------------------------------
+
+def run_family(db, user_id, email, days=DEFAULT_DAYS, emails=None,
+               writer_client=None, check_client=None, as_of=None):
+    """One Gmail fetch, one writer call, one checker call, N variants.
+
+    Never raises: a family that fails is reported as failed and the rest of
+    the night continues.
+    """
+    import oneshot_digest
+    today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
+    result = {'email': email, 'user_id': user_id, 'date': today_iso,
+              'days': days}
+    try:
+        children = [c for c in (db.get_user_children(user_id) or [])
+                    if c.get('name')]
+        if emails is None:
+            emails = oneshot_digest._fetch_window_emails(user_id, days) or []
+        result['emails_read'] = len(emails)
+
+        parsed = oneshot_digest.run_oneshot(
+            db, user_id, days=days, emails=emails, client=writer_client)
+        if not isinstance(parsed, dict) or parsed.get('error'):
+            result['status'] = 'failed'
+            result['error'] = (parsed or {}).get('error', 'writer returned nothing')
+            return result
+
+        flags = []
+        try:
+            if check_client is None:
+                from llm_client import make_check_client
+                check_client = make_check_client(timeout=180.0)
+            flags = oneshot_digest.run_check(
+                copy.deepcopy(parsed), children, today_iso, check_client,
+                oneshot_digest.check_model_name(), user_id=user_id,
+                caller='shadow_bench.check', force_rubric=True,
+                emails=emails) or []
+        except Exception as e:
+            # No checker is a real answer, not a crash: every variant then
+            # equals raw and the report says the checker could not be read.
+            result['check_error'] = str(e)[:300]
+            print(f'[shadow-bench] {email}: checker unavailable: {e}')
+
+        result['findings'] = len(flags)
+        counts = {}
+        for f in flags:
+            if isinstance(f, dict):
+                c = _flag_cls(f) or 'unclassified'
+                counts[c] = counts.get(c, 0) + 1
+        result['finding_classes'] = counts
+
+        rendered = [render_variant(parsed, flags, v) for v in VARIANTS]
+        result['variants'] = rendered
+        result['scores'] = score_variants(rendered, flags)
+        result['status'] = 'ok'
+        return result
+    except Exception as e:
+        result['status'] = 'failed'
+        result['error'] = str(e)[:300]
+        print(f'[shadow-bench] {email}: failed: {e}')
+        return result
+
+
+# ---------------------------------------------------------------------------
+# The recommendation. Mechanical on purpose -- it states a rule and the
+# numbers that satisfy it, so it can be checked rather than believed.
+# ---------------------------------------------------------------------------
+
+def recommend(results):
+    """Pick the policy that loses no school row and removes the most junk."""
+    ok = [r for r in results if r.get('status') == 'ok' and r.get('scores')]
+    if not ok:
+        return {'winner': None,
+                'why': 'No family produced a letter tonight, so there is '
+                       'nothing to compare.',
+                'totals': {}}
+    totals = {}
+    for v in VARIANTS:
+        totals[v] = {'rows': 0, 'removed': 0, 'school_lost': 0,
+                     'junk_kept': 0, 'school_lost_rows': []}
+        for r in ok:
+            s = r['scores'].get(v)
+            if not s:
+                continue
+            totals[v]['rows'] += s['rows']
+            totals[v]['removed'] += s['removed']
+            totals[v]['school_lost'] += s['school_lost']
+            totals[v]['junk_kept'] += s['junk_kept']
+            for row in s['school_lost_rows']:
+                totals[v]['school_lost_rows'].append(
+                    {'family': r['email'], **row})
+
+    safe = [v for v in VARIANTS if totals[v]['school_lost'] == 0]
+    if not safe:
+        # Every policy loses a school row, including the one that exists to
+        # protect them. That is a finding about the guard, not a tie-break.
+        winner = min(VARIANTS, key=lambda v: totals[v]['school_lost'])
+        why = ('Every policy dropped at least one school row tonight, '
+               'including the one built to protect them. That is the thing '
+               'to look at, not the winner.')
+        return {'winner': winner, 'why': why, 'totals': totals,
+                'all_unsafe': True}
+
+    # Among the safe ones, prefer the one keeping the least junk. 'raw' keeps
+    # all of it by construction, so it wins only when nothing else is safe.
+    winner = min(safe, key=lambda v: (totals[v]['junk_kept'],
+                                      -totals[v]['removed']))
+    why = (f"{winner} lost no school row across "
+           f"{len(ok)} famil{'y' if len(ok) == 1 else 'ies'} and still "
+           f"removed {totals[winner]['removed']} rows "
+           f"({VARIANT_BLURB.get(winner, '')}).")
+    return {'winner': winner, 'why': why, 'totals': totals,
+            'families': len(ok)}
+
+
+def _plain_report(results, rec, run_id):
+    """Words Alix would say to a friend. No flag names, no file paths."""
+    lines = []
+    ok = [r for r in results if r.get('status') == 'ok']
+    failed = [r for r in results if r.get('status') != 'ok']
+    lines.append('We wrote each family one letter last night, then showed it '
+                 'four different ways to see what the second reader costs.')
+    lines.append('')
+    if rec.get('winner'):
+        lines.append(f"RECOMMENDATION: {rec['winner']}")
+        lines.append(rec['why'])
+    else:
+        lines.append('No recommendation: ' + rec.get('why', 'nothing ran.'))
+    lines.append('')
+    totals = rec.get('totals') or {}
+    if totals:
+        lines.append('Across everyone:')
+        lines.append('')
+        lines.append(f"{'policy':<14}{'rows kept':>10}{'dropped':>9}"
+                     f"{'school lost':>13}{'junk kept':>11}")
+        for v in VARIANTS:
+            t = totals.get(v)
+            if not t:
+                continue
+            lines.append(f"{v:<14}{t['rows']:>10}{t['removed']:>9}"
+                         f"{t['school_lost']:>13}{t['junk_kept']:>11}")
+        lines.append('')
+        for v in VARIANTS:
+            lines.append(f"  {v}: {VARIANT_BLURB.get(v, '')}")
+        lines.append('')
+
+    lost = []
+    for v in VARIANTS:
+        for row in (totals.get(v, {}) or {}).get('school_lost_rows', []):
+            lost.append((v, row))
+    if lost:
+        lines.append('School rows a policy would have dropped:')
+        for v, row in lost[:25]:
+            who = row.get('child') or 'no name'
+            lines.append(f"  [{v}] {row['family']}: {row['title']} "
+                         f"({who}, {row.get('date') or 'no date'})")
+        if len(lost) > 25:
+            lines.append(f'  ...and {len(lost) - 25} more.')
+        lines.append('')
+
+    for r in ok:
+        cls = r.get('finding_classes') or {}
+        lines.append(f"{r['email']}: read {r.get('emails_read', 0)} emails, "
+                     f"the second reader flagged {r.get('findings', 0)}"
+                     + (f" ({', '.join(f'{k} {v}' for k, v in sorted(cls.items()))})"
+                        if cls else '') + '.')
+        if r.get('check_error'):
+            lines.append('   The second reader could not be reached, so every '
+                         'policy is the same tonight.')
+    for r in failed:
+        lines.append(f"{r['email']}: no letter tonight ({r.get('error')}).")
+    lines.append('')
+    lines.append('Nothing was sent. Nothing was saved to anyone\'s account.')
+    lines.append(f'Run {run_id}.')
+    return '\n'.join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Artifacts + the nightly entry point.
+# ---------------------------------------------------------------------------
+
+def _bench_dir():
+    os.makedirs(BENCH_DIR, exist_ok=True)
+    return BENCH_DIR
+
+
+def save_run(payload):
+    """One JSON file per run on the persistent disk. Same posture as the
+    2.0 shadow artifacts: disk only, never a customer table."""
+    try:
+        d = _bench_dir()
+        path = os.path.join(d, f"{payload['run_id']}.json")
+        with open(path, 'w') as fh:
+            json.dump(payload, fh, default=str, indent=2)
+        return path
+    except Exception as e:
+        print(f'[shadow-bench] could not save run (non-fatal): {e}')
+        return None
+
+
+def list_runs(limit=30):
+    try:
+        d = _bench_dir()
+        names = sorted((n for n in os.listdir(d) if n.endswith('.json')),
+                       reverse=True)
+        return names[:limit]
+    except Exception:
+        return []
+
+
+def load_run(name):
+    try:
+        path = os.path.join(_bench_dir(), os.path.basename(name))
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def run_bench(db, days=DEFAULT_DAYS, accounts=None, notify=True,
+              as_of=None):
+    """One night. Returns the payload; writes it to disk; optionally emails
+    the founder one recommendation."""
+    allowed, refused = bench_scope()
+    if accounts:
+        asked = [a.strip().lower() for a in accounts if a and a.strip()]
+        refused = sorted(set(refused) | {a for a in asked if a not in allowed})
+        allowed = [a for a in allowed if a in asked]
+    allowed = allowed[:MAX_FAMILIES]
+
+    run_id = (as_of or datetime.now(timezone.utc).strftime('%Y-%m-%d_%H%M%S'))
+    results = []
+    for email in allowed:
+        user = None
+        try:
+            user = db.get_user_by_email(email)
+        except Exception as e:
+            print(f'[shadow-bench] {email}: lookup failed: {e}')
+        if not user:
+            results.append({'email': email, 'status': 'skipped',
+                            'error': 'no account'})
+            continue
+        if not user.get('is_active', 1):
+            results.append({'email': email, 'status': 'skipped',
+                            'error': 'account is off'})
+            continue
+        results.append(run_family(db, user['id'], email, days=days))
+
+    rec = recommend(results)
+    payload = {
+        'run_id': run_id,
+        'started_utc': datetime.now(timezone.utc).isoformat(),
+        'days': days,
+        'accounts': allowed,
+        'refused_accounts': refused,
+        'variants': list(VARIANTS),
+        'results': results,
+        'recommendation': rec,
+        'persisted_anything': False,
+        'sent_any_customer_email': False,
+    }
+    payload['report'] = _plain_report(results, rec, run_id)
+    payload['artifact'] = save_run(payload)
+    print('[shadow-bench] ' + payload['report'].replace('\n', ' | ')[:900])
+    if notify:
+        _email_founder(payload)
+    return payload
+
+
+def _email_founder(payload):
+    """One email, to the founder only. Never to a customer."""
+    try:
+        import email_service
+        to = (os.environ.get('NOTIFY_EMAIL') or 'alixgrosbard@gmail.com').strip()
+        rec = payload.get('recommendation') or {}
+        winner = rec.get('winner') or 'no winner'
+        subject = f"Overnight letter test: {winner}"
+        body = payload.get('report') or ''
+        html = ('<pre style="font-family:ui-monospace,Menlo,monospace;'
+                'font-size:13px;line-height:1.5;white-space:pre-wrap">'
+                + (body.replace('&', '&amp;').replace('<', '&lt;')
+                   .replace('>', '&gt;')) + '</pre>')
+        email_service.sendgrid_send(
+            to_email=to, subject=subject, html_content=html)
+        print(f'[shadow-bench] report emailed to {to}')
+    except Exception as e:
+        print(f'[shadow-bench] report email skipped (non-fatal): {e}')
+
+
+def _stamp_path():
+    return os.path.join(_bench_dir(), 'last_run_date.txt')
+
+
+def already_ran_today(today=None):
+    today = today or datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    try:
+        with open(_stamp_path()) as fh:
+            return fh.read().strip() == today
+    except Exception:
+        return False
+
+
+def stamp_ran_today(today=None):
+    today = today or datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    try:
+        with open(_stamp_path(), 'w') as fh:
+            fh.write(today)
+    except Exception as e:
+        print(f'[shadow-bench] could not stamp run (non-fatal): {e}')
+
+
+def daily_tick(db, now_utc=None):
+    """Called from the watchdog sweep. Returns a short reason string.
+
+    Refuses outside the quiet window, because this spends model calls and a
+    Gmail fetch on the one gunicorn worker -- the shape of job that took the
+    site down during the 7am wave on 2026-08-26.
+    """
+    if not bench_enabled():
+        return 'off'
+    try:
+        import digest_qa
+        allowed, why = digest_qa.quiet_window_state(now_utc)
+        if not allowed:
+            return f'outside the quiet window: {why}'
+    except Exception as e:
+        return f'could not read the clock, so not starting: {e}'
+    if already_ran_today():
+        return 'already ran today'
+    stamp_ran_today()
+    try:
+        run_bench(db)
+        return 'ran'
+    except Exception as e:
+        print(f'[shadow-bench] nightly run failed (non-fatal): {e}')
+        return f'failed: {e}'

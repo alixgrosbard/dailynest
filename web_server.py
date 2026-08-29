@@ -510,6 +510,19 @@ def run_watchdog_sweep() -> dict:
         except Exception as e:
             print(f"[Watchdog] letter-ledger tick error (non-fatal): {e}")
             out['letter_ledger'] = {'error': str(e)}
+
+        # The overnight variant lab (shadow_bench.py, 2026-08-29). Same
+        # posture and the same quiet-window rule as the ledger above:
+        # one night's run for the consenting accounts, two model calls
+        # per family, disk artifacts, one founder email. Nothing sends,
+        # nothing persists. Its own try/except so it can never block the
+        # sweep, and default OFF.
+        try:
+            import shadow_bench as _sb
+            out['shadow_bench'] = _sb.daily_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] shadow-bench tick error (non-fatal): {e}")
+            out['shadow_bench'] = {'error': str(e)}
     except Exception as e:
         msg = f"sweep error: {e}"
         print(f"[Watchdog] {msg}")
@@ -23593,6 +23606,92 @@ def admin_oneshot_preview():
     return jsonify(payload)
 
 
+@app.route('/admin/shadow-bench')
+def admin_shadow_bench():
+    """The overnight variant lab.
+
+    One letter per consenting family, shown four different ways, so we can
+    say what the pre-send checker costs and what it buys instead of arguing
+    about it. Nothing here is in a send path: no customer email, no
+    customer table, disk artifacts only.
+
+    Usage: /admin/shadow-bench?key=$ADMIN_KEY            list the runs
+           /admin/shadow-bench?key=...&file=NAME.json    read one run
+           /admin/shadow-bench?key=...&run=1&execute=1   run one now
+               optional &user=EMAIL (must be on the consent list),
+                        &days=N (1-14), &notify=0 to skip the email.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import shadow_bench as sb
+    allowed, refused = sb.bench_scope()
+
+    want = (request.args.get('file') or '').strip()
+    if want:
+        payload = sb.load_run(want)
+        if payload is None:
+            return {'error': f'no run named {want!r}'}, 404
+        return jsonify(payload)
+
+    if request.args.get('run', '') == '1':
+        if request.args.get('execute', '') != '1':
+            return jsonify({
+                'status': 'dry run',
+                'would_run_for': allowed,
+                'refused_accounts': refused,
+                'variants': list(sb.VARIANTS),
+                'model_calls_per_family': 2,
+                'note': 'add &execute=1 to actually run. Nothing sends.',
+            })
+        asked = [a.strip().lower()
+                 for a in (request.args.get('user') or '').split(',')
+                 if a.strip()]
+        try:
+            days = int(request.args.get('days', sb.DEFAULT_DAYS))
+        except (TypeError, ValueError):
+            days = sb.DEFAULT_DAYS
+        days = max(1, min(days, 14))
+        notify = request.args.get('notify', '1') != '0'
+        db = Database()
+        # A bench run makes model calls and a Gmail read on the one
+        # gunicorn worker, so it goes to a background thread rather than
+        # holding a request open past the timeout.
+        import threading
+
+        def _go():
+            try:
+                sb.run_bench(db, days=days, accounts=asked or None,
+                             notify=notify)
+            except Exception as e:
+                print(f'[shadow-bench] on-demand run failed: {e}')
+
+        threading.Thread(target=_go, daemon=True).start()
+        return jsonify({
+            'status': 'started',
+            'accounts': asked or allowed,
+            'refused_accounts': refused,
+            'days': days,
+            'notify': notify,
+            'persist': False,
+            'send': False,
+            'note': 'running in the background; read it back here when done.',
+        })
+
+    return jsonify({
+        'enabled': sb.bench_enabled(),
+        'consenting_accounts': allowed,
+        'refused_accounts': refused,
+        'variants': {v: sb.VARIANT_BLURB.get(v, '') for v in sb.VARIANTS},
+        'already_ran_today': sb.already_ran_today(),
+        'runs': sb.list_runs(),
+        'note': ('Read a run with &file=NAME.json. Nothing here sends or '
+                 'saves to a customer account.'),
+    })
+
+
 @app.route('/admin/letter-ledger')
 def admin_letter_ledger():
     """The letter ledger's shadow runs (W3).
@@ -43665,6 +43764,26 @@ _KNOWN_FLAGS = (
     #     deleted outright if the go/no-go (rows saved vs mistakes
     #     frozen) sends the design back.
     ('LETTER_LEDGER_SHADOW_ENABLED', 'bool', None),
+    #   SHADOW_BENCH_ENABLED — the overnight variant lab
+    #     (shadow_bench.py, 2026-08-29). Once a night, inside the quiet
+    #     window, for the CONSENTING accounts only: one Gmail fetch and
+    #     ONE writer call per family, then the same letter rendered
+    #     under four checker policies (nobody re-reads it / exactly what
+    #     ships today / bulk mail and duplicates only / as shipped but
+    #     never drop a school row). Every variant renders from the SAME
+    #     writer output, so a difference between two is the policy and
+    #     never the writer's run-to-run wobble — which is what made "did
+    #     today's merges help?" unanswerable by hand on 2026-08-28.
+    #     Emails the founder one plain-English recommendation. Nothing
+    #     sends, nothing persists, no send-path module imports it
+    #     (pinned by test), so OFF is byte-identical by construction.
+    #     Narrow-only SHADOW_BENCH_ACCOUNTS is not registered here, same
+    #     as every sibling *_ACCOUNTS env. Read it at /admin/shadow-bench.
+    #     Default OFF. SUNSET: this is a decision instrument, not a
+    #     rollout — delete it the week a checker policy is chosen and
+    #     made unconditional, because a standing lab would mean the
+    #     decision was never made.
+    ('SHADOW_BENCH_ENABLED', 'bool', None),
     #   ONESHOT_QA_REPORT_ENABLED — daily Digest 2.0 scoreboard email
     #     (oneshot_qa.py, 2026-08-19). Reporter only. Auto-hid junk is a
     #     count, not a to-do. Pings the founder only when a 2.0 letter
