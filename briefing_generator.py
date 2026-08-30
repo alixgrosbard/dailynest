@@ -17,6 +17,7 @@ import pytz
 import stripe
 
 from database import Database
+import llm_client
 
 
 # Model used for the one-line summary. Swap here to change globally.
@@ -308,7 +309,7 @@ Write the update. Just the update text, no preamble."""
     except Exception:
         pass
 
-    text = response.content[0].text.strip()
+    text = llm_client.response_text(response).strip()
     # Strip quotes if Claude wraps the sentence
     if text.startswith('"') and text.endswith('"'):
         text = text[1:-1]

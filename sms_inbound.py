@@ -37,6 +37,7 @@ from datetime import datetime, timedelta
 import date_provenance
 import sms_moments
 import sms_service
+import llm_client
 from forward_in import (ingest_synthetic_email, _resolve_state_owner,
                         _user_active, _mark_processed, _obfuscate)
 
@@ -1305,7 +1306,7 @@ def _classify_correction(client, model: str, current_items: list,
             _log_claude(resp, caller=caller, model=model, user_id=user_id)
         except Exception:
             pass
-        text = resp.content[0].text
+        text = llm_client.response_text(resp)
         from judgment_layer import _extract_json_object
         obj = _extract_json_object(text) or {}
         action = (obj.get('action') or 'none').strip().lower()

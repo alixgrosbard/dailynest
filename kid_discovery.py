@@ -28,6 +28,7 @@ import re
 from typing import List, Dict, Set
 
 import anthropic
+import llm_client
 
 
 DISCOVERY_MODEL = "claude-sonnet-4-6"
@@ -170,7 +171,7 @@ Return ONLY the JSON object, no other text."""
             _log_claude(response, caller='kid_discovery', model=DISCOVERY_MODEL)
         except Exception:
             pass
-        text = response.content[0].text.strip()
+        text = llm_client.response_text(response).strip()
         if text.startswith('```'):
             lines = text.split('\n')
             end_idx = -1

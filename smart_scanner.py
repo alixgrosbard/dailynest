@@ -754,7 +754,7 @@ Return ONLY the JSON, no other text."""
                 except Exception:
                     pass
 
-                response_text = response.content[0].text.strip()
+                response_text = llm_client.response_text(response).strip()
 
                 if response_text.startswith('```'):
                     lines = response_text.split('\n')
@@ -2428,7 +2428,7 @@ Return ONLY the JSON, no other text."""
                             model=model, user_id=self.user_id)
             except Exception:
                 pass
-            return response.content[0].text
+            return llm_client.response_text(response)
 
         verdicts = fl.classify_evidence(candidates, _llm)
         try:
@@ -3015,7 +3015,7 @@ Only include IDs of emails that ARE kid-related. Return ONLY the JSON, no other 
                 except Exception:
                     pass
 
-                response_text = response.content[0].text.strip()
+                response_text = llm_client.response_text(response).strip()
 
                 # Handle markdown code blocks
                 if response_text.startswith('```'):
