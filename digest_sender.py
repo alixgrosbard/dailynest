@@ -4659,6 +4659,16 @@ class DigestSender:
                     text_body=base_text,
                     recipients=_fz_json.dumps(list(to_emails)),
                 )
+                # A PARKED BUILD IS NOT A SENT LETTER (2026-08-30). The
+                # caller finalizes this job on a True return, and a plain
+                # success row makes digest_recovery.has_letter_today read
+                # the family as already served — which blocked Felicia's
+                # rebuild after her hold was discarded, and, far worse,
+                # would tell the recovery sweep she had a letter on a
+                # morning her release failed and she had nothing. The
+                # caller reads this flag and records a non-sending status
+                # instead.
+                self._freeze_parked = True
                 print(f"[freeze] letter frozen for review "
                       f"(hold_id={_fz_hold_id}, user={self.user_id}, "
                       f"release_at={_fz.get('release_at')})")

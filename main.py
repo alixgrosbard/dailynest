@@ -612,6 +612,30 @@ def _persist_and_filter_action_items(db, parsed_data, user_id, base_url):
     parsed_data['items_to_bring'] = filtered_bring
 
 
+def _finalize_freeze_park(db, job_id, sender):
+    """True when this run PARKED a frozen letter instead of sending one.
+
+    The job is then closed as 'skipped', not 'success' (2026-08-30). A
+    parked build has delivered nothing, and a success row makes
+    digest_recovery.has_letter_today read the family as already served —
+    which silently blocked a rebuild after a hold was discarded, and would
+    have told the recovery sweep a family had a letter on a morning its
+    release failed and they had none. 'skipped' is the same non-sending
+    status the first-send readiness gate uses, and scheduler's
+    _latest_sending_digest_job already excludes it. Never raises."""
+    try:
+        if not getattr(sender, '_freeze_parked', False):
+            return False
+        db.complete_digest_job(
+            job_id, status='skipped',
+            error='parked: frozen for review, releases at the slot')
+        print(f"[freeze] job {job_id} closed as skipped (parked, not sent)")
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] park job-status write failed (non-fatal): {e}")
+        return True
+
+
 def _finalize_digest_job(db, job_id, cleanup=False):
     """Record post-delivery bookkeeping. NEVER raises (audit V4, 2026-05-29):
     the digest/email has already been delivered by the time this runs, so a
@@ -795,6 +819,10 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         raise ValueError(
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
     print(f"[oneshot] LIVE sent to {recipient_emails} for {user_email}")
+    # A parked freeze is not a delivered letter: close the job as
+    # non-sending and skip the delivery bookkeeping below.
+    if _finalize_freeze_park(db, job_id, sender):
+        return parsed
     try:
         # A quiet-start placeholder is not a briefing; do not tick.
         if not getattr(sender, '_quiet_start_took_over', False):
@@ -4974,6 +5002,12 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 print(f"[Memory] Saved {class_life_saved} class_life narrative(s) for user {user_id}")
         except Exception as e:
             print(f"[Memory] Warning: failed to persist class_life: {e}")
+
+        # A parked freeze is not a delivered letter (see
+        # _finalize_freeze_park) — close it non-sending, skip the
+        # delivery bookkeeping.
+        if _finalize_freeze_park(db, job_id, sender):
+            return parsed_data
 
         _finalize_digest_job(db, job_id, cleanup=True)
         return parsed_data
