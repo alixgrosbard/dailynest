@@ -607,8 +607,10 @@ def build_subject_review_llm_call(model=CRITIC_MODEL, timeout=30.0):
     build_critic_llm_call; returns None when the client can't be built so the
     caller fails open to shipping the original."""
     try:
-        import anthropic
-        client = anthropic.Anthropic(timeout=timeout)
+        # VENDOR FAILOVER (2026-08-30) — follows the same switch as
+        # the writer; OFF = stock Anthropic, byte-identical.
+        import llm_client
+        client = llm_client.make_client(timeout=timeout)
     except Exception as e:                  # noqa: BLE001 — ship-original fallback
         print(f"[subject-review] llm client unavailable: {e}")
         return None
@@ -638,8 +640,9 @@ def build_critic_llm_call(model=CRITIC_MODEL, timeout=60.0):
     client can't be built so the caller can fall back to the deterministic
     floor only."""
     try:
-        import anthropic
-        client = anthropic.Anthropic(timeout=timeout)
+        # VENDOR FAILOVER (2026-08-30) — see above.
+        import llm_client
+        client = llm_client.make_client(timeout=timeout)
     except Exception as e:                  # noqa: BLE001 — floor-only fallback
         print(f"[radar-critic] llm client unavailable "
               f"(deterministic floor only): {e}")

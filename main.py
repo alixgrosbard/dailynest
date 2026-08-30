@@ -4831,11 +4831,16 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 _js_model = None
                 try:
                     import yaml as _js_yaml
-                    import anthropic as _js_anthropic
+                    # VENDOR FAILOVER (2026-08-30): the judge sweep followed
+                    # the dead Anthropic org too. llm_client remaps the
+                    # config model name for the active vendor; OFF = stock
+                    # Anthropic on ANTHROPIC_API_KEY, byte-identical.
+                    import llm_client as _js_llm
                     _js_model = (_js_yaml.safe_load(open("config.yaml"))
                                  .get("claude", {}).get("model")) or "claude-sonnet-4-6"
-                    _js_client = _js_anthropic.Anthropic(
-                        api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+                    if not _js_llm.active_vendor_key_present():
+                        raise RuntimeError("no key for the active vendor")
+                    _js_client = _js_llm.make_client(timeout=60.0)
                 except Exception as _jce:
                     print(f"[judge-sweep] client unavailable (skip): {_jce}")
                     _js_client = None

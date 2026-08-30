@@ -365,6 +365,9 @@ def freeze_tick(db, now=None):
             out['skips'].append('flag off')
             return out
         now = now or datetime.now(timezone.utc)
+        # Reviewer rejects first: a discarded row frees the family to
+        # rebuild on this same tick.
+        out['discarded'] = discard_rejected_holds(db)
         for user_id in _candidates(db):
             if out['dispatched'] >= MAX_DISPATCH_PER_TICK:
                 break
@@ -444,41 +447,104 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
 
 # ---------------------------------------------------------- founder note
 
-def notify_founder_frozen(hold_id, user_email, subject, release_at_iso,
-                          base_url='https://dailynest.io'):
-    """One short founder email per frozen letter: what, when it sends,
-    the signed one-click send link and the review page. Carries NO
-    ADMIN_KEY (2026-08-14 rule — an inbox is not a safe place for it).
-    Fail-soft; the park stands even if the note fails."""
+def log_review_manifest(hold_id, user_email, subject, release_at_iso,
+                        parsed_data=None, html=''):
+    """Print the frozen letter's full contents to the application log,
+    one row per line, so a REVIEWER WITH LOG ACCESS BUT NO SITE ACCESS
+    can read and judge it before it sends.
+
+    Founder 2026-08-30: "I don't want these emailed to me — I need
+    someone as smart as you reviewing and making sure it didn't miss
+    anything important / looks amazing." So this deliberately does NOT
+    email her. The log is the review surface: it carries the subject,
+    every rendered row with its kid tag and date, the counts, and the
+    render size, which is what "did it miss something" is judged on.
+
+    Prefixed `[freeze-review]` and one row per line on purpose — long
+    single lines get truncated by the log pipeline, and a grep on that
+    prefix must return the whole letter, not a clipped head.
+
+    Contains a customer's kid details, so it goes to the app log only —
+    never to a third party, never to an inbox. Fail-soft; the park
+    stands even if this logging fails."""
     try:
-        import digest_safety_gate
-        import notifications
-        try:
-            release_local = datetime.fromisoformat(str(release_at_iso))
-            when = release_local.strftime('%H:%M UTC')
-        except (TypeError, ValueError):
-            when = 'their scheduled time'
-        release_url = ''
-        try:
-            hold_user_id = None
-            from database import Database
-            row = Database().get_held_digest(hold_id) or {}
-            hold_user_id = row.get('user_id')
-            release_url = digest_safety_gate.signed_release_url(
-                base_url, hold_id, hold_user_id)
-        except Exception:
-            release_url = ''
-        body = (
-            f"{user_email}'s letter is built, checked, and frozen.\n\n"
-            f"Subject: {subject}\n"
-            f"It sends AS-IS at {when} unless you change it first.\n\n"
-            f"Review or edit: {base_url}/admin/freeze\n"
-            + (f"Send it now: {release_url}\n" if release_url else "")
-            + "\nNothing re-renders after this — what you see there is "
-              "byte-for-byte what she gets.")
-        notifications.send_alert_email(
-            f"Frozen and ready to check: {user_email}'s letter", body)
+        rows = []
+        pd = parsed_data or {}
+        for ev in (pd.get('events') or []):
+            rows.append(('event', (ev.get('title') or '').strip(),
+                         ev.get('child') or 'Family',
+                         (ev.get('date') or '').strip()))
+        for a in (pd.get('action_items') or []):
+            rows.append(('todo', (a.get('task') or '').strip(),
+                         a.get('child') or 'Family',
+                         (a.get('deadline') or '').strip()))
+        for sc in (pd.get('schedule_changes') or []):
+            rows.append(('change', (sc.get('title')
+                                    or sc.get('task') or '').strip(),
+                         sc.get('child') or 'Family',
+                         (sc.get('date') or '').strip()))
+        for br in (pd.get('items_to_bring') or []):
+            rows.append(('bring', (br.get('item')
+                                   or br.get('title') or '').strip(),
+                         br.get('child') or 'Family',
+                         (br.get('date') or '').strip()))
+
+        print(f"[freeze-review] BEGIN hold_id={hold_id} "
+              f"user={user_email} releases_at={release_at_iso}")
+        print(f"[freeze-review] subject={subject!r}")
+        print(f"[freeze-review] rows={len(rows)} "
+              f"html_bytes={len(html or '')} "
+              f"emails_read={pd.get('_email_count')}")
+        for kind, title, kid, when in rows:
+            print(f"[freeze-review] {kind} | kid={kid} | when={when or '-'} "
+                  f"| {title}")
+        narrative = (pd.get('summary') or '').strip()
+        if narrative:
+            print(f"[freeze-review] opener={narrative[:300]!r}")
+        print(f"[freeze-review] END hold_id={hold_id}")
         return True
     except Exception as e:  # noqa: BLE001
-        print(f"[freeze] founder note failed (non-fatal): {e}")
+        print(f"[freeze] review manifest failed (non-fatal): {e}")
         return False
+
+
+def discard_hold_ids() -> set:
+    """FREEZE_DISCARD_HOLDS — the reviewer's reject lever.
+
+    A comma list of hold ids the sweep must throw away instead of
+    releasing. Set it (Render env) after reading a `[freeze-review]`
+    manifest that is wrong; the sweep marks those rows superseded, and
+    because no open hold remains the next tick rebuilds the letter from
+    scratch. Read at call time; an id that no longer exists is a no-op.
+
+    This is the reject half of review. There is deliberately no approve
+    half: silence releases the letter at her slot, because a reviewer
+    who never got to it must never cost a customer her briefing."""
+    raw = (os.environ.get('FREEZE_DISCARD_HOLDS') or '').strip()
+    out = set()
+    for part in raw.replace(' ', '').split(','):
+        if part:
+            out.add(part)
+    return out
+
+
+def discard_rejected_holds(db) -> int:
+    """Supersede every held freeze row named in FREEZE_DISCARD_HOLDS so
+    it never sends and the next tick rebuilds. Returns how many."""
+    ids = discard_hold_ids()
+    if not ids:
+        return 0
+    dropped = 0
+    try:
+        for row in (db.list_held_digests(status='held', limit=200) or []):
+            if not is_freeze_hold(row.get('reasons')):
+                continue
+            if str(row.get('id')) not in ids:
+                continue
+            db.update_held_digest_status(row['id'], 'superseded')
+            dropped += 1
+            print(f"[freeze] hold_id={row['id']} DISCARDED by reviewer "
+                  f"(FREEZE_DISCARD_HOLDS) — will rebuild")
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] discard pass failed (non-fatal): {e}")
+    return dropped
