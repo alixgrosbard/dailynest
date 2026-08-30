@@ -317,6 +317,80 @@ class TestReleaser:
 
 # ------------------------------------------------------------ edit rules
 
+class TestReviewSurface:
+    """The founder is NOT the reviewer (2026-08-30). The letter's whole
+    contents must reach the app log, and nothing may be emailed to her."""
+
+    def test_manifest_prints_every_row(self, capsys):
+        parsed = {
+            'events': [{'title': 'First day at Riverside',
+                        'child': 'Paisley', 'date': '2026-09-02'}],
+            'action_items': [{'task': 'Sign the media release form',
+                              'child': 'Paisley', 'deadline': '2026-09-01'}],
+            'schedule_changes': [{'title': 'Early dismissal',
+                                  'child': 'Family', 'date': '2026-09-04'}],
+            'items_to_bring': [{'item': 'Water bottle', 'child': 'Paisley'}],
+            'summary': 'Two forms are due before the first day.',
+            '_email_count': 41,
+        }
+        flf.log_review_manifest(7, 'felicia@example.com', 'Subj',
+                                '2026-08-30T11:01:00+00:00',
+                                parsed_data=parsed, html='<p>x</p>')
+        out = capsys.readouterr().out
+        assert 'BEGIN hold_id=7' in out and 'END hold_id=7' in out
+        assert 'rows=4' in out and 'emails_read=41' in out
+        for needle in ('First day at Riverside', 'Sign the media release',
+                       'Early dismissal', 'Water bottle'):
+            assert needle in out
+        assert 'kid=Paisley' in out
+        assert 'Two forms are due' in out
+
+    def test_no_founder_email_helper_survives(self):
+        """Pinned: reintroducing an email-the-founder path is the defect."""
+        assert not hasattr(flf, 'notify_founder_frozen')
+        import inspect
+        import digest_sender
+        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        assert 'notify_founder_frozen' not in src
+        assert 'log_review_manifest' in src
+
+    def test_manifest_survives_a_junk_payload(self, capsys):
+        assert flf.log_review_manifest(1, 'a@b.c', 's', 'when',
+                                       parsed_data=None, html='') is True
+
+
+class TestDiscardLever:
+    def test_named_hold_is_superseded_and_rebuilds(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    (datetime.now(timezone.utc)
+                     + timedelta(hours=2)).isoformat())
+        monkeypatch.setenv('FREEZE_DISCARD_HOLDS', str(hid))
+        assert flf.discard_rejected_holds(db) == 1
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+        # ...and with no open hold the family is buildable again.
+        assert flf.skip_for_open_freeze(db, uid) is False
+
+    def test_unset_lever_touches_nothing(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv('FREEZE_DISCARD_HOLDS', raising=False)
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    datetime.now(timezone.utc).isoformat())
+        assert flf.discard_rejected_holds(db) == 0
+        assert db.get_held_digest(hid)['status'] == 'held'
+
+    def test_unknown_id_is_a_no_op(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv('FREEZE_DISCARD_HOLDS', '999999')
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    datetime.now(timezone.utc).isoformat())
+        assert flf.discard_rejected_holds(db) == 0
+        assert db.get_held_digest(hid)['status'] == 'held'
+
+
 class TestEditRules:
     def test_released_rows_are_immutable(self, db):
         uid = _mk_user(db)

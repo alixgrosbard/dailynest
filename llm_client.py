@@ -136,6 +136,21 @@ def make_client(timeout=120.0, api_key=None, **kwargs):
     return anthropic.Anthropic(**kw)
 
 
+def active_vendor_key_present() -> bool:
+    """True when the vendor that make_client would actually use has a key.
+
+    Callers used to gate on `os.environ['ANTHROPIC_API_KEY']` and then
+    pass that key in explicitly. Under the xAI switch that is wrong in
+    both directions: it hands an Anthropic key to api.x.ai, and it
+    reports "no AI available" when only XAI_API_KEY is set. Every
+    live-path caller asks this instead, then calls make_client() with no
+    api_key and lets the switch decide. Same fail-open contract: no key
+    -> the caller skips its model call and its default answer stands."""
+    if oneshot_xai_enabled():
+        return bool((os.environ.get('XAI_API_KEY') or '').strip())
+    return bool((os.environ.get('ANTHROPIC_API_KEY') or '').strip())
+
+
 def writer_vendor():
     """Who writes the letter: 'xai' when Grok is on, else 'anthropic'."""
     return 'xai' if oneshot_xai_enabled() else 'anthropic'

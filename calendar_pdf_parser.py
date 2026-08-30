@@ -147,7 +147,9 @@ EXTRACTION RULES:
 
 Return ONLY the JSON object. No other text."""
 
-    client = anthropic.Anthropic(timeout=120.0)
+    # VENDOR FAILOVER (2026-08-30) — OFF = stock Anthropic.
+    import llm_client
+    client = llm_client.make_client(timeout=120.0)
     response = client.messages.create(
         model=CALENDAR_PARSER_MODEL,
         max_tokens=8000,

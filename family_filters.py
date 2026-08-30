@@ -1345,12 +1345,12 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str,
     keep_all = {i: True for i in range(len(residue))}
     if not residue:
         return {}
-    api_key = os.environ.get('ANTHROPIC_API_KEY')
-    if not api_key:
+    # VENDOR FAILOVER (2026-08-30) — see llm_client.active_vendor_key_present.
+    import llm_client
+    if not llm_client.active_vendor_key_present():
         return keep_all
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=api_key)
+        client = llm_client.make_client()
         prompt = build_residue_prompt(residue, item_kind, subject_rule=subject_rule)
         resp = client.messages.create(
             model=_MODEL, max_tokens=600, temperature=0,

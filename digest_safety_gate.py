@@ -508,11 +508,14 @@ def _build_first_digest_review_client():
     first digest, never in-line retries; the timeout bounds how long a hung
     API can delay one first send (and only a first send — regular sends
     never reach this). Tests monkeypatch this builder to inject a fake."""
-    api_key = os.environ.get('ANTHROPIC_API_KEY')
-    if not api_key:
+    # VENDOR FAILOVER (2026-08-30). Was a direct anthropic.Anthropic on
+    # ANTHROPIC_API_KEY, which went dead with the disabled org and took
+    # the first-digest review with it. Gate on the ACTIVE vendor's key
+    # and let llm_client pick the client; OFF = byte-identical.
+    import llm_client
+    if not llm_client.active_vendor_key_present():
         return None
-    import anthropic
-    return anthropic.Anthropic(api_key=api_key, timeout=60.0, max_retries=0)
+    return llm_client.make_client(timeout=60.0, max_retries=0)
 
 
 # In-process hand-off between the PRE-RENDER review+autofix pass (main.py,

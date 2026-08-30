@@ -4612,12 +4612,16 @@ class DigestSender:
                       f"(hold_id={_fz_hold_id}, user={self.user_id}, "
                       f"release_at={_fz.get('release_at')})")
                 try:
-                    _flf.notify_founder_frozen(
+                    # Log-only review surface. Deliberately NOT an email
+                    # to the founder (2026-08-30: she is not the
+                    # reviewer) — the manifest goes to the app log where
+                    # a reviewer reads it before the slot.
+                    _flf.log_review_manifest(
                         _fz_hold_id, _fz_user.get('email') or '',
                         _fz_subject or '', _fz.get('release_at') or '',
-                        base_url=self.base_url)
+                        parsed_data=parsed_data, html=base_html)
                 except Exception as _fz_note_err:  # noqa: BLE001
-                    print(f"[freeze] founder note skipped "
+                    print(f"[freeze] review manifest skipped "
                           f"(non-fatal): {_fz_note_err}")
                 return True
         except Exception as _fz_err:  # noqa: BLE001
