@@ -46,6 +46,7 @@ import html as html_mod
 import os
 import re
 from datetime import datetime, timedelta, timezone
+import llm_client
 
 RESEND_API_URL = 'https://api.resend.com/emails'
 
@@ -853,7 +854,7 @@ def _screen_batch(entries, model, client=None):
 
     if client is None:
         import anthropic
-        client = anthropic.Anthropic(timeout=120.0)
+        client = llm_client.make_client(timeout=llm_client.client_timeout(120.0))
 
     create_kwargs = {
         'model': model,
@@ -873,7 +874,7 @@ def _screen_batch(entries, model, client=None):
     except Exception:
         pass
 
-    text = response.content[0].text.strip()
+    text = llm_client.response_text(response).strip()
     if text.startswith('```'):
         parts = text.split('\n')
         end_idx = -1
@@ -1748,7 +1749,7 @@ def _default_resend_grade_batch(create_kwargs, model, client=None):
         # 180s rather than the screen pass's 120s: this pass carries a much
         # larger output budget, and a client-side timeout on a call that was
         # merely slow is a second failure mode wearing the first one's face.
-        client = anthropic.Anthropic(timeout=180.0)
+        client = llm_client.make_client(timeout=llm_client.client_timeout(180.0))
 
     kwargs = dict(create_kwargs)
     kwargs['model'] = model
@@ -1775,7 +1776,7 @@ def _default_resend_grade_batch(create_kwargs, model, client=None):
             f"{kwargs['max_tokens']} on {model}. The JSON was never "
             f"completed. Raise max_tokens or shrink the batch.")
 
-    text = response.content[0].text.strip()
+    text = llm_client.response_text(response).strip()
     if text.startswith('```'):
         parts = text.split('\n')
         end_idx = -1

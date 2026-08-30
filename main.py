@@ -1795,8 +1795,8 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         f"RECENT RELEVANT EMAILS: {_json.dumps(recent)[:90000]}"
     )
 
-    from anthropic import Anthropic
-    client = Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'))
+    import llm_client as _llm
+    client = _llm.make_client(timeout=_llm.client_timeout(120.0))
     resp = client.messages.create(model=model, max_tokens=4000,
                                   messages=[{'role': 'user', 'content': prompt}])
     try:
@@ -1804,7 +1804,7 @@ def generate_holistic_briefing(user_id: str, hours_back: int = 240,
         _log(resp, caller='holistic_briefing', model=model, user_id=user_id)
     except Exception:
         pass
-    raw = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or [])).strip()
+    raw = _llm.response_text(resp).strip()
     # Strip a stray markdown/code fence if the model added one, then parse JSON.
     raw = re.sub(r'^```[a-z]*\n?|\n?```$', '', raw).strip()
     try:

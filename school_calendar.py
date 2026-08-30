@@ -33,6 +33,7 @@ import os
 import re
 from datetime import datetime, timedelta, date as date_cls
 from urllib.parse import urlparse, urljoin
+import llm_client
 
 FOUNDER_ALLOWLIST = frozenset({
     'alixgrosbard@gmail.com',
@@ -1441,7 +1442,7 @@ def _claude_extract_dates(text, school_name='', as_of=None, claude_call=None):
         except Exception:
             pass
         import anthropic
-        client = anthropic.Anthropic(timeout=60.0)
+        client = llm_client.make_client(timeout=llm_client.client_timeout(60.0))
         resp = client.messages.create(
             model=model,
             max_tokens=4000,

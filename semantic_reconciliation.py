@@ -377,7 +377,7 @@ def build_llm_call(model='claude-sonnet-4-6', timeout=30.0):
     client (don't inherit the house 120s). Usage logged best-effort. The module's
     _parse_raw handles the returned text."""
     import anthropic
-    client = anthropic.Anthropic(timeout=timeout)
+    client = llm_client.make_client(timeout=llm_client.client_timeout(timeout))
 
     def _call(compact):
         prompt = _PROMPT + json.dumps(compact.get('items') or [], ensure_ascii=False)

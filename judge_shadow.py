@@ -56,11 +56,10 @@ def _run(db, user_id, parsed_data):
     try:
         import judgment_layer as jl
         import yaml
-        import anthropic
+        import llm_client
         model = (yaml.safe_load(open("config.yaml")).get("claude", {}).get("model")) \
             or "claude-sonnet-4-6"
-        client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"),
-                                     timeout=60.0)
+        client = llm_client.make_client(timeout=llm_client.client_timeout(60.0))
         kids = []
         try:
             for c in (db.get_user_children(user_id) or []):

@@ -26,6 +26,7 @@ from typing import List, Dict, Optional, Tuple, Callable
 
 from attribution_rules import is_all_school_title, is_marketing_domain_strict
 from todo_promotion import strip_action_deadline
+import llm_client
 
 # activity_type values that are unambiguously about a child → hard-keep, never
 # sent to the LLM. The ambiguous ones (admin, fundraising, commerce, other,
@@ -1356,7 +1357,7 @@ def _classify_residue_llm(residue: List[Dict], item_kind: str,
             model=_MODEL, max_tokens=600, temperature=0,
             messages=[{"role": "user", "content": prompt}],
         )
-        text = ''.join(getattr(b, 'text', '') for b in resp.content)
+        text = llm_client.response_text(resp)
         verdicts = dict(keep_all)
         seen = 0
         for m in re.finditer(r'(\d+)\s*:\s*(keep|drop)', text, re.IGNORECASE):

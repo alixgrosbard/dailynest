@@ -15688,11 +15688,11 @@ def admin_judge_sweep_preview():
             try:
                 import judge_sweep as _js
                 import yaml as _yaml
-                import anthropic as _anthropic
+                import llm_client as _llm
                 model = (_yaml.safe_load(open("config.yaml"))
                          .get("claude", {}).get("model")) or "claude-sonnet-4-6"
-                client = _anthropic.Anthropic(
-                    api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+                client = _llm.make_client(
+                    timeout=_llm.client_timeout(60.0))
                 summary = _js.sweep_user(
                     Database(), uid, addr, client=client, model=model,
                     limit=(lim or _js.DEFAULT_LIMIT), source_fetcher=None,
@@ -19165,8 +19165,9 @@ def admin_judge_dry_run():
                     import yaml as _yaml
                     _model = (_yaml.safe_load(open('config.yaml')).get(
                         'claude', {}).get('model')) or _model
-                    _client = _an.Anthropic(
-                        api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                    import llm_client as _llm
+                    _client = _llm.make_client(
+                        timeout=_llm.client_timeout(60.0))
                 except Exception as _ce:
                     raise RuntimeError(f'anthropic client unavailable: {_ce}')
 
@@ -19587,8 +19588,9 @@ def admin_judge_dry_run_live():
                 import anthropic as _an
                 model = (_yaml.safe_load(open('config.yaml')).get(
                     'claude', {}).get('model')) or 'claude-sonnet-4-6'
-                client = _an.Anthropic(
-                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                import llm_client as _llm
+                client = _llm.make_client(
+                    timeout=_llm.client_timeout(60.0))
                 _db = Database()
 
                 def _smells_real(before, kind, activity_type):
@@ -20220,8 +20222,9 @@ def admin_judge_replay_hidden_actions():
                 import concurrent.futures as _cf
                 model = (_yaml.safe_load(open('config.yaml')).get(
                     'claude', {}).get('model')) or 'claude-sonnet-4-6'
-                client = _an.Anthropic(
-                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                import llm_client as _llm
+                client = _llm.make_client(
+                    timeout=_llm.client_timeout(60.0))
                 _db = Database()
                 rows = _db.get_hidden_judge_relevance_actions(
                     user_id=scope_uid, limit=limit or None,
@@ -20506,8 +20509,9 @@ def admin_judge_golden_net():
                 import yaml as _yaml
                 model = (_yaml.safe_load(open('config.yaml')).get(
                     'claude', {}).get('model')) or 'claude-sonnet-4-6'
-                client = _an.Anthropic(
-                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                import llm_client as _llm
+                client = _llm.make_client(
+                    timeout=_llm.client_timeout(60.0))
                 rep = _jlive.score_engine(client, model)
                 misses = []
                 for c in rep.cases:
@@ -28106,12 +28110,13 @@ def admin_qa_spot_check():
             }, 200
 
     def _build_client():
-        api_key = os.environ.get('ANTHROPIC_API_KEY')
-        if not api_key:
+        import llm_client as _llmk
+        if not _llmk.active_vendor_key_present():
             return None  # deterministic checks still run; AI review skipped
         try:
-            import anthropic as _anthropic
-            return _anthropic.Anthropic(api_key=api_key, timeout=60.0)
+            import llm_client as _llm
+            return _llm.make_client(
+                timeout=_llm.client_timeout(60.0))
         except Exception as e:
             print(f"[admin/qa] anthropic client init failed: {e}")
             return None
@@ -35078,11 +35083,10 @@ def admin_grade_rescue_sweep():
     _client, _model = None, None
     try:
         import yaml as _yaml
-        import anthropic as _anthropic
+        import llm_client as _llm
         _model = (_yaml.safe_load(open("config.yaml"))
                   .get("claude", {}).get("model")) or "claude-sonnet-4-6"
-        _client = _anthropic.Anthropic(
-            api_key=os.environ.get("ANTHROPIC_API_KEY"), timeout=60.0)
+        _client = _llm.make_client(timeout=_llm.client_timeout(60.0))
     except Exception as _ce:                # noqa: BLE001
         print(f"[grade-regrade] judge client unavailable (fail-open): {_ce}")
 
@@ -36128,11 +36132,12 @@ def admin_camp_detection():
                 # Optional AI confirm (cheap). Build only if a key is present;
                 # fail-open is the detection contract.
                 llm_call = None
-                api_key = os.environ.get('ANTHROPIC_API_KEY')
-                if api_key:
+                import llm_client as _llmk
+                if _llmk.active_vendor_key_present():
                     try:
-                        import anthropic as _anthropic
-                        client = _anthropic.Anthropic(api_key=api_key, timeout=30.0)
+                        import llm_client as _llm
+                        client = _llm.make_client(
+                            timeout=_llm.client_timeout(30.0))
                         llm_call = camp_detection.build_default_llm_confirm(client)
                     except Exception as _e:
                         print(f"[admin/camp-detection] AI confirm init failed: {_e}")
@@ -41584,9 +41589,9 @@ def _lup_backfill_classify_batch(rows):
     import json as _json
     import os as _os
 
-    api_key = _os.environ.get('ANTHROPIC_API_KEY')
-    if not api_key:
-        raise RuntimeError('ANTHROPIC_API_KEY not set')
+    import llm_client as _llmk
+    if not _llmk.active_vendor_key_present():
+        raise RuntimeError('no API key for the active model vendor')
 
     # Build the per-row input lines.
     item_lines = []
@@ -41627,7 +41632,7 @@ def _lup_backfill_classify_batch(rows):
     )
 
     # Retry on 429 with exponential backoff.
-    client = _anthropic.Anthropic(api_key=api_key)
+    client = _llm.make_client(timeout=_llm.client_timeout(120.0))
     last_err = None
     for attempt in range(4):
         try:
@@ -42109,9 +42114,9 @@ def _todo_actionable_classify_batch(rows):
     from todo_promotion import parent_actionable_rubric as _rubric_fn
     _rubric = _rubric_fn()
 
-    api_key = _os.environ.get('ANTHROPIC_API_KEY')
-    if not api_key:
-        raise RuntimeError('ANTHROPIC_API_KEY not set')
+    import llm_client as _llmk
+    if not _llmk.active_vendor_key_present():
+        raise RuntimeError('no API key for the active model vendor')
 
     item_lines = []
     for idx, r in enumerate(rows, start=1):
@@ -42129,7 +42134,7 @@ def _todo_actionable_classify_batch(rows):
         "in the same order as the input. No prose. Example for 3 items: [1,0,1]"
     )
 
-    client = _anthropic.Anthropic(api_key=api_key)
+    client = _llm.make_client(timeout=_llm.client_timeout(120.0))
     last_err = None
     for attempt in range(4):
         try:
@@ -42401,7 +42406,8 @@ def admin_qc_status():
             'qc_enabled': qc_enabled(),
             'model': QC_MODEL,
             'allowlist': sorted(QC_ALLOWLIST),
-            'has_api_key': bool(os.environ.get('ANTHROPIC_API_KEY')),
+            'has_api_key': __import__('llm_client')
+                           .active_vendor_key_present(),
         }
         email = (request.args.get('user') or '').strip().lower()
         if email:
@@ -42803,11 +42809,11 @@ def admin_ledger_lookback():
 
             llm = None
             if execute:
-                import anthropic as _an
+                import llm_client as _llm
                 _model = (os.environ.get('LEDGER_CLASSIFY_MODEL', '')
                           or '').strip() or 'claude-haiku-4-5-20251001'
-                _client = _an.Anthropic(
-                    api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=60.0)
+                _client = _llm.make_client(
+                    timeout=_llm.client_timeout(60.0))
 
                 def llm(prompt_text):
                     resp = _client.messages.create(
@@ -46952,10 +46958,10 @@ def admin_first_digest_review_bench():
     }
 
     try:
-        from anthropic import Anthropic
+        import llm_client as _llm
         import digest_spotcheck
-        client = Anthropic(api_key=os.environ.get('ANTHROPIC_API_KEY'),
-                           timeout=60.0, max_retries=0)
+        client = _llm.make_client(timeout=_llm.client_timeout(60.0),
+                                  max_retries=0)
         review_kwargs = {'parsed_data': parsed_data, 'user': email}
         if model_arg:
             review_kwargs['model'] = model_arg

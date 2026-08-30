@@ -4863,7 +4863,11 @@ class ClaudeParser:
         # anthropic.Anthropic(timeout=120.0), byte-identical. ON = the same
         # Grok the 2.0 writer already uses, model names remapped by
         # llm_client.resolve_model.
-        self.client = llm_client.make_client(timeout=120.0)
+        # Timeout follows the ACTIVE vendor, not the one this number was
+        # tuned against (2026-08-30: Grok inherited Anthropic's 120s on the
+        # ~9,500-line inbox prompt and started timing out).
+        self.client = llm_client.make_client(
+            timeout=llm_client.client_timeout(120.0))
         self.model = model
         self.user_name = user_name
         self.priorities = priorities or []
@@ -5153,7 +5157,11 @@ class ClaudeParser:
                 # read) instead of just a stdout print + continue.
                 ids = [em.get('id', '') for em in batch]
                 self._dropped_email_ids.extend(ids)
-                print(f"  [parser] DROPPED_BATCH {batch_num}/{total_batches} "
+                # 'ERROR' in the text, because Render classifies a plain
+                # print as level=info: 8 dropped batches sat in the log all
+                # of 2026-08-30 and no error-level filter showed them.
+                print(f"  [parser] ERROR DROPPED_BATCH "
+                      f"{batch_num}/{total_batches} "
                       f"({len(batch)} emails) gmail_ids={ids} "
                       f"exc={type(e).__name__}: {e}")
                 # AI-outage observability (unconditional, 2026-08-14 incident):
@@ -7428,6 +7436,29 @@ Return ONLY the JSON object. No commentary."""
             mid = len(emails) // 2
             first, second = emails[:mid], emails[mid:]
             print(f"    [parser] BATCH_OVERFLOW max_tokens ({len(emails)} emails) "
+                  f"— splitting {len(first)}+{len(second)} and retrying")
+            left = self._parse_batch(first)
+            right = self._parse_batch(second)
+            return self._merge_split_results(left, right, len(first))
+        except Exception as _e:
+            # A TIMEOUT is not a dead end, it is an oversized ask (2026-08-30:
+            # 8 batches / 53 emails dropped in one day on a slower vendor).
+            # Halve it and retry, exactly as an over-length response already
+            # does -- a smaller prompt is a faster call. Re-raised if it is
+            # anything else, so the caller's DROPPED_BATCH path is unchanged
+            # for real errors.
+            if not llm_client.is_timeout_error(_e):
+                raise
+            if len(emails) <= 1:
+                print(f"    [parser] BATCH_TIMEOUT on a single email "
+                      f"— one retry before giving up")
+                try:
+                    return self._parse_batch_single(emails)
+                except Exception:
+                    raise
+            mid = len(emails) // 2
+            first, second = emails[:mid], emails[mid:]
+            print(f"    [parser] BATCH_TIMEOUT ({len(emails)} emails) "
                   f"— splitting {len(first)}+{len(second)} and retrying")
             left = self._parse_batch(first)
             right = self._parse_batch(second)
