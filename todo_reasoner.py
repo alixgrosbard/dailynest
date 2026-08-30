@@ -15,6 +15,7 @@ import os
 import json
 import re
 from typing import List, Dict, Optional
+import llm_client
 
 # Reasoning task → the stronger Sonnet. Read at call time; cheap (~one call per
 # preview, a few dozen short lines).
@@ -61,7 +62,7 @@ def reason_about_todos(actions: List[Dict], model: str = _MODEL) -> Optional[Lis
             model=model, max_tokens=3000, temperature=0,
             messages=[{"role": "user", "content": prompt}],
         )
-        text = ''.join(getattr(b, 'text', '') for b in resp.content)
+        text = llm_client.response_text(resp)
         m = re.search(r'\{.*\}', text, re.DOTALL)
         if not m:
             return None

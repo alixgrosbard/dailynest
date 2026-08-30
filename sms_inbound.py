@@ -1277,9 +1277,8 @@ def _correction_model() -> str:
 
 def _correction_client():
     try:
-        import anthropic
-        return anthropic.Anthropic(
-            api_key=os.environ.get('ANTHROPIC_API_KEY'), timeout=30.0)
+        return llm_client.make_client(
+            timeout=llm_client.client_timeout(30.0))
     except Exception as e:                                # noqa: BLE001
         print(f"[sms-correction] client unavailable (skip): "
               f"{type(e).__name__}")

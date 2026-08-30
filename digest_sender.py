@@ -20892,8 +20892,8 @@ class DigestSender:
         try:
             if (self._cached_user_email or '') not in _COHERENCE_REVIEW_EMAILS:
                 return ''
-            api_key = os.environ.get('ANTHROPIC_API_KEY')
-            if not api_key:
+            import llm_client as _llmk
+            if not _llmk.active_vendor_key_present():
                 return ''
             now = self._v2_now_local()
             sc, actions, this_week, coming_up = getattr(
@@ -20934,8 +20934,9 @@ class DigestSender:
                 'Return ONLY JSON: {"issues":[{"severity":"warn|info",'
                 '"where":"subject|today|item|other","what":"...","suggestion":"..."}]}'
             )
-            from anthropic import Anthropic
-            client = Anthropic(api_key=api_key)
+            import llm_client as _llm
+            client = _llm.make_client(
+                timeout=_llm.client_timeout(120.0))
             resp = client.messages.create(
                 model='claude-haiku-4-5-20251001',  # cheap verifier model
                 max_tokens=400,
@@ -20948,7 +20949,7 @@ class DigestSender:
                             user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            raw = ''.join(getattr(b, 'text', '') or '' for b in (resp.content or []))
+            raw = _llm.response_text(resp)
             import json as _json
             import re as _re_co
             m = _re_co.search(r'\{.*\}', raw, _re_co.S)
@@ -22858,9 +22859,10 @@ class DigestSender:
             self._saturday_closing_cache = FALLBACKS[idx]
             return self._saturday_closing_cache
 
-        api_key = (None if getattr(self, '_strict_shadow_render', False)
-                   else os.environ.get('ANTHROPIC_API_KEY'))
-        if not api_key:
+        import llm_client as _llmk
+        _have_model = (False if getattr(self, '_strict_shadow_render', False)
+                       else _llmk.active_vendor_key_present())
+        if not _have_model:
             import hashlib as _hashlib
             seed = f"{self.user_id or 'anon'}:{self._v2_now_local().strftime('%Y-%m-%d')}"  # user-tz anchor (defect 1)
             idx = int(_hashlib.sha256(seed.encode('utf-8')).hexdigest(), 16) % len(FALLBACKS)
@@ -22871,8 +22873,9 @@ class DigestSender:
         # output, low temperature for tone consistency. Anthropic
         # SDK already a dependency of the project (claude_parser.py).
         try:
-            from anthropic import Anthropic
-            client = Anthropic(api_key=api_key)
+            import llm_client as _llm
+            client = _llm.make_client(
+                timeout=_llm.client_timeout(120.0))
             joined_narratives = "\n\n".join(narratives[:6])  # cap on prompt size
             prompt = (
                 "You are writing the closing paragraph of a calm, weekly "

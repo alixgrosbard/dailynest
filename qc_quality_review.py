@@ -46,6 +46,7 @@ import json
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+import llm_client
 
 # Sonnet: the editor is a bounded copy-edit over an already-reasoned digest, not
 # a from-scratch synthesis, and it runs on the send path — Sonnet is fast enough
@@ -891,19 +892,21 @@ def ai_editor_review(now, timezone: str, kids: List[Dict], sections: Dict,
     so a slow/hung editor call can never block the interval scheduler, and the
     timeout + this try/except make it strictly fail-open: a timeout returns
     ([], {}) and the deterministic digest ships unchanged."""
-    if not os.environ.get('ANTHROPIC_API_KEY'):
+    # Ask about the vendor that is ACTUALLY active. Gating on the Anthropic
+    # key reports 'no AI' when only XAI_API_KEY is set (2026-08-30).
+    if not llm_client.active_vendor_key_present():
         return [], {}
     try:
-        import anthropic
         now_str = now.strftime('%A %Y-%m-%d %H:%M') if hasattr(now, 'strftime') else str(now)
         prompt = build_prompt(now_str, timezone, kids, sections, surfaces,
                               dismissed_titles or [])
-        client = anthropic.Anthropic(timeout=60)   # bounded; daemon thread
+        client = llm_client.make_client(
+            timeout=llm_client.client_timeout(60))   # bounded; daemon thread
         resp = client.messages.create(
             model=EDITOR_MODEL, max_tokens=2048, temperature=0,
             messages=[{'role': 'user', 'content': prompt}],
         )
-        text = ''.join(getattr(b, 'text', '') for b in resp.content)
+        text = llm_client.response_text(resp)
         rows, surface_verdicts = parse_editor_response(text)
         print(f"[editor] {len(rows)} row decisions, "
               f"{len(surface_verdicts)} surface verdicts for {timezone} digest "

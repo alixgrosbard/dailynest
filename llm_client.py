@@ -111,6 +111,49 @@ class _RemapClient:
         return getattr(self._inner, name)
 
 
+# A vendor swap changes how long a call takes, and every timeout in this
+# codebase was tuned against Anthropic. On 2026-08-30 the parser moved onto
+# Grok keeping its 120s ceiling and started timing out on the big inbox
+# prompt: 8 batches and 53 emails dropped in one day, logged at level INFO
+# so nothing surfaced it. A slower vendor needs a longer rope.
+DEFAULT_XAI_TIMEOUT = 300.0
+
+
+def client_timeout(default=120.0):
+    """The timeout to use for the vendor that is actually active.
+
+    Anthropic (switch off) keeps whatever the caller tuned. Grok gets
+    XAI_TIMEOUT_SECONDS, default 300s. Read at call time; a junk value
+    falls back to the default rather than raising into a model call.
+    """
+    if not oneshot_xai_enabled():
+        return default
+    raw = (os.environ.get('XAI_TIMEOUT_SECONDS') or '').strip()
+    if raw:
+        try:
+            v = float(raw)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return max(float(default or 0), DEFAULT_XAI_TIMEOUT)
+
+
+def is_timeout_error(exc) -> bool:
+    """Is this the SDK's request-timeout, whichever vendor raised it?
+
+    Matched by class NAME plus the message, not by importing
+    anthropic.APITimeoutError, so the OpenAI checker path and any future
+    vendor answer the same question through one predicate.
+    """
+    if exc is None:
+        return False
+    name = type(exc).__name__.lower()
+    if 'timeout' in name:
+        return True
+    return 'timed out' in str(exc).lower()
+
+
 def make_client(timeout=120.0, api_key=None, **kwargs):
     """Return an Anthropic-shaped client. OFF = stock Anthropic().
 

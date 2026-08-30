@@ -625,8 +625,10 @@ def main(argv=None) -> int:
     ap.add_argument('--model', default='claude-sonnet-4-6')
     args = ap.parse_args(argv)
     mode = 'record' if args.record else 'replay'
-    if mode == 'record' and not os.environ.get('ANTHROPIC_API_KEY'):
-        print('ERROR: --record needs ANTHROPIC_API_KEY set.', file=sys.stderr)
+    import llm_client
+    if mode == 'record' and not llm_client.active_vendor_key_present():
+        print('ERROR: --record needs a key for the active model vendor.',
+              file=sys.stderr)
         return 2
     try:
         out = run(mode, model=args.model)

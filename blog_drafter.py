@@ -121,7 +121,7 @@ def draft_blog_post(post: Dict, notion: Optional[NotionClient] = None) -> Dict:
 
     prompt = _build_prompt(title, blog_guidance, voice_rules, strategy)
 
-    client = anthropic.Anthropic(timeout=300.0)
+    client = llm_client.make_client(timeout=llm_client.client_timeout(300.0))
     response = client.messages.create(
         model=BLOG_DRAFTING_MODEL,
         max_tokens=4000,

@@ -87,9 +87,9 @@ def discover_kids_from_emails(emails: List[Dict],
     if not emails:
         return []
 
-    api_key = os.environ.get('ANTHROPIC_API_KEY', '')
-    if not api_key:
-        print("[KidDiscovery] ANTHROPIC_API_KEY missing; skipping discovery")
+    if not llm_client.active_vendor_key_present():
+        print("[KidDiscovery] no API key for the active model vendor; "
+              "skipping discovery")
         return []
 
     # PRE-FILTER: drop emails that are clearly parent-to-parent threads,
@@ -160,7 +160,7 @@ If you find no candidates, return {{"discovered": []}}.
 Return ONLY the JSON object, no other text."""
 
     try:
-        client = anthropic.Anthropic(timeout=30.0)
+        client = llm_client.make_client(timeout=llm_client.client_timeout(30.0))
         response = client.messages.create(
             model=DISCOVERY_MODEL,
             max_tokens=2048,

@@ -52,6 +52,7 @@ import os
 import tempfile
 import uuid
 from datetime import datetime, timezone
+import llm_client
 
 # Discrepancy classes the AI grader emits. WRONG_DATE is the cardinal sin.
 # DEMOTED_TO_TRAY (Amendment A2): an item that IS in the ideal set but was
@@ -495,7 +496,7 @@ def _default_grade_batch(entries, model, client=None, temperature=_UNSET,
     """
     import anthropic
     if client is None:
-        client = anthropic.Anthropic(timeout=120.0)
+        client = llm_client.make_client(timeout=llm_client.client_timeout(120.0))
     if temperature is _UNSET:
         temperature = DEFAULT_GRADER_TEMPERATURE
 
@@ -545,7 +546,7 @@ def _default_grade_batch(entries, model, client=None, temperature=_UNSET,
         _log_claude(response, caller='september_sim_grader', model=model)
     except Exception:
         pass
-    text = response.content[0].text.strip()
+    text = llm_client.response_text(response).strip()
     if text.startswith('```'):
         parts = text.split('\n')
         end_idx = -1
