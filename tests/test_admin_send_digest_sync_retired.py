@@ -184,6 +184,24 @@ def test_failed_sync_send_releases_duplicate_claim(client, monkeypatch):
     assert retry.status_code == 200
 
 
+def test_stale_admin_worker_cannot_release_new_workers_claim():
+    import uuid
+    from database import Database
+    db = Database()
+    key = f'admin-send-active:{uuid.uuid4().hex}'
+    assert db.claim_code_test_send_ttl(key, 'worker-one', ttl_seconds=600)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE code_test_sends "
+            "SET done_at = datetime('now', '-601 seconds') "
+            "WHERE send_key = ?", (key,))
+    assert db.claim_code_test_send_ttl(key, 'worker-two', ttl_seconds=600)
+
+    assert db.release_code_test_send_if_owner(key, 'worker-one') is False
+    assert db.has_code_test_send(key) is True
+    assert db.release_code_test_send_if_owner(key, 'worker-two') is True
+
+
 def test_the_admin_key_still_gates_first(client, monkeypatch):
     """A wrong key must not learn anything from the new refusal, including
     that the parameter changed."""

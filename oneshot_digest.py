@@ -7825,7 +7825,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 return {'error': str(e)}
             try:
                 import conflict_heads_up as _ch
-                if not one_brain and _ch.enabled_for(user_email):
+                if resp is not None and _ch.enabled_for(user_email):
                     parsed['conflicts'] = _ch.normalize_conflicts(
                         data.get('conflicts'))
                     missed = []

@@ -19325,6 +19325,19 @@ class Database:
                 (send_key,))
             return cur.rowcount > 0
 
+    def release_code_test_send_if_owner(self, send_key: str,
+                                        owner: str) -> bool:
+        """Release an expiring claim only when this worker still owns it."""
+        if not send_key or not owner:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM code_test_sends "
+                "WHERE send_key = ? AND email = ?",
+                (send_key, owner))
+            return cur.rowcount > 0
+
     # ---- radar_run_snapshots ----
 
     RADAR_SNAPSHOTS_KEEP_PER_USER = 30

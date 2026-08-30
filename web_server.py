@@ -39613,12 +39613,14 @@ def admin_send_digest(email):
 
     user_id = user['id']
     send_claim_key = None
+    send_claim_owner = None
 
     def _release_send_claim():
         if not send_claim_key:
             return
         try:
-            db.release_code_test_send(send_claim_key)
+            db.release_code_test_send_if_owner(
+                send_claim_key, send_claim_owner)
         except Exception as release_err:
             print(f'[admin-send] duplicate claim release skipped: '
                   f'{release_err}')
@@ -39629,9 +39631,10 @@ def admin_send_digest(email):
     if str(request.args.get('repeat') or '').strip().lower() not in (
             '1', 'true', 'yes', 'on'):
         send_claim_key = f'admin-send-active:{user_id}'
+        send_claim_owner = f'{email}:{uuid.uuid4().hex}'
         try:
             claimed = db.claim_code_test_send_ttl(
-                send_claim_key, email, ttl_seconds=600)
+                send_claim_key, send_claim_owner, ttl_seconds=600)
         except Exception as claim_err:
             print(f'[admin-send] duplicate claim failed closed: {claim_err}')
             return {'status': 'not_started',
