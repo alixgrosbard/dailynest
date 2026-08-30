@@ -115,7 +115,10 @@ def ocr_image(image_bytes: bytes, content_type: str,
     model = _model()
     try:
         # VENDOR FAILOVER (2026-08-30). Was a direct anthropic.Anthropic()
-        # — the picture-to-words path missed when the org went dark.
+        # — the picture-to-words path missed when the org went dark. The
+        # same-day failover moved the scanner and the parser and skipped
+        # this one, so every texted photo failed silently and a photo with
+        # a caption fell through to the caption alone.
         client = client or llm_client.make_client(timeout=120.0)
         response = client.messages.create(
             model=model,
@@ -131,7 +134,11 @@ def ocr_image(image_bytes: bytes, content_type: str,
             }],
         )
     except Exception as e:                            # noqa: BLE001
-        print(f"[sms-media] OCR call failed (returning None): {type(e).__name__}")
+        # The MESSAGE, not just the class. `AuthenticationError` alone reads
+        # like a transient blip; "organization has been disabled" is the
+        # sentence that would have named this outage on day one.
+        print(f"[sms-media] OCR call failed (returning None): "
+              f"{type(e).__name__}: {e}")
         return None
 
     try:

@@ -5906,6 +5906,10 @@ class ClaudeParser:
         #    B-32: keep in-progress multi-day ranges (end_date still future).
         #    Replay-aware: _pipeline_today honors as_of_date (sim/audit).
         today = self._pipeline_today()
+        _before_past_filter = sum(
+            len(all_results.get(k) or [])
+            for k in ('events', 'schedule_changes', 'action_items',
+                      'items_to_bring'))
         all_results['events'] = self._keep_current_or_future(
             all_results['events'], today
         )
@@ -5918,6 +5922,19 @@ class ClaudeParser:
         all_results['items_to_bring'] = self._filter_past_deadlines(
             all_results['items_to_bring'], 'date_needed'
         )
+        # How many items this filter removed, recorded on the INSTANCE rather
+        # than in all_results so the returned payload's shape never changes
+        # (every downstream consumer iterates these four keys). Read by the
+        # SMS path: "we found your date, it has already passed" and "we found
+        # no date at all" are different facts, and reporting the second when
+        # the first is true is how a texted flyer whose date had passed came
+        # back "I couldn't find a date or to-do in that one" (2026-08-30).
+        self._last_past_dropped = max(
+            0,
+            _before_past_filter - sum(
+                len(all_results.get(k) or [])
+                for k in ('events', 'schedule_changes', 'action_items',
+                          'items_to_bring')))
 
         # 6. Recompute urgency from deadline distance (overrides email-tone urgency)
         try:
