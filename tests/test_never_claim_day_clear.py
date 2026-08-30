@@ -23,6 +23,8 @@ from digest_sender import (
     DigestSender,
     never_claim_day_clear_enabled,
     _is_clear_claim_text,
+    _subject_is_canned_clear_claim,
+    _strip_clear_claim_sentences,
     STATIC_DIGEST_HEADLINE_TEXT,
     DIGEST_STATE_TODAY_EMPTY_NO_TOMORROW,
 )
@@ -227,3 +229,46 @@ def test_clear_claim_detector():
     assert _is_clear_claim_text("Your Saturday briefing") is False
     assert _is_clear_claim_text('We read 34 school emails since yesterday.') is False
     assert _is_clear_claim_text('DailyNest found 0 things for you today.') is True
+
+
+def test_canned_subject_not_a_named_row():
+    """Bugbot: Quiet Day / All Clear as a real event keep their subject."""
+    assert _subject_is_canned_clear_claim("Your day's clear") is True
+    assert _subject_is_canned_clear_claim("Your day's clear · Aug 29") is True
+    assert _subject_is_canned_clear_claim('DailyNest: Quiet day.') is True
+    assert _subject_is_canned_clear_claim('DailyNest | Aug 29 | All quiet') is True
+    assert _subject_is_canned_clear_claim('Quiet Day at ECFS') is False
+    assert _subject_is_canned_clear_claim('Quiet Day · Aug 30') is False
+    assert _subject_is_canned_clear_claim('All Clear from the nurse') is False
+    assert _subject_is_canned_clear_claim('Today: Quiet Day + 3 more') is False
+
+
+def test_radar_intro_keeps_the_useful_half():
+    """Bugbot: Quiet morning + this-week rows must not lose the radar line."""
+    kept = _strip_clear_claim_sentences(
+        "Quiet morning. Here's what's still on the radar this week.")
+    assert kept == "Here's what's still on the radar this week."
+    assert _strip_clear_claim_sentences(
+        "All clear. Nothing new, nothing on the calendar.") == ''
+
+
+def test_named_quiet_day_subject_survives_seatbelt(monkeypatch):
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    s = _sender()
+    assert s._neutralize_clear_claim_subject('Quiet Day at ECFS') == (
+        'Quiet Day at ECFS')
+    assert s._neutralize_clear_claim_subject("Your day's clear") != (
+        "Your day's clear")
+
+
+def test_this_week_narrative_keeps_radar_line(monkeypatch):
+    """1.0 radar intro: drop 'Quiet morning', keep the this-week sentence."""
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    s = _sender(oneshot=False)
+    html = s._v2_narrative_html(
+        {'summary': ''}, [], [],
+        [{'title': 'Picture Day', 'date': LATER, 'child': 'Jack'}],
+        [],
+    )
+    assert 'still on the radar this week' in html.lower()
+    assert 'quiet morning' not in html.lower()

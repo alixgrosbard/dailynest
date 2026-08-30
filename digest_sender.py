@@ -2100,6 +2100,8 @@ _CLEAR_CLAIM_RE = re.compile(
     r"quiet\s+one|"
     r"nothing\s+needs\s+you|"
     r"nothing\s+on\s+the\s+radar|"
+    r"nothing\s+on\s+the\s+calendar|"
+    r"nothing\s+new|"
     r"enjoy\s+the\s+quiet|"
     r"enjoy\s+the\s+downtime|"
     r"found\s+0\s+things|"
@@ -2107,10 +2109,45 @@ _CLEAR_CLAIM_RE = re.compile(
     r")"
 )
 
+# Inbox subjects that ARE our calm template. A real row titled
+# "Quiet Day" or "All Clear" is not this — do not rewrite those.
+_CANNED_CLEAR_SUBJECT_RE = re.compile(
+    r"(?ix)^\s*"
+    r"(?:"
+    r"(?:dailynest\s*[|:]\s*)?"
+    r"(?:your\s+day'?s\s+clear|today'?s\s+clear|tomorrow'?s\s+clear|"
+    r"all\s+quiet|all\s+clear)"
+    r"|"
+    r"dailynest:\s*quiet\s+day\.?"
+    r"|"
+    r"dailynest\s*\|[^\n]*\|\s*all\s+quiet"
+    r")"
+    r"(?:\s*[·|].*)?"
+    r"\s*$"
+)
+
 
 def _is_clear_claim_text(text: str) -> bool:
     """True when `text` tells her the day is clear / all quiet / nothing to do."""
     return bool(text) and bool(_CLEAR_CLAIM_RE.search(text))
+
+
+def _subject_is_canned_clear_claim(subject: str) -> bool:
+    """True when the inbox line is our calm template, not a named row."""
+    return bool(subject) and bool(_CANNED_CLEAR_SUBJECT_RE.match(subject))
+
+
+def _strip_clear_claim_sentences(text: str) -> str:
+    """Drop only the sentences that assert calm. Keep the rest.
+
+    'Quiet morning. Here's what's still on the radar this week.'
+    stays a radar intro. A whole canned empty-day paragraph becomes ''.
+    """
+    if not text:
+        return text or ''
+    parts = re.split(r'(?<=[.!?])\s+', text.strip())
+    kept = [p for p in parts if p and not _is_clear_claim_text(p)]
+    return ' '.join(kept).strip()
 
 
 def _lede_or_summary_claims_quiet(first: str, full: str) -> bool:
@@ -6082,9 +6119,8 @@ class DigestSender:
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
         try:
-            if never_claim_day_clear_enabled() and _is_clear_claim_text(
-                    _text_intro):
-                _text_intro = ''
+            if never_claim_day_clear_enabled() and _text_intro:
+                _text_intro = _strip_clear_claim_sentences(_text_intro)
         except Exception:
             pass
         # TRUTH-LIST MODE (TRUTH_LIST_TEXT_ENABLED, rec 2 of the U-Haul
@@ -6115,10 +6151,9 @@ class DigestSender:
                            if (_quiet_summary_coherence_enabled()
                                and not never_claim_day_clear_enabled())
                            else 'No updates today.')
-        if never_claim_day_clear_enabled() and _is_clear_claim_text(
-                _text_intro):
-            _text_intro = ''
-        elif _truth_mode and (_text_intro or '').startswith(
+        if never_claim_day_clear_enabled() and _text_intro:
+            _text_intro = _strip_clear_claim_sentences(_text_intro)
+        if _truth_mode and (_text_intro or '').startswith(
                 "Today's digest includes:"):
             # The deterministic fallback summary counts RAW parsed lists
             # (claude_parser._generate_simple_summary), which is exactly the
@@ -7434,7 +7469,7 @@ class DigestSender:
         """NEVER_CLAIM_DAY_CLEAR seatbelt. OFF = the incoming subject."""
         if not never_claim_day_clear_enabled():
             return subject
-        if not _is_clear_claim_text(subject):
+        if not _subject_is_canned_clear_claim(subject):
             return subject
         try:
             from subject_voice import neutral_briefing_subject
@@ -7465,7 +7500,7 @@ class DigestSender:
                 print('[subject-voice] dropped banned all-clear headline')
                 subject = None
             if (subject and never_claim_day_clear_enabled()
-                    and _is_clear_claim_text(subject)):
+                    and _subject_is_canned_clear_claim(subject)):
                 print('[subject-voice] dropped banned clear-day headline')
                 subject = None
             if subject:
@@ -21822,8 +21857,10 @@ class DigestSender:
         # rules (2026-06-10: "Today is a big one -- ..."). Sanitize at the
         # render chokepoint so no dash variant ever reaches a customer.
         text = _soften_dashes(text)
-        if never_claim_day_clear_enabled() and _is_clear_claim_text(text):
-            return ''
+        if never_claim_day_clear_enabled():
+            text = _strip_clear_claim_sentences(text)
+            if not text:
+                return ''
         # NEW VARIANT (brief item 4): the narrative paragraph goes Nunito
         # 15px/500 — Fraunces survives only in the hero + footer sign-off.
         if self._is_new_variant():
@@ -26359,9 +26396,8 @@ class DigestSender:
             except Exception as _ql_e:
                 print(f"[quiet-lede] preheader veto skipped (non-fatal): {_ql_e}")
             try:
-                if never_claim_day_clear_enabled() and _is_clear_claim_text(
-                        _ph_summary):
-                    _ph_summary = ''
+                if never_claim_day_clear_enabled() and _ph_summary:
+                    _ph_summary = _strip_clear_claim_sentences(_ph_summary)
             except Exception:
                 pass
             # Courtney 2026-08-25: summary said "this morning" while Today
