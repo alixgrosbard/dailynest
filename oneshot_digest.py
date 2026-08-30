@@ -2387,7 +2387,11 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     what the model is asked to read. Raises like the inner call when
     the lean retry also fails, so fail-closed is unchanged past this
     one extra attempt."""
-    source = emails or []
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
+    source = _writer_source_emails(
+        emails or [], (user or {}).get('email') or '', one_brain)
     prompt = build_oneshot_prompt(
         user, children, source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
@@ -2417,9 +2421,6 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             client, model, prompt, resp, user_id, f'{caller}.lean')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    if one_brain is None:
-        one_brain = one_brain_two_layer_enabled_for(
-            (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, source, children)
@@ -2431,7 +2432,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
 
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
-                         before_days=None):
+                         before_days=None, exclude_email=None):
     """Fetch the raw email window the way the pipeline does (token_manager
     credentials -> GmailClient), but WITHOUT the scanner's classification —
     the whole point is that the one Claude call decides what matters.
@@ -2467,6 +2468,52 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
     if extra_query:
         query += ' ' + extra_query.strip()
 
+    def _email_from_id(mid):
+        details = gmail._get_email_details(mid)
+        if not details:
+            return None
+        sender = (details.get('sender') or '').lower()
+        if 'dailynest' in sender:
+            return None
+        return {
+            'gmail_id': mid,
+            'sender': details.get('sender', ''),
+            'subject': details.get('subject', ''),
+            'date': details.get('date', ''),
+            'body': details.get('body', ''),
+            'raw_html': details.get('raw_html', ''),
+        }
+
+    # The one-brain path must fill its cap with primary evidence, not let a
+    # run of machine summaries consume all 120 slots before they are removed.
+    # The flag-off path below is intentionally unchanged.
+    if exclude_email is not None:
+        emails = []
+        excluded = 0
+        page_token = None
+        while len(emails) < cap:
+            resp = gmail.service.users().messages().list(
+                userId='me', q=query, maxResults=200,
+                pageToken=page_token,
+            ).execute()
+            for message in (resp.get('messages') or []):
+                email = _email_from_id(message['id'])
+                if not email:
+                    continue
+                if exclude_email(email):
+                    excluded += 1
+                    continue
+                emails.append(email)
+                if len(emails) >= cap:
+                    break
+            page_token = resp.get('nextPageToken')
+            if not page_token:
+                break
+        if excluded:
+            print(f'[one-brain] excluded {excluded} machine roundup '
+                  f'email(s) while filling the writer window')
+        return emails
+
     ids = []
     page_token = None
     while len(ids) < cap:
@@ -2480,23 +2527,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
             break
     ids = ids[:cap]  # newest-first; keep the most recent slice
 
-    emails = []
-    for mid in ids:
-        details = gmail._get_email_details(mid)
-        if not details:
-            continue
-        sender = (details.get('sender') or '').lower()
-        if 'dailynest' in sender:
-            continue
-        emails.append({
-            'gmail_id': mid,
-            'sender': details.get('sender', ''),
-            'subject': details.get('subject', ''),
-            'date': details.get('date', ''),
-            'body': details.get('body', ''),
-            'raw_html': details.get('raw_html', ''),
-        })
-    return emails
+    return [email for email in (_email_from_id(mid) for mid in ids) if email]
 
 
 # --------------------------------------------------------------------------
@@ -2522,8 +2553,16 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         one_brain = one_brain_two_layer_enabled_for(user.get('email'))
 
         if emails is None:
-            emails = _fetch_window_emails(user_id, days)
+            if one_brain:
+                emails = _fetch_window_emails(
+                    user_id, days,
+                    exclude_email=lambda email: _is_roundup_email(
+                        email, user.get('email') or ''))
+            else:
+                emails = _fetch_window_emails(user_id, days)
             emails = _augment_gathered_emails(emails, children=children)
+        emails = _writer_source_emails(
+            emails, user.get('email') or '', one_brain)
         if len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -5080,13 +5119,34 @@ except Exception:
     _roundup_predicate = None
 
 
-def _is_roundup_email(email):
+def _is_roundup_email(email, self_email=''):
     try:
         if _roundup_predicate is None:
             return False
-        return bool(_roundup_predicate(email))
+        return bool(_roundup_predicate(email, self_email))
     except Exception:
         return False
+
+
+def _writer_source_emails(emails, self_email, one_brain):
+    """Return the evidence the one editorial brain may read.
+
+    A third-party AI summary is not family evidence.  It may omit the real
+    message, blend several messages, or invent a relationship between them.
+    The existing shared roundup predicate proves only that source type; it
+    does not judge kid relevance.  Flag-off callers receive the original
+    object unchanged.
+    """
+    if not one_brain:
+        return emails
+    source = list(emails or [])
+    kept = [email for email in source
+            if not _is_roundup_email(email, self_email)]
+    removed = len(source) - len(kept)
+    if removed:
+        print(f'[one-brain] excluded {removed} machine roundup '
+              f'email(s) before the writer')
+    return kept
 
 
 def _evidence_excerpt(body, title):
@@ -7528,10 +7588,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     emails = gather_may1_emails(user_id, as_of=today_iso)
                     gathered_via_may1 = True
             else:
-                emails = _fetch_window_emails(user_id, days)
+                if one_brain:
+                    emails = _fetch_window_emails(
+                        user_id, days,
+                        exclude_email=lambda email: _is_roundup_email(
+                            email, user_email))
+                else:
+                    emails = _fetch_window_emails(user_id, days)
             emails = _augment_gathered_emails(emails, children=children)
         elif may1_first:
             gathered_via_may1 = True
+        emails = _writer_source_emails(emails, user_email, one_brain)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -8887,6 +8954,10 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if one_brain is None:
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
+    emails = _writer_source_emails(
+        emails, (user or {}).get('email') or '', one_brain)
+    if not emails:
+        return None
     chunks = []
     n = max(1, int(DEEP_SCAN_CHUNK))
     for i in range(0, len(emails), n):
@@ -8957,19 +9028,22 @@ def maybe_school_item_lookback(
             return []
 
     def _fold(current, extra, until):
-        if not extra or client is None or user is None:
-            return current, extra
+        writer_extra = _writer_source_emails(
+            extra, (user or {}).get('email') or '', bool(one_brain))
+        if not writer_extra or client is None or user is None:
+            return current, writer_extra
         extra_parsed = _brief_gathered(
-            user, children, extra, today_iso, client, model, user_id,
+            user, children, writer_extra, today_iso, client, model, user_id,
             remember_block=_LOOKBACK_REMEMBER,
             caller='oneshot_digest.school_%s' % until,
             one_brain=one_brain)
         current = _merge_school_lookback(
             current, extra_parsed, one_brain=bool(one_brain),
             children=children, today_iso=today_iso)
-        current['_email_count'] = int(current.get('_email_count') or 0) + len(extra)
+        current['_email_count'] = (int(current.get('_email_count') or 0)
+                                   + len(writer_extra))
         current['_school_lookback'] = until
-        return current, extra
+        return current, writer_extra
 
     extra = _extra(school_retry_emails, 'sept1')
     if extra:

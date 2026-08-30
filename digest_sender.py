@@ -5012,7 +5012,7 @@ class DigestSender:
             if must:
                 lead = sorted(must, key=lambda row: row[0])[0][1]
                 return 'DailyNest: ' + lead[:90]
-            return 'DailyNest: Worth knowing'
+            return 'DailyNest: Your daily briefing'
         if getattr(self, '_use_v2_layout', False):
             try:
                 return self._generate_subject_v2(parsed_data)
@@ -5717,31 +5717,69 @@ class DigestSender:
                  not in ('family', 'both', 'unknown', 'none', '?')]
         return ' & '.join(parts)
 
-    def _generate_text_one_brain(self, parsed_data: Dict) -> str:
-        """Plain-text twin of the pure two-layer HTML letter."""
-        today = self._v2_now_local().strftime('%A, %B %d, %Y')
-        buckets = {'must_know': [], 'worth_knowing': []}
+    def _one_brain_chronological_sections(self, parsed_data: Dict):
+        """Group every visible writer row by time, without interpreting it."""
+        today = self._v2_now_local().date()
+        tomorrow = today + timedelta(days=1)
+        grouped = {
+            'Earlier': [], 'Today': [], 'Tomorrow': [], 'Later': [],
+            'Date to confirm': [], 'To do': [],
+        }
+
+        def _clock_rank(item):
+            value = str(item.get('time') or '').strip()
+            for fmt in ('%I:%M %p', '%I %p', '%H:%M'):
+                try:
+                    parsed = datetime.strptime(value.upper(), fmt)
+                    return parsed.hour * 60 + parsed.minute
+                except (TypeError, ValueError):
+                    continue
+            return 24 * 60
+
+        dated = []
+        sequence = 0
         for kind, key in (('event', 'events'), ('action', 'action_items')):
             for item in parsed_data.get(key) or []:
                 if not self._one_brain_row_is_visible(item):
                     continue
-                layer = str(item.get('_editorial_layer') or '').strip().lower()
-                if layer not in buckets:
-                    layer = 'worth_knowing'
-                buckets[layer].append((kind, item))
+                value = str(item.get(
+                    'date' if kind == 'event' else 'deadline') or '').strip()
+                try:
+                    day = datetime.strptime(value[:10], '%Y-%m-%d').date()
+                except (TypeError, ValueError):
+                    day = None
+                if day is None:
+                    grouped['To do' if kind == 'action'
+                            else 'Date to confirm'].append((kind, item))
+                else:
+                    dated.append((day, _clock_rank(item), sequence, kind, item))
+                sequence += 1
 
-        def _sort_key(pair):
-            item = pair[1]
-            return str(item.get('deadline') or item.get('date') or '9999')
+        for day, _clock, _sequence, kind, item in sorted(dated):
+            if day < today:
+                heading = 'Earlier'
+            elif day == today:
+                heading = 'Today'
+            elif day == tomorrow:
+                heading = 'Tomorrow'
+            else:
+                heading = 'Later'
+            grouped[heading].append((kind, item))
 
-        lines = ['DAILYNEST', today, '',
-                 str(parsed_data.get('summary') or '').strip(), '']
-        for layer, heading in (('must_know', 'MUST KNOW'),
-                               ('worth_knowing', 'WORTH KNOWING')):
-            rows = sorted(buckets[layer], key=_sort_key)
-            if not rows:
-                continue
-            lines.append(heading)
+        return [(heading, grouped[heading]) for heading in (
+            'Earlier', 'Today', 'Tomorrow', 'Later',
+            'Date to confirm', 'To do') if grouped[heading]]
+
+    def _generate_text_one_brain(self, parsed_data: Dict) -> str:
+        """Plain-text twin of the complete chronological HTML letter."""
+        today = self._v2_now_local().strftime('%A, %B %d, %Y')
+        lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        for heading, rows in self._one_brain_chronological_sections(
+                parsed_data):
+            label = heading.upper()
+            if heading == 'To do':
+                label += f' · {len(rows)} OPEN'
+            lines.append(label)
             for kind, item in rows:
                 title = str(item.get(
                     'title' if kind == 'event' else 'task') or '').strip()
@@ -23961,7 +23999,7 @@ class DigestSender:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
     def _v2_one_brain_row(self, item: Dict, kind: str,
-                          dense: bool = False) -> str:
+                          todo: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
         title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
         date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
@@ -23970,14 +24008,23 @@ class DigestSender:
         location = str(item.get('location') or '').strip()
         description = str(item.get('description') or '').strip()
 
-        date_label = self._v2_format_date(date_value) if date_value else ''
-        meta = ' &middot; '.join(
-            _esc(v) for v in (date_label, time_value, child)
-            if v and v.lower() not in ('unknown', 'family'))
-        if child and child.lower() == 'family':
-            meta = (meta + ' &middot; ' if meta else '') + 'Family'
-        if location:
-            meta = (meta + ' &middot; ' if meta else '') + _esc(location)
+        try:
+            date_label = datetime.strptime(
+                date_value[:10], '%Y-%m-%d').strftime('%a, %b %-d')
+        except (TypeError, ValueError):
+            date_label = ''
+        pill = ''
+        if child and child.lower() not in ('unknown', 'none', '?'):
+            # Presentation only. The validated writer value is rendered as-is;
+            # the color helper never chooses a child.
+            names = [name.strip() for name in child.split(',') if name.strip()]
+            chips = []
+            for name in names:
+                colors = self._v2_kid_pill_colors(name)
+                chips.append(
+                    f'<span class="dn-kid" style="background:{colors["bg"]};'
+                    f'color:{colors["fg"]};">{_esc(name)}</span>')
+            pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
         if date_value:
@@ -24023,45 +24070,35 @@ class DigestSender:
         if not links:
             links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
 
-        if dense:
-            links_html = ' <span>&middot;</span> '.join(
-                f'<a href="{_esc(href)}">{_esc(label)}</a>'
-                for label, href in links)
-        else:
-            links_html = ' <span style="color:#C9C2B5;">&middot;</span> '.join(
-                f'<a href="{_esc(href)}" style="color:#4A7AE5;'
-                f'text-decoration:none;font-weight:700;">{_esc(label)}</a>'
-                for label, href in links)
-        title_size = '15px' if dense else '18px'
-        pad = '11px 0' if dense else '18px 0'
-        desc_size = '12px' if dense else '13px'
-        if dense:
-            row_html = (
-                '<div class="dn-worth" data-dn-one-brain-row="1">'
-                '<!--dn-row-->'
-                f'<!--dn-acts:{len(links)}-->'
-                + (f'<div class="dn-meta">{meta}</div>' if meta else '')
-                + f'<div class="dn-title">{_esc(title)}</div>'
-                + (f'<div class="dn-desc">{_esc(description)}</div>'
-                   if description else '')
-                + f'<div class="dn-links">{links_html}</div></div>')
-        else:
-            row_html = (
-                f'<div data-dn-one-brain-row="1" '
-                f'style="padding:{pad};border-bottom:1px solid #E4DCD0;">'
-                '<!--dn-row-->'
-                f'<!--dn-acts:{len(links)}-->'
-                + (f'<div style="font-family:Nunito,Arial,sans-serif;font-size:10px;'
-                   f'font-weight:800;color:#8A8A94;letter-spacing:0.5px;'
-                   f'text-transform:uppercase;margin-bottom:3px;">{meta}</div>'
-                   if meta else '')
-                + f'<div style="font-family:Fraunces,Georgia,serif;font-size:{title_size};'
-                  f'line-height:1.35;color:#1A1A1F;font-weight:500;">{_esc(title)}</div>'
-                + (f'<div style="font-family:Nunito,Arial,sans-serif;font-size:{desc_size};'
-                   f'line-height:1.4;color:#5F6068;margin-top:3px;">'
-                   f'{_esc(description)}</div>' if description else '')
-                + f'<div style="font-family:Nunito,Arial,sans-serif;font-size:10px;'
-                  f'line-height:1.4;margin-top:6px;">{links_html}</div></div>')
+        links_html = ' <span class="dn-quiet-sep">&middot;</span> '.join(
+            f'<a href="{_esc(href)}" class="dn-quiet-link">'
+            f'{_esc(label)}</a>' for label, href in links)
+        checkbox = (
+            '<span style="display:inline-block;width:11px;height:11px;'
+            'border:1.5px solid #9B9BA1;border-radius:3px;margin-right:8px;'
+            'vertical-align:1px;"></span>' if todo else '')
+        time_html = (f'<span class="dn-row-time"> &middot; '
+                     f'{_esc(time_value)}</span>'
+                     if time_value else '')
+        detail_parts = [value for value in (location, description) if value]
+        detail_html = ' &middot; '.join(_esc(value) for value in detail_parts)
+        row_html = (
+            '<table class="dn-row" data-dn-one-brain-row="1">'
+            '<!--dn-row-->'
+            f'<!--dn-acts:{len(links)}--><tr><td class="dn-row-cell">'
+            + (f'<div class="dn-row-date">'
+               f'{_esc(date_label)}</div>' if date_label else '')
+            + '<table class="dn-title-row"><tr><td class="dn-title-cell">'
+              '<div class="dn-row-title">'
+            + checkbox + _esc(title) + time_html + '</div></td>'
+            + (f'<td class="dn-kid-cell">{pill}</td>'
+               if pill else '')
+            + '</tr></table>'
+            + (f'<div class="dn-row-detail">'
+               f'{detail_html}</div>' if detail_html else '')
+            + (f'<div class="dn-row-links">{links_html}</div>'
+               if links_html else '')
+            + '</td></tr></table>')
 
         # Preserve the existing audit manifest without giving it editorial
         # authority. It records the exact writer row emitted here and never
@@ -24085,7 +24122,7 @@ class DigestSender:
 
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:
-        """Pure two-layer letter. No downstream relevance or size policy."""
+        """Pure chronological letter. No downstream relevance or size policy."""
         self._v2_rendered_op_rows = []
         self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
@@ -24099,60 +24136,39 @@ class DigestSender:
             self._manifest_render_id = 'r'
         self._manifest_tray_items = None
 
-        must_actions, must_events = [], []
-        worth_actions, worth_events = [], []
-        for kind, key in (('event', 'events'), ('action', 'action_items')):
-            for item in parsed_data.get(key) or []:
-                # Parent-owned deletion remains authoritative. Checker and
-                # learned-policy metadata does not.
-                if not self._one_brain_row_is_visible(item):
-                    continue
-                layer = str(item.get('_editorial_layer') or '').strip().lower()
-                target = ('must' if layer == 'must_know' else 'worth')
-                if kind == 'event':
-                    (must_events if target == 'must' else worth_events).append(item)
-                else:
-                    (must_actions if target == 'must' else worth_actions).append(item)
-
-        def _sort_rows(actions, events):
-            rows = [('action', a) for a in actions] + [
-                ('event', e) for e in events]
-            rows.sort(key=lambda pair: str(
-                pair[1].get('deadline') or pair[1].get('date') or '9999'))
-            return rows
-
-        must_rows = ''.join(
-            self._v2_one_brain_row(item, kind, dense=False)
-            for kind, item in _sort_rows(must_actions, must_events))
-        worth_rows = ''.join(
-            self._v2_one_brain_row(item, kind, dense=True)
-            for kind, item in _sort_rows(worth_actions, worth_events))
-
-        def _section(title, subtitle, rows):
-            if not rows:
-                return ''
+        def _section(title, rows):
+            color = '#4A7AE5' if title == 'To do' else '#E8726A'
+            heading = _esc(title)
+            if title == 'To do':
+                heading += (
+                    '<span style="color:#8A8A94;font-weight:800;"> '
+                    '&middot; </span>'
+                    f'<span style="color:#4A7AE5;font-weight:700;'
+                    f'letter-spacing:0;text-transform:none;">'
+                    f'{len(rows)} open</span>')
+            rendered = ''.join(
+                self._v2_one_brain_row(
+                    item, kind, todo=(title == 'To do'))
+                for kind, item in rows)
             return (
-                '<section style="margin-top:28px;">'
-                f'<div style="font-family:Nunito,Arial,sans-serif;font-size:11px;'
-                f'font-weight:800;color:#E8726A;letter-spacing:1.8px;'
-                f'text-transform:uppercase;">{_esc(title)}</div>'
-                f'<div style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
-                f'color:#777780;margin:4px 0 5px;">{_esc(subtitle)}</div>'
-                f'{rows}</section>')
+                '<!--dn-eyebrow-->'
+                f'<div class="dn-section-heading" style="font-family:Nunito,'
+                f'Arial,sans-serif;font-size:12px;'
+                f'font-weight:800;color:{color};letter-spacing:2.4px;'
+                f'text-transform:uppercase;margin:26px 0 10px 0;">'
+                f'{heading}</div>{rendered}')
 
-        sections = (
-            _section('Must know', 'The short essential briefing.', must_rows)
-            + _section('Worth knowing',
-                       'Everything else important, kept here so nothing disappears.',
-                       worth_rows))
+        sections = ''.join(
+            _section(title, rows)
+            for title, rows in self._one_brain_chronological_sections(
+                parsed_data))
         summary = _strip_salutation(
             str(parsed_data.get('summary') or '').strip())
         try:
             today = self._v2_now_local()
         except Exception:
             today = datetime.now()
-        date_label = today.strftime('%A, %B %-d')
-        greeting = self._v2_greeting()
+        date_label = today.strftime('%A · %B %-d').upper()
         preheader = summary[:120] or 'Your DailyNest briefing'
         self._v2_rendered_op_row_count = len(
             self._v2_rendered_op_rows)
@@ -24164,34 +24180,55 @@ class DigestSender:
             '<meta charset="UTF-8"><meta name="viewport" '
             'content="width=device-width,initial-scale=1">'
             '<title>DailyNest</title><style>'
-            '.dn-worth{padding:10px 0;border-bottom:1px solid #E4DCD0}'
-            '.dn-meta{font:800 10px Nunito,Arial,sans-serif;color:#8A8A94;'
-            'letter-spacing:.5px;text-transform:uppercase;margin-bottom:3px}'
-            '.dn-title{font:500 15px/1.35 Fraunces,Georgia,serif;color:#1A1A1F}'
-            '.dn-desc{font:12px/1.4 Nunito,Arial,sans-serif;color:#5F6068;margin-top:3px}'
-            '.dn-links{font:10px/1.4 Nunito,Arial,sans-serif;margin-top:5px}'
-            '.dn-links a{color:#4A7AE5;text-decoration:none;font-weight:700}'
-            '.dn-links span{color:#C9C2B5}'
+            '@media only screen and (max-width:600px){'
+            '.dn-container{width:100%!important}.dn-pad{padding:0 8px!important}'
+            '.dn-headline{font-size:24px!important} }'
+            '.dn-quiet-link{color:#4A7AE5;text-decoration:none;font-weight:700}'
+            '.dn-quiet-sep{color:#C9C2B5;padding:0 4px}'
+            '.dn-row,.dn-title-row{width:100%;border-collapse:collapse}'
+            '.dn-row-cell{padding:0 0 30px;vertical-align:top}'
+            '.dn-row-date{margin:0 0 8px;font:800 13px Nunito,Arial,sans-serif;'
+            'color:#1A1A1F;letter-spacing:1.6px;text-transform:uppercase}'
+            '.dn-title-cell{vertical-align:top;text-align:left;padding-right:10px}'
+            '.dn-row-title{font:500 17px/1.35 Fraunces,Georgia,serif;color:#1A1A1F}'
+            '.dn-row-time{color:#8A8A94;font:600 13px Nunito,Arial,sans-serif;'
+            'white-space:nowrap}'
+            '.dn-kid-cell{vertical-align:top;text-align:right}'
+            '.dn-kid{display:inline-block;font:600 11px Nunito,Arial,sans-serif;'
+            'padding:3px 11px;border-radius:100px;white-space:nowrap}'
+            '.dn-kid-sep{color:#C9C2B5;padding:0 2px}'
+            '.dn-row-detail{font:13px/1.45 Nunito,Arial,sans-serif;'
+            'color:#6B6B73;margin:5px 0 0}'
+            '.dn-row-links{font:10px/1.4 Nunito,Arial,sans-serif;margin-top:8px}'
             '</style></head>'
             '<body style="margin:0;padding:0;background:#FFFFFF;">'
             f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
             f'{_esc(preheader)}</div>'
             '<table role="presentation" width="100%" cellpadding="0" '
-            'cellspacing="0"><tr><td align="center" style="padding:32px 16px;">'
-            '<table role="presentation" width="560" cellpadding="0" '
-            'cellspacing="0" style="width:560px;max-width:100%;"><tr><td>'
+            'cellspacing="0"><tr><td align="center" style="padding:40px 16px;">'
+            '<table role="presentation" class="dn-container" width="560" '
+            'cellpadding="0" cellspacing="0" '
+            'style="width:560px;max-width:100%;"><tr><td class="dn-pad" '
+            'style="padding:0 28px;">'
             f'<img src="{EMAIL_LOGO_URL}" '
             'alt="DailyNest" width="168" height="44" '
-            'style="display:block;width:168px;height:auto;margin-bottom:28px;">'
-            f'<div style="font-family:Nunito,Arial,sans-serif;font-size:11px;'
-            f'font-weight:800;color:#8A8A94;letter-spacing:1.6px;'
-            f'text-transform:uppercase;">{_esc(date_label)}</div>'
-            f'<div style="font-family:Fraunces,Georgia,serif;font-size:26px;'
-            f'line-height:1.25;color:#1A1A1F;margin-top:10px;">'
-            f'{greeting}</div>'
-            f'<div style="font-family:Nunito,Arial,sans-serif;font-size:16px;'
-            f'line-height:1.5;color:#5F6068;margin-top:8px;">'
-            f'{_esc(summary)}</div>{sections}'
+            'style="display:block;width:168px;height:auto;margin-bottom:26px;">'
+            f'<div style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
+            f'font-weight:800;color:#8A8A94;letter-spacing:2.4px;'
+            f'text-transform:uppercase;margin:0 0 16px 0;">'
+            f'{_esc(date_label)}</div>'
+            '<h1 class="dn-headline" style="font-family:Fraunces,Georgia,serif;'
+            'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
+            'margin:0 0 14px 0;letter-spacing:-0.5px;">'
+            'Your daily briefing.</h1>'
+            '<div style="margin:18px 0 0 0;line-height:0;font-size:0;">'
+            '<span style="display:inline-block;width:5px;height:7px;'
+            'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
+            '<span style="display:inline-block;width:5px;height:7px;'
+            'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
+            '<span style="display:inline-block;width:5px;height:7px;'
+            'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
+            f'</div>{sections}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
