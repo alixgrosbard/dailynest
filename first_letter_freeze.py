@@ -388,6 +388,18 @@ def freeze_tick(db, now=None):
             out['dispatched'] += 1
             print(f"[freeze] build dispatched for {user.get('email')} "
                   f"(job {job_id}) — parks for review, sends at their slot")
+        # ONE LINE PER PASS, even when nothing happened. A tick that skips
+        # every candidate was previously silent, which is
+        # indistinguishable from a tick that never ran — and "did the
+        # freeze fire?" is the only question that matters on the morning
+        # a new family's letter is due. The skip reasons carry each
+        # family's own window, so this line also answers "what timezone
+        # are they in" without a database read.
+        if out['checked'] or out['skips']:
+            print(f"[freeze] tick checked={out['checked']} "
+                  f"dispatched={out['dispatched']} "
+                  f"discarded={out.get('discarded') or 0} "
+                  f"skips={'; '.join(out['skips'][:6]) or 'none'}")
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] tick failed (non-fatal): {e}")
         out['skips'].append(f'tick error: {e}')
