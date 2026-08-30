@@ -14,7 +14,9 @@ Two things are pinned here:
 
 1. A quiet-start takeover is marked on the sender, and main.py skips the
    founder-checkin tick when it is marked. An ordinary digest still ticks.
-2. The note waits for three briefings, and the second for seven.
+2. The note waits for seven briefings. (Founder, same day: "merge them and
+   send one at the later date." The two notes are now one, on the later
+   clock.)
 """
 import copy
 import datetime as _dt
@@ -112,14 +114,12 @@ def test_main_guards_both_tick_call_sites():
     assert guards == 2, f'expected 2 quiet-start guards, found {guards}'
 
 
-def test_thresholds_are_three_and_seven():
-    assert lifecycle.FOUNDER_CHECKIN_FIRST_TICKS == 3
-    assert lifecycle.FOUNDER_CHECKIN_SECOND_TICKS == 7
+def test_the_threshold_is_seven():
+    assert lifecycle.FOUNDER_CHECKIN_TICKS == 7
 
 
-def test_step_names_are_unchanged():
-    """The ledger keys stay 'digest_1' / 'digest_5'. Renaming them would
-    re-send both notes to every customer who has already had them."""
-    src = open('lifecycle.py').read()
-    assert "'digest_1', 'digest_1_plus_2h'" in src
-    assert "'digest_5', 'digest_5_plus_2h'" in src
+def test_the_old_step_keys_are_still_honoured_as_history():
+    """Nothing writes them again, but a customer who already had one must
+    not get the merged note on top."""
+    assert lifecycle.LEGACY_CHECKIN_STEPS == ('digest_1', 'digest_5')
+    assert lifecycle.FOUNDER_CHECKIN_STEP not in lifecycle.LEGACY_CHECKIN_STEPS

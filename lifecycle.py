@@ -73,33 +73,33 @@ EMAIL2_DELAY = timedelta(hours=2)
 EMAIL3_DELAY = timedelta(days=4)
 EMAIL4_DELAY = timedelta(days=9)
 EMAIL5_DELAY = timedelta(days=16)
-# Alix check-in sits in Email 2's old +2h slot. Email 2 (buttons) waits
-# until the next day so the first morning is one letter from Alix, not two.
+# Alix's note waits +2h after the briefing that earns it (see the block
+# below). It no longer shares Email 2's first-morning slot, so Email 2 does
+# not need its old 24h stand-off.
 FOUNDER_CHECKIN_DELAY = timedelta(hours=2)
-FOUNDER_CHECKIN_EMAIL2_EXTRA = timedelta(hours=24)
 FOUNDER_CHECKIN_CAMPAIGN = 'founder_checkin'
 FOUNDER_CHECKIN_EPISODE = 'v1'
-# HOW MANY BRIEFINGS BEFORE EACH NOTE (founder 2026-08-30: "I signed up as
-# a new customer. Got this email before I got my first digest. Let's kill it
-# or make sure it's after I get a couple.").
+# ONE NOTE, AFTER SEVEN BRIEFINGS (founder 2026-08-30).
 #
-# What actually happened, from Resend: she signed up 12:17 UTC, got the
-# QUIET-START email at 12:54 ("Quiet so far. That won't last.", the letter
-# that REPLACES an empty first briefing), and the Alix note at 15:14. The
-# +2h clock behaved exactly as written — but the thing it counted was a
-# placeholder, not a briefing, so "thanks for trying it out" landed before
-# she had seen a single real one.
+# First she caught the timing: "I signed up as a new customer. Got this
+# email before I got my first digest." From Resend: signup 12:17 UTC,
+# QUIET-START letter at 12:54 ("Quiet so far. That won't last.", the email
+# that REPLACES an empty first briefing), Alix note at 15:14. The +2h clock
+# behaved exactly as written — the thing it counted was a placeholder, not a
+# briefing, so "thanks for trying it out" landed before she had seen one.
+# Fixed at the source: the placeholder no longer ticks at all (digest_sender
+# marks the takeover, main.py skips the tick).
 #
-# Two changes: the placeholder no longer ticks at all (digest_sender marks
-# the takeover, main.py skips the tick), and the first note now waits for
-# the THIRD briefing. The gap between the two notes is unchanged (was 1 -> 5,
-# now 3 -> 7).
+# Then: "merge them and send one at the later date. warm the note up a
+# little." So the two notes are now one, on the later of the two clocks.
 #
-# The step NAMES stay 'digest_1' / 'digest_5'. They are the keys in the
-# lifecycle_sends ledger; renaming them would re-send both notes to every
-# customer who has already had them.
-FOUNDER_CHECKIN_FIRST_TICKS = 3
-FOUNDER_CHECKIN_SECOND_TICKS = 7
+# THE STEP KEY IS NEW ('checkin') because the copy is new, but a customer
+# who already had EITHER of the old notes must not get this one on top —
+# they have already heard from Alix. LEGACY_CHECKIN_STEPS is that guard.
+# The old keys stay in the ledger as history; nothing writes them again.
+FOUNDER_CHECKIN_TICKS = 7
+FOUNDER_CHECKIN_STEP = 'checkin'
+LEGACY_CHECKIN_STEPS = ('digest_1', 'digest_5')
 EMAIL10_DELAY = timedelta(hours=2)
 EMAIL11_DELAY = timedelta(hours=12)
 EMAIL12_DELAY = timedelta(hours=2)
@@ -1287,85 +1287,102 @@ def note_founder_checkin_digest(db, user: dict, now: datetime = None) -> str:
         return 'error'
 
 
-def build_founder_checkin_email(step: str, unsub_url: str = None) -> dict:
+CHECKIN_SUBJECT = 'Checking in from Alix'
+
+# The merged note (founder 2026-08-30: "warm the note up a little"). It is
+# the old two rolled into one, greeted by name and signed by hand.
+#
+# Two standing constraints it still honours: we never say Alix read, looked
+# at or scanned anything (the old copy was written that way on purpose), and
+# no em dashes in customer mail.
+CHECKIN_PARAS = (
+    "It's Alix, the founder of DailyNest. You've had a few briefings now, "
+    "so I wanted to say hello and see how it's going.",
+    "If a name is wrong, a date is off, or something just doesn't look "
+    "right, hit reply. It comes straight to me and we'll fix it.",
+    "Thanks for giving it a try. I'm really glad you're here.",
+)
+
+
+def build_founder_checkin_email(first_name: str = 'there',
+                                unsub_url: str = None) -> dict:
     """Founder-approved check-in copy. No 'I read your briefing'."""
-    from drip_emails import _branded_shell, _para, _signoff_alix
-    if step == 'digest_5':
-        subject = 'Checking in from Alix'
-        paras = [
-            "Quick check-in. Anything look off this week?",
-            "Let me know and we'll fix it.",
-        ]
-        text = (
-            "Quick check-in. Anything look off this week?\n\n"
-            "Let me know and we'll fix it.\n\n"
-            "Alix"
-        )
-        content = (
-            _para(paras[0])
-            + _para(paras[1])
-            + _signoff_alix()
-        )
-    else:
-        subject = 'A note from Alix at DailyNest'
-        paras = [
-            "Hey, it's Alix, founder of DailyNest. I wanted to check in.",
-            "If a name is wrong or something doesn't look right, reply here and we'll fix it.",
-            "Thanks for trying it out.",
-        ]
-        text = (
-            "Hey, it's Alix, founder of DailyNest. I wanted to check in. "
-            "If a name is wrong or something doesn't look right, reply here "
-            "and we'll fix it. Thanks for trying it out."
-        )
-        content = ''.join(_para(p) for p in paras)
+    from drip_emails import (_branded_shell, _greeting_block, _para,
+                             _signoff_alix)
+    safe_first = (first_name or '').strip() or 'there'
+    content = (
+        _greeting_block(f"Hi {safe_first},")
+        + ''.join(_para(p) for p in CHECKIN_PARAS)
+        + _signoff_alix()
+    )
+    text = (f"Hi {safe_first},\n\n"
+            + "\n\n".join(CHECKIN_PARAS)
+            + "\n\nAlix")
     return {
-        'subject': subject,
+        'subject': CHECKIN_SUBJECT,
         'html_body': _branded_shell(content, unsubscribe_url=unsub_url),
         'text_body': text,
     }
 
 
-def _send_founder_checkin_step(db, user: dict, step: str, trigger: str,
+def _send_founder_checkin_step(db, user: dict, trigger: str,
                                sender=None, now: datetime = None) -> str:
     from email_service import signed_unsubscribe_url
     unsub = signed_unsubscribe_url(user['id'])
-    built = build_founder_checkin_email(step, unsub_url=unsub)
+    built = build_founder_checkin_email(_first_name(user), unsub_url=unsub)
     return _send_lifecycle(
-        db, user, FOUNDER_CHECKIN_CAMPAIGN, step,
+        db, user, FOUNDER_CHECKIN_CAMPAIGN, FOUNDER_CHECKIN_STEP,
         episode_id=FOUNDER_CHECKIN_EPISODE, trigger=trigger,
         subject=built['subject'], html_body=built['html_body'],
         text_body=built['text_body'], sender=sender, now=now,
         from_name='Alix at DailyNest')
 
 
+def _last_checkin_at(db, user_id: str):
+    """When Alix's note last went out, under the merged key or either of
+    the two it replaced. The checkup email (5) reads this so the two never
+    land inside 48 hours of each other."""
+    stamps = []
+    for step in (FOUNDER_CHECKIN_STEP,) + LEGACY_CHECKIN_STEPS:
+        at = last_sent_at(db, user_id, FOUNDER_CHECKIN_CAMPAIGN, step,
+                          FOUNDER_CHECKIN_EPISODE)
+        if at:
+            stamps.append(at)
+    return max(stamps) if stamps else None
+
+
+def _checkin_already_heard_from_alix(db, user_id: str) -> bool:
+    """True once this customer has had the note, under its own key or
+    either of the two it replaced. A customer mid-flight on the old
+    two-note sequence has already heard from Alix; the merged note is not
+    a second helping for them."""
+    for step in (FOUNDER_CHECKIN_STEP,) + LEGACY_CHECKIN_STEPS:
+        if already_sent(db, user_id, FOUNDER_CHECKIN_CAMPAIGN, step,
+                        FOUNDER_CHECKIN_EPISODE):
+            return True
+    return False
+
+
 def process_founder_checkin(db, now: datetime = None, sender=None) -> dict:
-    """First note +2h after the third briefing, second +2h after the
-    seventh. No catch-up: ticks only exist for sends after this shipped.
-    A quiet-start placeholder never ticks, so neither note can land before
-    she has seen a real briefing."""
+    """One note, +2h after the seventh briefing. No catch-up: ticks only
+    exist for sends after this shipped. A quiet-start placeholder never
+    ticks, so the note cannot land before she has seen real briefings."""
     counts = {}
     now = now or _now()
-    steps = (
-        (FOUNDER_CHECKIN_FIRST_TICKS, 'digest_1', 'digest_1_plus_2h'),
-        (FOUNDER_CHECKIN_SECOND_TICKS, 'digest_5', 'digest_5_plus_2h'),
-    )
     for user in db.get_active_users():
         if not founder_checkin_applies(user):
             continue
+        if _checkin_already_heard_from_alix(db, user['id']):
+            continue
         ticks = db.list_lifecycle_sends(
             user['id'], FOUNDER_CHECKIN_CAMPAIGN, 'digest_day')
-        for needed, step, trigger in steps:
-            if len(ticks) < needed:
-                continue
-            if already_sent(db, user['id'], FOUNDER_CHECKIN_CAMPAIGN,
-                            step, FOUNDER_CHECKIN_EPISODE):
-                continue
-            t = _parse_dt(ticks[needed - 1].get('created_at'))
-            if t and (now - t) >= FOUNDER_CHECKIN_DELAY:
-                out = _send_founder_checkin_step(
-                    db, user, step, trigger, sender=sender, now=now)
-                counts[out] = counts.get(out, 0) + 1
+        if len(ticks) < FOUNDER_CHECKIN_TICKS:
+            continue
+        t = _parse_dt(ticks[FOUNDER_CHECKIN_TICKS - 1].get('created_at'))
+        if t and (now - t) >= FOUNDER_CHECKIN_DELAY:
+            out = _send_founder_checkin_step(
+                db, user, 'briefing_7_plus_2h', sender=sender, now=now)
+            counts[out] = counts.get(out, 0) + 1
     return counts
 
 
@@ -1387,12 +1404,11 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
             # the new-customer clock.
             continue
         first = _first_digest_at(db, user['id'])
-        email2_delay = EMAIL2_DELAY
-        if founder_checkin_applies(user):
-            # Digest-1 Alix note uses the +2h window. Buttons email waits
-            # until the next day so they never share a morning.
-            email2_delay = EMAIL2_DELAY + FOUNDER_CHECKIN_EMAIL2_EXTRA
-        if first and (now - first) >= email2_delay:
+        # The buttons email used to wait an extra 24h so it never shared a
+        # morning with the Alix note in this same +2h slot. The note moved
+        # to the seventh briefing (2026-08-30), so they cannot collide and
+        # the buttons email goes back to its designed +2h.
+        if first and (now - first) >= EMAIL2_DELAY:
             if not already_sent(db, user['id'], 'onboarding', 'onboard_2', ONBOARD_EPISODE):
                 out = _send_onboard_step(
                     db, user, 'onboard_2', 'first_briefing_plus_2h',
@@ -1416,9 +1432,7 @@ def process_onboarding_tips(db, now: datetime = None, sender=None) -> dict:
                 counts[out] = counts.get(out, 0) + 1
         if (now - clock) >= EMAIL5_DELAY:
             if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                checkin5 = last_sent_at(
-                    db, user['id'], FOUNDER_CHECKIN_CAMPAIGN, 'digest_5',
-                    FOUNDER_CHECKIN_EPISODE)
+                checkin5 = _last_checkin_at(db, user['id'])
                 if checkin5 and (now - checkin5) < timedelta(hours=48):
                     pass
                 else:
@@ -1497,9 +1511,7 @@ def process_catchup(db, now: datetime = None, sender=None) -> dict:
                 sent[out] = sent.get(out, 0) + 1
         if (now - sent6) >= EMAIL5_DELAY:
             if not already_sent(db, user['id'], 'onboarding', 'onboard_5', ONBOARD_EPISODE):
-                checkin5 = last_sent_at(
-                    db, user['id'], FOUNDER_CHECKIN_CAMPAIGN, 'digest_5',
-                    FOUNDER_CHECKIN_EPISODE)
+                checkin5 = _last_checkin_at(db, user['id'])
                 if checkin5 and (now - checkin5) < timedelta(hours=48):
                     pass
                 else:

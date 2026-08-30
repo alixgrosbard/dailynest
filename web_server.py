@@ -20683,9 +20683,13 @@ def admin_preview_trial_ending():
 
 @app.route('/admin/preview-founder-checkin')
 def admin_preview_founder_checkin():
-    """Render Alix's digest-1 and digest-5 notes. Optional send.
+    """Render Alix's check-in note. Optional send.
+
+    One note since 2026-08-30 (the digest-1 and digest-5 notes were merged
+    into it), so this renders one letter, not two.
 
     Usage: /admin/preview-founder-checkin?key=...
+           /admin/preview-founder-checkin?key=...&name=Sarah
            /admin/preview-founder-checkin?key=...&email=you@example.com&send=1
     """
     admin_key = request.args.get('key', '')
@@ -20694,31 +20698,29 @@ def admin_preview_founder_checkin():
         return {'error': 'not found'}, 404
 
     import lifecycle
-    one = lifecycle.build_founder_checkin_email('digest_1')
-    five = lifecycle.build_founder_checkin_email('digest_5')
+    first_name = (request.args.get('name') or 'Sarah').strip()
+    note = lifecycle.build_founder_checkin_email(first_name)
     send_to = (request.args.get('email') or '').strip()
     sent = []
     if request.args.get('send') == '1' and send_to:
         from email_service import send_email
-        for label, built in (('digest_1', one), ('digest_5', five)):
-            try:
-                send_email(
-                    to=send_to,
-                    subject=f"[PREVIEW {label}] {built['subject']}",
-                    html_body=built['html_body'],
-                    text_body=built['text_body'],
-                    from_name='Alix at DailyNest',
-                )
-                sent.append({'step': label, 'status': 'sent'})
-            except Exception as e:
-                sent.append({'step': label, 'status': f'error: {e}'})
+        try:
+            send_email(
+                to=send_to,
+                subject=f"[PREVIEW] {note['subject']}",
+                html_body=note['html_body'],
+                text_body=note['text_body'],
+                from_name='Alix at DailyNest',
+            )
+            sent.append({'step': lifecycle.FOUNDER_CHECKIN_STEP,
+                         'status': 'sent'})
+        except Exception as e:
+            sent.append({'step': lifecycle.FOUNDER_CHECKIN_STEP,
+                         'status': f'error: {e}'})
     return (
         '<!doctype html><meta charset="utf-8">'
-        f'<p>digest 1 subject: {one["subject"]}</p>'
-        + one['html_body']
-        + '<hr style="margin:40px 0;">'
-        f'<p>digest 5 subject: {five["subject"]}</p>'
-        + five['html_body']
+        f'<p>subject: {note["subject"]}</p>'
+        + note['html_body']
         + (f'<pre>{sent}</pre>' if sent else '')
     )
 
