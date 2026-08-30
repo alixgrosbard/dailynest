@@ -7088,7 +7088,7 @@ Return ONLY a JSON object: {{"events": [...]}}. No commentary."""
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            text = response.content[0].text.strip()
+            text = llm_client.response_text(response).strip()
             if text.startswith('```'):
                 lines = text.split('\n')
                 end_idx = -1
@@ -7324,7 +7324,7 @@ Return ONLY the JSON object. No commentary."""
                             user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            text = response.content[0].text.strip()
+            text = llm_client.response_text(response).strip()
             if text.startswith('```'):
                 lines = text.split('\n')
                 end_idx = -1
@@ -7554,7 +7554,7 @@ Return ONLY this JSON shape, no other text:
                        model=self.model, user_id=getattr(self, 'user_id', None))
         except Exception:
             pass
-        response_text = response.content[0].text.strip()
+        response_text = llm_client.response_text(response).strip()
         # Diagnostic-only side channel (bench 2026-08-03): a zero-item
         # result is otherwise indistinguishable between "the model said
         # nothing applies" and "JSON parse failed" -- both silently return
@@ -8791,7 +8791,7 @@ Return ONLY the JSON object, no other text."""
         except Exception:
             pass
 
-        response_text = response.content[0].text.strip()
+        response_text = llm_client.response_text(response).strip()
 
         stop = getattr(response, 'stop_reason', None)
         # V2 (finding #8): a max_tokens truncation means the JSON is cut off.
@@ -9839,7 +9839,7 @@ Hero/headline composition is now state-driven and deterministic in the renderer 
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            raw = response.content[0].text.strip()
+            raw = llm_client.response_text(response).strip()
             narrative = self._extract_narrative_text(raw)
             if narrative:
                 return {'summary': narrative}
@@ -11730,7 +11730,7 @@ Answer:"""
                              user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            raw = resp.content[0].text.strip() if resp.content else ''
+            raw = llm_client.response_text(resp).strip()
             answer = raw.upper().split()[0] if raw else ''
             if capture_span:
                 self._extract_and_store_date_span(raw, body, item)
@@ -11902,7 +11902,7 @@ Answer:"""
                             user_id=getattr(self, 'user_id', None))
             except Exception:
                 pass
-            text = (resp.content[0].text or '').strip() if resp.content else ''
+            text = llm_client.response_text(resp).strip()
             if text.startswith('```'):
                 lines = text.split('\n')
                 end = next((i for i, ln in enumerate(lines[1:], 1)

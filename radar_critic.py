@@ -47,6 +47,7 @@ import re
 from email.utils import parsedate_to_datetime
 
 import date_reader
+import llm_client
 
 CRITIC_MODEL = 'claude-sonnet-4-6'
 CONFIDENCE_FLOOR = 0.8          # only ACT on DROP/DEMOTE at/above this
@@ -625,7 +626,7 @@ def build_subject_review_llm_call(model=CRITIC_MODEL, timeout=30.0):
             _ulog(resp, caller='radar_critic_subject', model=model)
         except Exception:                   # noqa: BLE001 — best effort
             pass
-        return resp.content[0].text
+        return llm_client.response_text(resp)
 
     return _call
 
@@ -658,6 +659,6 @@ def build_critic_llm_call(model=CRITIC_MODEL, timeout=60.0):
             _ulog(resp, caller='radar_critic', model=model)
         except Exception:                   # noqa: BLE001 — best effort
             pass
-        return resp.content[0].text
+        return llm_client.response_text(resp)
 
     return _call

@@ -506,18 +506,13 @@ def _messages_create(client, **kw):
 
 
 def _response_text(resp):
-    """Sonnet 5 returns a thinking block, then text. 4.6 is text only.
-    Never read content[0].text — that AttributeError is what killed the
-    first Sonnet 5 Jordan shadow."""
-    parts = []
-    for block in (getattr(resp, 'content', None) or []):
-        btype = getattr(block, 'type', None) or ''
-        if btype in ('thinking', 'redacted_thinking'):
-            continue
-        text = getattr(block, 'text', None)
-        if isinstance(text, str) and text:
-            parts.append(text)
-    return ''.join(parts)
+    """Thinking-block-safe text. One implementation, in llm_client, so a
+    vendor swap cannot reopen this hole per call site (2026-08-30).
+
+    Imported inside the function to match how every other llm_client use in
+    this module is reached."""
+    from llm_client import response_text
+    return response_text(resp)
 
 
 def _narrow_allowlist(allowed, env_name):
