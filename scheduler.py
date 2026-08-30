@@ -325,6 +325,56 @@ class MultiUserScheduler:
                 if now_user < scheduled_today:
                     continue
 
+                # YOU CANNOT MISS A SEND SCHEDULED BEFORE YOU EXISTED
+                # (2026-08-30). Everything below treats "no delivered job at
+                # or after today's slot" as a MISSED digest. For a brand-new
+                # account there is no delivered job by definition, so a
+                # customer who signs up after her own chosen send time was
+                # judged to have missed this morning's letter and got an
+                # instant catch-up — minutes after signup, while her 30-day
+                # backfill was still running. That is how Maisie (signed up
+                # 6:52pm, 7:00am slot) and Felicia (10:35pm, 7:00am slot) each
+                # got an empty "Quiet so far" as their first-ever impression,
+                # on the weekend school starts.
+                #
+                # UNCONDITIONAL, NOT FLAGGED. The blast radius is provably
+                # exactly the broken population: for any account that existed
+                # yesterday, created_at is in the past and scheduled_today is
+                # today, so this can never fire. It only suppresses a slot
+                # that genuinely predates the account.
+                #
+                # DELIBERATELY NOT the 6:55pm-signup/7:00pm-slot recovery the
+                # FIRST_DIGEST_ON_SCHEDULE_ENABLED block below exists to
+                # protect: there the slot is AFTER signup, so this guard does
+                # not fire and that catch-up still runs.
+                #
+                # Earliest member, not the primary: on a paired household the
+                # primary can be the newer row, and if ANY member existed
+                # before the slot the household could really have missed it.
+                # Fail-open — an unreadable created_at behaves exactly as
+                # before rather than silently withholding a real digest.
+                try:
+                    with self.db._connection() as _hh_conn:
+                        _born = _hh_conn.execute(
+                            "SELECT MIN(created_at) FROM users "
+                            "WHERE household_id = ? AND is_active = 1",
+                            (hh_id,)).fetchone()
+                    _born = _born[0] if _born else None
+                    if _born:
+                        if isinstance(_born, str):
+                            _born = datetime.fromisoformat(_born)
+                        if _born.tzinfo is None:
+                            _born = pytz.utc.localize(_born)
+                        if scheduled_today <= _born.astimezone(tz):
+                            print(f"[Scheduler] no catch-up for household "
+                                  f"{hh_id} ({email_for_log}): today's "
+                                  f"{digest_time} slot is before the account "
+                                  f"existed, so nothing was missed")
+                            continue
+                except Exception as _born_err:
+                    print(f"[Scheduler] account-age catch-up guard failed "
+                          f"open for household {hh_id}: {_born_err}")
+
                 expected_last = scheduled_today
 
                 # FIRST_DIGEST_ON_SCHEDULE_ENABLED (2026-08-04): the

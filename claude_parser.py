@@ -12,6 +12,7 @@ from time_utils import today_iso, local_now
 from typing import List, Dict, Any, Optional
 
 import anthropic
+import llm_client
 
 import date_reader
 # THE PROMOTION GATE lives in attribution_rules (already the shared home for
@@ -4850,7 +4851,19 @@ class ClaudeParser:
         sender domains get bound to schools and re-used on subsequent
         digests instead of being re-derived from text every time.
         """
-        self.client = anthropic.Anthropic(timeout=120.0)  # Uses ANTHROPIC_API_KEY env var
+        # VENDOR FAILOVER (2026-08-30). Was `anthropic.Anthropic()`. Unlike
+        # the scanner this fails CLOSED: with the Anthropic org disabled
+        # every batch raised and was logged `[parser] DROPPED_BATCH n/45`,
+        # so 100% of a new customer's inbox was lost — Felicia's 2026-08-30
+        # scan dropped 45 of 45 batches. Scanner-open plus parser-closed is
+        # what turned a total model outage into a confident, well-branded
+        # "nothing needs you yet".
+        #
+        # OFF (ONESHOT_XAI_ENABLED unset) = stock
+        # anthropic.Anthropic(timeout=120.0), byte-identical. ON = the same
+        # Grok the 2.0 writer already uses, model names remapped by
+        # llm_client.resolve_model.
+        self.client = llm_client.make_client(timeout=120.0)
         self.model = model
         self.user_name = user_name
         self.priorities = priorities or []

@@ -468,6 +468,15 @@ class TestCatchUpDeliveredCheck:
             conn.execute(
                 "UPDATE households SET digest_time = '00:00', timezone = ? "
                 "WHERE id = ?", (tz, hh_id))
+            # These tests model an ESTABLISHED account whose slot passed
+            # today (the 6:55pm-signup shapes set the slot to 00:00 so it is
+            # always in the past). Since the account-age guard (2026-08-30),
+            # a slot that predates users.created_at is not "missed" — the
+            # Maisie/Felicia fix — so the fixture account must predate its
+            # slot for the delivered-job logic under test to be reached.
+            conn.execute(
+                "UPDATE users SET created_at = datetime('now', '-2 days') "
+                "WHERE id = ?", (uid,))
         return uid, temp_db.fetch_household(hh_id)
 
     def _run(self, temp_db, monkeypatch, household):
