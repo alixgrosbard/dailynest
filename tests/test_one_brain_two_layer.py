@@ -673,6 +673,8 @@ def _one_brain_sender():
 
 def test_one_brain_renderer_uses_writer_layers_and_renders_each_row_once():
     """Catches renderer bucketing, rerouting, or duplicating approved rows."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
     parsed = {
         '_one_brain_two_layer': True,
         'summary': 'One short briefing and a complete long tail.',
@@ -699,13 +701,18 @@ def test_one_brain_renderer_uses_writer_layers_and_renders_each_row_once():
         'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
     }
 
-    html = _one_brain_sender()._generate_html_v2(parsed, 4)
-    must_at = html.index('Must know')
-    worth_at = html.index('Worth knowing')
-    assert must_at < html.index('Picture day tomorrow') < worth_at
-    assert must_at < html.index('Pay ballet tuition') < worth_at
-    assert worth_at < html.index('Fall soccer calendar')
-    assert worth_at < html.index('Save the pediatrician paperwork')
+    html = sender._generate_html_v2(parsed, 4)
+    assert 'The short essential briefing.' not in html
+    assert 'Worth knowing' not in html
+    assert html.index('Picture day tomorrow') < html.index('Pay ballet tuition')
+    assert html.index('Pay ballet tuition') < html.index('Fall soccer calendar')
+    assert html.index('Fall soccer calendar') < html.index(
+        'Save the pediatrician paperwork')
+    assert 'Tuesday, September 1' in html
+    assert 'Thursday, September 3' in html
+    assert 'Sunday, September 20' in html
+    assert 'Still to do' in html
+    assert html.count('Must know') == 2
     for text in (
         'Picture day tomorrow', 'Pay ballet tuition', 'Fall soccer calendar',
         'Save the pediatrician paperwork', 'Wear the blue shirt.',
@@ -829,10 +836,12 @@ def test_one_brain_skips_post_render_model_and_autofix_policy(monkeypatch):
 
 
 def test_one_brain_text_part_has_the_same_two_complete_layers():
-    """Catches plain-text clients receiving the old reordered architecture."""
+    """Catches plain-text clients receiving a split or reordered letter."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
     parsed = {
         '_one_brain_two_layer': True,
-        'summary': 'One letter in two layers.',
+        'summary': 'One letter in date order.',
         'events': [{
             'title': 'Must event', 'date': '2026-09-01', 'child': 'Jack',
             'description': 'Must detail.', '_editorial_layer': 'must_know',
@@ -847,12 +856,14 @@ def test_one_brain_text_part_has_the_same_two_complete_layers():
         }],
         'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
     }
-    text = _one_brain_sender()._generate_text(parsed, 3)
-    must_at = text.index('MUST KNOW')
-    worth_at = text.index('WORTH KNOWING')
-    assert must_at < text.index('Must event') < worth_at
-    assert must_at < text.index('Must action') < worth_at
-    assert worth_at < text.index('Worth event')
+    text = sender._generate_text(parsed, 3)
+    assert 'MUST KNOW' not in text
+    assert 'WORTH KNOWING' not in text
+    assert text.index('Must event') < text.index('Must action') < text.index(
+        'Worth event')
+    assert 'TUESDAY, SEPTEMBER 1' in text
+    assert 'WEDNESDAY, SEPTEMBER 2' in text
+    assert 'SUNDAY, SEPTEMBER 20' in text
     for value in ('Must event', 'Must detail.', 'Must action',
                   'Action detail.', 'Worth event', 'Worth detail.'):
         assert text.count(value) == 1
@@ -1024,3 +1035,122 @@ def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
     # Gmail's larger clipping boundary.
     assert len(html.encode('utf-8')) < 61_608
     assert lint_digest_html(html, {'oneshot': True}) == []
+
+
+def test_one_brain_renderer_sorts_the_same_day_by_clock_time():
+    """Catches a same-day list that ignores time and dumps rows in writer order."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        'summary': 'Afternoon soccer is after morning assembly.',
+        'events': [{
+            'title': 'Soccer practice', 'date': '2026-09-01',
+            'time': '3:30 PM', 'child': 'Jack',
+            '_editorial_layer': 'worth_knowing',
+        }, {
+            'title': 'Morning assembly', 'date': '2026-09-01',
+            'time': '8:15 AM', 'child': 'Jack',
+            '_editorial_layer': 'must_know',
+        }],
+        'action_items': [],
+    }
+    html = sender._generate_html_v2(parsed, 2)
+    assert html.index('Morning assembly') < html.index('Soccer practice')
+
+
+HOMECOMING_EMAIL = {
+    'gmail_id': 'homecoming-invite-60',
+    'sender': 'PS 87 PTA <pta@ps87.org>',
+    'subject': "You're invited to Homecoming 2026!",
+    'date': 'Fri, 28 Aug 2026 09:12:00 -0400',
+    'body': 'Join us for Homecoming 2026 on Saturday, October 3 at the school.',
+}
+SOCCER_EMAIL = {
+    'gmail_id': 'soccer-practice-note',
+    'sender': 'Coach <coach@example.com>',
+    'subject': 'Soccer moved to the east field',
+    'date': 'Fri, 28 Aug 2026 08:00:00 -0400',
+    'body': 'Practice is on the east field Tuesday at 4pm.',
+}
+
+
+def _homecoming_window():
+    from test_roundup_source import ROUNDUP_EMAIL
+    day_ahead = dict(
+        ROUNDUP_EMAIL,
+        gmail_id='day-ahead-0828',
+        subject='\U0001f48c Your Day Ahead 08/28/2026',
+    )
+    return [day_ahead, HOMECOMING_EMAIL, SOCCER_EMAIL]
+
+
+def test_one_brain_writer_does_not_see_machine_roundups(monkeypatch):
+    """Catches a Google CC brief remaining in the numbered writer window."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    window = _homecoming_window()
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Alix', 'email': FOUNDER}, CHILDREN, window,
+        '2026-08-29')
+    assert "You're invited to Homecoming 2026!" in prompt
+    assert '--- EMAIL 1 ---' in prompt
+    assert '--- EMAIL 2 ---' in prompt
+    assert '--- EMAIL 3 ---' not in prompt
+    assert prompt.index("You're invited to Homecoming 2026!") < prompt.index(
+        'Soccer moved to the east field')
+    assert 'Your Day Ahead' not in prompt
+    assert 'day-ahead-0828' not in prompt
+
+
+def test_flag_off_writer_still_sees_roundups(monkeypatch):
+    """Catches the roundup drop leaking onto ordinary Digest 2.0 letters."""
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER', raising=False)
+    window = _homecoming_window()
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Alix', 'email': FOUNDER}, CHILDREN, window,
+        '2026-08-29')
+    assert 'Your Day Ahead 08/28/2026' in prompt
+    assert "You're invited to Homecoming 2026!" in prompt
+    assert '--- EMAIL 3 ---' in prompt
+
+
+def test_one_brain_source_links_use_the_original_mail_not_the_roundup(
+        monkeypatch):
+    """Catches See email buttons collapsing onto the Google CC brief."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    window = _homecoming_window()
+    parsed = oneshot_digest._normalize_parsed({
+        'summary': 'Homecoming is on the calendar.',
+        'events': [{
+            'title': "You're invited to Homecoming 2026!",
+            'date': '2026-10-03', 'child': 'Family',
+            'layer': 'must_know',
+            'source_subject': 'Your Day Ahead 08/28/2026',
+            'source_email_num': 1,
+        }, {
+            'title': 'Soccer moved to the east field',
+            'date': '2026-09-01', 'child': 'Jack',
+            'layer': 'worth_knowing',
+            'source_subject': 'Soccer moved to the east field',
+            'source_email_num': 2,
+        }],
+        'action_items': [],
+    }, CHILDREN, one_brain=True)
+    out = oneshot_digest.attach_source_from_emails(parsed, window)
+
+    homecoming = out['events'][0]
+    soccer = out['events'][1]
+    assert homecoming['gmail_id'] == 'homecoming-invite-60'
+    assert soccer['gmail_id'] == 'soccer-practice-note'
+    assert 'Day Ahead' not in (homecoming.get('source_subject') or '')
+    assert homecoming['source_subject'] == "You're invited to Homecoming 2026!"
+
+    sender = _one_brain_sender()
+    sender.user_id = 'user-alix'
+    sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
+    html = sender._generate_html_v2(out, 2)
+    assert '/email/homecoming-invite-60?' in html
+    assert '/email/soccer-practice-note?' in html
+    assert 'day-ahead-0828' not in html
+    assert 'Your Day Ahead' not in html

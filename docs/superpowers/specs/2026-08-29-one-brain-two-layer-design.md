@@ -49,9 +49,13 @@ The writer receives the existing open-to-do and future-event memory before it wr
 
 ### Renderer contract
 
-The renderer receives the writer's rows after deterministic validation and presents exactly two content sections. It does not choose a new section, reassign a child, delete a row for length, or bring back a row from another store.
+The renderer receives the writer's rows after deterministic validation and presents one complete list in date and time order. It does not choose a new section, reassign a child, delete a row for length, or bring back a row from another store.
 
-`Must know` uses the full branded row presentation. `Worth knowing` uses a denser visual treatment while preserving the row title, child label when supported, date or time when supported, description, and action or source links. Each approved row renders exactly once.
+Simple date dividers (`Today`, `Tomorrow`, weekday plus date) make the week scannable. Undated to-dos sit last. The writer's `must_know` / `worth_knowing` layer is a small inline cue and a density choice, never two separate letters. Each approved row renders exactly once.
+
+Machine-written roundups (Google CC "Your Day Ahead" and the same class) are removed before the writer numbers the window, so source links point at the original mail.
+
+`Must know` uses the full branded row presentation. `Worth knowing` uses a denser visual treatment while preserving the row title, child label when supported, date or time when supported, description, and action or source links.
 
 Post-render model review, HTML duplicate autofix, the four-set assembly contract, learned hide policy, and size trimming do not act on this path. The existing audit manifest and read-only quality checks remain observational.
 
@@ -80,7 +84,7 @@ The separate policy gate owns model-policy comparison. The architecture does not
 1. Flag-off output is unchanged for representative writer and renderer inputs.
 2. Flag-on writer instructions cover the full kid-information scope and require one of two layers.
 3. Unsupported child names are removed and never replaced with a guessed child.
-4. Every non-duplicate writer row appears exactly once under the writer-selected layer.
+4. Every non-duplicate writer row appears exactly once in date-and-time order, with undated to-dos last and the writer layer as a cue rather than a section.
 5. Semantic post-writer filters, caps, recovery passes, model editors, learned hides, fuzzy folds, and size cutters cannot remove or reclassify rows in the new mode.
 6. Persistence failure and stored dedup policy cannot remove a writer-approved row; an exact matching parent Done or Dismiss tap remains authoritative.
 7. A stored fuzzy match cannot attach a Done, Hide, or calendar control to a different row.

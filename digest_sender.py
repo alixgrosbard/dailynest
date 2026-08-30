@@ -5712,53 +5712,46 @@ class DigestSender:
         return ' & '.join(parts)
 
     def _generate_text_one_brain(self, parsed_data: Dict) -> str:
-        """Plain-text twin of the pure two-layer HTML letter."""
+        """Plain-text twin of the chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
-        buckets = {'must_know': [], 'worth_knowing': []}
-        for kind, key in (('event', 'events'), ('action', 'action_items')):
-            for item in parsed_data.get(key) or []:
-                if not self._one_brain_row_is_visible(item):
-                    continue
-                layer = str(item.get('_editorial_layer') or '').strip().lower()
-                if layer not in buckets:
-                    layer = 'worth_knowing'
-                buckets[layer].append((kind, item))
-
-        def _sort_key(pair):
-            item = pair[1]
-            return str(item.get('deadline') or item.get('date') or '9999')
-
         lines = ['DAILYNEST', today, '',
                  str(parsed_data.get('summary') or '').strip(), '']
-        for layer, heading in (('must_know', 'MUST KNOW'),
-                               ('worth_knowing', 'WORTH KNOWING')):
-            rows = sorted(buckets[layer], key=_sort_key)
-            if not rows:
-                continue
-            lines.append(heading)
-            for kind, item in rows:
-                title = str(item.get(
-                    'title' if kind == 'event' else 'task') or '').strip()
+        last_day = object()
+        for kind, item in self._one_brain_visible_rows(parsed_data):
+            day = self._one_brain_day_key(kind, item)
+            if day != last_day:
+                lines.append(self._v2_one_brain_day_label(day).upper())
+                last_day = day
+            title = str(item.get(
+                'title' if kind == 'event' else 'task') or '').strip()
+            layer = str(item.get('_editorial_layer') or '').strip().lower()
+            if layer == 'must_know':
+                lines.append('[Must know] ' + title)
+            else:
                 lines.append(title)
-                meta = [str(item.get('date' if kind == 'event'
-                                     else 'deadline') or '').strip(),
-                        str(item.get('time') or '').strip(),
-                        str(item.get('child') or '').strip(),
-                        str(item.get('location') or '').strip()]
-                meta = [value for value in meta
-                        if value and value.lower() != 'unknown']
-                if meta:
-                    lines.append('  ' + ' | '.join(meta))
-                description = str(item.get('description') or '').strip()
-                if description:
-                    lines.append('  ' + description)
-                source_url = self._v2_source_url(
-                    str(item.get('gmail_id') or
-                        item.get('source_email_id') or ''),
-                    str(item.get('source_subject') or ''))
-                if source_url:
-                    lines.append('  See email: ' + source_url)
-                lines.append('')
+            meta = [str(item.get('time') or '').strip(),
+                    str(item.get('child') or '').strip(),
+                    str(item.get('location') or '').strip()]
+            meta = [value for value in meta
+                    if value and value.lower() != 'unknown']
+            if meta:
+                lines.append('  ' + ' | '.join(meta))
+            description = str(item.get('description') or '').strip()
+            if description:
+                lines.append('  ' + description)
+            source_gid = str(item.get('gmail_id') or
+                             item.get('source_email_id') or '')
+            source_subject = str(item.get('source_subject') or '')
+            try:
+                from roundup_source import looks_like_brief_subject as _brief
+                if not source_gid.strip() and _brief(source_subject):
+                    source_subject = ''
+            except Exception:
+                pass
+            source_url = self._v2_source_url(source_gid, source_subject)
+            if source_url:
+                lines.append('  See email: ' + source_url)
+            lines.append('')
         lines.extend([
             'Open Dashboard: ' + self.base_url + '/dashboard',
             'Digest Settings: ' + self.base_url + '/settings',
@@ -23954,6 +23947,87 @@ class DigestSender:
         except Exception as _le:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
+    def _one_brain_day_key(self, kind, item):
+        raw = str(item.get('deadline' if kind == 'action' else 'date')
+                  or '').strip()
+        if raw.lower() in ('none', 'null', 'ongoing'):
+            raw = ''
+        day = raw[:10] if len(raw) >= 10 else ''
+        if len(day) == 10 and day[4] == '-' and day[7] == '-':
+            try:
+                datetime.strptime(day, '%Y-%m-%d')
+            except ValueError:
+                return None
+            return day
+        return None
+
+    def _one_brain_time_minutes(self, item):
+        raw_time = str((item or {}).get('time') or '').strip()
+        hhmm = ''
+        try:
+            import oneshot_digest as _od
+            hhmm = _od._parse_clock_to_hhmm(raw_time)
+        except Exception:
+            hhmm = ''
+        if not hhmm:
+            raw_date = str((item or {}).get('date')
+                           or (item or {}).get('deadline') or '')
+            stamped = raw_date.replace('T', ' ')
+            if len(stamped) >= 16 and stamped[10] == ' ':
+                part = stamped[11:16]
+                if len(part) == 5 and part[2] == ':':
+                    hhmm = part
+        if not hhmm:
+            return -1
+        try:
+            hours, minutes = hhmm.split(':')
+            return int(hours) * 60 + int(minutes)
+        except (TypeError, ValueError):
+            return -1
+
+    def _one_brain_sort_key(self, pair):
+        kind, item = pair
+        title = str(item.get('title' if kind == 'event' else 'task')
+                    or '').strip().lower()
+        day = self._one_brain_day_key(kind, item)
+        if not day:
+            return ('1', '9999-99-99', 9999, title)
+        return ('0', day, self._one_brain_time_minutes(item), title)
+
+    def _one_brain_visible_rows(self, parsed_data):
+        rows = []
+        for kind, key in (('event', 'events'), ('action', 'action_items')):
+            for item in parsed_data.get(key) or []:
+                if not self._one_brain_row_is_visible(item):
+                    continue
+                rows.append((kind, item))
+        rows.sort(key=self._one_brain_sort_key)
+        return rows
+
+    def _v2_one_brain_day_label(self, day_key):
+        if not day_key:
+            return 'Still to do'
+        try:
+            dt = datetime.strptime(day_key, '%Y-%m-%d')
+            today = self._v2_now_local().date()
+            if dt.date() == today:
+                return 'Today'
+            if dt.date() == today + timedelta(days=1):
+                return 'Tomorrow'
+            return dt.strftime('%A, %B %-d')
+        except Exception:
+            return day_key
+
+    def _v2_one_brain_day_heading(self, day_key):
+        label = self._v2_one_brain_day_label(day_key)
+        return (
+            '<!--dn-eyebrow-->'
+            '<div style="font-family:Nunito,Arial,sans-serif;font-size:11px;'
+            'font-weight:800;color:#E8726A;letter-spacing:1.8px;'
+            'text-transform:uppercase;margin-top:28px;padding-bottom:4px;">'
+            f'{_esc(label)}</div>'
+        )
+
     def _v2_one_brain_row(self, item: Dict, kind: str,
                           dense: bool = False) -> str:
         """Render writer facts directly, without title, child, or bin policy."""
@@ -23963,15 +24037,21 @@ class DigestSender:
         child = str(item.get('child') or '').strip()
         location = str(item.get('location') or '').strip()
         description = str(item.get('description') or '').strip()
+        layer = str(item.get('_editorial_layer') or '').strip().lower()
 
-        date_label = self._v2_format_date(date_value) if date_value else ''
-        meta = ' &middot; '.join(
-            _esc(v) for v in (date_label, time_value, child)
-            if v and v.lower() not in ('unknown', 'family'))
-        if child and child.lower() == 'family':
-            meta = (meta + ' &middot; ' if meta else '') + 'Family'
+        meta_bits = []
+        if layer == 'must_know':
+            meta_bits.append('Must know')
+        if time_value:
+            meta_bits.append(time_value)
+        if child and child.lower() not in ('unknown',):
+            if child.lower() == 'family':
+                meta_bits.append('Family')
+            elif child.lower() != 'family':
+                meta_bits.append(child)
         if location:
-            meta = (meta + ' &middot; ' if meta else '') + _esc(location)
+            meta_bits.append(location)
+        meta = ' &middot; '.join(_esc(v) for v in meta_bits)
 
         links = []
         if date_value:
@@ -24009,9 +24089,15 @@ class DigestSender:
         if kind == 'action' and done_url and done_url != '#':
             links.append(('Did it', done_url))
 
-        source_url = self._v2_source_url(
-            str(item.get('gmail_id') or item.get('source_email_id') or ''),
-            str(item.get('source_subject') or ''))
+        source_gid = str(item.get('gmail_id') or item.get('source_email_id') or '')
+        source_subject = str(item.get('source_subject') or '')
+        try:
+            from roundup_source import looks_like_brief_subject as _brief_subj
+            if not source_gid.strip() and _brief_subj(source_subject):
+                source_subject = ''
+        except Exception:
+            pass
+        source_url = self._v2_source_url(source_gid, source_subject)
         if source_url:
             links.append(('See email', source_url))
         if not links:
@@ -24079,7 +24165,7 @@ class DigestSender:
 
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:
-        """Pure two-layer letter. No downstream relevance or size policy."""
+        """One chronological letter. Priority is a cue, never a section."""
         self._v2_rendered_op_rows = []
         self._v2_rendered_op_items = []
         self._v2_rendered_count_available = False
@@ -24093,52 +24179,18 @@ class DigestSender:
             self._manifest_render_id = 'r'
         self._manifest_tray_items = None
 
-        must_actions, must_events = [], []
-        worth_actions, worth_events = [], []
-        for kind, key in (('event', 'events'), ('action', 'action_items')):
-            for item in parsed_data.get(key) or []:
-                # Parent-owned deletion remains authoritative. Checker and
-                # learned-policy metadata does not.
-                if not self._one_brain_row_is_visible(item):
-                    continue
-                layer = str(item.get('_editorial_layer') or '').strip().lower()
-                target = ('must' if layer == 'must_know' else 'worth')
-                if kind == 'event':
-                    (must_events if target == 'must' else worth_events).append(item)
-                else:
-                    (must_actions if target == 'must' else worth_actions).append(item)
-
-        def _sort_rows(actions, events):
-            rows = [('action', a) for a in actions] + [
-                ('event', e) for e in events]
-            rows.sort(key=lambda pair: str(
-                pair[1].get('deadline') or pair[1].get('date') or '9999'))
-            return rows
-
-        must_rows = ''.join(
-            self._v2_one_brain_row(item, kind, dense=False)
-            for kind, item in _sort_rows(must_actions, must_events))
-        worth_rows = ''.join(
-            self._v2_one_brain_row(item, kind, dense=True)
-            for kind, item in _sort_rows(worth_actions, worth_events))
-
-        def _section(title, subtitle, rows):
-            if not rows:
-                return ''
-            return (
-                '<section style="margin-top:28px;">'
-                f'<div style="font-family:Nunito,Arial,sans-serif;font-size:11px;'
-                f'font-weight:800;color:#E8726A;letter-spacing:1.8px;'
-                f'text-transform:uppercase;">{_esc(title)}</div>'
-                f'<div style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
-                f'color:#777780;margin:4px 0 5px;">{_esc(subtitle)}</div>'
-                f'{rows}</section>')
-
-        sections = (
-            _section('Must know', 'The short essential briefing.', must_rows)
-            + _section('Worth knowing',
-                       'Everything else important, kept here so nothing disappears.',
-                       worth_rows))
+        body_parts = []
+        last_day = object()
+        for kind, item in self._one_brain_visible_rows(parsed_data):
+            day = self._one_brain_day_key(kind, item)
+            if day != last_day:
+                body_parts.append(self._v2_one_brain_day_heading(day))
+                last_day = day
+            layer = str(item.get('_editorial_layer') or '').strip().lower()
+            body_parts.append(
+                self._v2_one_brain_row(
+                    item, kind, dense=(layer != 'must_know')))
+        sections = ''.join(body_parts)
         summary = _strip_salutation(
             str(parsed_data.get('summary') or '').strip())
         try:

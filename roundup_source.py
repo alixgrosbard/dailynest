@@ -388,6 +388,16 @@ def is_submitted_by_parent(email):
     return gid.startswith(_SUBMITTED_ID_PREFIXES)
 
 
+def looks_like_brief_subject(subject):
+    """True when the subject itself is a rolling personal-brief title.
+
+    Used to refuse a leftover source_subject that would send a parent
+    back to a Google CC "Your Day Ahead" instead of the original mail.
+    Shape is not required: the subject is the leak."""
+    s = str(subject or '')
+    return bool(_BRIEF_TITLE_RE.search(s) and _ROLLING_DATE_RE.search(s))
+
+
 def _machine_signals(email, self_email=''):
     """The three CHEAP signals — a brief-shaped subject, an assistant
     marker, the parent's own address. Split out because the verdict is
@@ -399,8 +409,7 @@ def _machine_signals(email, self_email=''):
     text = _text_of(email)
     own = _norm_addr(self_email)
     return (
-        bool(_BRIEF_TITLE_RE.search(subject)
-             and _ROLLING_DATE_RE.search(subject)),
+        looks_like_brief_subject(subject),
         bool(_ASSISTANT_MARKER_RE.search(text)),
         bool(own and _norm_addr(sender) == own),
         text,

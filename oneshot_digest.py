@@ -797,6 +797,13 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
 
+    email = user_profile.get('email')
+    one_brain = (one_brain_two_layer_enabled_for(email)
+                 if one_brain_override is None
+                 else bool(one_brain_override))
+    if one_brain:
+        emails = drop_roundup_emails(emails, email or '')
+
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
         email_blocks.append(
@@ -810,7 +817,6 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
 
     child_values = ', '.join(f"'{n}'" for n in kid_names) or "(none registered)"
 
-    email = user_profile.get('email')
     if extra_rules is None:
         extra_rules = _extra_prompt_rules(email)
     extra_rules = extra_rules or ''
@@ -947,9 +953,6 @@ from. "source_subject" is that email's subject line.
 
 {emails_block}"""
 
-    one_brain = (one_brain_two_layer_enabled_for(email)
-                 if one_brain_override is None
-                 else bool(one_brain_override))
     if one_brain:
         # The writer is the editorial authority. The layer is presentation,
         # not a second relevance decision. Keep the old prompt byte-identical
@@ -2352,6 +2355,31 @@ def lean_fallback_enabled():
     return raw not in ('0', 'false', 'no', 'off')
 
 
+def drop_roundup_emails(emails, self_email=''):
+    """Remove machine-written roundups before the writer numbers the window.
+
+    Copies. Never mutates. Fail-open: a detector error keeps that email.
+    One-brain only callers decide whether to use this; the detector itself
+    is the existing `roundup_source.is_roundup` verdict."""
+    kept = []
+    dropped = 0
+    try:
+        from roundup_source import is_roundup as _is_roundup
+    except Exception:
+        return list(emails or [])
+    for em in emails or []:
+        try:
+            if isinstance(em, dict) and _is_roundup(em, self_email or ''):
+                dropped += 1
+                continue
+        except Exception:
+            pass
+        kept.append(em)
+    if dropped:
+        print(f'[oneshot] dropped {dropped} roundup email(s) before writer')
+    return kept
+
+
 def _lean_emails(emails):
     """Newest LEAN_EMAIL_CAP emails, bodies cut to LEAN_BODY_CHARS.
 
@@ -2387,9 +2415,15 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     what the model is asked to read. Raises like the inner call when
     the lean retry also fails, so fail-closed is unchanged past this
     one extra attempt."""
-    source = emails or []
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
+    source = list(emails or [])
+    writer_emails = (
+        drop_roundup_emails(source, (user or {}).get('email') or '')
+        if one_brain else source)
     prompt = build_oneshot_prompt(
-        user, children, source, today_iso, remember_block=remember,
+        user, children, writer_emails, today_iso, remember_block=remember,
         one_brain_override=one_brain)
     used_lean = False
     try:
@@ -2400,7 +2434,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             client, model, prompt, resp, user_id, caller)
     except Exception as e:
         if (not lean_fallback_enabled() or not _provider_unwell(e)
-                or _window_is_already_lean(source)):
+                or _window_is_already_lean(writer_emails)):
             raise
         snippet = type(e).__name__
         print(f'[oneshot] full-window brief failed ({snippet}); '
@@ -2408,7 +2442,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
               f'(cap={LEAN_EMAIL_CAP}, body={LEAN_BODY_CHARS})')
         used_lean = True
         prompt = build_oneshot_prompt(
-            user, children, _lean_emails(source), today_iso,
+            user, children, _lean_emails(writer_emails), today_iso,
             remember_block=remember, one_brain_override=one_brain)
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
@@ -2417,9 +2451,6 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             client, model, prompt, resp, user_id, f'{caller}.lean')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    if one_brain is None:
-        one_brain = one_brain_two_layer_enabled_for(
-            (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, source, children)
@@ -6783,6 +6814,9 @@ def attach_source_from_emails(parsed, emails):
     buttons all opened that one message."""
     parsed = parsed or {}
     emails = [em for em in (emails or []) if isinstance(em, dict)]
+    one_brain = bool(parsed.get('_one_brain_two_layer'))
+    if one_brain:
+        emails = drop_roundup_emails(emails)
     by_subject = {}
     for em in emails:
         subj = (em.get('subject') or '').strip().lower()
@@ -6802,8 +6836,17 @@ def attach_source_from_emails(parsed, emails):
         if gid and _placeholder_gmail_id(item.get('gmail_id')):
             item['gmail_id'] = gid
         subj = (em.get('subject') or '').strip()
-        if subj and not (item.get('source_subject') or '').strip():
-            item['source_subject'] = subj
+        if subj:
+            existing = (item.get('source_subject') or '').strip()
+            replace = not existing
+            if (not replace) and one_brain:
+                try:
+                    from roundup_source import looks_like_brief_subject
+                    replace = looks_like_brief_subject(existing)
+                except Exception:
+                    replace = False
+            if replace:
+                item['source_subject'] = subj
 
     def _email_num(item):
         raw = item.get('source_email_num')
