@@ -269,6 +269,35 @@ def test_orientation_and_first_day_at_count_as_start():
         assert oneshot_digest.letter_has_school_start(parsed, PACKER_KIDS), title
 
 
+def test_non_start_rows_do_not_count_as_opening_day():
+    """Last day, camp, a bare orientation, curriculum night are not
+    proof we already have first day — hunt anyway."""
+    for title in (
+        'Last day of school',
+        'First day at Camp Birchwood',
+        'Volunteer orientation',
+        'Camp orientation',
+        'Curriculum night',
+        'Employee orientation',
+    ):
+        parsed = {'events': [{'title': title, 'date': '2026-09-08'}],
+                  'action_items': []}
+        assert oneshot_digest.letter_has_school_start(
+            parsed, PACKER_KIDS) is False, title
+
+
+def test_stored_first_day_counts_as_already_in_letter():
+    empty = {'events': [], 'action_items': []}
+    store = [{'title': 'First day of school', 'start_time': '2026-09-08',
+              'child_name': 'Mila'}]
+    assert oneshot_digest.letter_has_school_start(
+        empty, PACKER_KIDS, open_events=store) is True
+    assert oneshot_digest.letter_has_school_start(
+        empty, PACKER_KIDS, open_events=[
+            {'title': 'Last day of school', 'start_time': '2026-06-12'}
+        ]) is False
+
+
 def test_infer_packer_from_chess_mail_when_school_field_empty():
     kids = [{'name': 'Mila', 'school': ''}]
     tokens = oneshot_digest.inferred_school_tokens(
@@ -499,6 +528,26 @@ def test_daily_lookback_skips_off_season(monkeypatch):
     parsed = oneshot_digest.run_oneshot_digest(
         db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
         persist=False, as_of='2026-07-01', may1_first=False, check=False,
+        school_retry_emails=[FIRST_DAY])
+    assert parsed.get('_school_lookback') is None
+    assert client.messages.create.call_count == 1
+
+
+def test_daily_lookback_skips_when_store_already_has_first_day(monkeypatch):
+    """Remember already has first day — do not hunt old school mail
+    every morning."""
+    monkeypatch.setenv('ONESHOT_FIRST_LETTER_MAY1', '1')
+    db = _cutover_db()
+    db.get_user_children.return_value = PACKER_KIDS
+    db.get_week_ahead_events.return_value = [
+        {'title': 'First day of school', 'start_time': '2026-09-08',
+         'child_name': 'Mila', 'description': '', 'location': '',
+         'source_subject': 'Packer'},
+    ]
+    client = _client_sequence(CHESS_JSON, SCHOOL_JSON)
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[PACKER_CHESS_MAIL],
+        persist=False, as_of='2026-08-30', may1_first=False, check=False,
         school_retry_emails=[FIRST_DAY])
     assert parsed.get('_school_lookback') is None
     assert client.messages.create.call_count == 1
