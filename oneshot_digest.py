@@ -286,7 +286,8 @@ SCHOOL_GMAIL_QUERY = (
     '"schools closed" OR "picture day" OR "meet the teacher" OR '
     '"curriculum night" OR "back-to-school" OR "back to school" OR '
     '"early dismissal" OR "half day" OR "conference" OR '
-    '"professional development" OR "supply list" OR orientation)'
+    '"professional development" OR "supply list" OR orientation OR '
+    '"opening day" OR "year at a glance" OR "school calendar")'
 )
 
 # --------------------------------------------------------------------------
@@ -3526,13 +3527,59 @@ def first_letter_may1_enabled():
     its inbox — the lookback is IN the letter, not a background job for
     tomorrow. Daily letters stay 2-day once the exactly-once claim has
     fired (Remember already holds the spring rows). If they listed a
-    school and that first letter still has no school item, look back
-    again (Sept 1, then May 1 if still nothing). Does not flip the fleet
-    or turn daily auto-move back on. SUNSET: retire once ON two clean
-    weeks (May-1-first-letter becomes the only first-send path).
+    school and that first letter still has no school START (first day /
+    orientation — chess and calendar-login do not count), look back
+    again (Sept 1, then May 1 if still nothing). In back-to-school
+    season the same hunt can run on a later morning when we already
+    know the school from mail (packer.edu) and the letter still has
+    no opening-day row. Does not flip the fleet or turn daily
+    auto-move back on. SUNSET: retire once ON two clean weeks
+    (May-1-first-letter becomes the only first-send path).
     """
     raw = (os.environ.get('ONESHOT_FIRST_LETTER_MAY1') or '').strip().lower()
     return raw in ('1', 'true', 'yes', 'on')
+
+
+# First day / orientation / meet-the-teacher — not chess, not "log in
+# to the calendar." letter_has_school_item treats any mention of the
+# school name as "we already have school" (is_schoolish + tokens), so
+# a leftover chess@packer.edu row skipped the lookback that would have
+# hunted opening day (Danielle, 2026-08-30).
+_SCHOOL_START_RE = re.compile(
+    r'\bfirst day of (?:school|classes|pre-?k|kindergarten)\b'
+    r'|\bfirst day\b.{0,40}\b(?:school|classes|kindergarten|pre-?k)\b'
+    r'|\bfirst day at\b'
+    r'|\b(?:new[- ](?:student|family|parent) )?orientation\b'
+    r'|\bmeet[\s-]?the[\s-]?teacher\b'
+    r'|\bphase[\s-]*ins?\b'
+    r'|\bstaggered start\b'
+    r'|\bcurriculum night\b'
+    r'|\bback[\s-]to[\s-]school night\b'
+    r'|\bschool year (?:starts?|begins?)\b'
+    r'|\bopening (?:day|assembly)\b'
+    r'|\bschool starts\b',
+    re.I,
+)
+
+_SCHOOL_DOMAIN_RE = re.compile(
+    r'@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:edu|org))\b', re.I)
+
+_GENERIC_MAIL_DOMAINS = frozenset({
+    'gmail.com', 'google.com', 'yahoo.com', 'hotmail.com', 'outlook.com',
+    'icloud.com', 'me.com', 'aol.com', 'mailchimp.com',
+    'constantcontact.com', 'eventbrite.com', 'paperlesspost.com',
+    'facebookmail.com', 'iclasspro.com', 'campbrain.com',
+})
+
+# Mail from a school we already know (chess@packer.edu) that is still
+# about the year — calendar PDF, welcome newsletter — even when the
+# snippet never says "first day."
+_SCHOOL_DOMAIN_HINT_RE = re.compile(
+    r'\b(?:calendar|newsletter|first day|orientation|welcome back|'
+    r'year at a glance|back[\s-]to[\s-]school|opening day|'
+    r'school begins|year[- ]at[- ]a[- ]glance)\b',
+    re.I,
+)
 
 
 def check_report_only_enabled():
@@ -7831,9 +7878,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed = recover_published_school_days(
             parsed, children, today_iso)
 
-        if gathered_via_may1:
-            parsed['_may1_first'] = True
-            parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
+        if should_run_school_start_lookback(
+                gathered_via_may1, parsed, children, emails, today_iso):
+            if gathered_via_may1:
+                parsed['_may1_first'] = True
+                parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
             if client is None:
                 try:
                     client = _oneshot_client(model)
@@ -8552,18 +8601,31 @@ def _mail_blob(email):
     )
 
 
-def _is_school_mail(email):
+def _is_school_mail(email, school_domains=None):
     """Older-mail filter for the school-item retry. Same bar as the
     school-items report so a first-day email counts and a cafeteria
-    menu does not."""
+    menu does not. Mail from a school we already know (packer.edu)
+    also counts when the subject/snippet is a calendar or welcome —
+    those often carry opening day in a PDF we still cannot read, but
+    the writer should see the message."""
     try:
         import school_items_gap as _gap
-        return bool(_gap.is_schoolish(_mail_blob(email)))
+        if _gap.is_schoolish(_mail_blob(email)):
+            return True
     except Exception:
         blob = _mail_blob(email)
-        return bool(_ENROLLMENT_MAIL_RE.search(blob) and
-                    re.search(r'\b(?:school|phase-?in|picture day)\b',
-                              blob, re.I))
+        if (_ENROLLMENT_MAIL_RE.search(blob) and
+                re.search(r'\b(?:school|phase-?in|picture day)\b',
+                          blob, re.I)):
+            return True
+    domains = {d.lower() for d in (school_domains or ()) if d}
+    if not domains:
+        return False
+    sender = ('%s %s' % (
+        email.get('from') or '', email.get('sender') or '')).lower()
+    if not any(d in sender for d in domains):
+        return False
+    return bool(_SCHOOL_DOMAIN_HINT_RE.search(_mail_blob(email)))
 
 
 def children_have_listed_school(children):
@@ -8620,6 +8682,169 @@ def letter_has_school_item(parsed, children=None):
         r'\b(?:first day|phase-?ins?|no school|picture day|'
         r'meet the teacher|curriculum night)\b',
         text, re.I))
+
+
+def _letter_school_text(parsed):
+    """Titles + descriptions the lookback can already see. Leftovers
+    are hidden rows — they do not count as a start already in the letter."""
+    blobs = []
+    parsed = parsed or {}
+    for e in (parsed.get('events') or []) + (parsed.get('coming_up') or []):
+        if not isinstance(e, dict):
+            continue
+        blobs.append(' '.join((
+            e.get('title') or '', e.get('description') or '',
+        )))
+    for a in parsed.get('action_items') or []:
+        if isinstance(a, dict):
+            blobs.append(' '.join((
+                a.get('task') or a.get('title') or '',
+                a.get('description') or '',
+            )))
+    for sc in parsed.get('schedule_changes') or []:
+        if isinstance(sc, dict):
+            blobs.append(' '.join((
+                sc.get('title') or sc.get('change') or '',
+                sc.get('description') or '',
+            )))
+    return ' '.join(blobs)
+
+
+def letter_has_school_start(parsed, children=None):
+    """True only for first day / orientation / meet-the-teacher.
+
+    Chess at packer.edu, CampBrain, and "log in to the calendar" are
+    school-adjacent and trip letter_has_school_item, but they are not
+    the year-start row a parent is looking for.
+    """
+    parsed = parsed or {}
+    for e in (parsed.get('events') or []) + (parsed.get('coming_up') or []):
+        if not isinstance(e, dict):
+            continue
+        if e.get('_school_calendar') or e.get('source') == 'school_calendar':
+            title = e.get('title') or ''
+            if _SCHOOL_START_RE.search(title) or _is_first_last_day_of_school(title):
+                return True
+            continue
+        text = ' '.join((e.get('title') or '', e.get('description') or ''))
+        if _SCHOOL_START_RE.search(text) or _is_first_last_day_of_school(text):
+            return True
+    text = _letter_school_text(parsed)
+    if _SCHOOL_START_RE.search(text) or _is_first_last_day_of_school(text):
+        return True
+    if children and _is_first_last_day_at_named_school(text, children):
+        return True
+    return False
+
+
+def _school_seed_blobs(emails=None, parsed=None):
+    blobs = []
+    for e in emails or []:
+        if not isinstance(e, dict):
+            continue
+        blobs.append(' '.join((
+            e.get('from') or '', e.get('sender') or '',
+            e.get('subject') or '',
+        )))
+    parsed = parsed or {}
+    for row in (parsed.get('leftover_homework') or []):
+        if isinstance(row, dict):
+            blobs.append(' '.join((
+                row.get('title') or '', row.get('description') or '',
+                row.get('source_email') or '',
+                row.get('source_subject') or '',
+            )))
+    for a in parsed.get('action_items') or []:
+        if isinstance(a, dict):
+            blobs.append(' '.join((
+                a.get('task') or a.get('title') or '',
+                a.get('description') or '',
+                a.get('source_email') or '',
+                a.get('source_sender') or '',
+            )))
+    return blobs
+
+
+def inferred_school_tokens(children, emails=None, parsed=None):
+    """School name tokens from the roster plus this run's mail.
+
+    Danielle had no usable children.school (gap report n=0) but
+    leftovers named chess@packer.edu. That is enough to know Packer.
+    """
+    tokens = set()
+    try:
+        import school_items_gap as _gap
+    except Exception:
+        _gap = None
+    for c in children or []:
+        raw = (c.get('school') or '').strip()
+        if _gap is not None:
+            tokens |= set(_gap.school_tokens(raw))
+        elif raw:
+            head = raw.split()[0].lower()
+            if len(head) >= 4:
+                tokens.add(head)
+    for blob in _school_seed_blobs(emails, parsed):
+        for m in _SCHOOL_DOMAIN_RE.finditer(blob):
+            host = m.group(1).lower()
+            if host in _GENERIC_MAIL_DOMAINS:
+                continue
+            head = host.split('.')[0]
+            if host.endswith('.edu') and len(head) >= 4:
+                tokens.add(head)
+        if re.search(r'\bpacker(?:\s+collegiate)?\b', blob, re.I):
+            tokens.add('packer')
+    return tokens
+
+
+def inferred_school_domains(children, emails=None, parsed=None):
+    """@packer.edu from this run — used to widen the school-start hunt."""
+    tokens = inferred_school_tokens(children, emails, parsed)
+    domains = set()
+    for blob in _school_seed_blobs(emails, parsed):
+        for m in _SCHOOL_DOMAIN_RE.finditer(blob):
+            host = m.group(1).lower()
+            if host in _GENERIC_MAIL_DOMAINS:
+                continue
+            head = host.split('.')[0]
+            if host.endswith('.edu') and len(head) >= 4:
+                domains.add(host)
+            elif any(t in host for t in tokens if len(t) >= 4):
+                domains.add(host)
+    return domains
+
+
+def family_knows_school(children, emails=None, parsed=None):
+    """Listed school on file, or this run already named one (packer.edu)."""
+    if children_have_listed_school(children):
+        return True
+    return bool(inferred_school_tokens(children, emails, parsed))
+
+
+def in_back_to_school_season(today_iso):
+    """Aug 15 through September — when a missing first day is the miss."""
+    raw = str(today_iso or '')[:10]
+    try:
+        d = datetime.strptime(raw, '%Y-%m-%d')
+    except ValueError:
+        return False
+    return (d.month == 8 and d.day >= 15) or d.month == 9
+
+
+def should_run_school_start_lookback(gathered_via_may1, parsed, children,
+                                     emails, today_iso):
+    """First letter always tries (existing). Daily tries only in
+    back-to-school season, when the May-1 flag is on, we know the
+    school, and the letter has no start row. Flag off = no daily hunt."""
+    if gathered_via_may1:
+        return True
+    if not first_letter_may1_enabled():
+        return False
+    if not in_back_to_school_season(today_iso):
+        return False
+    if letter_has_school_start(parsed, children):
+        return False
+    return family_knows_school(children, emails, parsed)
 
 
 def _email_day(email, as_of=None):
@@ -9078,7 +9303,9 @@ def gather_may1_emails(user_id, as_of=None, emails=None):
 
 
 def gather_school_lookback_emails(user_id, as_of=None, emails=None,
-                                  until='sept1', exclude_ids=None):
+                                  until='sept1', exclude_ids=None,
+                                  children=None, seed_emails=None,
+                                  parsed=None):
     """School-item retry gather. `until` is 'sept1' or 'may1'."""
     if until == 'may1':
         days = lookback_days_to_may1(as_of)
@@ -9086,9 +9313,15 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
     else:
         days = lookback_days_to_sept1(as_of)
         label = 'school-sept1'
+    domains = inferred_school_domains(children, seed_emails, parsed)
+    extra_query = SCHOOL_GMAIL_QUERY
+    if domains:
+        from_bits = ' OR '.join('from:%s' % d for d in sorted(domains)[:4])
+        extra_query = '(%s OR %s)' % (SCHOOL_GMAIL_QUERY, from_bits)
+    matcher = (lambda em, _d=domains: _is_school_mail(em, school_domains=_d))
     gathered = gather_lookback_emails(
         user_id, as_of=as_of, emails=emails, days=days,
-        extra_query=SCHOOL_GMAIL_QUERY, matcher=_is_school_mail,
+        extra_query=extra_query, matcher=matcher,
         label=label)
     skip = {i for i in (exclude_ids or ()) if i}
     if skip:
@@ -9178,8 +9411,10 @@ def maybe_school_item_lookback(
         user_id, parsed, children, emails, today_iso, client, model,
         user=None, injected=False, school_retry_emails=None,
         school_retry_may1_emails=None, one_brain=None):
-    """If they listed a school and this letter has no school item, look
-    back again — Sept 1 first, then May 1 if still nothing.
+    """If we know the school and this letter has no first day /
+    orientation, look back again — Sept 1 first, then May 1 if still
+    nothing. Chess and calendar-login do not count as already having
+    the start.
 
     Inject `school_retry_emails` / `school_retry_may1_emails` to stay
     offline in tests. When the first gather was injected and no retry
@@ -9187,10 +9422,10 @@ def maybe_school_item_lookback(
     """
     parsed = parsed or {}
     emails = list(emails or [])
-    if not children_have_listed_school(children):
+    if not family_knows_school(children, emails, parsed):
         parsed['_school_lookback'] = 'skip_no_school'
         return parsed, emails
-    if letter_has_school_item(parsed, children):
+    if letter_has_school_start(parsed, children):
         parsed['_school_lookback'] = 'skip_has_item'
         return parsed, emails
 
@@ -9200,12 +9435,14 @@ def maybe_school_item_lookback(
         if source_emails is not None:
             return gather_school_lookback_emails(
                 user_id, as_of=today_iso, emails=source_emails,
-                until=until, exclude_ids=seen)
+                until=until, exclude_ids=seen, children=children,
+                seed_emails=emails, parsed=parsed)
         if injected:
             return []
         try:
             return gather_school_lookback_emails(
-                user_id, as_of=today_iso, until=until, exclude_ids=seen)
+                user_id, as_of=today_iso, until=until, exclude_ids=seen,
+                children=children, seed_emails=emails, parsed=parsed)
         except Exception as e:
             print(f'[oneshot] school lookback {until} skipped: {e}')
             return []
@@ -9233,7 +9470,7 @@ def maybe_school_item_lookback(
         parsed, extra = _fold(parsed, extra, 'sept1')
         emails.extend(extra)
         seen |= {(e.get('gmail_id') or '') for e in extra if e.get('gmail_id')}
-        if letter_has_school_item(parsed, children):
+        if letter_has_school_start(parsed, children):
             return parsed, emails
 
     extra2 = _extra(school_retry_may1_emails, 'may1')
