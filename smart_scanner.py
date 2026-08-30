@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any
 
 import anthropic
+import llm_client
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
@@ -379,7 +380,22 @@ class SmartScanner:
                  user_id: str = None, db=None):
         self.gmail = gmail_client
         self.service = gmail_client.service
-        self.client = anthropic.Anthropic(timeout=120.0)
+        # VENDOR FAILOVER (2026-08-30). Was `anthropic.Anthropic()`. The
+        # Anthropic organisation was disabled on 2026-08-26 and every
+        # classify call returned 400 organization_on_hold for four days.
+        # This classifier fails OPEN, so the outage never surfaced as an
+        # error anyone could see — it surfaced as "444 kid-related emails
+        # found" over an inbox of Hulu and Walgreens mail, and then as an
+        # empty first briefing telling three brand-new customers on
+        # 2026-08-29 that their inbox was quiet.
+        #
+        # llm_client.make_client is the SAME switch 2.0's writer already
+        # rides (ONESHOT_XAI_ENABLED) — which is exactly why the writer kept
+        # working while this did not. Switch OFF: returns a stock
+        # anthropic.Anthropic(timeout=120.0), byte-identical to before.
+        # Switch ON: the classifier follows the writer to Grok, with model
+        # names remapped by llm_client.resolve_model.
+        self.client = llm_client.make_client(timeout=120.0)
         self.model = model
         self.batch_size = 50  # Emails to classify at once
         # Optional: when provided, the scanner consults learned_senders

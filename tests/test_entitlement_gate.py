@@ -104,6 +104,11 @@ def _richard(db):
         stripe_customer_id=None,
         stripe_subscription_id=None,
         trial_ends_at=_iso(-120),
+        # His trial ended 120 days ago, so the account long predates any
+        # of today's slots. Matters since the catch-up account-age guard
+        # (2026-08-30): an account created mid-test reads as newer than a
+        # midnight digest slot and is correctly not "catch-up-able".
+        created_at=_iso(-150),
     )
     return uid, _household_of(db, uid)
 
