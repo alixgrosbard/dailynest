@@ -82,21 +82,27 @@ def test_ocr_builds_its_client_through_llm_client(monkeypatch):
     assert out == 'Early dismissal Thursday, 12:15'
 
 
-def test_ocr_resolves_the_model_name_for_the_active_vendor(monkeypatch):
-    """A Claude snapshot name sent at a Grok endpoint is a 404, which is the
-    same silent None as the outage it was meant to escape."""
-    stub = _RecordingClient()
-    monkeypatch.setattr(llm_client, 'make_client', lambda **kw: stub)
+def test_ocr_model_name_is_remapped_by_the_client_not_the_caller(monkeypatch):
+    """`make_client` returns a remapping client when the xAI switch is on, so
+    the Claude snapshot name this module asks for is translated on the way
+    out. Pinned because a hand-rolled second `resolve_model` at the call site
+    was proposed and is redundant — if this ever stops holding, the caller
+    needs it back or a Claude name goes to a Grok endpoint as a 404, which
+    looks exactly like the silent None the failover exists to escape."""
+    inner = _RecordingClient()
     monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_API_KEY', 'test-key')
+    remapped = llm_client._RemapClient(inner)
+    monkeypatch.setattr(llm_client, 'make_client', lambda **kw: remapped)
 
     sms_media.ocr_image(b'\xff\xd8jpeg', 'image/jpeg')
 
-    assert stub.calls, 'the model was never called'
-    assert stub.calls[0]['model'].startswith('grok-')
+    assert inner.calls, 'the model was never called'
+    assert inner.calls[0]['model'].startswith('grok-')
 
 
 def test_ocr_off_switch_keeps_the_claude_model_name(monkeypatch):
-    """Flag OFF is byte-identical: resolve_model is the identity."""
+    """Flag OFF is byte-identical: the name goes out unchanged."""
     stub = _RecordingClient()
     monkeypatch.setattr(llm_client, 'make_client', lambda **kw: stub)
     monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
