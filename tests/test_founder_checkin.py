@@ -81,6 +81,42 @@ def test_live_allowlist_friends_do_not_get_checkin(db, monkeypatch):
     assert rec.calls == []
 
 
+def _tick_days(db, user, base, n):
+    """n briefings on n consecutive local days."""
+    for i in range(n):
+        assert lifecycle.note_founder_checkin_digest(
+            db, user, now=base + timedelta(days=i)) == 'ticked'
+
+
+def test_first_note_waits_for_three_briefings(db, monkeypatch):
+    """Founder 2026-08-30: "make sure it's after I get a couple." One
+    briefing is not a couple, and two hours after it is not either."""
+    monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
+    monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
+    user = _user(db, email='new.mom@example.com', onboarding_complete=1,
+                 onboarding_completed_at='2026-08-15T10:00:00')
+    base = datetime(2026, 8, 15, 11, 0, 0)
+
+    _tick_days(db, user, base, 1)
+    rec = Recorder()
+    lifecycle.process_founder_checkin(
+        db, now=base + timedelta(days=1), sender=rec)
+    assert rec.calls == []
+
+    _tick_days(db, user, base + timedelta(days=1), 1)
+    lifecycle.process_founder_checkin(
+        db, now=base + timedelta(days=2), sender=rec)
+    assert rec.calls == [], 'two briefings is not a couple yet'
+
+    _tick_days(db, user, base + timedelta(days=2), 1)
+    lifecycle.process_founder_checkin(
+        db, now=base + timedelta(days=2, hours=1), sender=rec)
+    assert rec.calls == [], 'third briefing still owes the +2h wait'
+    lifecycle.process_founder_checkin(
+        db, now=base + timedelta(days=2, hours=2), sender=rec)
+    assert rec.subjects == ['A note from Alix at DailyNest']
+
+
 def test_new_user_digest_1_waits_two_hours(db, monkeypatch):
     monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
     monkeypatch.delenv('ONESHOT_DIGEST_ENABLED', raising=False)
@@ -89,10 +125,12 @@ def test_new_user_digest_1_waits_two_hours(db, monkeypatch):
     now = datetime(2026, 8, 15, 11, 0, 0)
     assert lifecycle.note_founder_checkin_digest(db, user, now=now) == 'ticked'
     assert lifecycle.note_founder_checkin_digest(db, user, now=now) == 'duplicate'
+    _tick_days(db, user, now + timedelta(days=1), 2)
+    third = now + timedelta(days=2)
     rec = Recorder()
-    lifecycle.process_founder_checkin(db, now=now + timedelta(hours=1), sender=rec)
+    lifecycle.process_founder_checkin(db, now=third + timedelta(hours=1), sender=rec)
     assert rec.calls == []
-    lifecycle.process_founder_checkin(db, now=now + timedelta(hours=2), sender=rec)
+    lifecycle.process_founder_checkin(db, now=third + timedelta(hours=2), sender=rec)
     assert rec.subjects == ['A note from Alix at DailyNest']
     html = rec.calls[0]['html_body']
     assert "Hey, it's Alix, founder of DailyNest. I wanted to check in." in html
@@ -102,25 +140,28 @@ def test_new_user_digest_1_waits_two_hours(db, monkeypatch):
     assert 'I looked' not in html
     assert rec.calls[0]['from_name'] == 'Alix at DailyNest'
     rec2 = Recorder()
-    lifecycle.process_founder_checkin(db, now=now + timedelta(hours=3), sender=rec2)
+    lifecycle.process_founder_checkin(db, now=third + timedelta(hours=3), sender=rec2)
     assert rec2.calls == []
 
 
-def test_digest_5_after_five_days(db, monkeypatch):
+def test_second_note_after_seven_briefings(db, monkeypatch):
+    """The gap between the two notes is unchanged (was 1 -> 5, now 3 -> 7),
+    so they never land two days apart."""
     monkeypatch.setenv('FOUNDER_CHECKIN_ENABLED', '1')
     user = _user(db, email='new.mom@example.com', onboarding_complete=1,
                  onboarding_completed_at='2026-08-15T10:00:00')
     rec = Recorder()
     base = datetime(2026, 8, 15, 11, 0, 0)
-    for i in range(5):
-        assert lifecycle.note_founder_checkin_digest(
-            db, user, now=base + timedelta(days=i)) == 'ticked'
+    _tick_days(db, user, base, 7)
     lifecycle.process_founder_checkin(
-        db, now=base + timedelta(hours=2), sender=rec)
+        db, now=base + timedelta(days=2, hours=2), sender=rec)
     assert rec.subjects == ['A note from Alix at DailyNest']
     rec5 = Recorder()
     lifecycle.process_founder_checkin(
-        db, now=base + timedelta(days=4, hours=2), sender=rec5)
+        db, now=base + timedelta(days=5, hours=2), sender=rec5)
+    assert rec5.calls == [], 'six briefings is too early for the second note'
+    lifecycle.process_founder_checkin(
+        db, now=base + timedelta(days=6, hours=2), sender=rec5)
     assert rec5.subjects == ['Checking in from Alix']
     html = rec5.calls[0]['html_body']
     assert 'Quick check-in. Anything look off this week?' in html

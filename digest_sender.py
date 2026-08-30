@@ -4029,6 +4029,12 @@ class DigestSender:
             is_summer=is_summer,
             unsubscribe_url=f'{self.base_url}/unsubscribe',
         )
+        # This send is a PLACEHOLDER, not a briefing. main.py reads this
+        # flag and skips the founder-checkin tick, so "thanks for trying it
+        # out" cannot land before she has seen a real one (founder
+        # 2026-08-30, after signing up as a new customer and getting the
+        # note first).
+        self._quiet_start_took_over = True
         skipped = [e for e in recips if e and e != holder]
         print(f"[quiet-start] empty first briefing for user {self.user_id} "
               f"replaced (summer={is_summer}, time={time_label}"

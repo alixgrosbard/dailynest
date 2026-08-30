@@ -787,8 +787,10 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
             f"Failed to send 2.0 digest to any recipient ({recipient_emails})")
     print(f"[oneshot] LIVE sent to {recipient_emails} for {user_email}")
     try:
-        from lifecycle import note_founder_checkin_digest
-        note_founder_checkin_digest(db, user)
+        # A quiet-start placeholder is not a briefing; do not tick.
+        if not getattr(sender, '_quiet_start_took_over', False):
+            from lifecycle import note_founder_checkin_digest
+            note_founder_checkin_digest(db, user)
     except Exception as _fc_err:
         print(f"[founder-checkin] note skipped: {_fc_err}")
     _finalize_digest_job(db, job_id, cleanup=True)
@@ -4707,8 +4709,10 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         print(f"Digest sent to {recipient_emails}")
         try:
-            from lifecycle import note_founder_checkin_digest
-            note_founder_checkin_digest(db, user)
+            # A quiet-start placeholder is not a briefing; do not tick.
+            if not getattr(sender, '_quiet_start_took_over', False):
+                from lifecycle import note_founder_checkin_digest
+                note_founder_checkin_digest(db, user)
         except Exception as _fc_err:
             print(f"[founder-checkin] note skipped: {_fc_err}")
 
