@@ -65,6 +65,7 @@ app.config['SESSION_COOKIE_DOMAIN'] = '.dailynest.io'
 
 # Handle reverse proxy (Render terminates TLS, Flask sees http://)
 from werkzeug.middleware.proxy_fix import ProxyFix
+import llm_client
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 
 # Allow OAuth over http behind proxy
@@ -28567,6 +28568,119 @@ def admin_left_out():
     return quality_os.left_out_report(hidden, days=days, email=email), 200
 
 
+@app.route('/admin/outage-replay')
+def admin_outage_replay():
+    """Re-open the mail the parser dropped during the 2026-08-26 AI outage.
+
+    THE SILENT-LOSS SHAPE. From 2026-08-26 23:00 UTC the Anthropic org was
+    disabled and `claude_parser` failed CLOSED: every batch raised, and the
+    scanner had already written those gmail ids to `processed_emails`. The
+    dedup row is what a scan checks, so those emails are marked "read" while
+    having produced no event and no action item -- a normal rescan skips them
+    FOREVER. Nothing is in a Hidden footer, because nothing was ever
+    extracted. That is the cardinal-sin class, and it is invisible from the
+    delivered letter: the letters kept their row counts because they re-render
+    STORED rows, so a household can look healthy and be three days stale.
+
+    `/admin/forget-emails` cannot do this job -- it requires a `sender=`
+    substring, and what we have is 4,151 exact message ids across 30
+    households, reconstructed from the DROPPED_BATCH log lines. This endpoint
+    forgets exactly those ids and nothing else, per household, via the
+    existing `forget_processed_email_ids` helper.
+
+    Usage:
+      ?key=...&dry=1                       -> what would be forgotten
+      ?key=...&user=EMAIL&execute=1        -> one household (preferred)
+      ?key=...&all=1&execute=1             -> every household in the manifest
+
+    SAFETY:
+    - Removes ONLY dedup rows; never touches pending_events / action_items.
+    - Ids come from a committed manifest, not from a caller-supplied list.
+    - Idempotent: an id already forgotten (or re-ingested) deletes 0 rows.
+    - ONE HOUSEHOLD AT A TIME is the intended use. Re-ingestion runs the
+      parser and Gmail on the single web worker; fanning 4,151 emails out at
+      once is the shape of job that took the site down on 2026-08-26. Run it
+      inside the quiet window (02:00-08:00 UTC), never in a send wave.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import json as _json
+    manifest_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        'incident_data', 'outage_replay_2026_08_26.json')
+    try:
+        with open(manifest_path, encoding='utf-8') as fh:
+            manifest = _json.load(fh)
+    except Exception as exc:
+        return {'error': f'manifest unreadable: {exc}'}, 500
+
+    households = manifest.get('households') or {}
+    user_arg = (request.args.get('user') or '').strip().lower()
+    do_all = (request.args.get('all') or '').strip() in ('1', 'true', 'yes')
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
+    if not dry and not execute:
+        return {'error': 'must pass ?dry=1 or ?execute=1'}, 400
+    if execute and not user_arg and not do_all:
+        return {'error': 'execute needs ?user=EMAIL (preferred) or ?all=1'}, 400
+
+    if user_arg:
+        if user_arg not in households:
+            return {'error': f'{user_arg} is not in the manifest',
+                    'households': sorted(households)}, 404
+        wanted = {user_arg: households[user_arg]}
+    else:
+        wanted = households
+
+    db = Database()
+    import sqlite3 as _sqlite3
+    results = []
+    total_forgotten = 0
+    for email, entry in sorted(wanted.items(),
+                               key=lambda kv: -kv[1].get('count', 0)):
+        gmail_ids = entry.get('gmail_ids') or []
+        with db._connection() as conn:
+            conn.row_factory = _sqlite3.Row
+            cur = conn.cursor()
+            cur.execute('SELECT id FROM users WHERE lower(email) = ?', (email,))
+            row = cur.fetchone()
+        if not row:
+            results.append({'email': email, 'status': 'no_user_row',
+                            'messages': len(gmail_ids), 'forgotten': 0})
+            continue
+        if not execute:
+            results.append({'email': email, 'status': 'would_forget',
+                            'messages': len(gmail_ids), 'forgotten': 0})
+            continue
+        try:
+            forgotten = db.forget_processed_email_ids(row['id'], gmail_ids)
+        except Exception as exc:
+            results.append({'email': email, 'status': f'failed: {exc}',
+                            'messages': len(gmail_ids), 'forgotten': 0})
+            continue
+        total_forgotten += forgotten
+        results.append({'email': email, 'status': 'forgotten',
+                        'messages': len(gmail_ids), 'forgotten': forgotten})
+        print(f"[outage-replay] {email}: forgot {forgotten}/{len(gmail_ids)} "
+              f"processed_emails rows; next scan re-reads them")
+
+    return {
+        'incident': manifest.get('incident'),
+        'window_utc': manifest.get('window_utc'),
+        'mode': 'execute' if execute else 'dry',
+        'households': len(results),
+        'messages_in_scope': sum(r['messages'] for r in results),
+        'rows_forgotten': total_forgotten,
+        'results': results,
+        'note': ('Forgetting only re-opens the mail. The next scheduled scan '
+                 're-reads it, so run this in the quiet window and check the '
+                 "household's next letter before doing the next one."),
+    }
+
+
 @app.route('/admin/forget-emails')
 def admin_forget_processed_emails():
     """B-21: delete processed_emails rows so the next scheduled scan
@@ -42639,7 +42753,7 @@ def admin_ledger_lookback():
                                     model=_model, user_id=uid)
                     except Exception:
                         pass
-                    return resp.content[0].text
+                    return llm_client.response_text(resp)
 
             rep = lookback_for_user(
                 _db, uid, gmail_client=gmail_client, execute=execute,

@@ -136,6 +136,35 @@ def make_client(timeout=120.0, api_key=None, **kwargs):
     return anthropic.Anthropic(**kw)
 
 
+def response_text(resp) -> str:
+    """Every text block of a model reply, thinking blocks skipped.
+
+    THE VENDOR OUTAGE OF 2026-08-30 ENDED TWICE. The first fix moved the
+    live path off the disabled Anthropic org onto Grok; the parser then
+    kept dropping every batch, now on
+    `AttributeError: 'ThinkingBlock' object has no attribute 'text'`,
+    because `content[0].text` assumes the first block is prose. Grok (and
+    Sonnet 5) lead with a thinking block, so a vendor swap silently turns
+    that idiom into a hard failure — the same hole that killed the first
+    Jordan 2.0 shadow and was then fixed twice by copy-paste
+    (`oneshot_digest._response_text`, an inline loop in `sms_media`)
+    instead of once, which is why the parser never got it.
+
+    One helper, imported by name, so a third vendor cannot reopen this per
+    call site. Returns '' rather than raising: a caller that gets no text
+    takes its own empty-response branch, which is a recoverable skip,
+    where an AttributeError is a dropped batch nobody re-reads."""
+    parts = []
+    for block in (getattr(resp, 'content', None) or []):
+        btype = getattr(block, 'type', None) or ''
+        if btype in ('thinking', 'redacted_thinking'):
+            continue
+        text = getattr(block, 'text', None)
+        if isinstance(text, str) and text:
+            parts.append(text)
+    return ''.join(parts)
+
+
 def active_vendor_key_present() -> bool:
     """True when the vendor that make_client would actually use has a key.
 
