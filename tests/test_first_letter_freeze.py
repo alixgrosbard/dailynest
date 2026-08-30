@@ -437,3 +437,77 @@ class TestWastedLookback:
                             lambda db_, u: False)
         assert flf.maybe_release_wasted_lookback(
             db, db.get_user(uid)) is False
+
+
+# ------------------------------------------- a park is not a sent letter
+
+class TestParkIsNotASentLetter:
+    """A parked build delivered nothing.
+
+    Found in live review 2026-08-30: a park finalized its job as 'success',
+    so digest_recovery.has_letter_today read the family as already served.
+    That silently blocked Felicia's rebuild after her hold was discarded —
+    and, far worse, would have told the recovery sweep a family had a
+    letter on a morning its release failed and they had none.
+    """
+
+    def test_parked_sender_closes_the_job_as_skipped(self, db, monkeypatch):
+        import main
+        uid = _mk_user(db, email='park@example.com', gid='g-park')
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            _freeze_parked = True
+
+        assert main._finalize_freeze_park(db, jid, S()) is True
+        job = db.get_digest_job(jid)
+        assert job['status'] == 'skipped'
+
+    def test_a_real_send_is_untouched(self, db):
+        import main
+        uid = _mk_user(db, email='sent@example.com', gid='g-sent')
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+
+        class S:
+            pass
+
+        assert main._finalize_freeze_park(db, jid, S()) is False
+        job = db.get_digest_job(jid)
+        assert job['status'] != 'skipped'
+
+    def test_a_parked_family_does_not_read_as_lettered(self, db,
+                                                       monkeypatch):
+        """The property that matters: after a park, the recovery sweep and
+        the freeze's own eligibility must still see an unserved family."""
+        import digest_recovery
+        import main
+        from datetime import datetime, timezone
+        uid = _mk_user(db, email='unserved@example.com', gid='g-unserved')
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            _freeze_parked = True
+
+        main._finalize_freeze_park(db, jid, S())
+        user = db.get_user(uid)
+        assert digest_recovery.has_letter_today(
+            db, user, datetime.now(timezone.utc)) is False
+
+    def test_a_success_job_still_reads_as_lettered(self, db):
+        """Inverse: a genuine send must still stop the sweep."""
+        import digest_recovery
+        from datetime import datetime, timezone
+        uid = _mk_user(db, email='served@example.com', gid='g-served')
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        db.complete_digest_job(jid, status='success')
+        user = db.get_user(uid)
+        assert digest_recovery.has_letter_today(
+            db, user, datetime.now(timezone.utc)) is True
+
+    def test_the_sender_sets_the_flag_on_park(self):
+        """Pinned at source: the park block must stamp _freeze_parked, or
+        the caller silently records a delivery that never happened."""
+        import inspect
+        import digest_sender
+        src = inspect.getsource(digest_sender.DigestSender.generate_and_send)
+        assert '_freeze_parked = True' in src
