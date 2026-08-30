@@ -103,6 +103,10 @@
    site instead of the previous two, because "above the branch" is the
    same position in both and two copies is two chances to drift. #}
 {% if inapp %}{% include "_inapp_escape.html" %}{% endif %}
+        {# Sign in (/auth/login, no kids yet) carries signin=1 so a returning
+           parent on a new phone still reaches Google. Connect Gmail after
+           kids stays a plain /auth/google — she already passed the kid door. #}
+        {% set google_href = url_for('auth_google', signin=1) if not (kids_waiting|default(false)) else url_for('auth_google') %}
         {% if is_returning %}
         <div class="login-headline">Welcome back</div>
 
@@ -115,7 +119,7 @@
         </div>
 
         {% if not hide_google_button|default(false) %}
-        <a href="{{ url_for('auth_google') }}" class="google-btn{% if inapp %} google-btn-quiet{% endif %}">
+        <a href="{{ google_href }}" class="google-btn{% if inapp %} google-btn-quiet{% endif %}">
             <svg width="20" height="20" viewBox="0 0 48 48">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
                 <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
@@ -142,7 +146,7 @@
         {% if gmail_retry|default(false) %}
         <div class="login-headline">We still need Gmail</div>
         {% elif kids_waiting|default(false) %}
-        <div class="login-headline">Connect Gmail</div>
+        <div class="login-headline">{% if inapp|default(false) %}Open this in your browser{% else %}Connect Gmail{% endif %}</div>
         {% else %}
         <div class="login-headline">Connect your Gmail to get started</div>
         {% endif %}
@@ -157,6 +161,8 @@
                sentence changes in the same commit. #}
             {% if gmail_retry|default(false) %}
             <p>Google didn't finish. Your kids are still here. Connect Gmail (read-only) so we can find their school emails. That's it. We never send email from your Gmail account.</p>
+            {% elif kids_waiting|default(false) and inapp|default(false) %}
+            <p>Google inside Instagram and Facebook is clumsy. Open this page in your regular browser first, then connect Gmail (read-only) so we can find their school emails.</p>
             {% elif kids_waiting|default(false) %}
             <p>We'll ask for read-only access to your Gmail, so we can find the school and kid emails. That's it. We never send email from your Gmail account. Your daily digest is delivered from digest@dailynest.io.</p>
             {% else %}
@@ -176,7 +182,7 @@
         </div>
 
         {% if not hide_google_button|default(false) %}
-        <a href="{{ url_for('auth_google') }}" class="google-btn{% if inapp %} google-btn-quiet{% endif %}">
+        <a href="{{ google_href }}" class="google-btn{% if inapp %} google-btn-quiet{% endif %}">
             <svg width="20" height="20" viewBox="0 0 48 48">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
                 <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>

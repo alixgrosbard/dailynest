@@ -13958,18 +13958,19 @@ class Database:
                 print(f"[log_engagement_event] failed: {e}")
                 return None
 
-    # Ordered onboarding screens, signup to paid. The live chain is three
-    # screens as of 2026-08-03 (children -> schedule -> plan; priorities/
+    # Ordered onboarding screens, ad click to paid. landing / kids / gmail
+    # fire before Google creates a user (anon:<cookie> as user_id). After
+    # that the live chain is children -> schedule -> plan; priorities/
     # recipients are legacy routes no longer linked from onboarding, see
-    # tests/test_onboard_step_indicators.py). 'signed_up' and 'stripe
+    # tests/test_onboard_step_indicators.py. 'signed_up' and 'stripe
     # started' already exist as users.created_at / users.stripe_customer_id.
-    ONBOARDING_STEPS = ('children', 'schedule', 'plan')
+    ONBOARDING_STEPS = ('landing', 'kids', 'gmail', 'children', 'schedule', 'plan')
 
     def log_onboarding_step(self, user_id: str, step: str) -> None:
-        """Record that this user reached an onboarding screen. One row per
-        visit (not deduped) so a step someone bounced off and returned to is
-        visible in the data, not hidden. Best-effort: never blocks the
-        onboarding page it's called from."""
+        """Record that this visitor reached an onboarding screen. One row per
+        visit (not deduped) so a bounce-and-return is visible. Pre-account
+        steps (landing / kids / gmail) use `anon:<cookie>` as user_id.
+        Best-effort: never blocks the page it's called from."""
         if step not in self.ONBOARDING_STEPS:
             print(f"[log_onboarding_step] unknown step={step!r}")
             return
