@@ -11,6 +11,10 @@ a pipeline traceback inline), so it is renamed rather than deleted:
 spelling refuses and explains, because muscle memory is the actual risk here.
 """
 
+from pathlib import Path
+
+import yaml
+
 
 def _key(monkeypatch, value='secret'):
     monkeypatch.setenv('ADMIN_KEY', value)
@@ -108,6 +112,54 @@ def test_the_async_default_is_unchanged(client, monkeypatch):
     assert resp.status_code == 200
     assert resp.get_json()['status'] == 'sending'
     assert len(_jobs(d, uid)) == 1
+
+
+def test_admin_send_accepts_secret_in_header_not_logged_query(client,
+                                                               monkeypatch):
+    from database import Database
+    _key(monkeypatch)
+    d = Database()
+    _customer(d)
+    monkeypatch.setattr('web_server.threading.Thread.start',
+                        lambda _thread: None)
+
+    resp = client.get('/admin/send-digest/parent@example.com',
+                      headers={'X-Admin-Key': 'secret'})
+
+    assert resp.status_code == 200
+    assert resp.get_json()['status'] == 'sending'
+
+
+def test_admin_send_coalesces_accidental_repeat_requests(client, monkeypatch):
+    from database import Database
+    _key(monkeypatch)
+    d = Database()
+    uid = _customer(d)
+    monkeypatch.setattr('web_server.threading.Thread.start',
+                        lambda _thread: None)
+
+    first = client.get('/admin/send-digest/parent@example.com',
+                       headers={'X-Admin-Key': 'secret'})
+    second = client.get('/admin/send-digest/parent@example.com',
+                        headers={'X-Admin-Key': 'secret'})
+
+    assert first.status_code == 200
+    assert second.status_code == 409
+    assert second.get_json()['status'] == 'already_sending'
+    assert len(_jobs(d, uid)) == 1
+
+
+def test_web_access_log_excludes_query_strings():
+    """Legacy ?key= callers must not leave ADMIN_KEY in Render logs."""
+    blueprint = yaml.safe_load(
+        (Path(__file__).parents[1] / 'render.yaml').read_text())
+    web = next(service for service in blueprint['services']
+               if service.get('name') == 'dailynest')
+    command = web['startCommand']
+
+    assert '--access-logformat' in command
+    assert '%(U)s' in command
+    assert '%(q)s' not in command
 
 
 def test_the_admin_key_still_gates_first(client, monkeypatch):

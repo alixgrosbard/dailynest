@@ -402,6 +402,17 @@ def _writer_client(payload):
     return client
 
 
+def _writer_response(payload):
+    block = MagicMock()
+    block.type = 'text'
+    block.text = json.dumps(payload)
+    response = MagicMock()
+    response.content = [block]
+    response.usage.input_tokens = 100
+    response.usage.output_tokens = 50
+    return response
+
+
 def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
     """Catches recovery, checker, cap, or attribution code editing the letter."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
@@ -474,6 +485,7 @@ def test_one_brain_writer_excludes_machine_roundups_but_keeps_direct_mail(
             'time': '11:30 AM', 'child': 'Family',
             'description': 'Fieldston campus. RSVP by September 22.',
             'layer': 'must_know', 'source_email_num': 1,
+            'source_subject': HOMECOMING_EMAIL['subject'],
         }],
         'action_items': [],
     })
@@ -494,6 +506,145 @@ def test_one_brain_writer_excludes_machine_roundups_but_keeps_direct_mail(
     html = _one_brain_sender()._generate_html_v2(out, 1)
     assert html.count('See email') == 1
     assert 'Your Day Ahead' not in html
+
+
+def test_one_brain_daily_writer_chunks_a_busy_inbox_without_losing_late_mail(
+        monkeypatch):
+    """A complete letter must not ask one overloaded call to cover 78 emails."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+
+    ordinary = [dict(EMAILS[0], gmail_id=f'mail-{i}',
+                     subject=f'Ordinary message {i}') for i in range(40)]
+    homecoming = dict(HOMECOMING_EMAIL)
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _writer_response({'summary': '', 'events': [], 'action_items': []}),
+        _writer_response({
+            'summary': 'Homecoming is coming up.',
+            'events': [{
+                'title': 'ECFS Homecoming', 'date': '2026-09-26',
+                'time': '11:30 AM', 'child': 'Family',
+                'description': 'Fieldston campus.',
+                'layer': 'worth_knowing', 'source_email_num': 1,
+                'source_subject': homecoming['subject'],
+            }],
+            'action_items': [],
+        }),
+    ]
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=ordinary + [homecoming],
+        persist=False, as_of='2026-08-29', check=False)
+
+    assert client.messages.create.call_count == 2
+    assert [event['title'] for event in out['events']] == ['ECFS Homecoming']
+    assert out['events'][0]['gmail_id'] == 'homecoming-direct'
+
+
+def test_one_brain_busy_inbox_fails_closed_if_any_writer_chunk_fails(
+        monkeypatch):
+    """A partial long tail is not a complete briefing and must not send."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+    emails = [dict(EMAILS[0], gmail_id=f'mail-{i}',
+                   subject=f'Ordinary message {i}') for i in range(41)]
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _writer_response({'summary': '', 'events': [], 'action_items': []}),
+        RuntimeError('writer unavailable'),
+    ]
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=emails, persist=False,
+        as_of='2026-08-29', check=False)
+
+    assert 'chunk 2 failed' in out['error']
+
+
+def test_one_brain_source_number_needs_matching_subject_proof():
+    """A remembered row cannot borrow an unrelated current email's link."""
+    parsed = {
+        'events': [{
+            'title': 'ECFS Homecoming', 'date': '2026-09-26',
+            'source_email_num': 1,
+            'source_subject': HOMECOMING_EMAIL['subject'],
+        }],
+        'action_items': [],
+    }
+    unrelated = dict(EMAILS[0], gmail_id='baseball-email',
+                     subject='Baseball practice begins')
+
+    out = oneshot_digest.attach_source_from_emails(
+        parsed, [unrelated], require_subject_proof=True)
+
+    assert not out['events'][0].get('gmail_id')
+
+
+def test_one_brain_restores_provenance_from_exact_stored_row(monkeypatch):
+    """Memory may supply continuity, but See email must point to its real source."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = [{
+        'title': 'ECFS Homecoming', 'start_time': '2026-09-26',
+        'child_name': 'Family', 'source_email_id': 'stored-homecoming',
+        'source_subject': HOMECOMING_EMAIL['subject'],
+    }]
+    unrelated = dict(EMAILS[0], gmail_id='baseball-email',
+                     subject='Baseball practice begins')
+    client = _writer_client({
+        'summary': 'Homecoming is coming up.',
+        'events': [{
+            'title': 'ECFS Homecoming', 'date': '2026-09-26',
+            'child': 'Family', 'layer': 'worth_knowing',
+            'source_email_num': 1,
+            'source_subject': HOMECOMING_EMAIL['subject'],
+        }],
+        'action_items': [],
+    })
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client, emails=[unrelated], persist=False,
+        as_of='2026-08-29', check=False)
+
+    assert out['events'][0]['gmail_id'] == 'stored-homecoming'
+
+
+def test_one_brain_does_not_borrow_source_from_fuzzy_stored_title():
+    parsed = {
+        'events': [{
+            'title': 'ECFS Homecoming picnic', 'date': '2026-09-26',
+        }],
+        'action_items': [],
+    }
+    stored = [{
+        'title': 'ECFS Homecoming athletics',
+        'start_time': '2026-09-26',
+        'source_email_id': 'different-email',
+        'source_subject': 'Different Homecoming message',
+    }]
+
+    out = oneshot_digest.attach_source_from_store(
+        parsed, open_events=stored, require_exact=True)
+
+    assert not out['events'][0].get('gmail_id')
 
 
 def test_roundup_exclusion_is_a_one_brain_only_boundary():
@@ -521,6 +672,7 @@ def test_roundups_cannot_spend_the_writer_email_cap(monkeypatch):
             'title': 'ECFS Homecoming', 'date': '2026-09-26',
             'time': '11:30 AM', 'child': 'Family',
             'layer': 'must_know', 'source_email_num': 1,
+            'source_subject': HOMECOMING_EMAIL['subject'],
         }],
         'action_items': [],
     })

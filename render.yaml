@@ -29,7 +29,7 @@ services:
     # is finishing is its in-flight background digest. Without this,
     # mid-day deploys orphan billing_success / scheduled digest jobs
     # (Heather Carraway hit this 2026-05-06).
-    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 600 --graceful-timeout 600
+    startCommand: gunicorn web_server:app --bind 0.0.0.0:10000 --workers 1 --timeout 600 --graceful-timeout 600 --access-logfile - --access-logformat '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s"'
     # Without this, Render starts routing traffic the moment the process
     # exists, before gunicorn can actually serve, which is why every deploy
     # threw 502s at live ad traffic. /health returns 200 only after the app

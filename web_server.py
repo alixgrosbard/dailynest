@@ -39591,7 +39591,10 @@ def admin_send_digest(email):
     the ONE gunicorn sync worker, so nothing else — including Render's health
     check — is served until it finishes. On 2026-08-05 that 502'd the whole
     site. The old ?sync=1 spelling is refused with an explanation."""
-    admin_key = request.args.get('key', '')
+    # Prefer a header so the secret never appears in proxy/access-log URLs.
+    # Query auth remains temporarily for existing callers.
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
@@ -39609,6 +39612,28 @@ def admin_send_digest(email):
         return {'error': f'User {email} not found'}, 404
 
     user_id = user['id']
+    # Browser navigation can retry even when its UI reports a block. Claim
+    # one send per user per ten-minute bucket before creating a job or thread.
+    # A deliberate second copy must be explicit.
+    if str(request.args.get('repeat') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        now = datetime.utcnow()
+        bucket = f'{now:%Y%m%d%H}{now.minute // 10}'
+        claim_key = f'admin-send:{user_id}:{bucket}'
+        try:
+            claimed = db.claim_code_test_send(claim_key, email)
+        except Exception as claim_err:
+            print(f'[admin-send] duplicate claim failed closed: {claim_err}')
+            return {'status': 'not_started',
+                    'error': 'could not safely claim this send'}, 503
+        if not claimed:
+            return {
+                'status': 'already_sending',
+                'email': email,
+                'message': ('A send for this account already started in the '
+                            'last ten minutes. Add repeat=1 only for an '
+                            'intentional second copy.'),
+            }, 409
     job_id = db.create_digest_job(user_id, trigger_source='admin')
     # PROVENANCE (2026-07-12): every admin send records its full request args
     # so an unattributed send to real customers (the 18:03 UTC 2026-07-11
