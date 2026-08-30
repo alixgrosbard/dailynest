@@ -299,6 +299,8 @@ def test_non_start_rows_do_not_count_as_opening_day():
         'Camp orientation',
         'Curriculum night',
         'Employee orientation',
+        'First day of ballet class',
+        "Jack's first day, then art class at 3",
     ):
         parsed = {'events': [{'title': title, 'date': '2026-09-08'}],
                   'action_items': []}

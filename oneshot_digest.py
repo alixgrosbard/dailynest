@@ -3548,7 +3548,7 @@ def first_letter_may1_enabled():
 # the lookback that would have hunted opening day (Danielle, 2026-08-30).
 _SCHOOL_START_RE = re.compile(
     r'\bfirst day of (?:school|class(?:es)?|pre-?k|kindergarten)\b'
-    r'|\bfirst day\b.{0,40}\b(?:school|class(?:es)?|kindergarten|pre-?k)\b'
+    r'|\bfirst day\b.{0,40}\b(?:school|kindergarten|pre-?k)\b'
     r'|\bfirst day (?:for|of) (?:kindergarten|pre-?k|'
     r'\d{1,2}(?:st|nd|rd|th) grade)\b'
     r'|\b(?:new[- ](?:student|family|parent) )orientation\b'
