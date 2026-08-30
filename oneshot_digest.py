@@ -386,6 +386,33 @@ def _norm_email(email):
     return (email or '').strip().lower()
 
 
+# ONE BRAIN, TWO LAYERS (2026-08-29). Default OFF and founder-only while
+# the new editorial contract is proved. The environment list may narrow the
+# hardcoded boundary, never widen it.
+ONE_BRAIN_TWO_LAYER_ALLOWLIST = frozenset({
+    'alixgrosbard@gmail.com',
+})
+
+
+def one_brain_two_layer_enabled_for(email):
+    """True only for the default-off founder rollout boundary."""
+    if not _truthy(os.environ.get('ONESHOT_ONE_BRAIN_TWO_LAYER')):
+        return False
+    allowed = _narrow_allowlist(
+        ONE_BRAIN_TWO_LAYER_ALLOWLIST,
+        'ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS')
+    return _norm_email(email) in allowed
+
+
+def _one_brain_enabled_for_run(email, caller_prefix, strict_shadow=False):
+    """Keep the customer architecture out of the separate policy lab."""
+    caller = str(caller_prefix or '')
+    if strict_shadow and (caller == 'digest_policy_gate'
+                          or caller.startswith('digest_policy_gate.')):
+        return False
+    return one_brain_two_layer_enabled_for(email)
+
+
 def lookback_days_to_may1(as_of=None):
     """Most recent May 1, with a 120-day floor.
 
@@ -742,9 +769,19 @@ def _calendar_context(today_iso):
     return today_line, strip
 
 
+def _required_one_brain_prompt_replace(prompt, old, new, label):
+    """Apply one architecture patch or fail loudly on prompt drift."""
+    count = prompt.count(old)
+    if count != 1:
+        raise RuntimeError(
+            f'one-brain prompt contract drift: {label} matched {count} times')
+    return prompt.replace(old, new, 1)
+
+
 def build_oneshot_prompt(user_profile, children, emails, today_iso,
                          remember_block='', extra_rules=None,
-                         variant_override=None) -> str:
+                         variant_override=None,
+                         one_brain_override=None) -> str:
     """The whole experiment in one string: a short, human-sized brief.
 
     Rule block deliberately stays under ~60 lines — if this can't match the
@@ -910,17 +947,83 @@ from. "source_subject" is that email's subject line.
 
 {emails_block}"""
 
+    one_brain = (one_brain_two_layer_enabled_for(email)
+                 if one_brain_override is None
+                 else bool(one_brain_override))
+    if one_brain:
+        # The writer is the editorial authority. The layer is presentation,
+        # not a second relevance decision. Keep the old prompt byte-identical
+        # for every account outside this narrow mode.
+        out = _required_one_brain_prompt_replace(
+            out,
+            '"child": str, "location": str,\n      "description":',
+            '"child": str, "location": str,\n      '
+            '"layer": "must_know|worth_knowing",\n      "description":',
+            'events layer schema')
+        out = _required_one_brain_prompt_replace(
+            out,
+            '"urgency": "low|medium|high", "source_subject": str,',
+            '"urgency": "low|medium|high", '
+            '"layer": "must_know|worth_knowing", "source_subject": str,',
+            'actions layer schema')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'A weekday briefing is\n   usually under 15 rows; cut newsletter '
+            'events, never a real to-do.',
+            'Do not use a row cap. Every important kid-related item must '
+            'appear exactly once in one of two layers. MUST KNOW is the '
+            'short essential briefing: urgent, changed, due, or soon. WORTH '
+            'KNOWING is the complete long tail. Brevity changes the layer, '
+            'never whether important information survives. Important kid '
+            'information includes school; childcare; after-school; sports '
+            'and leagues; ballet, music, tutoring, and clubs; camps; medical '
+            'and other appointments; parties and social events; deadlines, '
+            'forms, and payments; schedule, location, or cancellation '
+            'changes; and required gear and supplies.',
+            'complete two-layer scope')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'a short UNDATED to-do list (usually 4–5: open a\n   form, pay, '
+            'schedule, watch-for).',
+            'an UNDATED to-do list (open a form, pay, schedule, watch-for).',
+            'undated row cap')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'fundraisers, alumni events, nanny hiring / caregiver trials, and',
+            'fundraisers and alumni events unrelated to the kids, and',
+            'childcare exclusion')
+        out = _required_one_brain_prompt_replace(
+            out,
+            'Important kid information includes school; childcare;',
+            'Important kid information includes school; childcare, including '
+            'caregiver schedules and trials;',
+            'childcare scope')
+        out = _required_one_brain_prompt_replace(
+            out,
+            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            'FUTURE\n    STORED ITEMS are candidate facts — include a row if '
+            'it is still true,\n    still for THESE kids, and still a real '
+            'upcoming date. A May-enrolled September class stays.',
+            '11. OPEN TO-DOS that are still true MUST appear in action_items. '
+            'FUTURE\n    STORED ITEMS that are still true, still for THESE '
+            'kids, and still a real\n    upcoming date are important and MUST '
+            'appear too. Put them in Worth knowing\n    unless urgency or '
+            'timing makes them Must know. A May-enrolled September class '
+            'stays.',
+            'cross-day continuity')
+
     # ONESHOT_PROMPT_VARIANT (default unset = this exact prompt, founder-only
     # allowlist): the 2026-08-24 two-rules experiment. `variant_override` is
     # admin-bench-only (preview surfaces, no persist). Fail-open to `out`.
-    try:
-        import oneshot_prompt_variants as _opv
-        out = _opv.apply_variant(
-            out, user_profile, children, emails, today_iso,
-            remember_block=remember_block, extra_rules=extra_rules,
-            variant_override=variant_override)
-    except Exception as _variant_err:
-        print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    if not one_brain:
+        try:
+            import oneshot_prompt_variants as _opv
+            out = _opv.apply_variant(
+                out, user_profile, children, emails, today_iso,
+                remember_block=remember_block, extra_rules=extra_rules,
+                variant_override=variant_override)
+        except Exception as _variant_err:
+            print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
     return out
 
 
@@ -2066,7 +2169,39 @@ def _real_gmail_id(gid):
     return '' if _placeholder_gmail_id(s) else s
 
 
-def _normalize_parsed(data, children):
+def _editorial_layer(value):
+    """Normalize presentation only; never drop a row for a bad layer."""
+    layer = str(value or '').strip().lower()
+    if layer not in ('must_know', 'worth_knowing'):
+        return 'worth_knowing'
+    return layer
+
+
+def _normalize_child_one_brain(value, children):
+    """Validate against the roster without inferring a different child."""
+    raw = str(value or '').strip()
+    low = raw.lower()
+    if low in ('family', 'both', 'all', 'everyone', 'household'):
+        return 'Family'
+    if low in ('', 'unknown', 'n/a', 'none'):
+        return 'Unknown'
+    matches = set()
+    for child in (children or []):
+        name = str(child.get('name') or '').strip()
+        if name and low == name.lower():
+            matches.add(name)
+        nicknames = child.get('nicknames') or []
+        if isinstance(nicknames, str):
+            nicknames = [nicknames]
+        if name and any(low == str(n or '').strip().lower()
+                        for n in nicknames):
+            matches.add(name)
+    if len(matches) == 1:
+        return next(iter(matches))
+    return 'Unknown'
+
+
+def _normalize_parsed(data, children, one_brain=False):
     """Shape the model's JSON into parsed_data EXACTLY as the pipeline emits
     it (keys: summary, events, action_items, schedule_changes, items_to_bring,
     coming_up) so the existing renderer can render it unchanged."""
@@ -2077,19 +2212,27 @@ def _normalize_parsed(data, children):
         title = (str(e.get('title') or '')).strip()
         if not title:
             continue
-        events.append({
-            'title': _shorten_oneshot_line(title),
+        row = {
+            'title': (title if one_brain
+                      else _shorten_oneshot_line(title)),
             'date': _day_and_clock(e.get('date'), e.get('time')),
             'time': (str(e.get('time') or '')).strip(),
-            'child': _normalize_child(e.get('child'), children),
+            'child': (_normalize_child_one_brain(e.get('child'), children)
+                      if one_brain else
+                      _normalize_child(e.get('child'), children)),
             'location': (str(e.get('location') or '')).strip(),
-            'description': _shorten_oneshot_line(
-                e.get('description'), ONESHOT_BULLET_CHARS),
+            'description': (
+                str(e.get('description') or '').strip() if one_brain
+                else _shorten_oneshot_line(
+                    e.get('description'), ONESHOT_BULLET_CHARS)),
             'source_subject': (str(e.get('source_subject') or '')).strip(),
             'source_email_num': e.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 e.get('gmail_id') or e.get('source_email_id')),
-        })
+        }
+        if one_brain:
+            row['_editorial_layer'] = _editorial_layer(e.get('layer'))
+        events.append(row)
 
     action_items = []
     for a in (data.get('action_items') or []):
@@ -2101,22 +2244,29 @@ def _normalize_parsed(data, children):
         urgency = (str(a.get('urgency') or '')).strip().lower()
         if urgency not in VALID_URGENCIES:
             urgency = 'medium'
-        action_items.append({
-            'task': _shorten_oneshot_line(task),
+        row = {
+            'task': (task if one_brain else _shorten_oneshot_line(task)),
             'deadline': _normalize_date(a.get('deadline')),
-            'child': _normalize_child(a.get('child'), children),
+            'child': (_normalize_child_one_brain(a.get('child'), children)
+                      if one_brain else
+                      _normalize_child(a.get('child'), children)),
             'urgency': urgency,
             'source_subject': (str(a.get('source_subject') or '')).strip(),
             'source_email_num': a.get('source_email_num'),
             'gmail_id': _real_gmail_id(
                 a.get('gmail_id') or a.get('source_email_id')),
-            'description': _shorten_oneshot_line(
-                a.get('description'), ONESHOT_BULLET_CHARS),
+            'description': (
+                str(a.get('description') or '').strip() if one_brain
+                else _shorten_oneshot_line(
+                    a.get('description'), ONESHOT_BULLET_CHARS)),
             # Undated to-dos only render when parent_actionable==1
             # (todo_promotion.on_your_list_member). Shadows never persist,
             # so the DB mint invariant never runs — stamp it here.
             'parent_actionable': 1,
-        })
+        }
+        if one_brain:
+            row['_editorial_layer'] = _editorial_layer(a.get('layer'))
+        action_items.append(row)
 
     parsed = {
         'summary': (str(data.get('summary') or '')).strip(),
@@ -2126,6 +2276,9 @@ def _normalize_parsed(data, children):
         'items_to_bring': [],
         'coming_up': [],
     }
+    if one_brain:
+        parsed['_one_brain_two_layer'] = True
+        return parsed
     _relabel_unique_grade_child(parsed, children)
     _stamp_implied_action_deadlines(parsed)
     return _promote_blob_titles(parsed, include_store_floor=False)
@@ -2226,7 +2379,7 @@ def _provider_unwell(exc):
 
 
 def _brief_daily(user, children, emails, today_iso, client, model, user_id,
-                 remember, caller):
+                 remember, caller, one_brain=None):
     """One daily-brief call. On a provider-unwell error, retry ONCE with
     a lean window. Returns (parsed, resp, data, used_lean).
 
@@ -2236,7 +2389,8 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     one extra attempt."""
     source = emails or []
     prompt = build_oneshot_prompt(
-        user, children, source, today_iso, remember_block=remember)
+        user, children, source, today_iso, remember_block=remember,
+        one_brain_override=one_brain)
     used_lean = False
     try:
         resp = _messages_create(
@@ -2255,7 +2409,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
         used_lean = True
         prompt = build_oneshot_prompt(
             user, children, _lean_emails(source), today_iso,
-            remember_block=remember)
+            remember_block=remember, one_brain_override=one_brain)
         resp = _messages_create(
             client, **_oneshot_create_kwargs(model, prompt))
         _log_oneshot_call(resp, f'{caller}.lean', model, user_id)
@@ -2263,10 +2417,14 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             client, model, prompt, resp, user_id, f'{caller}.lean')
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    parsed = _normalize_parsed(data, children)
-    parsed = recover_unfinished_signups(parsed, source, children)
-    parsed = recover_rsvp_asks(parsed, source, children)
-    parsed = recover_standing_class_events(parsed, source, children)
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
+    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    if not one_brain:
+        parsed = recover_unfinished_signups(parsed, source, children)
+        parsed = recover_rsvp_asks(parsed, source, children)
+        parsed = recover_standing_class_events(parsed, source, children)
     if used_lean:
         parsed['_lean_fallback'] = True
     return parsed, resp, data, used_lean
@@ -2361,6 +2519,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': f'user {user_id} not found'}
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
+        one_brain = one_brain_two_layer_enabled_for(user.get('email'))
 
         if emails is None:
             emails = _fetch_window_emails(user_id, days)
@@ -2374,8 +2533,12 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
                 '_email_count': 0, '_model': model or _config_model(),
             }
+            today_iso = datetime.now().strftime('%Y-%m-%d')
             parsed = recover_published_school_days(
-                parsed, children, datetime.now().strftime('%Y-%m-%d'))
+                parsed, children, today_iso)
+            if one_brain:
+                return finalize_one_brain_letter(
+                    parsed, children, today_iso=today_iso)
             return parsed
 
         today_iso = datetime.now().strftime('%Y-%m-%d')
@@ -2394,20 +2557,26 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
         if not isinstance(data, dict):
             return {'error': 'model returned JSON that is not an object'}
 
-        parsed = _normalize_parsed(data, children)
-        parsed = recover_unfinished_signups(parsed, emails, children)
-        parsed = recover_rsvp_asks(parsed, emails, children)
-        parsed = recover_standing_class_events(parsed, emails, children)
-        parsed = recover_published_school_days(parsed, children, today_iso)
-        parsed = apply_shared_school_family_floor(parsed, children)
+        parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        if not one_brain:
+            parsed = recover_unfinished_signups(parsed, emails, children)
+            parsed = recover_rsvp_asks(parsed, emails, children)
+            parsed = recover_standing_class_events(parsed, emails, children)
+            parsed = apply_shared_school_family_floor(parsed, children)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
-        try:
-            from missing_dates import recover_missing_dates as _recover_dates
-            parsed = _recover_dates(
-                parsed, emails, today_iso=today_iso,
-                is_store_floor=_is_store_floor)
-        except Exception as _md_e:
-            print(f'[missing-dates] skipped (non-fatal): {_md_e}')
+        if one_brain:
+            parsed = finalize_one_brain_letter(
+                parsed, children, today_iso=today_iso)
+        else:
+            try:
+                from missing_dates import recover_missing_dates as _recover_dates
+                parsed = _recover_dates(
+                    parsed, emails, today_iso=today_iso,
+                    is_store_floor=_is_store_floor)
+            except Exception as _md_e:
+                print(f'[missing-dates] skipped (non-fatal): {_md_e}')
         parsed['_email_count'] = len(emails)
         parsed['_model'] = model
         if variant_override:
@@ -6931,6 +7100,76 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
     return parsed
 
 
+def _one_brain_exact_identity(row, kind):
+    """Facts that must all match before one writer row can be removed."""
+    title_key = 'title' if kind == 'event' else 'task'
+    date_key = 'date' if kind == 'event' else 'deadline'
+    return tuple(str(row.get(key) or '').strip() for key in (
+        title_key, date_key, 'time', 'child', 'location', 'description',
+        '_editorial_layer'))
+
+
+def finalize_one_brain_letter(parsed, children, today_iso=None):
+    """Apply provable corrections without making editorial judgments.
+
+    This is the only post-writer editorial-normalization pass in one-brain
+    mode. It may validate a roster label, undate a weekday contradiction,
+    and collapse byte-equivalent editorial facts. It never selects a child,
+    injects a stored row, applies a semantic relevance class, changes a
+    layer, or caps the letter. The separate published-school-calendar floor
+    adds only authoritative dated facts and defaults them to Worth knowing.
+    """
+    parsed = parsed or {}
+    parsed.setdefault('events', [])
+    parsed.setdefault('action_items', [])
+    parsed.setdefault('schedule_changes', [])
+    parsed.setdefault('items_to_bring', [])
+    parsed.setdefault('coming_up', [])
+
+    for key in ('events', 'action_items'):
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            row['child'] = _normalize_child_one_brain(
+                row.get('child'), children)
+            row['_editorial_layer'] = _editorial_layer(
+                row.get('_editorial_layer') or row.get('layer'))
+
+    weekday_flags = weekday_mismatch_findings(parsed, today_iso)
+    for flag in weekday_flags:
+        kind = flag.get('kind')
+        rows = (parsed.get('events') if kind == 'event' else
+                parsed.get('action_items') if kind == 'action' else None)
+        idx = flag.get('idx')
+        if rows is None or not isinstance(idx, int) or not (0 <= idx < len(rows)):
+            continue
+        row = rows[idx]
+        if not isinstance(row, dict):
+            continue
+        date_key = 'date' if kind == 'event' else 'deadline'
+        row[date_key] = None
+        row['_check_undated'] = flag.get('reason') or 'weekday mismatch'
+        flag['_resolved'] = True
+
+    for kind, key in (('event', 'events'), ('action', 'action_items')):
+        seen = set()
+        kept = []
+        for row in parsed.get(key) or []:
+            if not isinstance(row, dict):
+                continue
+            identity = _one_brain_exact_identity(row, kind)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            kept.append(row)
+        parsed[key] = kept
+
+    parsed['_one_brain_two_layer'] = True
+    parsed['_check_flags'] = []
+    parsed['_check_actions'] = weekday_flags
+    return parsed
+
+
 def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     """Thin persist into existing pending_events / action_items so Dismiss,
     Hidden footer, calendar, and SMS keep working. No promoter, no B4.x."""
@@ -7022,6 +7261,134 @@ def persist_parsed(db, user_id, parsed, base_url, hide_flags=None):
     return parsed
 
 
+def _persisted_writer_row_if_exact(db, returned_id, proposed_id, writer_row,
+                                   kind):
+    """Return exact stored match metadata, or None when identity is unsafe."""
+    if not returned_id:
+        return None
+    if returned_id == proposed_id:
+        return {}
+    try:
+        if kind == 'action':
+            stored = db.get_action_item(returned_id)
+            title_key, stored_title_key = 'task', 'task'
+            date_key, stored_date_key = 'deadline', 'deadline'
+        else:
+            stored = db.get_pending_event(returned_id)
+            title_key, stored_title_key = 'title', 'title'
+            date_key, stored_date_key = 'date', 'start_time'
+    except Exception:
+        return None
+    if not isinstance(stored, dict):
+        return None
+
+    def _words(value):
+        return ' '.join(str(value or '').split()).casefold()
+
+    matches = (
+        _words(writer_row.get(title_key)) == _words(stored.get(stored_title_key))
+        and str(writer_row.get(date_key) or '')[:10]
+        == str(stored.get(stored_date_key) or '')[:10]
+        and _words(writer_row.get('child'))
+        == _words(stored.get('child_name') or stored.get('child'))
+    )
+    return stored if matches else None
+
+
+def _same_persisted_writer_row(db, returned_id, proposed_id, writer_row,
+                               kind):
+    """Bind a control only when it provably targets this writer row."""
+    return _persisted_writer_row_if_exact(
+        db, returned_id, proposed_id, writer_row, kind) is not None
+
+
+def persist_one_brain_letter(db, user_id, parsed, base_url):
+    """Persist affordance IDs without letting stored policy edit the letter.
+
+    Database dedup or a write failure may affect durable state, but neither
+    may remove a row the writer approved for this send. A parent's own Done
+    or Dismiss tap is copied only from an exact stored-row identity match and
+    is applied later by every render surface.
+    """
+    import uuid
+    base_url = (base_url or 'https://dailynest.io').rstrip('/')
+
+    actions = []
+    for original in parsed.get('action_items') or []:
+        if not isinstance(original, dict):
+            continue
+        item = dict(original)
+        task = str(item.get('task') or '').strip()
+        if task:
+            try:
+                proposed_id = str(uuid.uuid4())
+                action_id = db.add_action_item(
+                    item_id=proposed_id, task=task, user_id=user_id,
+                    deadline=item.get('deadline'),
+                    urgency=item.get('urgency') or 'medium',
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject') or '',
+                    item_type='action',
+                    parent_actionable=item.get('parent_actionable', 1))
+                stored = _persisted_writer_row_if_exact(
+                    db, action_id, proposed_id, item, 'action')
+                if stored is not None:
+                    item['_action_id'] = action_id
+                    item['_done_url'] = f'{base_url}/done/{action_id}'
+                    # A parent's own Did it / Hide tap is authority, not a
+                    # downstream relevance verdict. Copy only those durable
+                    # parent states from an exact identity match. Machine
+                    # hidden_at metadata deliberately stays out of the letter.
+                    for field in ('done', 'done_at', 'dismissed_at'):
+                        if field in stored:
+                            item[field] = stored.get(field)
+                elif action_id:
+                    print(f'[one-brain] action affordance omitted because '
+                          f'stored row did not exactly match uid={user_id} '
+                          f'task={task!r}')
+            except Exception as exc:
+                print(f'[one-brain] persist-action failed but row kept '
+                      f'uid={user_id} task={task!r}: {exc}')
+        actions.append(item)
+    parsed['action_items'] = actions
+
+    events = []
+    for original in parsed.get('events') or []:
+        if not isinstance(original, dict):
+            continue
+        item = dict(original)
+        title = str(item.get('title') or '').strip()
+        if title:
+            try:
+                proposed_id = str(uuid.uuid4())
+                event_id = db.add_pending_event(
+                    event_id=proposed_id, title=title,
+                    start_time=item.get('date') or '',
+                    description=item.get('description') or '',
+                    child_name=item.get('child'),
+                    source_email_id=item.get('gmail_id') or '',
+                    source_subject=item.get('source_subject') or '',
+                    user_id=user_id)
+                stored = _persisted_writer_row_if_exact(
+                    db, event_id, proposed_id, item, 'event')
+                if stored is not None:
+                    item['event_id'] = event_id
+                    if 'dismissed_at' in stored:
+                        item['dismissed_at'] = stored.get('dismissed_at')
+                elif event_id:
+                    print(f'[one-brain] event affordance omitted because '
+                          f'stored row did not exactly match uid={user_id} '
+                          f'title={title!r}')
+            except Exception as exc:
+                print(f'[one-brain] persist-event failed but row kept '
+                      f'uid={user_id} title={title!r}: {exc}')
+        events.append(item)
+    parsed['events'] = events
+    parsed['_hidden_by_check'] = []
+    return parsed
+
+
 def _stub_render_urls(parsed):
     """Shadow/preview: no live Done/Dismiss/Edit IDs. The v2 renderer
     otherwise looks up pending_events by title+date and would sign
@@ -7072,6 +7439,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         children = [c for c in (db.get_user_children(user_id) or [])
                     if c.get('name')]
         user_email = user.get('email') or ''
+        one_brain = _one_brain_enabled_for_run(
+            user_email, caller_prefix, strict_shadow=strict_shadow)
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
 
         if parsed is not None:
@@ -7079,6 +7448,17 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 return parsed
             import copy
             parsed = copy.deepcopy(parsed)
+            if one_brain:
+                parsed = finalize_one_brain_letter(
+                    parsed, children, today_iso=today_iso)
+                if persist:
+                    parsed = persist_one_brain_letter(
+                        db, user_id, parsed, base_url)
+                    if parsed.get('_may1_first'):
+                        _claim_may1_after_persist(db, user_id, user_email)
+                else:
+                    parsed = _stub_render_urls(parsed)
+                return parsed
             hide_flags = parsed.get('_check_flags') or []
             # A new family's FIRST letter arrives here already written and
             # graded (the dual trial ships the letter it scored). That early
@@ -7181,7 +7561,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 chunked = _brief_gathered(
                     user, children, emails, today_iso, client, model,
                     user_id, remember_block=lookback_remember,
-                    caller=f'{caller_prefix}.may1')
+                    caller=f'{caller_prefix}.may1', one_brain=one_brain)
                 if chunked is None:
                     return {'error': 'may1 first-letter brief returned nothing'}
                 parsed = chunked
@@ -7198,7 +7578,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             try:
                 parsed, resp, data, _used_lean = _brief_daily(
                     user, children, emails or [], today_iso, client, model,
-                    user_id, remember, f'{caller_prefix}.brief')
+                    user_id, remember, f'{caller_prefix}.brief',
+                    one_brain=one_brain)
             except ValueError as e:
                 return {'error': str(e)}
             try:
@@ -7230,7 +7611,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             except Exception:
                 pass
 
-        parsed = recover_published_school_days(parsed, children, today_iso)
+        parsed = recover_published_school_days(
+            parsed, children, today_iso)
 
         if gathered_via_may1:
             parsed['_may1_first'] = True
@@ -7241,18 +7623,35 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as e:
                     print(f'[oneshot] school-lookback client skipped: {e}')
             parsed, emails = maybe_school_item_lookback(
-                user_id, parsed, children, emails, today_iso, client, model,
-                user=user, injected=emails_injected,
+                user_id, parsed, children, emails, today_iso,
+                client, model, user=user, injected=emails_injected,
                 school_retry_emails=school_retry_emails,
-                school_retry_may1_emails=school_retry_may1_emails)
-            parsed = recover_published_school_days(
-                parsed, children, today_iso)
+                school_retry_may1_emails=school_retry_may1_emails,
+                one_brain=one_brain)
+            if not one_brain:
+                parsed = recover_published_school_days(
+                    parsed, children, today_iso)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
         parsed.setdefault('schedule_changes', [])
         parsed.setdefault('items_to_bring', [])
         parsed.setdefault('coming_up', [])
+
+        if one_brain:
+            parsed = attach_source_from_emails(parsed, emails)
+            parsed = finalize_one_brain_letter(
+                parsed, children, today_iso=today_iso)
+            if persist:
+                parsed = persist_one_brain_letter(
+                    db, user_id, parsed, base_url)
+                persisted_ok = True
+                if gathered_via_may1 and not claimed_this_run:
+                    _claim_may1_after_persist(
+                        db, user_id, user_email)
+            else:
+                parsed = _stub_render_urls(parsed)
+            return parsed
 
         n_model_e = len(parsed.get('events') or [])
         n_model_a = len(parsed.get('action_items') or [])
@@ -8044,7 +8443,7 @@ def select_lookback_emails(emails, as_of=None,
     return recent + older
 
 
-def _union_parsed(chunks):
+def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
     """Greedy union by kind + fuzzy title + date. First chunk wins."""
     events, actions = [], []
     summaries = []
@@ -8059,6 +8458,26 @@ def _union_parsed(chunks):
                 return True
         seen.append((title, date))
         return False
+
+    if one_brain:
+        for parsed in chunks or []:
+            if not parsed or parsed.get('error'):
+                continue
+            if parsed.get('summary'):
+                summaries.append(parsed['summary'])
+            events.extend(parsed.get('events') or [])
+            actions.extend(parsed.get('action_items') or [])
+        combined = {
+            'summary': ' '.join(summaries).strip(),
+            'events': events,
+            'action_items': actions,
+            'schedule_changes': [],
+            'items_to_bring': [],
+            'coming_up': [],
+            '_one_brain_two_layer': True,
+        }
+        return finalize_one_brain_letter(
+            combined, children or [], today_iso=today_iso)
 
     for parsed in chunks or []:
         if not parsed or parsed.get('error'):
@@ -8429,21 +8848,27 @@ def gather_school_lookback_emails(user_id, as_of=None, emails=None,
 
 
 def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
-                 caller='oneshot_digest.deep', remember_block=None):
+                 caller='oneshot_digest.deep', remember_block=None,
+                 one_brain=None):
     prompt = build_oneshot_prompt(
         user, children, emails, today_iso,
         remember_block=remember_block if remember_block is not None
-        else _LOOKBACK_REMEMBER)
+        else _LOOKBACK_REMEMBER,
+        one_brain_override=one_brain)
     resp = _messages_create(client, **_oneshot_create_kwargs(model, prompt))
     _log_oneshot_call(resp, caller, model, user_id)
     data, resp = _extract_json_or_nudge(
         client, model, prompt, resp, user_id, caller)
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
-    parsed = _normalize_parsed(data, children)
-    parsed = recover_unfinished_signups(parsed, emails, children)
-    parsed = recover_rsvp_asks(parsed, emails, children)
-    parsed = recover_standing_class_events(parsed, emails, children)
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
+    parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    if not one_brain:
+        parsed = recover_unfinished_signups(parsed, emails, children)
+        parsed = recover_rsvp_asks(parsed, emails, children)
+        parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(parsed, emails)
     # Do not fill dates here. Union treats two same-title rows as one
     # only when their dates match, so a filled copy next to an undated
@@ -8454,29 +8879,41 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
 
 def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
-                    caller='oneshot_digest.may1'):
+                    caller='oneshot_digest.may1', one_brain=None):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
         return None
+    if one_brain is None:
+        one_brain = one_brain_two_layer_enabled_for(
+            (user or {}).get('email'))
     chunks = []
     n = max(1, int(DEEP_SCAN_CHUNK))
     for i in range(0, len(emails), n):
         try:
             chunks.append(_brief_chunk(
                 user, children, emails[i:i + n], today_iso, client, model,
-                user_id, caller=caller, remember_block=remember_block))
+                user_id, caller=caller, remember_block=remember_block,
+                one_brain=one_brain))
         except Exception as chunk_err:
             print(f'[oneshot] {caller} chunk {i} failed (keep others): '
                   f'{chunk_err}')
-    return _union_parsed(chunks) if chunks else None
+    return (_union_parsed(
+        chunks,
+        one_brain=one_brain,
+        children=children,
+        today_iso=today_iso)
+            if chunks else None)
 
 
-def _merge_school_lookback(parsed, extra_parsed):
+def _merge_school_lookback(parsed, extra_parsed, one_brain=False,
+                           children=None, today_iso=None):
     """Union a school-retry chunk onto the first letter. Keep metadata."""
     if not extra_parsed:
         return parsed
-    merged = _union_parsed([parsed, extra_parsed])
+    merged = _union_parsed(
+        [parsed, extra_parsed], one_brain=one_brain,
+        children=children, today_iso=today_iso)
     for k, v in (parsed or {}).items():
         if str(k).startswith('_'):
             merged.setdefault(k, v)
@@ -8486,7 +8923,7 @@ def _merge_school_lookback(parsed, extra_parsed):
 def maybe_school_item_lookback(
         user_id, parsed, children, emails, today_iso, client, model,
         user=None, injected=False, school_retry_emails=None,
-        school_retry_may1_emails=None):
+        school_retry_may1_emails=None, one_brain=None):
     """If they listed a school and this letter has no school item, look
     back again — Sept 1 first, then May 1 if still nothing.
 
@@ -8525,8 +8962,11 @@ def maybe_school_item_lookback(
         extra_parsed = _brief_gathered(
             user, children, extra, today_iso, client, model, user_id,
             remember_block=_LOOKBACK_REMEMBER,
-            caller='oneshot_digest.school_%s' % until)
-        current = _merge_school_lookback(current, extra_parsed)
+            caller='oneshot_digest.school_%s' % until,
+            one_brain=one_brain)
+        current = _merge_school_lookback(
+            current, extra_parsed, one_brain=bool(one_brain),
+            children=children, today_iso=today_iso)
         current['_email_count'] = int(current.get('_email_count') or 0) + len(extra)
         current['_school_lookback'] = until
         return current, extra

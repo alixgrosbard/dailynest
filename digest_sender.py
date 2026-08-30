@@ -14,6 +14,8 @@ from typing import Dict, List, Any, Optional
 from collections import defaultdict
 from urllib.parse import quote as url_quote
 
+EMAIL_LOGO_URL = 'https://dailynest.io/static/brand/logo-horizontal-336.png'
+
 
 # LLM-generated summary text often includes a salutation prefix
 # ("Hi Alix!", "Good morning, Alix.", "Hey Alix,") with the account
@@ -4222,6 +4224,39 @@ class DigestSender:
              'conservation_ok': True},
             status='sent')
 
+    def _post_render_editor_surfaces(self, subject, html, parsed_data):
+        """Keep a second model from reinterpreting one-brain surfaces."""
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            return subject, html
+        return self._apply_editor_surface_verdicts(subject, html)
+
+    def _post_render_subject_review(self, subject, html, parsed_data):
+        """Use the writer-owned subject unchanged in one-brain mode."""
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            return subject
+        return self._review_subject_headline(subject, html, parsed_data)
+
+    def _post_render_autofix(self, html, parsed_data):
+        """Run legacy HTML fixes only when they cannot delete writer rows."""
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            return html
+        import digest_autofix as autofix
+        user_email = getattr(self, '_cached_user_email', '') or ''
+        if not user_email and self.db:
+            user_email = (self.db.get_user(self.user_id) or {}).get('email') or ''
+        if not autofix.enabled(user_email):
+            return html
+        fixed_html, applied = autofix.apply_autofixes(html)
+        if applied:
+            for fix in applied:
+                self.db.log_quality_event(
+                    user_id=self.user_id, user_email=user_email,
+                    kind='auto_fixed', detail=fix.get('fix'))
+            print(f"[autofix] user {self.user_id}: "
+                  + ', '.join(fix['fix'] for fix in applied))
+            return fixed_html
+        return html
+
     def generate_and_send(self, to_emails, parsed_data: Dict[str, Any],
                           email_count: int, dry_run: bool = False):
         if isinstance(to_emails, str):
@@ -4280,8 +4315,8 @@ class DigestSender:
         # BEFORE the assembly contract check so the contract still validates the
         # FINAL, post-editor surfaces. Shadow mode never mutates here. Fail-open.
         try:
-            base_subject, base_html = self._apply_editor_surface_verdicts(
-                base_subject, base_html)
+            base_subject, base_html = self._post_render_editor_surfaces(
+                base_subject, base_html, parsed_data)
         except Exception as _esv_err:
             print(f"[editor] surface wiring skipped (non-fatal): {_esv_err}")
 
@@ -4367,8 +4402,8 @@ class DigestSender:
         # corrected SUBJECT exists it is applied before send (a bad subject
         # kills opens). Fully fail-open: any error ships the original.
         try:
-            base_subject = self._review_subject_headline(base_subject, base_html,
-                                                         parsed_data)
+            base_subject = self._post_render_subject_review(
+                base_subject, base_html, parsed_data)
         except Exception as _shr_err:
             print(f"[subject-review] wiring skipped (non-fatal): {_shr_err}")
 
@@ -4380,20 +4415,7 @@ class DigestSender:
         # OFF; PRESEND_AUTOFIX_ENABLED + allowlist). Fully fail-open. Each fix is
         # logged as a quality event for the daily 'digest health' trend.
         try:
-            import digest_autofix as _af
-            _uemail = getattr(self, '_cached_user_email', '') or ''
-            if not _uemail and self.db:
-                _uemail = (self.db.get_user(self.user_id) or {}).get('email') or ''
-            if _af.enabled(_uemail):
-                _fixed_html, _applied = _af.apply_autofixes(base_html)
-                if _applied:
-                    base_html = _fixed_html
-                    for _fx in _applied:
-                        self.db.log_quality_event(
-                            user_id=self.user_id, user_email=_uemail,
-                            kind='auto_fixed', detail=_fx.get('fix'))
-                    print(f"[autofix] user {self.user_id}: "
-                          + ', '.join(_fx['fix'] for _fx in _applied))
+            base_html = self._post_render_autofix(base_html, parsed_data)
         except Exception as _af_err:
             print(f"[autofix] skipped (non-fatal): {_af_err}")
 
@@ -4403,7 +4425,7 @@ class DigestSender:
         # gate re-checks. observe logs + alerts only. off = byte-identical no-op.
         # Fully fail-open: any error ships the original html + subject.
         try:
-            base_html, base_subject = self._assembly_contract_check(
+            base_html, base_subject = self._post_render_contract_check(
                 base_html, base_subject, base_text, parsed_data)
         except Exception as _contract_err:
             print(f"[contract] check skipped (non-fatal): {_contract_err}")
@@ -4497,6 +4519,13 @@ class DigestSender:
                 # None when no pre-render review ran.
                 presend_ai_leftovers=getattr(
                     self, '_presend_ai_leftovers', None),
+                # The one-brain architecture keeps deterministic safety
+                # findings visible but never parks a family letter for a
+                # person to review. This is tied to the letter contract, not
+                # to today's founder-only allowlist, so a future narrow
+                # rollout cannot accidentally reintroduce a waiting room.
+                never_hold=self._one_brain_safety_gate_never_holds(
+                    parsed_data),
             )
             if (_gate_verdict or {}).get('action') == 'hold':
                 print(f"[safety-gate] digest HELD for user {self.user_id} "
@@ -4947,8 +4976,37 @@ class DigestSender:
             print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
         return True
 
+    @staticmethod
+    def _one_brain_row_is_visible(item) -> bool:
+        """Parent-owned hides apply consistently to every letter surface."""
+        if not isinstance(item, dict) or item.get('dismissed_at'):
+            return False
+        if item.get('done') in (True, 1, '1'):
+            return False
+        if item.get('hidden_at') and not item.get('user_unhidden_at'):
+            return False
+        return True
 
     def _generate_subject(self, parsed_data: Dict) -> str:
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            must = []
+            for kind, key in (('event', 'events'),
+                              ('action', 'action_items')):
+                for item in parsed_data.get(key) or []:
+                    if not self._one_brain_row_is_visible(item):
+                        continue
+                    if item.get('_editorial_layer') != 'must_know':
+                        continue
+                    title = str(item.get(
+                        'title' if kind == 'event' else 'task') or '').strip()
+                    if title:
+                        day = str(item.get(
+                            'date' if kind == 'event' else 'deadline') or '9999')
+                        must.append((day, title))
+            if must:
+                lead = sorted(must, key=lambda row: row[0])[0][1]
+                return 'DailyNest: ' + lead[:90]
+            return 'DailyNest: Worth knowing'
         if getattr(self, '_use_v2_layout', False):
             try:
                 return self._generate_subject_v2(parsed_data)
@@ -5044,6 +5102,10 @@ class DigestSender:
             try:
                 return self._generate_html_v2(parsed_data, email_count)
             except Exception as e:
+                if (parsed_data or {}).get('_one_brain_two_layer'):
+                    print(f'[one-brain] HTML render failed; refusing legacy '
+                          f'fallback: {e}')
+                    raise
                 import traceback
                 print(f"[digest v2] HTML render error, falling back to v1: {e}")
                 traceback.print_exc()
@@ -5649,7 +5711,64 @@ class DigestSender:
                  not in ('family', 'both', 'unknown', 'none', '?')]
         return ' & '.join(parts)
 
+    def _generate_text_one_brain(self, parsed_data: Dict) -> str:
+        """Plain-text twin of the pure two-layer HTML letter."""
+        today = self._v2_now_local().strftime('%A, %B %d, %Y')
+        buckets = {'must_know': [], 'worth_knowing': []}
+        for kind, key in (('event', 'events'), ('action', 'action_items')):
+            for item in parsed_data.get(key) or []:
+                if not self._one_brain_row_is_visible(item):
+                    continue
+                layer = str(item.get('_editorial_layer') or '').strip().lower()
+                if layer not in buckets:
+                    layer = 'worth_knowing'
+                buckets[layer].append((kind, item))
+
+        def _sort_key(pair):
+            item = pair[1]
+            return str(item.get('deadline') or item.get('date') or '9999')
+
+        lines = ['DAILYNEST', today, '',
+                 str(parsed_data.get('summary') or '').strip(), '']
+        for layer, heading in (('must_know', 'MUST KNOW'),
+                               ('worth_knowing', 'WORTH KNOWING')):
+            rows = sorted(buckets[layer], key=_sort_key)
+            if not rows:
+                continue
+            lines.append(heading)
+            for kind, item in rows:
+                title = str(item.get(
+                    'title' if kind == 'event' else 'task') or '').strip()
+                lines.append(title)
+                meta = [str(item.get('date' if kind == 'event'
+                                     else 'deadline') or '').strip(),
+                        str(item.get('time') or '').strip(),
+                        str(item.get('child') or '').strip(),
+                        str(item.get('location') or '').strip()]
+                meta = [value for value in meta
+                        if value and value.lower() != 'unknown']
+                if meta:
+                    lines.append('  ' + ' | '.join(meta))
+                description = str(item.get('description') or '').strip()
+                if description:
+                    lines.append('  ' + description)
+                source_url = self._v2_source_url(
+                    str(item.get('gmail_id') or
+                        item.get('source_email_id') or ''),
+                    str(item.get('source_subject') or ''))
+                if source_url:
+                    lines.append('  See email: ' + source_url)
+                lines.append('')
+        lines.extend([
+            'Open Dashboard: ' + self.base_url + '/dashboard',
+            'Digest Settings: ' + self.base_url + '/settings',
+            'Unsubscribe: ' + self.base_url + '/unsubscribe',
+        ])
+        return '\n'.join(lines)
+
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            return self._generate_text_one_brain(dict(parsed_data or {}))
         # Defect 1 (2026-06-11): the text-part header read "Friday, June 12,
         # 2026" off the server-UTC clock at a 22:04 ET Thursday send while
         # the HTML narrative anchored Thursday. One user-tz anchor.
@@ -8212,6 +8331,11 @@ class DigestSender:
             return False
         return True
 
+    @staticmethod
+    def _one_brain_safety_gate_never_holds(parsed_data) -> bool:
+        """The one-brain contract can be checked, but it never waits."""
+        return bool((parsed_data or {}).get('_one_brain_two_layer'))
+
     def _is_refresh(self) -> bool:
         """True for the 2026-08 layout refresh (DIGEST_LAYOUT_REFRESH), which
         only ever applies on top of the new variant. Default OFF for 1.0:
@@ -9341,6 +9465,14 @@ class DigestSender:
                           f"(non-fatal): {_re}")
         except Exception as _ae:
             print(f"[contract] alert failed (non-fatal): {_ae}")
+
+    def _post_render_contract_check(self, base_html, base_subject, base_text,
+                                    parsed_data):
+        """Run legacy contract policy unless the writer owns the final rows."""
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            return base_html, base_subject
+        return self._assembly_contract_check(
+            base_html, base_subject, base_text, parsed_data)
 
     def _assembly_contract_check(self, base_html, base_subject, base_text,
                                  parsed_data):
@@ -23822,6 +23954,251 @@ class DigestSender:
         except Exception as _le:
             print(f"[editor] shadow log skipped (non-fatal): {_le}")
 
+    def _v2_one_brain_row(self, item: Dict, kind: str,
+                          dense: bool = False) -> str:
+        """Render writer facts directly, without title, child, or bin policy."""
+        title = str(item.get('title' if kind == 'event' else 'task') or '').strip()
+        date_value = str(item.get('date' if kind == 'event' else 'deadline') or '').strip()
+        time_value = str(item.get('time') or '').strip()
+        child = str(item.get('child') or '').strip()
+        location = str(item.get('location') or '').strip()
+        description = str(item.get('description') or '').strip()
+
+        date_label = self._v2_format_date(date_value) if date_value else ''
+        meta = ' &middot; '.join(
+            _esc(v) for v in (date_label, time_value, child)
+            if v and v.lower() not in ('unknown', 'family'))
+        if child and child.lower() == 'family':
+            meta = (meta + ' &middot; ' if meta else '') + 'Family'
+        if location:
+            meta = (meta + ' &middot; ' if meta else '') + _esc(location)
+
+        links = []
+        if date_value:
+            try:
+                cal_url = _gcal_url(
+                    title=title, start=date_value, end=item.get('end_date'),
+                    description=description or None,
+                    all_day=(' ' not in date_value and 'T' not in date_value),
+                    child_name=(child if child.lower() not in
+                                ('', 'family', 'unknown', 'both') else None))
+                if cal_url:
+                    links.append(('+ Calendar', cal_url))
+            except Exception:
+                pass
+
+        item_id = (item.get('event_id') or item.get('_event_id')
+                   if kind == 'event' else
+                   item.get('_action_id') or item.get('item_id'))
+        if item_id and self.user_id and self.db:
+            try:
+                if kind == 'event':
+                    hide_url = signed_dismiss_url(
+                        self.base_url, self.user_id, item_id)
+                else:
+                    hide_url = signed_action_dismiss_url(
+                        self.base_url, self.user_id, item_id)
+                if hide_url:
+                    links.append(('Hide', hide_url))
+            except Exception:
+                pass
+        elif getattr(self, '_oneshot_read_only', False):
+            links.append(('Hide', f'{self.base_url}/dashboard'))
+
+        done_url = str(item.get('_done_url') or '').strip()
+        if kind == 'action' and done_url and done_url != '#':
+            links.append(('Did it', done_url))
+
+        source_url = self._v2_source_url(
+            str(item.get('gmail_id') or item.get('source_email_id') or ''),
+            str(item.get('source_subject') or ''))
+        if source_url:
+            links.append(('See email', source_url))
+        if not links:
+            links.append(('Open Dashboard', f'{self.base_url}/dashboard'))
+
+        if dense:
+            links_html = ' <span>&middot;</span> '.join(
+                f'<a href="{_esc(href)}">{_esc(label)}</a>'
+                for label, href in links)
+        else:
+            links_html = ' <span style="color:#C9C2B5;">&middot;</span> '.join(
+                f'<a href="{_esc(href)}" style="color:#4A7AE5;'
+                f'text-decoration:none;font-weight:700;">{_esc(label)}</a>'
+                for label, href in links)
+        title_size = '15px' if dense else '18px'
+        pad = '11px 0' if dense else '18px 0'
+        desc_size = '12px' if dense else '13px'
+        if dense:
+            row_html = (
+                '<div class="dn-worth" data-dn-one-brain-row="1">'
+                '<!--dn-row-->'
+                f'<!--dn-acts:{len(links)}-->'
+                + (f'<div class="dn-meta">{meta}</div>' if meta else '')
+                + f'<div class="dn-title">{_esc(title)}</div>'
+                + (f'<div class="dn-desc">{_esc(description)}</div>'
+                   if description else '')
+                + f'<div class="dn-links">{links_html}</div></div>')
+        else:
+            row_html = (
+                f'<div data-dn-one-brain-row="1" '
+                f'style="padding:{pad};border-bottom:1px solid #E4DCD0;">'
+                '<!--dn-row-->'
+                f'<!--dn-acts:{len(links)}-->'
+                + (f'<div style="font-family:Nunito,Arial,sans-serif;font-size:10px;'
+                   f'font-weight:800;color:#8A8A94;letter-spacing:0.5px;'
+                   f'text-transform:uppercase;margin-bottom:3px;">{meta}</div>'
+                   if meta else '')
+                + f'<div style="font-family:Fraunces,Georgia,serif;font-size:{title_size};'
+                  f'line-height:1.35;color:#1A1A1F;font-weight:500;">{_esc(title)}</div>'
+                + (f'<div style="font-family:Nunito,Arial,sans-serif;font-size:{desc_size};'
+                   f'line-height:1.4;color:#5F6068;margin-top:3px;">'
+                   f'{_esc(description)}</div>' if description else '')
+                + f'<div style="font-family:Nunito,Arial,sans-serif;font-size:10px;'
+                  f'line-height:1.4;margin-top:6px;">{links_html}</div></div>')
+
+        # Preserve the existing audit manifest without giving it editorial
+        # authority. It records the exact writer row emitted here and never
+        # changes customer-visible content.
+        try:
+            import render_manifest as _rm
+            ledger = getattr(self, '_manifest_rows', None)
+            if ledger is not None and self._manifest_write_allowed():
+                key = self._manifest_mint_key(ledger)
+                row_html = _rm.marker(key) + row_html
+                ledger.append((key, kind, _rm.item_attrs(item)))
+        except Exception:
+            pass
+
+        try:
+            self._v2_rendered_op_rows.append(row_html)
+            self._v2_rendered_op_items.append((kind, item))
+        except Exception:
+            pass
+        return row_html
+
+    def _generate_html_v2_one_brain(self, parsed_data: Dict,
+                                    email_count: int) -> str:
+        """Pure two-layer letter. No downstream relevance or size policy."""
+        self._v2_rendered_op_rows = []
+        self._v2_rendered_op_items = []
+        self._v2_rendered_count_available = False
+        self._v2_rendered_op_row_count = 0
+        self._v2_truth_items = None
+        self._manifest_rows = []
+        try:
+            import uuid as _manifest_uuid
+            self._manifest_render_id = _manifest_uuid.uuid4().hex[:6]
+        except Exception:
+            self._manifest_render_id = 'r'
+        self._manifest_tray_items = None
+
+        must_actions, must_events = [], []
+        worth_actions, worth_events = [], []
+        for kind, key in (('event', 'events'), ('action', 'action_items')):
+            for item in parsed_data.get(key) or []:
+                # Parent-owned deletion remains authoritative. Checker and
+                # learned-policy metadata does not.
+                if not self._one_brain_row_is_visible(item):
+                    continue
+                layer = str(item.get('_editorial_layer') or '').strip().lower()
+                target = ('must' if layer == 'must_know' else 'worth')
+                if kind == 'event':
+                    (must_events if target == 'must' else worth_events).append(item)
+                else:
+                    (must_actions if target == 'must' else worth_actions).append(item)
+
+        def _sort_rows(actions, events):
+            rows = [('action', a) for a in actions] + [
+                ('event', e) for e in events]
+            rows.sort(key=lambda pair: str(
+                pair[1].get('deadline') or pair[1].get('date') or '9999'))
+            return rows
+
+        must_rows = ''.join(
+            self._v2_one_brain_row(item, kind, dense=False)
+            for kind, item in _sort_rows(must_actions, must_events))
+        worth_rows = ''.join(
+            self._v2_one_brain_row(item, kind, dense=True)
+            for kind, item in _sort_rows(worth_actions, worth_events))
+
+        def _section(title, subtitle, rows):
+            if not rows:
+                return ''
+            return (
+                '<section style="margin-top:28px;">'
+                f'<div style="font-family:Nunito,Arial,sans-serif;font-size:11px;'
+                f'font-weight:800;color:#E8726A;letter-spacing:1.8px;'
+                f'text-transform:uppercase;">{_esc(title)}</div>'
+                f'<div style="font-family:Nunito,Arial,sans-serif;font-size:12px;'
+                f'color:#777780;margin:4px 0 5px;">{_esc(subtitle)}</div>'
+                f'{rows}</section>')
+
+        sections = (
+            _section('Must know', 'The short essential briefing.', must_rows)
+            + _section('Worth knowing',
+                       'Everything else important, kept here so nothing disappears.',
+                       worth_rows))
+        summary = _strip_salutation(
+            str(parsed_data.get('summary') or '').strip())
+        try:
+            today = self._v2_now_local()
+        except Exception:
+            today = datetime.now()
+        date_label = today.strftime('%A, %B %-d')
+        greeting = self._v2_greeting()
+        preheader = summary[:120] or 'Your DailyNest briefing'
+        self._v2_rendered_op_row_count = len(
+            self._v2_rendered_op_rows)
+        self._v2_rendered_count_available = True
+        self._v2_truth_items = list(self._v2_rendered_op_items)
+
+        return (
+            '<!doctype html><html lang="en"><head>'
+            '<meta charset="UTF-8"><meta name="viewport" '
+            'content="width=device-width,initial-scale=1">'
+            '<title>DailyNest</title><style>'
+            '.dn-worth{padding:10px 0;border-bottom:1px solid #E4DCD0}'
+            '.dn-meta{font:800 10px Nunito,Arial,sans-serif;color:#8A8A94;'
+            'letter-spacing:.5px;text-transform:uppercase;margin-bottom:3px}'
+            '.dn-title{font:500 15px/1.35 Fraunces,Georgia,serif;color:#1A1A1F}'
+            '.dn-desc{font:12px/1.4 Nunito,Arial,sans-serif;color:#5F6068;margin-top:3px}'
+            '.dn-links{font:10px/1.4 Nunito,Arial,sans-serif;margin-top:5px}'
+            '.dn-links a{color:#4A7AE5;text-decoration:none;font-weight:700}'
+            '.dn-links span{color:#C9C2B5}'
+            '</style></head>'
+            '<body style="margin:0;padding:0;background:#FFFFFF;">'
+            f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
+            f'{_esc(preheader)}</div>'
+            '<table role="presentation" width="100%" cellpadding="0" '
+            'cellspacing="0"><tr><td align="center" style="padding:32px 16px;">'
+            '<table role="presentation" width="560" cellpadding="0" '
+            'cellspacing="0" style="width:560px;max-width:100%;"><tr><td>'
+            f'<img src="{EMAIL_LOGO_URL}" '
+            'alt="DailyNest" width="168" height="44" '
+            'style="display:block;width:168px;height:auto;margin-bottom:28px;">'
+            f'<div style="font-family:Nunito,Arial,sans-serif;font-size:11px;'
+            f'font-weight:800;color:#8A8A94;letter-spacing:1.6px;'
+            f'text-transform:uppercase;">{_esc(date_label)}</div>'
+            f'<div style="font-family:Fraunces,Georgia,serif;font-size:26px;'
+            f'line-height:1.25;color:#1A1A1F;margin-top:10px;">'
+            f'{greeting}</div>'
+            f'<div style="font-family:Nunito,Arial,sans-serif;font-size:16px;'
+            f'line-height:1.5;color:#5F6068;margin-top:8px;">'
+            f'{_esc(summary)}</div>{sections}'
+            '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
+            'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
+            'color:#8A8A94;line-height:1.6;">'
+            f'<a href="{self.base_url}/dashboard" style="color:#4A7AE5;'
+            'text-decoration:none;font-weight:700;">Open Dashboard</a>'
+            ' &middot; '
+            f'<a href="{self.base_url}/settings" style="color:#4A7AE5;'
+            'text-decoration:none;font-weight:700;">Digest Settings</a><br>'
+            'See something wrong? Reply and tell us.<br>'
+            f'<a href="{self.base_url}/unsubscribe" style="color:#8A8A94;'
+            'text-decoration:none;">Unsubscribe</a></div>'
+            '</td></tr></table></td></tr></table></body></html>')
+
     def _generate_html_v2(self, parsed_data: Dict, email_count: int) -> str:
         # 2.0 format lock: the 7am letter, even if this caller forgot the
         # force flags or left `_render_variant` at its default `prod`.
@@ -23831,6 +24208,9 @@ class DigestSender:
                 stamp_live_format(self)
             except Exception as _fmt_e:
                 print(f"[oneshot-format] stamp skipped (non-fatal): {_fmt_e}")
+        if (parsed_data or {}).get('_one_brain_two_layer'):
+            return self._generate_html_v2_one_brain(
+                dict(parsed_data or {}), email_count)
         # RENDER CONTRACT I4 (2026-07-19): sanitize EVERY input bin at the
         # front door — hidden/dismissed/marketing rows must surface on NO
         # downstream surface, current or future. Upstream DB fetches already
@@ -25774,7 +26154,7 @@ class DigestSender:
             # "DailyNest". That is how the SVG problem went unreported for
             # months.
             f'<div style="margin:{_logo_margin};">\n'
-            '  <img src="https://dailynest.io/static/brand/logo-horizontal-336.png" '
+            f'  <img src="{EMAIL_LOGO_URL}" '
             'alt="DailyNest" width="168" height="44" '
             'style="display:block;width:168px;height:auto;max-width:168px;" />\n'
             '</div>\n'

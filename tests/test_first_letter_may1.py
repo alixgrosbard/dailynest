@@ -256,6 +256,47 @@ def test_school_lookback_sept1_when_listed_school_and_no_item():
     assert any('Gymnastics' in (t or '') for t in titles)
 
 
+def test_one_brain_school_lookback_runs_without_fuzzy_deletion(monkeypatch):
+    """The first-letter retry keeps distinct writer rows and finds school."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv(
+        'ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    first = json.dumps({
+        'summary': 'Gymnastics starts in September.',
+        'events': [{
+            'title': 'Gymnastics start', 'date': '2026-09-02',
+            'child': 'Lucie', 'description': 'Registration confirmed.',
+            'layer': 'worth_knowing',
+        }],
+        'action_items': [],
+    })
+    retry = json.dumps({
+        'summary': 'The older school email has the missing first day.',
+        'events': [{
+            'title': 'Gymnastics start', 'date': '2026-09-02',
+            'child': 'Lucie', 'description': 'Bring a leotard.',
+            'layer': 'worth_knowing',
+        }, {
+            'title': 'First day of school', 'date': '2026-09-08',
+            'child': 'Jack', 'layer': 'must_know',
+        }],
+        'action_items': [],
+    })
+
+    parsed = oneshot_digest.run_oneshot_digest(
+        _cutover_db(), 'u1', client=_client_sequence(first, retry),
+        emails=[OLD_REG], persist=False, as_of=AS_OF,
+        may1_first=True, check=False, school_retry_emails=[FIRST_DAY])
+
+    assert parsed.get('_school_lookback') == 'sept1'
+    titles = [e.get('title') for e in (parsed.get('events') or [])]
+    assert titles.count('Gymnastics start') == 2
+    assert 'First day of school' in titles
+    layers = {e['title']: e.get('_editorial_layer')
+              for e in parsed['events'] if e['title'] == 'First day of school'}
+    assert layers['First day of school'] == 'must_know'
+
+
 def test_school_lookback_may1_if_sept1_empty():
     db = _cutover_db()
     parsed = oneshot_digest.run_oneshot_digest(
