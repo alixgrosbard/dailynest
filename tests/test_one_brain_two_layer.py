@@ -37,6 +37,34 @@ EMAILS = [{
     'body': 'Soccer moved. Bring cleats. The form and payment are due.',
 }]
 
+ROUNDUP_EMAIL = {
+    'gmail_id': 'cc-summary',
+    'sender': 'alixgrosbard+cc@gmail.com',
+    'subject': '💌 Your Day Ahead 08/28/2026',
+    'date': 'Fri, 28 Aug 2026 07:00:00 -0400',
+    'body': (
+        'School: picture day is next week.\n'
+        'Sports: baseball practice is Sunday.\n'
+        'Medical: book the annual physical.\n'
+        'Forms: return the permission slip.\n'
+        'Payments: ballet tuition is due.\n'
+        'Social: a birthday party is coming up.\n'
+        'CC is an experimental AI productivity agent and can make mistakes, '
+        'so double-check it.'
+    ),
+}
+
+HOMECOMING_EMAIL = {
+    'gmail_id': 'homecoming-direct',
+    'sender': 'ECFS <events@ecfs.org>',
+    'subject': 'You’re invited to Homecoming 2026!',
+    'date': 'Fri, 28 Aug 2026 09:00:00 -0400',
+    'body': (
+        'Homecoming is Saturday, September 26 at the Fieldston campus. '
+        'Athletics begin at 11:30 AM. RSVP by Tuesday, September 22.'
+    ),
+}
+
 
 def _prompt(email):
     return oneshot_digest.build_oneshot_prompt(
@@ -428,6 +456,118 @@ def test_flag_on_run_skips_every_acting_downstream_interpreter(monkeypatch):
     assert out['_check_flags'] == []
 
 
+def test_one_brain_writer_excludes_machine_roundups_but_keeps_direct_mail(
+        monkeypatch):
+    """The writer sees the real Homecoming invitation, never CC's recap."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+    client = _writer_client({
+        'summary': 'Homecoming is on the calendar.',
+        'events': [{
+            'title': 'ECFS Homecoming', 'date': '2026-09-26',
+            'time': '11:30 AM', 'child': 'Family',
+            'description': 'Fieldston campus. RSVP by September 22.',
+            'layer': 'must_know', 'source_email_num': 1,
+        }],
+        'action_items': [],
+    })
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client,
+        emails=[ROUNDUP_EMAIL, HOMECOMING_EMAIL], persist=False,
+        as_of='2026-08-29', check=False)
+
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'You’re invited to Homecoming 2026!' in prompt
+    assert 'Fieldston campus' in prompt
+    assert 'Your Day Ahead' not in prompt
+    assert 'experimental AI productivity agent' not in prompt
+    assert out['_email_count'] == 1
+    assert [event['title'] for event in out['events']] == ['ECFS Homecoming']
+    assert out['events'][0]['gmail_id'] == 'homecoming-direct'
+    html = _one_brain_sender()._generate_html_v2(out, 1)
+    assert html.count('See email') == 1
+    assert 'Your Day Ahead' not in html
+
+
+def test_roundup_exclusion_is_a_one_brain_only_boundary():
+    """Flag-off accounts retain the exact existing writer input."""
+    emails = [ROUNDUP_EMAIL, HOMECOMING_EMAIL]
+    assert oneshot_digest._writer_source_emails(
+        emails, FOUNDER, one_brain=False) is emails
+    assert oneshot_digest._writer_source_emails(
+        emails, FOUNDER, one_brain=True) == [HOMECOMING_EMAIL]
+
+
+def test_roundups_cannot_spend_the_writer_email_cap(monkeypatch):
+    """A direct email after 120 machine summaries still reaches the writer."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
+    db = MagicMock()
+    db.get_user.return_value = {
+        'id': 'u1', 'email': FOUNDER, 'display_name': 'Alix'}
+    db.get_user_children.return_value = CHILDREN
+    db.get_open_action_items.return_value = []
+    db.get_week_ahead_events.return_value = []
+    client = _writer_client({
+        'summary': 'Homecoming is on the calendar.',
+        'events': [{
+            'title': 'ECFS Homecoming', 'date': '2026-09-26',
+            'time': '11:30 AM', 'child': 'Family',
+            'layer': 'must_know', 'source_email_num': 1,
+        }],
+        'action_items': [],
+    })
+    roundups = [dict(ROUNDUP_EMAIL, gmail_id=f'roundup-{i}')
+                for i in range(oneshot_digest.MAX_EMAILS)]
+
+    out = oneshot_digest.run_oneshot_digest(
+        db, 'u1', client=client,
+        emails=roundups + [HOMECOMING_EMAIL], persist=False,
+        as_of='2026-08-29', check=False)
+
+    prompt = client.messages.create.call_args.kwargs['messages'][0]['content']
+    assert 'You’re invited to Homecoming 2026!' in prompt
+    assert 'Your Day Ahead' not in prompt
+    assert out['events'][0]['gmail_id'] == 'homecoming-direct'
+
+
+def test_one_brain_fetch_pages_until_the_primary_evidence_cap(monkeypatch):
+    """Live Gmail gathering keeps paging when summaries fill a page."""
+    import auth
+    import gmail_client
+
+    gmail = MagicMock()
+    first = MagicMock()
+    first.execute.return_value = {
+        'messages': [{'id': 'cc-summary'}], 'nextPageToken': 'page-2'}
+    second = MagicMock()
+    second.execute.return_value = {
+        'messages': [{'id': 'homecoming-direct'}]}
+    gmail.service.users().messages().list.side_effect = [first, second]
+    by_id = {
+        'cc-summary': ROUNDUP_EMAIL,
+        'homecoming-direct': HOMECOMING_EMAIL,
+    }
+    gmail._get_email_details.side_effect = lambda mid: by_id[mid]
+    monkeypatch.setattr(auth, 'get_user_credentials', lambda _user_id: object())
+    monkeypatch.setattr(gmail_client, 'GmailClient', lambda credentials: gmail)
+
+    emails = oneshot_digest._fetch_window_emails(
+        'u1', 2, cap=1,
+        exclude_email=lambda email: oneshot_digest._is_roundup_email(
+            email, FOUNDER))
+
+    assert [email['gmail_id'] for email in emails] == ['homecoming-direct']
+    assert gmail.service.users().messages().list.call_count == 2
+
+
 def test_one_brain_writer_receives_cross_day_store_memory(monkeypatch):
     """Catches the two-day inbox window hiding still-open family facts."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
@@ -671,24 +811,26 @@ def _one_brain_sender():
     return sender
 
 
-def test_one_brain_renderer_uses_writer_layers_and_renders_each_row_once():
-    """Catches renderer bucketing, rerouting, or duplicating approved rows."""
+def test_one_brain_renderer_is_one_complete_chronological_letter():
+    """Writer layers cannot override date order or delete the long tail."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
     parsed = {
         '_one_brain_two_layer': True,
-        'summary': 'One short briefing and a complete long tail.',
+        'summary': 'Everything important, in the order you need it.',
         'events': [{
-            'title': 'Picture day tomorrow', 'date': '2026-09-01',
+            'title': 'Picture day today', 'date': '2026-08-29',
             'time': '9:00 AM', 'child': 'Jack',
             'location': 'PS 87 auditorium',
             'description': 'Wear the blue shirt.',
-            '_editorial_layer': 'must_know',
+            '_editorial_layer': 'worth_knowing',
         }, {
             'title': 'Fall soccer calendar', 'date': '2026-09-20',
             'child': 'Jack', 'description': 'League dates through October.',
-            '_editorial_layer': 'worth_knowing',
+            '_editorial_layer': 'must_know',
         }],
         'action_items': [{
-            'task': 'Pay ballet tuition', 'deadline': '2026-09-03',
+            'task': 'Pay ballet tuition tomorrow', 'deadline': '2026-08-30',
             'child': 'Lucie', 'description': 'The invoice is in the email.',
             '_editorial_layer': 'must_know',
         }, {
@@ -699,15 +841,19 @@ def test_one_brain_renderer_uses_writer_layers_and_renders_each_row_once():
         'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
     }
 
-    html = _one_brain_sender()._generate_html_v2(parsed, 4)
-    must_at = html.index('Must know')
-    worth_at = html.index('Worth knowing')
-    assert must_at < html.index('Picture day tomorrow') < worth_at
-    assert must_at < html.index('Pay ballet tuition') < worth_at
-    assert worth_at < html.index('Fall soccer calendar')
-    assert worth_at < html.index('Save the pediatrician paperwork')
+    html = sender._generate_html_v2(parsed, 4)
+    assert 'Must know' not in html
+    assert 'Worth knowing' not in html
+    assert 'Your daily briefing.' in html
+    assert html.index('Today') < html.index('Picture day today')
+    assert html.index('Picture day today') < html.index('Tomorrow')
+    assert html.index('Tomorrow') < html.index('Pay ballet tuition tomorrow')
+    assert html.index('Pay ballet tuition tomorrow') < html.index('Later')
+    assert html.index('Later') < html.index('Fall soccer calendar')
+    assert html.index('Fall soccer calendar') < html.index('To do')
+    assert html.index('To do') < html.index('Save the pediatrician paperwork')
     for text in (
-        'Picture day tomorrow', 'Pay ballet tuition', 'Fall soccer calendar',
+        'Picture day today', 'Pay ballet tuition tomorrow', 'Fall soccer calendar',
         'Save the pediatrician paperwork', 'Wear the blue shirt.',
         'PS 87 auditorium',
         'League dates through October.', 'The invoice is in the email.',
@@ -716,8 +862,8 @@ def test_one_brain_renderer_uses_writer_layers_and_renders_each_row_once():
         assert html.count(text) == 1
 
 
-def test_one_brain_letter_keeps_recipient_personalization():
-    """Catches the new shell addressing a co-parent as the account holder."""
+def test_one_brain_letter_restores_the_original_unaddressed_headline():
+    """The clean original shell never prints the writer's addressee guess."""
     sender = _one_brain_sender()
     sender._recipient_first_name_override = 'Aaron'
     sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
@@ -732,9 +878,9 @@ def test_one_brain_letter_keeps_recipient_personalization():
     }
 
     html = sender._generate_html_v2(parsed, 1)
-    assert 'Good morning, Aaron' in html
+    assert 'Your daily briefing.' in html
+    assert 'Good morning, Aaron' not in html
     assert 'Hi Alix' not in html
-    assert 'Soccer moved to the east field.' in html
 
 
 def test_one_brain_renderer_bypasses_legacy_interpreters(monkeypatch):
@@ -828,33 +974,43 @@ def test_one_brain_skips_post_render_model_and_autofix_policy(monkeypatch):
     ) == '<div>writer row</div>'
 
 
-def test_one_brain_text_part_has_the_same_two_complete_layers():
-    """Catches plain-text clients receiving the old reordered architecture."""
+def test_one_brain_text_part_matches_complete_chronological_letter():
+    """Plain-text clients get the same chronology and every writer row."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 29, 7, 0)
     parsed = {
         '_one_brain_two_layer': True,
-        'summary': 'One letter in two layers.',
+        'summary': 'One complete chronological letter.',
         'events': [{
-            'title': 'Must event', 'date': '2026-09-01', 'child': 'Jack',
-            'description': 'Must detail.', '_editorial_layer': 'must_know',
+            'title': 'Today event', 'date': '2026-08-29', 'child': 'Jack',
+            'description': 'Today detail.', '_editorial_layer': 'worth_knowing',
         }, {
-            'title': 'Worth event', 'date': '2026-09-20', 'child': 'Lucie',
-            'description': 'Worth detail.',
-            '_editorial_layer': 'worth_knowing',
+            'title': 'Later event', 'date': '2026-09-20', 'child': 'Lucie',
+            'description': 'Later detail.',
+            '_editorial_layer': 'must_know',
         }],
         'action_items': [{
-            'task': 'Must action', 'deadline': '2026-09-02', 'child': 'Jack',
+            'task': 'Tomorrow action', 'deadline': '2026-08-30', 'child': 'Jack',
             'description': 'Action detail.', '_editorial_layer': 'must_know',
+        }, {
+            'task': 'Undated task', 'deadline': None, 'child': 'Lucie',
+            'description': 'Task detail.', '_editorial_layer': 'worth_knowing',
         }],
         'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
     }
-    text = _one_brain_sender()._generate_text(parsed, 3)
-    must_at = text.index('MUST KNOW')
-    worth_at = text.index('WORTH KNOWING')
-    assert must_at < text.index('Must event') < worth_at
-    assert must_at < text.index('Must action') < worth_at
-    assert worth_at < text.index('Worth event')
-    for value in ('Must event', 'Must detail.', 'Must action',
-                  'Action detail.', 'Worth event', 'Worth detail.'):
+    text = sender._generate_text(parsed, 4)
+    assert 'MUST KNOW' not in text
+    assert 'WORTH KNOWING' not in text
+    assert text.index('TODAY') < text.index('Today event')
+    assert text.index('Today event') < text.index('TOMORROW')
+    assert text.index('TOMORROW') < text.index('Tomorrow action')
+    assert text.index('Tomorrow action') < text.index('LATER')
+    assert text.index('LATER') < text.index('Later event')
+    assert text.index('Later event') < text.index('TO DO')
+    assert text.index('TO DO') < text.index('Undated task')
+    for value in ('Today event', 'Today detail.', 'Tomorrow action',
+                  'Action detail.', 'Later event', 'Later detail.',
+                  'Undated task', 'Task detail.'):
         assert text.count(value) == 1
 
 
@@ -875,6 +1031,20 @@ def test_one_brain_subject_leads_from_writer_must_know_layer():
     subject = _one_brain_sender()._generate_subject(parsed)
     assert 'Writer-selected essential' in subject
     assert 'Sooner but long-tail' not in subject
+
+
+def test_one_brain_subject_does_not_expose_removed_layer_labels():
+    parsed = {
+        '_one_brain_two_layer': True,
+        'events': [{
+            'title': 'Fall club calendar', 'date': '2026-09-20',
+            '_editorial_layer': 'worth_knowing',
+        }],
+        'action_items': [],
+    }
+    subject = _one_brain_sender()._generate_subject(parsed)
+    assert subject == 'DailyNest: Your daily briefing'
+    assert 'Worth knowing' not in subject
 
 
 def test_one_brain_subject_uses_the_same_visible_rows_as_body():
