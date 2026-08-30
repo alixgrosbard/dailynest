@@ -41632,7 +41632,7 @@ def _lup_backfill_classify_batch(rows):
     )
 
     # Retry on 429 with exponential backoff.
-    client = _llm.make_client(timeout=_llm.client_timeout(120.0))
+    client = _llmk.make_client(timeout=_llmk.client_timeout(120.0))
     last_err = None
     for attempt in range(4):
         try:
@@ -42134,7 +42134,7 @@ def _todo_actionable_classify_batch(rows):
         "in the same order as the input. No prose. Example for 3 items: [1,0,1]"
     )
 
-    client = _llm.make_client(timeout=_llm.client_timeout(120.0))
+    client = _llmk.make_client(timeout=_llmk.client_timeout(120.0))
     last_err = None
     for attempt in range(4):
         try:
