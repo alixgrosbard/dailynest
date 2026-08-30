@@ -14696,6 +14696,16 @@ class DigestSender:
     # "Weekend" do not.
     _END_MARKER_RE = re.compile(r'\(\s*end\s*\)', re.IGNORECASE)
 
+    # HTML markup that leaked out of a source email into a title. See the
+    # use site in _v2_sanitize_title. Bounded repetition on both so a
+    # pathological title cannot backtrack.
+    _HTML_FULL_TAG_RE = re.compile(r'<[^<>]{1,200}>')
+    # The orphan TAIL of a tag whose '<...' half was already lost upstream:
+    # one or more attribute assignments then '>'. Anchored at the start and
+    # length-bounded so it can only ever eat a leading fragment.
+    _HTML_ATTR_TAIL_RE = re.compile(
+        r'^[^<>]{0,40}?(?:[a-zA-Z-]+\s*=\s*["\'][^"\']{0,120}["\']\s*){1,4}>\s*')
+
     # A sender's own boilerplate urgency claim ("next action date has
     # already passed", "(next action date has passed, overdue)") that gets
     # copied into the extracted title verbatim, contradicting our own
@@ -14918,6 +14928,26 @@ class DigestSender:
         # email ("Central&#x27;s" -> "Central's") so the render-time _esc
         # can't double-escape them into reader-visible literals.
         t = _unescape_entities(t)
+        # HTML MARKUP DEBRIS (2026-08-30). Maisie's second-ever briefing was
+        # ONE row and its entire title was `target="_blank">RSVP Here` — a
+        # fragment of an anchor tag the parser lifted out of the source
+        # email's HTML. Caught frozen in review before it sent; without the
+        # freeze it would have been her whole letter, the morning after an
+        # empty one.
+        #
+        # Two shapes, both unmistakable and neither possible in real parent
+        # copy: a complete tag anywhere, and the tail of one (an attribute
+        # assignment followed by '>') at the head of the title. Anything
+        # left over is kept — cleaning to "RSVP Here" beats dropping a row
+        # a parent may still need (north star: never delete plausible kid
+        # content). Order matters: strip whole tags first so the leading
+        # rule only ever meets a genuine orphan tail. Falls through to the
+        # never-empty guard at the end of this function.
+        try:
+            t = DigestSender._HTML_FULL_TAG_RE.sub(' ', t)
+            t = DigestSender._HTML_ATTR_TAIL_RE.sub('', t).strip()
+        except Exception as _md_e:
+            print(f"[v2 markup-debris] skipped (non-fatal): {_md_e}")
         # House rule: no emojis in customer-facing body copy. Subject-line
         # pictographs ("... This Summer! 😎") are stripped from every rendered
         # title here at the single chokepoint (2026-06-11).
