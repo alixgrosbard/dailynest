@@ -8,10 +8,12 @@ is behind CRM_ONBOARDING_LIFECYCLE_ENABLED. Catch-up Email 6 never
 sends unless CRM_CATCHUP_EMAIL_ENABLED is also on — the hourly job
 still logs who would get it (the dry-run).
 
-Alix digest-1 / digest-5 check-in lives in this module too
-(FOUNDER_CHECKIN_ENABLED). New onboarding customers only — never the
-2.0 LIVE_ALLOWLIST friends (they've been members for months; "thanks
-for trying it out" is the wrong letter). Exempt from CRM_EMAILS_PAUSED.
+Alix's two check-in notes live in this module too
+(FOUNDER_CHECKIN_ENABLED). They wait until she has had three and seven
+real briefings — a quiet-start placeholder is not a briefing and does
+not tick. New onboarding customers only — never the 2.0 LIVE_ALLOWLIST
+friends (they've been members for months; "thanks for trying it out" is
+the wrong letter). Exempt from CRM_EMAILS_PAUSED.
 When it applies, Email 2 waits a day so the notes never share a morning
 with the buttons email.
 
@@ -77,6 +79,27 @@ FOUNDER_CHECKIN_DELAY = timedelta(hours=2)
 FOUNDER_CHECKIN_EMAIL2_EXTRA = timedelta(hours=24)
 FOUNDER_CHECKIN_CAMPAIGN = 'founder_checkin'
 FOUNDER_CHECKIN_EPISODE = 'v1'
+# HOW MANY BRIEFINGS BEFORE EACH NOTE (founder 2026-08-30: "I signed up as
+# a new customer. Got this email before I got my first digest. Let's kill it
+# or make sure it's after I get a couple.").
+#
+# What actually happened, from Resend: she signed up 12:17 UTC, got the
+# QUIET-START email at 12:54 ("Quiet so far. That won't last.", the letter
+# that REPLACES an empty first briefing), and the Alix note at 15:14. The
+# +2h clock behaved exactly as written — but the thing it counted was a
+# placeholder, not a briefing, so "thanks for trying it out" landed before
+# she had seen a single real one.
+#
+# Two changes: the placeholder no longer ticks at all (digest_sender marks
+# the takeover, main.py skips the tick), and the first note now waits for
+# the THIRD briefing. The gap between the two notes is unchanged (was 1 -> 5,
+# now 3 -> 7).
+#
+# The step NAMES stay 'digest_1' / 'digest_5'. They are the keys in the
+# lifecycle_sends ledger; renaming them would re-send both notes to every
+# customer who has already had them.
+FOUNDER_CHECKIN_FIRST_TICKS = 3
+FOUNDER_CHECKIN_SECOND_TICKS = 7
 EMAIL10_DELAY = timedelta(hours=2)
 EMAIL11_DELAY = timedelta(hours=12)
 EMAIL12_DELAY = timedelta(hours=2)
@@ -1240,8 +1263,11 @@ def _local_ymd(user: dict, now: datetime = None) -> str:
 
 
 def note_founder_checkin_digest(db, user: dict, now: datetime = None) -> str:
-    """One tick per local send-day. Call after a successful digest send.
-    Does not email. Fail-open."""
+    """One tick per local send-day. Call after a REAL briefing lands.
+    Callers must not tick a quiet-start placeholder ("Quiet so far. That
+    won't last."): it replaces an empty first briefing, so counting it is
+    what put the Alix note in front of a customer who had not yet seen a
+    briefing (founder 2026-08-30). Does not email. Fail-open."""
     now = now or _now()
     try:
         if not founder_checkin_applies(user):
@@ -1314,32 +1340,31 @@ def _send_founder_checkin_step(db, user: dict, step: str, trigger: str,
 
 
 def process_founder_checkin(db, now: datetime = None, sender=None) -> dict:
-    """Digest 1 note +2h, digest 5 note +2h after the fifth tick.
-    No catch-up: ticks only exist for sends after this shipped."""
+    """First note +2h after the third briefing, second +2h after the
+    seventh. No catch-up: ticks only exist for sends after this shipped.
+    A quiet-start placeholder never ticks, so neither note can land before
+    she has seen a real briefing."""
     counts = {}
     now = now or _now()
+    steps = (
+        (FOUNDER_CHECKIN_FIRST_TICKS, 'digest_1', 'digest_1_plus_2h'),
+        (FOUNDER_CHECKIN_SECOND_TICKS, 'digest_5', 'digest_5_plus_2h'),
+    )
     for user in db.get_active_users():
         if not founder_checkin_applies(user):
             continue
         ticks = db.list_lifecycle_sends(
             user['id'], FOUNDER_CHECKIN_CAMPAIGN, 'digest_day')
-        if (len(ticks) >= 1
-                and not already_sent(db, user['id'], FOUNDER_CHECKIN_CAMPAIGN,
-                                     'digest_1', FOUNDER_CHECKIN_EPISODE)):
-            t0 = _parse_dt(ticks[0].get('created_at'))
-            if t0 and (now - t0) >= FOUNDER_CHECKIN_DELAY:
+        for needed, step, trigger in steps:
+            if len(ticks) < needed:
+                continue
+            if already_sent(db, user['id'], FOUNDER_CHECKIN_CAMPAIGN,
+                            step, FOUNDER_CHECKIN_EPISODE):
+                continue
+            t = _parse_dt(ticks[needed - 1].get('created_at'))
+            if t and (now - t) >= FOUNDER_CHECKIN_DELAY:
                 out = _send_founder_checkin_step(
-                    db, user, 'digest_1', 'digest_1_plus_2h',
-                    sender=sender, now=now)
-                counts[out] = counts.get(out, 0) + 1
-        if (len(ticks) >= 5
-                and not already_sent(db, user['id'], FOUNDER_CHECKIN_CAMPAIGN,
-                                     'digest_5', FOUNDER_CHECKIN_EPISODE)):
-            t4 = _parse_dt(ticks[4].get('created_at'))
-            if t4 and (now - t4) >= FOUNDER_CHECKIN_DELAY:
-                out = _send_founder_checkin_step(
-                    db, user, 'digest_5', 'digest_5_plus_2h',
-                    sender=sender, now=now)
+                    db, user, step, trigger, sender=sender, now=now)
                 counts[out] = counts.get(out, 0) + 1
     return counts
 
