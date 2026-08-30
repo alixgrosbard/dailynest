@@ -2552,7 +2552,7 @@ def _adopted_account_first_digest_fire_enabled() -> bool:
     came back through the ordinary Google door, auth._adopt_unclaimed_account)
     fires the first-digest pipeline at callback, exactly like the
     is_connect_attach path. Off = today's behavior, which fires nothing: no
-    30-day backfill, no new-signup alert, and her first "Send Digest Now"
+    signup backfill, no new-signup alert, and her first "Send Digest Now"
     reads a 24-hour window of an account nobody has scanned.
 
     SUNSET: pure bug fix. Once ON two clean weeks, delete the flag and make
@@ -2564,7 +2564,7 @@ def _adopted_account_first_digest_fire_enabled() -> bool:
 def _first_send_button_awaits_backfill_enabled() -> bool:
     """Default-OFF (FIRST_SEND_BUTTON_AWAITS_BACKFILL). On = the dashboard
     "Send Digest Now" button refuses to build a customer's FIRST-EVER digest
-    while her 30-day backfill is still running (thin digest) or has never run
+    while her signup backfill is still running (thin digest) or has never run
     at all (false "Quiet so far"), and instead tells her the first briefing is
     coming. Existing customers — anyone with a digest_history row — are never
     affected. Off = byte-identical to today.
@@ -3667,7 +3667,7 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     /billing/success) can double-send. On a permanent send failure the claim
     is released so a later trigger or a manual "Send Digest Now" can retry.
 
-    Two-phase + async: Phase 1 = 30-day backfill (populates pending_events,
+    Two-phase + async: Phase 1 = signup backfill, May 1 / 120-day floor (populates pending_events,
     child_history, kid_profiles so the digest + dashboard are rich); Phase 2 =
     the digest itself. Runs in a daemon thread so the request returns at once.
 
@@ -3689,7 +3689,7 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
     # NO MAILBOX, NO DIGEST. Email-first signup (2026-07-31) reorders the flow
     # so kids and schedule are saved BEFORE Gmail is connected, which means
     # this function's two onboarding call sites can now be reached by an
-    # account with no inbox to scan. Firing there would run a 30-day backfill
+    # account with no inbox to scan. Firing there would run a full signup backfill
     # against nothing and mail a hollow digest as her first impression.
     #
     # The check sits ahead of claim_first_digest ON PURPOSE: skipping must not
@@ -3810,7 +3810,7 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
             except Exception as e:
                 import traceback as _tb
                 tb = _tb.format_exc()
-                print(f"[FirstDigest] 30-day backfill failed for user={uid}: {e}\n{tb}")
+                print(f"[FirstDigest] signup backfill failed for user={uid}: {e}\n{tb}")
                 _send_admin_alert(
                     subject=f"May 1 backfill failed for {_email}",
                     details=f"User: {_email}\nUser ID: {uid}\n\n{tb}",
@@ -4022,7 +4022,7 @@ def auth_callback():
         # _adopt_unclaimed_account took over her half-finished row. That is
         # the same "the account first HAS an inbox" moment the mailed link
         # reports as is_connect_attach, but this branch fired nothing: no
-        # 30-day backfill, no NewSignup alert. Her next "Send Digest Now"
+        # signup backfill, no NewSignup alert. Her next "Send Digest Now"
         # then read a 24-hour window of an inbox nobody had scanned and
         # (2026-08-08, a real customer) mailed "Quiet so far" over 150
         # kid-related emails. Same source string as the mailed-link path on
@@ -4126,7 +4126,7 @@ def auth_callback():
             # used to land on /scan-preview, a demo scan that polls for up to
             # 225 seconds BEFORE setup even starts — the single longest wait in
             # the funnel, positioned at the moment of least trust. The real
-            # 30-day backfill never depended on it (it runs from the
+            # signup backfill never depended on it (it runs from the
             # first-digest path after checkout), so the preview was pure
             # latency. The route stays alive for direct links and rollback;
             # it is simply no longer the front door.
@@ -10860,7 +10860,7 @@ def trigger_digest():
     # readiness gate that lives in run_digest_for_household — the button is
     # the one first-send path with no backfill check on it at all. Two real
     # customers hit both halves of that in one week: one tapped it 60 seconds
-    # before her scheduled send while the 30-day backfill still had 75
+    # before her scheduled send while the signup backfill still had 75
     # minutes to run (a thin first digest), the other had no backfill at all
     # and got "Quiet so far" over an inbox holding 150 kid-related emails.
     #
@@ -44578,7 +44578,7 @@ _KNOWN_FLAGS = (
     # signup's first-ever email was a thin digest sent by a watchdog retry
     # race). Default OFF. When on: connect fires a welcome/confirmation
     # email instead of an instant digest (_fire_first_digest_async's
-    # backfill-only branch, web_server.py), the 30-day backfill still
+    # backfill-only branch, web_server.py), the signup backfill still
     # starts immediately, and the customer's FIRST REAL digest is their
     # next regularly scheduled send — held only while that backfill is
     # still 'running' (main.py's run_digest_for_household readiness gate;
@@ -44762,7 +44762,7 @@ _KNOWN_FLAGS = (
     #   ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE — an email-first signup who never
     #     clicked the mailed connect link and returned through the ordinary
     #     Google door is ADOPTED (auth._adopt_unclaimed_account) and today
-    #     fires NOTHING: no 30-day backfill, no new-signup alert. On = the
+    #     fires NOTHING: no signup backfill, no new-signup alert. On = the
     #     callback fires _fire_first_digest_async(source='connect_attach'),
     #     the same call the mailed-link path makes at the same moment.
     #     SUNSET: pure bug fix — once ON 2 clean weeks, delete the flag and
@@ -44776,7 +44776,7 @@ _KNOWN_FLAGS = (
     #     SUNSET: once ON 2 clean weeks with no complaint about the flash
     #     copy, delete the flag and make it the default.
     #   QUIET_START_REQUIRES_BACKFILL — the quiet-start email may not claim
-    #     "nothing needs you yet" for an account whose 30-day backfill has
+    #     "nothing needs you yet" for an account whose signup backfill has
     #     not COMPLETED, because we have not actually looked yet (a real
     #     customer got it over an inbox holding 150 kid emails). On = no
     #     completed initial_scan job means quiet-start declines and the
