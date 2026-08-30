@@ -19483,6 +19483,33 @@ class Database:
                     (status, hold_id))
             return cur.rowcount > 0
 
+    def update_held_digest_content(self, hold_id, html: str = None,
+                                   subject: str = None,
+                                   text_body: str = None) -> bool:
+        """Replace a still-held row's content (first-letter freeze hand
+        edit, 2026-08-30). Only fields passed non-None change, and only
+        while status='held' — a released or superseded row is immutable
+        history. The stored bytes ARE what the releaser sends, so this
+        is the entire edit surface: no re-render happens after it."""
+        sets, params = [], []
+        if html is not None:
+            sets.append('html = ?')
+            params.append(html)
+        if subject is not None:
+            sets.append('subject = ?')
+            params.append(subject)
+        if text_body is not None:
+            sets.append('text_body = ?')
+            params.append(text_body)
+        if not sets:
+            return False
+        params.append(hold_id)
+        with self._connection() as conn:
+            cur = conn.execute(
+                f"UPDATE held_digests SET {', '.join(sets)} "
+                "WHERE id = ? AND status = 'held'", params)
+            return cur.rowcount > 0
+
     def mark_hold_rerun_attempted(self, hold_id, commit: str = None) -> bool:
         """Stamp BEFORE attempting the fresh re-render so a crash mid-rerun
         can never loop. Also records the running build's commit: the sweep

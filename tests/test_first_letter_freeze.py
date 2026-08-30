@@ -1,0 +1,365 @@
+"""First-letter freeze (FIRST_LETTER_FREEZE, 2026-08-30).
+
+Build a new family's first letters early, park the exact bytes for hand
+review, send the frozen snapshot at their slot. Pins the flag-off no-op,
+the due/not-due release clock, the eligibility guards, the sender stamp,
+the releaser branch (including the already-sent supersede), the
+scheduled-path skip, and the immutability of non-held rows.
+"""
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import first_letter_freeze as flf
+from database import Database
+
+FLAG = 'FIRST_LETTER_FREEZE'
+
+
+@pytest.fixture
+def db(tmp_path):
+    return Database(db_path=str(tmp_path / 'freeze.db'))
+
+
+def _mk_user(db, email='frozen@example.com', gid='g-frozen',
+             digest_time='07:00', tz='America/New_York'):
+    uid = db.create_user(email, gid, 'Frozen Parent')
+    db.update_user(uid, onboarding_complete=1)
+    with db._connection() as conn:
+        conn.execute("INSERT INTO user_tokens (user_id, access_token, "
+                     "refresh_token) VALUES (?, ?, ?)", (uid, 'a', 'r'))
+        conn.execute("UPDATE users SET digest_time = ?, timezone = ? "
+                     "WHERE id = ?", (digest_time, tz, uid))
+    return uid
+
+
+def _freeze_reason(release_at):
+    return flf.REASON_PREFIX + '|' + json.dumps({
+        'release_at': release_at, 'email_count': 5, 'items_count': 3,
+        'digest_state': 'normal', 'base_subject': 'Test subject'})
+
+
+def _park(db, uid, email, release_at, html='<p>frozen letter</p>'):
+    return db.create_held_digest(
+        uid, email, _freeze_reason(release_at), html,
+        subject='Test subject', text_body='frozen letter',
+        recipients=json.dumps([email]))
+
+
+# ------------------------------------------------------------- flag off
+
+class TestFlagOff:
+    def test_tick_is_idle(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        out = flf.freeze_tick(db)
+        assert out['dispatched'] == 0
+        assert 'flag off' in out['skips']
+
+    def test_sender_never_stamped(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is False
+        assert not hasattr(s, '_freeze_park')
+
+    def test_scheduled_path_never_skips(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        assert flf.skip_for_open_freeze(db, uid) is False
+
+
+# ------------------------------------------------------------ due clock
+
+class TestFreezeDue:
+    def test_not_due_before_release_at(self):
+        later = (datetime.now(timezone.utc)
+                 + timedelta(hours=2)).isoformat()
+        assert flf.freeze_due(_freeze_reason(later)) is False
+
+    def test_due_after_release_at(self):
+        earlier = (datetime.now(timezone.utc)
+                   - timedelta(minutes=1)).isoformat()
+        assert flf.freeze_due(_freeze_reason(earlier)) is True
+
+    def test_naive_now_is_treated_as_utc(self):
+        later = (datetime.now(timezone.utc)
+                 + timedelta(hours=2)).isoformat()
+        assert flf.freeze_due(_freeze_reason(later),
+                              now=datetime.utcnow()) is False
+
+    def test_unreadable_release_at_is_due(self):
+        """A frozen letter must never strand past its morning."""
+        assert flf.freeze_due(flf.REASON_PREFIX + '|{"release_at": "??"}') \
+            is True
+        assert flf.freeze_due(flf.REASON_PREFIX) is True
+
+
+# ---------------------------------------------------------- eligibility
+
+class TestEligibility:
+    def _now_before_slot(self, db, uid, minutes_before):
+        """An aware 'now' that lands minutes_before the user's next slot."""
+        import digest_recovery
+        user = db.get_user(uid)
+        now = datetime.now(timezone.utc)
+        slot = digest_recovery.scheduled_send_local(user, now)
+        if slot <= now.astimezone(slot.tzinfo):
+            slot = slot + timedelta(days=1)
+        return (slot - timedelta(minutes=minutes_before)) \
+            .astimezone(timezone.utc)
+
+    def test_new_family_in_window_is_eligible(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert ok, why
+
+    def test_too_close_to_slot_is_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 5)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'too close' in why
+
+    def test_outside_lead_window_is_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 60 * (flf.lead_hours() + 2))
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok
+
+    def test_established_family_is_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        for _ in range(flf.freeze_count()):
+            db.log_digest(5, 3, '<p>old letter</p>', user_id=uid)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'first-letters' in why
+
+    def test_open_freeze_hold_blocks_a_second_build(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'already waiting' in why
+
+    def test_accounts_env_narrows(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_ACCOUNTS',
+                           'someoneelse@example.com')
+        uid = _mk_user(db)
+        now = self._now_before_slot(db, uid, 90)
+        ok, why = flf.eligible(db, db.get_user(uid), now)
+        assert not ok and 'ACCOUNTS' in why
+
+
+# ----------------------------------------------------------- sender mark
+
+class TestSenderMark:
+    def test_freeze_build_trigger_stamps(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is True
+        assert s._freeze_park['release_at']
+        # release_at parses and sits in the future
+        release = datetime.fromisoformat(s._freeze_park['release_at'])
+        assert release > datetime.now(timezone.utc) - timedelta(minutes=5)
+
+    def test_ordinary_trigger_does_not(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is False
+        assert not hasattr(s, '_freeze_park')
+
+    def test_past_window_family_sends_instead_of_parking(self, db,
+                                                         monkeypatch):
+        """A manual send that landed between dispatch and render moves
+        the family past the window — the build must send, not park #3."""
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        for _ in range(flf.freeze_count()):
+            db.log_digest(5, 3, '<p>old</p>', user_id=uid)
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+
+        class S:
+            pass
+        s = S()
+        assert flf.maybe_mark_sender(s, db, db.get_user(uid), jid) is False
+
+
+# ------------------------------------------------------- scheduled skip
+
+class TestScheduledSkip:
+    def test_open_freeze_row_skips_the_rebuild(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        assert flf.skip_for_open_freeze(db, uid) is True
+
+    def test_freeze_build_job_is_exempt(self, db, monkeypatch):
+        """The freeze build itself must reach the renderer."""
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+        assert flf.skip_for_open_freeze(db, uid, jid) is False
+
+    def test_no_hold_means_normal_build(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        assert flf.skip_for_open_freeze(db, uid) is False
+
+
+# ------------------------------------------------------------- releaser
+
+class TestReleaser:
+    def _run_releaser(self, db, monkeypatch):
+        import web_server
+        sent_calls = []
+        monkeypatch.setattr(
+            web_server, '_send_held_digest_snapshot',
+            lambda hold, recipients: (
+                sent_calls.append((hold['id'], list(recipients)))
+                or (list(recipients), [])))
+        monkeypatch.setattr(web_server, 'Database', lambda: db)
+        web_server._release_expired_review_holds()
+        return sent_calls
+
+    def test_due_freeze_row_sends_exact_snapshot(self, db, monkeypatch):
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', past)
+        sent = self._run_releaser(db, monkeypatch)
+        assert sent and sent[0][0] == hid
+        hold = db.get_held_digest(hid)
+        assert hold['status'] == 'released'
+        # The release wrote the same history row a normal send writes.
+        with db._connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM digest_history WHERE user_id = ?",
+                (uid,)).fetchone()
+        assert row[0] == 1
+        # ...and minted a success job row so the catch-up loop reads
+        # today as delivered instead of re-firing every 30 minutes.
+        job = db.get_latest_digest_job(uid)
+        assert job['trigger_source'] == 'freeze_release'
+        assert job['status'] == 'success'
+
+    def test_not_yet_due_freeze_row_waits(self, db, monkeypatch):
+        uid = _mk_user(db)
+        future = (datetime.now(timezone.utc)
+                  + timedelta(hours=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', future)
+        sent = self._run_releaser(db, monkeypatch)
+        assert sent == []
+        assert db.get_held_digest(hid)['status'] == 'held'
+
+    def test_already_lettered_family_is_superseded_not_double_sent(
+            self, db, monkeypatch):
+        """A manual send raced ahead — the frozen copy must die quietly."""
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', past)
+        import digest_recovery
+        monkeypatch.setattr(digest_recovery, 'has_letter_today',
+                            lambda db_, user, now: True)
+        sent = self._run_releaser(db, monkeypatch)
+        assert sent == []
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+
+    def test_hand_edit_is_what_sends(self, db, monkeypatch):
+        """The whole point: the stored (edited) bytes go out verbatim."""
+        uid = _mk_user(db)
+        past = (datetime.now(timezone.utc)
+                - timedelta(minutes=2)).isoformat()
+        hid = _park(db, uid, 'frozen@example.com', past,
+                    html='<p>machine draft</p>')
+        assert db.update_held_digest_content(
+            hid, html='<p>hand-fixed</p>') is True
+
+        import web_server
+        captured = {}
+        monkeypatch.setattr(
+            web_server, '_send_held_digest_snapshot',
+            lambda hold, recipients: (
+                captured.update(html=hold['html'])
+                or (list(recipients), [])))
+        monkeypatch.setattr(web_server, 'Database', lambda: db)
+        web_server._release_expired_review_holds()
+        assert captured.get('html') == '<p>hand-fixed</p>'
+
+
+# ------------------------------------------------------------ edit rules
+
+class TestEditRules:
+    def test_released_rows_are_immutable(self, db):
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    datetime.now(timezone.utc).isoformat())
+        db.update_held_digest_status(hid, 'released')
+        assert db.update_held_digest_content(hid, html='<p>x</p>') is False
+
+
+# -------------------------------------------------- wasted May-1 lookback
+
+class TestWastedLookback:
+    def test_empty_store_releases_a_spent_claim(self, db, monkeypatch):
+        import oneshot_digest
+        uid = _mk_user(db)
+        released = {}
+        monkeypatch.setattr(oneshot_digest, '_lookback_already_claimed',
+                            lambda db_, u: True)
+        monkeypatch.setattr(oneshot_digest, '_release_may1_lookback',
+                            lambda db_, u: released.setdefault('uid', u))
+        assert flf.maybe_release_wasted_lookback(
+            db, db.get_user(uid)) is True
+        assert released['uid'] == uid
+
+    def test_a_full_store_keeps_its_claim(self, db, monkeypatch):
+        import oneshot_digest
+        uid = _mk_user(db)
+        monkeypatch.setattr(oneshot_digest, '_lookback_already_claimed',
+                            lambda db_, u: True)
+        monkeypatch.setattr(
+            flf, '_store_row_count',
+            lambda db_, u, t: flf.EMPTY_STORE_MAX_ROWS + 5)
+        called = {}
+        monkeypatch.setattr(oneshot_digest, '_release_may1_lookback',
+                            lambda db_, u: called.setdefault('hit', True))
+        assert flf.maybe_release_wasted_lookback(
+            db, db.get_user(uid)) is False
+        assert not called
+
+    def test_unspent_claim_is_left_alone(self, db, monkeypatch):
+        import oneshot_digest
+        uid = _mk_user(db)
+        monkeypatch.setattr(oneshot_digest, '_lookback_already_claimed',
+                            lambda db_, u: False)
+        assert flf.maybe_release_wasted_lookback(
+            db, db.get_user(uid)) is False
