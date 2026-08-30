@@ -45615,9 +45615,13 @@ def admin_calendar_connect_send():
 @app.route('/upload', methods=['GET', 'POST'])
 @onboarding_required
 def upload_calendar():
-    """Upload a school/camp/activity calendar PDF. Form GET, then POST
-    handles the file. Server runs the calendar PDF parser and renders
-    the review screen with extracted events."""
+    """Upload a school/camp/activity calendar PDF or a flyer photo.
+
+    POST does NOT parse. A 10MB image-PDF plus the vision call on the
+    one gunicorn worker is how this page 502'd (worker OOM, Bad Gateway).
+    We save the bytes, say we got it, and parse on a background thread
+    the same way /sms/inbound does.
+    """
     db = Database()
     user_id = session['user_id']
     user = db.get_user(user_id)
@@ -45631,63 +45635,86 @@ def upload_calendar():
             error=None,
         )
 
-    # POST — process the upload
-    if 'pdf' not in request.files:
+    import upload_jobs
+    f = request.files.get('file') or request.files.get('pdf')
+    if f is None:
         return render_template('upload.html', user=user, children=children,
-                               error="No file selected. Pick a PDF and try again.")
+                               error="No file selected. Pick a PDF or a photo and try again.")
 
-    f = request.files['pdf']
     filename = (f.filename or '').strip()
     if not filename:
         return render_template('upload.html', user=user, children=children,
-                               error="No file selected. Pick a PDF and try again.")
-    if not filename.lower().endswith('.pdf'):
-        return render_template('upload.html', user=user, children=children,
-                               error="That doesn't look like a PDF. Right now we only support PDF calendars.")
+                               error="No file selected. Pick a PDF or a photo and try again.")
 
-    pdf_bytes = f.read()
-    if len(pdf_bytes) > 10 * 1024 * 1024:   # 10 MB cap
+    file_bytes = f.read()
+    if len(file_bytes) > upload_jobs.MAX_UPLOAD_BYTES:
         return render_template('upload.html', user=user, children=children,
-                               error="That PDF is over 10 MB. Try compressing it or splitting it.")
-    if len(pdf_bytes) < 200:
+                               error="That file is over 10 MB. Try a smaller photo or splitting the PDF.")
+    if len(file_bytes) < 200:
         return render_template('upload.html', user=user, children=children,
                                error="That file looks empty.")
+
+    kind = upload_jobs.classify_upload(
+        filename, f.mimetype or '', file_bytes)
+    if not kind:
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="That doesn't look like a PDF or a photo. Try a calendar PDF or a picture of the flyer.",
+        )
 
     child_hint = (request.form.get('child') or '').strip()
     if child_hint and child_hint.lower() in ('family', ''):
         child_hint = None
 
-    from calendar_pdf_parser import parse_calendar_pdf
-    result = parse_calendar_pdf(pdf_bytes, child_hint=child_hint)
-
-    if result.get('error'):
-        return render_template('upload.html', user=user, children=children,
-                               error=result['error'])
-
-    events = result.get('events') or []
-    if not events:
+    job_id, busy = upload_jobs.start_job(
+        user_id, filename, file_bytes,
+        content_type=f.mimetype or '',
+        child_hint=child_hint,
+    )
+    if busy:
         return render_template(
             'upload.html', user=user, children=children,
-            error="We read the PDF but couldn't find any events with explicit dates. "
-                  "If this is a scanned calendar (image-based), try saving it as a "
-                  "text-based PDF. Otherwise, drop us a line at hi@dailynest.io.",
+            error="We're reading another file right now. Try again in a minute.",
         )
+    return redirect(url_for('upload_working', job_id=job_id))
 
-    # Sort by date so the user sees a chronological list
-    events.sort(key=lambda e: (e.get('date') or ''))
 
-    # Pass events to the review template via a hidden form field as JSON.
-    # No DB row needed — events live in form state through the review step.
+@app.route('/upload/working/<job_id>')
+@onboarding_required
+def upload_working(job_id):
+    """Poll one upload parse. Cheap: a dict lookup, no model call."""
     import json as _json
+    import upload_jobs
+    db = Database()
+    user_id = session['user_id']
+    user = db.get_user(user_id)
+    children = db.get_user_children(user_id)
+    job = upload_jobs.get_job(job_id, user_id)
+    if job is None:
+        return render_template(
+            'upload.html', user=user, children=children,
+            error="That upload expired. Try dropping the file in again.",
+        )
+    if job.get('status') == 'pending':
+        return render_template('upload_working.html', job_id=job_id)
+    if job.get('error') or not (job.get('events') or []):
+        return render_template(
+            'upload.html', user=user, children=children,
+            error=job.get('error') or (
+                "We read it but couldn't find any events with explicit dates."
+            ),
+        )
+    events = list(job.get('events') or [])
+    events.sort(key=lambda e: (e.get('date') or ''))
     return render_template(
         'upload_review.html',
         user=user,
         children=children,
         events=events,
         events_json=_json.dumps(events),
-        calendar_label=result.get('calendar_label') or filename,
-        filename=filename,
-        child_hint=child_hint or 'Family',
+        calendar_label=job.get('calendar_label') or job.get('filename') or '',
+        filename=job.get('filename') or '',
+        child_hint=job.get('child_hint') or 'Family',
     )
 
 
