@@ -263,10 +263,30 @@ def test_orientation_and_first_day_at_count_as_start():
         'New family orientation',
         'Meet the teacher',
         'First day of school',
+        'First day of class',
     ):
         parsed = {'events': [{'title': title, 'date': '2026-09-08'}],
                   'action_items': []}
         assert oneshot_digest.letter_has_school_start(parsed, PACKER_KIDS), title
+
+
+def test_camp_first_day_plus_chess_does_not_prove_opening_day():
+    """Joined letter text used to see 'first day' + packer.edu and skip
+    the hunt. Each row is judged alone."""
+    kids = [{'name': 'Mila', 'school': ''}]
+    parsed = {
+        'events': [{'title': 'First day at Camp Birchwood',
+                    'date': '2026-08-15'}],
+        'action_items': [{
+            'title': 'Register for Chess Team (Pelikings)',
+            'description': 'chess@packer.edu',
+        }],
+    }
+    extra = oneshot_digest.inferred_school_tokens(
+        kids, emails=[PACKER_CHESS_MAIL], parsed=parsed)
+    assert 'packer' in extra
+    assert oneshot_digest.letter_has_school_start(
+        parsed, kids, extra_tokens=extra) is False
 
 
 def test_non_start_rows_do_not_count_as_opening_day():

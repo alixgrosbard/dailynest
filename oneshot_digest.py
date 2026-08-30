@@ -3547,8 +3547,8 @@ def first_letter_may1_enabled():
 # (is_schoolish + tokens), so a leftover chess@packer.edu row skipped
 # the lookback that would have hunted opening day (Danielle, 2026-08-30).
 _SCHOOL_START_RE = re.compile(
-    r'\bfirst day of (?:school|classes|pre-?k|kindergarten)\b'
-    r'|\bfirst day\b.{0,40}\b(?:school|classes|kindergarten|pre-?k)\b'
+    r'\bfirst day of (?:school|class(?:es)?|pre-?k|kindergarten)\b'
+    r'|\bfirst day\b.{0,40}\b(?:school|class(?:es)?|kindergarten|pre-?k)\b'
     r'|\bfirst day (?:for|of) (?:kindergarten|pre-?k|'
     r'\d{1,2}(?:st|nd|rd|th) grade)\b'
     r'|\b(?:new[- ](?:student|family|parent) )orientation\b'
@@ -8689,13 +8689,16 @@ def letter_has_school_item(parsed, children=None):
         text, re.I))
 
 
-def _letter_school_text(parsed):
-    """Titles + descriptions the lookback can already see. Leftovers
-    are hidden rows — they do not count as a start already in the letter."""
-    blobs = []
+def _letter_start_row_texts(parsed):
+    """One blob per visible row. Never join rows — camp first day plus
+    chess@packer.edu in another row is not opening day."""
     parsed = parsed or {}
+    blobs = []
     for e in (parsed.get('events') or []) + (parsed.get('coming_up') or []):
         if not isinstance(e, dict):
+            continue
+        if e.get('_school_calendar') or e.get('source') == 'school_calendar':
+            blobs.append(e.get('title') or '')
             continue
         blobs.append(' '.join((
             e.get('title') or '', e.get('description') or '',
@@ -8712,13 +8715,16 @@ def _letter_school_text(parsed):
                 sc.get('title') or sc.get('change') or '',
                 sc.get('description') or '',
             )))
-    return ' '.join(blobs)
+    return blobs
 
 
 def _first_day_at_known_school(text, children=None, extra_tokens=None):
-    """First day at Packer — not last day, not first day at camp."""
-    if not re.search(r'\bfirst\s+day\b', text or '', re.I):
+    """First day at Packer — the school name must sit on this same
+    'first day at …' phrase, not a chess leftover elsewhere."""
+    m = re.search(r'\bfirst\s+day\s+at\b(.{0,40})', text or '', re.I)
+    if not m:
         return False
+    window = m.group(1).lower()
     toks = set(_registered_school_tokens(children) or [])
     for tok in extra_tokens or []:
         tok = (tok or '').strip().lower()
@@ -8726,8 +8732,7 @@ def _first_day_at_known_school(text, children=None, extra_tokens=None):
             toks.add(tok)
     if not toks:
         return False
-    low = (text or '').lower()
-    return any(re.search(r'\b%s\b' % re.escape(tok), low) for tok in toks)
+    return any(re.search(r'\b%s\b' % re.escape(tok), window) for tok in toks)
 
 
 def _text_is_school_start(text, children=None, extra_tokens=None):
@@ -8747,23 +8752,13 @@ def letter_has_school_start(parsed, children=None, open_events=None,
     school-adjacent and trip letter_has_school_item, but they are not
     the year-start row a parent is looking for. A first-day row already
     in Remember (open_events) also counts, so a daily hunt does not
-    re-gather old school mail every morning.
+    re-gather old school mail every morning. Rows are judged one at a
+    time so a camp first day plus chess mail cannot fake opening day.
     """
     parsed = parsed or {}
-    for e in (parsed.get('events') or []) + (parsed.get('coming_up') or []):
-        if not isinstance(e, dict):
-            continue
-        if e.get('_school_calendar') or e.get('source') == 'school_calendar':
-            title = e.get('title') or ''
-            if _text_is_school_start(title, children, extra_tokens):
-                return True
-            continue
-        text = ' '.join((e.get('title') or '', e.get('description') or ''))
+    for text in _letter_start_row_texts(parsed):
         if _text_is_school_start(text, children, extra_tokens):
             return True
-    text = _letter_school_text(parsed)
-    if _text_is_school_start(text, children, extra_tokens):
-        return True
     for row in open_events or []:
         if not isinstance(row, dict):
             continue
