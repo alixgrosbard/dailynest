@@ -2406,6 +2406,57 @@ QUIET_SUMMARY_LINE = ("All quiet today. We're watching the inbox. You'll "
                       "know the moment something needs you.")
 
 
+# A summary that DENIES having content, on a letter that has content.
+# The third direction, and the one nothing guarded (2026-08-30).
+# QUIET_SUMMARY_COHERENCE handles empty-body/talkative-summary;
+# NARRATIVE_POST_FILTER_GROUNDING handles full-body/summary-names-a-hidden-row.
+# Felicia's first-ever briefing (hold 259) was neither: three real rendered
+# to-dos — pick up her daughter's birth certificate at Edgemont, get the
+# school supplies, review the tablet app — under an opener that read
+# "...have no school, camp, or activity rows in this briefing... Nothing
+# from the girls or Riott landed that belongs on the calendar or the to-do
+# list." The letter argued with itself directly above the rows.
+#
+# The summary is written BEFORE the rows are finally assembled, so the model
+# can assert emptiness and then emit items; no amount of prompt work makes
+# that impossible. Removal-only, like both siblings: when the body has rows
+# and the opener denies them, the opener is dropped and the renderer's
+# deterministic row-derived fallback takes over. Never rewrites, never
+# invents, never touches a row.
+_SUMMARY_DENIAL_RES = tuple(re.compile(p, re.IGNORECASE) for p in (
+    # "have no school, camp, or activity rows in this briefing"
+    r'\bno\b[^.]{0,60}\brows\b',
+    # "Nothing ... landed / belongs on the calendar / needs you"
+    r'\bnothing\b[^.]{0,90}\b(?:landed|belongs|needs you|to do|to-do|'
+    r'on the calendar|came in|arrived|showed up)\b',
+    r'\bnothing (?:needs|requires) (?:you|your)\b',
+    r'\bno (?:new )?(?:items|events|rows|to-?dos|action items|forms|'
+    r'deadlines)\b',
+    r'\bdid not add\b',
+    r"\b(?:today|day)(?:'s| is) clear\b",
+    r'\ball quiet\b',
+    r'\bnothing on the radar\b',
+))
+
+
+def summary_denies_content(summary, row_count) -> bool:
+    """True when `summary` asserts the letter is empty while `row_count`
+    says it is not. Text-in / bool-out so the call site stays trivial and
+    this is testable without a render.
+
+    Deliberately conservative: an explicit denial phrase is required, so a
+    summary that merely sounds calm ("A light morning — two things to
+    look at") is untouched. Fail-open by construction — anything
+    unparseable returns False and the summary ships as written."""
+    try:
+        if not summary or not row_count:
+            return False
+        text = str(summary)
+        return any(rx.search(text) for rx in _SUMMARY_DENIAL_RES)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _quiet_start_email_enabled() -> bool:
     """QUIET_START_EMAIL — the kill switch for replacing an EMPTY first
     briefing with the quiet-start email (email_service.build_quiet_start_email).
@@ -7537,7 +7588,22 @@ class DigestSender:
             has_today_todo = False
             for a in (actions or []):
                 iso = (a.get('deadline') or a.get('date') or '')[:10]
-                if iso == today_str:
+                # UNDATED TO-DOS COUNT (2026-08-30). The Allison guard above
+                # asked `iso == today_str`, so a to-do with NO deadline never
+                # matched and the subject still said "Your day's clear" over a
+                # rendered to-do list. Felicia's first-ever briefing (hold 259)
+                # led with "Your day's clear · Aug 30" above three real rows —
+                # pick up her daughter's birth certificate at Edgemont, get the
+                # school supplies, review the tablet app — on the weekend school
+                # started. Undated is the DEFAULT shape for a new family's
+                # backfilled to-dos, so this is exactly the letter the honesty
+                # check was written to protect and exactly the one it missed.
+                #
+                # Same body-truth gate as before: only when the render really
+                # put rows in front of her. Not naming the to-do is unchanged
+                # (founder rule: subjects lead with events); we just stop
+                # claiming the day is empty when it demonstrably is not.
+                if iso == today_str or not iso:
                     has_today_todo = True
                     break
             if has_today_todo and (
@@ -21300,6 +21366,25 @@ class DigestSender:
         body renders fine with an empty narrative (same as the empty-state
         and recap-branch paths already do today).
         """
+        # SELF-CONTRADICTION VETO (2026-08-30, unflagged). See
+        # summary_denies_content: an opener that says nothing landed, on a
+        # letter that is about to render rows, is never right — so it is
+        # dropped here, at the one seam BOTH 1.0 and 2.0 pass through
+        # (the 1.0-only grounding guard in main.py sits behind the oneshot
+        # early-return, which is how Felicia's letter reached the renderer
+        # with the contradiction intact). Removal-only: the deterministic
+        # row-derived fallback below takes over. Fail-open.
+        try:
+            _rows_now = (len(actions or []) + len(this_week or [])
+                         + len(coming_up or []) + len(schedule_changes or []))
+            if summary_denies_content(parsed_data.get('summary'), _rows_now):
+                print(f"[narrative-veto] opener denied {_rows_now} rendered "
+                      f"row(s); dropping it for the row-derived fallback")
+                parsed_data = dict(parsed_data)
+                parsed_data['summary'] = ''
+        except Exception as _nv_err:  # noqa: BLE001
+            print(f"[narrative-veto] skipped (non-fatal): {_nv_err}")
+
         if self._use_static_digest_body():
             return self._one_thing_narrative_html(
                 actions, this_week, schedule_changes, coming_up)
