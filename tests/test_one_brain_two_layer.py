@@ -1137,7 +1137,8 @@ def test_one_brain_source_links_use_the_original_mail_not_the_roundup(
         }],
         'action_items': [],
     }, CHILDREN, one_brain=True)
-    out = oneshot_digest.attach_source_from_emails(parsed, window)
+    out = oneshot_digest.attach_source_from_emails(
+        parsed, window, self_email=FOUNDER)
 
     homecoming = out['events'][0]
     soccer = out['events'][1]
@@ -1154,3 +1155,57 @@ def test_one_brain_source_links_use_the_original_mail_not_the_roundup(
     assert '/email/soccer-practice-note?' in html
     assert 'day-ahead-0828' not in html
     assert 'Your Day Ahead' not in html
+
+
+def test_one_brain_source_links_skip_a_self_sent_roundup_without_a_brief_title(
+        monkeypatch):
+    """Catches attach keeping a self-alias roundup the writer already dropped."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    self_roundup = {
+        'gmail_id': 'self-roundup-1',
+        'sender': 'alixgrosbard@gmail.com',
+        'subject': 'School Digest — Tuesday Aug 25',
+        'date': 'Tue, 25 Aug 2026 07:00:00 -0400',
+        'body': (
+            'ECFS: Picture day Friday.\n'
+            'Soccer: Practice moved.\n'
+            'Ballet: Tuition due.\n'
+            'Camp: Last day Friday.\n'
+            'Dentist: Lucie Thursday.\n'
+            'Chess: Club starts Monday.\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/aaa)\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/bbb)\n'
+            '[Source email](https://gmail.app.goo.gl/xxx)\n'
+        ),
+    }
+    import roundup_source as rs
+    assert rs.is_roundup(self_roundup, FOUNDER) is True
+    assert rs.is_roundup(self_roundup, '') is False
+    window = [self_roundup, HOMECOMING_EMAIL, SOCCER_EMAIL]
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Alix', 'email': FOUNDER}, CHILDREN, window,
+        '2026-08-29')
+    assert "You're invited to Homecoming 2026!" in prompt
+    assert 'School Digest' not in prompt
+    parsed = oneshot_digest._normalize_parsed({
+        'summary': 'Homecoming is on the calendar.',
+        'events': [{
+            'title': "You're invited to Homecoming 2026!",
+            'date': '2026-10-03', 'child': 'Family',
+            'layer': 'must_know',
+            'source_subject': 'School Digest — Tuesday Aug 25',
+            'source_email_num': 1,
+        }],
+        'action_items': [],
+    }, CHILDREN, one_brain=True)
+    out = oneshot_digest.attach_source_from_emails(
+        parsed, window, self_email=FOUNDER)
+    row = out['events'][0]
+    assert row['gmail_id'] == 'homecoming-invite-60'
+    assert row['source_subject'] == "You're invited to Homecoming 2026!"
+    sender = _one_brain_sender()
+    sender.user_id = 'user-alix'
+    html = sender._generate_html_v2(out, 1)
+    assert '/email/homecoming-invite-60?' in html
+    assert 'self-roundup-1' not in html
+    assert 'School Digest' not in html

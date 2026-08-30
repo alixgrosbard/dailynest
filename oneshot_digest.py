@@ -2596,7 +2596,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = apply_shared_school_family_floor(parsed, children)
         parsed = recover_published_school_days(
             parsed, children, today_iso)
-        parsed = attach_source_from_emails(parsed, emails)
+        parsed = attach_source_from_emails(
+            parsed, emails, self_email=(user or {}).get('email') or '')
         if one_brain:
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
@@ -6802,7 +6803,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     return parsed
 
 
-def attach_source_from_emails(parsed, emails):
+def attach_source_from_emails(parsed, emails, self_email=''):
     """Stamp source_sender + gmail_id from the gathered window so the
     existing v2 renderer can prefix the org/school/program and wire
     See email. Does not persist.
@@ -6816,7 +6817,7 @@ def attach_source_from_emails(parsed, emails):
     emails = [em for em in (emails or []) if isinstance(em, dict)]
     one_brain = bool(parsed.get('_one_brain_two_layer'))
     if one_brain:
-        emails = drop_roundup_emails(emails)
+        emails = drop_roundup_emails(emails, self_email or '')
     by_subject = {}
     for em in emails:
         subj = (em.get('subject') or '').strip().lower()
@@ -6838,14 +6839,7 @@ def attach_source_from_emails(parsed, emails):
         subj = (em.get('subject') or '').strip()
         if subj:
             existing = (item.get('source_subject') or '').strip()
-            replace = not existing
-            if (not replace) and one_brain:
-                try:
-                    from roundup_source import looks_like_brief_subject
-                    replace = looks_like_brief_subject(existing)
-                except Exception:
-                    replace = False
-            if replace:
+            if (not existing) or one_brain:
                 item['source_subject'] = subj
 
     def _email_num(item):
@@ -7682,7 +7676,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed.setdefault('coming_up', [])
 
         if one_brain:
-            parsed = attach_source_from_emails(parsed, emails)
+            parsed = attach_source_from_emails(
+                parsed, emails, self_email=user_email or '')
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             if persist:
@@ -7714,7 +7709,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         print(f'[oneshot] brief events={n_model_e} actions={n_model_a} '
               f'conserved_events={n_cons_e} conserved_actions={n_cons_a} '
               f'uid={user_id} as_of={today_iso}')
-        parsed = attach_source_from_emails(parsed, emails)
+        parsed = attach_source_from_emails(
+            parsed, emails, self_email=user_email or '')
         parsed = attach_source_from_store(parsed, open_events, open_actions)
         try:
             from missing_dates import recover_missing_dates as _recover_dates
@@ -8912,7 +8908,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         parsed = recover_unfinished_signups(parsed, emails, children)
         parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
-    parsed = attach_source_from_emails(parsed, emails)
+    parsed = attach_source_from_emails(
+        parsed, emails, self_email=(user or {}).get('email') or '')
     # Do not fill dates here. Union treats two same-title rows as one
     # only when their dates match, so a filled copy next to an undated
     # twin both survive and the first letter shows the event twice.
@@ -9141,7 +9138,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         except Exception as _ca_e:
             print(f'[check-rubric] deep apply skipped (non-fatal): {_ca_e}')
 
-        parsed = attach_source_from_emails(parsed, gathered)
+        parsed = attach_source_from_emails(
+            parsed, gathered, self_email=user_email or '')
         try:
             from missing_dates import recover_missing_dates as _recover_dates
             parsed = _recover_dates(
