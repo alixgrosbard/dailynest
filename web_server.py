@@ -1647,7 +1647,21 @@ def _start_scheduler():
         print(f"[Scheduler] Failed to start: {e}")
         _send_admin_alert("Scheduler failed to start", str(e))
 
-_start_scheduler()
+def _launch_scheduler_background():
+    """Start scheduler registration without blocking WSGI app import.
+
+    The initial scheduler reload walks every active household and can make
+    external billing calls before it dispatches catch-up work.  Render cannot
+    serve ``/health`` until this module finishes importing, so that reload must
+    never run inline on the import path.
+    """
+    thread = threading.Thread(
+        target=_start_scheduler,
+        daemon=True,
+        name='dailynest-scheduler-boot',
+    )
+    thread.start()
+    return thread
 
 # Load system config (not user-specific)
 config_path = Path(__file__).parent / "config.yaml"
@@ -47123,6 +47137,12 @@ def run_server(host='0.0.0.0', port=5000, debug=False):
     """Run the Flask server."""
     print(f"Starting DailyNest web server on http://{host}:{port}")
     app.run(host=host, port=port, debug=debug)
+
+
+# Start only after every route and module-level dependency above is defined.
+# The launcher returns immediately so gunicorn can bind and answer /health
+# while the initial household schedule reload continues in the background.
+_launch_scheduler_background()
 
 
 if __name__ == '__main__':
