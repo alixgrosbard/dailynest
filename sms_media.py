@@ -14,7 +14,6 @@ retry). Nothing is written to disk; the bytes live in memory only for the call.
 
 import base64
 
-import anthropic
 import llm_client
 
 
@@ -75,7 +74,22 @@ def ocr_image(image_bytes: bytes, content_type: str,
 
     model = _model()
     try:
-        client = client or anthropic.Anthropic(timeout=120.0)
+        # VENDOR FAILOVER (2026-08-30). Was `anthropic.Anthropic(timeout=120.0)`.
+        # The same-day failover moved the scanner and the parser onto
+        # llm_client and MISSED this call, which is the one that turns a
+        # texted photo into text at all. With the Anthropic organisation
+        # disabled every OCR raised, returned None, and a photo-with-caption
+        # fell through to the caption alone -- so the founder's screenshot of
+        # a survey deadline came back "Hmm, I couldn't find a date or to-do in
+        # that one. Try a photo of the flyer itself" while she was looking at
+        # the photo she had just sent (2026-08-30).
+        #
+        # OFF (ONESHOT_XAI_ENABLED unset) = stock anthropic.Anthropic(
+        # timeout=120.0) and resolve_model is the identity, so this is
+        # byte-identical. ON = the vendor the rest of the live path already
+        # uses. An injected test client still wins.
+        client = client or llm_client.make_client(timeout=120.0)
+        model = llm_client.resolve_model(model)
         response = client.messages.create(
             model=model,
             max_tokens=MAX_OCR_TOKENS,
@@ -90,7 +104,11 @@ def ocr_image(image_bytes: bytes, content_type: str,
             }],
         )
     except Exception as e:                            # noqa: BLE001
-        print(f"[sms-media] OCR call failed (returning None): {type(e).__name__}")
+        # The MESSAGE, not just the class. `AuthenticationError` alone reads
+        # like a transient blip; "organization has been disabled" is the
+        # sentence that would have named this outage on day one.
+        print(f"[sms-media] OCR call failed (returning None): "
+              f"{type(e).__name__}: {e}")
         return None
 
     try:

@@ -77,6 +77,14 @@ REPLY_MULTI_GUESS = "Got it, {n} things: {listing}. Reply YES to add them."
 REPLY_NOTHING_FOUND = ("Hmm, I couldn't find a date or to-do in that one. "
                        "Try a photo of the flyer itself, or just text me "
                        "the details.")
+# PHOTO WE COULD NOT READ. Distinct from NOTHING_FOUND on purpose (founder
+# 2026-08-30): when the vision step returns nothing, the old reply claimed
+# there was no date in the photo AND told her to "try a photo of the flyer
+# itself" -- while she was looking at the photo she had just sent, whose
+# text plainly named a date. Two different failures deserve two different
+# sentences; conflating them sent her chasing a fix that could not work.
+REPLY_PHOTO_UNREADABLE = ("Hmm, I couldn't read that photo. Send it again, "
+                          "or just text me the details and I'll add them.")
 REPLY_ALREADY = "Good news, that one's already in your digest."
 # Past-dated content is DROPPED, not stored -- saying "already in your
 # digest" was a lie a quick digest check would expose (red-team 2026-08-03).
@@ -1782,6 +1790,11 @@ def _safe_log_inbound(db, params, result, diag):
             bits.append(f"media={media}")
             bits.append(f"fetch={diag.get('media_bytes', 0)}b")
             bits.append(f"ocr={diag.get('ocr_chars', 0)}c")
+        # Only when it happened, so the row stays short and its absence is
+        # not a claim. This is the fact that separates "no date in it" from
+        # "the date in it has passed".
+        if (diag or {}).get('past_dropped'):
+            bits.append(f"past={diag.get('past_dropped')}")
         db.log_sms(direction='inbound',
                    phone=(params.get('From') or ''),
                    body=(params.get('Body') or ''),
@@ -1813,6 +1826,11 @@ def _process_inbound_sms(params: dict, db, *,
     assert.
     """
     log = log or (lambda m: print(f"[sms-inbound] {m}"))
+    # A caller may pass no diag dict (tests, and the pre-2026-08-30 callers).
+    # Everything below reads it, so give it a local one rather than guarding
+    # each read.
+    if _diag is None:
+        _diag = {}
     if send_sms is None:
         send_sms = lambda to, body, force=True: sms_service.send_sms(
             to, body, db=db, force=force)
@@ -2155,8 +2173,15 @@ def _process_inbound_sms(params: dict, db, *,
     # never ask "want me to add this?" with empty hands (founder pilot bug
     # 2026-07-19: her YES dead-ended at "nothing waiting").
     combined_text = '\n\n'.join(t for t in (body_text, ocr_text) if t).strip()
+    # She sent a photo and the vision step gave us nothing back. That is a
+    # READ failure, not an empty flyer, and it must not be reported as
+    # "no date in that one" (2026-08-30 vendor outage: every OCR raised,
+    # and every photo came back as if it were blank).
+    photo_unreadable = bool(num_media == 1 and not (ocr_text or '').strip())
     if not combined_text:
-        _reply(send_sms, user, REPLY_NOTHING_FOUND, log, result)
+        _reply(send_sms, user,
+               REPLY_PHOTO_UNREADABLE if photo_unreadable
+               else REPLY_NOTHING_FOUND, log, result)
         _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
         result['status'] = 'nothing_found'
         return result
@@ -2175,7 +2200,8 @@ def _process_inbound_sms(params: dict, db, *,
 
     received_iso = _received_iso(user)
     try:
-        parsed = _parse_only(db, user, email_for_parser, parser_factory) or {}
+        parsed = _parse_only(db, user, email_for_parser, parser_factory,
+                             _diag) or {}
         # Collapse the parser's cross-bucket restatements BEFORE anything
         # counts, names, or commits them (2026-07-27: a 2-line note read as
         # "4 things ... plus 1 more").
@@ -2190,7 +2216,9 @@ def _process_inbound_sms(params: dict, db, *,
         # Fail-open: nothing was parked, so an ask would dead-end at YES.
         # Say we couldn't read it and invite a retry instead.
         log(f"parse error (fail-open): {type(e).__name__}: {e}")
-        _reply(send_sms, user, REPLY_NOTHING_FOUND, log, result)
+        _reply(send_sms, user,
+               REPLY_PHOTO_UNREADABLE if photo_unreadable
+               else REPLY_NOTHING_FOUND, log, result)
         _mark_processed(db, owner_uid, sms_id, 'Text from you', from_phone)
         result['status'] = 'nothing_found'
         return result
@@ -2360,7 +2388,20 @@ def _process_inbound_sms(params: dict, db, *,
         else:
             # Parse produced NOTHING (no items at all): never ask a YES
             # question with an empty tray (founder pilot bug 2026-07-19).
-            _reply(send_sms, user, REPLY_NOTHING_FOUND, log, result)
+            # WHY it produced nothing decides which sentence is true
+            # (2026-08-30). A caption rides with the photo, so combined_text
+            # is non-empty and this is the branch her screenshot actually
+            # landed in -- it must not blame the photo's contents when we
+            # could not read the photo, and must not claim there was no date
+            # when the parser found one and dropped it for being past.
+            if photo_unreadable:
+                _reply(send_sms, user, REPLY_PHOTO_UNREADABLE, log, result)
+            elif _diag.get('past_dropped'):
+                _reply(send_sms, user, REPLY_PAST_DATED, log, result)
+                result['status'] = 'past_dated'
+                return result
+            else:
+                _reply(send_sms, user, REPLY_NOTHING_FOUND, log, result)
             result['status'] = 'nothing_found'
         return result
 
@@ -2831,10 +2872,17 @@ class _CannedParser:
         return self._parsed
 
 
-def _parse_only(db, user, email_for_parser, parser_factory):
+def _parse_only(db, user, email_for_parser, parser_factory, _diag=None):
     """Run extraction ONCE to inspect confidence, without persisting. On the
     real path builds the same ClaudeParser forward_in uses; tests inject
-    parser_factory."""
+    parser_factory.
+
+    `_diag` collects the out-of-band facts a zero-item parse needs to be
+    reported honestly. Today that is `past_dropped`: the parser filters
+    already-passed dates internally, so an all-past flyer arrives here
+    indistinguishable from a flyer with no dates at all, and the SMS reply
+    picked the wrong one of those two sentences (2026-08-30).
+    """
     if parser_factory is not None:
         parser = parser_factory(user, db)
     else:
@@ -2842,6 +2890,13 @@ def _parse_only(db, user, email_for_parser, parser_factory):
         user_tz = user.get('timezone') or 'America/New_York'
         parser = _default_parser(db, user, user_tz)
     parsed = parser.parse_emails([email_for_parser]) or {}
+    if _diag is not None:
+        # Absent on an injected test parser -> 0, same as "dropped nothing".
+        try:
+            _diag['past_dropped'] = int(
+                getattr(parser, '_last_past_dropped', 0) or 0)
+        except (TypeError, ValueError):
+            _diag['past_dropped'] = 0
     _debug_capture(db, user, email_for_parser, parsed)
     return parsed
 
