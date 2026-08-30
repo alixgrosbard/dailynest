@@ -497,6 +497,20 @@ def run_watchdog_sweep() -> dict:
             print(f"[Watchdog] recovery pass error (non-fatal): {e}")
             out['recovery'] = {'error': str(e)}
 
+        # First-letter freeze (FIRST_LETTER_FREEZE, default OFF, founder
+        # 2026-08-30): build a new family's first letters hours before
+        # their slot, park the exact bytes for hand review, send the
+        # frozen snapshot at their time via the 1-minute releaser. One
+        # or two builds per tick at most; every guard fails toward the
+        # normal slot-time build. Its own try/except so it can never
+        # block the sweep.
+        try:
+            import first_letter_freeze as _flf_tick
+            out['freeze'] = _flf_tick.freeze_tick(db)
+        except Exception as e:
+            print(f"[Watchdog] freeze pass error (non-fatal): {e}")
+            out['freeze'] = {'error': str(e)}
+
         # Letter-ledger shadow (W3, 2026-08-28). One disk-only run per
         # consenting family per day, and only inside the 02:00-08:00 UTC
         # quiet band -- it spends a model call and a Gmail fetch on the
@@ -723,17 +737,46 @@ def _release_expired_review_holds():
         timed_out = []
         for row in rows:
             reason = (row.get('reasons') or '')
-            if not _shr.is_manual_review_hold(reason):
-                continue
+            # FIRST-LETTER FREEZE rows release at the customer's own slot
+            # (release_at in the reason meta), not on the review timeout.
+            # Same exact-snapshot send below; a letter the family already
+            # got today (a manual send raced ahead) is marked superseded
+            # instead of double-sent.
+            _is_freeze = False
             try:
-                created = _dt.fromisoformat(
-                    str(row.get('created_at'))[:19])
-            except (TypeError, ValueError):
+                import first_letter_freeze as _flf
+                _is_freeze = _flf.is_freeze_hold(reason)
+            except Exception:
+                _is_freeze = False
+            if _is_freeze:
+                if not _flf.freeze_due(reason, now=now):
+                    continue
+                try:
+                    import digest_recovery as _fz_drec
+                    from datetime import timezone as _fz_tz
+                    _fz_user = db.get_user(row.get('user_id')) or {}
+                    if _fz_user and _fz_drec.has_letter_today(
+                            db, _fz_user,
+                            now.replace(tzinfo=_fz_tz.utc)):
+                        db.update_held_digest_status(row['id'], 'superseded')
+                        print(f"[freeze] hold_id={row['id']} superseded — "
+                              "a letter already went out today")
+                        continue
+                except Exception as _fz_sup_err:  # noqa: BLE001
+                    print(f"[freeze] supersede check failed open "
+                          f"(releasing): {_fz_sup_err}")
+            elif not _shr.is_manual_review_hold(reason):
                 continue
-            timeout = _shr.timeout_minutes(reason, t_norm=t_norm,
-                                           t_first=t_first)
-            if now - created < _td(minutes=timeout):
-                continue
+            else:
+                try:
+                    created = _dt.fromisoformat(
+                        str(row.get('created_at'))[:19])
+                except (TypeError, ValueError):
+                    continue
+                timeout = _shr.timeout_minutes(reason, t_norm=t_norm,
+                                               t_first=t_first)
+                if now - created < _td(minutes=timeout):
+                    continue
             hold = db.get_held_digest(row['id'])
             if not hold or hold.get('status') != 'held':
                 continue
@@ -752,10 +795,28 @@ def _release_expired_review_holds():
                 db.update_held_digest_status(hold['id'], 'released')
                 _write_history_for_released_hold(db, hold)
                 released += 1
-                timed_out.append(hold)
-                print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
-                      f"{timeout}m - sent to {sent}"
-                      + (f" (errors: {errors})" if errors else ""))
+                if _is_freeze:
+                    # A frozen first letter releasing at its slot is the
+                    # designed outcome, not an unreviewed timeout — keep
+                    # it out of the "nobody looked" alert. Mint a success
+                    # job row so the 30-minute catch-up loop reads today
+                    # as delivered (it reads digest_jobs, not history).
+                    try:
+                        _fz_jid = db.create_digest_job(
+                            hold.get('user_id'),
+                            trigger_source='freeze_release')
+                        db.complete_digest_job(_fz_jid, status='success')
+                    except Exception as _fz_job_err:  # noqa: BLE001
+                        print(f"[freeze] release job row failed "
+                              f"(non-fatal): {_fz_job_err}")
+                    print(f"[freeze] hold_id={hold['id']} released at "
+                          f"slot - sent to {sent}"
+                          + (f" (errors: {errors})" if errors else ""))
+                else:
+                    timed_out.append(hold)
+                    print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
+                          f"{timeout}m - sent to {sent}"
+                          + (f" (errors: {errors})" if errors else ""))
             else:
                 print(f"[send-hold] hold_id={hold['id']} release send "
                       f"FAILED for every recipient: {errors}")
@@ -39587,6 +39648,101 @@ def admin_digest_gate_held():
     return {'count': len(holds), 'holds': holds}
 
 
+# ===================== First-letter freeze review surface ==================
+# FIRST_LETTER_FREEZE (2026-08-30): a new family's first letters are built
+# early and parked in held_digests; these three routes are the whole hand-
+# review surface. What is stored is byte-for-byte what the releaser sends —
+# there is no re-render after an edit, which is the entire point.
+
+@app.route('/admin/freeze')
+def admin_freeze_list():
+    """Open frozen first letters, newest first, with view links and when
+    each sends. Also lists recently released ones for confirmation."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    import first_letter_freeze as _flf
+    db = Database()
+    rows = db.list_held_digests(status=None, limit=100)
+    out = []
+    for r in rows:
+        if not _flf.is_freeze_hold(r.get('reasons')):
+            continue
+        meta = _flf.freeze_meta(r.get('reasons'))
+        out.append({
+            'id': r.get('id'),
+            'user_email': r.get('user_email'),
+            'subject': r.get('subject'),
+            'status': r.get('status'),
+            'created_at': r.get('created_at'),
+            'sends_at_utc': meta.get('release_at'),
+            'items_count': meta.get('items_count'),
+            'view': f"/admin/freeze/view?key=***&id={r.get('id')}",
+        })
+    return {'count': len(out), 'frozen': out}
+
+
+@app.route('/admin/freeze/view')
+def admin_freeze_view():
+    """The exact stored HTML for one frozen letter — this is what sends."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    hold = db.get_held_digest(request.args.get('id'))
+    if not hold:
+        return {'error': 'no such frozen letter'}, 404
+    if (request.args.get('raw') or '') == '1':
+        return hold.get('html') or '(empty)'
+    # Simple review page: the letter inline plus an edit form that posts
+    # the full HTML back. Deliberately unstyled — this is an operator tool.
+    from markupsafe import escape
+    html = hold.get('html') or ''
+    subject = hold.get('subject') or ''
+    return (
+        f"<h2>Frozen letter #{hold['id']} — {escape(hold.get('user_email') or '')}"
+        f" ({escape(hold.get('status') or '')})</h2>"
+        f"<p>Subject: {escape(subject)}</p>"
+        f"<iframe srcdoc=\"{escape(html)}\" style='width:100%;height:60vh;"
+        f"border:1px solid #ccc'></iframe>"
+        f"<form method='POST' action='/admin/freeze/edit?key={escape(admin_key)}'>"
+        f"<input type='hidden' name='id' value='{hold['id']}'>"
+        f"<p>Subject: <input name='subject' size='80' "
+        f"value=\"{escape(subject)}\"></p>"
+        f"<textarea name='html' style='width:100%;height:40vh'>"
+        f"{escape(html)}</textarea><br>"
+        f"<button type='submit'>Save — this exact version sends</button>"
+        f"</form>")
+
+
+@app.route('/admin/freeze/edit', methods=['POST'])
+def admin_freeze_edit():
+    """Replace a still-held frozen letter's HTML/subject. The stored bytes
+    are what the releaser sends; nothing re-renders after this."""
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    db = Database()
+    hold_id = request.form.get('id')
+    html = request.form.get('html')
+    subject = request.form.get('subject')
+    if not hold_id or html is None:
+        return {'error': 'id and html are required'}, 400
+    if not (html or '').strip():
+        return {'error': 'refusing to store an empty letter'}, 400
+    ok = db.update_held_digest_content(
+        hold_id, html=html,
+        subject=(subject if (subject or '').strip() else None))
+    if not ok:
+        return {'error': 'not held any more (already released?)'}, 409
+    print(f"[freeze] hold_id={hold_id} hand-edited via /admin/freeze/edit")
+    return {'ok': True, 'id': hold_id,
+            'note': 'saved — this exact version sends at the slot'}
+
+
 @app.route('/admin/digest-gate/release')
 def admin_digest_gate_release():
     """One-click release of a held digest: sends the EXACT held HTML snapshot
@@ -44629,6 +44785,13 @@ _KNOWN_FLAGS = (
     ('ADOPTED_ACCOUNT_FIRST_DIGEST_FIRE', 'bool', None),
     ('FIRST_SEND_BUTTON_AWAITS_BACKFILL', 'bool', None),
     ('QUIET_START_REQUIRES_BACKFILL', 'bool', None),
+    # 2026-08-30 founder directive ("build the digest, review it, send THAT
+    # ONE"): a new family's first letters are built hours before their slot,
+    # parked in held_digests for hand review at /admin/freeze, and the
+    # 1-minute releaser sends the frozen bytes at their time — no re-render.
+    # SUNSET: retire when the founder no longer wants the first-two review,
+    # or when build-early ships for everyone (convergence plan B7).
+    ('FIRST_LETTER_FREEZE', 'bool', None),
     # 2026-08-25 founder guinea pig: extra Google Calendar ask, allowlisted.
     # Unset = on for the allowlist. Set to 0 to shut the door. Connect Gmail
     # SCOPES are unchanged. SUNSET: delete once she picks new-signup vs

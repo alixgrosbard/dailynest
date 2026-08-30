@@ -778,6 +778,15 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
 
     sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
     sender._oneshot_path = True
+    # FIRST-LETTER FREEZE (2026-08-30): a run dispatched with
+    # trigger_source='freeze_build' parks its final bytes for review
+    # instead of sending; the releaser sends the exact snapshot at their
+    # slot. Fail-open = no stamp = sends now (early beats never).
+    try:
+        import first_letter_freeze as _flf_mark
+        _flf_mark.maybe_mark_sender(sender, db, user, job_id)
+    except Exception as _flf_err:
+        print(f"[freeze] sender mark skipped (non-fatal): {_flf_err}")
     from oneshot_format import stamp_live_format
     stamp_live_format(sender)
     success = sender.generate_and_send(
@@ -4505,6 +4514,14 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
         # Send digest
         sender = DigestSender(gmail_client, base_url, db, user_id=user_id)
+        # FIRST-LETTER FREEZE (2026-08-30): same stamp as the 2.0 site —
+        # a freeze_build run parks its final bytes instead of sending.
+        # Covers the dual-trial-kept-1.0 family. Fail-open = sends now.
+        try:
+            import first_letter_freeze as _flf_mark
+            _flf_mark.maybe_mark_sender(sender, db, user, job_id)
+        except Exception as _flf_err:
+            print(f"[freeze] sender mark skipped (non-fatal): {_flf_err}")
         # FIRST-DIGEST COVERAGE GATE threading (founder directive 2026-08-03,
         # FIRST_DIGEST_COVERAGE_GATE_ENABLED, default OFF). Predicate
         # rescoped 2026-08-04 (first-touch redesign) — see
@@ -5066,6 +5083,37 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         except Exception as _stop_err:
             print(f"[digests-stopped] job mark failed (non-fatal): {_stop_err}")
         return None
+
+    # FIRST-LETTER FREEZE SKIP (FIRST_LETTER_FREEZE, default OFF,
+    # 2026-08-30). When a frozen first letter is already parked for this
+    # household's primary, the scheduled/catch-up run must NOT rebuild —
+    # the 1-minute releaser sends the reviewed snapshot at their slot,
+    # and a rebuild here would race it into a double letter (or worse,
+    # replace the letter a person just checked with a fresh unreviewed
+    # render — the exact "surprise at render time" the freeze exists to
+    # end). The freeze build itself (trigger_source='freeze_build') is
+    # exempt inside skip_for_open_freeze, and the job is completed as
+    # 'skipped' so the catch-up delivered-check reads it as non-sending.
+    # Fail-open: any error builds as today.
+    try:
+        import first_letter_freeze as _flf_skip
+        if _flf_skip.skip_for_open_freeze(db, _stop_owner_uid, job_id):
+            if not job_id:
+                job_id = db.create_digest_job(_stop_owner_uid,
+                                              trigger_source='direct')
+            print(f"[freeze] skipping household digest build for "
+                  f"household {household_id} (job {job_id}) — a frozen "
+                  f"letter is parked and releases at their slot")
+            try:
+                db.complete_digest_job(
+                    job_id, status='skipped',
+                    error='skipped: frozen first letter awaiting release')
+            except Exception as _flf_mark_err:
+                print(f"[freeze] job mark failed (non-fatal): "
+                      f"{_flf_mark_err}")
+            return None
+    except Exception as _flf_skip_err:
+        print(f"[freeze] skip check failed open (building): {_flf_skip_err}")
 
     # FIRST-SEND READINESS GATE (FIRST_DIGEST_ON_SCHEDULE_ENABLED, default
     # OFF, 2026-08-04). Under the first-touch redesign a brand-new customer's

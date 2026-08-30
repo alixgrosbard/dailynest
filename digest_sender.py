@@ -4548,6 +4548,75 @@ class DigestSender:
         except Exception as _gate_err:
             print(f"[safety-gate] skipped (non-fatal): {_gate_err}")
 
+        # FIRST-LETTER FREEZE (FIRST_LETTER_FREEZE, default OFF; founder
+        # 2026-08-30: "build the digest, review it, and send THAT ONE").
+        # This run was dispatched hours before the family's slot with
+        # trigger_source='freeze_build' (first_letter_freeze.freeze_tick),
+        # and main stamped self._freeze_park after verifying the trigger
+        # and the first-letters window. Park the FINAL rendered bytes in
+        # held_digests; the 1-minute releaser sends this exact snapshot at
+        # release_at. Deliberately independent of SEND_HOLD_FOR_REVIEW
+        # (off in prod) and NOT subject to the 2.0 skip below — a freeze
+        # run's whole point is to park. Meta carries the same keys the
+        # manual hold carries so _write_history_for_released_hold writes
+        # the same history row a normal send writes. A prior open freeze
+        # row for this user is superseded (a watchdog-retried build must
+        # not leave two rows that both release at the slot). Fail-open:
+        # any error falls through to the normal send — early beats never.
+        try:
+            _fz = getattr(self, '_freeze_park', None)
+            if _fz and not dry_run and self.db and self.user_id:
+                import json as _fz_json
+                import first_letter_freeze as _flf
+                _fz_prior = None
+                try:
+                    _fz_prior = _flf.open_freeze_hold(self.db, self.user_id)
+                except Exception:
+                    _fz_prior = None
+                if _fz_prior:
+                    self.db.update_held_digest_status(
+                        _fz_prior['id'], 'superseded')
+                    print(f"[freeze] superseded stale frozen letter "
+                          f"hold_id={_fz_prior['id']}")
+                _fz_items = (
+                    len(parsed_data.get('events', []) or [])
+                    + len(parsed_data.get('action_items', []) or [])
+                    + len(parsed_data.get('schedule_changes', []) or [])
+                    + len(parsed_data.get('items_to_bring', []) or []))
+                _fz_meta = _fz_json.dumps({
+                    'release_at': _fz.get('release_at'),
+                    'email_count': email_count,
+                    'items_count': _fz_items,
+                    'digest_state': getattr(self, '_v2_digest_state', None),
+                    'base_subject': (base_subject or '').strip() or None,
+                })
+                _fz_user = self.db.get_user(self.user_id) or {}
+                _fz_subject = self._thread_unique_subject(
+                    base_subject, force=True)
+                _fz_hold_id = self.db.create_held_digest(
+                    self.user_id,
+                    _fz_user.get('email') or '',
+                    _flf.REASON_PREFIX + '|' + _fz_meta,
+                    base_html,
+                    subject=_fz_subject,
+                    text_body=base_text,
+                    recipients=_fz_json.dumps(list(to_emails)),
+                )
+                print(f"[freeze] letter frozen for review "
+                      f"(hold_id={_fz_hold_id}, user={self.user_id}, "
+                      f"release_at={_fz.get('release_at')})")
+                try:
+                    _flf.notify_founder_frozen(
+                        _fz_hold_id, _fz_user.get('email') or '',
+                        _fz_subject or '', _fz.get('release_at') or '',
+                        base_url=self.base_url)
+                except Exception as _fz_note_err:  # noqa: BLE001
+                    print(f"[freeze] founder note skipped "
+                          f"(non-fatal): {_fz_note_err}")
+                return True
+        except Exception as _fz_err:  # noqa: BLE001
+            print(f"[freeze] park failed open — sending now: {_fz_err}")
+
         # SEND-HOLD FOR REVIEW (SEND_HOLD_FOR_REVIEW_ENABLED, default OFF;
         # founder directive 2026-08-14, interim manual-review week): instead
         # of racing the scheduler, every rendered digest parks in
