@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import List, Dict, Tuple
 
 import anthropic
+import llm_client
 
 
 CALENDAR_PARSER_MODEL = 'claude-sonnet-4-6'
@@ -160,7 +161,7 @@ Return ONLY the JSON object. No other text."""
         _log_claude(response, caller='calendar_pdf', model=CALENDAR_PARSER_MODEL)
     except Exception:
         pass
-    response_text = response.content[0].text.strip()
+    response_text = llm_client.response_text(response).strip()
 
     # Strip markdown code block if Claude wrapped the JSON
     if response_text.startswith('```'):

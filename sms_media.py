@@ -15,6 +15,7 @@ retry). Nothing is written to disk; the bytes live in memory only for the call.
 import base64
 
 import anthropic
+import llm_client
 
 
 # Content types we can hand to the Claude image block. Kept in sync with the
@@ -99,17 +100,9 @@ def ocr_image(image_bytes: bytes, content_type: str,
         pass
 
     try:
-        # Grok (and Sonnet 5) may lead with a thinking block. content[0].text
-        # AttributeError's there — same hole that killed a 2.0 shadow.
-        parts = []
-        for block in (getattr(response, 'content', None) or []):
-            btype = getattr(block, 'type', None) or ''
-            if btype in ('thinking', 'redacted_thinking'):
-                continue
-            chunk = getattr(block, 'text', None)
-            if isinstance(chunk, str) and chunk:
-                parts.append(chunk)
-        text = ''.join(parts).strip()
+        # Grok (and Sonnet 5) may lead with a thinking block; the shared
+        # helper skips it. One implementation, in llm_client (2026-08-30).
+        text = llm_client.response_text(response).strip()
     except Exception:
         return None
 

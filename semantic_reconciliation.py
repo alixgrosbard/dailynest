@@ -19,6 +19,7 @@ from datetime import datetime
 
 from event_consolidation import apply_groups, _get_child, _get_date
 from reconcile_guard import safe_merge_group, dropped_honorees
+import llm_client
 
 # Live-application gate. Allowlist = founder only for the MVP; the env flag gates
 # LIVE mutation (default OFF → shadow: the pass affects no real digest, only the
@@ -389,6 +390,6 @@ def build_llm_call(model='claude-sonnet-4-6', timeout=30.0):
             _ulog(resp, caller='semantic_reconciliation', model=model)
         except Exception:
             pass
-        return resp.content[0].text
+        return llm_client.response_text(resp)
 
     return _call
