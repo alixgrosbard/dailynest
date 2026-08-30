@@ -39591,7 +39591,10 @@ def admin_send_digest(email):
     the ONE gunicorn sync worker, so nothing else — including Render's health
     check — is served until it finishes. On 2026-08-05 that 502'd the whole
     site. The old ?sync=1 spelling is refused with an explanation."""
-    admin_key = request.args.get('key', '')
+    # Prefer a header so the secret never appears in proxy/access-log URLs.
+    # Query auth remains temporarily for existing callers.
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
     expected_key = os.environ.get('ADMIN_KEY', '')
     if not expected_key or admin_key != expected_key:
         return {'error': 'not found'}, 404
@@ -39609,7 +39612,46 @@ def admin_send_digest(email):
         return {'error': f'User {email} not found'}, 404
 
     user_id = user['id']
-    job_id = db.create_digest_job(user_id, trigger_source='admin')
+    send_claim_key = None
+    send_claim_owner = None
+
+    def _release_send_claim():
+        if not send_claim_key:
+            return
+        try:
+            db.release_code_test_send_if_owner(
+                send_claim_key, send_claim_owner)
+        except Exception as release_err:
+            print(f'[admin-send] duplicate claim release skipped: '
+                  f'{release_err}')
+
+    # Browser navigation can retry even when its UI reports a block. Claim a
+    # short-lived per-user lock before creating a job or thread, and release it
+    # when the worker finishes. A deliberate overlapping copy must be explicit.
+    if str(request.args.get('repeat') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        send_claim_key = f'admin-send-active:{user_id}'
+        send_claim_owner = f'{email}:{uuid.uuid4().hex}'
+        try:
+            claimed = db.claim_code_test_send_ttl(
+                send_claim_key, send_claim_owner, ttl_seconds=600)
+        except Exception as claim_err:
+            print(f'[admin-send] duplicate claim failed closed: {claim_err}')
+            return {'status': 'not_started',
+                    'error': 'could not safely claim this send'}, 503
+        if not claimed:
+            return {
+                'status': 'already_sending',
+                'email': email,
+                'message': ('A send for this account is already running. '
+                            'Add repeat=1 only for an '
+                            'intentional second copy.'),
+            }, 409
+    try:
+        job_id = db.create_digest_job(user_id, trigger_source='admin')
+    except Exception:
+        _release_send_claim()
+        raise
     # PROVENANCE (2026-07-12): every admin send records its full request args
     # so an unattributed send to real customers (the 18:03 UTC 2026-07-11
     # mystery duplicate to the Rousou household) takes one SQL query to trace
@@ -39683,6 +39725,8 @@ def admin_send_digest(email):
             tb = traceback.format_exc()
             app._last_error = tb
             return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb, 'job_id': job_id}, 500
+        finally:
+            _release_send_claim()
 
     def run_bg(app_context, uid, jid):
         with app_context:
@@ -39692,9 +39736,15 @@ def admin_send_digest(email):
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
+            finally:
+                _release_send_claim()
 
     thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id, job_id), daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except Exception:
+        _release_send_claim()
+        raise
 
     return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
 

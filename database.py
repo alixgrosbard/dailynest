@@ -19281,6 +19281,28 @@ class Database:
                 "VALUES (?, ?)", (send_key, email))
             return cur.rowcount == 1
 
+    def claim_code_test_send_ttl(self, send_key: str, email: str,
+                                 ttl_seconds: int = 600) -> bool:
+        """Atomically claim a short-lived operational lock.
+
+        Unlike the durable exactly-once helper above, this removes a stale
+        claim before inserting. It is used for overlapping admin sends: the
+        live worker releases the claim when it finishes, while a crashed
+        worker becomes retryable after the TTL instead of blocking forever.
+        """
+        ttl = max(1, int(ttl_seconds))
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM code_test_sends "
+                "WHERE send_key = ? "
+                "AND done_at <= datetime('now', ?)",
+                (send_key, f'-{ttl} seconds'))
+            cur.execute(
+                "INSERT OR IGNORE INTO code_test_sends (send_key, email) "
+                "VALUES (?, ?)", (send_key, email))
+            return cur.rowcount == 1
+
     def has_code_test_send(self, send_key: str) -> bool:
         """Peek whether send_key was already claimed. Does not insert."""
         if not send_key:
@@ -19301,6 +19323,19 @@ class Database:
             cur.execute(
                 "DELETE FROM code_test_sends WHERE send_key = ?",
                 (send_key,))
+            return cur.rowcount > 0
+
+    def release_code_test_send_if_owner(self, send_key: str,
+                                        owner: str) -> bool:
+        """Release an expiring claim only when this worker still owns it."""
+        if not send_key or not owner:
+            return False
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM code_test_sends "
+                "WHERE send_key = ? AND email = ?",
+                (send_key, owner))
             return cur.rowcount > 0
 
     # ---- radar_run_snapshots ----

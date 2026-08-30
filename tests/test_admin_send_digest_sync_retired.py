@@ -11,6 +11,10 @@ a pipeline traceback inline), so it is renamed rather than deleted:
 spelling refuses and explains, because muscle memory is the actual risk here.
 """
 
+from pathlib import Path
+
+import yaml
+
 
 def _key(monkeypatch, value='secret'):
     monkeypatch.setenv('ADMIN_KEY', value)
@@ -108,6 +112,94 @@ def test_the_async_default_is_unchanged(client, monkeypatch):
     assert resp.status_code == 200
     assert resp.get_json()['status'] == 'sending'
     assert len(_jobs(d, uid)) == 1
+
+
+def test_admin_send_accepts_secret_in_header_not_logged_query(client,
+                                                               monkeypatch):
+    from database import Database
+    _key(monkeypatch)
+    d = Database()
+    _customer(d)
+    monkeypatch.setattr('web_server.threading.Thread.start',
+                        lambda _thread: None)
+
+    resp = client.get('/admin/send-digest/parent@example.com',
+                      headers={'X-Admin-Key': 'secret'})
+
+    assert resp.status_code == 200
+    assert resp.get_json()['status'] == 'sending'
+
+
+def test_admin_send_coalesces_accidental_repeat_requests(client, monkeypatch):
+    from database import Database
+    _key(monkeypatch)
+    d = Database()
+    uid = _customer(d)
+    monkeypatch.setattr('web_server.threading.Thread.start',
+                        lambda _thread: None)
+
+    first = client.get('/admin/send-digest/parent@example.com',
+                       headers={'X-Admin-Key': 'secret'})
+    second = client.get('/admin/send-digest/parent@example.com',
+                        headers={'X-Admin-Key': 'secret'})
+
+    assert first.status_code == 200
+    assert second.status_code == 409
+    assert second.get_json()['status'] == 'already_sending'
+    assert len(_jobs(d, uid)) == 1
+
+
+def test_web_access_log_excludes_query_strings():
+    """Legacy ?key= callers must not leave ADMIN_KEY in Render logs."""
+    blueprint = yaml.safe_load(
+        (Path(__file__).parents[1] / 'render.yaml').read_text())
+    web = next(service for service in blueprint['services']
+               if service.get('name') == 'dailynest')
+    command = web['startCommand']
+
+    assert '--access-logformat' in command
+    assert '%(U)s' in command
+    assert '%(q)s' not in command
+    assert '%(f)s' not in command
+
+
+def test_failed_sync_send_releases_duplicate_claim(client, monkeypatch):
+    from database import Database
+    import main
+    _key(monkeypatch)
+    _customer(Database())
+
+    def _boom(_uid, **_kwargs):
+        raise RuntimeError('writer unavailable')
+
+    monkeypatch.setattr(main, 'run_digest_for_user', _boom)
+    first = client.get('/admin/send-digest/parent@example.com?unsafe_sync=1',
+                       headers={'X-Admin-Key': 'secret'})
+    monkeypatch.setattr(main, 'run_digest_for_user',
+                        lambda _uid, **_kwargs: None)
+    retry = client.get('/admin/send-digest/parent@example.com?unsafe_sync=1',
+                       headers={'X-Admin-Key': 'secret'})
+
+    assert first.status_code == 500
+    assert retry.status_code == 200
+
+
+def test_stale_admin_worker_cannot_release_new_workers_claim():
+    import uuid
+    from database import Database
+    db = Database()
+    key = f'admin-send-active:{uuid.uuid4().hex}'
+    assert db.claim_code_test_send_ttl(key, 'worker-one', ttl_seconds=600)
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE code_test_sends "
+            "SET done_at = datetime('now', '-601 seconds') "
+            "WHERE send_key = ?", (key,))
+    assert db.claim_code_test_send_ttl(key, 'worker-two', ttl_seconds=600)
+
+    assert db.release_code_test_send_if_owner(key, 'worker-one') is False
+    assert db.has_code_test_send(key) is True
+    assert db.release_code_test_send_if_owner(key, 'worker-two') is True
 
 
 def test_the_admin_key_still_gates_first(client, monkeypatch):

@@ -102,6 +102,10 @@ DEEP_SCAN_RECENT_DAYS = 30
 DEEP_SCAN_RECENT_CAP = 200
 DEEP_SCAN_OLDER_CAP = 280
 DEEP_SCAN_CHUNK = 40
+# A busy daily inbox needs the same bounded-writer treatment as a deep scan.
+# One component still owns every editorial decision; the deterministic union
+# only preserves rows and folds exact duplicate facts.
+ONE_BRAIN_DAILY_CHUNK = 40
 DEEP_SCAN_CLAIM_PREFIX = 'oneshot-may1'
 DEEP_SCAN_CLAIM_VERSION = 'v1'
 FIRST_CHECK_CLAIM_PREFIX = 'oneshot-first-check'
@@ -6973,7 +6977,7 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     return parsed
 
 
-def attach_source_from_emails(parsed, emails):
+def attach_source_from_emails(parsed, emails, require_subject_proof=False):
     """Stamp source_sender + gmail_id from the gathered window so the
     existing v2 renderer can prefix the org/school/program and wire
     See email. Does not persist.
@@ -7046,6 +7050,14 @@ def attach_source_from_emails(parsed, emails):
     for item in (parsed.get('events') or []) + (parsed.get('action_items') or []):
         if not isinstance(item, dict):
             continue
+        if require_subject_proof:
+            # An EMAIL number is only a hint. MEMORY rows can be emitted next
+            # to today's EMAIL 1; trusting the number alone made every source
+            # link point to that unrelated message.
+            proven = _source_email_for(item, emails)
+            if proven:
+                _stamp(item, proven)
+            continue
         num = _email_num(item)
         if num:
             _stamp(item, emails[num - 1])
@@ -7061,7 +7073,8 @@ def attach_source_from_emails(parsed, emails):
     return parsed
 
 
-def attach_source_from_store(parsed, open_events=None, open_actions=None):
+def attach_source_from_store(parsed, open_events=None, open_actions=None,
+                             require_exact=False):
     """Copy gmail_id / source_subject from stored rows the model already
     listed. Conserve skips those (they're already in the brief), so
     Remember items otherwise ship with no See email. Title+date match;
@@ -7081,7 +7094,12 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None):
             if not isinstance(row, dict):
                 continue
             rt = (row.get('title') or row.get('task') or '').strip()
-            if not rt or not _titles_match(title, rt):
+            if not rt:
+                continue
+            if require_exact:
+                if _norm_subject(title) != _norm_subject(rt):
+                    continue
+            elif not _titles_match(title, rt):
                 continue
             raw_d = ((row.get('deadline') if kind == 'action'
                       else (row.get('start_time') or row.get('date')))
@@ -7785,15 +7803,29 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if client is None:
                 client = _oneshot_client(model)
             try:
-                parsed, resp, data, _used_lean = _brief_daily(
-                    user, children, emails or [], today_iso, client, model,
-                    user_id, remember, f'{caller_prefix}.brief',
-                    one_brain=one_brain)
+                if (one_brain
+                        and len(emails or []) > ONE_BRAIN_DAILY_CHUNK):
+                    parsed = _brief_gathered(
+                        user, children, emails or [], today_iso, client,
+                        model, user_id, remember_block=remember,
+                        caller=f'{caller_prefix}.brief_chunks',
+                        one_brain=True,
+                        chunk_size=ONE_BRAIN_DAILY_CHUNK,
+                        require_all=True)
+                    if parsed is None:
+                        raise ValueError(
+                            'complete daily writer returned no chunks')
+                    resp, data = None, {}
+                else:
+                    parsed, resp, data, _used_lean = _brief_daily(
+                        user, children, emails or [], today_iso, client, model,
+                        user_id, remember, f'{caller_prefix}.brief',
+                        one_brain=one_brain)
             except ValueError as e:
                 return {'error': str(e)}
             try:
                 import conflict_heads_up as _ch
-                if _ch.enabled_for(user_email):
+                if resp is not None and _ch.enabled_for(user_email):
                     parsed['conflicts'] = _ch.normalize_conflicts(
                         data.get('conflicts'))
                     missed = []
@@ -7813,10 +7845,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 print(f'[oneshot] conflict telemetry skipped (non-fatal): {e}')
             try:
                 usage = getattr(resp, 'usage', None)
-                parsed['_usage'] = {
-                    'input_tokens': int(getattr(usage, 'input_tokens', 0) or 0),
-                    'output_tokens': int(getattr(usage, 'output_tokens', 0) or 0),
-                }
+                if usage is not None:
+                    parsed['_usage'] = {
+                        'input_tokens': int(
+                            getattr(usage, 'input_tokens', 0) or 0),
+                        'output_tokens': int(
+                            getattr(usage, 'output_tokens', 0) or 0),
+                    }
             except Exception:
                 pass
 
@@ -7848,7 +7883,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         parsed.setdefault('coming_up', [])
 
         if one_brain:
-            parsed = attach_source_from_emails(parsed, emails)
+            parsed = attach_source_from_emails(
+                parsed, emails, require_subject_proof=True)
+            # MEMORY can carry a writer-approved row from an older message.
+            # Exact title+date provenance restores its real See email link;
+            # this never selects, hides, or injects a customer-visible row.
+            parsed = attach_source_from_store(
+                parsed, open_events, open_actions, require_exact=True)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             if persist:
@@ -8669,6 +8710,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         return False
 
     if one_brain:
+        input_tokens = 0
+        output_tokens = 0
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -8676,6 +8719,9 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 summaries.append(parsed['summary'])
             events.extend(parsed.get('events') or [])
             actions.extend(parsed.get('action_items') or [])
+            usage = parsed.get('_usage') or {}
+            input_tokens += int(usage.get('input_tokens') or 0)
+            output_tokens += int(usage.get('output_tokens') or 0)
         combined = {
             'summary': ' '.join(summaries).strip(),
             'events': events,
@@ -8684,6 +8730,10 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             'items_to_bring': [],
             'coming_up': [],
             '_one_brain_two_layer': True,
+            '_usage': {
+                'input_tokens': input_tokens,
+                'output_tokens': output_tokens,
+            },
         }
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
@@ -9107,11 +9157,23 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    try:
+        usage = getattr(resp, 'usage', None)
+        if usage is not None:
+            parsed['_usage'] = {
+                'input_tokens': int(
+                    getattr(usage, 'input_tokens', 0) or 0),
+                'output_tokens': int(
+                    getattr(usage, 'output_tokens', 0) or 0),
+            }
+    except Exception:
+        pass
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, emails, children)
         parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
-    parsed = attach_source_from_emails(parsed, emails)
+    parsed = attach_source_from_emails(
+        parsed, emails, require_subject_proof=bool(one_brain))
     # Do not fill dates here. Union treats two same-title rows as one
     # only when their dates match, so a filled copy next to an undated
     # twin both survive and the first letter shows the event twice.
@@ -9121,7 +9183,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
 
 def _brief_gathered(user, children, emails, today_iso, client, model,
                     user_id, remember_block=None,
-                    caller='oneshot_digest.may1', one_brain=None):
+                    caller='oneshot_digest.may1', one_brain=None,
+                    chunk_size=None, require_all=False):
     """Chunk-and-union a long gather so the first letter can see May 1
     mail without blowing the one-call cap."""
     if not emails:
@@ -9134,7 +9197,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
     if not emails:
         return None
     chunks = []
-    n = max(1, int(DEEP_SCAN_CHUNK))
+    n = max(1, int(chunk_size or DEEP_SCAN_CHUNK))
     for i in range(0, len(emails), n):
         try:
             chunks.append(_brief_chunk(
@@ -9142,6 +9205,10 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                 user_id, caller=caller, remember_block=remember_block,
                 one_brain=one_brain))
         except Exception as chunk_err:
+            if require_all:
+                raise ValueError(
+                    f'{caller} chunk {i // n + 1} failed: {chunk_err}') \
+                    from chunk_err
             print(f'[oneshot] {caller} chunk {i} failed (keep others): '
                   f'{chunk_err}')
     return (_union_parsed(
