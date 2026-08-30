@@ -143,3 +143,73 @@ def test_flag_is_registered():
     src = Path(__file__).resolve().parents[1] / 'web_server.py'
     text = src.read_text()
     assert "('ONESHOT_XAI_ENABLED', 'bool', None)" in text
+
+
+# ------------------------------------------------ vendor-key gate (2026-08-30)
+
+def test_xai_on_with_only_an_anthropic_key_is_not_ready(monkeypatch):
+    """THE BUG. Callers gated on ANTHROPIC_API_KEY, then handed that key
+    to make_client. Under the xAI switch that is wrong both ways: it
+    reports 'no AI' when only XAI_API_KEY is set, and it would send an
+    Anthropic key to api.x.ai. First-digest review, residue, todos,
+    radar, calendar PDFs, and the judge sweep all ask this now."""
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-ant-dead')
+    monkeypatch.delenv('XAI_API_KEY', raising=False)
+    assert llm_client.active_vendor_key_present() is False
+
+
+def test_xai_on_with_xai_key_is_ready(monkeypatch):
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_API_KEY', 'xai-test-key')
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    assert llm_client.active_vendor_key_present() is True
+
+
+def test_xai_off_uses_the_anthropic_key_only(monkeypatch):
+    monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-ant-live')
+    monkeypatch.delenv('XAI_API_KEY', raising=False)
+    assert llm_client.active_vendor_key_present() is True
+
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    monkeypatch.setenv('XAI_API_KEY', 'xai-ignored')
+    assert llm_client.active_vendor_key_present() is False
+
+
+def test_blank_keys_are_not_ready(monkeypatch):
+    monkeypatch.delenv('ONESHOT_XAI_ENABLED', raising=False)
+    monkeypatch.setenv('ANTHROPIC_API_KEY', '   ')
+    assert llm_client.active_vendor_key_present() is False
+    monkeypatch.setenv('ONESHOT_XAI_ENABLED', '1')
+    monkeypatch.setenv('XAI_API_KEY', '')
+    assert llm_client.active_vendor_key_present() is False
+
+
+# Six live-path callers were still building anthropic.Anthropic() the
+# morning the org was disabled (2026-08-30). Measurement tools stay
+# pinned to Anthropic on purpose — switching them invalidates comparisons.
+_LIVE_VENDOR_FAILOVER = (
+    'digest_safety_gate.py',
+    'family_filters.py',
+    'todo_reasoner.py',
+    'radar_critic.py',
+    'calendar_pdf_parser.py',
+)
+
+
+def test_live_path_callers_build_through_make_client():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    offenders = []
+    missing_helper = []
+    for name in _LIVE_VENDOR_FAILOVER:
+        src = (root / name).read_text(encoding='utf-8')
+        if 'anthropic.Anthropic(' in src or 'Anthropic(api_key=' in src:
+            offenders.append(name)
+        if 'make_client' not in src:
+            missing_helper.append(name)
+    assert not offenders, (
+        'live path rebuilt a direct Anthropic client: %s' % offenders)
+    assert not missing_helper, (
+        'live path lost llm_client.make_client: %s' % missing_helper)

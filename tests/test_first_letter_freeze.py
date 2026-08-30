@@ -76,6 +76,66 @@ class TestFlagOff:
         assert flf.skip_for_open_freeze(db, uid) is False
 
 
+# ----------------------------------------------------- tick heartbeat
+
+class TestTickHeartbeat:
+    """A pass that skipped every family used to print nothing, which
+    reads exactly like a pass that never happened. One summary line per
+    real pass (flag on) now carries checked/dispatched/discarded plus
+    each family's skip reason."""
+
+    def _now_outside_lead(self, db, uid):
+        import digest_recovery
+        user = db.get_user(uid)
+        now = datetime.now(timezone.utc)
+        slot = digest_recovery.scheduled_send_local(user, now)
+        if slot <= now.astimezone(slot.tzinfo):
+            slot = slot + timedelta(days=1)
+        return (slot - timedelta(hours=flf.lead_hours() + 2)) \
+            .astimezone(timezone.utc)
+
+    def test_all_skipped_still_prints_a_line(self, db, monkeypatch, capsys):
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv('FIRST_LETTER_FREEZE_ACCOUNTS', raising=False)
+        monkeypatch.delenv('FREEZE_DISCARD_HOLDS', raising=False)
+        uid = _mk_user(db)
+        now = self._now_outside_lead(db, uid)
+        out = flf.freeze_tick(db, now=now)
+        assert out['dispatched'] == 0
+        assert out['checked'] >= 1
+        assert any('outside the lead window' in s for s in out['skips'])
+        printed = capsys.readouterr().out
+        assert '[freeze] tick checked=' in printed
+        assert 'dispatched=0' in printed
+        assert 'frozen@example.com' in printed
+
+    def test_tick_discards_before_it_decides_eligibility(
+            self, db, monkeypatch, capsys):
+        """A reviewer reject must free the family on THIS pass, not the
+        next one — discard runs before the candidate loop."""
+        monkeypatch.setenv(FLAG, '1')
+        monkeypatch.delenv('FIRST_LETTER_FREEZE_ACCOUNTS', raising=False)
+        uid = _mk_user(db)
+        hid = _park(db, uid, 'frozen@example.com',
+                    (datetime.now(timezone.utc)
+                     + timedelta(hours=2)).isoformat())
+        monkeypatch.setenv('FREEZE_DISCARD_HOLDS', str(hid))
+        now = self._now_outside_lead(db, uid)
+        out = flf.freeze_tick(db, now=now)
+        assert out['discarded'] == 1
+        assert db.get_held_digest(hid)['status'] == 'superseded'
+        assert 'discarded=1' in capsys.readouterr().out
+        # Outside the lead window, so discard does not also dispatch.
+        assert out['dispatched'] == 0
+
+    def test_flag_off_does_not_print_the_pass_line(
+            self, db, monkeypatch, capsys):
+        monkeypatch.delenv(FLAG, raising=False)
+        flf.freeze_tick(db)
+        printed = capsys.readouterr().out
+        assert '[freeze] tick checked=' not in printed
+
+
 # ------------------------------------------------------------ due clock
 
 class TestFreezeDue:
