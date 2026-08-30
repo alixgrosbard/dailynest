@@ -439,7 +439,7 @@ class MultiUserScheduler:
 
     def _latest_sending_digest_job(self, user_id: str):
         """The most recent digest_jobs row that represents a SENDING attempt:
-        excludes trigger_source='initial_scan' (the 30-day backfill never
+        excludes trigger_source='initial_scan' (the signup backfill never
         sends a digest) and status='skipped' (the first-send readiness gate's
         marker, main.run_digest_for_household). Used only by the catch-up
         delivered-check when FIRST_DIGEST_ON_SCHEDULE_ENABLED is on and the

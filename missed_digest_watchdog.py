@@ -232,7 +232,7 @@ def _check_household(db, household: dict, now_utc: datetime):
 
     # FIRST DIGEST STILL PENDING (FIRST_DIGEST_ON_SCHEDULE_ENABLED,
     # 2026-08-04). Under the first-touch redesign a brand-new signup's first
-    # send deliberately waits for her 30-day backfill: the scheduled run
+    # send deliberately waits for her signup backfill: the scheduled run
     # records a gate skip (status='skipped'), and catch-up sends within ~30
     # minutes of the backfill completing. In that gap there is no success
     # row today, which would read as a missed digest. Mirror of the existing

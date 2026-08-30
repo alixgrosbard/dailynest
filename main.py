@@ -5123,7 +5123,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
     # FIRST-SEND READINESS GATE (FIRST_DIGEST_ON_SCHEDULE_ENABLED, default
     # OFF, 2026-08-04). Under the first-touch redesign a brand-new customer's
     # first REAL digest is the next regularly scheduled one — but only once
-    # her 30-day backfill has finished, so it isn't a thin "Your day's clear"
+    # her signup backfill has finished, so it isn't a thin "Your day's clear"
     # first impression. One seam here, BEFORE the solo shortcut, so scheduled
     # AND catch_up both route through it (direct run_digest_for_user callers
     # — admin manual sends — deliberately bypass; that path stays the manual

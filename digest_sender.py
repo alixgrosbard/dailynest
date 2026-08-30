@@ -2426,7 +2426,7 @@ def _quiet_start_requires_backfill_enabled() -> bool:
     """QUIET_START_REQUIRES_BACKFILL — default OFF, read at call time.
 
     ON: the quiet-start email may not claim "nothing needs you yet" unless
-    the account's 30-day backfill has actually COMPLETED. A real customer
+    the account's signup backfill has actually COMPLETED. A real customer
     got that email over an inbox holding 150 kid-related emails: her
     backfill had never run at all, so the 24-hour scan behind the send found
     nothing and the empty render looked like a quiet school, not an unread
@@ -3948,7 +3948,7 @@ class DigestSender:
 
         Emptiness is read from the BODY (_v2_rendered_op_row_count), not from
         parsed_data: a first digest whose parse found nothing can still render
-        a full Coming Up section out of the 30-day backfill that
+        a full Coming Up section out of the signup backfill that
         run_initial_scan_for_user already wrote to pending_events. Using
         _digest_is_empty here would replace digests that had plenty in them.
 
@@ -3999,7 +3999,7 @@ class DigestSender:
                 return False
             if not _done:
                 print(f"[quiet-start] declining for user {self.user_id}: no "
-                      f"completed 30-day backfill, so 'nothing needs you "
+                      f"completed signup backfill, so 'nothing needs you "
                       f"yet' is not something we know")
                 return False
 

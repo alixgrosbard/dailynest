@@ -424,7 +424,7 @@ def first_digest_on_schedule_enabled() -> bool:
     """FIRST_DIGEST_ON_SCHEDULE_ENABLED — the first-touch redesign (founder
     directive 2026-08-04, after a new customer's first-ever email was a thin
     "Your day's clear" digest sent by a watchdog retry race). When ON:
-    - _fire_first_digest_async (web_server.py) runs ONLY the 30-day backfill
+    - _fire_first_digest_async (web_server.py) runs ONLY the signup backfill (May 1, 120-day floor)
       (one initial_scan job, its own identity) — no instant digest send, no
       per-source digest_jobs row that a watchdog retry could orphan.
     - The first REAL digest is the next regularly scheduled one, gated in

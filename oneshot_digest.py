@@ -8797,8 +8797,22 @@ def _merge_window_emails(recent, older):
 def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
                            extra_query=ENROLLMENT_GMAIL_QUERY,
                            matcher=None, label='may1'):
-    """Two-tier gather: last 30 days full fidelity, older mail only if
-    it matches `extra_query` / `matcher`. Inject `emails` to skip Gmail."""
+    """Two-tier gather back to May 1 (120-day floor, NOT 30 days — the
+    "30-day backfill" phrasing elsewhere in this repo is stale and has
+    misled readers, founder question 2026-08-30):
+
+      * recent tier  - last DEEP_SCAN_RECENT_DAYS (30) days, FULL
+        fidelity, cap DEEP_SCAN_RECENT_CAP.
+      * older tier   - day 31 back to `days` (May 1), KEYWORD-FILTERED
+        by `extra_query` / `matcher`, cap DEEP_SCAN_OLDER_CAP.
+
+    So the window really does reach May 1, but spring/summer mail is
+    only read when it looks like enrollment (or school, for the school
+    retry pass). A May email that matters and matches no keyword is not
+    seen. That is a deliberate cost/volume tradeoff, not an oversight —
+    revisit it here if the founder wants full-fidelity spring.
+
+    Inject `emails` to skip Gmail."""
     keep_older = matcher or _is_enrollment_mail
     if emails is not None:
         return select_lookback_emails(
@@ -8818,8 +8832,9 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
 
 
 def gather_may1_emails(user_id, as_of=None, emails=None):
-    """Two-tier gather: last 30 days full fidelity, older mail only if it
-    matches the enrollment query. Inject `emails` to skip Gmail (tests)."""
+    """Signup deep look, back to May 1 (120-day floor). Recent 30 days
+    full fidelity; older mail only when it matches the enrollment query.
+    See gather_lookback_emails for the tiering and its tradeoff."""
     return gather_lookback_emails(
         user_id, as_of=as_of, emails=emails,
         days=lookback_days_to_may1(as_of),
