@@ -131,6 +131,153 @@ _ENROLLMENT_MAIL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# ---------------------------------------------------------------------------
+# PER-FAMILY LOOKBACK TERMS (LOOKBACK_FAMILY_TERMS, kill switch, unset = ON).
+#
+# Founder 2026-08-30: "the keyword list is VERY SHORT... what about things
+# like 'calendar' 'school' enrollment enrolled — anything with the
+# registered kids' names, schools or camps."
+#
+# She is right, and the omission is structural: the older tier (day 31 back
+# to May 1) was a STATIC global query, so the highest-signal words we own —
+# this family's own kid names, their school, their camps — were never asked
+# for. A May email titled "Riverside Elementary: fall placement for Paisley"
+# matches none of the generic terms and was invisible to the deep look.
+#
+# Two additions, both scoped to the older tier of the SIGNUP deep look:
+#   * _LOOKBACK_GENERIC_EXTRA — the plain words she named (calendar, school,
+#     schedule, tuition, forms, roster, tryout, season, camp, classroom,
+#     teacher, dismissal, PTA/PTO).
+#   * per-family terms read from children.name / children.school /
+#     children.camp and detected_camps.name.
+#
+# The Gmail query and the client-side matcher are built from the SAME term
+# list on purpose. Widening only the query would fetch mail the matcher then
+# silently dropped; widening only the matcher would never fetch it.
+#
+# SAFETY. A kid first name can be an ordinary word ("Grace", "May",
+# "Summer"), which in a keyword query means "fetch the whole inbox". Names
+# are therefore filtered: 3+ characters, not in _GENERIC_NAME_STOPLIST, and
+# the whole set is capped at _LOOKBACK_MAX_FAMILY_TERMS so the Gmail query
+# stays well inside its length limit. Recall still bounded by
+# DEEP_SCAN_OLDER_CAP.
+#
+# SUNSET: retire the flag (make it unconditional) once a new signup's first
+# letter has shown per-family spring rows for two clean weeks. Set
+# LOOKBACK_FAMILY_TERMS=0 to fall back to the static query.
+# ---------------------------------------------------------------------------
+
+_LOOKBACK_GENERIC_EXTRA = (
+    'calendar', 'school', 'schedule', 'tuition', 'forms', 'roster',
+    'tryout', 'tryouts', 'season', 'camp', 'classroom', 'teacher',
+    'dismissal', 'pta', 'pto',
+)
+
+# First names that are also ordinary words or months. Matching these would
+# turn the older-tier query into "everything".
+_GENERIC_NAME_STOPLIST = frozenset({
+    'may', 'june', 'july', 'august', 'april', 'summer', 'autumn',
+    'grace', 'hope', 'faith', 'joy', 'rose', 'lily', 'sky', 'river',
+    'sunny', 'angel', 'baby', 'boy', 'girl', 'kid', 'son', 'daughter',
+    'art', 'gym', 'reading', 'math', 'science', 'music', 'dance',
+})
+
+_LOOKBACK_MAX_FAMILY_TERMS = 14
+_LOOKBACK_MIN_TERM_LEN = 3
+
+
+def lookback_family_terms_enabled() -> bool:
+    """Kill switch, unset = ON. See the block comment above."""
+    raw = (os.environ.get('LOOKBACK_FAMILY_TERMS') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _clean_lookback_term(raw, is_name=False):
+    """Normalize one candidate term, or None when it must not be used."""
+    term = re.sub(r'\s+', ' ', str(raw or '')).strip().strip('.,;:"\'')
+    if len(term) < _LOOKBACK_MIN_TERM_LEN:
+        return None
+    low = term.lower()
+    if is_name:
+        # Only the first token of a name — "Paisley Ann" should match on
+        # "Paisley", and a surname is rarely in school mail subjects.
+        low = low.split(' ')[0]
+        if len(low) < _LOOKBACK_MIN_TERM_LEN or low in _GENERIC_NAME_STOPLIST:
+            return None
+        return low
+    return low
+
+
+def family_lookback_terms(db, user_id):
+    """Distinct lower-case terms for THIS family: kid first names, schools,
+    typed camps, detected camps. Fail-soft to [] — the static query still
+    stands, so a read error costs recall, never a crash."""
+    terms = []
+    seen = set()
+
+    def _add(value, is_name=False):
+        cleaned = _clean_lookback_term(value, is_name=is_name)
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            terms.append(cleaned)
+
+    try:
+        for child in (db.get_user_children(user_id) or []):
+            _add(child.get('name'), is_name=True)
+            _add(child.get('school'))
+            _add(child.get('camp'))
+    except Exception as e:  # noqa: BLE001
+        print(f'[oneshot] family terms: children read failed: {e}')
+    try:
+        for camp in (db.get_detected_camps(user_id) or []):
+            _add(camp.get('name') or camp.get('display_name'))
+    except Exception as e:  # noqa: BLE001
+        print(f'[oneshot] family terms: camps read failed: {e}')
+    return terms[:_LOOKBACK_MAX_FAMILY_TERMS]
+
+
+def _quote_gmail_term(term):
+    return f'"{term}"' if ' ' in term else term
+
+
+def build_lookback_query(base_query, extra_terms):
+    """base_query OR (generic extras OR family terms), as one Gmail group.
+
+    Returns base_query unchanged when there is nothing to add, so the
+    switch-off path is byte-identical."""
+    parts = [_quote_gmail_term(t) for t in extra_terms if t]
+    if not parts:
+        return base_query
+    return '(%s OR %s)' % (base_query, ' OR '.join(parts))
+
+
+def make_lookback_matcher(base_matcher, extra_terms):
+    """Client-side twin of build_lookback_query: keep anything the base
+    matcher keeps, PLUS anything containing one of the added terms. Same
+    term list as the query, so nothing is fetched and then dropped."""
+    words = [t for t in extra_terms if t]
+    if not words:
+        return base_matcher
+    pattern = re.compile(
+        r'\b(?:%s)' % '|'.join(re.escape(w) for w in words), re.IGNORECASE)
+
+    def _match(email):
+        # Each half is guarded on its own. A base matcher that raises must
+        # not take the family-term half down with it (and must not be
+        # re-invoked in the handler — that just raises again), and a
+        # malformed email must not raise into the gather at all.
+        try:
+            if base_matcher and base_matcher(email):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            return bool(pattern.search(_mail_blob(email)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    return _match
+
 # School-item retry (founder 2026-08-23): if they listed a school and
 # the first letter still has no school row, look again with this query
 # — first back to Sept 1, then May 1 if that still found nothing.
@@ -8809,11 +8956,28 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
     So the window really does reach May 1, but spring/summer mail is
     only read when it looks like enrollment (or school, for the school
     retry pass). A May email that matters and matches no keyword is not
-    seen. That is a deliberate cost/volume tradeoff, not an oversight —
-    revisit it here if the founder wants full-fidelity spring.
+    seen — which is why the older tier is widened per family below.
 
     Inject `emails` to skip Gmail."""
     keep_older = matcher or _is_enrollment_mail
+    # PER-FAMILY WIDENING (LOOKBACK_FAMILY_TERMS, unset = ON). The static
+    # query never asked for this family's own kid names, school or camps —
+    # the highest-signal words we have. Query and matcher are widened from
+    # the SAME list so nothing is fetched then dropped, or matched but
+    # never fetched. Fail-soft: on any error the static query stands.
+    extra_terms = []
+    if lookback_family_terms_enabled():
+        try:
+            from database import Database as _LbDatabase
+            _lb_db = _LbDatabase()
+            extra_terms = list(_LOOKBACK_GENERIC_EXTRA) + \
+                family_lookback_terms(_lb_db, user_id)
+        except Exception as e:  # noqa: BLE001
+            print(f'[oneshot] {label} family-term widening skipped: {e}')
+            extra_terms = []
+    if extra_terms:
+        extra_query = build_lookback_query(extra_query, extra_terms)
+        keep_older = make_lookback_matcher(keep_older, extra_terms)
     if emails is not None:
         return select_lookback_emails(
             emails, as_of=as_of, matcher=keep_older)
@@ -8827,7 +8991,8 @@ def gather_lookback_emails(user_id, as_of=None, emails=None, days=None,
         before_days=DEEP_SCAN_RECENT_DAYS)
     out = _merge_window_emails(recent, older)
     print(f'[oneshot] {label} gather uid={user_id} days={days} '
-          f'recent={len(recent)} older={len(older)} kept={len(out)}')
+          f'recent={len(recent)} older={len(older)} kept={len(out)} '
+          f'family_terms={len(extra_terms)}')
     return out
 
 

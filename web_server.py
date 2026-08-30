@@ -44794,6 +44794,13 @@ _KNOWN_FLAGS = (
     # SUNSET: retire when the founder no longer wants the first-two review,
     # or when build-early ships for everyone (convergence plan B7).
     ('FIRST_LETTER_FREEZE', 'bool', None),
+    # 2026-08-30 founder: "the keyword list is VERY SHORT... anything with
+    # the registered kids' names, schools or camps." The signup deep look's
+    # older tier (day 31 -> May 1) was a static global query that never
+    # asked for this family's own words. Unset = ON; set 0 for the old
+    # static query. SUNSET: make unconditional after two clean weeks of
+    # new signups showing per-family spring rows.
+    ('LOOKBACK_FAMILY_TERMS', 'killsw', None),
     # 2026-08-25 founder guinea pig: extra Google Calendar ask, allowlisted.
     # Unset = on for the allowlist. Set to 0 to shut the door. Connect Gmail
     # SCOPES are unchanged. SUNSET: delete once she picks new-signup vs
