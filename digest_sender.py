@@ -2054,6 +2054,65 @@ def _lede_claims_quiet(text: str) -> bool:
     return bool(text) and bool(_QUIET_LEDE_RE.search(text))
 
 
+def never_claim_day_clear_enabled() -> bool:
+    """NEVER_CLAIM_DAY_CLEAR (default OFF). Permanent kill switch.
+
+    Founder 2026-08-30: a briefing may never state or imply the day is
+    clear. The old empty-day subject ("Your day's clear") fired whenever
+    there was no leadable event — including when extraction failed and the
+    letter had zero rows after reading N emails (Allison Grant, Resend
+    HTML 2026-08-29 `2958af6b`: inbox subject "Your day's clear · Aug 29",
+    hero "Your daily briefing.", receipt "We read 34 school emails since
+    yesterday.", zero rows). The existing today-action swap cannot fire
+    when there is nothing to date.
+
+    Three outcomes, when ON:
+      1. We read her mail and there is genuinely nothing → still SEND, but
+         only `subject_voice.neutral_briefing_subject` (no clear / all
+         quiet / nothing needs you). Silence hid the Aug 26 outage.
+      2. We could not read (writer fail, dead vendor, Gmail token dead)
+         → still never send a calm letter (fail-closed). Founder
+         fail-closed alerts unmute so a broken write is visible that day.
+      3. We fetched zero emails → not the same as clear. Same neutral
+         voice; the receipt already omits when N=0.
+
+    OFF = byte-identical. SUNSET: this is a permanent kill switch, not a
+    rollout flag. Keep forever so we can restore the old copy. Do not
+    make unconditional and delete.
+    """
+    v = (os.environ.get('NEVER_CLAIM_DAY_CLEAR') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# Subject / hero / footer phrases that assert the day is clear.
+# Broader than `_QUIET_LEDE_RE` on the inbox subject ("Quiet day") and
+# the "found 0 things" footer; used only when NEVER_CLAIM_DAY_CLEAR is ON.
+_CLEAR_CLAIM_RE = re.compile(
+    r"(?i)("
+    r"day'?s\s+clear|"
+    r"today'?s\s+clear|"
+    r"tomorrow'?s\s+clear|"
+    r"all\s+clear|"
+    r"all\s+quiet|"
+    r"quiet\s+day|"
+    r"quiet\s+morning|"
+    r"a\s+quiet\s+one|"
+    r"quiet\s+one|"
+    r"nothing\s+needs\s+you|"
+    r"nothing\s+on\s+the\s+radar|"
+    r"enjoy\s+the\s+quiet|"
+    r"enjoy\s+the\s+downtime|"
+    r"found\s+0\s+things|"
+    r"you're on top of it"
+    r")"
+)
+
+
+def _is_clear_claim_text(text: str) -> bool:
+    """True when `text` tells her the day is clear / all quiet / nothing to do."""
+    return bool(text) and bool(_CLEAR_CLAIM_RE.search(text))
+
+
 def _lede_or_summary_claims_quiet(first: str, full: str) -> bool:
     """Quiet-claim on the first sentence OR the whole opener.
 
@@ -4350,6 +4409,20 @@ class DigestSender:
         base_html = self._generate_html(parsed_data, email_count)
         base_text = self._generate_text(parsed_data, email_count)
         base_subject = self._generate_subject(parsed_data)
+        try:
+            if never_claim_day_clear_enabled():
+                _n_read = int(email_count or 0)
+                _n_rows = int(
+                    getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+                if _n_rows == 0:
+                    print(
+                        f"[never-claim-clear] empty letter emails_read={_n_read} "
+                        f"user={getattr(self, '_cached_user_email', '') or ''} "
+                        f"subject={base_subject!r} — "
+                        f"neutral voice, not a clear claim"
+                    )
+        except Exception:
+            pass
 
         # Advisory coherence review (founder-gated, fail-open, no-op otherwise).
         # Logs '[coherence] WARN ...' and appends a founder-only HTML COMMENT
@@ -5174,6 +5247,12 @@ class DigestSender:
                     parts.append(f"{actions} action{'s' if actions != 1 else ''}")
                 return f"DailyNest | {today} | {', '.join(parts)}"
             else:
+                if never_claim_day_clear_enabled():
+                    try:
+                        from subject_voice import neutral_briefing_subject
+                        return neutral_briefing_subject(self._v2_now_local(), 0)
+                    except Exception:
+                        return f"DailyNest | {today}"
                 return f"DailyNest | {today} | All quiet"
 
     def _thread_unique_subject(self, subject: str, stamp: str = None,
@@ -5200,6 +5279,7 @@ class DigestSender:
         date (the empty-state subjects already end in '· May 9')."""
         if not subject:
             return subject
+        subject = self._neutralize_clear_claim_subject(subject)
         if stamp is None:
             try:
                 stamp = self._v2_now_local().strftime('%b %-d')
@@ -5570,11 +5650,14 @@ class DigestSender:
 
         # Empty state
         if not by_child and not coming_up:
-            html += """
+            _empty_copy = "No action items or events found today."
+            if not never_claim_day_clear_enabled():
+                _empty_copy += " Enjoy the quiet."
+            html += f"""
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
     <tr><td style="padding: 32px; text-align: center;">
-        <div style="font-size: 14px; color: #8E8E93;">No action items or events found today. Enjoy the quiet.</div>
+        <div style="font-size: 14px; color: #8E8E93;">{_empty_copy}</div>
     </td></tr>
     </table>
 </td></tr>
@@ -5595,6 +5678,20 @@ class DigestSender:
         )
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
 
+        if never_claim_day_clear_enabled() and total_items == 0:
+            _found_line = (
+                f'Know a parent who needs this? <a href="{referral_url}" '
+                f'style="color: {CORAL}; text-decoration: underline;">'
+                f'Give them a free month</a>'
+            )
+        else:
+            _found_line = (
+                f"DailyNest found {total_items} "
+                f"thing{'s' if total_items != 1 else ''} for you today. "
+                f'Know a parent who needs this? <a href="{referral_url}" '
+                f'style="color: {CORAL}; text-decoration: underline;">'
+                f'Give them a free month</a>'
+            )
         html += f"""
 <tr><td style="padding: 16px 20px 0 20px;">
     <div style="height: 1px; background-color: #D1D1D6;"></div>
@@ -5605,7 +5702,7 @@ class DigestSender:
 </td></tr>
 
 <tr><td style="padding: 12px 20px 16px 20px;">
-    <div style="font-size: 12px; color: #AEAEB2; line-height: 1.6;">DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this? <a href="{referral_url}" style="color: {CORAL}; text-decoration: underline;">Give them a free month</a></div>
+    <div style="font-size: 12px; color: #AEAEB2; line-height: 1.6;">{_found_line}</div>
 </td></tr>
 
 <tr><td style="padding: 4px 20px 0 20px;">
@@ -5966,7 +6063,8 @@ class DigestSender:
                 pass
         try:
             if (_quiet_summary_coherence_enabled()
-                    and _digest_is_empty(parsed_data)):
+                    and _digest_is_empty(parsed_data)
+                    and not never_claim_day_clear_enabled()):
                 _text_intro = QUIET_SUMMARY_LINE
         except Exception as _qs_e:
             print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
@@ -5983,6 +6081,12 @@ class DigestSender:
                 _text_intro = ''
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
+        try:
+            if never_claim_day_clear_enabled() and _is_clear_claim_text(
+                    _text_intro):
+                _text_intro = ''
+        except Exception:
+            pass
         # TRUTH-LIST MODE (TRUTH_LIST_TEXT_ENABLED, rec 2 of the U-Haul
         # incident): when ON and the truth snapshot is a LIST (may be empty),
         # the item lines below render from the survivors of the FINAL HTML
@@ -6008,8 +6112,12 @@ class DigestSender:
         if _truth_mode and not _truth_items \
                 and not parsed_data.get('schedule_changes'):
             _text_intro = (QUIET_SUMMARY_LINE
-                           if _quiet_summary_coherence_enabled()
+                           if (_quiet_summary_coherence_enabled()
+                               and not never_claim_day_clear_enabled())
                            else 'No updates today.')
+        if never_claim_day_clear_enabled() and _is_clear_claim_text(
+                _text_intro):
+            _text_intro = ''
         elif _truth_mode and (_text_intro or '').startswith(
                 "Today's digest includes:"):
             # The deterministic fallback summary counts RAW parsed lists
@@ -6227,7 +6335,14 @@ class DigestSender:
             )
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
         lines.append("")
-        lines.append(f"DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this?")
+        if never_claim_day_clear_enabled() and total_items == 0:
+            lines.append("Know a parent who needs this?")
+        else:
+            lines.append(
+                f"DailyNest found {total_items} "
+                f"thing{'s' if total_items != 1 else ''} for you today. "
+                f"Know a parent who needs this?"
+            )
         lines.append(f"Give them a free month: {referral_url}")
         lines.append("")
         lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
@@ -6592,7 +6707,10 @@ class DigestSender:
             lines.append("")
 
         if not events and not action_items:
-            lines.append("No upcoming events or action items this week. Enjoy the downtime!")
+            if never_claim_day_clear_enabled():
+                lines.append("No upcoming events or action items this week.")
+            else:
+                lines.append("No upcoming events or action items this week. Enjoy the downtime!")
             lines.append("")
 
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
@@ -6704,6 +6822,8 @@ class DigestSender:
             else:
                 _sc, _ac, _tw, _cu = self._v2_bucket_items(parsed_data)
             if not _tw and not _cu and not _ac:
+                if never_claim_day_clear_enabled():
+                    return f"The week ahead, {_first}."
                 return f"The week ahead, {_first}. (A quiet one.)"
             return f"The week ahead, {_first}."
 
@@ -7308,7 +7428,20 @@ class DigestSender:
                 return neutral_briefing_subject(self._v2_now_local(), n)
         except Exception:
             pass
-        return subject
+        return self._neutralize_clear_claim_subject(subject)
+
+    def _neutralize_clear_claim_subject(self, subject):
+        """NEVER_CLAIM_DAY_CLEAR seatbelt. OFF = the incoming subject."""
+        if not never_claim_day_clear_enabled():
+            return subject
+        if not _is_clear_claim_text(subject):
+            return subject
+        try:
+            from subject_voice import neutral_briefing_subject
+            n = int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+            return neutral_briefing_subject(self._v2_now_local(), n)
+        except Exception:
+            return "Your daily briefing"
 
     def _v2_compose_voice(self, parsed_data: Dict):
         """Compute the assistant-voice subject + preheader companion.
@@ -7330,6 +7463,10 @@ class DigestSender:
             # Founder 2026-08-14: "All clear today" headlines are done.
             if subject and 'all clear' in subject.lower():
                 print('[subject-voice] dropped banned all-clear headline')
+                subject = None
+            if (subject and never_claim_day_clear_enabled()
+                    and _is_clear_claim_text(subject)):
+                print('[subject-voice] dropped banned clear-day headline')
                 subject = None
             if subject:
                 try:
@@ -7662,6 +7799,20 @@ class DigestSender:
                     return neutral_briefing_subject(_now, n)
                 except Exception:
                     pass
+            # Empty-day fallback. Founder 2026-08-30: never claim the day
+            # is clear. A letter with zero rows may be a quiet inbox OR a
+            # failed extraction (Allison Aug 29: 34 emails in, 0 rows,
+            # subject "Your day's clear"). The today-action swap above
+            # cannot fire when there is nothing to date. ON replaces this
+            # whole return; OFF is the historical line. Do not stack another
+            # today-action if on top of it.
+            if never_claim_day_clear_enabled():
+                try:
+                    from subject_voice import neutral_briefing_subject
+                    n = rendered_count if rendered_available else 0
+                    return neutral_briefing_subject(_now, n)
+                except Exception:
+                    return "Your daily briefing"
             return "Your day's clear"
 
         # WHEN prefix from the chosen event's distance.
@@ -8693,7 +8844,7 @@ class DigestSender:
         if not self._is_new_variant() or has_items:
             return ''
         n = int(email_count or 0)
-        if _quiet_copy_dedupe_enabled():
+        if _quiet_copy_dedupe_enabled() or never_claim_day_clear_enabled():
             if n <= 0:
                 return ''
             noun = 'email' if n == 1 else 'emails'
@@ -21127,6 +21278,8 @@ class DigestSender:
                 # A first briefing with Recently rows is not empty.
                 if self._v2_first_lookback_busy():
                     return None
+                if never_claim_day_clear_enabled():
+                    return (STATIC_DIGEST_HEADLINE_TEXT, "")
                 hero = f"All quiet, {first_name}" if first_name else "All quiet"
                 return (hero,
                         "We're watching the inbox. You'll know the moment "
@@ -21274,6 +21427,8 @@ class DigestSender:
                      if first_name else "Here's what we found")
             return (coral, "")
         if not _today_busy:
+            if never_claim_day_clear_enabled():
+                return (STATIC_DIGEST_HEADLINE_TEXT, "")
             if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
                 coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
                 return (coral, "")
@@ -21667,6 +21822,8 @@ class DigestSender:
         # rules (2026-06-10: "Today is a big one -- ..."). Sanitize at the
         # render chokepoint so no dash variant ever reaches a customer.
         text = _soften_dashes(text)
+        if never_claim_day_clear_enabled() and _is_clear_claim_text(text):
+            return ''
         # NEW VARIANT (brief item 4): the narrative paragraph goes Nunito
         # 15px/500 — Fraunces survives only in the hero + footer sign-off.
         if self._is_new_variant():
@@ -23085,7 +23242,7 @@ class DigestSender:
                 self._v2_strip_trailing_date(raw_task))
             return f"DailyNest: {truncate_at_word(task, 90)}"
 
-        return "DailyNest: Quiet day."
+        return self._neutralize_clear_claim_subject("DailyNest: Quiet day.")
 
     def _v2_school_short(self, sender_display: str) -> str:
         """Short school label from a sender's display name:
@@ -25842,7 +25999,7 @@ class DigestSender:
         self._v2_digest_is_quiet = not sections
         if sections:
             sections_html = ''.join(sections)
-        elif _quiet_copy_dedupe_enabled():
+        elif _quiet_copy_dedupe_enabled() or never_claim_day_clear_enabled():
             sections_html = ''
         else:
             sections_html = (
@@ -26177,7 +26334,8 @@ class DigestSender:
             _ph_summary = _strip_salutation(parsed_data.get('summary') or '')
             try:
                 if (_quiet_summary_coherence_enabled()
-                        and _digest_is_empty(parsed_data)):
+                        and _digest_is_empty(parsed_data)
+                        and not never_claim_day_clear_enabled()):
                     _ph_summary = QUIET_SUMMARY_LINE
             except Exception as _qs_e:
                 print(f"[quiet-summary] preheader guard skipped "
@@ -26200,6 +26358,12 @@ class DigestSender:
                           if coming_up else '')))
             except Exception as _ql_e:
                 print(f"[quiet-lede] preheader veto skipped (non-fatal): {_ql_e}")
+            try:
+                if never_claim_day_clear_enabled() and _is_clear_claim_text(
+                        _ph_summary):
+                    _ph_summary = ''
+            except Exception:
+                pass
             # Courtney 2026-08-25: summary said "this morning" while Today
             # was empty. If the body already rendered and has no today row,
             # do not preview a today claim from the leftover summary.

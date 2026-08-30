@@ -3482,9 +3482,17 @@ def failclosed_alerts_enabled():
     company's library). The morning scoreboard still lists who missed.
     Set to 1 to restore the alarm. SUNSET: keep as a never-send kill
     switch, or delete once the scoreboard is the only alarm.
+
+    NEVER_CLAIM_DAY_CLEAR also unmutes this. A broken write must be
+    visible the same day — silence is how the Aug 26 outage stayed
+    invisible. Reads the env here (not digest_sender) so this module
+    cannot import-cycle.
     """
     raw = (os.environ.get('ONESHOT_FAILCLOSED_ALERTS') or '').strip().lower()
-    return raw in ('1', 'true', 'yes', 'on')
+    if raw in ('1', 'true', 'yes', 'on'):
+        return True
+    raw2 = (os.environ.get('NEVER_CLAIM_DAY_CLEAR') or '').strip().lower()
+    return raw2 in ('1', 'true', 'yes', 'on')
 
 
 def scrub_failclosed_error(err):
