@@ -7825,7 +7825,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 return {'error': str(e)}
             try:
                 import conflict_heads_up as _ch
-                if _ch.enabled_for(user_email):
+                if not one_brain and _ch.enabled_for(user_email):
                     parsed['conflicts'] = _ch.normalize_conflicts(
                         data.get('conflicts'))
                     missed = []
@@ -7845,10 +7845,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 print(f'[oneshot] conflict telemetry skipped (non-fatal): {e}')
             try:
                 usage = getattr(resp, 'usage', None)
-                parsed['_usage'] = {
-                    'input_tokens': int(getattr(usage, 'input_tokens', 0) or 0),
-                    'output_tokens': int(getattr(usage, 'output_tokens', 0) or 0),
-                }
+                if usage is not None:
+                    parsed['_usage'] = {
+                        'input_tokens': int(
+                            getattr(usage, 'input_tokens', 0) or 0),
+                        'output_tokens': int(
+                            getattr(usage, 'output_tokens', 0) or 0),
+                    }
             except Exception:
                 pass
 
@@ -8707,6 +8710,8 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
         return False
 
     if one_brain:
+        input_tokens = 0
+        output_tokens = 0
         for parsed in chunks or []:
             if not parsed or parsed.get('error'):
                 continue
@@ -8714,6 +8719,9 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
                 summaries.append(parsed['summary'])
             events.extend(parsed.get('events') or [])
             actions.extend(parsed.get('action_items') or [])
+            usage = parsed.get('_usage') or {}
+            input_tokens += int(usage.get('input_tokens') or 0)
+            output_tokens += int(usage.get('output_tokens') or 0)
         combined = {
             'summary': ' '.join(summaries).strip(),
             'events': events,
@@ -8722,6 +8730,10 @@ def _union_parsed(chunks, one_brain=False, children=None, today_iso=None):
             'items_to_bring': [],
             'coming_up': [],
             '_one_brain_two_layer': True,
+            '_usage': {
+                'input_tokens': input_tokens,
+                'output_tokens': output_tokens,
+            },
         }
         return finalize_one_brain_letter(
             combined, children or [], today_iso=today_iso)
@@ -9145,6 +9157,17 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    try:
+        usage = getattr(resp, 'usage', None)
+        if usage is not None:
+            parsed['_usage'] = {
+                'input_tokens': int(
+                    getattr(usage, 'input_tokens', 0) or 0),
+                'output_tokens': int(
+                    getattr(usage, 'output_tokens', 0) or 0),
+            }
+    except Exception:
+        pass
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, emails, children)
         parsed = recover_rsvp_asks(parsed, emails, children)

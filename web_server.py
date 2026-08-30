@@ -39612,16 +39612,26 @@ def admin_send_digest(email):
         return {'error': f'User {email} not found'}, 404
 
     user_id = user['id']
-    # Browser navigation can retry even when its UI reports a block. Claim
-    # one send per user per ten-minute bucket before creating a job or thread.
-    # A deliberate second copy must be explicit.
+    send_claim_key = None
+
+    def _release_send_claim():
+        if not send_claim_key:
+            return
+        try:
+            db.release_code_test_send(send_claim_key)
+        except Exception as release_err:
+            print(f'[admin-send] duplicate claim release skipped: '
+                  f'{release_err}')
+
+    # Browser navigation can retry even when its UI reports a block. Claim a
+    # short-lived per-user lock before creating a job or thread, and release it
+    # when the worker finishes. A deliberate overlapping copy must be explicit.
     if str(request.args.get('repeat') or '').strip().lower() not in (
             '1', 'true', 'yes', 'on'):
-        now = datetime.utcnow()
-        bucket = f'{now:%Y%m%d%H}{now.minute // 10}'
-        claim_key = f'admin-send:{user_id}:{bucket}'
+        send_claim_key = f'admin-send-active:{user_id}'
         try:
-            claimed = db.claim_code_test_send(claim_key, email)
+            claimed = db.claim_code_test_send_ttl(
+                send_claim_key, email, ttl_seconds=600)
         except Exception as claim_err:
             print(f'[admin-send] duplicate claim failed closed: {claim_err}')
             return {'status': 'not_started',
@@ -39630,11 +39640,15 @@ def admin_send_digest(email):
             return {
                 'status': 'already_sending',
                 'email': email,
-                'message': ('A send for this account already started in the '
-                            'last ten minutes. Add repeat=1 only for an '
+                'message': ('A send for this account is already running. '
+                            'Add repeat=1 only for an '
                             'intentional second copy.'),
             }, 409
-    job_id = db.create_digest_job(user_id, trigger_source='admin')
+    try:
+        job_id = db.create_digest_job(user_id, trigger_source='admin')
+    except Exception:
+        _release_send_claim()
+        raise
     # PROVENANCE (2026-07-12): every admin send records its full request args
     # so an unattributed send to real customers (the 18:03 UTC 2026-07-11
     # mystery duplicate to the Rousou household) takes one SQL query to trace
@@ -39708,6 +39722,8 @@ def admin_send_digest(email):
             tb = traceback.format_exc()
             app._last_error = tb
             return {'status': 'error', 'email': email, 'error': str(e), 'traceback': tb, 'job_id': job_id}, 500
+        finally:
+            _release_send_claim()
 
     def run_bg(app_context, uid, jid):
         with app_context:
@@ -39717,9 +39733,15 @@ def admin_send_digest(email):
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()
+            finally:
+                _release_send_claim()
 
     thread = threading.Thread(target=run_bg, args=(app.app_context(), user_id, job_id), daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except Exception:
+        _release_send_claim()
+        raise
 
     return {'status': 'sending', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
 

@@ -160,6 +160,28 @@ def test_web_access_log_excludes_query_strings():
     assert '--access-logformat' in command
     assert '%(U)s' in command
     assert '%(q)s' not in command
+    assert '%(f)s' not in command
+
+
+def test_failed_sync_send_releases_duplicate_claim(client, monkeypatch):
+    from database import Database
+    import main
+    _key(monkeypatch)
+    _customer(Database())
+
+    def _boom(_uid, **_kwargs):
+        raise RuntimeError('writer unavailable')
+
+    monkeypatch.setattr(main, 'run_digest_for_user', _boom)
+    first = client.get('/admin/send-digest/parent@example.com?unsafe_sync=1',
+                       headers={'X-Admin-Key': 'secret'})
+    monkeypatch.setattr(main, 'run_digest_for_user',
+                        lambda _uid, **_kwargs: None)
+    retry = client.get('/admin/send-digest/parent@example.com?unsafe_sync=1',
+                       headers={'X-Admin-Key': 'secret'})
+
+    assert first.status_code == 500
+    assert retry.status_code == 200
 
 
 def test_the_admin_key_still_gates_first(client, monkeypatch):

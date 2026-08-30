@@ -546,6 +546,7 @@ def test_one_brain_daily_writer_chunks_a_busy_inbox_without_losing_late_mail(
     assert client.messages.create.call_count == 2
     assert [event['title'] for event in out['events']] == ['ECFS Homecoming']
     assert out['events'][0]['gmail_id'] == 'homecoming-direct'
+    assert out['_usage'] == {'input_tokens': 200, 'output_tokens': 100}
 
 
 def test_one_brain_busy_inbox_fails_closed_if_any_writer_chunk_fails(
