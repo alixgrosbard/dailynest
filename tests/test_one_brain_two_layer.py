@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import oneshot_digest
 import digest_autofix
@@ -1209,3 +1210,37 @@ def test_one_brain_source_links_skip_a_self_sent_roundup_without_a_brief_title(
     assert '/email/homecoming-invite-60?' in html
     assert 'self-roundup-1' not in html
     assert 'School Digest' not in html
+
+
+def test_one_brain_second_attach_does_not_clobber_a_slice_stamped_subject(
+        monkeypatch):
+    """Catches the merged-window attach rewriting a lookback row's source."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    parsed = oneshot_digest._normalize_parsed({
+        'summary': 'First grade welcome is on the calendar.',
+        'events': [{
+            'title': 'Welcome to PS 87 first grade',
+            'date': '2026-09-08', 'child': 'Jack',
+            'layer': 'worth_knowing',
+            'source_subject': 'Welcome to PS 87 first grade',
+            'source_email_num': 1,
+            'gmail_id': 'lb-1',
+        }],
+        'action_items': [],
+    }, CHILDREN, one_brain=True)
+    merged_window = [{
+        'gmail_id': 'bake-sale-1',
+        'sender': 'pta@ps87.org',
+        'subject': 'Bake sale Friday',
+        'body': 'Cupcakes in the cafeteria.',
+    }, {
+        'gmail_id': 'lb-1',
+        'sender': 'teacher@ps87.org',
+        'subject': 'Welcome to PS 87 first grade',
+        'body': 'First grade starts September 8.',
+    }]
+    out = oneshot_digest.attach_source_from_emails(
+        parsed, merged_window, self_email=FOUNDER)
+    row = out['events'][0]
+    assert row['gmail_id'] == 'lb-1'
+    assert row['source_subject'] == 'Welcome to PS 87 first grade'

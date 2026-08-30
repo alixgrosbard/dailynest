@@ -6830,16 +6830,17 @@ def attach_source_from_emails(parsed, emails, self_email=''):
     def _stamp(item, em):
         if not isinstance(item, dict) or not em:
             return
+        had_real_gid = not _placeholder_gmail_id(item.get('gmail_id'))
         sender = (em.get('sender') or '').strip()
         if sender and not (item.get('source_sender') or '').strip():
             item['source_sender'] = sender
         gid = _gid(em)
-        if gid and _placeholder_gmail_id(item.get('gmail_id')):
+        if gid and not had_real_gid:
             item['gmail_id'] = gid
         subj = (em.get('subject') or '').strip()
         if subj:
             existing = (item.get('source_subject') or '').strip()
-            if (not existing) or one_brain:
+            if (not existing) or (one_brain and not had_real_gid):
                 item['source_subject'] = subj
 
     def _email_num(item):
