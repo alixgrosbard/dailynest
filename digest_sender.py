@@ -119,6 +119,25 @@ def _unescape_entities(value) -> str:
     return html.unescape(html.unescape(s))
 
 
+def _surface_text(markup) -> str:
+    """The reader-visible TEXT of a rendered HTML fragment: tags dropped,
+    entities decoded once, whitespace collapsed. The one comparator for
+    "what does this block actually say", so a secondary surface (inbox
+    preview, plain-text twin) can be built from the block the HTML shipped
+    instead of from the pre-render string it was built out of.
+
+    None / '' in gives '' out, so a caller can distinguish "nothing rendered"
+    (empty) from "we never looked" (its own None) without a second flag.
+    Pure; fail-open to ''."""
+    try:
+        if not markup:
+            return ''
+        return _unescape_entities(
+            ' '.join(re.sub(r'<[^>]+>', ' ', str(markup)).split())).strip()
+    except Exception:  # noqa: BLE001
+        return ''
+
+
 def _near_identical_text(a, b, min_len: int = 20) -> bool:
     """Defect 6 (2026-06-11): is `a` the same line as `b` for render-dedup
     purposes? Normalized equality, or containment when the contained text is
@@ -346,10 +365,13 @@ def _first_name_looks_like_email_handle(name, email) -> bool:
 
     Live 2026-08-30: jmorrow@gmail.com's Gmail preview read
     "Good morning, Jmorrow". Google had no profile name, so the
-    account row stored the localpart. A real first name that just
-    happens to match the first dotted segment of a longer address
-    (John / john.smith@) is kept when the display name also has a
-    family name.
+    account row stored the localpart.
+
+    Pass the FULL stored display name, never the first token alone.
+    "Sarah Smith" / sarah@ must stay a person: the first name matching
+    the inbox prefix is normal, and the family name is the proof it
+    was not auto-filled from the address. "John" / john.smith@ is
+    kept because only the dotted segment matches, not the whole prefix.
     """
     n = ('' if name is None else str(name)).strip()
     em = ('' if email is None else str(email)).strip()
@@ -2078,6 +2100,102 @@ def _lede_claims_quiet(text: str) -> bool:
     return bool(text) and bool(_QUIET_LEDE_RE.search(text))
 
 
+def never_claim_day_clear_enabled() -> bool:
+    """NEVER_CLAIM_DAY_CLEAR (default OFF). Permanent kill switch.
+
+    Founder 2026-08-30: a briefing may never state or imply the day is
+    clear. The old empty-day subject ("Your day's clear") fired whenever
+    there was no leadable event — including when extraction failed and the
+    letter had zero rows after reading N emails (Allison Grant, Resend
+    HTML 2026-08-29 `2958af6b`: inbox subject "Your day's clear · Aug 29",
+    hero "Your daily briefing.", receipt "We read 34 school emails since
+    yesterday.", zero rows). The existing today-action swap cannot fire
+    when there is nothing to date.
+
+    Three outcomes, when ON:
+      1. We read her mail and there is genuinely nothing → still SEND, but
+         only `subject_voice.neutral_briefing_subject` (no clear / all
+         quiet / nothing needs you). Silence hid the Aug 26 outage.
+      2. We could not read (writer fail, dead vendor, Gmail token dead)
+         → still never send a calm letter (fail-closed). Founder
+         fail-closed alerts unmute so a broken write is visible that day.
+      3. We fetched zero emails → not the same as clear. Same neutral
+         voice; the receipt already omits when N=0.
+
+    OFF = byte-identical. SUNSET: this is a permanent kill switch, not a
+    rollout flag. Keep forever so we can restore the old copy. Do not
+    make unconditional and delete.
+    """
+    v = (os.environ.get('NEVER_CLAIM_DAY_CLEAR') or '').strip().lower()
+    return v in ('1', 'true', 'yes', 'on')
+
+
+# Subject / hero / footer phrases that assert the day is clear.
+# Broader than `_QUIET_LEDE_RE` on the inbox subject ("Quiet day") and
+# the "found 0 things" footer; used only when NEVER_CLAIM_DAY_CLEAR is ON.
+_CLEAR_CLAIM_RE = re.compile(
+    r"(?i)("
+    r"day'?s\s+clear|"
+    r"today'?s\s+clear|"
+    r"tomorrow'?s\s+clear|"
+    r"all\s+clear|"
+    r"all\s+quiet|"
+    r"quiet\s+day|"
+    r"quiet\s+morning|"
+    r"a\s+quiet\s+one|"
+    r"quiet\s+one|"
+    r"nothing\s+needs\s+you|"
+    r"nothing\s+on\s+the\s+radar|"
+    r"nothing\s+on\s+the\s+calendar|"
+    r"nothing\s+new|"
+    r"enjoy\s+the\s+quiet|"
+    r"enjoy\s+the\s+downtime|"
+    r"found\s+0\s+things|"
+    r"you're on top of it"
+    r")"
+)
+
+# Inbox subjects that ARE our calm template. A real row titled
+# "Quiet Day" or "All Clear" is not this — do not rewrite those.
+_CANNED_CLEAR_SUBJECT_RE = re.compile(
+    r"(?ix)^\s*"
+    r"(?:"
+    r"(?:dailynest\s*[|:]\s*)?"
+    r"(?:your\s+day'?s\s+clear|today'?s\s+clear|tomorrow'?s\s+clear|"
+    r"all\s+quiet|all\s+clear)"
+    r"|"
+    r"dailynest:\s*quiet\s+day\.?"
+    r"|"
+    r"dailynest\s*\|[^\n]*\|\s*all\s+quiet"
+    r")"
+    r"(?:\s*[·|].*)?"
+    r"\s*$"
+)
+
+
+def _is_clear_claim_text(text: str) -> bool:
+    """True when `text` tells her the day is clear / all quiet / nothing to do."""
+    return bool(text) and bool(_CLEAR_CLAIM_RE.search(text))
+
+
+def _subject_is_canned_clear_claim(subject: str) -> bool:
+    """True when the inbox line is our calm template, not a named row."""
+    return bool(subject) and bool(_CANNED_CLEAR_SUBJECT_RE.match(subject))
+
+
+def _strip_clear_claim_sentences(text: str) -> str:
+    """Drop only the sentences that assert calm. Keep the rest.
+
+    'Quiet morning. Here's what's still on the radar this week.'
+    stays a radar intro. A whole canned empty-day paragraph becomes ''.
+    """
+    if not text:
+        return text or ''
+    parts = re.split(r'(?<=[.!?])\s+', text.strip())
+    kept = [p for p in parts if p and not _is_clear_claim_text(p)]
+    return ' '.join(kept).strip()
+
+
 def _lede_or_summary_claims_quiet(first: str, full: str) -> bool:
     """Quiet-claim on the first sentence OR the whole opener.
 
@@ -2520,7 +2638,19 @@ def _quiet_start_requires_backfill_enabled() -> bool:
 
 
 def _rerender_count_restore_enabled() -> bool:
-    """RERENDER_COUNT_RESTORE_ENABLED — default OFF. Restores BOTH body-true
+    """RERENDER_COUNT_RESTORE_ENABLED — **KILL SWITCH: unset = ON.** Set to
+    `0/false/no/off` to go back to the stale inner-render ledgers.
+
+    THE DEFAULT FLIPPED 2026-08-31. This docstring already said, below, that
+    the flag-OFF path ships a wrong value and that "there is no scenario in
+    which the stale inner-render survivor state is preferable" — and it sat
+    default-OFF anyway while three letters shipped disagreeing counts on
+    2026-08-30. It is also load-bearing for the two body-truth switches: on a
+    keep-the-original branch the survivor scan collapses, the truth snapshot
+    resolves to None, and the plain-text part falls back to dumping the raw
+    lists — the exact behaviour those switches exist to end.
+
+    Restores BOTH body-true
     survivor ledgers — _v2_rendered_op_rows (the row HTML strings) and
     _v2_rendered_op_items (the parallel (kind, item) list) — after a DISCARDED
     tier-4 / tier-5 re-render. One flag for both on purpose: they are a single
@@ -2587,7 +2717,7 @@ def _rerender_count_restore_enabled() -> bool:
     this helper, and make both save/restores unconditional at both sites.
     """
     return (os.environ.get('RERENDER_COUNT_RESTORE_ENABLED', '')
-            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+            or '').strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def _digest_is_empty(parsed_data) -> bool:
@@ -2628,13 +2758,30 @@ def _hide_authority_enabled() -> bool:
 
 
 def _truth_list_text_enabled() -> bool:
-    """TRUTH_LIST_TEXT_ENABLED (default OFF). Rec 2 of the 2026-08-14 incident
-    review: a digest shipped with subject "All clear today. Next up: Your
-    U-Haul Quote Saturday" while the PLAIN-TEXT part said "Today's digest
-    includes: 1 upcoming event(s). EVENT: First day of science" and the HTML
-    showed neither — subject, preheader, plain text and HTML each derived
-    from DIFFERENT data. The founder's rule: subject, opening sentence, item
-    count and body must all come from the exact same FINAL rendered list.
+    """TRUTH_LIST_TEXT_ENABLED — the plain-text part lists ONLY what the HTML
+    body actually rendered. **KILL SWITCH: unset = ON.** Set to
+    `0/false/no/off` to go back to the raw-list text loops.
+
+    Rec 2 of the 2026-08-14 incident review: a digest shipped with subject
+    "All clear today. Next up: Your U-Haul Quote Saturday" while the
+    PLAIN-TEXT part said "Today's digest includes: 1 upcoming event(s). EVENT:
+    First day of science" and the HTML showed neither — subject, preheader,
+    plain text and HTML each derived from DIFFERENT data. The founder's rule:
+    subject, opening sentence, item count and body must all come from the
+    exact same FINAL rendered list.
+
+    THE DEFAULT FLIPPED 2026-08-31 BECAUSE THE OPT-IN DEFAULT IS WHAT LET IT
+    RECUR. Three letters graded off the Resend HTML that shipped 2026-08-30:
+    Allison Grant's subject said "1 thing", her plain text listed 2 (the
+    missing one a speech-therapy billing review) and her footer said "found 2
+    things" over an HTML body with one row; Heather Carraway's single email
+    reported four different totals (subject 10, footer 14, plain text 19, HTML
+    11); Felicia's first-ever briefing previewed a dated FFA meeting the HTML
+    never contained. The mechanism was built and tested a fortnight earlier
+    and sat dark, so the incident it was written for happened again. There is
+    no scenario in which the plain-text part naming an item the reader cannot
+    see is preferable, which is the bar this file sets for a kill switch
+    rather than an opt-in.
 
     When ON, two consumers read the truth snapshot (self._v2_truth_items, the
     deduped (kind, item) pairs whose recorded row HTML actually survives into
@@ -2651,14 +2798,60 @@ def _truth_list_text_enabled() -> bool:
 
     Fail-open everywhere: whenever the snapshot is None (trackers unavailable,
     inconsistent, or belonging to a discarded compact/hard-fit inner render),
-    every consumer behaves byte-identically to today. Read at call time so a
-    Render env-var flip takes effect on the next send, no redeploy.
+    every consumer behaves byte-identically to the legacy path. Read at call
+    time so a Render env-var flip takes effect on the next send, no redeploy.
 
-    SUNSET: retire once ON two clean weeks with no text-vs-HTML mismatch
-    reports — then the truth path becomes the only path and the legacy
-    raw-list text loops (and this flag) are deleted together."""
-    v = (os.environ.get('TRUTH_LIST_TEXT_ENABLED') or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
+    SUNSET: retire once it has run two clean weeks with no text-vs-HTML
+    mismatch reports — then the truth path becomes the only path and the
+    legacy raw-list text loops (and this flag) are deleted together."""
+    return (os.environ.get('TRUTH_LIST_TEXT_ENABLED', '') or '') \
+        .strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _body_truth_surfaces_enabled() -> bool:
+    """BODY_TRUTH_SURFACES — the OPENING SENTENCE half of the same rule the
+    truth list covers for item lines. **KILL SWITCH: unset = ON.** Set to
+    `0/false/no/off` to go back to reading the raw AI summary.
+
+    The item lists were only half the 2026-08-30 incident. The other half is
+    that `parsed_data['summary']` — the writer's opening paragraph, composed
+    BEFORE the render — is read by three surfaces independently, and only one
+    of them is subject to the HTML's own narrative guards:
+
+      * the HTML narrative paragraph, which `_v2_narrative_html` may DROP
+        outright (first-briefing lookback branch, self-contradiction veto,
+        static-body mode, recap takeover) or replace with deterministic copy;
+      * the inbox-preview preheader, which falls back to the raw summary;
+      * the plain-text intro, which uses the raw summary unconditionally.
+
+    So on Felicia's first-ever briefing the HTML rendered NO narrative, while
+    the preheader advertised "Adaleigh's Cocke County Middle FFA meeting is on
+    the calendar for Tuesday, September 8 at 3:30 PM in the Innovation" and
+    the plain text carried the whole paragraph. Gmail showed her a meeting in
+    the preview line and then a letter with three to-dos and no events at all.
+    Allison Grant's entire opening paragraph was likewise in the plain text
+    and absent from the HTML.
+
+    When ON there is one narrative, and it is the one the HTML rendered:
+      1. the preheader quotes the RENDERED narrative text; when the HTML
+         rendered no narrative it leads with the first row the reader will
+         actually see, and only then falls back to the greeting. It never
+         reaches past the render into the raw summary.
+      2. `_generate_text`'s intro is the rendered narrative text, applied
+         LAST so it outranks every legacy intro branch. No narrative in the
+         HTML means no paragraph in the plain text either.
+
+    Both consumers fail open: the snapshot is None whenever this render did
+    not compose a narrative (v1 fallback, week-ahead mail, a subject built
+    with no prior HTML render), and None is byte-identical to the legacy
+    behaviour. Read at call time.
+
+    SUNSET: pure correctness repair, and a repeat one — retire (make both
+    reads unconditional, delete this flag and the raw-summary branches) once
+    it has run two clean weeks with no report of a preview line naming
+    something the letter does not contain."""
+    return (os.environ.get('BODY_TRUTH_SURFACES', '') or '') \
+        .strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 ASSEMBLY_CONTRACT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
@@ -4374,6 +4567,47 @@ class DigestSender:
         base_html = self._generate_html(parsed_data, email_count)
         base_text = self._generate_text(parsed_data, email_count)
         base_subject = self._generate_subject(parsed_data)
+        try:
+            if never_claim_day_clear_enabled():
+                _n_read = int(email_count or 0)
+                _n_rows = int(
+                    getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+                if _n_rows == 0:
+                    print(
+                        f"[never-claim-clear] empty letter emails_read={_n_read} "
+                        f"user={getattr(self, '_cached_user_email', '') or ''} "
+                        f"subject={base_subject!r} — "
+                        f"neutral voice, not a clear claim"
+                    )
+        except Exception:
+            pass
+
+        # SURFACE PARITY LOG. One line per send naming the four numbers that
+        # must agree, plus whether each body-truth snapshot was available.
+        # Both fixes fail OPEN by design, so "the snapshot was None" is the
+        # one state in which the parts can still diverge — and until this line
+        # existed there was no way to know how often prod takes that path.
+        # Output-neutral; never raises into a send.
+        try:
+            # Count what _generate_text actually emitted as items, not every
+            # 2-space line. COMING UP rows, discovered-kid names, and
+            # one-brain meta/description lines are also indented two spaces
+            # and are not items — counting those trained us to ignore a
+            # mismatch that was never real.
+            _sp_items = getattr(self, '_v2_text_item_count', None)
+            _sp_found = re.search(r'DailyNest found (\d+) thing',
+                                  base_text or '')
+            _sp_nar = getattr(self, '_v2_rendered_narrative_text', None)
+            print(f"[surface-parity] user={self.user_id} "
+                  f"html_rows={getattr(self, '_v2_rendered_op_row_count', 0)} "
+                  f"text_items={'n/a' if _sp_items is None else _sp_items} "
+                  f"footer={_sp_found.group(1) if _sp_found else 'n/a'} "
+                  f"truth_snapshot="
+                  f"{'none' if getattr(self, '_v2_truth_items', None) is None else 'ok'} "
+                  f"narrative_snapshot="
+                  f"{'none' if _sp_nar is None else ('empty' if not _sp_nar else 'ok')}")
+        except Exception as _sp_e:
+            print(f"[surface-parity] log skipped (non-fatal): {_sp_e}")
 
         # Advisory coherence review (founder-gated, fail-open, no-op otherwise).
         # Logs '[coherence] WARN ...' and appends a founder-only HTML COMMENT
@@ -5198,6 +5432,12 @@ class DigestSender:
                     parts.append(f"{actions} action{'s' if actions != 1 else ''}")
                 return f"DailyNest | {today} | {', '.join(parts)}"
             else:
+                if never_claim_day_clear_enabled():
+                    try:
+                        from subject_voice import neutral_briefing_subject
+                        return neutral_briefing_subject(self._v2_now_local(), 0)
+                    except Exception:
+                        return f"DailyNest | {today}"
                 return f"DailyNest | {today} | All quiet"
 
     def _thread_unique_subject(self, subject: str, stamp: str = None,
@@ -5224,6 +5464,7 @@ class DigestSender:
         date (the empty-state subjects already end in '· May 9')."""
         if not subject:
             return subject
+        subject = self._neutralize_clear_claim_subject(subject)
         if stamp is None:
             try:
                 stamp = self._v2_now_local().strftime('%b %-d')
@@ -5261,6 +5502,17 @@ class DigestSender:
             child_map[name] = CHILD_COLORS[idx]
         return child_map[name]
 
+    def _discard_v2_surface_ledgers(self) -> None:
+        """The v2 HTML was thrown away. Snapshots that describe that
+        discarded render must not leak into the letter that actually
+        ships (v1 fallback). None / False is the legacy path every
+        consumer already honours."""
+        self._v2_narrative_html_str = None
+        self._v2_rendered_narrative_text = None
+        self._v2_truth_items = None
+        self._v2_rendered_count_available = False
+        self._v2_rendered_op_row_count = 0
+
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         if getattr(self, '_use_v2_layout', False):
             try:
@@ -5273,6 +5525,15 @@ class DigestSender:
                 import traceback
                 print(f"[digest v2] HTML render error, falling back to v1: {e}")
                 traceback.print_exc()
+                # The v2 render is discarded; its ledgers must not describe
+                # the v1 letter. Before this reset, BODY_TRUTH_SURFACES copied
+                # the thrown-away opening paragraph into the plain-text part
+                # while v1 HTML opened with the raw summary — a new
+                # divergence of the class this ship exists to close.
+                try:
+                    self._discard_v2_surface_ledgers()
+                except Exception:
+                    pass
         _now_v1 = self._v2_now_local()  # user-tz anchor (defect 1)
         day = _now_v1.day
         if 4 <= day <= 20 or 24 <= day <= 30:
@@ -5594,11 +5855,14 @@ class DigestSender:
 
         # Empty state
         if not by_child and not coming_up:
-            html += """
+            _empty_copy = "No action items or events found today."
+            if not never_claim_day_clear_enabled():
+                _empty_copy += " Enjoy the quiet."
+            html += f"""
 <tr><td style="padding: 0 16px 24px 16px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #FFFFFF; border-radius: 14px;">
     <tr><td style="padding: 32px; text-align: center;">
-        <div style="font-size: 14px; color: #8E8E93;">No action items or events found today. Enjoy the quiet.</div>
+        <div style="font-size: 14px; color: #8E8E93;">{_empty_copy}</div>
     </td></tr>
     </table>
 </td></tr>
@@ -5619,6 +5883,20 @@ class DigestSender:
         )
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
 
+        if never_claim_day_clear_enabled() and total_items == 0:
+            _found_line = (
+                f'Know a parent who needs this? <a href="{referral_url}" '
+                f'style="color: {CORAL}; text-decoration: underline;">'
+                f'Give them a free month</a>'
+            )
+        else:
+            _found_line = (
+                f"DailyNest found {total_items} "
+                f"thing{'s' if total_items != 1 else ''} for you today. "
+                f'Know a parent who needs this? <a href="{referral_url}" '
+                f'style="color: {CORAL}; text-decoration: underline;">'
+                f'Give them a free month</a>'
+            )
         html += f"""
 <tr><td style="padding: 16px 20px 0 20px;">
     <div style="height: 1px; background-color: #D1D1D6;"></div>
@@ -5629,7 +5907,7 @@ class DigestSender:
 </td></tr>
 
 <tr><td style="padding: 12px 20px 16px 20px;">
-    <div style="font-size: 12px; color: #AEAEB2; line-height: 1.6;">DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this? <a href="{referral_url}" style="color: {CORAL}; text-decoration: underline;">Give them a free month</a></div>
+    <div style="font-size: 12px; color: #AEAEB2; line-height: 1.6;">{_found_line}</div>
 </td></tr>
 
 <tr><td style="padding: 4px 20px 0 20px;">
@@ -5932,6 +6210,7 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        _item_n = 0
         for heading, rows in self._one_brain_chronological_sections(
                 parsed_data):
             label = heading.upper()
@@ -5939,6 +6218,7 @@ class DigestSender:
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
             for kind, item in rows:
+                _item_n += 1
                 title = str(item.get(
                     'title' if kind == 'event' else 'task') or '').strip()
                 lines.append(title)
@@ -5966,6 +6246,7 @@ class DigestSender:
             'Digest Settings: ' + self.base_url + '/settings',
             'Unsubscribe: ' + self.base_url + '/unsubscribe',
         ])
+        self._v2_text_item_count = _item_n
         return '\n'.join(lines)
 
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
@@ -5990,7 +6271,8 @@ class DigestSender:
                 pass
         try:
             if (_quiet_summary_coherence_enabled()
-                    and _digest_is_empty(parsed_data)):
+                    and _digest_is_empty(parsed_data)
+                    and not never_claim_day_clear_enabled()):
                 _text_intro = QUIET_SUMMARY_LINE
         except Exception as _qs_e:
             print(f"[quiet-summary] text-part guard skipped (non-fatal): {_qs_e}")
@@ -6007,6 +6289,11 @@ class DigestSender:
                 _text_intro = ''
         except Exception as _ql_e:
             print(f"[quiet-lede] text-part veto skipped (non-fatal): {_ql_e}")
+        try:
+            if never_claim_day_clear_enabled() and _text_intro:
+                _text_intro = _strip_clear_claim_sentences(_text_intro)
+        except Exception:
+            pass
         # TRUTH-LIST MODE (TRUTH_LIST_TEXT_ENABLED, rec 2 of the U-Haul
         # incident): when ON and the truth snapshot is a LIST (may be empty),
         # the item lines below render from the survivors of the FINAL HTML
@@ -6032,9 +6319,12 @@ class DigestSender:
         if _truth_mode and not _truth_items \
                 and not parsed_data.get('schedule_changes'):
             _text_intro = (QUIET_SUMMARY_LINE
-                           if _quiet_summary_coherence_enabled()
+                           if (_quiet_summary_coherence_enabled()
+                               and not never_claim_day_clear_enabled())
                            else 'No updates today.')
-        elif _truth_mode and (_text_intro or '').startswith(
+        if never_claim_day_clear_enabled() and _text_intro:
+            _text_intro = _strip_clear_claim_sentences(_text_intro)
+        if _truth_mode and (_text_intro or '').startswith(
                 "Today's digest includes:"):
             # The deterministic fallback summary counts RAW parsed lists
             # (claude_parser._generate_simple_summary), which is exactly the
@@ -6063,6 +6353,26 @@ class DigestSender:
             except Exception as _ti_e:
                 print(f"[truth-list] intro rebuild skipped "
                       f"(non-fatal): {_ti_e}")
+        # BODY-TRUTH INTRO (BODY_TRUTH_SURFACES). Applied LAST, after every
+        # legacy intro branch above, because it is not one more opinion about
+        # what the opening sentence should say — it is a copy of what the HTML
+        # actually said. The HTML narrative already passed the render's own
+        # guards (self-contradiction veto, quiet-lede veto, grounding, static
+        # body), so re-deciding it here is what let the two parts diverge:
+        # Allison Grant's whole opening paragraph shipped in the plain text and
+        # nowhere in the HTML, 2026-08-30.
+        #
+        # An EMPTY snapshot means the HTML rendered no paragraph, so the plain
+        # text gets none either. None means this send composed no narrative at
+        # all (v1 fallback, week-ahead mail) and the legacy intro stands.
+        _intro_is_body_truth = False
+        try:
+            _nar_truth = getattr(self, '_v2_rendered_narrative_text', None)
+            if _body_truth_surfaces_enabled() and isinstance(_nar_truth, str):
+                _text_intro = _soften_dashes(_strip_salutation(_nar_truth))
+                _intro_is_body_truth = True
+        except Exception as _bt_e:
+            print(f"[body-truth] text-part intro skipped (non-fatal): {_bt_e}")
         lines = [
             "DAILYNEST",
             today,
@@ -6077,10 +6387,15 @@ class DigestSender:
                 lines.extend([_fb_line, ""])
         except Exception as _fb_e:
             print(f"[first-briefing] text banner skipped (non-fatal): {_fb_e}")
-        lines.extend([
-            _text_intro,
-            "",
-        ])
+        # An intro of '' is a real state on the body-truth path (the HTML
+        # rendered no opening paragraph), so don't emit the blank line its slot
+        # used to occupy. Scoped to that path so the legacy path — where '' can
+        # also arrive via the quiet-lede veto — stays byte-identical.
+        if _text_intro or not _intro_is_body_truth:
+            lines.extend([
+                _text_intro,
+                "",
+            ])
         try:
             for _line in (self._school_calendar_assurance_lines(
                     stamp_if_live=False) or []):
@@ -6251,7 +6566,14 @@ class DigestSender:
             )
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
         lines.append("")
-        lines.append(f"DailyNest found {total_items} thing{'s' if total_items != 1 else ''} for you today. Know a parent who needs this?")
+        if never_claim_day_clear_enabled() and total_items == 0:
+            lines.append("Know a parent who needs this?")
+        else:
+            lines.append(
+                f"DailyNest found {total_items} "
+                f"thing{'s' if total_items != 1 else ''} for you today. "
+                f"Know a parent who needs this?"
+            )
         lines.append(f"Give them a free month: {referral_url}")
         lines.append("")
         lines.append("Forward-proof your family. Add your co-parent: https://dailynest.io/settings/recipients")
@@ -6267,6 +6589,7 @@ class DigestSender:
                 _text_out = _redact_sensitive_ids(_text_out)
         except Exception as _sid_e:
             print(f"[text id-redaction] skipped (non-fatal): {_sid_e}")
+        self._v2_text_item_count = total_items
         return _text_out
 
     # ------------------------------------------------------------------ #
@@ -6616,7 +6939,10 @@ class DigestSender:
             lines.append("")
 
         if not events and not action_items:
-            lines.append("No upcoming events or action items this week. Enjoy the downtime!")
+            if never_claim_day_clear_enabled():
+                lines.append("No upcoming events or action items this week.")
+            else:
+                lines.append("No upcoming events or action items this week. Enjoy the downtime!")
             lines.append("")
 
         referral_url = f"https://dailynest.io/?ref={self.user_id}" if self.user_id else "https://dailynest.io/"
@@ -6728,6 +7054,8 @@ class DigestSender:
             else:
                 _sc, _ac, _tw, _cu = self._v2_bucket_items(parsed_data)
             if not _tw and not _cu and not _ac:
+                if never_claim_day_clear_enabled():
+                    return f"The week ahead, {_first}."
                 return f"The week ahead, {_first}. (A quiet one.)"
             return f"The week ahead, {_first}."
 
@@ -7332,7 +7660,20 @@ class DigestSender:
                 return neutral_briefing_subject(self._v2_now_local(), n)
         except Exception:
             pass
-        return subject
+        return self._neutralize_clear_claim_subject(subject)
+
+    def _neutralize_clear_claim_subject(self, subject):
+        """NEVER_CLAIM_DAY_CLEAR seatbelt. OFF = the incoming subject."""
+        if not never_claim_day_clear_enabled():
+            return subject
+        if not _subject_is_canned_clear_claim(subject):
+            return subject
+        try:
+            from subject_voice import neutral_briefing_subject
+            n = int(getattr(self, '_v2_rendered_op_row_count', 0) or 0)
+            return neutral_briefing_subject(self._v2_now_local(), n)
+        except Exception:
+            return "Your daily briefing"
 
     def _v2_compose_voice(self, parsed_data: Dict):
         """Compute the assistant-voice subject + preheader companion.
@@ -7354,6 +7695,10 @@ class DigestSender:
             # Founder 2026-08-14: "All clear today" headlines are done.
             if subject and 'all clear' in subject.lower():
                 print('[subject-voice] dropped banned all-clear headline')
+                subject = None
+            if (subject and never_claim_day_clear_enabled()
+                    and _subject_is_canned_clear_claim(subject)):
+                print('[subject-voice] dropped banned clear-day headline')
                 subject = None
             if subject:
                 try:
@@ -7686,6 +8031,20 @@ class DigestSender:
                     return neutral_briefing_subject(_now, n)
                 except Exception:
                     pass
+            # Empty-day fallback. Founder 2026-08-30: never claim the day
+            # is clear. A letter with zero rows may be a quiet inbox OR a
+            # failed extraction (Allison Aug 29: 34 emails in, 0 rows,
+            # subject "Your day's clear"). The today-action swap above
+            # cannot fire when there is nothing to date. ON replaces this
+            # whole return; OFF is the historical line. Do not stack another
+            # today-action if on top of it.
+            if never_claim_day_clear_enabled():
+                try:
+                    from subject_voice import neutral_briefing_subject
+                    n = rendered_count if rendered_available else 0
+                    return neutral_briefing_subject(_now, n)
+                except Exception:
+                    return "Your daily briefing"
             return "Your day's clear"
 
         # WHEN prefix from the chosen event's distance.
@@ -8232,7 +8591,34 @@ class DigestSender:
         gets tagged 'Bodie,Lyla' by the routing pass and surfaces
         here as two adjacent pills. Single-value calls behave exactly
         as before — back-compat preserved.
+
+        LAST-MILE NON-ANSWER (UNKNOWN_LABEL_BLANK_ENABLED, 2026-08-31).
+        `_v2_resolve_pill` is the chokepoint that decides the printed label,
+        but it is not the only caller of this method: `_v2_render_flagged_block`
+        and `_v2_render_schedule_changes_block` each build their own
+        `kid = row.get('child') or 'Family'` and hand it straight here, so the
+        resolver's abstention never runs for them. This method then coerced ''
+        and 'unknown' into a 'Family' pill unconditionally, which is the exact
+        thing the founder has asked us to stop printing: "if the model isn't
+        sure about which kid it is leave it BLANK. not family. BLANK."
+        Digest 2.0 rows carry no `source_sender`, so an unsure 2.0 row has no
+        org to fall back on and lands in precisely this bucket.
+        Gated on the SAME flag as the resolver's abstention so the whole rule
+        is one switch and OFF is byte-identical. 'both' is a parser-ASSERTED
+        whole-household claim, not a non-answer, so it keeps its Family pill.
+        Returns '' (no pill), never drops the row — every caller interpolates
+        this string into a row that renders either way.
         """
+        # Read the RAW argument, not the 'Family'-defaulted `name` below: the
+        # question is what the caller knew, and blank vs 'Family' is the whole
+        # distinction. Fail-open — any error keeps today's pill.
+        try:
+            _raw = (kid_name or '').strip()
+            if (not _raw or _raw.lower() == 'unknown') \
+                    and _unknown_label_blank_enabled():
+                return ''
+        except Exception:
+            pass
         name = (kid_name or 'Family').strip()
         if ',' in name:
             parts = [p.strip() for p in name.split(',') if p.strip()]
@@ -8287,6 +8673,13 @@ class DigestSender:
             if len(parts) == 1:
                 name = parts[0]
             else:
+                # Every member was a non-answer ('Unknown,unknown'). Same rule
+                # as the raw check at the top of this method.
+                try:
+                    if _unknown_label_blank_enabled():
+                        return ''
+                except Exception:
+                    pass
                 name = 'Family'
         if name.lower() in ('', 'unknown', 'both'):
             name = 'Family'
@@ -8435,11 +8828,48 @@ class DigestSender:
                         link += (f' &nbsp;<a href="{dismiss_url}" style="color:{_c_link};'
                                  'font-size:11px;text-decoration:underline;'
                                  'letter-spacing:0.3px;">Dismiss</a>')
-                rows.append(
+                _row_html = (
                     '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                     f'Helvetica,Arial,sans-serif;font-size:14px;color:{_c_title};'
                     'line-height:1.5;padding:7px 0;border-bottom:1px solid #E4DCD0;">'
                     f'{_esc(title)}{kid_tag}{link}</div>')
+                rows.append(_row_html)
+                # ONE SOURCE OF TRUTH (2026-08-31). This block renders a row the
+                # parent can see, and until now it recorded NOTHING in the
+                # survivor ledgers every count and every secondary surface
+                # reads. Heather Carraway's letter, 2026-08-30: eleven visible
+                # items, ten recorded, so the subject said "+ 9 more" (ten)
+                # about a letter showing eleven. The count-accuracy contract
+                # was not failing; a producer was rendering outside it. Append
+                # to the two survivor ledgers AND the assembly contract's
+                # emitted-row set, so they stay parallel.
+                #
+                # No manifest marker here on purpose: that would change rendered
+                # bytes for the consented accounts, and the survivor scan strips
+                # markers before comparing anyway.
+                #
+                # These rows carry no date, which is the whole reason they are in
+                # this section, so they cannot become a subject lead
+                # (subject_voice._rel_of returns None for an empty date and the
+                # candidate is dropped) and cannot enter the today-survivor
+                # screens. They only make the COUNTS honest and put the row in
+                # the plain-text part.
+                try:
+                    _u_rows = getattr(self, '_v2_rendered_op_rows', None)
+                    _u_items = getattr(self, '_v2_rendered_op_items', None)
+                    if _u_rows is not None and _u_items is not None:
+                        _u_rows.append(_row_html)
+                        _u_items.append(('event', e))
+                    # Third ledger: the four-set contract's emitted-row
+                    # set. Same producer, same row; leaving it out made
+                    # that contract disagree with the count by exactly
+                    # these undated items.
+                    _led = getattr(self, '_assembly_ledger', None)
+                    if _led is not None:
+                        _led['final_keyed'].append(
+                            (_assembly_item_key('event', e), _row_html))
+                except Exception:
+                    pass
             intro = (
                 '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                 f'Helvetica,Arial,sans-serif;font-size:13px;color:{_c_intro};'
@@ -8717,7 +9147,7 @@ class DigestSender:
         if not self._is_new_variant() or has_items:
             return ''
         n = int(email_count or 0)
-        if _quiet_copy_dedupe_enabled():
+        if _quiet_copy_dedupe_enabled() or never_claim_day_clear_enabled():
             if n <= 0:
                 return ''
             noun = 'email' if n == 1 else 'emails'
@@ -9867,6 +10297,34 @@ class DigestSender:
         except Exception:
             pass
         return out
+
+    def _body_truth_lead_row_text(self) -> str:
+        """BODY_TRUTH_SURFACES: the text of the FIRST operational row this
+        render emitted — the topmost thing the reader sees. Used as the
+        preheader when the HTML rendered no opening paragraph, so the inbox
+        preview still says something useful and everything it says is in the
+        letter.
+
+        Rows are appended in emit order, so index 0 is the top of the body.
+        Skip a row the second reader marked uncertain — `_subject_demoted`'s
+        contract is that it stays in the body but never leads the subject
+        *or* the preview, and every other picker already honours that.
+        The byte-budget ladder can remove rows after this point, but it only
+        ever trims FAR-FUTURE rows out of Looking Ahead, never the lead — and
+        anything it did remove would still be an item from this same letter,
+        not a pre-render leftover. Fail-open to ''."""
+        try:
+            for kind, it in (getattr(self, '_v2_rendered_op_items', None)
+                             or []):
+                if not isinstance(it, dict) or _subject_demoted(it):
+                    continue
+                for key in ('title', 'task', 'item', 'change'):
+                    val = (it.get(key) or '').strip()
+                    if val:
+                        return _soften_dashes(_unescape_entities(val))
+        except Exception:
+            pass
+        return ''
 
     def _v2_rendered_today_actions(self, today_str: str) -> list:
         """HIDE_AUTHORITY_ENABLED helper: the ACTION dicts whose deadline is
@@ -11835,6 +12293,31 @@ class DigestSender:
                         detail=f"would-name:{_en.get('source') or 'enrolled'}")
         except Exception as _en_e:
             print(f"[enrollment-pill] branch skipped (non-fatal): {_en_e}")
+        # Digest 2.0: unsure is no pill, never a Family tag. A school or
+        # camp already in the title is enough "who". Family only when the
+        # words say the whole household. 1.0 is unchanged (flag-off
+        # byte-identical).
+        if self._is_oneshot_render():
+            try:
+                from attribution_rules import is_explicit_family_audience
+                low_raw = (raw or '').strip().lower()
+                if (not raw) or low_raw in ('unknown', 'none', '?'):
+                    self._v2_log_pill_decision(item, None, 'oneshot:unknown')
+                    return (None, title)
+                if low_raw in ('family', 'both'):
+                    extra = ' '.join((
+                        item.get('description') or '',
+                        item.get('source_subject') or '',
+                        item.get('quote') or '',
+                    ))
+                    if not is_explicit_family_audience(
+                            title or item.get('title') or item.get('task') or '',
+                            extra, self._render_children()):
+                        self._v2_log_pill_decision(
+                            item, None, 'oneshot:unsure-family')
+                        return (None, title)
+            except Exception as _oub_e:
+                print(f"[oneshot-blank-pill] skipped (non-fatal): {_oub_e}")
         if not _blank_attribution_enabled():
             return (raw or 'Family', title)
         # FAMILY-AS-CATCH-ALL, render side (founder 2026-07-26: "we made a
@@ -16054,7 +16537,14 @@ class DigestSender:
                      or it.get('change') or '').strip()
             if not title:
                 continue
-            kid = (it.get('child') or it.get('child_name') or 'Family').strip() or 'Family'
+            # Same rule as every other row: a blank stays blank rather than
+            # becoming a confident 'Family'. Legacy expression passed verbatim
+            # so OFF is byte-identical.
+            _kid_raw = it.get('child') or it.get('child_name')
+            kid = self._v2_blank_child_value(
+                _kid_raw,
+                (it.get('child') or it.get('child_name')
+                 or 'Family').strip() or 'Family')
             date_raw = (it.get('date') or it.get('start_time') or it.get('deadline') or '')
             date_lbl = ''
             if date_raw:
@@ -19543,6 +20033,11 @@ class DigestSender:
         '_v2_last_buckets', '_render_horizon_days',
         '_v2_deferred_camp_event_count', '_v2_last_la_row_sink',
         '_v2_final_trim_dates',
+        # The opening paragraph is part of "what this render shipped" too.
+        # The finalize-time presence check would already resolve a stale
+        # inner-render paragraph to '' rather than to the wrong text, but
+        # restoring it keeps the ledgers describing one render.
+        '_v2_narrative_html_str', '_v2_rendered_narrative_text',
     )
 
     def _v2_oneshot_whale_cut_to_30(self, html_out, parsed_data, email_count):
@@ -20742,13 +21237,12 @@ class DigestSender:
                 email = (user.get('email') or '').strip()
                 # Never greet her by the inbox prefix. Empty name, not a
                 # manufactured "Jmorrow" from jmorrow@gmail.com.
+                # Judge the FULL stored name. Re-checking the first token
+                # would call Sarah in "Sarah Smith" / sarah@ a handle.
                 if disp and _first_name_looks_like_email_handle(disp, email):
                     return ''
                 if disp:
-                    first = disp.split()[0]
-                    if _first_name_looks_like_email_handle(first, email):
-                        return ''
-                    return first
+                    return disp.split()[0]
         except Exception:
             pass
         return ''
@@ -21160,6 +21654,8 @@ class DigestSender:
                 # A first briefing with Recently rows is not empty.
                 if self._v2_first_lookback_busy():
                     return None
+                if never_claim_day_clear_enabled():
+                    return (STATIC_DIGEST_HEADLINE_TEXT, "")
                 hero = f"All quiet, {first_name}" if first_name else "All quiet"
                 return (hero,
                         "We're watching the inbox. You'll know the moment "
@@ -21307,6 +21803,8 @@ class DigestSender:
                      if first_name else "Here's what we found")
             return (coral, "")
         if not _today_busy:
+            if never_claim_day_clear_enabled():
+                return (STATIC_DIGEST_HEADLINE_TEXT, "")
             if state == DIGEST_STATE_TODAY_EMPTY_WITH_TOMORROW:
                 coral = f"Today's clear, {first_name}" if first_name else "Today's clear"
                 return (coral, "")
@@ -21700,6 +22198,10 @@ class DigestSender:
         # rules (2026-06-10: "Today is a big one -- ..."). Sanitize at the
         # render chokepoint so no dash variant ever reaches a customer.
         text = _soften_dashes(text)
+        if never_claim_day_clear_enabled():
+            text = _strip_clear_claim_sentences(text)
+            if not text:
+                return ''
         # NEW VARIANT (brief item 4): the narrative paragraph goes Nunito
         # 15px/500 — Fraunces survives only in the hero + footer sign-off.
         if self._is_new_variant():
@@ -22403,7 +22905,13 @@ class DigestSender:
             except Exception as _sch_e:
                 print(f"[v2 SC] hygiene skipped (non-fatal): {_sch_e}")
             date_label = self._v2_format_date(date_iso) if date_iso else ''
-            kid = sc.get('child') or 'Family'
+            # Same rule as every other row: a blank stays blank rather than
+            # becoming a confident 'Family'. Legacy expression passed verbatim
+            # so OFF is byte-identical. `_who` below reads the same value and
+            # already treats '' as 'your family' in prose, so the co-parent
+            # sentence is unaffected either way.
+            kid = self._v2_blank_child_value(
+                sc.get('child'), sc.get('child') or 'Family')
             # SCHEDULE_CHANGE_TRUNCATION_GUARD (default OFF, read at call
             # time, fail-open). `change` is LLM-written prose with no
             # completion check anywhere upstream — unlike the narrative
@@ -23120,7 +23628,7 @@ class DigestSender:
                 self._v2_strip_trailing_date(raw_task))
             return f"DailyNest: {truncate_at_word(task, 90)}"
 
-        return "DailyNest: Quiet day."
+        return self._neutralize_clear_claim_subject("DailyNest: Quiet day.")
 
     def _v2_school_short(self, sender_display: str) -> str:
         """Short school label from a sender's display name:
@@ -24249,15 +24757,31 @@ class DigestSender:
         pill = ''
         if child and child.lower() not in ('unknown', 'none', '?'):
             # Presentation only. The validated writer value is rendered as-is;
-            # the color helper never chooses a child.
-            names = [name.strip() for name in child.split(',') if name.strip()]
-            chips = []
-            for name in names:
-                colors = self._v2_kid_pill_colors(name)
-                chips.append(
-                    f'<span class="dn-kid" style="background:{colors["bg"]};'
-                    f'color:{colors["fg"]};">{_esc(name)}</span>')
-            pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
+            # the color helper never chooses a child. Catch-all Family is
+            # not a kid — skip the pill unless the words say the whole
+            # household.
+            show = True
+            if child.lower() in ('family', 'both'):
+                try:
+                    from attribution_rules import is_explicit_family_audience
+                    extra = ' '.join((
+                        description or '',
+                        item.get('source_subject') or '',
+                        item.get('quote') or '',
+                    ))
+                    show = is_explicit_family_audience(
+                        title, extra, self._render_children())
+                except Exception:
+                    show = False
+            if show:
+                names = [name.strip() for name in child.split(',') if name.strip()]
+                chips = []
+                for name in names:
+                    colors = self._v2_kid_pill_colors(name)
+                    chips.append(
+                        f'<span class="dn-kid" style="background:{colors["bg"]};'
+                        f'color:{colors["fg"]};">{_esc(name)}</span>')
+                pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
         if date_value:
@@ -24361,6 +24885,11 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
         self._v2_truth_items = None
+        # This letter has no opening paragraph by design; its text twin does
+        # not print one either. Reset so a prior render's paragraph cannot
+        # leak into either surface.
+        self._v2_narrative_html_str = None
+        self._v2_rendered_narrative_text = None
         self._manifest_rows = []
         try:
             import uuid as _manifest_uuid
@@ -24395,14 +24924,23 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
-        summary = _strip_salutation(
-            str(parsed_data.get('summary') or '').strip())
         try:
             today = self._v2_now_local()
         except Exception:
             today = datetime.now()
         date_label = today.strftime('%A · %B %-d').upper()
-        preheader = summary[:120] or 'Your DailyNest briefing'
+        # BODY_TRUTH_SURFACES: this letter has no opening paragraph — it is
+        # pure chronology — so the preview line leads with the first row it
+        # actually contains. It used to lead with parsed_data['summary'], a
+        # paragraph that appears nowhere in this render, which is the same
+        # defect the daily preheader had.
+        preheader = 'Your DailyNest briefing'
+        if _body_truth_surfaces_enabled():
+            preheader = self._body_truth_lead_row_text()[:120] or preheader
+        else:
+            preheader = _strip_salutation(
+                str(parsed_data.get('summary') or '').strip())[:120] \
+                or preheader
         self._v2_rendered_op_row_count = len(
             self._v2_rendered_op_rows)
         self._v2_rendered_count_available = True
@@ -24558,6 +25096,14 @@ class DigestSender:
         # consistent. None = unavailable = every consumer falls back to
         # legacy behavior.
         self._v2_truth_items = None
+        # NARRATIVE SNAPSHOT (BODY_TRUTH_SURFACES). The exact narrative HTML
+        # this render composed, and its plain text. Reset to None every render
+        # so a prior render's paragraph never leaks into this render's text
+        # part or preheader; set at the compose site below and re-checked
+        # against the FINAL html at the finalize point. None = this render
+        # composed no narrative at all = both consumers fall back to legacy.
+        self._v2_narrative_html_str = None
+        self._v2_rendered_narrative_text = None
         # SUBJECT_VOICE cache — computed at the preheader step below (survivor
         # set known), consumed by _generate_subject_v2. Reset each render so a
         # compact/hard-fit re-render recomputes and stale values never leak.
@@ -25877,7 +26423,7 @@ class DigestSender:
         self._v2_digest_is_quiet = not sections
         if sections:
             sections_html = ''.join(sections)
-        elif _quiet_copy_dedupe_enabled():
+        elif _quiet_copy_dedupe_enabled() or never_claim_day_clear_enabled():
             sections_html = ''
         else:
             sections_html = (
@@ -25992,6 +26538,22 @@ class DigestSender:
                     f'<em style="font-style:italic;font-weight:400;color:#4A7AE5;">'
                     f'ahead, {_esc(_first)}.</em></h1>'
                 )
+
+        # NARRATIVE SNAPSHOT (BODY_TRUTH_SURFACES). One record, after BOTH
+        # branches above have settled, of the opening paragraph this render
+        # composed. The recap branch blanks narrative_html deliberately (the
+        # teacher's-voice recap IS the warmth), so a recap send records '' —
+        # which is the honest answer for the preheader and the plain-text
+        # intro, since neither the recap block nor the HTML anywhere carries
+        # parsed_data['summary'] on that path.
+        #
+        # The empty string and None mean different things and both matter:
+        # '' is "this render rendered no narrative, so no other surface may
+        # quote one", while None is "no narrative was composed here at all"
+        # (v1 fallback / week-ahead mail / a subject built with no prior
+        # render) and leaves every consumer on its legacy path.
+        self._v2_narrative_html_str = narrative_html or ''
+        self._v2_rendered_narrative_text = _surface_text(narrative_html)
 
         # FOUR-SET CONTRACT: capture the HERO headline surface. The hero string
         # is composed inline here (an f-string, unlike narrative/preheader which
@@ -26201,6 +26763,31 @@ class DigestSender:
         elif _ph_today_events:
             preheader = preheader_clean(
                 (_ph_today_events[0].get('title') or ''), 120)
+        elif (_body_truth_surfaces_enabled()
+                and isinstance(narrative_html, str)):
+            # BODY-TRUTH PREHEADER. The three branches above are already
+            # body-true (a schedule change always renders; the today lists are
+            # survivor-filtered). This one used to be the hole: it reached PAST
+            # the render into parsed_data['summary'], the pre-render writer
+            # paragraph, and so previewed a paragraph the HTML had dropped.
+            # Felicia's first-ever briefing, 2026-08-30: Gmail showed
+            # "Adaleigh's Cocke County Middle FFA meeting ... Tuesday,
+            # September 8 at 3:30 PM" over a letter with three to-dos and no
+            # events section at all.
+            #
+            # Now it quotes the paragraph THIS render composed, and when that
+            # paragraph is empty it leads with the first row the reader will
+            # actually see — strictly better than the greeting, and true by
+            # construction. `narrative_html` is this function's own local, so
+            # there is no snapshot to go stale; the isinstance check only skips
+            # the branch on a path where no narrative was composed at all.
+            _ph_nar = _strip_salutation(_surface_text(narrative_html))
+            preheader = preheader_clean(_ph_nar, 120) if _ph_nar else ''
+            if not preheader:
+                preheader = preheader_clean(
+                    self._body_truth_lead_row_text(), 120)
+            if not preheader:
+                preheader = self._v2_greeting()
         elif parsed_data.get('summary'):
             # The AI summary is written with a salutation the HTML narrative
             # already strips. The preheader is the Gmail preview line, so an
@@ -26212,7 +26799,8 @@ class DigestSender:
             _ph_summary = _strip_salutation(parsed_data.get('summary') or '')
             try:
                 if (_quiet_summary_coherence_enabled()
-                        and _digest_is_empty(parsed_data)):
+                        and _digest_is_empty(parsed_data)
+                        and not never_claim_day_clear_enabled()):
                     _ph_summary = QUIET_SUMMARY_LINE
             except Exception as _qs_e:
                 print(f"[quiet-summary] preheader guard skipped "
@@ -26235,6 +26823,11 @@ class DigestSender:
                           if coming_up else '')))
             except Exception as _ql_e:
                 print(f"[quiet-lede] preheader veto skipped (non-fatal): {_ql_e}")
+            try:
+                if never_claim_day_clear_enabled() and _ph_summary:
+                    _ph_summary = _strip_clear_claim_sentences(_ph_summary)
+            except Exception:
+                pass
             # Courtney 2026-08-25: summary said "this morning" while Today
             # was empty. If the body already rendered and has no today row,
             # do not preview a today claim from the leftover summary.
@@ -26654,6 +27247,31 @@ class DigestSender:
         except Exception as _ts_e:
             self._v2_truth_items = None
             print(f"[truth-list] snapshot skipped (non-fatal): {_ts_e}")
+        # NARRATIVE SNAPSHOT, survivor check (BODY_TRUTH_SURFACES). Same
+        # discipline as the row ledger above: the paragraph counts as rendered
+        # only if its exact HTML is still present in the FINAL html_out. This
+        # is what makes the snapshot safe across the compact / hard-fit /
+        # adaptive re-renders — a recursive _generate_html_v2 overwrites the
+        # attribute with the INNER render's paragraph, and on the
+        # keep-the-original branch html_out is the OUTER render's. The two
+        # narratives are the same string in every case measured (the compact
+        # gates change row bytes, not the opening paragraph), so the check
+        # passes; where they ever differ it resolves to '' and the secondary
+        # surfaces lead from a rendered ROW instead. Degrading to less is the
+        # only safe direction here, which is why this is a presence test
+        # rather than a save/restore.
+        try:
+            _nar_html = getattr(self, '_v2_narrative_html_str', None)
+            if _nar_html is None:
+                self._v2_rendered_narrative_text = None
+            elif _nar_html and _nar_html in (html_out or ''):
+                self._v2_rendered_narrative_text = _surface_text(_nar_html)
+            else:
+                self._v2_rendered_narrative_text = ''
+        except Exception as _ns_e:
+            self._v2_rendered_narrative_text = None
+            print(f"[body-truth] narrative snapshot skipped "
+                  f"(non-fatal): {_ns_e}")
         # House-rule dash chokepoint (2026-06-12): no em-dash may reach
         # customer-visible copy from ANY block. Text nodes only — tags,
         # hrefs and signed links are untouched. Runs LAST so the byte-budget

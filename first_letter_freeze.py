@@ -7,9 +7,12 @@ and send THAT ONE." The checkers are probabilistic; what a person
 reviewed must be byte-for-byte what sends. Today the letter is rendered
 AT send time, so nothing a person saw beforehand is the thing that ships.
 
-WHAT IT DOES, scoped to each family's first FIRST_LETTER_FREEZE_COUNT
-(default 2) letters — the letters that decide whether a family stays,
-and a volume a person can actually review:
+SCOPE (founder 2026-08-31): a family's first FIRST_LETTER_FREEZE_COUNT
+letters only (default 2). Not every customer. Widening this to the
+fleet is a separate yes — do not grow eligible() / _candidates() past
+the first-letters window.
+
+WHAT IT DOES:
 
 1. BUILD EARLY. A watchdog-sweep rider (freeze_tick) finds families in
    their first-letters window whose send time is FREEZE_LEAD_HOURS
@@ -18,16 +21,20 @@ and a volume a person can actually review:
    deep read, nothing forked.
 2. PARK, DON'T SEND. digest_sender parks the final rendered bytes in
    held_digests (reasons='first_letter_freeze|{meta}') instead of
-   sending, and emails the founder a review note with the signed
-   one-click send link (no ADMIN_KEY in mail — the 2026-08-14 rule).
+   sending. Review is the app log (`[freeze-review]`), not an email to
+   the founder.
 3. HAND-FIX. /admin/freeze lists open frozen letters; view shows the
    exact HTML; edit replaces it. What is stored is what sends.
 4. SEND THE FROZEN BYTES. The existing 1-minute releaser sends the row
-   at release_at (their slot minus a small margin) via
+   at release_at (their slot plus a small margin) via
    _send_held_digest_snapshot — the same exact-snapshot path manual
    review holds have always used — and writes the same history row.
-5. THE SLOT DOES NOT REBUILD. run_digest_for_household skips the build
-   when an open frozen letter is waiting; the releaser owns the send.
+5. THE SLOT DOES NOT REBUILD. abandon_rebuild sits on
+   run_digest_for_user (before the 2.0 live branch) AND
+   run_digest_for_household. Sunday 2026-08-30 Felicia and Rachel's
+   7am jobs went through run_digest_for_user (watchdog retry / 2.0
+   live path) and never hit the household skip, so 7am rebuilt and
+   mailed a different letter than the parked one.
 
 WASTED MAY-1 LOOKBACK (the 2026-08-26..30 Anthropic outage): a new
 family's one-per-life May 1 deep look ran while the classifier was dead,
@@ -48,12 +55,11 @@ FAILURE DIRECTIONS, chosen deliberately:
   marked superseded, never double-sent.
 
 Read at call time; rollback = unset. OFF = byte-identical everywhere
-(tick returns idle, sender never parks, household skip never fires).
-SUNSET: this is the interim "person in the loop" until the founder
-trusts the checker line again — retire it when she says the first-two
-review is no longer worth her mornings, or fold it into a real
-build-early architecture (convergence plan B7) when render moves off
-the send path for everyone.
+(tick returns idle, sender never parks, skip never fires).
+SUNSET: first two until the letter ledger is the live memory notebook.
+Do not make this every family's every morning without a new founder
+yes. Retire the flag when the ledger (or B7) is the only write-early
+path, or keep as the first-two kill switch.
 """
 
 from __future__ import annotations
@@ -437,10 +443,10 @@ def maybe_mark_sender(sender, db, user, job_id):
 
 
 def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
-    """True when the scheduled/catch-up path should NOT rebuild because
-    a frozen letter is already parked for this user — the releaser owns
-    the send. Never skips the freeze build itself, and never skips when
-    the flag is off. Fail-open to False (build as today)."""
+    """True when this run should NOT rebuild because a frozen letter is
+    already parked for this user — the releaser owns the send. Never
+    skips the freeze build itself, and never skips when the flag is
+    off. Fail-open to False (build as today)."""
     try:
         if not freeze_enabled():
             return False
@@ -454,6 +460,36 @@ def skip_for_open_freeze(db, user_id, job_id=None) -> bool:
         return open_freeze_hold(db, user_id) is not None
     except Exception as e:  # noqa: BLE001
         print(f"[freeze] open-hold check failed open: {e}")
+        return False
+
+
+def abandon_rebuild(db, user_id, job_id=None, where=''):
+    """If a frozen letter is parked, mark this job skipped and return
+    True so the caller returns without building. Fail-open to False
+    (build as today) on any error.
+
+    This is the one skip seam. Both run_digest_for_household and
+    run_digest_for_user must call it — and the user-path call must sit
+    BEFORE the 2.0 live branch, because that branch never returns to
+    the household skip.
+    """
+    try:
+        if not skip_for_open_freeze(db, user_id, job_id):
+            return False
+        if not job_id:
+            job_id = db.create_digest_job(user_id, trigger_source='direct')
+        loc = where or f'user {user_id}'
+        print(f"[freeze] skipping {loc} digest build (job {job_id}) "
+              f"— a frozen letter is parked and releases at their slot")
+        try:
+            db.complete_digest_job(
+                job_id, status='skipped',
+                error='skipped: frozen first letter awaiting release')
+        except Exception as mark_err:  # noqa: BLE001
+            print(f"[freeze] job mark failed (non-fatal): {mark_err}")
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[freeze] skip check failed open (building): {e}")
         return False
 
 
