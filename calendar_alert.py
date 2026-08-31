@@ -440,13 +440,18 @@ def _ics_attachment_prose(body, email=None):
 
 
 def _finish_ics_event(ev, today, email_day, today_s):
+    """Keep a future first When:. RRULE next-weekday is only for a
+    missing or already-past occurrence (Patricia soccer June 15 →
+    next Tuesday). A weekly series that has not started yet stays on
+    its real first day."""
     iso, clock, note = parse_when(
         ev.get('when_line') or '', today, email_day=email_day)
     r_iso, r_clock, r_note = _parse_rrule(ev.get('rrule') or '', today)
-    if r_iso:
+    if r_iso and (not iso or iso < today_s):
         iso = r_iso
         clock = r_clock or clock
-        note = r_note or note
+    if r_note:
+        note = r_note
     elif iso and iso < today_s:
         iso = None
     rrule = ev.get('rrule') or ''

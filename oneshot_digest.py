@@ -919,6 +919,22 @@ def _calendar_writer_rule():
         return ''
 
 
+def _stamp_calendar_facts(emails, today_iso):
+    """Stamp next-Tuesday facts onto the list the writer AND checker read.
+
+    build_oneshot_prompt used to stamp a local copy. run_check still
+    got the original bodies, so next Tuesday was not in source_excerpt
+    and a second reader could hide or undate a real calendar row.
+    annotate_emails is idempotent via `_calendar_facts`.
+    """
+    try:
+        import calendar_alert as _cal_ann
+        return _cal_ann.annotate_emails(emails, today_iso)
+    except Exception as e:
+        print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
+        return list(emails or [])
+
+
 def _extra_prompt_rules(email):
     """Founder-flagged prompt addenda. Kid-calendar facts are on rule 2."""
     bits = []
@@ -1018,12 +1034,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
 
-    emails = list(emails or [])
-    try:
-        import calendar_alert as _cal_ann
-        emails = _cal_ann.annotate_emails(emails, today_iso)
-    except Exception as e:
-        print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
+    emails = _stamp_calendar_facts(list(emails or []), today_iso)
 
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
@@ -2627,6 +2638,10 @@ def _lean_emails(emails):
     lean = []
     for em in (emails or [])[:LEAN_EMAIL_CAP]:
         em = dict(em)
+        # Lean may drop the stamped facts block and keep only the
+        # invite file. Clear the flag so the prompt re-stamps from
+        # ics_prose (or the leftover body).
+        em.pop('_calendar_facts', None)
         body = em.get('body') or ''
         if len(body) > LEAN_BODY_CHARS:
             # Same budget as before (the retry has to be smaller or it
@@ -2664,6 +2679,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
             (user or {}).get('email'))
     source = _writer_source_emails(
         emails or [], (user or {}).get('email') or '', one_brain)
+    source = _stamp_calendar_facts(source, today_iso)
     prompt = build_oneshot_prompt(
         user, children, source, today_iso, remember_block=remember,
         one_brain_override=one_brain)
@@ -2701,6 +2717,29 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if used_lean:
         parsed['_lean_fallback'] = True
     return parsed, resp, data, used_lean
+
+
+def _window_email_from_details(mid, details):
+    """Rebuild one gathered email. Live Gmail always sets `ics_prose`
+    (empty = no invite file). Copy that key so calendar facts do not
+    scan HTML notes for the attachment marker. Do not invent the key
+    on a mock that only has body + marker."""
+    if not details:
+        return None
+    sender = (details.get('sender') or '').lower()
+    if 'dailynest' in sender:
+        return None
+    row = {
+        'gmail_id': mid,
+        'sender': details.get('sender', ''),
+        'subject': details.get('subject', ''),
+        'date': details.get('date', ''),
+        'body': details.get('body', ''),
+        'raw_html': details.get('raw_html', ''),
+    }
+    if 'ics_prose' in details or 'has_ics' in details:
+        row['ics_prose'] = details.get('ics_prose') or ''
+    return row
 
 
 def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
@@ -2741,20 +2780,7 @@ def _fetch_window_emails(user_id, days, cap=MAX_EMAILS, extra_query='',
         query += ' ' + extra_query.strip()
 
     def _email_from_id(mid):
-        details = gmail._get_email_details(mid)
-        if not details:
-            return None
-        sender = (details.get('sender') or '').lower()
-        if 'dailynest' in sender:
-            return None
-        return {
-            'gmail_id': mid,
-            'sender': details.get('sender', ''),
-            'subject': details.get('subject', ''),
-            'date': details.get('date', ''),
-            'body': details.get('body', ''),
-            'raw_html': details.get('raw_html', ''),
-        }
+        return _window_email_from_details(mid, gmail._get_email_details(mid))
 
     # The one-brain path must fill its cap with primary evidence, not let a
     # run of machine summaries consume all 120 slots before they are removed.
@@ -2838,6 +2864,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             emails, user.get('email') or '', one_brain)
         if len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
+        today_iso = datetime.now().strftime('%Y-%m-%d')
+        emails = _stamp_calendar_facts(emails, today_iso)
 
         if not emails:
             parsed = {
@@ -2845,7 +2873,6 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                 'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
                 '_email_count': 0, '_model': model or _config_model(),
             }
-            today_iso = datetime.now().strftime('%Y-%m-%d')
             parsed = recover_published_school_days(
                 parsed, children, today_iso)
             if one_brain:
@@ -2853,7 +2880,6 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                     parsed, children, today_iso=today_iso)
             return parsed
 
-        today_iso = datetime.now().strftime('%Y-%m-%d')
         prompt = build_oneshot_prompt(user, children, emails, today_iso,
                                       variant_override=variant_override)
         model = _oneshot_model(model)
@@ -8240,6 +8266,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         elif may1_first:
             gathered_via_may1 = True
         emails = _writer_source_emails(emails, user_email, one_brain)
+        emails = _stamp_calendar_facts(emails, today_iso)
         if not gathered_via_may1 and len(emails) > MAX_EMAILS:
             emails = emails[:MAX_EMAILS]
 
@@ -9915,6 +9942,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
             (user or {}).get('email'))
     emails = _writer_source_emails(
         emails, (user or {}).get('email') or '', one_brain)
+    emails = _stamp_calendar_facts(emails, today_iso)
     if not emails:
         return None
     chunks = []
@@ -10113,6 +10141,7 @@ def maybe_school_item_lookback(
     def _fold(current, extra, until):
         writer_extra = _writer_source_emails(
             extra, (user or {}).get('email') or '', bool(one_brain))
+        writer_extra = _stamp_calendar_facts(writer_extra, today_iso)
         if not writer_extra or client is None or user is None:
             return current, writer_extra
         extra_parsed = _brief_gathered(
@@ -10172,6 +10201,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         today_iso = as_of or datetime.now().strftime('%Y-%m-%d')
         gathered = gather_may1_emails(user_id, as_of=today_iso, emails=emails)
         gathered = _augment_gathered_emails(gathered, children=children)
+        gathered = _stamp_calendar_facts(gathered, today_iso)
         model = _oneshot_model(model)
 
         if not gathered:
@@ -10227,7 +10257,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model, user_id=user_id,
                 caller='oneshot_digest.deep_check',
-                force_rubric=True)
+                force_rubric=True, emails=gathered)
             extra = run_lookback_double_check(
                 parsed, children, today_iso, deep_check_client,
                 deep_check_model,
@@ -10238,7 +10268,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         elif check and chunks and model_check_enabled() and not want_claude:
             hide_flags = run_check(
                 parsed, children, today_iso, client, model, user_id=user_id,
-                caller='oneshot_digest.deep_check')
+                caller='oneshot_digest.deep_check', emails=gathered)
             extra = run_lookback_double_check(
                 parsed, children, today_iso, client, model,
                 user_id=user_id, user_email=user_email)
