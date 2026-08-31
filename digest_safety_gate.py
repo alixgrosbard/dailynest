@@ -1839,7 +1839,8 @@ _LETTER_CHROME_RE = re.compile(
 # claim, so the blank-letter guard must recognize it explicitly instead of
 # relying on an arbitrary prose-length threshold.
 _QUIET_EMAIL_RECEIPT_RE = re.compile(
-    r'\bwe read\s+[1-9]\d*\s+(?:school\s+)?emails?\s+since yesterday\b',
+    r'\bwe read\s+[1-9]\d*\s+(?:school\s+)?emails?'
+    r'(?:\s+since yesterday)?\b',
     re.IGNORECASE)
 
 # Below this many characters of non-chrome prose, a letter with no rows
