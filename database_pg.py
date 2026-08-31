@@ -3078,19 +3078,16 @@ class PostgresDatabase:
            needed (that was only required for SQLite's one-`?`-per-value
            style).
 
-        2. A NEW relative-date shape not in the original §2.4 catalog:
-           `datetime(?, '+N minutes')` where the base is a bound PARAMETER
-           (a job's own `created_at`) rather than the literal 'now'. No
-           UTC-anchoring is needed here — NOW() AT TIME ZONE 'UTC' anchors
-           literal "current time" queries, but this is arithmetic on an
-           already-stored timestamp value, so it translates directly to
-           `%s::timestamp + INTERVAL 'N minutes'`, reusing the same
-           parameter. Verified in tests/test_database_dual.py against the
-           watchdog's step-1 success-check window.
+        2. The step-1 success-check used to need a NEW relative-date shape
+           (`%s::timestamp + INTERVAL 'N minutes'` over a bound parameter,
+           a job's own `created_at`). That upper bound was REMOVED from
+           both backends on 2026-08-31 — a fixed window shorter than a
+           letter takes made an already-sent job look unsent and mailed the
+           family a second copy — so the check is now a plain
+           `sent_at >= created_at` and the shape is gone from both.
         """
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding')
         slow_age_minutes = 90
-        success_check_window_min = 15
 
         retries_to_spawn = []
 
@@ -3134,23 +3131,24 @@ class PostgresDatabase:
                     """SELECT id, sent_at FROM digest_history
                        WHERE user_id = %s
                          AND sent_at >= %s
-                         AND sent_at <= %s::timestamp + INTERVAL '{} minutes'
-                       ORDER BY sent_at ASC LIMIT 1""".format(success_check_window_min),
-                    (user_id, created_at, created_at),
+                       ORDER BY sent_at ASC LIMIT 1""",
+                    (user_id, created_at),
                 )
                 history_row = cursor.fetchone()
                 if history_row:
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'success', error = %s, completed_at = %s WHERE id = %s",
+                        "UPDATE digest_jobs SET status = 'success', error = %s, "
+                        "completed_at = %s WHERE id = %s AND status = 'running'",
                         (
                             f'Auto-resolved: digest_history row {history_row[0]} confirms send at {history_row[1]}',
                             datetime.now(),
                             job_id,
                         ),
                     )
-                    print(
-                        f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
-                    )
+                    if cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
+                        )
                     continue
 
                 # Step 2: respawn. Same predicate the SQLite backend
@@ -3165,14 +3163,24 @@ class PostgresDatabase:
                 except Exception:                 # noqa: BLE001 — fail-safe
                     _retry_again = (retry_count == 0)
                 if _retry_again:
+                    # ATOMIC CLAIM — see the SQLite twin's docstring. Only
+                    # the sweep that flips this row out of 'running' spawns
+                    # the retry; concurrent sweeps see 0 rows and stop.
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                        "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                        "completed_at = %s WHERE id = %s AND status = 'running'",
                         (
                             f'Killed during deploy after {threshold} minutes; auto-retry spawned',
                             datetime.now(),
                             job_id,
                         ),
                     )
+                    if not cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} already claimed by another "
+                            f"sweep — no retry spawned (user={email or user_id})"
+                        )
+                        continue
                     retries_to_spawn.append({
                         'user_id': user_id,
                         'trigger_source': trigger_source,
@@ -3189,19 +3197,24 @@ class PostgresDatabase:
                 # muted by ONESHOT_FAILCLOSED_ALERTS; the family-level
                 # "got no briefing today" mail lives in
                 # digest_recovery._alert_exhausted and is not muted.
-                print(
-                    f"[Watchdog] Job {job_id} giving up after "
-                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
-                    f"(user={email or user_id}, trigger={trigger_source}) — "
-                    f"this family has no letter unless recovery sends one"
-                )
+                # Same atomic claim as step 2 — otherwise every concurrent
+                # sweep sends the founder its own copy of this alert.
                 cursor.execute(
-                    "UPDATE digest_jobs SET status = 'failed', error = %s, completed_at = %s WHERE id = %s",
+                    "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                    "completed_at = %s WHERE id = %s AND status = 'running'",
                     (
                         f'Timed out after retry (exceeded {threshold} minutes twice)',
                         datetime.now(),
                         job_id,
                     ),
+                )
+                if not cursor.rowcount:
+                    continue
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
                 )
                 if _send_admin_alert is not None:
                     try:

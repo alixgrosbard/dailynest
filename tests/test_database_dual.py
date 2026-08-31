@@ -1338,7 +1338,7 @@ def test_get_latest_digest_job_does_not_expire_at_12_min(db):
     latest = db.get_latest_digest_job(user_id)
     assert latest['id'] == job_id
     assert latest['status'] == 'running'
-    assert STALE_DIGEST_JOB_MINUTES == 25
+    assert STALE_DIGEST_JOB_MINUTES == 40
 
 
 def test_get_latest_digest_job_expires_past_default_cutoff(db):
@@ -1348,7 +1348,7 @@ def test_get_latest_digest_job_expires_past_default_cutoff(db):
     user_id = _make_user(db)
     job_id = db.create_digest_job(user_id, trigger_source="scheduled")
     _set_digest_job_created_at(
-        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=30))
+        db, job_id, datetime.now(timezone.utc) - timedelta(minutes=50))
 
     latest = db.get_latest_digest_job(user_id)
     assert latest['id'] == job_id
@@ -1357,14 +1357,14 @@ def test_get_latest_digest_job_expires_past_default_cutoff(db):
 
 def test_expire_stale_digest_jobs_default_is_shared_constant(db):
     """SQLite and Postgres must share STALE_DIGEST_JOB_MINUTES as the
-    default. A 10-vs-25 split is the collision the 25-minute wait exists
-    to stop."""
+    default. A split between the two backends is the collision this wait
+    exists to stop."""
     import inspect
     from database import STALE_DIGEST_JOB_MINUTES
     default = inspect.signature(
         type(db).expire_stale_digest_jobs
     ).parameters['max_age_minutes'].default
-    assert default == STALE_DIGEST_JOB_MINUTES == 25
+    assert default == STALE_DIGEST_JOB_MINUTES == 40
 
 
 def test_count_paused_digest_jobs_today(db):
