@@ -7487,17 +7487,45 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
 
 def apply_unsure_family_blank(parsed, children):
     """Last-stop kid tag for Digest 2.0: unique grade, unique clue, else
-    blank. Never Family as I-don't-know. Fail-open."""
+    blank. Never Family as I-don't-know. Fail-open.
+
+    A name the row's own words already prove (title, detail, or the
+    source subject) is left alone. Guessed sibling / catch-all Family
+    still go blank.
+    """
     parsed = parsed or {}
     try:
         _relabel_unique_grade_child(parsed, children)
     except Exception as e:
         print('[oneshot] unique-grade relabel skipped (non-fatal): %s' % e)
     try:
-        from clue_attribution import apply_to_parsed as _clue
-        n = _clue(parsed, children)
-        if n:
-            print('[oneshot] clue attribution changed %s row(s)' % n)
+        from attribution_rules import (
+            attribution_ok_for_child, _registered_first_names,
+        )
+        from clue_attribution import apply_to_item as _clue_item
+        first_names = _registered_first_names(children)
+        changed = 0
+        for key in ('events', 'action_items', 'schedule_changes',
+                    'items_to_bring', 'coming_up'):
+            for it in parsed.get(key) or []:
+                if not isinstance(it, dict):
+                    continue
+                kid = (it.get('child') or it.get('child_name') or '').strip()
+                if kid and kid.lower() not in (
+                        'unknown', 'family', 'both', 'none', '?'):
+                    title = (it.get('title') or it.get('task')
+                             or it.get('change') or it.get('item') or '')
+                    blob = '%s %s' % (
+                        it.get('description') or '',
+                        it.get('source_subject') or '')
+                    if attribution_ok_for_child(
+                            kid, blob, title, it.get('description') or '',
+                            children):
+                        continue
+                if _clue_item(it, children, first_names=first_names):
+                    changed += 1
+        if changed:
+            print('[oneshot] clue attribution changed %s row(s)' % changed)
     except Exception as e:
         print('[oneshot] clue attribution skipped (non-fatal): %s' % e)
     try:

@@ -95,6 +95,37 @@ def test_explicit_family_helper():
     assert ar.is_explicit_family_audience('both kids skate night', '', KIDS)
     assert not ar.is_explicit_family_audience('ECFS Picture Day', '', KIDS)
     assert not ar.is_explicit_family_audience('Dear Families', '', KIDS)
+    assert not ar.is_explicit_family_audience(
+        'Families are reminded to wear uniforms', '', KIDS)
+
+
+def test_families_are_reminded_family_becomes_unknown():
+    parsed = {'events': [{
+        'title': 'Picture Day',
+        'description': 'Families are reminded to wear uniforms.',
+        'child': 'Family',
+    }]}
+    assert ar.blank_unsure_family(parsed, KIDS) == 1
+    assert parsed['events'][0]['child'] == 'Unknown'
+
+
+def test_kid_named_in_the_detail_line_stays():
+    parsed = {'events': [{
+        'title': 'Fall baseball season begins',
+        'description': 'Jack is on the roster.',
+        'child': 'Jack',
+    }]}
+    out = oneshot_digest.apply_unsure_family_blank(parsed, KIDS)
+    assert out['events'][0]['child'] == 'Jack'
+
+
+def test_family_proof_in_the_quote_counts():
+    assert ar.attribution_ok_for_child(
+        'Family', 'Join us for family night Friday',
+        'ECFS event', '', KIDS)
+    assert not ar.attribution_ok_for_child(
+        'Family', 'Families are reminded to wear uniforms',
+        'Picture Day', '', KIDS)
 
 
 def test_attribution_ok_for_child_needs_proof():

@@ -1416,3 +1416,70 @@ def test_repair_child_from_unique_grade_is_allowed():
     state, log = e.apply_ops(state, ops, [], DAY, children=KIDS)
     assert log[0]['verdict'] == 'applied'
     assert e.open_entries(state)[0]['child'] == 'Lucie'
+
+
+def test_add_family_from_families_are_reminded_blanks_the_kid():
+    state = seeded([])
+    ops = [{'op': 'add', 'kind': 'event', 'title': 'Picture Day',
+            'child': 'Family', 'email': 1,
+            'quote': 'Families are reminded to wear uniforms'}]
+    state, log = e.apply_ops(
+        state, ops,
+        [mail('Families are reminded to wear uniforms on Friday.')], DAY,
+        children=KIDS)
+    assert log[0]['verdict'] == 'applied'
+    kid = (e.open_entries(state)[0].get('child') or '').strip()
+    assert kid.lower() in ('', 'unknown')
+
+
+def test_seed_blanks_a_catch_all_family_tag():
+    state = e.blank_state('alixgrosbard@gmail.com')
+    parsed = {'events': [{'title': 'ECFS Picture Day', 'child': 'Family',
+                          'date': '2026-09-18', 'gmail_id': 'g1'}],
+              'action_items': []}
+    state, ids = e.seed_from_parsed(
+        state, parsed,
+        [mail('Picture day is Friday. Wear uniforms.', gmail_id='g1')],
+        DAY, children=KIDS)
+    assert ids
+    kid = (state['rows']['r1'].get('child') or '').strip()
+    assert kid.lower() in ('', 'unknown')
+
+
+def test_seed_keeps_a_kid_the_title_names():
+    state = e.blank_state('alixgrosbard@gmail.com')
+    parsed = {'events': [{'title': "Jack's baseball game", 'child': 'Jack',
+                          'date': '2026-09-02', 'gmail_id': 'g1'}],
+              'action_items': []}
+    state, _ids = e.seed_from_parsed(
+        state, parsed, [mail('Jack has a game Thursday.', gmail_id='g1')],
+        DAY, children=KIDS)
+    assert state['rows']['r1']['child'] == 'Jack'
+
+
+def test_seed_unique_grade_family_becomes_lucie():
+    state = e.blank_state('alixgrosbard@gmail.com')
+    parsed = {'events': [{'title': 'ECFS: Pre-K Orientation',
+                          'child': 'Family', 'date': '2026-09-09',
+                          'gmail_id': 'g1'}],
+              'action_items': []}
+    state, _ids = e.seed_from_parsed(
+        state, parsed, [mail('Dear Pre-K families, orientation is Tuesday.',
+                             gmail_id='g1')],
+        DAY, children=KIDS)
+    assert state['rows']['r1']['child'] == 'Lucie'
+
+
+def test_scrub_blanks_old_family_dumps_and_keeps_a_real_family_night():
+    state = seeded([
+        {'kind': 'event', 'title': 'ECFS Picture Day', 'child': 'Family',
+         '_evidence': e._norm_quote('Picture day is Friday. Wear uniforms.')},
+        {'kind': 'event', 'title': 'ECFS Family picnic', 'child': 'Family',
+         '_evidence': e._norm_quote('Join us for the family picnic.')},
+    ])
+    n = e.scrub_unsure_kids(state, KIDS)
+    assert n == 1
+    by_title = {r['title']: r['child'] for r in e.open_entries(state)}
+    picture = (by_title['ECFS Picture Day'] or '').strip()
+    assert picture.lower() in ('', 'unknown')
+    assert by_title['ECFS Family picnic'] == 'Family'

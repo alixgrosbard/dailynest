@@ -25,6 +25,9 @@ computed at render from (resolved date, render day, parent timezone).
 | `apply_to_parsed` / `apply_to_item` | `clue_attribution.py` | yes (unique clue only) | **yes** (no unique clue) | no | no | no |
 | `blank_unsure_family` | `attribution_rules.py` | no | yes (catch-all Family → Unknown) | no | no | no |
 | `apply_unsure_family_blank` | `oneshot_digest.py` | unique grade / unique clue | **yes** (unsure → Unknown) | no | no | no |
+| `_child_proved` | `letter_ledger_engine.py` | no | yes (unproved add blanks / repair skipped) | no | no | no |
+| `seed_from_parsed` | `letter_ledger_engine.py` | no | yes (unproved → blank) | no | no | no |
+| `scrub_unsure_kids` | `letter_ledger_engine.py` | no | yes (stored unproved → blank) | no | no | no |
 | `stamp_attribution_provenance` | `claude_parser.py` | no | no | no | no | no |
 | `stamp_attribution_evidence` | `attribution_rules.py` | no | no | no | no | no |
 | `add_pending_event` | `database.py` / `database_pg.py` | canonicalize name | no | no | no | no |

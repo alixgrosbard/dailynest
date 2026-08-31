@@ -4728,8 +4728,7 @@ _EXPLICIT_FAMILY_AUDIENCE_RE = re.compile(
     r'all (?:of )?(?:your |the )?(?:kids?|children)|'
     r'(?:the )?whole family|'
     r'entire (?:family|household)|'
-    r'family (?:night|swim|dinner|picnic|weekend|day|camp|skate|fun)|'
-    r'families (?:are |invited|welcome)'
+    r'family (?:night|swim|dinner|picnic|weekend|day|camp|skate|fun)'
     r')\b',
     re.I,
 )
@@ -4797,7 +4796,7 @@ def attribution_ok_for_child(value, quote='', title='', description='',
         blob = '%s %s %s' % (quote or '', title or '', description or '')
         if kid.lower() in ('family', 'both'):
             return is_explicit_family_audience(
-                title or quote or '', description, children)
+                '%s %s' % (title or '', quote or ''), description, children)
         names = _roster_first_names_in_text(blob, children)
         named = {n.lower() for n in names}
         parts = [p.strip() for p in kid.split(',') if p.strip()]
@@ -4806,7 +4805,7 @@ def attribution_ok_for_child(value, quote='', title='', description='',
             return True
         if len(firsts) >= 2:
             return is_explicit_family_audience(
-                title or quote or '', description, children)
+                '%s %s' % (title or '', quote or ''), description, children)
         try:
             from clue_attribution import unique_kid_from_grade_band
             unique = unique_kid_from_grade_band(blob, children)
