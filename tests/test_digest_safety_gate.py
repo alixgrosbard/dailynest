@@ -1480,6 +1480,15 @@ def test_a_letter_with_no_rows_and_no_explanation_is_held():
     assert findings[0].severity == 'catastrophic'
 
 
+def test_proven_empty_metadata_cannot_exempt_a_blank_render():
+    """The proof must be visible in the letter, not only in parsed data."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+    findings = gate.check_empty_letter(
+        html, {'_empty_proven': True, 'events': [], 'action_items': []})
+
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
 def test_the_empty_letter_check_is_registered_and_holds():
     """It must run in the real gate, and must NOT be one of the findings
     the AI reviewer sends through -- an empty letter is broken, not a

@@ -1854,8 +1854,8 @@ def check_empty_letter(html, parsed_data=None):
     Scoped to a letter with NO structured rows either: rows that exist
     but failed to render are `check_render_swallowed`'s defect, not this
     one. A letter the engine PROVED empty by re-searching back to May
-    (`_empty_proven`) is exempt -- it ships, carrying copy that says what
-    we did.
+    (`_empty_proven`) still has to render its explanation. Parsed metadata
+    alone cannot excuse a blank customer surface.
 
     A genuinely quiet day is NOT this and must still send. Those letters
     explain themselves -- "Your digest is light because no kids are set
@@ -1872,14 +1872,6 @@ def check_empty_letter(html, parsed_data=None):
         # empty. Staying out of the other check's lane also keeps this from
         # second-guessing a renderer it does not model.
         if _structured_items(parsed_data):
-            return []
-        # PROVEN empty: the engine re-searched the whole spring and found
-        # nothing (`rescue_empty_letter`). That letter carries honest copy
-        # saying so and must SEND -- holding it would mean the parent gets
-        # silence, which reads as the product being broken. This check is
-        # for a letter that is empty because something FAILED, which is
-        # exactly the letter that never ran that search.
-        if (parsed_data or {}).get('_empty_proven'):
             return []
         if any(marker in html for marker in _ROW_MARKERS):
             return []

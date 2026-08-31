@@ -233,10 +233,10 @@ _ASSISTANT_FINGERPRINT_RE = re.compile(
 
 # Sender-only. Read against the From header, never the body.
 _ASSISTANT_VENDOR_DOMAIN_RE = re.compile(
-    r'(?i)(?:^|[@.\s<])('
+    r'(?i)(?:^|[^a-z0-9-])('
     r'usemotion\.com|reclaim\.ai|shortwave\.com|sunsama\.com|'
     r'superhuman\.com|mem\.ai|spoke\.ai|friday\.app|fambot\.com'
-    r')'
+    r')(?=$|[^a-z0-9.-])'
 )
 
 

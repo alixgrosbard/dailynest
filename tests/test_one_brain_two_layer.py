@@ -628,6 +628,8 @@ def test_one_brain_collapses_a_reworded_twin_from_one_source_email():
     ('Bring soccer cleats', 'Bring soccer shirt'),
     ('Return picture day form', 'Return field trip form'),
     ('Picture day', 'Field day'),
+    ('Return Outdoor Ed medical form',
+     'Return Outdoor Ed permission form'),
 ])
 def test_one_brain_never_collapses_two_distinct_facts(a, b):
     """One email listing two real things stays two rows. Dropping a real
@@ -1696,6 +1698,28 @@ def test_a_proven_empty_letter_still_says_something():
     assert parsed['summary'] == oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY
 
 
+def test_a_proven_empty_letter_renders_the_explanation_on_both_surfaces():
+    """The proof copy is customer-visible HTML and text, not dead metadata."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 31, 7, 0)
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_empty_proven': True,
+        '_empty_explanation': oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY,
+        'summary': oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY,
+        'events': [], 'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 0)
+    text = sender._generate_text(parsed, 0)
+
+    assert 'data-dn-empty-explanation="1"' in html
+    assert 'We looked back through the spring' in html
+    assert 'moment something needs you.' in html
+    assert oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY in text
+
+
 def test_a_letter_with_rows_is_never_re_searched():
     """The rescue must not spend a Gmail fetch or a model call on a
     letter that already has something to say."""
@@ -1719,6 +1743,7 @@ def test_a_failed_rescue_leaves_the_letter_alone():
 
     assert parsed['_empty_rescue'] == 'error'
     assert not parsed.get('_empty_proven'), 'an error never proves anything'
+    assert parsed['error'] == oneshot_digest.EMPTY_LETTER_RESCUE_ERROR
 
 
 def test_the_rescue_is_not_gated_on_the_may1_first_letter_path():

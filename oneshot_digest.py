@@ -7650,18 +7650,25 @@ def _one_brain_exact_identity(row, kind):
         '_editorial_layer'))
 
 
-# Two rows minted from ONE original message, on one date, for one kid,
-# whose titles are near-restatements of each other are the same fact
-# written twice. 0.8, not the legacy union's 0.6: this pass may DELETE a
-# writer row, and keeping a duplicate is a nuisance while dropping a real
-# item is the cardinal sin. At 0.8 "Return Outdoor Ed forms" / "Return
-# the Outdoor Ed forms" collapses, and "Bring soccer cleats" / "Bring
-# soccer shirt" (0.67) stays two rows.
-ONE_BRAIN_TWIN_TITLE_THRESHOLD = 0.8
-
-
+# A downstream validator may collapse only an exact factual identity.
+# Articles are presentation noise, so "Return the Outdoor Ed forms" and
+# "Return Outdoor Ed forms" may merge. Fuzzy similarity is forbidden here:
+# "medical form" and "permission form" remain separate even when one source
+# email, date, child, time, and location all match.
 def _norm_twin_field(value):
     return ' '.join(str(value or '').split()).casefold()
+
+
+def _one_brain_twin_title(value):
+    """Exact title identity with articles treated as presentation noise.
+
+    This intentionally does not use fuzzy similarity.  ``medical form`` and
+    ``permission form`` are different family facts even when every other word
+    matches.  Removing only a/an/the catches harmless writer restatements
+    without authorizing a validator to interpret two rows as equivalent.
+    """
+    words = re.findall(r'[a-z0-9]+', str(value or '').casefold())
+    return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
 
 
 def _one_brain_provable_twin_identity(row, kind):
@@ -7714,8 +7721,8 @@ def _one_brain_same_source_group(row, kind):
     `source_subject` is the link back to one message. Subject ALONE is
     weak: a recurring newsletter title carries different rows every
     week. It is not used alone here. It only groups rows that already
-    agree on date, audience, time and place, and a title threshold still
-    has to clear on top. Two real to-dos out of one newsletter
+    agree on date, audience, time and place, and the titles must match
+    exactly after removing articles. Two real to-dos out of one newsletter
     ("Submit the permission slip" / "Get fingerprinted") share every one
     of those and stay two rows, because their titles do not match.
 
@@ -7808,9 +7815,8 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             if group is not None:
                 twin = None
                 for prev in groups.get(group) or ():
-                    if _titles_match(
-                            row.get(title_key), prev.get(title_key),
-                            threshold=ONE_BRAIN_TWIN_TITLE_THRESHOLD):
+                    if (_one_brain_twin_title(row.get(title_key))
+                            == _one_brain_twin_title(prev.get(title_key))):
                         twin = prev
                         break
                 if twin is not None:
@@ -9932,6 +9938,10 @@ EMPTY_AFTER_LOOKBACK_SUMMARY = (
     "your kids yet. We're watching the inbox and will tell you the "
     "moment something needs you.")
 
+EMPTY_LETTER_RESCUE_ERROR = (
+    'The empty-letter recovery could not verify the inbox. Retry instead '
+    'of sending an unverified blank briefing.')
+
 
 def letter_has_any_row(parsed):
     """True when the letter has anything at all to show."""
@@ -10007,12 +10017,17 @@ def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
     except Exception as e:
         print(f'[oneshot] empty-letter rescue skipped uid={user_id}: {e}')
         parsed['_empty_rescue'] = 'error'
+        # The live and shadow send paths already fail closed on `error`.
+        # This is an automatic retryable build failure, not a human review
+        # hold and not permission for the blank renderer to send anyway.
+        parsed['error'] = EMPTY_LETTER_RESCUE_ERROR
         return parsed, emails
 
     if not letter_has_any_row(parsed):
         # Looked and found nothing. That is a real answer, and the letter
         # says it -- a blank page is not an answer.
         parsed['_empty_proven'] = True
+        parsed['_empty_explanation'] = EMPTY_AFTER_LOOKBACK_SUMMARY
         if not str(parsed.get('summary') or '').strip():
             parsed['summary'] = EMPTY_AFTER_LOOKBACK_SUMMARY
     return parsed, emails

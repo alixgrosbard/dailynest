@@ -223,7 +223,8 @@ def test_school_newsletter_naming_a_vendor_domain_stays_primary(vendor):
         'sender': 'PTA <news@ps198.org>',
         'subject': 'Family technology night',
         'body': (
-            f'Sign up for family tools at {vendor} before Friday.\n'
+            f'Sign up for family tools at https://{vendor}/signup before '
+            'Friday.\n'
             '**Monday:** Family assembly.\n'
             '**Tuesday:** Picture day.\n'
             '**Wednesday:** Soccer practice.\n'
@@ -233,6 +234,34 @@ def test_school_newsletter_naming_a_vendor_domain_stays_primary(vendor):
         ),
     }
     assert rs.is_roundup(email, 'parent@example.com') is False
+
+
+def test_relayed_vendor_digest_with_https_footer_is_still_condemned():
+    """A URL in a relayed assistant footer is the weak vendor signal.
+
+    The classifier must read the host inside ``https://fambot.com`` without
+    promoting a bare vendor mention to strong authorship.  The two existing
+    shape signals still have to agree before the source is excluded.
+    """
+    email = {
+        'gmail_id': 'relayed-fambot-summary',
+        'sender': 'Parent relay <parent@example.com>',
+        'subject': 'Your daily digest has arrived',
+        'body': (
+            '**School:** Review the attendance policy.\n'
+            '**Sports:** Submit the KHSAA physical.\n'
+            '**Medical:** Monitor the measles exposure.\n'
+            '**Forms:** Confirm the MMR vaccination status.\n'
+            '**Schedule:** Practice moved to Thursday.\n'
+            '**Supplies:** Bring the required uniform.\n'
+            'Open your sources at https://fambot.com/account.\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-1)\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-2)\n'
+            '[View email](https://mail.google.com/mail/u/0/#inbox/msg-3)\n'
+        ),
+    }
+
+    assert rs.is_roundup(email, 'parent@example.com') is True
 
 
 @pytest.mark.parametrize('vendor', [
