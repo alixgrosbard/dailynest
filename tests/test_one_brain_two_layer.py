@@ -1819,6 +1819,24 @@ def test_a_failed_rescue_leaves_the_letter_alone():
     assert parsed['error'] == oneshot_digest.EMPTY_LETTER_RESCUE_ERROR
 
 
+def test_a_failed_rescue_brief_cannot_claim_the_spring_was_empty():
+    """Spring mail existed, but the writer never read it. That is a retryable
+    build error, not proof that the household has nothing."""
+    with patch.object(oneshot_digest, 'gather_lookback_emails',
+                      return_value=_SPRING_MAIL), \
+         patch.object(oneshot_digest, '_brief_chunk',
+                      side_effect=RuntimeError('model unavailable')):
+        parsed, _ = oneshot_digest.rescue_empty_letter(
+            'u1', dict(_EMPTY), _ROSTER, [], '2026-08-30',
+            MagicMock(), 'm', user={'email': 'f@x.com'},
+            rescue_emails=_SPRING_MAIL, one_brain=True)
+
+    assert parsed['_empty_rescue'] == 'error'
+    assert parsed['error'] == oneshot_digest.EMPTY_LETTER_RESCUE_ERROR
+    assert not parsed.get('_empty_proven')
+    assert oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY not in str(parsed)
+
+
 def test_the_rescue_is_not_gated_on_the_may1_first_letter_path():
     """The escalating lookback only ran when gathered_via_may1 was true,
     which is exactly why the blank letter shipped. Gating the rescue the

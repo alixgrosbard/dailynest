@@ -1883,7 +1883,10 @@ def check_empty_letter(html, parsed_data=None):
         # that never had anything to show -- felicia's parsed_data was
         # empty. Staying out of the other check's lane also keeps this from
         # second-guessing a renderer it does not model.
-        if _structured_items(parsed_data):
+        # Three or more swallowed items belong to check_render_swallowed.
+        # Keep one or two in this check because the older detector deliberately
+        # starts at SWALLOWED_MIN_ITEMS and would otherwise leave a blank hole.
+        if len(_structured_items(parsed_data)) >= SWALLOWED_MIN_ITEMS:
             return []
         # The existing 2.0 renderer intentionally prints no receipt when the
         # gather found exactly zero emails. A present integer count of zero is

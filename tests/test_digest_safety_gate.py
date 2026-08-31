@@ -1499,6 +1499,24 @@ def test_zero_email_quiet_morning_does_not_change_flag_off_delivery():
         html, {'_email_count': 0, 'events': [], 'action_items': []}) == []
 
 
+@pytest.mark.parametrize('item_count', [1, 2])
+def test_one_or_two_swallowed_rows_still_hold_the_blank_surface(item_count):
+    """The older swallowed-row check starts at three items. The new blank
+    surface guard must cover the one- and two-row gap."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+    parsed = {
+        '_email_count': 3,
+        'events': [
+            {'title': f'Soccer practice {idx}', 'date': '2026-09-01'}
+            for idx in range(item_count)
+        ],
+        'action_items': [],
+    }
+
+    findings = gate.check_empty_letter(html, parsed)
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
 def test_the_empty_letter_check_is_registered_and_holds():
     """It must run in the real gate, and must NOT be one of the findings
     the AI reviewer sends through -- an empty letter is broken, not a

@@ -10009,7 +10009,8 @@ def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
             rescued = _brief_gathered(
                 user, children, extra, today_iso, client, model, user_id,
                 remember_block=_LOOKBACK_REMEMBER,
-                caller='oneshot_digest.empty_rescue', one_brain=one_brain)
+                caller='oneshot_digest.empty_rescue', one_brain=one_brain,
+                require_all=True)
             if rescued:
                 parsed = _merge_school_lookback(
                     parsed, rescued, one_brain=bool(one_brain),
