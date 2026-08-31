@@ -300,6 +300,23 @@ def test_ics_facts_use_next_tuesday_not_the_old_when():
     assert 'Child:' not in stamped['body']
 
 
+def test_a_long_email_body_does_not_hide_the_invite_file():
+    """gmail_client appends the .ics after the HTML. Cap the invite, not the chrome."""
+    invite = (
+        ICS_MARKER + '\n\n'
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: June 15, 2026 at 5:05 PM to June 15, 2026 at 6:05 PM\n'
+        'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+    )
+    em = _em(
+        'Invitation: Ellie Soccer Practice',
+        body=('portal chrome\n' * 800) + invite)
+    assert len(em['body']) > ca._ICS_BODY_CAP
+    facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert '2026-09-01' in facts
+    assert 'Ellie Soccer Practice' in facts
+
+
 def test_oneshot_prompt_carries_calendar_facts():
     em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
     p = oneshot_digest.build_oneshot_prompt(
