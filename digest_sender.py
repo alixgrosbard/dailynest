@@ -22286,9 +22286,10 @@ class DigestSender:
         """Zero or one sentence asking for a school calendar we cannot get.
 
         Read-only and cached. NEVER stamps — the caller stamps only once
-        the sentence is actually in the rendered letter, because stamping
-        while the line is suppressed spends the family's one chance
-        forever. 2.0 only; flag off returns [] so 1.0 bytes never move.
+        the sentence is actually in the rendered letter, because a stamp
+        written while the line is suppressed burns one of her showings on
+        a letter she never saw. 2.0 only; flag off returns [] so 1.0 bytes
+        never move.
         """
         cached = getattr(self, '_cached_school_cal_ask', None)
         if cached is not None:
@@ -22330,12 +22331,16 @@ class DigestSender:
 
     def _v2_school_calendar_ask(self, parsed_data: dict) -> str:
         """One line asking her to send the school calendar, when we can see
-        her school's dates are missing and we have never asked before.
+        her school's dates are missing.
 
-        Stamped here, not in the line builder, so the family's one chance
-        is spent only when the sentence really made it into the letter on
-        a live send. A shadow, a preview and a read-only render never
-        stamp.
+        The line REPEATS in the next briefing until a briefing carrying it
+        has been opened, capped at `school_calendar_ask.LINE_MAX_SHOWS`
+        (founder: "repeat until we know customers see it").
+
+        Each showing is stamped here, not in the line builder, so a
+        showing is counted only when the sentence really made it into the
+        letter on a live send. A shadow, a preview and a read-only render
+        never stamp, and never burn a showing.
         """
         lines = self._school_calendar_ask_lines(parsed_data=parsed_data)
         if not lines:
@@ -22344,7 +22349,6 @@ class DigestSender:
             import school_calendar_ask as _ask
         except Exception:
             return ''
-        forward = _ask.forward_in_address()
         upload = _ask.upload_url()
         body = ''.join(
             f'<p style="font-family:Nunito,sans-serif;font-weight:400;'
@@ -22368,7 +22372,7 @@ class DigestSender:
             f'<a href="{upload}" style="color:#4A7AE5;'
             f'text-decoration:none;">Upload it &rarr;</a>'
             '<span style="font-weight:400;color:#8a8a94;">'
-            f'&nbsp;&nbsp;or forward it to {_esc(forward)}</span>'
+            '&nbsp;&nbsp;or reply to this email with it attached</span>'
             '</p></div>'
         )
         live = (getattr(self, '_oneshot_path', False)

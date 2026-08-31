@@ -38214,25 +38214,29 @@ def admin_school_calendar_ask():
                       'if_flag_were_on_skip': preview.get('skip')},
         'letter_line': {'would_show': line_preview.get('ask'),
                         'skip': line_preview.get('skip'),
+                        'shows_so_far': line_preview.get('shows'),
+                        'max_shows': _ask.LINE_MAX_SHOWS,
                         'sentence': (
-                            _ask.ask_sentence(line_preview['school'])
+                            _ask.ask_sentence(line_preview.get('school'))
                             if line_preview.get('ask') else '')},
         'school': preview.get('school') or line_preview.get('school'),
         'school_from': (preview.get('school_source')
                         or line_preview.get('school_source')),
+        'variant': preview.get('variant') or line_preview.get('variant'),
         'kids': kid_names,
     }
 
+    # A family whose school we cannot name is NOT skipped any more: they
+    # get the generic variant, which the founder approved for exactly
+    # that case. So the email always builds.
     school = out['school']
-    subject = html_body = text_body = ''
-    if school:
-        first = ((user.get('display_name') or '').strip().split()[0]
-                 if (user.get('display_name') or '').strip()
-                 else email.split('@')[0])
-        subject, html_body, text_body = _ask.build_ask_email(
-            first, school, kid_names=kid_names)
-        out['subject'] = subject
-        out['text_body'] = text_body
+    first = ((user.get('display_name') or '').strip().split()[0]
+             if (user.get('display_name') or '').strip()
+             else email.split('@')[0])
+    subject, html_body, text_body = _ask.build_ask_email(
+        first, school, kid_names=kid_names)
+    out['subject'] = subject
+    out['text_body'] = text_body
 
     if request.args.get('execute') != '1':
         out['mode'] = 'dry_run'
@@ -44829,8 +44833,12 @@ _KNOWN_FLAGS = (
     #     family per school via code_test_sends, claimed BEFORE the send
     #     and handed back on failure. Skips a family who is off, paused,
     #     unsubscribed, already has an opening-day row, already has a
-    #     stored calendar, already uploaded or forwarded one, or whose
-    #     school we cannot name; every one of those reads fails CLOSED.
+    #     stored calendar, or already uploaded one; every one of those
+    #     reads fails CLOSED. A family whose school we CANNOT name is not
+    #     skipped: they get the generic variant of the copy, which the
+    #     founder approved for exactly that case. Nobody is told to
+    #     forward anything to save@dailynest.io, which receives nothing;
+    #     the ask is upload it or reply, and Reply-To is hi@dailynest.io.
     #     Preview + one-address send: /admin/school-calendar-ask.
     #     SUNSET: retire (make the ask unconditional, delete the flag)
     #     once ON two clean back-to-school weeks with calendars actually
@@ -44839,10 +44847,16 @@ _KNOWN_FLAGS = (
     ('SCHOOL_CALENDAR_ASK_EMAIL', 'bool', None),
     #   SCHOOL_CALENDAR_ASK_LINE — the same ask as one line inside the
     #     Digest 2.0 letter. Default OFF, byte-identical off, 2.0 only
-    #     (1.0 renderer bytes never move). Once per user per school, same
-    #     shape as the Gap D assurance line, and the once-only marker is
-    #     stamped ONLY after the sentence really rendered on a live send
-    #     — stamping while suppressed would spend the one chance forever.
+    #     (1.0 renderer bytes never move). It REPEATS in the next
+    #     briefing until a briefing carrying it has been opened (founder:
+    #     "repeat until we know customers see it"), then never again,
+    #     capped at school_calendar_ask.LINE_MAX_SHOWS = 10 so a family
+    #     who never opens anything is not nagged all season. Open
+    #     evidence is Resend's own webhook stamp on
+    #     digest_history.opened_at; an open we cannot read counts as NOT
+    #     opened. Each showing is stamped ONLY after the sentence really
+    #     rendered on a live send, so a preview, a shadow, a suppressed
+    #     line and the plain-text part never burn a showing.
     #     Independent of the email flag on purpose: the line is cheap and
     #     reversible, the email is not. SUNSET: same as the email flag.
     ('SCHOOL_CALENDAR_ASK_LINE', 'bool', None),

@@ -8,15 +8,24 @@ There was nothing to extract. Some schools publish the year only behind a
 parent portal, so no amount of better reading gets first day out of that
 inbox.
 
-A parent can already hand us the calendar two ways: forward it to
-save@dailynest.io (`forward_in.py`) or upload the PDF at /upload
-(`web_server.upload_calendar`). **Nobody ever asks her.** This module owns
-both asks:
+**We do NOT ask her to forward anything to save@dailynest.io.** That
+address receives nothing: inbound is not wired at DNS or at Resend, and
+Resend has zero received emails, ever, even though `FORWARD_IN_ENABLED`
+reads as on. Telling a parent to forward her calendar there would send it
+into a hole. The two hand-offs that really work are the upload page at
+/upload (`web_server.upload_calendar`) and a plain reply to the email,
+which lands with a human because `email_service.send_email` puts
+`hi@dailynest.io` in Reply-To on every send. This module owns both asks:
 
-  (A) `assess()` + `build_ask_email()` — one email to a family whose school
-      we can name but whose opening day we do not have.
-  (B) `ask_lines()` — one line in the Digest 2.0 letter itself, same
-      once-per-user-per-school shape as the Gap D assurance line in
+  (A) `assess()` + `build_ask_email()` — one email to a family whose
+      opening day we do not have. Two variants, both founder-approved
+      word for word: variant `named` when we can name the school (signed
+      by Alix), variant `generic` when we cannot (signed by the DailyNest
+      team). A family we cannot name is NOT a skip — the founder asked
+      for the generic version specifically for "any user where we're
+      missing school calendar days".
+  (B) `ask_lines()` — one line in the Digest 2.0 letter itself, in the
+      same place as the Gap D assurance line in
       `school_calendar.assurance_lines`.
 
 Two flags, both default OFF, both read at call time
@@ -24,15 +33,26 @@ Two flags, both default OFF, both read at call time
 byte-identical: nothing here is imported on a send path unless the flag
 that owns the surface is on.
 
-Exactly-once lives in `code_test_sends` via the existing claim helpers
-(`claim_code_test_send` / `has_code_test_send`), so there is no schema
-change. Two independent keys per family per school — the email ask and the
-letter line are different asks and neither spends the other's chance.
+The EMAIL is exactly-once, forever. **The LETTER LINE repeats until we
+know she saw it** (founder, verbatim: "it should be once if the digest is
+opened. if it was included, but that digest wasn't opened, repeat until we
+know customers see it"). Open evidence is the Resend webhook's own stamp
+on `digest_history.opened_at`, already written by
+`database.record_email_event`; nothing new is fetched from Resend. An open
+we cannot read counts as NOT opened, so `LINE_MAX_SHOWS` is what stops the
+nagging rather than an optimistic read.
 
-**Every read fails CLOSED.** An unreadable answer counts as "already
-handled", so a database hiccup can never turn into an email a parent did
-not need. The one thing worse than never asking is asking a family we had
-no business asking.
+Both live in `code_test_sends` via the existing claim helpers
+(`claim_code_test_send` / `has_code_test_send`), so there is no schema
+change: the email keeps one key, and the line takes one key per showing
+(`…:show:2`, `…:show:3`). The email ask and the letter line are different
+asks and neither spends the other's chance.
+
+**Every read fails CLOSED** — with exactly one deliberate exception, the
+open check above. An unreadable answer counts as "already handled", so a
+database hiccup can never turn into an email a parent did not need. The
+one thing worse than never asking is asking a family we had no business
+asking.
 
 Reused, never reimplemented: `school_items_gap.school_tokens` /
 `is_junk_school` (school-name hygiene), `school_calendar.school_key` (the
@@ -57,6 +77,16 @@ from datetime import date, datetime, timedelta
 # or has long passed, and the ask reads as noise.
 SEASON_START = (7, 1)     # July 1
 SEASON_END = (10, 31)     # October 31
+
+# How many briefings may carry the letter line before we go quiet, when no
+# open ever comes back. The founder asked for "repeat until we know
+# customers see it"; this is the bound on "until". Ten is a fortnight of
+# weekday briefings: long enough that a parent who reads us at all will
+# have opened one, short enough that a family who never opens is not
+# nagged for the rest of the season. An unreadable open signal counts as
+# NOT opened, so this cap is the only thing standing between a broken
+# webhook and a permanent line.
+LINE_MAX_SHOWS = 10
 
 # How many distinct scanned emails from one school-shaped domain before we
 # are willing to NAME that school in copy. Naming the wrong school is the
@@ -139,14 +169,13 @@ def ask_line_enabled() -> bool:
     the email flag on purpose: the line is cheap and reversible, the
     email is not, so Alix may want the line first.
 
+    Unlike the email, the line REPEATS until a briefing carrying it is
+    opened, capped at LINE_MAX_SHOWS.
+
     SUNSET: same as the email flag. Retire once ON two clean weeks; the
     line then becomes part of the standing 2.0 header alongside the
     school-calendar assurance sentence."""
     return _truthy(os.environ.get('SCHOOL_CALENDAR_ASK_LINE'))
-
-
-def forward_in_address() -> str:
-    return os.environ.get('FORWARD_IN_ADDRESS', 'save@dailynest.io')
 
 
 def upload_url() -> str:
@@ -366,9 +395,11 @@ def mail_school(db, user_id, today_iso=None) -> dict | None:
 
 def named_school(db, user_id, children, today_iso=None) -> dict | None:
     """The one school this ask is about. Roster first (she typed it), then
-    her own mail. None when we cannot name a school, which is always a
-    skip: copy that says "your school" instead of "Packer" is exactly the
-    vague nudge this build is not."""
+    her own mail. None when we cannot name a school, which is NOT a skip:
+    it selects the generic variant of the copy instead. Naming a school we
+    are not sure of is still forbidden, which is why the mail read needs
+    MAIL_SCHOOL_MIN_EMAILS of evidence before it will say a name out
+    loud."""
     schools = roster_schools(children)
     if schools:
         return schools[0]
@@ -468,8 +499,14 @@ def stored_calendar(db, user_id, school_key='') -> bool:
 
 
 def already_handed_us_a_calendar(db, user_id, today_iso=None) -> bool:
-    """True when she has already uploaded a calendar or forwarded one to
-    save@. Asking after that is the nag. Fails CLOSED to True."""
+    """True when she has already handed us a calendar. Asking after that
+    is the nag. Fails CLOSED to True.
+
+    The `fwd-` arm covers rows the (currently dead) forward-in path would
+    have created. It is kept because it costs nothing and would be the
+    thing that stops a double-ask if inbound is ever really wired, but it
+    is not a reason to tell a parent to forward anything today.
+    """
     if db is None or not user_id:
         return True
     start, _ = school_year_window(today_iso)
@@ -525,11 +562,82 @@ def letter_has_school_start(parsed, children=None, school_name='') -> bool:
 # ---------------------------------------------------------------------------
 
 def email_claim_key(user_id, school_key) -> str:
-    return 'school-cal-ask:email:%s:%s' % (user_id or '', school_key or '')
+    return 'school-cal-ask:email:%s:%s' % (
+        user_id or '', school_key or 'no-name')
 
 
-def line_claim_key(user_id, school_key) -> str:
-    return 'school-cal-ask:line:%s:%s' % (user_id or '', school_key or '')
+def line_claim_key(user_id, school_key, show=1) -> str:
+    """The key for ONE showing of the letter line.
+
+    Showing 1 keeps the original key shape so a stamp already written in
+    production still reads as the first showing. Every later showing adds
+    its ordinal, which is how a repeat is counted without a schema change
+    and how the cap stays enforceable after a restart.
+    """
+    base = 'school-cal-ask:line:%s:%s' % (user_id or '', school_key or 'no-name')
+    try:
+        n = int(show)
+    except (TypeError, ValueError):
+        n = 1
+    return base if n <= 1 else '%s:show:%d' % (base, n)
+
+
+def line_show_state(db, user_id, school_key):
+    """(shows_so_far, first_show_at) for the letter line.
+
+    One read over `code_test_sends`: the base key plus every `…:show:N`
+    sibling. Fails CLOSED to (LINE_MAX_SHOWS, '') so an unreadable claim
+    table goes quiet rather than repeating a line we cannot count.
+    """
+    base = line_claim_key(user_id, school_key, 1)
+    if db is None or not user_id:
+        return LINE_MAX_SHOWS, ''
+    try:
+        with db._connection() as conn:
+            row = conn.execute(
+                'SELECT COUNT(*), MIN(done_at) FROM code_test_sends '
+                'WHERE send_key = ? OR send_key LIKE ?',
+                (base, base + ':show:%')).fetchone()
+    except Exception as e:                          # noqa: BLE001
+        print('[school-ask] line show-count read failed (skip): %s' % e)
+        return LINE_MAX_SHOWS, ''
+    try:
+        shows = int((row or [0])[0] or 0)
+        first = str((row[1] if row is not None and len(row) > 1 else '') or '')
+    except Exception:                               # noqa: BLE001
+        return LINE_MAX_SHOWS, ''
+    return shows, first
+
+
+def opened_a_briefing_since(db, user_id, since_ts) -> bool:
+    """True when a briefing sent at or after `since_ts` has been opened.
+
+    The open signal already exists: Resend's webhook stamps
+    `digest_history.opened_at` (`database.record_email_event`), so this is
+    a local read, not a new API call.
+
+    **This is the one read here that fails to FALSE.** Everywhere else an
+    unreadable answer means "stay quiet"; the founder's rule for this line
+    is "repeat until we know customers see it", so a missing answer must
+    not be mistaken for a read receipt. LINE_MAX_SHOWS is the bound.
+
+    Every briefing sent after the first showing carried the line (that is
+    what repeating means), so the send window is the right proxy for
+    "a briefing that carried it".
+    """
+    if db is None or not user_id or not since_ts:
+        return False
+    try:
+        with db._connection() as conn:
+            row = conn.execute(
+                'SELECT 1 FROM digest_history '
+                'WHERE user_id = ? AND opened_at IS NOT NULL '
+                'AND sent_at >= ? LIMIT 1',
+                (user_id, since_ts)).fetchone()
+    except Exception as e:                          # noqa: BLE001
+        print('[school-ask] open read failed (treat as not opened): %s' % e)
+        return False
+    return row is not None
 
 
 def already_asked(db, key) -> bool:
@@ -621,6 +729,7 @@ def assess(db, user, today_iso, children=None, parsed=None,
     """
     out = {'ask': False, 'skip': '', 'surface': surface,
            'school': '', 'school_key': '', 'school_source': '',
+           'variant': 'generic', 'shows': 0,
            'user_id': (user or {}).get('id'),
            'email': ((user or {}).get('email') or '').strip().lower()}
     if not user:
@@ -652,33 +761,55 @@ def assess(db, user, today_iso, children=None, parsed=None,
                 out['skip'] = 'could not read their kids'
                 return out
 
+        # No school name is not a skip any more: it picks the generic
+        # variant of the copy (founder 2026-08-31 asked for a version for
+        # "any user where we're missing school calendar days").
         school = named_school(db, user['id'], children, today_iso=today_iso)
-        if not school:
-            out['skip'] = 'we cannot name their school'
-            return out
-        out['school'] = school['name']
-        out['school_key'] = school['key']
-        out['school_source'] = school['source']
+        school_name = (school or {}).get('name') or ''
+        school_key = (school or {}).get('key') or ''
+        out['school'] = school_name
+        out['school_key'] = school_key
+        out['school_source'] = (school or {}).get('source') or ''
+        out['variant'] = 'named' if school_name else 'generic'
 
-        if stored_calendar(db, user['id'], school['key']):
+        if stored_calendar(db, user['id'], school_key):
             out['skip'] = 'we already hold a calendar for their school'
             return out
         if already_handed_us_a_calendar(db, user['id'], today_iso):
             out['skip'] = 'they already sent or uploaded a calendar'
             return out
-        if letter_has_school_start(parsed, children, school['name']):
+        if letter_has_school_start(parsed, children, school_name):
             out['skip'] = 'the letter already names opening day'
             return out
-        if stored_school_start(db, user['id'], today_iso, school['name']):
+        if stored_school_start(db, user['id'], today_iso, school_name):
             out['skip'] = 'they already have an opening-day date on file'
             return out
 
-        key = (email_claim_key if surface == 'email' else line_claim_key)(
-            user['id'], school['key'])
-        out['claim_key'] = key
-        if not ignore_claim and already_asked(db, key):
-            out['skip'] = 'we already asked them once'
-            return out
+        if surface == 'email':
+            # The email is exactly-once, forever.
+            key = email_claim_key(user['id'], school_key)
+            out['claim_key'] = key
+            if not ignore_claim and already_asked(db, key):
+                out['skip'] = 'we already asked them once'
+                return out
+        else:
+            # The line repeats until a briefing carrying it is opened,
+            # then never again. Capped so a family who never opens
+            # anything is not nagged all season.
+            shows, first_show = line_show_state(db, user['id'], school_key)
+            out['shows'] = shows
+            if not ignore_claim:
+                if shows >= LINE_MAX_SHOWS:
+                    out['skip'] = (
+                        'the line has been in %d briefings and we stopped'
+                        % LINE_MAX_SHOWS)
+                    return out
+                if shows and opened_a_briefing_since(db, user['id'],
+                                                    first_show):
+                    out['skip'] = 'they opened a briefing that carried it'
+                    return out
+            out['claim_key'] = line_claim_key(
+                user['id'], school_key, shows + 1)
 
         out['ask'] = True
         return out
@@ -703,13 +834,18 @@ def possessive(name) -> str:
 def ask_sentence(school_name) -> str:
     """The letter line. One sentence, deterministic, never model-written.
 
+    Two hand-offs, and save@dailynest.io is not one of them: that address
+    receives nothing (inbound was never wired at DNS or Resend), so the
+    ask is upload it or reply, and a reply reaches a human because every
+    send carries Reply-To hi@dailynest.io.
+
     No em-dashes and no `&mdash;`: house rule, they read as AI-written to
     this audience.
     """
     return (
         "We don't have %s calendar yet, so first day and days off aren't "
-        "in here. Forward it to %s or upload it and we'll add every date."
-        % (possessive(school_name), forward_in_address())
+        "in here. Upload it or reply to this email with it attached, and "
+        "we'll add every date." % possessive(school_name)
     )
 
 
@@ -739,9 +875,10 @@ def ask_lines_with_claim(db, user_id, today_iso, children=None, parsed=None,
     # reason to stay quiet (already asked, paused, already have the dates).
     verdict = assess(db, user, today_iso, children=children, parsed=parsed,
                      surface='letter', ignore_flag=bool(preview))
-    if not verdict.get('ask') or not verdict.get('school'):
+    if not verdict.get('ask'):
         return ([], '', verdict)
-    return ([ask_sentence(verdict['school'])],
+    # No school name is fine: the sentence says "your school's calendar".
+    return ([ask_sentence(verdict.get('school'))],
             verdict.get('claim_key') or '', verdict)
 
 
@@ -754,17 +891,21 @@ def ask_lines(db, user_id, today_iso, children=None, parsed=None,
 
 
 def spend_claim(db, claim_key, email='') -> bool:
-    """Mark an ask as spent. Call this ONLY once the sentence is in the
-    rendered letter (or the email really went out)."""
+    """Mark one showing as spent. Call this ONLY once the sentence is in
+    the rendered letter (or the email really went out)."""
     if not claim_key:
         return False
     return claim_ask(db, claim_key, email)
 
 
-def build_ask_email(first_name, school_name, kid_names=None):
+def build_ask_email(first_name, school_name='', kid_names=None):
     """(subject, html, text) for the one-time ask. Brand shell reused from
-    email_service; nothing new is hand-rolled here."""
+    email_service; nothing new is hand-rolled here.
+
+    A school name selects the founder-signed variant that names it. No
+    name selects the generic variant signed by the DailyNest team.
+    """
     from email_service import build_school_calendar_ask_email
     return build_school_calendar_ask_email(
         first_name, school_name, kid_names=kid_names,
-        forward_address=forward_in_address(), upload_link=upload_url())
+        upload_link=upload_url())

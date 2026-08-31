@@ -9,11 +9,18 @@ What these tests pin:
   * OFF is byte-identical for BOTH surfaces (no line in the letter, no
     email, and no claim spent).
   * The whole skip list, each reason on its own.
-  * One-shot: a second run sends nothing and renders nothing.
+  * The EMAIL is exactly-once, forever.
+  * The LETTER LINE repeats until a briefing carrying it is opened
+    (founder: "repeat until we know customers see it"), stops the moment
+    an open lands, and stops at LINE_MAX_SHOWS if one never does.
   * NO STAMP WHEN SUPPRESSED — the failure CLAUDE.md warns about. A
-    suppressed line must leave the family's one chance unspent.
+    suppressed line, a preview and a shadow must not burn a showing.
+  * Both approved copy variants, word for word, and NOBODY is told to
+    forward anything to save@dailynest.io (that address receives nothing).
   * The Danielle/Packer shape: school known from her own mail, no
     opening-day row, no stored calendar, so we ask.
+  * A family whose school we cannot name gets the generic variant instead
+    of being skipped.
   * The inverse: opening day already in the letter, or already on file,
     so we do not ask.
 """
@@ -101,14 +108,16 @@ def test_roster_school_beats_mail(tmp_path, monkeypatch):
 def test_one_packer_email_is_not_enough_to_name_a_school(
         tmp_path, monkeypatch):
     """Naming the wrong school is the failure that matters, so a single
-    sighting of a school-shaped domain does not qualify."""
+    sighting of a school-shaped domain does not qualify. She still gets
+    asked, just with the generic wording."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db, mail=False)
     _packer_mail(db, uid, n=1)
     verdict = _assess(db, uid)
-    assert verdict['ask'] is False
-    assert verdict['skip'] == 'we cannot name their school'
+    assert verdict['ask'] is True
+    assert verdict['school'] == ''
+    assert verdict['variant'] == 'generic'
 
 
 def test_mail_platforms_are_never_the_school(tmp_path, monkeypatch):
@@ -122,8 +131,8 @@ def test_mail_platforms_are_never_the_school(tmp_path, monkeypatch):
                 f'g-{uuid.uuid4().hex[:10]}', 'Newsletter',
                 f'School News <news@{host}>', user_id=uid)
     verdict = _assess(db, uid)
-    assert verdict['ask'] is False
-    assert verdict['skip'] == 'we cannot name their school'
+    assert verdict['school'] == ''
+    assert verdict['variant'] == 'generic'
 
 
 # ---------------------------------------------------------------------------
@@ -226,11 +235,19 @@ def test_skip_out_of_season(tmp_path, monkeypatch):
     assert verdict['skip'] == 'not back-to-school season'
 
 
-def test_skip_when_we_cannot_name_the_school(tmp_path, monkeypatch):
+def test_no_school_name_is_not_a_skip_any_more(tmp_path, monkeypatch):
+    """Founder 2026-08-31 asked for a generic version for "any user where
+    we're missing school calendar days", so a nameless school picks the
+    generic copy instead of silencing the whole ask."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db, mail=False)
-    assert _assess(db, uid)['skip'] == 'we cannot name their school'
+    verdict = _assess(db, uid)
+    assert verdict['ask'] is True
+    assert verdict['variant'] == 'generic'
+    line = ask.ask_lines(db, uid, TODAY)
+    assert len(line) == 1
+    assert "your school's calendar" in line[0]
 
 
 def test_skip_junk_roster_school_falls_back_to_mail(tmp_path, monkeypatch):
@@ -374,7 +391,36 @@ def test_email_asked_once_then_never_again(tmp_path, monkeypatch):
     assert ask.spend_claim(db, first['claim_key'], 'x@y.com') is False
 
 
-def test_letter_line_shows_once_then_never_again(tmp_path, monkeypatch):
+def _show_the_line(db, uid, times=1):
+    """Render-and-stamp the line `times` times, the way a live 2.0 send
+    does. Returns the number of showings that actually happened."""
+    done = 0
+    for _ in range(times):
+        lines, key, _v = ask.ask_lines_with_claim(db, uid, TODAY)
+        if not lines:
+            break
+        assert ask.spend_claim(db, key, 'x@y.com') is True
+        done += 1
+    return done
+
+
+def _briefing_sent(db, uid, opened=False):
+    """One digest_history row, optionally with Resend's open stamp on it.
+    In prod that stamp is written by database.record_email_event."""
+    row_id = db.log_digest(4, 3, '<html></html>', user_id=uid)
+    if opened:
+        with db._connection() as conn:
+            conn.execute(
+                "UPDATE digest_history SET opened_at = "
+                "datetime('now', '+1 second'), opens_count = 1 "
+                "WHERE id = ?", (row_id,))
+    return row_id
+
+
+def test_letter_line_repeats_when_she_never_opened_that_briefing(
+        tmp_path, monkeypatch):
+    """Founder, verbatim: "if it was included, but that digest wasn't
+    opened, repeat until we know customers see it"."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
@@ -382,7 +428,68 @@ def test_letter_line_shows_once_then_never_again(tmp_path, monkeypatch):
     assert len(lines) == 1
     assert "Packer Collegiate's calendar" in lines[0]
     assert ask.spend_claim(db, key, 'x@y.com') is True
+    _briefing_sent(db, uid, opened=False)
+
+    # Tomorrow's letter says it again, and with a fresh key.
+    again, key2, verdict = ask.ask_lines_with_claim(db, uid, TODAY)
+    assert again == lines
+    assert key2 and key2 != key
+    assert verdict['shows'] == 1
+
+
+def test_letter_line_stops_once_a_briefing_carrying_it_is_opened(
+        tmp_path, monkeypatch):
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    assert _show_the_line(db, uid, 1) == 1
+    _briefing_sent(db, uid, opened=True)
     assert ask.ask_lines(db, uid, TODAY) == []
+    verdict = _assess(db, uid, surface='letter')
+    assert verdict['skip'] == 'they opened a briefing that carried it'
+    # And it never comes back.
+    _briefing_sent(db, uid, opened=False)
+    assert ask.ask_lines(db, uid, TODAY) == []
+
+
+def test_an_open_of_an_older_briefing_does_not_count(tmp_path, monkeypatch):
+    """A briefing sent BEFORE the line existed cannot be evidence she saw
+    the line."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    _briefing_sent(db, uid, opened=True)
+    with db._connection() as conn:
+        conn.execute("UPDATE digest_history SET sent_at = '2026-08-01 11:00:00'")
+    assert _show_the_line(db, uid, 1) == 1
+    assert len(ask.ask_lines(db, uid, TODAY)) == 1
+
+
+def test_letter_line_stops_at_the_cap_when_no_open_ever_comes(
+        tmp_path, monkeypatch):
+    """An open we cannot read counts as not opened, so the cap is the only
+    thing between a broken webhook and a permanent line."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    assert _show_the_line(db, uid, ask.LINE_MAX_SHOWS + 5) == ask.LINE_MAX_SHOWS
+    assert ask.ask_lines(db, uid, TODAY) == []
+    verdict = _assess(db, uid, surface='letter')
+    assert verdict['skip'] == (
+        'the line has been in %d briefings and we stopped'
+        % ask.LINE_MAX_SHOWS)
+
+
+def test_the_email_is_still_exactly_once_even_though_the_line_repeats(
+        tmp_path, monkeypatch):
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    first = _assess(db, uid, surface='email')
+    assert ask.spend_claim(db, first['claim_key'], 'x@y.com') is True
+    for _ in range(3):
+        assert _assess(db, uid, surface='email')['skip'] == \
+            'we already asked them once'
 
 
 def test_line_builder_never_stamps_on_its_own(tmp_path, monkeypatch):
@@ -424,18 +531,30 @@ def test_preview_renders_the_line_but_never_stamps(tmp_path, monkeypatch):
 
 def test_preview_still_respects_a_real_reason_to_stay_quiet(
         tmp_path, monkeypatch):
-    """A preview may look past the flag. It may not look past an
-    already-asked family or a paused one."""
+    """A preview may look past the flag. It may not look past a family who
+    already opened one, or a paused one."""
     _flags_off(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
     ask.spend_claim(db, ask.line_claim_key(uid, sc.school_key(PACKER)), 'x')
+    _briefing_sent(db, uid, opened=True)
     assert ask.ask_lines(db, uid, TODAY, preview=True) == []
 
     db2 = _db(tmp_path / 'two')
     uid2 = _danielle(db2)
     db2.set_pause_until(uid2, '2099-01-01')
     assert ask.ask_lines(db2, uid2, TODAY, preview=True) == []
+
+
+def test_a_preview_never_burns_a_showing(tmp_path, monkeypatch):
+    """Reading the preview twenty times must not spend the cap."""
+    _flags_off(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    for _ in range(20):
+        assert len(ask.ask_lines(db, uid, TODAY, preview=True)) == 1
+    shows, _first = ask.line_show_state(db, uid, sc.school_key(PACKER))
+    assert shows == 0
 
 
 def test_a_second_school_gets_its_own_chance(tmp_path, monkeypatch):
@@ -514,15 +633,74 @@ def test_a_user_with_no_row_is_never_asked(tmp_path, monkeypatch):
 # Copy rules
 # ---------------------------------------------------------------------------
 
-def test_email_copy_names_the_school_and_says_what_to_do():
+def test_variant_a_is_the_founders_approved_wording_word_for_word():
+    """Founder-approved 2026-08-31. If this test fails, the copy was
+    rewritten, which is the drift it exists to stop."""
     subject, html, text = email_service.build_school_calendar_ask_email(
         'Danielle', PACKER, kid_names=['Mila'])
-    assert 'Packer Collegiate' in subject
+    assert subject == "We don't have Packer Collegiate's calendar yet"
     for body in (html, text):
-        assert 'Packer Collegiate' in body
-        assert 'save@dailynest.io' in body
+        assert 'Hi Danielle,' in body
+        assert ('Packer Collegiate sends you a link to their calendar, but '
+                "the dates sit behind the parent login, so we can't see "
+                'them.' in body)
+        assert ("That means first day, orientation, and days off won't show "
+                'up in your briefing.' in body)
+        assert 'Two ways, both about ten seconds:' in body
+        assert 'Or just reply to this email with it attached.' in body
+        assert "We'll pull out every date and put them in your digests." \
+            in body
+        assert 'a PDF or a screenshot both work' in body
         assert 'https://dailynest.io/upload' in body
-    assert 'Mila' in text
+    assert 'Upload the calendar' in html
+    # Signed by Alix, and never by both.
+    assert 'Alix' in text
+    assert 'DailyNest team' not in text
+
+
+def test_variant_b_is_the_founders_approved_generic_wording():
+    """The one she read and said "it looks good" to, plus the button she
+    explicitly asked to keep in it."""
+    subject, html, text = email_service.build_school_calendar_ask_email(
+        'Danielle', '')
+    assert subject == "We don't have your school's calendar yet"
+    for body in (html, text):
+        assert 'Hi Danielle,' in body
+        assert ("We haven't found your child's school calendar in your "
+                'inbox, which means it may be behind a login portal.' in body)
+        assert 'To make sure we include all the important dates:' in body
+        assert 'a PDF or a screenshot both work' in body
+        assert 'https://dailynest.io/upload' in body
+    assert 'Upload the calendar' in html
+    for body in (html, text):
+        assert ("Or reply to this email with it attached and we'll add the "
+                'dates.' in body)
+    # Signed by the team, not by Alix.
+    assert 'DailyNest team' in html and 'DailyNest team' in text
+
+
+def test_nobody_is_ever_told_to_forward_to_save_at_dailynest():
+    """save@dailynest.io RECEIVES NOTHING: inbound is wired neither at DNS
+    nor at Resend, and Resend has zero received emails, ever. Telling a
+    parent to forward her calendar there sends it into a hole."""
+    surfaces = [ask.ask_sentence(PACKER), ask.ask_sentence('')]
+    for school in (PACKER, ''):
+        surfaces.extend(
+            email_service.build_school_calendar_ask_email('Danielle', school))
+    for body in surfaces:
+        assert 'save@' not in body
+        assert 'forward it to' not in body.lower()
+        assert 'forward the calendar' not in body.lower()
+
+
+def test_the_reply_ask_lands_with_a_human():
+    """The copy says "reply to this email", so Reply-To has to be a real
+    inbox. send_email sets it on every send, unconditionally."""
+    import inspect
+    src = inspect.getsource(email_service.send_email)
+    assert "'reply_to': 'hi@dailynest.io'" in src
+    assert 'send_email(' in inspect.getsource(
+        email_service.send_school_calendar_ask_email)
 
 
 def test_customer_copy_has_no_em_dashes_and_no_emoji():
@@ -542,30 +720,32 @@ def test_customer_copy_has_no_em_dashes_and_no_emoji():
 
 def test_email_copy_escapes_a_name_with_an_apostrophe():
     subject, html, text = email_service.build_school_calendar_ask_email(
-        "D'Angelo", "St. Ann's <Academy>", kid_names=["O'Brien"])
+        "D'Angelo", "St. Ann's <Academy>")
     assert '<Academy>' not in html
     assert '&lt;Academy&gt;' in html
-    assert "O&#x27;Brien" in html
+    assert "D&#x27;Angelo" in html
     # The subject is a header, not HTML, so it keeps the real characters.
     assert "St. Ann's" in subject
     assert '\n' not in subject
     # The text part keeps the real characters too.
-    assert "O'Brien" in text
+    assert "D'Angelo" in text
 
 
-def test_a_nameless_school_refuses_to_build_an_email():
-    try:
-        email_service.build_school_calendar_ask_email('Danielle', '   ')
-    except ValueError:
-        return
-    raise AssertionError('a note that cannot name her school must not build')
+def test_a_nameless_school_builds_the_generic_variant(tmp_path):
+    """It used to refuse. The founder asked for the opposite."""
+    subject, html, text = email_service.build_school_calendar_ask_email(
+        'Danielle', '   ')
+    assert subject == "We don't have your school's calendar yet"
+    assert 'DailyNest team' in html
 
 
 def test_letter_sentence_is_one_calm_line():
     line = ask.ask_sentence(PACKER)
     assert line.startswith("We don't have Packer Collegiate's calendar yet")
-    assert 'save@dailynest.io' in line
+    assert 'Upload it or reply to this email with it attached' in line
     assert len(line) < 220
+    assert ask.ask_sentence('').startswith(
+        "We don't have your school's calendar yet")
 
 
 # ---------------------------------------------------------------------------
@@ -581,7 +761,7 @@ def _sender(db, uid, oneshot=True):
     return s
 
 
-def test_live_2point0_render_shows_the_block_and_spends_the_chance(
+def test_live_2point0_render_shows_the_block_and_counts_the_showing(
         tmp_path, monkeypatch):
     _flags_on(monkeypatch)
     db = _db(tmp_path)
@@ -591,26 +771,36 @@ def test_live_2point0_render_shows_the_block_and_spends_the_chance(
     assert 'School calendar' in html
     assert "Packer Collegiate" in html
     assert 'https://dailynest.io/upload' in html
-    assert 'save@dailynest.io' in html
+    assert 'reply to this email with it attached' in html
+    assert 'save@' not in html
     assert '\u2014' not in html and '&mdash;' not in html
     key = ask.line_claim_key(uid, sc.school_key(PACKER))
     assert db.has_code_test_send(key) is True
-    # Tomorrow's letter says nothing.
+
+    # Tomorrow's letter says it again, because she never opened this one.
+    _briefing_sent(db, uid, opened=False)
     sender2 = _sender(db, uid)
-    assert sender2._v2_school_calendar_ask({}) == ''
+    assert 'School calendar' in sender2._v2_school_calendar_ask({})
+    assert ask.line_show_state(db, uid, sc.school_key(PACKER))[0] == 2
+
+    # She opens one, and it stops.
+    _briefing_sent(db, uid, opened=True)
+    sender3 = _sender(db, uid)
+    assert sender3._v2_school_calendar_ask({}) == ''
 
 
-def test_a_shadow_copy_never_spends_the_chance(tmp_path, monkeypatch):
+def test_a_shadow_copy_never_burns_a_showing(tmp_path, monkeypatch):
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
-    sender = _sender(db, uid)
-    sender._oneshot_path = False
-    sender._oneshot_read_only = True          # 2.0 shadow
-    html = sender._v2_school_calendar_ask({})
-    assert 'School calendar' in html
+    for _ in range(3):
+        sender = _sender(db, uid)
+        sender._oneshot_path = False
+        sender._oneshot_read_only = True      # 2.0 shadow
+        assert 'School calendar' in sender._v2_school_calendar_ask({})
     key = ask.line_claim_key(uid, sc.school_key(PACKER))
     assert db.has_code_test_send(key) is False
+    assert ask.line_show_state(db, uid, sc.school_key(PACKER))[0] == 0
 
 
 def test_whole_2point0_letter_is_byte_identical_with_the_flag_off(
@@ -690,8 +880,12 @@ def test_admin_preview_shows_both_surfaces_with_the_flags_off(
     assert body['email_ask']['would_send'] is False
     assert body['email_ask']['if_flag_were_on'] is True
     assert body['letter_line']['would_show'] is True
+    assert body['letter_line']['shows_so_far'] == 0
+    assert body['letter_line']['max_shows'] == ask.LINE_MAX_SHOWS
     assert 'Packer Collegiate' in body['letter_line']['sentence']
-    assert 'Packer Collegiate' in body['subject']
+    assert body['subject'] == "We don't have Packer Collegiate's calendar yet"
+    assert body['variant'] == 'named'
+    assert 'save@' not in body['text_body']
     # A dry run spends nothing.
     assert db.has_code_test_send(
         ask.email_claim_key(uid, sc.school_key(PACKER))) is False
