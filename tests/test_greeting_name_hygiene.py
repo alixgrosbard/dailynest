@@ -103,3 +103,65 @@ def test_a_real_first_name_is_still_stripped_not_special_cased(sender):
 def test_helper_leaves_a_summary_with_no_greeting_alone():
     t = "The big news is the dean's call on Wednesday."
     assert _strip_salutation(t) == t
+
+
+def test_empty_summary_preview_does_not_greet_the_localpart(sender):
+    """Jonathan 2026-08-30 Resend ba1f54c4: no narrative, so the Gmail
+    preview fell through to 'Good morning, Jmorrow' from the stored
+    inbox prefix. Same shape here with the ypearse fixture."""
+    parsed = dict(PARSED)
+    parsed['summary'] = ''
+    html = sender._generate_html_v2(parsed, email_count=3)
+    pre = _preheader(html)
+    assert 'ypearse' not in pre.lower()
+    assert 'Good morning, Ypearse' not in html
+    assert 'Good morning, ypearse' not in html
+
+
+def test_localpart_display_name_is_not_a_first_name(sender):
+    from digest_sender import _first_name_looks_like_email_handle
+    assert _first_name_looks_like_email_handle('Jmorrow', 'jmorrow@gmail.com')
+    assert _first_name_looks_like_email_handle('ypearse', 'ypearse@gmail.com')
+    assert not _first_name_looks_like_email_handle(
+        'Allison Grant', 'allisonmgrant4@gmail.com')
+    assert not _first_name_looks_like_email_handle(
+        'John Smith', 'john.smith@gmail.com')
+    assert not _first_name_looks_like_email_handle(
+        'Jonathan', 'jmorrow@gmail.com')
+    # The ypearse fixture stored the localpart as display_name.
+    assert sender._v2_first_name() == ''
+
+
+def test_jmorrow_preview_is_not_good_morning_jmorrow():
+    """Resend ba1f54c4 HTML preview: 'Good morning, Jmorrow'."""
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 't.db'))
+        uid = db.create_user('jmorrow@gmail.com', 'g-j', 'Jmorrow')
+        sender = DigestSender(gmail_client=None,
+                              base_url='https://dailynest.io',
+                              database=db, user_id=uid)
+        parsed = dict(PARSED)
+        parsed['summary'] = ''
+        html = sender._generate_html_v2(parsed, email_count=3)
+        pre = _preheader(html)
+        assert 'jmorrow' not in pre.lower()
+        assert 'Good morning, Jmorrow' not in html
+        assert 'Good afternoon, Jmorrow' not in html
+        assert 'Good evening, Jmorrow' not in html
+        assert sender._v2_first_name() == ''
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_empty_display_name_does_not_invent_the_inbox_prefix():
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 't.db'))
+        uid = db.create_user('jmorrow@gmail.com', 'g-j', '')
+        sender = DigestSender(gmail_client=None,
+                              base_url='https://dailynest.io',
+                              database=db, user_id=uid)
+        assert sender._v2_first_name() == ''
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

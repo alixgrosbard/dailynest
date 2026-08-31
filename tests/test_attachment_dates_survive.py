@@ -257,15 +257,27 @@ def test_1_0_still_strips_a_quoted_newsletter_when_there_is_no_attachment():
 
 
 def test_lean_retry_keeps_the_calendar_too():
-    """A provider timeout shrinks the window. It must not cost a first day."""
+    """A provider timeout shrinks the window. It must not cost a first day.
+
+    The retry has to stay small or it times out again, so the budget does not
+    grow — it is spent on the calendar instead of the login prose above it."""
     body = _packer_body(BOILERPLATE)
     lean = od._lean_emails([{'body': body, 'subject': '26-27 calendar'}])
     assert _dates_in(lean[0]['body']) == list(DATES)
-    assert len(lean[0]['body']) <= (
-        od.LEAN_BODY_CHARS + od.LEAN_ATTACHMENT_CHARS + 128)
+    assert len(lean[0]['body']) <= od.LEAN_BODY_CHARS
     # A body with no attachment is sliced exactly as before.
     plain = 'x' * 5000
     assert od._lean_emails([{'body': plain}])[0]['body'] == plain[:od.LEAN_BODY_CHARS]
+
+
+def test_lean_retry_finds_an_ocred_image_too():
+    """The marker list main carried named four of gmail_client's five markers,
+    so an OCR'd photo of a schedule was invisible to every reader that keys on
+    it. Sharing one list is what closes that, and this is the seam it mattered
+    at most: the shrunk retry drops everything above the marker."""
+    body = BOILERPLATE + '\n\n' + IMAGE_MARKER + '\n\n' + YEAR_AT_A_GLANCE
+    lean = od._lean_emails([{'body': body}])
+    assert _dates_in(lean[0]['body']) == list(DATES)
 
 
 # ---------------------------------------------------------------------------
