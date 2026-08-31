@@ -900,6 +900,65 @@ def _stamp_published_school_day(ev, kind):
         ev['source_subject'] = 'published school calendar'
 
 
+def stamp_stored_school_days(db, user_id, parsed, today_iso):
+    """Mark the letter's own rows that ARE a day this school published.
+
+    A stored calendar never injects a row — the writer keeps editorial
+    authority and Remember is how it hears about the year. But a row the
+    writer DID write off a published closure arrived carrying no mark of
+    where it came from, so every later reader had to guess the answer
+    from the wording alone. `oneshot_digest._is_congregation_adult`
+    guesses on the title, and a school year that words its closures with
+    only the holiday's name ("Yom Kippur", "Rosh Hashanah") reads as an
+    adult synagogue service: the row was DELETED, with no Hidden footer
+    and no way back. That is the one date the calendar reader exists to
+    deliver.
+
+    The preset path has always stamped (`_stamp_published_school_day`,
+    used by `merge_published_school_days`); stored calendars are the
+    path the fleet flag opens, and they had no equivalent.
+
+    Stamp only. Nothing is added, removed, re-dated or re-titled, and
+    the same date-plus-title comparator the preset path uses decides
+    what counts as a match — not a second one. Caller gates on
+    `enabled_for`, so this is inside the flag.
+    """
+    parsed = parsed or {}
+    if parsed.get('error') or db is None or not user_id:
+        return parsed
+    start = (today_iso or '')[:10]
+    if not start:
+        return parsed
+    try:
+        end = _add_days(start, REMEMBER_HORIZON_DAYS)
+        rows = db.get_school_calendar_events_for_user(
+            user_id, start=start, end=end,
+            kinds=sorted(STRUCTURE_KINDS)) or []
+    except Exception as e:
+        print('[school-calendar] stamp read failed (non-fatal): %s' % e)
+        return parsed
+    if not rows:
+        return parsed
+    events = parsed.get('events') or []
+    stamped = 0
+    for row in rows:
+        date = (row.get('date') or '')[:10]
+        title = (row.get('title') or '').strip()
+        if not date or not title:
+            continue
+        existing = _existing_covers_published_day(events, date, title)
+        if existing is None:
+            continue
+        if existing.get('_school_calendar'):
+            continue
+        _stamp_published_school_day(existing, row.get('kind') or '')
+        stamped += 1
+    if stamped:
+        print('[school-calendar] stamped %s stored day(s) uid=%s as_of=%s' % (
+            stamped, user_id, start))
+    return parsed
+
+
 def merge_published_school_days(parsed, children, today_iso):
     """Add published closures from the roster school name.
 

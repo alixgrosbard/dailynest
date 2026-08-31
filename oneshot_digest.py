@@ -2212,6 +2212,26 @@ def recover_published_school_days(parsed, children, today_iso):
         return parsed or {}
 
 
+def stamp_stored_school_days(db, user_id, user_email, parsed, today_iso):
+    """Mark the letter's rows that are a day this school published.
+
+    Stored calendars inform the writer through Remember and never inject
+    a row, so a closure the writer echoed reached the rest of the
+    pipeline anonymous. Downstream then had to read the wording, and a
+    year that says only "Yom Kippur" was deleted as an adult service.
+    Gated on the same `enabled_for` every other stored-calendar consumer
+    reads, so OFF is byte-identical.
+    """
+    try:
+        import school_calendar as _sc
+        if not _sc.enabled_for(user_email):
+            return parsed or {}
+        return _sc.stamp_stored_school_days(db, user_id, parsed, today_iso)
+    except Exception as e:
+        print('[oneshot] stored school day stamp skipped (non-fatal): %s' % e)
+        return parsed or {}
+
+
 def apply_shared_school_family_floor(parsed, children):
     """A whole-school date at a school two or more of these kids attend must
     not carry one kid's name.
@@ -8216,6 +8236,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if not one_brain:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso)
+
+        parsed = stamp_stored_school_days(
+            db, user_id, user_email, parsed, today_iso)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
