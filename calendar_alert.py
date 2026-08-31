@@ -120,9 +120,10 @@ WRITER_RULE = (
 
 LEDGER_OPS_RULE = (
     "8. A Google Calendar invitation, update, reminder, or cancellation "
-    "is mail the writer already has. Do not re-decide it. Recurring "
-    "weekly-on-Tuesday is the next Tuesday. A canceled event is a "
-    "schedule change. Use a registered child only when the notice names them."
+    "in the unread mail is a fact. Add it, or repair an empty date, from "
+    "what the notice states. Recurring weekly-on-Tuesday is the next "
+    "Tuesday. A canceled event is a schedule change. Name a kid only "
+    "when the notice names them."
 )
 
 
@@ -497,7 +498,9 @@ def annotate_emails(emails, today=None):
         stamped['_calendar_facts'] = True
         body = stamped.get('body') or ''
         if '[Calendar facts:]' not in body:
-            stamped['body'] = (body.rstrip() + '\n\n' + block).strip()
+            # Prepend so trim_body's 2500-char cap cannot drop the date
+            # (same reason invite cards go first).
+            stamped['body'] = (block + '\n\n' + body).strip()
         out.append(stamped)
     return out
 

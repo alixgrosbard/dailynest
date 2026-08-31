@@ -449,6 +449,11 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
     rows_block = '\n'.join(row_lines) or '(the list is empty)'
 
     mail_blocks = []
+    try:
+        import calendar_alert as _cal_ann
+        emails = _cal_ann.annotate_emails(emails, today_iso)
+    except Exception as e:
+        print(f'[letter-ledger] calendar-alert annotate skipped: {e}')
     for i, em in enumerate(emails or [], 1):
         body = str((em or {}).get('body') or '')[:EVIDENCE_CHARS]
         mail_blocks.append(

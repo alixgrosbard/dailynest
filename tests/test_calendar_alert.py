@@ -255,6 +255,27 @@ def test_oneshot_prompt_carries_calendar_facts():
     assert 'keep it' in ca.WRITER_RULE.lower() or 'canceled' in ca.WRITER_RULE.lower()
 
 
+def test_calendar_facts_survive_a_long_body_trim():
+    em = _em(
+        'Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        body='portal chrome\n' * 400)
+    trimmed = oneshot_digest.trim_body(ca.annotate_emails([em], TODAY)[0]['body'])
+    assert '2026-09-01' in trimmed
+    p = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Alix', 'email': 'alixgrosbard@gmail.com'},
+        PATRICIA, [em], TODAY)
+    assert '2026-09-01' in p
+
+
+def test_ledger_ops_prompt_sees_next_tuesday():
+    em = _em(
+        'Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        body='portal chrome\n' * 400)
+    prompt = lle.build_ops_prompt(PATRICIA, [], [em], TODAY)
+    assert '[Calendar facts:]' in prompt
+    assert '2026-09-01' in prompt
+
+
 def test_recover_does_not_reinject_rows():
     em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
     out = oneshot_digest.recover_calendar_alerts(
