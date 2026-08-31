@@ -6906,6 +6906,18 @@ _CONGREGATION_KID_HOOK_RE = re.compile(
     re.IGNORECASE)
 _CONGREGATION_TICKET_RE = re.compile(
     r'\b(?:tickets?|access|share)\b', re.IGNORECASE)
+# A day the school is shut is a childcare fact, not an adult service.
+# Every published school year in the product carries its closures worded
+# this way ("Yom Kippur - school closed", "Rosh Hashanah - no classes"),
+# and _CONGREGATION_ADULT_RE was deleting them outright — no Hidden
+# footer, no way back. Found 2026-08-31 while proving the school-calendar
+# reader could reach a second family: the founder's own stored ECFS year
+# has Yom Kippur on it and her letter never showed it.
+_SCHOOL_CLOSURE_HOOK_RE = re.compile(
+    r'\b(?:school\s+closed|schools\s+closed|no\s+school|no\s+classes|'
+    r'closed\s*[-–—:]\s*no\s+school|early\s+dismissal|half\s+day|'
+    r'building\s+closed)\b',
+    re.IGNORECASE)
 _ENROLLED_KID_PROGRAM_RE = re.compile(
     r'\b(?:after[\s-]?school|afterschool|multi-sport|'
     r'\bbaby\b|\btoddler\b|\binfant\b|music together|'
@@ -7014,7 +7026,18 @@ def _is_congregation_adult(title):
     t = title or ''
     if not _CONGREGATION_ADULT_RE.search(t):
         return False
+    if _SCHOOL_CLOSURE_HOOK_RE.search(t):
+        return False
     return not _CONGREGATION_KID_HOOK_RE.search(t)
+
+
+def _is_published_school_day(item):
+    """A row that came off a school's own published calendar."""
+    if not isinstance(item, dict):
+        return False
+    return bool(item.get('_school_calendar')
+                or item.get('_school_calendar_kind')
+                or (item.get('source') or '') == 'school_calendar')
 
 
 def _is_enrolled_kid_program(title, child, registered_names):
@@ -7043,7 +7066,7 @@ def apply_congregation_adult(parsed):
                 continue
         except Exception:
             pass
-        if _is_congregation_adult(title):
+        if _is_congregation_adult(title) and not _is_published_school_day(e):
             dropped.append(title)
             continue
         events.append(e)
@@ -7057,7 +7080,7 @@ def apply_congregation_adult(parsed):
                 continue
         except Exception:
             pass
-        if _is_congregation_adult(title):
+        if _is_congregation_adult(title) and not _is_published_school_day(a):
             if _CONGREGATION_TICKET_RE.search(title):
                 a = dict(a)
                 a['child'] = 'Family'
