@@ -324,3 +324,30 @@ def test_env_zero_is_the_way_back(monkeypatch):
               'action_items': []}
     od.attach_source_from_emails(parsed, EMAILS)
     assert parsed['events'][0]['gmail_id'] == 'aaa111'
+
+
+def test_proof_refuses_the_longest_subject_tiebreak():
+    """Self-review before merge. `_unique_substring` breaks a multi-hit
+    tie by preferring the longest subject — which is still a GUESS
+    between candidate emails, and two emails both containing the row's
+    cited subject is precisely the ambiguity this change exists to
+    refuse. The legacy path keeps the tie-break; proof does not."""
+    window = [
+        {'gmail_id': 'longer', 'sender': 'a@ps.org',
+         'subject': 'Back to School Night for Grades 3 through 5'},
+        {'gmail_id': 'shorter', 'sender': 'b@ps.org',
+         'subject': 'Back to School Night for Grades 3'},
+    ]
+    # Cited subject matches NEITHER email exactly, but sits inside both.
+    row = {'title': 'Back to school night', 'date': '2026-09-10',
+           'source_subject': 'Back to School Night for Grades',
+           'source_email_num': None, 'gmail_id': ''}
+    parsed = {'events': [dict(row)], 'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, window)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+    legacy = {'events': [dict(row)], 'action_items': []}
+    with _off():
+        od.attach_source_from_emails(legacy, window)
+    assert legacy['events'][0]['gmail_id'] == 'longer'

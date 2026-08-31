@@ -7338,9 +7338,12 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                 hits.append(v)
         if len(hits) == 1:
             return hits[0]
-        if len(hits) > 1:
+        if len(hits) > 1 and not strict:
             # Prefer the longest subject so a leftover short hit cannot
-            # beat the real newsletter subject it sits inside.
+            # beat the real newsletter subject it sits inside. This is
+            # still a GUESS between candidate emails, so proof mode does
+            # not take it: two emails that both contain the row's cited
+            # subject is exactly the ambiguity the fix exists to refuse.
             hits.sort(key=lambda em: len((em.get('subject') or '')),
                       reverse=True)
             top = len((hits[0].get('subject') or ''))
