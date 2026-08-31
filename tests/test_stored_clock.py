@@ -366,12 +366,21 @@ def _render(parsed):
                                         'display_name': 'Alix'})
 
 
+_PREHEADER_SPAN = re.compile(r'<div style="display:none.*?</div>', re.S)
+
+
 def _row_block(html, title):
     """The rendered markup for one row, title through the end of its
-    title cell — where the renderer puts the grey time."""
-    i = html.find(title)
+    title cell — where the renderer puts the grey time.
+
+    Skip the hidden inbox-preview span. BODY_TRUTH_SURFACES puts the
+    first row's title there, so an unfiltered find() would measure the
+    preview instead of the row.
+    """
+    body = _PREHEADER_SPAN.sub('', html or '')
+    i = body.find(title)
     assert i > 0, f'{title!r} should be in the letter'
-    return html[i:i + 400]
+    return body[i:i + 400]
 
 
 def test_her_letter_showed_no_time_and_now_shows_one():

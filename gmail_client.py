@@ -20,6 +20,10 @@ from googleapiclient.errors import HttpError
 import html2text
 from bs4 import BeautifulSoup
 
+from attachment_text import (
+    PDF_MARKER, ICS_MARKER, DOCX_MARKER, XLSX_MARKER, IMAGE_MARKER,
+)
+
 
 # Gmail API scopes needed
 SCOPES = [
@@ -188,7 +192,7 @@ class GmailClient:
             # (and humans debugging) tell where the PDF content begins.
             if pdf_text:
                 if body:
-                    body = body + '\n\n--- PDF ATTACHMENT TEXT ---\n\n' + pdf_text
+                    body = body + '\n\n' + PDF_MARKER + '\n\n' + pdf_text
                 else:
                     body = pdf_text
 
@@ -199,7 +203,7 @@ class GmailClient:
             # source.
             if ics_text:
                 if body:
-                    body = body + '\n\n--- CALENDAR ATTACHMENT (.ics) ---\n\n' + ics_text
+                    body = body + '\n\n' + ICS_MARKER + '\n\n' + ics_text
                 else:
                     body = ics_text
 
@@ -208,7 +212,7 @@ class GmailClient:
             docx_text = self._extract_docx_attachments(payload, message_id)
             if docx_text:
                 if body:
-                    body = body + '\n\n--- DOCX ATTACHMENT ---\n\n' + docx_text
+                    body = body + '\n\n' + DOCX_MARKER + '\n\n' + docx_text
                 else:
                     body = docx_text
 
@@ -217,7 +221,7 @@ class GmailClient:
             xlsx_text = self._extract_xlsx_attachments(payload, message_id)
             if xlsx_text:
                 if body:
-                    body = body + '\n\n--- XLSX ATTACHMENT ---\n\n' + xlsx_text
+                    body = body + '\n\n' + XLSX_MARKER + '\n\n' + xlsx_text
                 else:
                     body = xlsx_text
 
@@ -227,7 +231,7 @@ class GmailClient:
             image_text = self._extract_image_attachments(payload, message_id)
             if image_text:
                 if body:
-                    body = body + '\n\n--- IMAGE ATTACHMENT (OCR) ---\n\n' + image_text
+                    body = body + '\n\n' + IMAGE_MARKER + '\n\n' + image_text
                 else:
                     body = image_text
 
@@ -342,8 +346,15 @@ class GmailClient:
           parts   — number of PDF parts found
           errored — parts whose fetch/parse threw (after retries) or returned
                     no bytes; RETRYABLE (usually a transient fetch error)
-          empty   — parts that returned bytes but no extractable text (an
-                    image-only PDF that needs OCR; not retryable)
+          empty   — parts that returned bytes and yielded no text even after
+                    OCR (a picture PDF we still could not read; not retryable)
+          ocred   — parts that had no text layer but DID give up text once the
+                    page pictures were read
+
+        A school calendar exported as a picture has no text layer at all, so
+        `extract_text` returns nothing for every page and the dates a parent
+        needs are invisible. Those pages are read by OCR before a part is
+        called empty (2026-08-31) — see `_ocr_pdf_page_images`.
 
         Still fails open on `text` (a bad PDF never drops the email), but the
         counts let the caller distinguish "no PDF" from "a PDF we failed to
@@ -351,7 +362,7 @@ class GmailClient:
         silently vanished (Sarah Shugar 1S Update, 2026-06-07).
         """
         result = {'text': '', 'parts': 0, 'errored': 0, 'empty': 0,
-                  'empty_filenames': []}
+                  'ocred': 0, 'empty_filenames': []}
         try:
             from pypdf import PdfReader
         except ImportError:
@@ -387,16 +398,23 @@ class GmailClient:
                         t = ''
                     if t.strip():
                         pages_text.append(t.strip())
+                filename = part.get('filename') or 'attachment.pdf'
                 if pages_text:
-                    filename = part.get('filename') or 'attachment.pdf'
                     chunks.append(f"[{filename}]\n" + '\n\n'.join(pages_text))
                 else:
-                    result['empty'] += 1
-                    # Remember the filename of an image-only (no-text) PDF so
-                    # the parser can emit a deterministic 'open the attached
-                    # <filename>' pointer (finding #11) instead of nothing.
-                    result['empty_filenames'].append(
-                        part.get('filename') or 'attachment.pdf')
+                    # No text layer: the calendar is a picture. Read the page
+                    # pictures rather than reporting nothing.
+                    ocr_text = self._ocr_pdf_page_images(reader, filename)
+                    if ocr_text:
+                        result['ocred'] += 1
+                        chunks.append(f"[{filename}]\n{ocr_text}")
+                    else:
+                        result['empty'] += 1
+                        # Remember the filename of a picture PDF we still could
+                        # not read so the parser can emit a deterministic 'open
+                        # the attached <filename>' pointer (finding #11)
+                        # instead of nothing.
+                        result['empty_filenames'].append(filename)
             except Exception as e:
                 print(f"[Gmail] PDF extraction failed for one part: {e}")
                 result['errored'] += 1
@@ -424,6 +442,124 @@ class GmailClient:
         """Back-compat thin wrapper — just the concatenated PDF text. Prefer
         _extract_pdf_text_with_status when you need the failure signal."""
         return self._extract_pdf_text_with_status(payload, message_id)['text']
+
+    # A picture PDF is a handful of full-page scans, so these caps are
+    # generous for a real school calendar and still bound the cost of a
+    # pathological 200-page attachment.
+    _PDF_OCR_MAX_PAGES = 6
+    _PDF_OCR_MAX_IMAGES = 8
+    # A full page scan is hundreds of pixels on a side. Anything smaller is a
+    # crest or a signature, and OCRing it buys nothing.
+    _PDF_OCR_MIN_PIXELS = 400
+
+    @staticmethod
+    def _pdf_picture_ocr_enabled() -> bool:
+        """Reading a picture PDF costs one vision call per page, so keep an
+        emergency brake — but ON by default. A school calendar exported as a
+        picture is the ONLY copy of those dates a parent has; shipping this
+        off by default would ship nothing (founder, 2026-08-31: "it must read
+        dates even if the PDF is a picture with no real text").
+
+        Set PDF_PICTURE_OCR_ENABLED=0 to stop the spend. Read at call time so
+        a Render env flip takes effect on the next scan, no redeploy."""
+        v = (os.environ.get('PDF_PICTURE_OCR_ENABLED') or '').strip().lower()
+        if v in ('0', 'false', 'no', 'off'):
+            return False
+        return True
+
+    def _ocr_pdf_page_images(self, reader, filename: str = '') -> str:
+        """Read the dates off a PDF that has no text layer.
+
+        A calendar exported to PDF as an image gives `extract_text` nothing on
+        every page, so before 2026-08-31 the whole attachment reported empty
+        and first day / orientation were invisible. Each page of a scan is one
+        big embedded raster, which pypdf hands over directly — no rasterizer
+        and no system binary, which matters because Render's Python runtime has
+        neither poppler nor tesseract.
+
+        OCR runs through the vision engine (`_ocr_image_bytes`) because that is
+        the one that actually works in prod. Fail-open to '' throughout: a
+        picture we cannot read must never drop the email.
+        """
+        if not self._pdf_picture_ocr_enabled():
+            return ''
+        try:
+            from PIL import Image
+        except Exception:
+            return ''
+        import io as _io
+
+        texts = []
+        seen_images = 0
+        try:
+            pages = list(reader.pages)[:self._PDF_OCR_MAX_PAGES]
+        except Exception:
+            return ''
+
+        for page_no, page in enumerate(pages):
+            if seen_images >= self._PDF_OCR_MAX_IMAGES:
+                break
+            try:
+                images = list(page.images)
+            except Exception:
+                continue
+            for embedded in images:
+                if seen_images >= self._PDF_OCR_MAX_IMAGES:
+                    break
+                try:
+                    raw = getattr(embedded, 'data', None) or b''
+                    if not raw:
+                        continue
+                    try:
+                        pil = Image.open(_io.BytesIO(raw))
+                    except Exception:
+                        continue
+                    w, h = pil.size
+                    if (w < self._PDF_OCR_MIN_PIXELS
+                            or h < self._PDF_OCR_MIN_PIXELS):
+                        continue
+                    raw, ctype = self._pdf_image_for_ocr(pil, raw)
+                    if not raw:
+                        continue
+                    seen_images += 1
+                    text = self._ocr_image_bytes(raw, ctype, allow_vision=True)
+                    if text:
+                        texts.append(text.strip())
+                except Exception as e:
+                    print(f"[Gmail] picture-PDF OCR failed on page "
+                          f"{page_no + 1}: {type(e).__name__}")
+                    continue
+
+        if not texts:
+            if seen_images:
+                print(f"[Gmail] picture-PDF OCR read {seen_images} page image(s) "
+                      f"of {filename or 'attachment.pdf'} and got no text")
+            return ''
+        print(f"[Gmail] picture-PDF OCR recovered text from "
+              f"{filename or 'attachment.pdf'} ({seen_images} page image(s))")
+        return '\n\n'.join(texts)
+
+    @staticmethod
+    def _pdf_image_for_ocr(pil, raw: bytes):
+        """`(bytes, content_type)` the vision OCR will accept.
+
+        A page raster inside a PDF is usually already JPEG or PNG and rides
+        through untouched. Anything else (CCITT/TIFF fax scans, which is how
+        some school offices' copiers export) is re-encoded to PNG rather than
+        dropped — those are exactly the scans whose dates we want. ('', '')
+        when it cannot be made usable."""
+        fmt = (getattr(pil, 'format', '') or '').upper()
+        direct = {'JPEG': 'image/jpeg', 'PNG': 'image/png',
+                  'GIF': 'image/gif', 'WEBP': 'image/webp'}
+        if fmt in direct:
+            return raw, direct[fmt]
+        try:
+            import io as _io
+            buf = _io.BytesIO()
+            pil.convert('RGB').save(buf, format='PNG')
+            return buf.getvalue(), 'image/png'
+        except Exception:
+            return b'', ''
 
     def _collect_pdf_parts(self, payload: Dict, out: List[Dict]):
         """Recursively walk MIME parts collecting any application/pdf.
@@ -699,17 +835,25 @@ class GmailClient:
         never swallows the rest.
         """
         import io  # noqa: F401 (kept for parity / any downstream use)
-        # The vision fallback (the only OCR engine that runs on Render) is
-        # opt-in via the same flag for BOTH attachment and inline paths, so with
-        # the flag OFF prod behavior + cost are byte-identical to today
-        # (tesseract-only → '' when the binary is absent). Read once.
-        allow_vision = self._inline_image_ocr_enabled()
+        # Two different questions, so two different switches.
+        #
+        # An ATTACHED image is something a person deliberately attached — a
+        # photographed calendar, a schedule screenshot. Its dates are often the
+        # only copy the parent has, so it reads by default, on the same switch
+        # as a picture PDF (founder, 2026-08-31). Tesseract is absent on
+        # Render, so vision is the only engine that can answer at all.
+        #
+        # An INLINE body image is usually a logo or a banner, arrives on nearly
+        # every marketing email, and stays behind its own opt-in flag: that is
+        # the high-volume, low-value spend the flag was created to hold back.
+        allow_vision_attached = self._pdf_picture_ocr_enabled()
+        allow_vision_inline = self._inline_image_ocr_enabled()
 
         parts: List[Dict] = []
         self._collect_image_parts(payload, parts)
 
         inline_parts: List[Dict] = []
-        if allow_vision:
+        if allow_vision_inline:
             self._collect_inline_image_parts(payload, inline_parts)
             # Cap inline images per email to bound vision cost.
             inline_parts = inline_parts[:self._INLINE_IMG_MAX_PER_EMAIL]
@@ -731,7 +875,8 @@ class GmailClient:
                     continue
                 raw = base64.urlsafe_b64decode(data)
                 ctype = (part.get('mimeType') or 'image/png').lower()
-                text = self._ocr_image_bytes(raw, ctype, allow_vision=allow_vision)
+                text = self._ocr_image_bytes(
+                    raw, ctype, allow_vision=allow_vision_attached)
                 if text:
                     filename = part.get('filename') or 'image.png'
                     chunks.append(f'[{filename}]\n{text}')
@@ -757,7 +902,8 @@ class GmailClient:
                         or len(raw) > self._INLINE_IMG_MAX_BYTES):
                     continue
                 ctype = (part.get('mimeType') or 'image/png').lower()
-                text = self._ocr_image_bytes(raw, ctype, allow_vision=allow_vision)
+                text = self._ocr_image_bytes(
+                    raw, ctype, allow_vision=allow_vision_inline)
                 if text:
                     chunks.append(f'[inline image]\n{text}')
             except Exception as e:

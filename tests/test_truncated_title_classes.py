@@ -11,14 +11,15 @@ a helper called in isolation.
 
 THE DISCRIMINATOR, and its third case:
 
-  CLASS A  renderer cut, row title. digest_sender._v2_new_title_cap, 120 chars,
-           boundary-aware via preheader_clean, ALWAYS appends "...". A rendered
-           row title ending in "..." was cut by the renderer.
+  CLASS A  renderer cut, row title. digest_sender._v2_new_title_cap (280
+           chars as of 2026-08-31; was 120), boundary-aware via
+           preheader_clean, ALWAYS appends "...". A rendered row title
+           ending in "..." was cut by the renderer.
   CLASS B  renderer cut, description ("why") line. 180 chars, truncate_clean,
            ends in the "…" character. Not this file's subject; covered by
            tests/test_fact_preserving_truncation.py + test_truncate_clean.py.
   CLASS C  PARSER stored an incomplete title. The renderer passes any title
-           within the 120-char cap through UNCHANGED, so a short rendered title
+           within the row cap through UNCHANGED, so a short rendered title
            that stops mid-phrase carries NO ellipsis and no render guard can
            recover the missing words. Fix lives in the extraction prompt
            (claude_parser._TITLE_COMPLETENESS_RULE).
@@ -48,22 +49,32 @@ from digest_sender import DigestSender, resolve_render_variant
 # --- the real repair-queue shapes (titles only; no customer identifiers) -----
 
 # CLASS C anchors — both rendered VERBATIM in the artifact below, both well
-# under the 120-char row cap, neither carrying an ellipsis.
+# under the row cap, neither carrying an ellipsis.
 PARSER_CUT_CAMP_NURSE = 'Check in with Camp Nurse with child'
 PARSER_CUT_SCHOOLDOC = 'Return to SchoolDoc account to update any health'
 
 # A complete title of the same family — must be byte-identical after render.
 COMPLETE_TITLE = 'Complete Over the Counter Medication Form'
 
-# CLASS A anchors — over the 120-char row cap.
-LONG_OTC = ('Complete the Over the Counter Medication Form and return it to the '
-            'camp nurse before the first day of camp so every medication can be '
-            'administered')
-LONG_RILEY = ('Confirm which weeks Riley is attending Camp Ramaquois and whether '
-              'the bus option applies to the extended-day session this summer')
+# CLASS A anchors — over the row cap (DigestSender._NEW_TITLE_SOFT_CAP).
+LONG_OTC = (
+    'Complete the Over the Counter Medication Form and return it to the '
+    'camp nurse before the first day of camp so every medication can be '
+    'administered plus the signed physician authorization for each '
+    'as-needed inhaler, EpiPen, and prescription listed on the camper '
+    'health form before drop-off so the nurse can match every bottle to '
+    'the right child on the roster'
+)
+LONG_RILEY = (
+    'Confirm which weeks Riley is attending Camp Ramaquois and whether '
+    'the bus option applies to the extended-day session this summer and '
+    'whether the Friday early-dismissal van still stops at the rec center '
+    'when the after-care building is closed for staff training that week '
+    'plus the packing list for swim days'
+)
 # A single unbroken run longer than the cap: the only shape where a word
 # boundary does not exist inside the budget.
-LONG_ONE_WORD = 'Kindergarten' + ('supercalifragilistic' * 8)
+LONG_ONE_WORD = 'Kindergarten' + ('supercalifragilistic' * 15)
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +166,7 @@ class TestClassCParserStoredIncomplete:
     def test_short_incomplete_title_renders_verbatim(self, stored, kind):
         """ARTIFACT: the bytes a parent reads are exactly what was stored.
 
-        Both anchors are under the 120-char row cap, so no render path shortens
+        Both anchors are under the row cap, so no render path shortens
         them. That is the proof these two repair-queue findings are CLASS C: the
         missing words were never in the database, so no renderer change can fix
         them.
@@ -169,7 +180,7 @@ class TestClassCParserStoredIncomplete:
         """THE DISCRIMINATOR, direction 1: no ellipsis => not a renderer cut.
 
         If this ever fails, the renderer started shortening titles below the
-        120-char cap and the classification of every truncation finding has to
+        row cap and the classification of every truncation finding has to
         be redone.
         """
         got = _rendered_row_title(_render(stored), stored)
@@ -190,9 +201,10 @@ class TestClassARowTitleCap:
     @pytest.mark.parametrize('kind', ['action', 'event'])
     def test_over_cap_title_is_cut_and_says_so(self, stored, kind):
         """THE DISCRIMINATOR, direction 2: a renderer cut ALWAYS ends '...'."""
-        assert len(stored) > 120, 'fixture must exceed the row cap'
+        cap = DigestSender._NEW_TITLE_SOFT_CAP
+        assert len(stored) > cap, 'fixture must exceed the row cap'
         got = _rendered_row_title(_render(stored, kind=kind), stored)
-        assert got != stored, 'a >120-char title must be shortened'
+        assert got != stored, 'a title over the row cap must be shortened'
         assert got.endswith('...'), f'renderer cut must be visible: {got!r}'
 
     @pytest.mark.parametrize('stored', [LONG_OTC, LONG_RILEY])

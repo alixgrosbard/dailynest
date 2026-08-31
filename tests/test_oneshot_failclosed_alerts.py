@@ -22,6 +22,7 @@ import oneshot_digest
 @pytest.fixture(autouse=True)
 def _clear_flag(monkeypatch):
     monkeypatch.delenv('ONESHOT_FAILCLOSED_ALERTS', raising=False)
+    monkeypatch.delenv('NEVER_CLAIM_DAY_CLEAR', raising=False)
 
 
 def test_flag_off_by_default():
@@ -55,6 +56,22 @@ def test_maybe_alert_muted_when_off(monkeypatch):
         'See https://docs.anthropic.com/en/api/errors#long-requests')
     assert sent_ok is False
     assert sent == []
+
+
+def test_never_claim_day_clear_unmutes_failclosed(monkeypatch):
+    """A broken write must be visible the same day. This kill switch
+    unmutes founder fail-closed alerts even when the storm-mute is off."""
+    sent = []
+    monkeypatch.setenv('NEVER_CLAIM_DAY_CLEAR', '1')
+    monkeypatch.setattr(
+        'notifications.send_alert_email',
+        lambda *a, **k: sent.append(a))
+    sent_ok = oneshot_digest.maybe_alert_failclosed(
+        'DailyNest: 2.0 digest failed closed for jenna.p.wood@gmail.com',
+        'APITimeoutError: Request timed out.')
+    assert oneshot_digest.failclosed_alerts_enabled() is True
+    assert sent_ok is True
+    assert len(sent) == 1
 
 
 def test_maybe_alert_sends_when_on(monkeypatch):
