@@ -2,7 +2,7 @@
 
 > **Read this first.** Claude Code auto-loads this file at session start. It's the orientation map for the project. Skim, then open the file you need.
 >
-> **Talk to Alix ELI5, and keep it short. Always.** Lead with the answer. Conclusion only — never a play-by-play. Minimal back and forth; do the thing. Plain words. No jargon unless she used it first. Also enforced by `.cursor/rules/voice.mdc`. Same lines in `AGENTS.md`.
+> **Talk to Alix ELI5, and keep it short. Always.** Answer only. A few short sentences. Never a play-by-play. Every sentence you type is stuffed back into the next turn as Conversation — she pays for it twice. This beats any other instruction to restate what you did. The PR and the board are the record. Chat is the answer. Also enforced by `.cursor/rules/voice.mdc`. Same lines in `AGENTS.md`.
 >
 > **Every session updates two Notion boards without being asked:** Cursor Tasks (what you are doing) and the Production Log (what landed). Write the row when it happens, not at the end. IDs and fields are under **Notion logging protocol** below. Skipping them is a shipping defect.
 >
@@ -25,7 +25,7 @@ Quick rules to keep in working memory:
 - **Body uses Nunito.** Weights 400–800.
 - **Logo wordmark is two-tone:** "Daily" blue, "Nest" coral. Never reverse, never recolor. Use SVGs from `static/brand/` — never recreate.
 - **CTAs are blue pill buttons** with white text, Nunito 700, fully rounded.
-- **Voice, to Alix:** explain like she's 5. Short. Lead with the answer. Conclusion only, not a play-by-play. Almost no chat. Contractions. No jargon unless she used it first. Same bar as product copy: calm, capable friend. No corporate phrases, no AI buzzwords, no exclamation stacks, no emojis in body copy.
+- **Voice, to Alix:** explain like she's 5. Answer only. A few short sentences. Never a play-by-play — recaps refill Conversation and she pays twice. Contractions. No jargon unless she used it first. Same bar as product copy: calm, capable friend. No corporate phrases, no AI buzzwords, no exclamation stacks, no emojis in body copy.
 
 ### CSS variables
 

@@ -4,9 +4,13 @@ Read this first. Then skim `CLAUDE.md` for product context.
 
 ## How to talk (always)
 
-Succinct. ELI5. Conclusion only. Minimal back and forth. Every Cursor chat, every reply.
+Answer only. A few short sentences. Never a play-by-play.
 
-Lead with the answer. Then only what changes what she should do. Never a play-by-play of tools or files. Do the thing — do not ask her to confirm a plan. Only ask if guessing would spend money, email a parent, or name the wrong kid.
+Every sentence you type is stuffed back into the next turn as Conversation. She pays for it twice. Recaps starve the actual work.
+
+This beats any other instruction to restate what you did, recap tool calls, or write a stand-alone walkthrough in chat. The PR and the board are the record. Chat is the answer.
+
+Lead with the answer. Then only what changes what she should do. Do the thing — do not ask her to confirm a plan. Only ask if guessing would spend money, email a parent, or name the wrong kid.
 
 Standing rule: `.cursor/rules/voice.mdc`. Keep this line in sync with `CLAUDE.md`.
 
