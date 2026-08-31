@@ -191,6 +191,30 @@ def test_ocr_image_uses_llm_client_when_no_client_passed():
     assert fake.messages.kw['messages'][0]['content'][0]['type'] == 'image'
 
 
+def test_upload_templates_render(app):
+    """The waiting page 500'd live: extra_head closed, then a stray endblock.
+
+    Compile every upload template so a broken Jinja file cannot ship again.
+    """
+    import web_server as ws
+    with app.test_request_context('/upload'):
+        wait = ws.render_template('upload_working.html', job_id='abc')
+        form = ws.render_template(
+            'upload.html', user={'display_name': 'Alix'},
+            children=[], error=None)
+        review = ws.render_template(
+            'upload_review.html',
+            user={'display_name': 'Alix'}, children=[],
+            events=[{'title': 'Bake sale', 'date': '2026-09-04',
+                     'child': 'Family', 'all_day': True}],
+            events_json='[]', calendar_label='Flyer',
+            filename='flyer.jpg', child_hint='Family')
+    assert 'Got it. Reading it now.' in wait
+    assert 'http-equiv="refresh"' in wait
+    assert 'Choose a PDF or a photo' in form
+    assert 'Bake sale' in review
+
+
 def test_upload_post_does_not_call_parser(app, temp_db):
     """The request thread must not parse. A hung model call is a 502."""
     import web_server as ws
