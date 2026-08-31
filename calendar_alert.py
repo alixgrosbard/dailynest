@@ -91,7 +91,17 @@ _ICS_TITLE_RE = re.compile(
 )
 _ICS_WHEN_RE = re.compile(r'(?im)^When:\s*(.+)$')
 _ICS_WHERE_RE = re.compile(r'(?im)^Where:\s*(.+)$')
-_ICS_RRULE_RE = re.compile(r'(?im)^\[Recurring:\s*(.+)\]$')
+# ics_parser emits "Recurring: FREQ=… (first occurrence above)", not
+# the bracketed form its own docstring still shows.
+_ICS_RRULE_RE = re.compile(r'(?im)^\[?Recurring:\s*(.+?)\]?\s*$')
+
+_BYDAY_IDX = {
+    'MO': 0, 'TU': 1, 'WE': 2, 'TH': 3, 'FR': 4, 'SA': 5, 'SU': 6,
+}
+_BYDAY_NAME = {
+    0: 'Monday', 1: 'Tuesday', 2: 'Wednesday', 3: 'Thursday',
+    4: 'Friday', 5: 'Saturday', 6: 'Sunday',
+}
 
 _BODY_WHEN_RE = re.compile(
     r'(?im)^(?:\*\*)?when(?:\*\*)?\s*[:\-]?\s*(.+)$'
@@ -311,11 +321,48 @@ def _body_field(body, regex):
     return ' '.join((m.group(1) or '').split())[:160]
 
 
+def _parse_rrule(rrule, today):
+    """Next occurrence from an ICS RRULE line. Empty if it is not weekly."""
+    text = (rrule or '').strip()
+    if not text:
+        return None, '', ''
+    iso, clock, note = parse_when(text, today)
+    if iso and note:
+        return iso, clock, note
+    m = re.search(r'BYDAY=([A-Z,]+)', text.upper())
+    if not m:
+        return iso, clock, (note or text.split('(')[0].strip())
+    idxs = []
+    for code in m.group(1).split(','):
+        code = code.strip()[:2]
+        if code in _BYDAY_IDX:
+            idxs.append(_BYDAY_IDX[code])
+    if not idxs:
+        return iso, clock, note
+    today_d = _today(today)
+    nxt = min(_next_weekday(today_d, i) for i in idxs)
+    names = [_BYDAY_NAME[i] for i in sorted(set(idxs))]
+    if len(names) == 1:
+        day_label = names[0]
+    elif len(names) == 2:
+        day_label = f'{names[0]} and {names[1]}'
+    else:
+        day_label = ', '.join(names[:-1]) + ', and ' + names[-1]
+    interval = re.search(r'INTERVAL=(\d+)', text.upper())
+    n = int(interval.group(1)) if interval else 1
+    if n > 1:
+        rec = f'Every {n} weeks on {day_label}'
+    else:
+        rec = f'Weekly on {day_label}'
+    return nxt.isoformat(), clock, rec
+
+
 def _from_ics_prose(body, today, email_day):
     """Events already converted from a .ics attachment by gmail_client."""
     out = []
     if not body or '[Calendar invite:' not in body:
         return out
+    today_s = _today(today).isoformat()
     chunks = re.split(r'(?=\[Calendar invite:)', body)
     for chunk in chunks:
         tm = _ICS_TITLE_RE.search(chunk)
@@ -326,9 +373,18 @@ def _from_ics_prose(body, today, email_day):
         where = _body_field(chunk, _ICS_WHERE_RE)
         rrule = _body_field(chunk, _ICS_RRULE_RE)
         iso, clock, note = parse_when(
-            when_line or rrule, today, email_day=email_day)
+            when_line, today, email_day=email_day)
+        r_iso, r_clock, r_note = _parse_rrule(rrule, today)
+        if r_iso:
+            # Recurrence names the next day. The When: stamp is often
+            # the first occurrence, years ago.
+            iso = r_iso
+            clock = r_clock or clock
+            note = r_note or note
+        elif iso and iso < today_s:
+            iso = None
         if rrule and not note:
-            note = rrule
+            note = r_note or rrule.split('(')[0].strip()
         out.append({
             'title': title,
             'date': iso,
@@ -354,7 +410,18 @@ def extract_kid_events(email, children=None, today=None):
     location = _body_field(body, _BODY_WHERE_RE)
     iso, clock, note = parse_when(when_text, today_d, email_day=email_day)
     events = _from_ics_prose(body, today_d, email_day)
-    if not events and title:
+    if events:
+        today_s = today_d.isoformat()
+        for ev in events:
+            ics_date = (ev.get('date') or '')[:10]
+            past = bool(ics_date) and ics_date < today_s
+            if iso and (not ics_date or past):
+                ev['date'] = iso
+            if clock and (not ev.get('time') or past):
+                ev['time'] = clock
+            if note and not ev.get('recurrence'):
+                ev['recurrence'] = note
+    elif title:
         events = [{
             'title': title,
             'date': iso,
@@ -399,8 +466,27 @@ def _sig_tokens(text):
             if len(w) > 2}
 
 
+def _fill_listed_row(row, incoming):
+    """Copy a dated mint onto an undated writer/ledger row."""
+    iso = (incoming.get('date') or incoming.get('deadline') or '')[:10]
+    if iso:
+        if row.get('task') and not row.get('title'):
+            row['deadline'] = iso
+        else:
+            row['date'] = iso
+    if incoming.get('time') and not row.get('time'):
+        row['time'] = incoming['time']
+    desc = incoming.get('description') or incoming.get('recurrence') or ''
+    if desc and not (row.get('description') or '').strip():
+        row['description'] = desc
+
+
 def already_listed(existing, incoming):
-    """True when a parsed event/action already covers this calendar row."""
+    """True when a parsed event/action already covers this calendar row.
+
+    An undated writer row does not cover a dated calendar mint. Copy the
+    weekday onto that row so the letter keeps the date, not a title-only twin.
+    """
     new_title = (incoming.get('title') or incoming.get('task') or '')
     new_toks = _sig_tokens(new_title)
     if not new_toks:
@@ -414,8 +500,14 @@ def already_listed(existing, incoming):
         if len(new_toks & old) < need:
             continue
         old_date = (row.get('date') or row.get('deadline') or '')[:10]
-        if not new_date or not old_date or new_date == old_date:
+        if new_date and old_date:
+            if new_date == old_date:
+                return True
+            continue
+        if new_date and not old_date:
+            _fill_listed_row(row, incoming)
             return True
+        return True
     return False
 
 

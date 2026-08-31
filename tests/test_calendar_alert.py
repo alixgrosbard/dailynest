@@ -149,6 +149,39 @@ def test_parse_when_weekly_and_every_n_and_dated():
 
 
 # ---------------------------------------------------------------------------
+# ICS invite body (gmail_client already turned the .ics into prose)
+# ---------------------------------------------------------------------------
+
+def test_ics_rrule_without_brackets_is_next_weekday():
+    """ics_parser prints Recurring: not [Recurring:]. First When: is old."""
+    body = (
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: June 15, 2026 at 5:05 PM to June 15, 2026 at 6:05 PM\n'
+        'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+    )
+    em = _em('Invitation: Ellie Soccer Practice', body=body)
+    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert len(rows) == 1
+    assert rows[0]['date'] == '2026-09-01'
+    assert 'Weekly' in (rows[0].get('description') or '')
+    assert rows[0]['time'] == '5:05 PM'
+
+
+def test_ics_past_when_does_not_beat_subject_weekly():
+    body = (
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: June 15, 2026 at 5:05 PM to June 15, 2026 at 6:05 PM\n'
+    )
+    em = _em(
+        'Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        body=body)
+    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert len(rows) == 1
+    assert rows[0]['date'] == '2026-09-01'
+    assert rows[0]['time'] == '5:05 PM'
+
+
+# ---------------------------------------------------------------------------
 # merge + recoverers
 # ---------------------------------------------------------------------------
 
@@ -164,6 +197,22 @@ def test_merge_is_idempotent_when_the_writer_already_has_the_row():
     }
     out = ca.merge_into_parsed(parsed, [em], children=PATRICIA, today_iso=TODAY)
     assert len(out['events']) == 1
+
+
+def test_merge_fills_undated_writer_row():
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
+    parsed = {
+        'events': [{
+            'title': 'Ellie Soccer Practice',
+            'date': '',
+            'child': 'Ellie',
+        }],
+        'action_items': [],
+    }
+    out = ca.merge_into_parsed(parsed, [em], children=PATRICIA, today_iso=TODAY)
+    assert len(out['events']) == 1
+    assert out['events'][0]['date'] == '2026-09-01'
+    assert out['events'][0]['time'] == '5:05 PM'
 
 
 def test_merge_injects_when_the_writer_skipped_it():
