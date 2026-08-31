@@ -3571,6 +3571,57 @@ def check_row_evidence_enabled():
     return _flag_on('CHECK_ROW_EVIDENCE')
 
 
+def source_link_proof_enabled():
+    """SOURCE_LINK_PROOF (unset = ON, kill switch). Every "See email"
+    link must be PROVEN, never guessed.
+
+    THE DEFECT (Lauren, 2026-08-31; the founder saw it in her own letter
+    the same morning). `attach_source_from_emails` resolved a row to an
+    email by the model's `source_email_num` ALONE, and only fell back to
+    the subject when that number was missing. An index is not evidence:
+
+      - A conserved / REMEMBER row did not come from any email in the
+        window at all, but the schema still asks for a number, so the
+        model writes one. Rule 11 of the writer prompt REQUIRES those
+        rows, so every letter carries them.
+      - A chunked letter (the May-1 first letter, the school lookback,
+        the one-brain daily chunks) numbers emails 1..n WITHIN ITS OWN
+        SLICE. Nothing renumbers on merge, so a later pass over the
+        merged window resolves chunk 2's "EMAIL 3" to chunk 1's third
+        message.
+
+    `_source_email_for` already refused index-only resolution for the
+    checker's evidence (Cursor review, 2026-08-27) and for the founder's
+    one-brain letters. This flag applies the same proof to the fleet's
+    See email links, and to the sender used for the row's org prefix.
+    When nothing proves out, the link degrades to a Gmail subject search
+    instead of opening the wrong message.
+
+    ON for every family from the day it ships (founder, 2026-08-31:
+    "can we fix the links for everyone first please"), so a proven link
+    is the default and a wrong one is not something a parent has to wait
+    for a flag flip to stop seeing. Every run logs what it resolved:
+
+        [source-link] rows=33 resolved=22 unresolved=11
+
+    `unresolved` is rows whose button became a Gmail subject search
+    because nothing proved which message they came from. That number is
+    the cost of the fix and the thing to watch — a rise in it means the
+    resolver got too strict, not that links got worse.
+
+    Set `SOURCE_LINK_PROOF=0` to restore the old index-first guessing
+    (byte-identical to the pre-fix path, with a `[source-link] shadow`
+    line naming what the guess would change). Read at call time.
+    SUNSET: permanent kill switch — a link that opens the wrong parent's
+    mail is a correctness floor, not a rollout. Delete the OFF branch
+    once it has run two clean weeks and nobody wants it back."""
+    raw = (os.environ.get('SOURCE_LINK_PROOF') or '')
+    forced = _override_for('SOURCE_LINK_PROOF')
+    if forced is not None and 'SOURCE_LINK_PROOF' in forced:
+        return bool(forced['SOURCE_LINK_PROOF'])
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 def check_quote_verify_enabled():
     """CHECK_QUOTE_VERIFY (default OFF, chained to CHECK_ROW_EVIDENCE).
     Every acting finding (relabel/undate/hide/fold) must include a
@@ -7294,35 +7345,63 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     return parsed
 
 
-def attach_source_from_emails(parsed, emails, require_subject_proof=False):
+def attach_source_from_emails(parsed, emails, require_subject_proof=False,
+                              clear_email_num=False):
     """Stamp source_sender + gmail_id from the gathered window so the
     existing v2 renderer can prefix the org/school/program and wire
     See email. Does not persist.
 
-    Order: the EMAIL number the model returned (same as the 1.0 parser),
-    then exact subject, then a UNIQUE long substring. First-substring-
-    wins used to pin every row to the newest short subject that happened
-    to sit inside the others (kid name, "Reminder") — Lauren's See email
-    buttons all opened that one message."""
+    Two resolution orders, selected by SOURCE_LINK_PROOF (or by
+    `require_subject_proof`, which the one-brain path already passes):
+
+      OFF — the EMAIL number the model returned, then exact subject,
+      then a UNIQUE long substring. An index the row cannot prove is
+      still accepted, which is how a REMEMBER row that came from no
+      email at all, and a chunk-2 row numbered inside its own slice,
+      both end up opening someone else's message.
+
+      ON — index HINT plus subject PROOF (`_source_email_for`), then a
+      UNIQUE exact subject, then a UNIQUE long substring. A row that
+      proves nothing keeps NO gmail id, so `_v2_source_url` falls back
+      to a Gmail subject search rather than the wrong email.
+
+    First-substring-wins used to pin every row to the newest short
+    subject that happened to sit inside the others (kid name,
+    "Reminder") — Lauren's See email buttons all opened that one
+    message. `clear_email_num=True` drops the model's number once this
+    slice has been resolved, so a later pass over a MERGED window can
+    never reuse a slice-local index."""
     parsed = parsed or {}
     emails = [em for em in (emails or []) if isinstance(em, dict)]
     by_subject = {}
+    subject_counts = {}
     for em in emails:
         subj = (em.get('subject') or '').strip().lower()
-        if subj and subj not in by_subject:
+        if not subj:
+            continue
+        subject_counts[subj] = subject_counts.get(subj, 0) + 1
+        if subj not in by_subject:
             by_subject[subj] = em
 
     def _gid(em):
         return (em.get('gmail_id') or em.get('id') or '').strip()
 
-    def _stamp(item, em):
+    def _stamp(item, em, authoritative=False):
+        """`authoritative` (proof mode only): this email was PROVEN to be
+        the row's source, so it corrects a stale real-looking id too —
+        yesterday's mis-stamp rides in from the store via persist +
+        conserve, and fill-only stamping preserved that corruption
+        forever while logging the row as resolved (Codex review,
+        2026-08-31). Legacy path never passes it."""
         if not isinstance(item, dict) or not em:
             return
         sender = (em.get('sender') or '').strip()
-        if sender and not (item.get('source_sender') or '').strip():
+        if sender and (authoritative
+                       or not (item.get('source_sender') or '').strip()):
             item['source_sender'] = sender
         gid = _gid(em)
-        if gid and _placeholder_gmail_id(item.get('gmail_id')):
+        if gid and (authoritative
+                    or _placeholder_gmail_id(item.get('gmail_id'))):
             item['gmail_id'] = gid
         subj = (em.get('subject') or '').strip()
         if subj and not (item.get('source_subject') or '').strip():
@@ -7338,11 +7417,18 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False):
             return num
         return None
 
-    def _unique_substring(subj):
+    def _unique_substring(subj, strict=False):
+        """`strict` (proof mode): by_subject deduplicates identical
+        subjects, so two emails titled "Weekly Update from Room 5" look
+        like ONE hit and the first silently wins (Codex review,
+        2026-08-31). Under proof a duplicated subject is ambiguous —
+        resolve nothing rather than guess between twins."""
         if not subj or len(subj) < 16:
             return None
         hits = []
         for k, v in by_subject.items():
+            if strict and subject_counts.get(k, 0) > 1:
+                continue
             # A short email subject ("Isabelle", "Reminder") sitting
             # inside a longer item subject is not a match — it is how
             # every button used to collapse onto the newest kid-name
@@ -7353,9 +7439,12 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False):
                 hits.append(v)
         if len(hits) == 1:
             return hits[0]
-        if len(hits) > 1:
+        if len(hits) > 1 and not strict:
             # Prefer the longest subject so a leftover short hit cannot
-            # beat the real newsletter subject it sits inside.
+            # beat the real newsletter subject it sits inside. This is
+            # still a GUESS between candidate emails, so proof mode does
+            # not take it: two emails that both contain the row's cited
+            # subject is exactly the ambiguity the fix exists to refuse.
             hits.sort(key=lambda em: len((em.get('subject') or '')),
                       reverse=True)
             top = len((hits[0].get('subject') or ''))
@@ -7364,29 +7453,70 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False):
                 return hits[0]
         return None
 
-    for item in (parsed.get('events') or []) + (parsed.get('action_items') or []):
-        if not isinstance(item, dict):
-            continue
-        if require_subject_proof:
-            # An EMAIL number is only a hint. MEMORY rows can be emitted next
-            # to today's EMAIL 1; trusting the number alone made every source
-            # link point to that unrelated message.
-            proven = _source_email_for(item, emails)
-            if proven:
-                _stamp(item, proven)
-            continue
+    def _guessed(item):
+        """What the index-first path would pick. Wrong often enough that
+        it is the defect; kept to measure the gap while the flag is off."""
         num = _email_num(item)
         if num:
-            _stamp(item, emails[num - 1])
-            continue
+            return emails[num - 1]
         subj = (item.get('source_subject') or '').strip().lower()
         em = by_subject.get(subj) if subj else None
         if em:
-            _stamp(item, em)
-            continue
-        em = _unique_substring(subj)
+            return em
+        return _unique_substring(subj)
+
+    def _proven(item):
+        """Index HINT plus subject PROOF, else a UNIQUE exact subject,
+        else a UNIQUE long-substring subject. Never an index alone, and
+        never a subject two emails share."""
+        em = _source_email_for(item, emails)
         if em:
-            _stamp(item, em)
+            return em
+        subj = (item.get('source_subject') or '').strip().lower()
+        return _unique_substring(subj, strict=True)
+
+    proof = bool(require_subject_proof) or source_link_proof_enabled()
+    rows = [item for item in ((parsed.get('events') or [])
+                              + (parsed.get('action_items') or []))
+            if isinstance(item, dict)]
+    would_move = would_blank = 0
+    for item in rows:
+        if proof:
+            em = _proven(item)
+            if em:
+                _stamp(item, em, authoritative=True)
+            elif _placeholder_gmail_id(item.get('gmail_id')):
+                # Nothing proves this row's source. An empty id sends the
+                # renderer to a Gmail subject search, which is a worse
+                # link but never the WRONG email.
+                item['gmail_id'] = ''
+            continue
+        # Flag OFF: unchanged behaviour, plus the measurement that says
+        # whether flipping it is worth a deploy.
+        guess = _guessed(item)
+        if _placeholder_gmail_id(item.get('gmail_id')):
+            proven = _proven(item)
+            if proven is None and guess is not None:
+                would_blank += 1
+            elif (proven is not None and guess is not None
+                    and _gid(proven) != _gid(guess)):
+                would_move += 1
+        if guess:
+            _stamp(item, guess)
+    if rows and proof:
+        unresolved = sum(1 for item in rows
+                         if _placeholder_gmail_id(item.get('gmail_id')))
+        print(f'[source-link] rows={len(rows)} '
+              f'resolved={len(rows) - unresolved} unresolved={unresolved}')
+    elif rows and (would_move or would_blank):
+        print(f'[source-link] shadow rows={len(rows)} '
+              f'would_move={would_move} would_blank={would_blank}')
+    if proof and clear_email_num:
+        # A slice-local EMAIL number is meaningless once this parsed
+        # letter is merged with another chunk's. Drop it here, where the
+        # slice it belongs to is still the list we were handed.
+        for item in rows:
+            item['source_email_num'] = None
     return parsed
 
 
@@ -7395,8 +7525,16 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
     """Copy gmail_id / source_subject from stored rows the model already
     listed. Conserve skips those (they're already in the brief), so
     Remember items otherwise ship with no See email. Title+date match;
-    same-source phase-in days may share one gmail_id — that's the PDF."""
+    same-source phase-in days may share one gmail_id — that's the PDF.
+
+    Under SOURCE_LINK_PROOF (or `require_exact`) a FUZZY title match
+    must also agree on a date before it may move a source. Token overlap
+    is measured over the smaller title, so a one-word stored row scores
+    1.0 against anything sharing that word, and the date guard is
+    skipped whenever either side is undated — together that is enough to
+    hand a row a stranger's email."""
     parsed = parsed or {}
+    proof = bool(require_exact) or source_link_proof_enabled()
 
     def _stamp(item, rows, kind):
         if not isinstance(item, dict):
@@ -7413,8 +7551,9 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
             rt = (row.get('title') or row.get('task') or '').strip()
             if not rt:
                 continue
+            exact = _norm_subject(title) == _norm_subject(rt)
             if require_exact:
-                if _norm_subject(title) != _norm_subject(rt):
+                if not exact:
                     continue
             elif not _titles_match(title, rt):
                 continue
@@ -7423,6 +7562,14 @@ def attach_source_from_store(parsed, open_events=None, open_actions=None,
                      or '')
             rd = _normalize_date(str(raw_d)[:10])
             if date and rd and date != rd:
+                continue
+            if proof and not exact and not (date and rd):
+                # Token overlap over the SMALLER title is 1.0 whenever
+                # the stored row is a single word ("Soccer"), and the
+                # date guard above is skipped whenever either side is
+                # undated. That pair is enough to hand a row another
+                # row's email. Under proof, a fuzzy title needs two
+                # agreeing dates before it may move a source.
                 continue
             gid = (row.get('source_email_id') or row.get('gmail_id')
                    or '').strip()
@@ -9921,7 +10068,8 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         parsed = recover_rsvp_asks(parsed, emails, children)
         parsed = recover_standing_class_events(parsed, emails, children)
     parsed = attach_source_from_emails(
-        parsed, emails, require_subject_proof=bool(one_brain))
+        parsed, emails, require_subject_proof=bool(one_brain),
+        clear_email_num=True)
     # Do not fill dates here. Union treats two same-title rows as one
     # only when their dates match, so a filled copy next to an undated
     # twin both survive and the first letter shows the event twice.
