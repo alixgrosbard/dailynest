@@ -367,3 +367,35 @@ def test_a_customer_who_got_onboarding_email_5_skips_the_checkup(db):
                           trigger='test', send_status='sent')
     out = lifecycle.process_feature_announcement(db=db, variant='checkup')
     assert out['eligible'] == 0
+
+
+# ---------------------------------------------------------------------------
+# Admin preview — the checkup is not in ANNOUNCE_BUILDERS
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def announce_client(monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key')
+    import web_server
+    web_server.app.config['TESTING'] = True
+    return web_server.app.test_client()
+
+
+def test_admin_preview_accepts_the_checkup(announce_client):
+    """The third Tuesday letter used to 400 as 'unknown variant' because
+    the route gated on ANNOUNCE_BUILDERS, which has no checkup."""
+    r = announce_client.get(
+        '/admin/feature-announce?key=test-admin-key'
+        '&variant=checkup&preview=1')
+    assert r.status_code == 400
+    body = r.get_json()
+    assert 'real customer' in body['error']
+    assert 'unknown variant' not in (body.get('error') or '')
+
+
+def test_admin_preview_still_refuses_a_made_up_variant(announce_client):
+    r = announce_client.get(
+        '/admin/feature-announce?key=test-admin-key'
+        '&variant=nope&preview=1')
+    assert r.status_code == 400
+    assert r.get_json()['error'] == 'unknown variant'

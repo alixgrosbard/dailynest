@@ -20763,24 +20763,29 @@ def admin_preview_trial_ending():
 
 @app.route('/admin/feature-announce')
 def admin_feature_announce():
-    """One-off feature letter to EXISTING customers (2026-08-31).
+    """One-off feature letters to EXISTING customers (2026-08-31).
 
-    Two letters, one per feature, each sent at most once per customer:
-      variant=texting          -> "Text us the class WhatsApp screenshot"
-      variant=upload_schedule  -> "Upload the season schedule once"
+    Three letters, each sent at most once per customer:
+      variant=upload_schedule  -> "Upload the schedule once" (Tue Sep 1)
+      variant=texting          -> "Text us the class WhatsApp thread" (Tue Sep 8)
+      variant=checkup          -> "A 60-second checkup before the school year" (Tue Sep 15)
 
     DRY RUN by default. Nothing sends without &execute=1.
 
       /admin/feature-announce?key=...&variant=texting
       /admin/feature-announce?key=...&variant=texting&preview=1
+      /admin/feature-announce?key=...&variant=checkup&preview=1&email=mom@example.com
       /admin/feature-announce?key=...&variant=texting&execute=1&limit=2
       /admin/feature-announce?key=...&variant=texting&execute=1
 
     limit is the canary: send to the first N and read the result before
     running the rest. min_days (default 14) keeps the letter off accounts
-    still inside the onboarding sequence.
+    still inside the onboarding sequence. The checkup preview needs
+    &email= so it can read that family's kids, grades, school, and
+    delivery time.
 
-    SUNSET: delete this route with the builders once both letters are out.
+    SUNSET: delete this route with the builders once the three Tuesdays
+    have passed.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -20789,7 +20794,7 @@ def admin_feature_announce():
 
     import lifecycle
     variant = (request.args.get('variant') or 'texting').strip()
-    if variant not in lifecycle.ANNOUNCE_BUILDERS:
+    if variant not in lifecycle.ANNOUNCE_VARIANTS:
         return {'error': 'unknown variant',
                 'variants': list(lifecycle.ANNOUNCE_VARIANTS)}, 400
 
@@ -20798,6 +20803,9 @@ def admin_feature_announce():
     # delivery time — the only way to see what they will actually receive.
     if request.args.get('preview') == '1':
         to = (request.args.get('email') or '').strip()
+        if variant == 'checkup' and not to:
+            return {'error': 'checkup preview needs a real customer',
+                    'usage': '&preview=1&email=<customer@example.com>'}, 400
         db = Database()
         subject_user = db.get_user_by_email(to) if to else None
         if subject_user:
