@@ -270,6 +270,30 @@ def test_ledger_injects_a_fresh_calendar_alert():
     assert len(lle.open_entries(state)) == 1
 
 
+def test_ledger_fills_an_undated_seed_row():
+    """Writer title with no day: fill the ledger row, don't skip the date."""
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+             gid='cal-soccer')
+    parsed = {
+        'events': [{
+            'title': 'Ellie Soccer Practice',
+            'date': '',
+            'child': 'Ellie',
+            'gmail_id': 'writer-1',
+        }],
+        'action_items': [],
+    }
+    state = lle.blank_state('alixgrosbard@gmail.com')
+    state, seeded = lle.seed_from_parsed(state, parsed, [], TODAY, PATRICIA)
+    assert len(seeded) == 1
+    assert not (lle.open_entries(state)[0].get('date') or '')
+    state, added = lle.inject_calendar_alert_rows(state, [em], PATRICIA, TODAY)
+    assert added == []
+    row = lle.open_entries(state)[0]
+    assert row['date'] == '2026-09-01'
+    assert row['time'] == '5:05 PM'
+
+
 def test_ledger_seed_does_not_double_a_writer_row():
     em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
              gid='cal-soccer')

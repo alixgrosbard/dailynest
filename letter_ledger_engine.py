@@ -903,7 +903,13 @@ def inject_calendar_alert_rows(state, emails, children, day):
              'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
              'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
              'history': list(state.get('history') or [])}
-    existing = list(open_entries(state))
+    # Live row dicts, not open_entries copies: already_listed fills an
+    # empty date in place, and that fill must land in state.
+    existing = [
+        row for row in (state.get('rows') or {}).values()
+        if isinstance(row, dict)
+        and row.get('status') not in ('dismissed', 'done')
+    ]
     added = []
     for em in emails or []:
         if not isinstance(em, dict):
