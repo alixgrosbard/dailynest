@@ -14,6 +14,7 @@ from typing import List, Dict, Any, Optional
 import anthropic
 import llm_client
 
+import attachment_text
 import date_reader
 # THE PROMOTION GATE lives in attribution_rules (already the shared home for
 # attribution predicates) so the retroactive re-attribution path in web_server
@@ -2589,20 +2590,23 @@ def _camp_guide_content(body):
 
 # Markers gmail_client appends for attachment-extracted text (camp guides are
 # routinely delivered as a .docx/.pdf, not a link).
-_DOCX_MARKER = '--- DOCX ATTACHMENT ---'
-_PDF_MARKER = '--- PDF ATTACHMENT TEXT ---'
-_XLSX_MARKER = '--- XLSX ATTACHMENT ---'
+_DOCX_MARKER = attachment_text.DOCX_MARKER
+_PDF_MARKER = attachment_text.PDF_MARKER
+_XLSX_MARKER = attachment_text.XLSX_MARKER
 
 
 def _has_attachment_text(body: str) -> bool:
-    """True if `body` carries gmail_client's PDF / DOCX / XLSX attachment-text
-    marker. A multi-page attached school calendar or schedule must get the SAME
+    """True if `body` carries one of gmail_client's attachment-text markers. A
+    multi-page attached school calendar or schedule must get the SAME
     no-middle-cut high-cap treatment as a linked camp guide (finding #12) —
     otherwise a 6-page master-calendar PDF loses its middle to the 12k body cap
-    and every mid-document date silently vanishes."""
-    if not body:
-        return False
-    return (_PDF_MARKER in body or _DOCX_MARKER in body or _XLSX_MARKER in body)
+    and every mid-document date silently vanishes.
+
+    Delegates to `attachment_text` so the marker list cannot drift from the
+    gmail_client code that writes it. That import also closes two markers this
+    predicate used to miss: an .ics calendar invite and an OCR'd image, both of
+    which are date-dense and were getting the low cap."""
+    return attachment_text.has_attachment_text(body)
 
 
 def _camp_guide_content_any(body, sender='', subject=''):
@@ -9667,7 +9671,15 @@ SENT DATE (use this as the anchor for any "tomorrow"/"today"/"this Saturday" phr
         # Cut quoted reply history FIRST so events that live only in a quoted
         # newsletter (a reply/forward thread) are never extracted or mis-
         # attributed to the replier. See _strip_quoted_reply.
-        s = cls._strip_quoted_reply(body)
+        #
+        # But an extracted attachment is appended BELOW the quoted tail, so a
+        # school replying on a thread ("Re: 26-27 calendar") had its attached
+        # calendar cut away here, before the 30k attachment cap below could
+        # ever protect it — and a reply marker sitting inside the extracted PDF
+        # text cut the dates that followed it. Strip the prose, keep the
+        # attachment. Nobody's quoted-newsletter phantom risk lives in a PDF
+        # the school attached.
+        s = attachment_text.protecting_attachment(body, cls._strip_quoted_reply)
         # Drop very long URL strings — html2text inlines them with markdown
         # like "[click here](https://list-manage.com/click?u=...&id=...)".
         # We keep the link text but drop the URL itself when it's >80 chars.

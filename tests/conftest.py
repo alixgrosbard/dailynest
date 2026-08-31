@@ -7,6 +7,7 @@ anthropic) so the test suite runs without installing those heavy packages.
 
 import os
 import sys
+import threading
 import types
 import tempfile
 import shutil
@@ -173,9 +174,31 @@ def _deterministic_check_vendor(monkeypatch):
 
 @pytest.fixture
 def temp_dir():
-    """Create a temporary directory that is cleaned up after the test."""
+    """Create a temporary directory that is cleaned up after the test.
+
+    Route handlers all over web_server.py kick off real background daemon
+    threads (the Twilio SMS webhook, assorted /admin async triggers, ...)
+    that open their own `Database()` connection against whatever db_path
+    was live when they were spawned -- the same temp path this fixture
+    hands out via the `app`/`client` fixtures. Locally these threads finish
+    almost instantly and the race never shows. On a loaded CI runner
+    running the full ~15,800-test suite, a spawned thread can still be
+    mid-write when this fixture's teardown removes the directory out from
+    under it, and sqlite reports that as "disk I/O error" -- observed as
+    `[sms-inbound] unexpected error (swallowed): OperationalError: disk I/O
+    error` in the full-suite log, with the actual test-level fallout
+    landing on whichever unrelated, timing-sensitive test happens to be
+    running at that moment (a different pair each run). Give any thread
+    spawned during the test a bounded window to finish before the
+    directory goes away, so completion -- not survival past the test --
+    decides whether it can still touch the now-removed path.
+    """
     d = tempfile.mkdtemp()
+    before = set(threading.enumerate())
     yield d
+    for t in set(threading.enumerate()) - before:
+        if t.is_alive():
+            t.join(timeout=5)
     shutil.rmtree(d, ignore_errors=True)
 
 

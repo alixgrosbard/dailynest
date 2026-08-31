@@ -183,6 +183,44 @@ def test_it_is_recognised_as_a_roundup():
     assert rs.is_roundup(ROUNDUP_EMAIL, SELF) is True
 
 
+def test_fambot_digest_is_recognised_as_a_machine_roundup():
+    """Catches a Fambot daily digest becoming evidence for family facts."""
+    email = {
+        'gmail_id': 'fambot-summary',
+        'sender': 'Fambot <fambot@fambot.com>',
+        'subject': 'jason, your daily digest has arrived',
+        'body': (
+            'Here is your Fambot daily digest.\n'
+            '**School:** Review the attendance policy.\n'
+            '**Sports:** Submit the KHSAA physical.\n'
+            '**Medical:** Monitor the measles exposure.\n'
+            '**Forms:** Confirm the MMR vaccination status.\n'
+            '**Schedule:** Practice moved to Thursday.\n'
+            '**Supplies:** Bring the required uniform.\n'
+        ),
+    }
+    assert rs.is_roundup(email, 'jmorrow@gmail.com') is True
+
+
+def test_school_newsletter_that_mentions_fambot_stays_primary():
+    """A vendor mention in school prose cannot delete the whole source."""
+    email = {
+        'gmail_id': 'school-fambot-mention',
+        'sender': 'PTA <news@ps198.org>',
+        'subject': 'Family technology night',
+        'body': (
+            'We will discuss tools such as Fambot at technology night.\n'
+            '**Monday:** Family assembly.\n'
+            '**Tuesday:** Picture day.\n'
+            '**Wednesday:** Soccer practice.\n'
+            '**Thursday:** Ballet rehearsal.\n'
+            '**Friday:** Return the permission form.\n'
+            '**Saturday:** Bring school supplies.\n'
+        ),
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is False
+
+
 def test_every_signal_family_fires_on_it():
     s = rs.roundup_signals(ROUNDUP_EMAIL, SELF)
     assert s['brief_subject'], 'recurring title plus a rolling date'

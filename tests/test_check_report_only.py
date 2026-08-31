@@ -77,7 +77,7 @@ def test_report_only_records_but_never_hides(grok_mode, monkeypatch):
     assert 'wrong_kid' in kw['detail']
     # The flagged row is still in the letter.
     titles = [e.get('title') for e in out.get('events') or []]
-    assert any('Picture day' in (t or '') for t in titles)
+    assert any('picture day' in (t or '').lower() for t in titles)
 
 
 def test_report_only_off_skips_the_call(grok_mode, monkeypatch):

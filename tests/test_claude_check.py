@@ -22,7 +22,7 @@ FOUNDER = 'alixgrosbard@gmail.com'
 FRANCES = 'francesmfontaine@gmail.com'
 FRIENDLY = 'jpkafenbaum@gmail.com'
 OUTSIDER = 'outsider@example.com'
-PICTURE = 'Picture day — wear uniform'
+PICTURE = "Jack's picture day — wear uniform"
 
 
 def _db(email=FOUNDER):
