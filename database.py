@@ -14605,8 +14605,21 @@ class Database:
         Each dict: {user_id, trigger_source, original_job_id, retry_count}.
         Empty list when no retries needed.
         """
+        # freeze_build joined this list 2026-08-31. It runs the IDENTICAL
+        # first-send pipeline as the five above -- including the one-per-life
+        # May 1 deep look-back -- so it needs the same headroom, and it was
+        # simply never added when the freeze shipped the day before.
+        # Measured on Patricia Ryfa's first letter: her freeze build started
+        # 07:04:02 UTC and was marked "Killed during deploy after 25 minutes"
+        # at 07:34 with no deploy anywhere near it. The retry then had the
+        # same 25 minutes, so the freeze could never finish a first letter --
+        # it would burn both attempts and the slot would render fresh at send
+        # time, which is the exact thing the freeze exists to prevent.
+        # A longer threshold is also the safer direction here for the reason
+        # the connect_attach note below gives: a spurious retry of a job that
+        # is still genuinely running is how you get two letters.
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
-                        'connect_attach', 'onboarding_no_card')
+                        'connect_attach', 'onboarding_no_card', 'freeze_build')
         slow_age_minutes = 90
         success_check_window_min = 15  # how recently a successful digest_history must exist to count as auto-resolve
 
