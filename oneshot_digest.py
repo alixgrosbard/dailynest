@@ -32,6 +32,7 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import attachment_text
 import stored_clock
 
 # Keep the most recent N emails when the window is bigger than one call can
@@ -40,6 +41,11 @@ import stored_clock
 # normal week is never truncated.
 MAX_EMAILS = 120
 MAX_BODY_CHARS = 2500
+# An extracted attachment gets its own, far higher cap — the same 30k the 1.0
+# parser has always given one. 2500 characters of a school email is the login
+# boilerplate at the top; the Year at a Glance dates are in the PDF below it
+# (Danielle / Packer, 2026-08-30, where the letter shipped with nothing in it).
+ATTACHMENT_BODY_CHARS = 30000
 MAX_OUTPUT_TOKENS = 8000
 
 VALID_URGENCIES = ('low', 'medium', 'high')
@@ -758,10 +764,8 @@ def _strip_quoted_tail(body: str) -> str:
         return body
 
 
-def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
-    """Trim one email body for the one-shot prompt: strip the quoted-reply
-    tail, drop base64/tracking-URL noise, collapse whitespace, cap length."""
-    text = _strip_quoted_tail(body or '')
+def _scrub_noise(text: str) -> str:
+    """Drop base64 blobs and tracking URLs, collapse whitespace. Fail-open."""
     try:
         # Long unbroken tokens are base64 blobs / tracking strings — never prose.
         text = re.sub(r'\S{200,}', ' ', text)
@@ -770,12 +774,35 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
         # Collapse whitespace runs but keep paragraph structure readable.
         text = re.sub(r'[ \t]+', ' ', text)
         text = re.sub(r'\n{3,}', '\n\n', text)
-        text = text.strip()
+        return text.strip()
     except Exception:
-        text = (text or '').strip()
-    if len(text) > max_chars:
-        text = text[:max_chars] + ' [truncated]'
+        return (text or '').strip()
+
+
+def _cap(text: str, limit: int) -> str:
+    if len(text) > limit:
+        return text[:limit] + ' [truncated]'
     return text
+
+
+def trim_body(body: str, max_chars: int = MAX_BODY_CHARS,
+              attach_chars: int = ATTACHMENT_BODY_CHARS) -> str:
+    """Trim one email body for the one-shot prompt: strip the quoted-reply
+    tail, drop base64/tracking-URL noise, collapse whitespace, cap length.
+
+    An attached calendar that gmail_client already read is held out of BOTH
+    the quoted-reply strip and the prose cap, and gets its own 30k budget.
+    Everything that made Danielle's Packer letter ship empty lived in that
+    one sentence: 2500 characters of portal boilerplate survived and the
+    Year at a Glance below it did not."""
+    prose, attachment = attachment_text.split_attachment(body or '')
+    if not attachment:
+        return _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
+    kept = _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
+    block = _cap(_scrub_noise(attachment), attach_chars)
+    if not kept.strip():
+        return block
+    return (kept.rstrip() + '\n\n' + block).strip()
 
 
 # --------------------------------------------------------------------------
@@ -2478,6 +2505,11 @@ def _oneshot_client(model):
 # shorter. Newest-first is Gmail's list order (_fetch_window_emails).
 LEAN_EMAIL_CAP = 60
 LEAN_BODY_CHARS = 1200
+# Even the emergency-small retry keeps a read attachment — a smaller budget
+# than the 30k a normal run gets, but a Year at a Glance fits in it. Slicing
+# the body at 1200 characters threw the whole calendar away, and a provider
+# timeout is not a reason to lose a parent's first day of school.
+LEAN_ATTACHMENT_CHARS = 6000
 
 # Exception class names (Anthropic SDK shapes, which the xAI compat
 # layer also raises) that mean "the provider is unwell", where a
@@ -2507,7 +2539,10 @@ def _lean_emails(emails):
     for em in (emails or [])[:LEAN_EMAIL_CAP]:
         em = dict(em)
         body = em.get('body') or ''
-        if len(body) > LEAN_BODY_CHARS:
+        if attachment_text.has_attachment_text(body):
+            em['body'] = trim_body(body, max_chars=LEAN_BODY_CHARS,
+                                   attach_chars=LEAN_ATTACHMENT_CHARS)
+        elif len(body) > LEAN_BODY_CHARS:
             em['body'] = body[:LEAN_BODY_CHARS]
         lean.append(em)
     return lean
