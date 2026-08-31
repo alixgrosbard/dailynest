@@ -35,6 +35,16 @@ def test_picture_day_family_becomes_unknown():
     assert parsed['events'][0]['child'] == 'Unknown'
 
 
+def test_families_are_reminded_is_not_whole_household():
+    parsed = {'events': [{
+        'title': 'ECFS Picture Day',
+        'description': 'Families are reminded to wear navy.',
+        'child': 'Family',
+    }]}
+    assert ar.blank_unsure_family(parsed, KIDS) == 1
+    assert parsed['events'][0]['child'] == 'Unknown'
+
+
 def test_family_picnic_stays_family():
     parsed = {'events': [{
         'title': 'ECFS Family picnic', 'date': '2026-09-08', 'child': 'Family',
@@ -93,8 +103,14 @@ def test_writer_prompt_says_unknown_not_family():
 def test_explicit_family_helper():
     assert ar.is_explicit_family_audience('Family picnic', '', KIDS)
     assert ar.is_explicit_family_audience('both kids skate night', '', KIDS)
+    assert ar.is_explicit_family_audience(
+        'Welcome picnic', 'Families are invited to Sheep Meadow', KIDS)
     assert not ar.is_explicit_family_audience('ECFS Picture Day', '', KIDS)
     assert not ar.is_explicit_family_audience('Dear Families', '', KIDS)
+    assert not ar.is_explicit_family_audience(
+        'Picture Day', 'Families are reminded to wear navy', KIDS)
+    assert not ar.is_explicit_family_audience(
+        'Uniforms', 'Families are asked to wear uniforms', KIDS)
 
 
 def test_attribution_ok_for_child_needs_proof():
@@ -107,6 +123,8 @@ def test_attribution_ok_for_child_needs_proof():
         'Lucie', 'Dear Pre-K families', 'Orientation', '', KIDS)
     assert ar.attribution_ok_for_child(
         'Family', 'Join us for family night', 'Family night', '', KIDS)
+    assert ar.attribution_ok_for_child(
+        'Family', 'Join us for family night', 'Picnic', '', KIDS)
     assert not ar.attribution_ok_for_child(
         'Family', 'Picture day is Friday', 'ECFS Picture Day', '', KIDS)
 
