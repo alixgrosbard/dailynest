@@ -772,6 +772,9 @@ def test_live_2point0_render_shows_the_block_and_counts_the_showing(
     assert "Packer Collegiate" in html
     assert 'https://dailynest.io/upload' in html
     assert 'reply to this email with it attached' in html
+    # Said once, not twice: the sentence names both ways and the link row
+    # is only the tap target.
+    assert html.count('reply to this email with it attached') == 1
     assert 'save@' not in html
     assert '\u2014' not in html and '&mdash;' not in html
     key = ask.line_claim_key(uid, sc.school_key(PACKER))

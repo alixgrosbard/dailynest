@@ -22369,10 +22369,11 @@ class DigestSender:
             f'{body}'
             '<p style="font-family:Nunito,sans-serif;font-weight:700;'
             'font-size:14px;line-height:1.5;margin:10px 0 0 0;">'
+            # Just the tap target. The sentence above already names both
+            # ways, and saying "or reply with it attached" twice in four
+            # lines reads like a form letter.
             f'<a href="{upload}" style="color:#4A7AE5;'
             f'text-decoration:none;">Upload it &rarr;</a>'
-            '<span style="font-weight:400;color:#8a8a94;">'
-            '&nbsp;&nbsp;or reply to this email with it attached</span>'
             '</p></div>'
         )
         live = (getattr(self, '_oneshot_path', False)
