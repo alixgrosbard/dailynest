@@ -109,8 +109,32 @@ def test_lean_emails_copies_and_caps():
     src = _fat_emails(n=90, body_len=3000)
     lean = oneshot_digest._lean_emails(src)
     assert len(lean) == oneshot_digest.LEAN_EMAIL_CAP
-    assert all(len(em['body']) <= oneshot_digest.LEAN_BODY_CHARS for em in lean)
+    # trim_body may append ' [truncated]'; prose still cannot keep the
+    # leftover 1800 characters. A calendar PDF is allowed to exceed
+    # this — see test_lean_emails_keeps_calendar_pdf_dates.
+    trunc = ' [truncated]'
+    prose_cap = oneshot_digest.LEAN_BODY_CHARS + len(trunc)
+    assert all(len(em['body']) <= prose_cap for em in lean)
+    assert all(em['body'].endswith(trunc) for em in lean)
     assert len(src[0]['body']) == 3000  # original untouched
+
+
+def test_lean_emails_keeps_calendar_pdf_dates():
+    """Lean retry must not throw away a Year at a Glance PDF. That is
+    how Danielle's first day would vanish on the timeout path."""
+    prose = 'Log in to Packer+ to view the monthly calendar. ' * 40
+    pdf = (
+        oneshot_digest._PDF_MARKER
+        + '\nYear at a Glance\nFirst day of school Tuesday September 8 2026\n'
+    )
+    body = prose + '\n\n' + pdf
+    assert len(body) > oneshot_digest.LEAN_BODY_CHARS
+    src = [{'sender': 'noreply@packer.edu', 'subject': '26-27 Calendar',
+            'date': '2026-08-30', 'body': body}]
+    lean = oneshot_digest._lean_emails(src)
+    assert 'First day of school Tuesday September 8 2026' in lean[0]['body']
+    assert oneshot_digest._PDF_MARKER in lean[0]['body']
+    assert len(src[0]['body']) == len(body)  # original untouched
 
 
 def test_kill_switch_default_is_on(monkeypatch):

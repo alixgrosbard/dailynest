@@ -2559,10 +2559,11 @@ def lean_fallback_enabled():
 
 
 def _lean_emails(emails):
-    """Newest LEAN_EMAIL_CAP emails, bodies cut to LEAN_BODY_CHARS.
+    """Newest LEAN_EMAIL_CAP emails, prose cut to LEAN_BODY_CHARS.
 
-    Copies, never mutates: the full window may still be used by later
-    recoverers (unfinished signups, standing classes)."""
+    An attached calendar PDF keeps its dates (same 30k cap as the
+    full brief). Copies, never mutates: the full window may still
+    be used by later recoverers (unfinished signups, standing classes)."""
     lean = []
     for em in (emails or [])[:LEAN_EMAIL_CAP]:
         em = dict(em)
