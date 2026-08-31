@@ -128,6 +128,8 @@ def test_localpart_display_name_is_not_a_first_name(sender):
         'John Smith', 'john.smith@gmail.com')
     assert not _first_name_looks_like_email_handle(
         'Jonathan', 'jmorrow@gmail.com')
+    assert not _first_name_looks_like_email_handle(
+        'Sarah Smith', 'sarah@gmail.com')
     # The ypearse fixture stored the localpart as display_name.
     assert sender._v2_first_name() == ''
 
@@ -150,6 +152,28 @@ def test_jmorrow_preview_is_not_good_morning_jmorrow():
         assert 'Good afternoon, Jmorrow' not in html
         assert 'Good evening, Jmorrow' not in html
         assert sender._v2_first_name() == ''
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_real_name_matching_inbox_prefix_is_kept_when_family_name_is_present():
+    """Sarah Smith / sarah@ is a person, not a manufactured handle.
+
+    The first token matches the localpart (normal). The family name is
+    how we know Google gave a real profile name. Do not re-check the
+    first token alone or Sunday greetings fall back to "there".
+    """
+    from digest_sender import _first_name_looks_like_email_handle
+    d = tempfile.mkdtemp()
+    try:
+        db = Database(db_path=os.path.join(d, 't.db'))
+        uid = db.create_user('sarah@gmail.com', 'g-s', 'Sarah Smith')
+        sender = DigestSender(gmail_client=None,
+                              base_url='https://dailynest.io',
+                              database=db, user_id=uid)
+        assert not _first_name_looks_like_email_handle(
+            'Sarah Smith', 'sarah@gmail.com')
+        assert sender._v2_first_name() == 'Sarah'
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
