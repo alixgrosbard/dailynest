@@ -223,11 +223,43 @@ def test_merge_injects_when_the_writer_skipped_it():
     assert out['events'][0]['_recovered_from'] == 'calendar_alert'
 
 
-def test_oneshot_recover_fail_soft_and_injects():
+def test_canceled_notice_reaches_the_writer_as_facts():
+    em = _em('Canceled event: SH LIRR @ Thu Jul 9, 2026 4pm - 5:50pm (EDT)')
+    stamped = ca.annotate_emails([em], TODAY)[0]
+    assert 'Status: canceled' in stamped['body']
+    assert 'SH LIRR' in stamped['body']
+    assert 'Child:' not in stamped['body']
+    assert ca.extract_kid_events(em, PATRICIA, today=TODAY) == []
+
+
+def test_ics_facts_use_next_tuesday_not_the_old_when():
+    body = (
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: June 15, 2026 at 5:05 PM to June 15, 2026 at 6:05 PM\n'
+        'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+    )
+    em = _em('Invitation: Ellie Soccer Practice', body=body)
+    stamped = ca.annotate_emails([em], TODAY)[0]
+    assert '[Calendar facts:]' in stamped['body']
+    assert '2026-09-01' in stamped['body']
+    assert 'Child:' not in stamped['body']
+
+
+def test_oneshot_prompt_carries_calendar_facts():
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
+    p = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Alix', 'email': 'alixgrosbard@gmail.com'},
+        PATRICIA, [em], TODAY)
+    assert '[Calendar facts:]' in p
+    assert '2026-09-01' in p
+    assert 'keep it' in ca.WRITER_RULE.lower() or 'canceled' in ca.WRITER_RULE.lower()
+
+
+def test_recover_does_not_reinject_rows():
     em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
     out = oneshot_digest.recover_calendar_alerts(
         {'events': [], 'action_items': []}, [em], PATRICIA, TODAY)
-    assert any('Soccer' in (e.get('title') or '') for e in out['events'])
+    assert out['events'] == []
 
 
 def test_writer_prompt_carries_the_calendar_rule():

@@ -1554,11 +1554,8 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 return report
             state, seeded = seed_from_parsed(
                 state, parsed, emails, day, children=children)
-            state, cal_ids = inject_calendar_alert_rows(
-                state, emails, children, day)
             report['mode'] = 'seed'
             report['seeded'] = len(seeded)
-            report['calendar_alerts'] = len(cal_ids)
             log = []
         else:
             n = scrub_unsure_kids(state, children)
@@ -1579,10 +1576,7 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 state, log = apply_ops(state, ops, fresh, day,
                                        self_email=_norm_email(user_email),
                                        children=children)
-                state, cal_ids = inject_calendar_alert_rows(
-                    state, fresh, children, day)
                 report['mode'] = 'ops'
-                report['calendar_alerts'] = len(cal_ids)
                 # One repair attempt per row, ever: its evidence never
                 # changes, so a second ask buys the same answer.
                 for rid in offered:

@@ -6,12 +6,11 @@ notifications from the family's shared Google Calendar
 'Ellie's dentist appointment', spirit days). The pipeline captured
 four of those mails and extracted zero events.
 
-A calendar invitation states the kid, the time, and the recurrence
-outright. Include it in 1.0, 2.0, and the letter ledger.
-
-Canceled-event notices stay dropped (Frances: 'Canceled event: SH LIRR'
-hallucinated a tutoring session). Adult calendar noise (work 1:1s)
-stays out unless it names a registered kid.
+Calendar invitations, updates, reminders, and cancellations are
+direct evidence for the writer. This module parses exact ICS facts
+(next Tuesday, not the first old date) onto the email the writer
+reads. It does not rewrite the letter after the writer, pick a kid,
+or drop a real cancellation.
 """
 from __future__ import annotations
 
@@ -111,17 +110,19 @@ _BODY_WHERE_RE = re.compile(
 )
 
 WRITER_RULE = (
-    "Google Calendar notifications, reminders, and invitations about "
-    "these kids are events — include them. Recurring weekly-on-Tuesday "
-    "is the next Tuesday. Canceled-event notices stay out. A work "
-    "meeting with no kid name stays out."
+    "A kid-related calendar invitation, update, cancellation, or "
+    "reminder is a direct fact source, not chrome. Include the event "
+    "or schedule change from what the notice states. Recurring "
+    "weekly-on-Tuesday is the next Tuesday. Preserve date, time, "
+    "location, and recurrence. Use a registered child only when the "
+    "notice names them. A canceled event is a schedule change — keep it."
 )
 
 LEDGER_OPS_RULE = (
-    "8. A Google Calendar notification, reminder, or invitation about "
-    "these kids is new mail worth an add. Recurring weekly-on-Tuesday "
-    "is the next Tuesday. Canceled-event notices are not. A work "
-    "meeting with no kid name is not."
+    "8. A Google Calendar invitation, update, reminder, or cancellation "
+    "is mail the writer already has. Do not re-decide it. Recurring "
+    "weekly-on-Tuesday is the next Tuesday. A canceled event is a "
+    "schedule change. Use a registered child only when the notice names them."
 )
 
 
@@ -162,28 +163,33 @@ def is_canceled_calendar_notice(subject):
     return bool(_CANCEL_RE.search(subject or ''))
 
 
-def is_google_calendar_alert(email):
-    """True for a Google Calendar notification / invite / reminder.
-
-    Cancellations return False so the existing cancel-skip stays in charge.
-    """
+def is_calendar_notice(email):
+    """Invitation, reminder, update, or cancellation from Google Calendar."""
     em = email or {}
     subject = em.get('subject') or ''
-    if is_canceled_calendar_notice(subject):
-        return False
     sender = em.get('sender') or ''
     if _CAL_SENDER_RE.search(sender):
         return True
-    stripped = _PREFIX_RE.sub('', subject).strip()
+    stripped = _CANCEL_RE.sub('', subject).strip()
+    stripped = _PREFIX_RE.sub('', stripped).strip()
     m = _AT_WHEN_RE.match(stripped)
     if m and _WHEN_HINT_RE.search(m.group('when') or ''):
-        # Subject shape is Google Calendar's, even when the From line
-        # is "on behalf of" a person rather than calendar-notification@.
         return True
     body = em.get('body') or ''
     if _ICS_TITLE_RE.search(body) and _CAL_SENDER_RE.search(sender):
         return True
     return False
+
+
+def is_google_calendar_alert(email):
+    """True for a Google Calendar notification / invite / reminder.
+
+    Cancellations return False so the existing 1.0 cancel-skip stays
+    in charge of capture. The writer still sees them via annotate_emails.
+    """
+    if not is_calendar_notice(email):
+        return False
+    return not is_canceled_calendar_notice((email or {}).get('subject') or '')
 
 
 def _roster_hits(text, children):
@@ -239,7 +245,8 @@ def scanner_should_capture(email, children=None):
 
 def split_subject(subject):
     """(title, when_text) from a Google Calendar subject. when_text may be ''."""
-    raw = _PREFIX_RE.sub('', subject or '').strip()
+    raw = _CANCEL_RE.sub('', subject or '').strip()
+    raw = _PREFIX_RE.sub('', raw).strip()
     m = _AT_WHEN_RE.match(raw)
     if m:
         return m.group('title').strip(), m.group('when').strip()
@@ -395,9 +402,9 @@ def _from_ics_prose(body, today, email_day):
     return out
 
 
-def extract_kid_events(email, children=None, today=None):
-    """Structured kid events from one calendar-alert email. [] if none."""
-    if not is_kid_calendar_alert(email, children):
+def _notice_rows(email, today=None):
+    """Title/date/time/location/recurrence. No child. Includes cancels."""
+    if not is_calendar_notice(email):
         return []
     em = email or {}
     today_d = _today(today)
@@ -405,7 +412,7 @@ def extract_kid_events(email, children=None, today=None):
     subject = em.get('subject') or ''
     body = em.get('body') or ''
     title, when_text = split_subject(subject)
-    if not when_text:
+    if not when_text and '[Calendar invite:' not in body:
         when_text = _body_field(body, _BODY_WHEN_RE)
     location = _body_field(body, _BODY_WHERE_RE)
     iso, clock, note = parse_when(when_text, today_d, email_day=email_day)
@@ -429,29 +436,95 @@ def extract_kid_events(email, children=None, today=None):
             'location': location,
             'recurrence': note,
         }]
-    names = _roster_hits(
-        title + ' ' + (events[0].get('title') if events else ''),
-        children,
-    )
-    child = names[0] if len(names) == 1 else (
-        'Family' if len(names) > 1 else 'Unknown')
-    gid = _gid(em)
     out = []
     for ev in events:
         t = (ev.get('title') or title or '').strip()
         if not t:
             continue
         loc = ev.get('location') or location or ''
-        desc = ev.get('recurrence') or note or ''
-        if desc and loc and desc == loc:
-            desc = ''
+        rec = ev.get('recurrence') or note or ''
+        if rec and loc and rec == loc:
+            rec = ''
         out.append({
             'title': t,
             'date': ev.get('date') or iso,
             'time': ev.get('time') or clock or '',
-            'child': child,
             'location': loc,
-            'description': desc,
+            'recurrence': rec,
+            'canceled': is_canceled_calendar_notice(subject),
+        })
+    return out
+
+
+def facts_block(email, today=None):
+    """Plain facts for the writer. Empty if this is not a calendar notice."""
+    rows = _notice_rows(email, today)
+    if not rows:
+        return ''
+    lines = ['[Calendar facts:]']
+    if rows[0].get('canceled'):
+        lines.append('Status: canceled')
+    for r in rows:
+        lines.append('Title: ' + (r.get('title') or ''))
+        when = ' '.join(x for x in (r.get('date') or '', r.get('time') or '') if x)
+        if when:
+            lines.append('When: ' + when)
+        if r.get('recurrence'):
+            lines.append('Repeats: ' + r['recurrence'])
+        if r.get('location'):
+            lines.append('Where: ' + r['location'])
+    return '\n'.join(lines)
+
+
+def annotate_emails(emails, today=None):
+    """Stamp next-Tuesday facts onto calendar notices the writer will read.
+
+    Does not mint rows. Does not assign a child. Canceled notices stay in.
+    """
+    out = []
+    for em in emails or []:
+        if not isinstance(em, dict):
+            out.append(em)
+            continue
+        if em.get('_calendar_facts'):
+            out.append(em)
+            continue
+        block = facts_block(em, today)
+        if not block:
+            out.append(em)
+            continue
+        stamped = dict(em)
+        stamped['_calendar_facts'] = True
+        body = stamped.get('body') or ''
+        if '[Calendar facts:]' not in body:
+            stamped['body'] = (body.rstrip() + '\n\n' + block).strip()
+        out.append(stamped)
+    return out
+
+
+def extract_kid_events(email, children=None, today=None):
+    """Structured kid events from one calendar-alert email. [] if none.
+
+    Kept for tests and 1.0 helpers. The 2.0 writer path uses
+    annotate_emails instead of minting rows here.
+    """
+    if not is_kid_calendar_alert(email, children):
+        return []
+    em = email or {}
+    subject = em.get('subject') or ''
+    names = _roster_hits(subject + ' ' + (em.get('body') or '')[:2000], children)
+    child = names[0] if len(names) == 1 else (
+        'Family' if len(names) > 1 else 'Unknown')
+    gid = _gid(em)
+    out = []
+    for ev in _notice_rows(em, today):
+        out.append({
+            'title': ev['title'],
+            'date': ev.get('date'),
+            'time': ev.get('time') or '',
+            'child': child,
+            'location': ev.get('location') or '',
+            'description': ev.get('recurrence') or '',
             'source_subject': subject.strip(),
             'gmail_id': gid,
             'source_email_id': gid,

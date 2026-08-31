@@ -1013,6 +1013,13 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
     kid_names = [c.get('name') for c in (children or []) if c.get('name')]
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
 
+    emails = list(emails or [])
+    try:
+        import calendar_alert as _cal_ann
+        emails = _cal_ann.annotate_emails(emails, today_iso)
+    except Exception as e:
+        print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
+
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
         email_blocks.append(
@@ -2218,19 +2225,12 @@ def recover_published_school_days(parsed, children, today_iso):
 
 
 def recover_calendar_alerts(parsed, emails, children, today_iso=None):
-    """Put kid Google Calendar notifications in the letter. Fail-soft.
+    """No-op. Calendar notices feed the writer as evidence.
 
-    Patricia's shared-calendar soccer / dentist / spirit days produced
-    zero rows. Cancels stay out. Adult calendar stays out. Runs even
-    in one-brain (a dated kid event is a fact, not an editorial guess).
+    They are not re-injected after the letter is written (one-brain:
+    the writer owns kid relevance and wording).
     """
-    try:
-        import calendar_alert as _cal
-        return _cal.merge_into_parsed(
-            parsed, emails, children=children, today_iso=today_iso)
-    except Exception as e:
-        print('[oneshot] calendar-alert recovery skipped (non-fatal): %s' % e)
-        return parsed or {}
+    return parsed or {}
 
 
 def apply_shared_school_family_floor(parsed, children):
@@ -2683,7 +2683,6 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
-    parsed = recover_calendar_alerts(parsed, emails, children, today_iso)
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, source, children)
         parsed = recover_rsvp_asks(parsed, source, children)
@@ -2860,7 +2859,6 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
-        parsed = recover_calendar_alerts(parsed, emails, children, today_iso)
         if not one_brain:
             parsed = recover_unfinished_signups(parsed, emails, children)
             parsed = recover_rsvp_asks(parsed, emails, children)
@@ -8217,9 +8215,6 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = recover_published_school_days(
                     parsed, children, today_iso)
 
-        parsed = recover_calendar_alerts(
-            parsed, emails, children, today_iso)
-
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
         parsed.setdefault('schedule_changes', [])
@@ -9721,7 +9716,6 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
-    parsed = recover_calendar_alerts(parsed, emails, children, today_iso)
     try:
         usage = getattr(resp, 'usage', None)
         if usage is not None:
@@ -9783,7 +9777,7 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
         one_brain=one_brain,
         children=children,
         today_iso=today_iso)
-    return recover_calendar_alerts(parsed, emails, children, today_iso)
+    return parsed
 
 
 def _merge_school_lookback(parsed, extra_parsed, one_brain=False,

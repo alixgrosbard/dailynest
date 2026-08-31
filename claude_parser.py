@@ -5578,15 +5578,6 @@ class ClaudeParser:
         except Exception as e:
             print(f"[parser] party-invite recovery failed: {e}")
 
-        try:
-            import calendar_alert as _cal_alert
-            _cal_alert.merge_into_parsed(
-                all_results, _mint_emails,
-                children=getattr(self, 'known_children', None),
-                today_iso=self._pipeline_today())
-        except Exception as e:
-            print(f"[parser] calendar-alert recovery failed: {e}")
-
         # 0a2. INBOX-DETECTED camp domains (2026-06-13). The 99% never filled
         #      children.camp, so the camp readers' kid attribution relied on a
         #      field that's almost always empty. Load the camp domains we
