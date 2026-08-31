@@ -29,6 +29,7 @@ import json
 import os
 import threading
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -1207,7 +1208,12 @@ from. "source_subject" is that email's subject line.
             'and leagues; ballet, music, tutoring, and clubs; camps; medical '
             'and other appointments; parties and social events; deadlines, '
             'forms, and payments; schedule, location, or cancellation '
-            'changes; and required gear and supplies.',
+            'changes; and required gear and supplies. A kid-related calendar '
+            'invitation, update, cancellation, or reminder is a direct fact '
+            'source, not machine-summary noise. Include the event or schedule '
+            'change from what the notice states. Preserve its date, time, '
+            'location, and recurrence. Use a registered child only when the '
+            'notice proves the name; never infer a child.',
             'complete two-layer scope')
         out = _required_one_brain_prompt_replace(
             out,
@@ -3370,10 +3376,40 @@ def build_remember_block(db, user_id, user_email, today_iso,
     return 'MEMORY:\n' + '\n'.join(lines) + '\n'
 
 
+def _link_augment_budget_seconds():
+    """Total wall-clock a single gather may spend following links.
+
+    A letter stalled in shadow because this loop follows links for every
+    email in the window and `link_fetcher` allows a 90s READ per URL
+    (link_fetcher.py, `timeout=(10, 90)`), so the cost is unbounded in
+    the number of newsletters a family gets. Switching the follow OFF
+    bounds it, but one-brain would then read LESS school mail than 1.0
+    does, and these letters are graded on completeness -- that trades a
+    slow letter for a thin one.
+
+    A budget bounds it without losing the content: the fast majority of
+    fetches still run, and the first genuinely slow morning stops the
+    walk instead of the whole window paying for it. Checked BEFORE each
+    call, so the worst case is the budget plus one hung fetch, not one
+    hung fetch per email.
+
+    ONESHOT_LINK_AUGMENT_BUDGET_S=0 spends nothing and follows no links,
+    which is the switched-off behaviour, kept as a one-value rollback if
+    a slow morning ever needs it."""
+    try:
+        v = float(os.environ.get('ONESHOT_LINK_AUGMENT_BUDGET_S', '') or 20)
+    except Exception:
+        return 20.0
+    return v if v > 0 else 0.0
+
+
 def _augment_gathered_emails(emails, children=None, one_brain=False):
     """link_fetcher in Gather. Camp bytes often already ride in from
     gmail_client._get_email_details; newsletter follow is the scanner-side
-    gap this path would otherwise miss. Fail-soft."""
+    gap this path would otherwise miss. Fail-soft.
+
+    One-brain keeps the follow but spends at most
+    `_link_augment_budget_seconds()` on it across the whole window."""
     if not emails:
         return emails
     try:
@@ -3381,12 +3417,25 @@ def _augment_gathered_emails(emails, children=None, one_brain=False):
     except Exception as e:
         print(f'[oneshot] link_fetcher import skipped: {e}')
         return emails
+    budget = _link_augment_budget_seconds() if one_brain else None
+    started = time.monotonic()
+    spent_out = False
+    followed = 0
     out = []
     for em in emails:
         body = em.get('body') or ''
         sender = em.get('sender') or ''
         subject = em.get('subject') or ''
-        if not one_brain:
+        may_follow = True
+        if budget is not None and time.monotonic() - started >= budget:
+            may_follow = False
+            if not spent_out:
+                spent_out = True
+                print(f'[oneshot] link augment budget {budget:.0f}s spent '
+                      f'after {followed} email(s); serving direct email '
+                      f'text for the rest')
+        if may_follow:
+            followed += 1
             try:
                 body = link_fetcher.augment_body_with_newsletter_link(
                     body, sender=sender, subject=subject, children=children)
@@ -7632,13 +7681,32 @@ def _one_brain_exact_identity(row, kind):
         '_editorial_layer'))
 
 
+# A downstream validator may collapse only an exact factual identity.
+# Articles are presentation noise, so "Return the Outdoor Ed forms" and
+# "Return Outdoor Ed forms" may merge. Fuzzy similarity is forbidden here:
+# "medical form" and "permission form" remain separate even when one source
+# email, date, child, time, and location all match.
+def _norm_twin_field(value):
+    return ' '.join(str(value or '').split()).casefold()
+
+
+def _one_brain_twin_title(value):
+    """Exact title identity with articles treated as presentation noise.
+
+    This intentionally does not use fuzzy similarity.  ``medical form`` and
+    ``permission form`` are different family facts even when every other word
+    matches.  Removing only a/an/the catches harmless writer restatements
+    without authorizing a validator to interpret two rows as equivalent.
+    """
+    words = re.findall(r'[a-z0-9]+', str(value or '').casefold())
+    return ' '.join(word for word in words if word not in {'a', 'an', 'the'})
+
+
 def _one_brain_provable_twin_identity(row, kind):
     """Identity for rows provably repeated from one original message."""
     title_key = 'title' if kind == 'event' else 'task'
     date_key = 'date' if kind == 'event' else 'deadline'
-
-    def _norm(value):
-        return ' '.join(str(value or '').split()).casefold()
+    _norm = _norm_twin_field
 
     core = tuple(_norm(row.get(key)) for key in (
         title_key, date_key, 'time', 'child', 'location'))
@@ -7646,6 +7714,64 @@ def _one_brain_provable_twin_identity(row, kind):
     if gmail_id and not _placeholder_gmail_id(gmail_id):
         return ('gmail', kind, gmail_id) + core
     return ('exact', kind) + _one_brain_exact_identity(row, kind)
+
+
+# The generic labels, same set the kid-scope dedup already uses
+# (`database._kid_scope_set`: blank / Family / Unknown / Both). Note the
+# writer's blank arrives here as 'Unknown', because
+# `_normalize_child_one_brain` runs before this pass.
+_ONE_BRAIN_GENERIC_CHILD = frozenset({'', 'family', 'unknown', 'both'})
+
+
+def _one_brain_twin_audience(value):
+    """Every generic label is one audience for twin-matching.
+
+    A row the writer left unlabelled in one chunk and tagged Family in
+    another is the same task written twice -- that inconsistency IS the
+    duplicate (the delivered allisonmgrant4 shadow carried the same
+    permission-slip to-do three times, one of them tagged Family). A
+    NAMED kid never folds into any of them: blank might be Jack, and
+    might not."""
+    child = _norm_twin_field(value)
+    return 'family' if child in _ONE_BRAIN_GENERIC_CHILD else child
+
+
+def _one_brain_same_source_group(row, kind):
+    """Key for rows minted from one original message, on one date, for
+    one audience, at one time and place.
+
+    The writer chunks a big window (ONE_BRAIN_DAILY_CHUNK) and the
+    school retry unions a second pass onto the first letter, so one
+    message can be described twice in slightly different words.
+    Identity-by-hash cannot see that; this group plus a title threshold
+    can.
+
+    The source is the row's real Gmail id when it has one. When it does
+    NOT -- which is every undated standing to-do, because those render a
+    subject-search link instead (`_v2_source_url`) -- the cited
+    `source_subject` is the link back to one message. Subject ALONE is
+    weak: a recurring newsletter title carries different rows every
+    week. It is not used alone here. It only groups rows that already
+    agree on date, audience, time and place, and the titles must match
+    exactly after removing articles. Two real to-dos out of one newsletter
+    ("Submit the permission slip" / "Get fingerprinted") share every one
+    of those and stay two rows, because their titles do not match.
+
+    None when the row cites no source at all -- then nothing is provable
+    and exact identity is the only safe answer."""
+    date_key = 'date' if kind == 'event' else 'deadline'
+    _norm = _norm_twin_field
+    gmail_id = _norm(row.get('gmail_id') or row.get('source_email_id'))
+    if gmail_id and not _placeholder_gmail_id(gmail_id):
+        source = ('gmail', gmail_id)
+    else:
+        subject = _norm(row.get('source_subject'))
+        if not subject:
+            return None
+        source = ('subject', subject)
+    return (kind, source, _norm(row.get(date_key))[:10],
+            _one_brain_twin_audience(row.get('child')),
+            _norm(row.get('time')), _norm(row.get('location')))
 
 
 def _merge_one_brain_provable_twins(existing, duplicate):
@@ -7705,7 +7831,9 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         flag['_resolved'] = True
 
     for kind, key in (('event', 'events'), ('action', 'action_items')):
+        title_key = 'title' if kind == 'event' else 'task'
         seen = {}
+        groups = {}
         kept = []
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
@@ -7714,6 +7842,18 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             if identity in seen:
                 _merge_one_brain_provable_twins(seen[identity], row)
                 continue
+            group = _one_brain_same_source_group(row, kind)
+            if group is not None:
+                twin = None
+                for prev in groups.get(group) or ():
+                    if (_one_brain_twin_title(row.get(title_key))
+                            == _one_brain_twin_title(prev.get(title_key))):
+                        twin = prev
+                        break
+                if twin is not None:
+                    _merge_one_brain_provable_twins(twin, row)
+                    continue
+                groups.setdefault(group, []).append(row)
             seen[identity] = row
             kept.append(row)
         parsed[key] = kept
@@ -8219,6 +8359,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             if not one_brain:
                 parsed = recover_published_school_days(
                     parsed, children, today_iso)
+
+        # An empty letter re-searches the spring before it may claim the
+        # inbox is quiet. Deliberately OUTSIDE the gathered_via_may1
+        # branch above: felicia.me3's blank letter happened precisely
+        # because that path was not taken, so gating the rescue on it
+        # would reproduce the defect it exists to fix.
+        if one_brain and not letter_has_any_row(parsed):
+            if client is None:
+                try:
+                    client = _oneshot_client(model)
+                except Exception as e:
+                    print(f'[oneshot] empty-rescue client skipped: {e}')
+            parsed, emails = rescue_empty_letter(
+                user_id, parsed, children, emails, today_iso,
+                client, model, user=user, injected=emails_injected,
+                rescue_emails=school_retry_may1_emails,
+                one_brain=one_brain)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
@@ -9797,6 +9954,117 @@ def _merge_school_lookback(parsed, extra_parsed, one_brain=False,
         if str(k).startswith('_'):
             merged.setdefault(k, v)
     return merged
+
+
+# Founder 2026-08-31, on felicia.me3's blank 2.0 shadow: "there's just
+# no way a parent signing up for this would have NOTHING about their
+# kids since May." An empty letter is a claim about the inbox, and we
+# may not make that claim until we have actually looked.
+# Deliberately NOT a day-is-clear claim. NEVER_CLAIM_DAY_CLEAR (#248,
+# anchored on allisonmgrant4) bans "all quiet" / "nothing needs you" /
+# "your day's clear", and `_strip_clear_claim_sentences` would delete
+# such a sentence outright -- which would put us straight back to a
+# blank letter. This says what we DID and what we have not found, which
+# is a report, not a promise about her life.
+EMPTY_AFTER_LOOKBACK_SUMMARY = (
+    "We looked back through the spring and haven't found anything about "
+    "your kids yet. We're watching the inbox and will tell you the "
+    "moment something needs you.")
+
+EMPTY_LETTER_RESCUE_ERROR = (
+    'The empty-letter recovery could not verify the inbox. Retry instead '
+    'of sending an unverified blank briefing.')
+
+
+def letter_has_any_row(parsed):
+    """True when the letter has anything at all to show."""
+    pd = parsed or {}
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring', 'coming_up'):
+        for row in (pd.get(key) or []):
+            if isinstance(row, dict):
+                return True
+    return False
+
+
+def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
+                        client, model, user=None, injected=False,
+                        rescue_emails=None, one_brain=None):
+    """A letter with NOTHING in it re-searches the whole spring before it
+    is allowed to say the inbox is quiet.
+
+    The escalating lookback already existed but could not reach this
+    case, three ways over: it ran only when the May 1 first-letter path
+    was taken (`gathered_via_may1`), only when a kid had a school on
+    file, and it asked "is a SCHOOL item missing" rather than "is this
+    letter empty". felicia.me3 hit all three and shipped a letter with a
+    logo, a date and a footer while her 1.0 digest that morning carried
+    three things.
+
+    This is the full May 1 sweep (`gather_may1_emails`, 120-day floor),
+    not the school-filtered retry, because an empty letter is missing
+    every category, not just school.
+
+    Returns (parsed, emails). Stamps `_empty_rescue` with what happened
+    so a still-empty letter is PROVEN empty rather than merely blank,
+    and gives it honest copy so the reader is told what we did. Never
+    raises: a failed rescue leaves the letter exactly as it was."""
+    parsed = parsed or {}
+    emails = list(emails or [])
+    if letter_has_any_row(parsed):
+        return parsed, emails
+    try:
+        if rescue_emails is not None:
+            extra = gather_lookback_emails(
+                user_id, as_of=today_iso, emails=rescue_emails,
+                days=lookback_days_to_may1(today_iso),
+                extra_query=ENROLLMENT_GMAIL_QUERY,
+                matcher=_is_enrollment_mail, label='empty-rescue')
+        elif injected:
+            parsed['_empty_rescue'] = 'skip_injected'
+            return parsed, emails
+        else:
+            extra = gather_may1_emails(user_id, as_of=today_iso)
+        seen = {(e.get('gmail_id') or '') for e in emails
+                if e.get('gmail_id')}
+        extra = [e for e in (extra or [])
+                 if (e.get('gmail_id') or '') not in seen]
+        if not extra:
+            parsed['_empty_rescue'] = 'nothing_found'
+        else:
+            if client is None:
+                client = _oneshot_client(model)
+            rescued = _brief_gathered(
+                user, children, extra, today_iso, client, model, user_id,
+                remember_block=_LOOKBACK_REMEMBER,
+                caller='oneshot_digest.empty_rescue', one_brain=one_brain,
+                require_all=True)
+            if rescued:
+                parsed = _merge_school_lookback(
+                    parsed, rescued, one_brain=bool(one_brain),
+                    children=children, today_iso=today_iso)
+                emails.extend(extra)
+                parsed['_email_count'] = (
+                    int(parsed.get('_email_count') or 0) + len(extra))
+            parsed['_empty_rescue'] = (
+                'recovered' if letter_has_any_row(parsed) else 'searched')
+    except Exception as e:
+        print(f'[oneshot] empty-letter rescue skipped uid={user_id}: {e}')
+        parsed['_empty_rescue'] = 'error'
+        # The live and shadow send paths already fail closed on `error`.
+        # This is an automatic retryable build failure, not a human review
+        # hold and not permission for the blank renderer to send anyway.
+        parsed['error'] = EMPTY_LETTER_RESCUE_ERROR
+        return parsed, emails
+
+    if not letter_has_any_row(parsed):
+        # Looked and found nothing. That is a real answer, and the letter
+        # says it -- a blank page is not an answer.
+        parsed['_empty_proven'] = True
+        parsed['_empty_explanation'] = EMPTY_AFTER_LOOKBACK_SUMMARY
+        if not str(parsed.get('summary') or '').strip():
+            parsed['summary'] = EMPTY_AFTER_LOOKBACK_SUMMARY
+    return parsed, emails
 
 
 def maybe_school_item_lookback(

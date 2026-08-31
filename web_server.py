@@ -20761,6 +20761,83 @@ def admin_preview_trial_ending():
             'charge_label': charge_label, 'results': results}
 
 
+@app.route('/admin/feature-announce')
+def admin_feature_announce():
+    """One-off feature letter to EXISTING customers (2026-08-31).
+
+    Two letters, one per feature, each sent at most once per customer:
+      variant=texting          -> "Text us the class WhatsApp screenshot"
+      variant=upload_schedule  -> "Upload the season schedule once"
+
+    DRY RUN by default. Nothing sends without &execute=1.
+
+      /admin/feature-announce?key=...&variant=texting
+      /admin/feature-announce?key=...&variant=texting&preview=1
+      /admin/feature-announce?key=...&variant=texting&execute=1&limit=2
+      /admin/feature-announce?key=...&variant=texting&execute=1
+
+    limit is the canary: send to the first N and read the result before
+    running the rest. min_days (default 14) keeps the letter off accounts
+    still inside the onboarding sequence.
+
+    SUNSET: delete this route with the builders once both letters are out.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import lifecycle
+    variant = (request.args.get('variant') or 'texting').strip()
+    if variant not in lifecycle.ANNOUNCE_BUILDERS:
+        return {'error': 'unknown variant',
+                'variants': list(lifecycle.ANNOUNCE_VARIANTS)}, 400
+
+    # Read the letter itself without touching the customer list. For the
+    # checkup, &email= renders that customer's real kids, grades, school and
+    # delivery time — the only way to see what they will actually receive.
+    if request.args.get('preview') == '1':
+        to = (request.args.get('email') or '').strip()
+        db = Database()
+        subject_user = db.get_user_by_email(to) if to else None
+        if subject_user:
+            built = lifecycle.build_announcement(db, variant, subject_user)
+        elif variant == 'checkup':
+            return {'error': 'checkup preview needs a real customer',
+                    'usage': '&preview=1&email=<customer@example.com>'}, 400
+        else:
+            built = lifecycle.ANNOUNCE_BUILDERS[variant](
+                (request.args.get('name') or 'Sarah').strip())
+        if request.args.get('send') == '1' and to:
+            from email_service import send_email
+            send_email(to=to, subject=f"[PREVIEW] {built['subject']}",
+                       html_body=built['html_body'],
+                       text_body=built['text_body'])
+            return {'variant': variant, 'preview_sent_to': to,
+                    'subject': built['subject']}
+        return Response(built['html_body'], mimetype='text/html')
+
+    try:
+        min_days = int(request.args.get('min_days') or 14)
+    except (TypeError, ValueError):
+        min_days = 14
+    try:
+        limit = int(request.args.get('limit') or 0) or None
+    except (TypeError, ValueError):
+        limit = None
+
+    result = lifecycle.process_feature_announcement(
+        variant=variant,
+        execute=(request.args.get('execute') == '1'),
+        limit=limit,
+        min_account_age_days=min_days,
+    )
+    result['schedule'] = {d.isoformat(): v for d, v
+                          in sorted(lifecycle.ANNOUNCE_SCHEDULE.items())}
+    result['schedule_enabled'] = lifecycle.feature_announce_enabled()
+    return result
+
+
 @app.route('/admin/preview-founder-checkin')
 def admin_preview_founder_checkin():
     """Render Alix's check-in note. Optional send.
@@ -28606,22 +28683,16 @@ def admin_outage_replay():
     `/admin/forget-emails` cannot do this job -- it requires a `sender=`
     substring, and what we have is 4,151 exact message ids across 30
     households, reconstructed from the DROPPED_BATCH log lines. This endpoint
-    forgets exactly those ids and nothing else, per household, via the
-    existing `forget_processed_email_ids` helper.
+    is now a read-only report. Fetch-and-parse lives at
+    /admin/outage-replay/exact.
 
     Usage:
-      ?key=...&dry=1                       -> what would be forgotten
-      ?key=...&user=EMAIL&execute=1        -> one household (preferred)
-      ?key=...&all=1&execute=1             -> every household in the manifest
+      ?key=...&dry=1                       -> read-only report (no writes)
+      Recovery is /admin/outage-replay/exact — execute=1 here is refused.
 
     SAFETY:
-    - Removes ONLY dedup rows; never touches pending_events / action_items.
+    - Dry report only. Does not forget, fetch, parse, or send mail.
     - Ids come from a committed manifest, not from a caller-supplied list.
-    - Idempotent: an id already forgotten (or re-ingested) deletes 0 rows.
-    - ONE HOUSEHOLD AT A TIME is the intended use. Re-ingestion runs the
-      parser and Gmail on the single web worker; fanning 4,151 emails out at
-      once is the shape of job that took the site down on 2026-08-26. Run it
-      inside the quiet window (02:00-08:00 UTC), never in a send wave.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -28644,9 +28715,15 @@ def admin_outage_replay():
     dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
     execute = (request.args.get('execute') or '').strip() in ('1', 'true', 'yes')
     if not dry and not execute:
-        return {'error': 'must pass ?dry=1 or ?execute=1'}, 400
-    if execute and not user_arg and not do_all:
-        return {'error': 'execute needs ?user=EMAIL (preferred) or ?all=1'}, 400
+        return {'error': 'must pass ?dry=1 (report only). Exact fetch is '
+                '/admin/outage-replay/exact — do not use execute=1 here.'}, 400
+    if execute:
+        return {
+            'error': ('forget-only execute is retired. Use '
+                      '/admin/outage-replay/exact?user=EMAIL&chunk=1'
+                      '&execute=exact-replay&force=1 inside the quiet window.'),
+            'exact_replay': '/admin/outage-replay/exact',
+        }, 400
 
     if user_arg:
         if user_arg not in households:
@@ -28672,21 +28749,8 @@ def admin_outage_replay():
             results.append({'email': email, 'status': 'no_user_row',
                             'messages': len(gmail_ids), 'forgotten': 0})
             continue
-        if not execute:
-            results.append({'email': email, 'status': 'would_forget',
-                            'messages': len(gmail_ids), 'forgotten': 0})
-            continue
-        try:
-            forgotten = db.forget_processed_email_ids(row['id'], gmail_ids)
-        except Exception as exc:
-            results.append({'email': email, 'status': f'failed: {exc}',
-                            'messages': len(gmail_ids), 'forgotten': 0})
-            continue
-        total_forgotten += forgotten
-        results.append({'email': email, 'status': 'forgotten',
-                        'messages': len(gmail_ids), 'forgotten': forgotten})
-        print(f"[outage-replay] {email}: forgot {forgotten}/{len(gmail_ids)} "
-              f"processed_emails rows; next scan re-reads them")
+        results.append({'email': email, 'status': 'would_forget',
+                        'messages': len(gmail_ids), 'forgotten': 0})
 
     return {
         'incident': manifest.get('incident'),
@@ -28696,9 +28760,108 @@ def admin_outage_replay():
         'messages_in_scope': sum(r['messages'] for r in results),
         'rows_forgotten': total_forgotten,
         'results': results,
-        'note': ('Forgetting only re-opens the mail. The next scheduled scan '
-                 're-reads it, so run this in the quiet window and check the '
-                 "household's next letter before doing the next one."),
+        'note': ('Report only. Fetch-and-parse is '
+                 '/admin/outage-replay/exact. Forgetting the read-mark '
+                 'without fetching those IDs does not recover this mail.'),
+    }
+
+
+@app.route('/admin/outage-replay/exact')
+def admin_outage_replay_exact():
+    """Fetch committed outage-manifest Gmail IDs and parse them.
+
+    Does not search Gmail by date. Does not send a customer letter.
+    One family, one 25-ID chunk, background job.
+
+    Usage:
+      ?key=...&user=EMAIL&chunk=1&dry=1
+      ?key=...&user=EMAIL&chunk=1&execute=exact-replay&force=1
+      ?key=...&job=JOB_ID
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import outage_exact_replay as exact
+
+    job_arg = (request.args.get('job') or '').strip()
+    if job_arg:
+        status = exact.job_status(job_arg)
+        if not status:
+            return {'error': 'unknown job'}, 404
+        return status
+
+    if (request.args.get('all') or '').strip() in ('1', 'true', 'yes'):
+        return {'error': 'all=1 is refused. One family at a time.'}, 400
+    if request.args.get('gmail_ids') or request.args.get('ids'):
+        return {'error': 'caller-supplied Gmail IDs are refused'}, 400
+
+    user_arg = (request.args.get('user') or '').strip().lower()
+    dry = (request.args.get('dry') or '').strip() in ('1', 'true', 'yes')
+    execute_word = (request.args.get('execute') or '').strip()
+    execute = execute_word == exact.EXECUTE_WORD
+    force = (request.args.get('force') or '').strip() in ('1', 'true', 'yes')
+    try:
+        chunk = int(request.args.get('chunk') or '1')
+    except (TypeError, ValueError):
+        chunk = 0
+
+    if not dry and not execute and not job_arg:
+        return {'error': 'must pass ?dry=1 or ?execute=exact-replay'}, 400
+    if not user_arg:
+        return {'error': 'needs ?user=EMAIL from the manifest'}, 400
+
+    blocked = exact.refuse_address(user_arg)
+    if blocked:
+        return {'error': blocked, 'email': user_arg}, 403
+
+    ids = exact.ids_for_email(user_arg)
+    if ids is None:
+        return {'error': f'{user_arg} is not in the manifest'}, 404
+    requested = exact.chunk_ids(ids, chunk)
+    if chunk < 1:
+        return {'error': 'chunk must be >= 1'}, 400
+
+    preview = {
+        'email': user_arg,
+        'chunk': chunk,
+        'chunks_total': exact.chunk_count(ids),
+        'ids_requested': len(requested),
+        'requested_ids': requested,
+        'manifest_total': len(ids),
+        'mode': 'dry' if dry else 'execute',
+        'sent_customer_email': False,
+    }
+    if dry:
+        return preview
+
+    from digest_qa import quiet_window_state
+    allowed, reason = quiet_window_state()
+    if not allowed and not force:
+        return {'error': 'outside quiet window', 'reason': reason}, 409
+
+    job_id, err = exact.start_job(user_arg, chunk=chunk)
+    if err == 'blocked':
+        return {'error': exact.refuse_address(user_arg), 'email': user_arg}, 403
+    if err == 'busy':
+        return {'error': 'another exact replay is already running'}, 409
+    if err == 'not_in_manifest':
+        return {'error': f'{user_arg} is not in the manifest'}, 404
+    if err == 'no_user':
+        return {'error': f'no user row for {user_arg}'}, 404
+    if err == 'empty_chunk':
+        return {'error': 'that chunk is empty'}, 400
+    if err or not job_id:
+        return {'error': err or 'could not start job'}, 500
+    return {
+        'job_id': job_id,
+        'status': 'running',
+        'status_url': f'/admin/outage-replay/exact?job={job_id}',
+        'email': user_arg,
+        'chunk': chunk,
+        'ids_requested': len(requested),
+        'sent_customer_email': False,
     }
 
 
@@ -44546,6 +44709,15 @@ _KNOWN_FLAGS = (
     #     this is the only first-week human path, or keep as a never-send
     #     kill switch.
     ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
+    #   FEATURE_ANNOUNCE_ENABLED — the three dated Tuesday letters to
+    #   EXISTING customers (upload a schedule Sep 1, texting Sep 8, the
+    #   back-to-school checkup Sep 15), each sent once, 10:00-11:59 in the
+    #   customer's own timezone. Default OFF. NOT chained to
+    #   CRM_EMAILS_PAUSED: that flag guards the automated nurture sequence,
+    #   and these are three letters Alix approved one at a time. Unsetting
+    #   it stops the remaining weeks with no deploy. Retires when the last
+    #   date passes — delete the flag, the schedule and the builders.
+    ('FEATURE_ANNOUNCE_ENABLED', 'bool', None),
     #   CONTENT_ENGINE_ENABLED — weekly "this week's post" picker
     #     (2026-08-19). Kill switch, unset = ON. Sunday cron emails Alix
     #     one timely SEO post (existing pile first, then Growth Decisions,
