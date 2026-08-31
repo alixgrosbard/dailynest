@@ -659,6 +659,63 @@ def test_whole_2point0_letter_is_byte_identical_with_the_flag_off(
     assert 'Soccer practice' in on_html
 
 
+# ---------------------------------------------------------------------------
+# The admin surface Alix reads
+# ---------------------------------------------------------------------------
+
+def _admin(tmp_path, monkeypatch):
+    """A real Flask test client over a real temp database."""
+    path = os.path.join(str(tmp_path), 'admin.db')
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    monkeypatch.setenv('DATABASE_PATH', path)
+    db = Database(db_path=path)
+    uid = _danielle(db)
+    import web_server
+    return web_server.app.test_client(), db, uid
+
+
+def test_admin_preview_shows_both_surfaces_with_the_flags_off(
+        tmp_path, monkeypatch):
+    _flags_off(monkeypatch)
+    client, db, uid = _admin(tmp_path, monkeypatch)
+    r = client.get('/admin/school-calendar-ask'
+                   '?key=test-admin-key-only'
+                   '&email=danielle.alexandra.aaron@gmail.com'
+                   '&today=%s' % TODAY)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body['mode'] == 'dry_run'
+    assert body['flags'] == {'SCHOOL_CALENDAR_ASK_EMAIL': False,
+                             'SCHOOL_CALENDAR_ASK_LINE': False}
+    assert body['email_ask']['would_send'] is False
+    assert body['email_ask']['if_flag_were_on'] is True
+    assert body['letter_line']['would_show'] is True
+    assert 'Packer Collegiate' in body['letter_line']['sentence']
+    assert 'Packer Collegiate' in body['subject']
+    # A dry run spends nothing.
+    assert db.has_code_test_send(
+        ask.email_claim_key(uid, sc.school_key(PACKER))) is False
+
+
+def test_admin_execute_refuses_while_the_flag_is_off(tmp_path, monkeypatch):
+    _flags_off(monkeypatch)
+    client, db, uid = _admin(tmp_path, monkeypatch)
+    r = client.get('/admin/school-calendar-ask'
+                   '?key=test-admin-key-only&execute=1'
+                   '&email=danielle.alexandra.aaron@gmail.com'
+                   '&today=%s' % TODAY)
+    assert r.status_code == 409
+    assert r.get_json()['mode'] == 'refused'
+    assert db.has_code_test_send(
+        ask.email_claim_key(uid, sc.school_key(PACKER))) is False
+
+
+def test_admin_route_needs_the_key(tmp_path, monkeypatch):
+    client, _db_, _uid = _admin(tmp_path, monkeypatch)
+    r = client.get('/admin/school-calendar-ask?email=x@y.com')
+    assert r.status_code == 404
+
+
 def test_the_text_part_carries_the_same_sentence(tmp_path, monkeypatch):
     _flags_on(monkeypatch)
     db = _db(tmp_path)
