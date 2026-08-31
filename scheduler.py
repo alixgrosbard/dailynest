@@ -307,6 +307,24 @@ class MultiUserScheduler:
                 if last_job and last_job.get('status') == 'running':
                     continue  # Already in progress
 
+                # A letter that actually went out is the stop, even when
+                # the latest digest_jobs row is a later failed/orphan
+                # attempt. Catch-up used to read only that latest job, so
+                # Blair (already mailed at 15:40) and Jkorver got a second
+                # copy after a failed restack made the latest row look
+                # like a miss (2026-08-31). Same question recovery asks.
+                try:
+                    import digest_recovery as _drec
+                    if _drec.has_letter_today(
+                            self.db, primary, datetime.now(pytz.utc)):
+                        print(f"[Scheduler] no catch-up for household "
+                              f"{hh_id} ({email_for_log}): already has "
+                              f"today's letter")
+                        continue
+                except Exception as _hist_err:
+                    print(f"[Scheduler] today's-letter catch-up guard "
+                          f"failed open for household {hh_id}: {_hist_err}")
+
                 # Figure out when they should have last received a digest.
                 digest_time = (household.get('digest_time') or '07:00').split(',')[0].strip()
                 tz = pytz.timezone(timezone_str)

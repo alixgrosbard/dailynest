@@ -153,3 +153,57 @@ def test_unreadable_created_at_fails_open(temp_db, monkeypatch):
 
     dispatched = _run(temp_db, monkeypatch, hh)
     assert len(dispatched) == 1
+
+
+def test_failed_latest_job_does_not_catch_up_when_letter_already_sent(
+        temp_db, monkeypatch):
+    """Blair 2026-08-31: a letter went out, then a later failed catch-up
+    job became the latest row. Catch-up used to treat that as a miss and
+    mail a second copy. digest_history today is the stop."""
+    uid, hh = _household(temp_db, monkeypatch, 'blair@example.com', 'g-blair',
+                         created_at_sql="datetime('now', '-2 days')")
+    tz = pytz.timezone(hh.get('timezone') or 'UTC')
+    now = _dt.datetime.now(tz)
+    with temp_db._connection() as conn:
+        conn.execute(
+            "INSERT INTO digest_history (user_id, sent_at, subject) "
+            "VALUES (?, ?, ?)",
+            (uid, now.astimezone(pytz.utc).strftime('%Y-%m-%d %H:%M:%S'),
+             'Today: Yellowstone'))
+    jid = temp_db.create_digest_job(uid, trigger_source='catch_up')
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE digest_jobs SET status = 'failed', error = 'orphan' "
+            "WHERE id = ?", (jid,))
+
+    assert _run(temp_db, monkeypatch, hh) == []
+    latest = temp_db.get_latest_digest_job(uid)
+    assert latest['id'] == jid
+    assert latest['status'] == 'failed'
+
+
+def test_failed_latest_job_still_catches_up_when_no_letter(
+        temp_db, monkeypatch):
+    """A real miss: latest job failed and nothing in digest_history today."""
+    uid, hh = _household(temp_db, monkeypatch, 'miss@example.com', 'g-miss',
+                         created_at_sql="datetime('now', '-2 days')")
+    jid = temp_db.create_digest_job(uid, trigger_source='catch_up')
+    with temp_db._connection() as conn:
+        conn.execute(
+            "UPDATE digest_jobs SET status = 'failed', error = 'orphan' "
+            "WHERE id = ?", (jid,))
+
+    dispatched = _run(temp_db, monkeypatch, hh)
+    assert len(dispatched) == 1
+    latest = temp_db.get_latest_digest_job(uid)
+    assert latest['trigger_source'] == 'catch_up'
+    assert latest['id'] != jid
+
+
+def test_catch_up_asks_has_letter_today():
+    """The Blair/Jkorver restack is closed at the one catch-up site, with
+    the same has_letter_today recovery already uses."""
+    src = open('scheduler.py', encoding='utf-8').read()
+    body = src.split('def _catch_up_missed_household_digests', 1)[1]
+    body = body.split('\n    def ', 1)[0]
+    assert 'has_letter_today' in body

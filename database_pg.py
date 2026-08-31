@@ -3163,6 +3163,38 @@ class PostgresDatabase:
                 except Exception:                 # noqa: BLE001 — fail-safe
                     _retry_again = (retry_count == 0)
                 if _retry_again:
+                    # A NEWER gather is still running — see SQLite twin.
+                    # Becky 2026-08-31: retrying a dead pre-restart row
+                    # piled a second gather onto the live one.
+                    cursor.execute(
+                        "SELECT id FROM digest_jobs WHERE user_id = %s "
+                        "AND status = 'running' AND id != %s "
+                        "AND created_at > %s LIMIT 1",
+                        (user_id, job_id, created_at),
+                    )
+                    _newer = cursor.fetchone()
+                    _already = any(r['user_id'] == user_id
+                                   for r in retries_to_spawn)
+                    if _newer or _already:
+                        _live = (_newer[0] if _newer
+                                 else 'retry already queued this sweep')
+                        cursor.execute(
+                            "UPDATE digest_jobs SET status = 'failed', error = %s, "
+                            "completed_at = %s WHERE id = %s AND status = 'running'",
+                            (
+                                f'A newer letter is already being written '
+                                f'({_live}); no retry spawned',
+                                datetime.now(),
+                                job_id,
+                            ),
+                        )
+                        if cursor.rowcount:
+                            print(
+                                f"[Watchdog] Job {job_id} skipped retry — "
+                                f"newer job still running ({_live}) "
+                                f"(user={email or user_id})"
+                            )
+                        continue
                     # ATOMIC CLAIM — see the SQLite twin's docstring. Only
                     # the sweep that flips this row out of 'running' spawns
                     # the retry; concurrent sweeps see 0 rows and stop.
@@ -3240,6 +3272,28 @@ class PostgresDatabase:
                             print(f"[Watchdog] Alert send failed: {e}")
 
         return retries_to_spawn
+
+    def has_running_digest_job(self, user_id: str) -> bool:
+        """True if this user has any digest_jobs row still 'running'.
+
+        Does NOT expire stale jobs. Fail-closed (True) on error so a
+        retry spawn never piles onto a gather we cannot see. Imported
+        shape matches database.Database.has_running_digest_job.
+        """
+        try:
+            with self._connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = %s "
+                    "AND status = 'running' LIMIT 1",
+                    (user_id,),
+                )
+                row = cursor.fetchone()
+            return row is not None
+        except Exception as e:                       # noqa: BLE001 — fail-closed
+            print(f"[DB] has_running_digest_job failed for {user_id} "
+                  f"(treating as running): {e}")
+            return True
 
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
