@@ -6210,9 +6210,15 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        sections = self._one_brain_chronological_sections(parsed_data)
+        empty_explanation = ''
+        if not sections and (parsed_data or {}).get('_empty_proven'):
+            empty_explanation = str(
+                (parsed_data or {}).get('_empty_explanation') or '').strip()
+        if empty_explanation:
+            lines.extend([empty_explanation, ''])
         _item_n = 0
-        for heading, rows in self._one_brain_chronological_sections(
-                parsed_data):
+        for heading, rows in sections:
             label = heading.upper()
             if heading == 'To do':
                 label += f' · {len(rows)} OPEN'
@@ -24924,6 +24930,15 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
+        empty_explanation = ''
+        if not sections and (parsed_data or {}).get('_empty_proven'):
+            empty_explanation = str(
+                (parsed_data or {}).get('_empty_explanation') or '').strip()
+        explanation_html = (
+            '<p data-dn-empty-explanation="1" '
+            'style="font-family:Nunito,Arial,sans-serif;font-size:16px;'
+            'line-height:1.55;color:#4A4A52;margin:24px 0 0 0;">'
+            f'{_esc(empty_explanation)}</p>' if empty_explanation else '')
         try:
             today = self._v2_now_local()
         except Exception:
@@ -24935,7 +24950,9 @@ class DigestSender:
         # paragraph that appears nowhere in this render, which is the same
         # defect the daily preheader had.
         preheader = 'Your DailyNest briefing'
-        if _body_truth_surfaces_enabled():
+        if empty_explanation:
+            preheader = empty_explanation[:120]
+        elif _body_truth_surfaces_enabled():
             preheader = self._body_truth_lead_row_text()[:120] or preheader
         else:
             preheader = _strip_salutation(
@@ -24999,7 +25016,7 @@ class DigestSender:
             'border-radius:50%;background:#E8726A;margin-right:8px;">&nbsp;</span>'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'
-            f'</div>{sections}'
+            f'</div>{explanation_html}{sections}'
             '<div style="border-top:1px solid #E4DCD0;margin-top:36px;'
             'padding-top:18px;font-family:Nunito,Arial,sans-serif;font-size:12px;'
             'color:#8A8A94;line-height:1.6;">'
