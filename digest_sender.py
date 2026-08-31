@@ -341,6 +341,30 @@ def _cap_first_name(name) -> str:
     return s[:1].upper() + s[1:]
 
 
+def _first_name_looks_like_email_handle(name, email) -> bool:
+    """True when the stored name is the inbox prefix, not a person.
+
+    Live 2026-08-30: jmorrow@gmail.com's Gmail preview read
+    "Good morning, Jmorrow". Google had no profile name, so the
+    account row stored the localpart. A real first name that just
+    happens to match the first dotted segment of a longer address
+    (John / john.smith@) is kept when the display name also has a
+    family name.
+    """
+    n = ('' if name is None else str(name)).strip()
+    em = ('' if email is None else str(email)).strip()
+    if not n or '@' not in em:
+        return False
+    local = em.split('@', 1)[0].lower()
+    low = n.lower()
+    if low == local:
+        return True
+    if ' ' in n:
+        return False
+    folded = local.replace('.', '').replace('_', '').replace('-', '')
+    return low == folded
+
+
 from database import Database
 from digest_qa_checks import (GMAIL_CLIP_HTML_BYTES,
                               FINAL_BYTE_BUDGET as _FINAL_BYTE_BUDGET,
@@ -9084,21 +9108,24 @@ class DigestSender:
     # --- Title render guarantee (item 5) ---
     # Founder spot-check 2026-07-19: 60 chars cut real tasks mid-thought in
     # 2 of her 4 sampled digests ('...which week(s) Riley', '...who can
-    # come'). The layout wraps two lines cleanly, so titles get room; the cap
-    # survives only as a runaway guard, and any cut now shows an ellipsis so
-    # it can never masquerade as a complete sentence.
-    _NEW_TITLE_SOFT_CAP = 120
+    # come'). Raised 60 -> 120 that night. Raised again 120 -> 280 on
+    # 2026-08-31: Sunday letters still cut the half of the to-do that
+    # says what to do (Jonathan's KHSAA physical at 150 chars, Heather's
+    # C.A.T.S. registration at 201). The layout wraps; this is only a
+    # runaway guard, and any cut still shows an ellipsis so it can never
+    # masquerade as a complete sentence. Keep in sync with
+    # oneshot_digest.ONESHOT_ACTION_TITLE_RUNAWAY.
+    _NEW_TITLE_SOFT_CAP = 280
 
     def _v2_new_title_cap(self, title: str) -> str:
-        """Soft 60-char cap on new-variant item + to-do titles at render time.
+        """Runaway guard on new-variant item + to-do titles at render time.
 
-        Reuses preheader_clean (the existing fact-preserving word-boundary
-        truncator): it cuts at a word boundary, appends NO ellipsis, retreats
-        over a dangling connector, and prefers the last WHOLE clause — so a
-        title never ends mid-fact and never drops below its first complete
-        clause. A title within the cap is returned unchanged (byte-identical to
-        pre-cap). Only the new variant calls this; the meta line is never capped
-        (it absorbs the overflow detail).
+        The layout wraps, so a real to-do (Heather's 201-char C.A.T.S.
+        registration, Jonathan's 150-char KHSAA physical) must render whole.
+        Reuses preheader_clean for the rare paste that still exceeds the
+        cap: word-boundary cut, then this function appends '...' so a cut
+        can never masquerade as a complete sentence. A title within the
+        cap is returned unchanged.
 
         Fail-open: any error returns the title unchanged (never worse than the
         uncapped render)."""
@@ -20712,11 +20739,16 @@ class DigestSender:
             user = self.db.get_user(self.user_id) if self.user_id else None
             if user:
                 disp = (user.get('display_name') or '').strip()
+                email = (user.get('email') or '').strip()
+                # Never greet her by the inbox prefix. Empty name, not a
+                # manufactured "Jmorrow" from jmorrow@gmail.com.
+                if disp and _first_name_looks_like_email_handle(disp, email):
+                    return ''
                 if disp:
-                    return disp.split()[0]
-                em = (user.get('email') or '').split('@')[0]
-                if em:
-                    return em.split('.')[0].capitalize()
+                    first = disp.split()[0]
+                    if _first_name_looks_like_email_handle(first, email):
+                        return ''
+                    return first
         except Exception:
             pass
         return ''
@@ -21191,7 +21223,7 @@ class DigestSender:
         Each digest state maps to a single deterministic coral
         template. No LLM, no validator, no fallback ladder.
         Personalization uses _v2_first_name(); when that returns an
-        empty string (no display name, no email-derived name), the
+        empty string (no real first name — never the inbox prefix), the
         templates fall back to name-less variants like "Today's clear"
         rather than rendering a dangling comma.
 

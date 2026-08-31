@@ -35,10 +35,16 @@ def test_a_cut_title_always_shows_ellipsis():
     """The contract: no truncation may masquerade as a complete sentence. Any
     title the cap changes MUST end with '...'."""
     s = _sender()
-    long_title = ('Complete and return the seventeen-page welcome packet with '
-                  'insurance card copies, immunization records, two emergency '
-                  'contacts, the signed code of conduct, and the photo release '
-                  'form to the front office before the first day')
+    long_title = (
+        'Complete and return the seventeen-page welcome packet with '
+        'insurance card copies, immunization records, two emergency '
+        'contacts, the signed code of conduct, and the photo release '
+        'form to the front office before the first day together with the '
+        'after-school pickup authorization, bus waiver, media-release '
+        'addendum, and the completed sports-physical packet the athletic '
+        'office will not accept a copy of'
+    )
+    assert len(long_title) > s._NEW_TITLE_SOFT_CAP
     out = s._v2_new_title_cap(long_title)
     assert out != long_title
     assert out.endswith('...')
