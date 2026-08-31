@@ -32,6 +32,7 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import attachment_text
 import stored_clock
 
 # Keep the most recent N emails when the window is bigger than one call can
@@ -46,11 +47,16 @@ MAX_BODY_CHARS = 2500
 # Packer, 2026-08-30). Same cap, same markers.
 ATTACHMENT_BODY_CHARS = 30000
 MAX_OUTPUT_TOKENS = 8000
-_PDF_MARKER = '--- PDF ATTACHMENT TEXT ---'
-_DOCX_MARKER = '--- DOCX ATTACHMENT ---'
-_XLSX_MARKER = '--- XLSX ATTACHMENT ---'
-_ICS_MARKER = '--- CALENDAR ATTACHMENT (.ics) ---'
-_ATTACHMENT_MARKERS = (_PDF_MARKER, _DOCX_MARKER, _XLSX_MARKER, _ICS_MARKER)
+# Markers come from the module gmail_client writes them with, so the writer
+# and every reader move together. Naming them here again is what let the
+# OCR'd-image marker go missing from this list while gmail_client was already
+# emitting it — an attached photo of a schedule got the 2500-char cut.
+_PDF_MARKER = attachment_text.PDF_MARKER
+_DOCX_MARKER = attachment_text.DOCX_MARKER
+_XLSX_MARKER = attachment_text.XLSX_MARKER
+_ICS_MARKER = attachment_text.ICS_MARKER
+_IMAGE_MARKER = attachment_text.IMAGE_MARKER
+_ATTACHMENT_MARKERS = attachment_text.MARKERS
 
 VALID_URGENCIES = ('low', 'medium', 'high')
 
@@ -780,60 +786,24 @@ def _strip_quoted_tail(body: str) -> str:
 
 
 def _has_attachment_text(body: str) -> bool:
-    """gmail_client already extracted this PDF/DOCX/XLSX/ICS. Import the
-    1.0 predicate by name when it exists so the markers cannot drift."""
-    try:
-        from claude_parser import _has_attachment_text as _parser_has
-        if _parser_has(body):
-            return True
-    except Exception:
-        pass
-    blob = body or ''
-    return any(m in blob for m in _ATTACHMENT_MARKERS)
+    """gmail_client already extracted this PDF/DOCX/XLSX/ICS/image. One
+    definition, in the module the writer uses, so a marker cannot go missing
+    from the list while gmail_client is already emitting it."""
+    return attachment_text.has_attachment_text(body)
 
 
 def _trim_keeping_attachment(text, prose_cap, attach_cap=ATTACHMENT_BODY_CHARS):
     """Keep the extracted attachment block. Cut the email prose, not the
     calendar dates that live after the marker."""
-    idx = -1
-    for m in _ATTACHMENT_MARKERS:
-        p = (text or '').find(m)
-        if p != -1 and (idx < 0 or p < idx):
-            idx = p
-    if idx < 0:
-        if len(text) > prose_cap:
-            return text[:prose_cap] + ' [truncated]'
-        return text
-    head = text[:idx].strip()
-    tail = text[idx:].strip()
-    if len(head) > prose_cap:
-        head = head[:prose_cap] + ' [truncated]'
-    if len(tail) > attach_cap:
-        tail = tail[:attach_cap] + ' [truncated]'
-    return (head + '\n\n' + tail).strip()
+    prose, attachment = attachment_text.split_attachment(text)
+    if not attachment:
+        return _cap(text, prose_cap)
+    return (_cap(prose.strip(), prose_cap) + '\n\n'
+            + _cap(attachment.strip(), attach_cap)).strip()
 
 
-def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
-    """Trim one email body for the one-shot prompt: strip the quoted-reply
-    tail, drop base64/tracking-URL noise, collapse whitespace, cap length.
-
-    An attached school calendar PDF is already read (gmail_client). Do
-    not throw those dates away to keep the first 2500 characters.
-
-    gmail appends the extracted attachment at the END, so the quoted-reply
-    cut runs on the prose only — a reply marker in the mail (or a line
-    inside the PDF that looks like one) must not take the calendar with it.
-    """
-    raw = body or ''
-    attach_at = -1
-    for _m in _ATTACHMENT_MARKERS:
-        _p = raw.find(_m)
-        if _p != -1 and (attach_at < 0 or _p < attach_at):
-            attach_at = _p
-    if attach_at >= 0:
-        text = _strip_quoted_tail(raw[:attach_at]) + '\n\n' + raw[attach_at:]
-    else:
-        text = _strip_quoted_tail(raw)
+def _scrub_noise(text: str) -> str:
+    """Drop base64 blobs and tracking URLs, collapse whitespace. Fail-open."""
     try:
         # Long unbroken tokens are base64 blobs / tracking strings — never prose.
         text = re.sub(r'\S{200,}', ' ', text)
@@ -842,14 +812,35 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
         # Collapse whitespace runs but keep paragraph structure readable.
         text = re.sub(r'[ \t]+', ' ', text)
         text = re.sub(r'\n{3,}', '\n\n', text)
-        text = text.strip()
+        return text.strip()
     except Exception:
-        text = (text or '').strip()
-    if _has_attachment_text(text):
-        return _trim_keeping_attachment(text, max_chars)
-    if len(text) > max_chars:
-        text = text[:max_chars] + ' [truncated]'
+        return (text or '').strip()
+
+
+def _cap(text: str, limit: int) -> str:
+    if len(text) > limit:
+        return text[:limit] + ' [truncated]'
     return text
+
+
+def trim_body(body: str, max_chars: int = MAX_BODY_CHARS,
+              attach_chars: int = ATTACHMENT_BODY_CHARS) -> str:
+    """Trim one email body for the one-shot prompt: strip the quoted-reply
+    tail, drop base64/tracking-URL noise, collapse whitespace, cap length.
+
+    An attached calendar that gmail_client already read is held out of BOTH
+    the quoted-reply strip and the prose cap, and gets its own 30k budget.
+    Everything that made Danielle's Packer letter ship empty lived in that
+    one sentence: 2500 characters of portal boilerplate survived and the
+    Year at a Glance below it did not."""
+    prose, attachment = attachment_text.split_attachment(body or '')
+    if not attachment:
+        return _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
+    kept = _cap(_scrub_noise(_strip_quoted_tail(prose)), max_chars)
+    block = _cap(_scrub_noise(attachment), attach_chars)
+    if not kept.strip():
+        return block
+    return (kept.rstrip() + '\n\n' + block).strip()
 
 
 # --------------------------------------------------------------------------
@@ -2609,12 +2600,8 @@ def _lean_emails(emails):
             # Same budget as before (the retry has to be smaller or it
             # times out again), but spend it on the extracted calendar
             # instead of the "log in to see it" prose sitting above it.
-            start = -1
-            for _m in _ATTACHMENT_MARKERS:
-                _p = body.find(_m)
-                if _p != -1 and (start < 0 or _p < start):
-                    start = _p
-            em['body'] = (body[start:start + LEAN_BODY_CHARS] if start >= 0
+            _prose, _attachment = attachment_text.split_attachment(body)
+            em['body'] = (_attachment[:LEAN_BODY_CHARS] if _attachment
                           else body[:LEAN_BODY_CHARS])
         lean.append(em)
     return lean
