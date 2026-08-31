@@ -4728,7 +4728,8 @@ _EXPLICIT_FAMILY_AUDIENCE_RE = re.compile(
     r'all (?:of )?(?:your |the )?(?:kids?|children)|'
     r'(?:the )?whole family|'
     r'entire (?:family|household)|'
-    r'family (?:night|swim|dinner|picnic|weekend|day|camp|skate|fun)'
+    r'family (?:night|swim|dinner|picnic|weekend|day|camp|skate|fun)|'
+    r'families (?:are )?(?:invited|welcome)'
     r')\b',
     re.I,
 )
@@ -4795,8 +4796,10 @@ def attribution_ok_for_child(value, quote='', title='', description='',
             return True
         blob = '%s %s %s' % (quote or '', title or '', description or '')
         if kid.lower() in ('family', 'both'):
+            # Quote is the cited mail. A title-only check would drop a
+            # real Family tag whose proof lives only in that quote.
             return is_explicit_family_audience(
-                '%s %s' % (title or '', quote or ''), description, children)
+                title, '%s %s' % (quote or '', description or ''), children)
         names = _roster_first_names_in_text(blob, children)
         named = {n.lower() for n in names}
         parts = [p.strip() for p in kid.split(',') if p.strip()]
@@ -4805,7 +4808,7 @@ def attribution_ok_for_child(value, quote='', title='', description='',
             return True
         if len(firsts) >= 2:
             return is_explicit_family_audience(
-                '%s %s' % (title or '', quote or ''), description, children)
+                title, '%s %s' % (quote or '', description or ''), children)
         try:
             from clue_attribution import unique_kid_from_grade_band
             unique = unique_kid_from_grade_band(blob, children)
