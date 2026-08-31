@@ -217,20 +217,47 @@ def test_inline_cap_two_per_email(monkeypatch):
     assert fake_sms.ocr_image.call_count == 2
 
 
-# --- attachment path: vision fallback is gated by the SAME flag --------------
+# --- attachment path: its own switch, ON by default -------------------------
 # The attachment OCR path has always been on, but tesseract is absent in prod so
-# it silently returned ''. The vision fallback is now opt-in via the same flag,
-# so flag-OFF pins today's prod behavior exactly (no vision cost) and flag-ON
-# lets image attachments actually OCR for the first time.
+# it silently returned ''. Vision is the only engine that answers there.
+#
+# Until 2026-08-31 the vision fallback for an ATTACHED image was gated on
+# GMAIL_INLINE_IMAGE_OCR_ENABLED, the inline-body-image flag, which is off by
+# default — so an attached photo of a schedule read as nothing. That is the same
+# miss class as a calendar exported as a picture PDF, and the founder's call on
+# it was explicit: "it must read dates even if the PDF is a picture with no real
+# text. its critical we pull dates out."
+#
+# So an attached image now reads by default, on PDF_PICTURE_OCR_ENABLED (unset =
+# ON, a brake not a gate). INLINE body images keep the old opt-in flag: those are
+# logos and banners on nearly every marketing email, which is the high-volume,
+# low-value spend that flag was created to hold back.
 
 def _attachment_img_part(mime, size):
     return _inline_img_part(mime, size, with_data=True, filename='flyer.png')
 
 
-def test_attachment_ocr_yields_empty_and_no_vision_when_flag_off(monkeypatch):
-    """Flag OFF + no tesseract → image attachment yields '' and vision is never
-    called. This is byte-identical to today's prod."""
+def test_attachment_ocr_reads_by_default(monkeypatch):
+    """An attached picture of a schedule is often the only copy of those dates
+    a parent has, so it reaches the vision engine with no flag set."""
     monkeypatch.delenv('GMAIL_INLINE_IMAGE_OCR_ENABLED', raising=False)
+    monkeypatch.delenv('PDF_PICTURE_OCR_ENABLED', raising=False)
+    c = _client()
+    fake_sms = MagicMock()
+    fake_sms.ocr_image.return_value = 'Cross Country meet: Sept 8'
+    payload = {'parts': [_attachment_img_part('image/png', 60000)]}
+    with patch.dict(sys.modules, {'sms_media': fake_sms}), \
+            patch.dict(sys.modules, {'pytesseract': None}):
+        out = c._extract_image_attachments(payload, 'mid')
+    assert 'Sept 8' in out
+    assert '[flyer.png]' in out
+    fake_sms.ocr_image.assert_called_once()
+
+
+def test_attachment_ocr_stops_when_the_brake_is_pulled(monkeypatch):
+    """The brake exists for cost. Pulling it restores the old silence."""
+    monkeypatch.delenv('GMAIL_INLINE_IMAGE_OCR_ENABLED', raising=False)
+    monkeypatch.setenv('PDF_PICTURE_OCR_ENABLED', '0')
     c = _client()
     fake_sms = MagicMock()
     fake_sms.ocr_image.return_value = 'should not run'
@@ -242,8 +269,8 @@ def test_attachment_ocr_yields_empty_and_no_vision_when_flag_off(monkeypatch):
     fake_sms.ocr_image.assert_not_called()
 
 
-def test_attachment_ocr_uses_vision_when_flag_on(monkeypatch):
-    """Flag ON → an image attachment OCRs through vision for the first time."""
+def test_attachment_ocr_does_not_need_the_inline_flag(monkeypatch):
+    """The inline flag no longer speaks for the attachment path."""
     monkeypatch.setenv('GMAIL_INLINE_IMAGE_OCR_ENABLED', '1')
     c = _client()
     fake_sms = MagicMock()
