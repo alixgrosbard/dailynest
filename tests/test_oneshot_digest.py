@@ -136,6 +136,22 @@ def test_trim_keeps_calendar_pdf_dates_past_the_prose_cap():
     assert 'First day of school Tuesday September 8 2026' in prompt
 
 
+def test_reply_marker_does_not_cut_the_attachment():
+    """gmail appends the PDF last. A quoted-reply line in the mail (or a
+    lookalike inside the PDF text) must not take the dates with it."""
+    body = (
+        'Forwarding the calendar.\n\n'
+        'On Mon, Aug 10, 2026 at 9:00 AM Packer wrote:\n'
+        '> see attached\n\n'
+        + oneshot_digest._PDF_MARKER
+        + '\nOn Tue Sep 8 2026 school opens\n'
+        + 'First day of school Tuesday September 8 2026\n'
+    )
+    trimmed = oneshot_digest.trim_body(body)
+    assert 'First day of school Tuesday September 8 2026' in trimmed
+    assert 'see attached' not in trimmed
+
+
 def test_prompt_strips_quoted_reply_tail():
     email = {'sender': 'a@b.c', 'subject': 'Re: trip', 'date': '',
              'body': ('Yes we will be there!\n\n'

@@ -804,8 +804,22 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
     tail, drop base64/tracking-URL noise, collapse whitespace, cap length.
 
     An attached school calendar PDF is already read (gmail_client). Do
-    not throw those dates away to keep the first 2500 characters."""
-    text = _strip_quoted_tail(body or '')
+    not throw those dates away to keep the first 2500 characters.
+
+    gmail appends the extracted attachment at the END, so the quoted-reply
+    cut runs on the prose only — a reply marker in the mail (or a line
+    inside the PDF that looks like one) must not take the calendar with it.
+    """
+    raw = body or ''
+    attach_at = -1
+    for _m in _ATTACHMENT_MARKERS:
+        _p = raw.find(_m)
+        if _p != -1 and (attach_at < 0 or _p < attach_at):
+            attach_at = _p
+    if attach_at >= 0:
+        text = _strip_quoted_tail(raw[:attach_at]) + '\n\n' + raw[attach_at:]
+    else:
+        text = _strip_quoted_tail(raw)
     try:
         # Long unbroken tokens are base64 blobs / tracking strings — never prose.
         text = re.sub(r'\S{200,}', ' ', text)
