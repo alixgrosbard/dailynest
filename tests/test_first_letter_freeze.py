@@ -1,10 +1,11 @@
 """First-letter freeze (FIRST_LETTER_FREEZE, 2026-08-30).
 
-Build a new family's first letters early, park the exact bytes for hand
-review, send the frozen snapshot at their slot. Pins the flag-off no-op,
-the due/not-due release clock, the eligibility guards, the sender stamp,
-the releaser branch (including the already-sent supersede), the
-scheduled-path skip, and the immutability of non-held rows.
+Build a new family's first two letters early, park the exact bytes,
+send the frozen snapshot at their slot. Pins the flag-off no-op, the
+due/not-due release clock, the eligibility guards (first two, not the
+fleet), the sender stamp, the releaser branch, the skip on
+run_digest_for_user before the 2.0 live branch, and the immutability
+of non-held rows.
 """
 
 import json
@@ -211,6 +212,36 @@ class TestSenderMark:
 
 # ------------------------------------------------------- scheduled skip
 
+class TestFreezeCount:
+    """Founder 2026-08-31: first two letters only, not the fleet."""
+
+    def test_unset_is_two(self, monkeypatch):
+        monkeypatch.delenv('FIRST_LETTER_FREEZE_COUNT', raising=False)
+        assert flf.freeze_count() == 2
+
+    def test_clamps_to_five(self, monkeypatch):
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', '99')
+        assert flf.freeze_count() == 5
+
+    def test_zero_is_a_real_off(self, monkeypatch):
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', '0')
+        assert flf.freeze_count() == 0
+
+    def test_junk_falls_back_to_two(self, monkeypatch):
+        monkeypatch.setenv('FIRST_LETTER_FREEZE_COUNT', 'nope')
+        assert flf.freeze_count() == 2
+
+    def test_the_sweep_does_not_scan_the_fleet(self):
+        """Keep it for the first two. Growing _candidates past that
+        window is the fleet expand Alix said no to."""
+        import inspect
+        src = inspect.getsource(flf._candidates)
+        assert 'freeze_count()' in src
+        assert '-30 days' in src
+        elig = inspect.getsource(flf.eligible)
+        assert 'within_first_letters' in elig
+
+
 class TestScheduledSkip:
     def test_open_freeze_row_skips_the_rebuild(self, db, monkeypatch):
         monkeypatch.setenv(FLAG, '1')
@@ -232,6 +263,94 @@ class TestScheduledSkip:
         monkeypatch.setenv(FLAG, '1')
         uid = _mk_user(db)
         assert flf.skip_for_open_freeze(db, uid) is False
+
+
+class TestAbandonRebuild:
+    """The one skip seam both send paths call. A parked letter must
+    close the rebuild as skipped so 7am does not rewrite it."""
+
+    def test_marks_the_job_skipped(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.abandon_rebuild(db, uid, jid, where='test') is True
+        job = db.get_digest_job(jid)
+        assert job['status'] == 'skipped'
+        assert 'frozen first letter' in (job.get('error') or '')
+
+    def test_freeze_build_is_not_abandoned(self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='freeze_build')
+        assert flf.abandon_rebuild(db, uid, jid) is False
+        assert db.get_digest_job(jid)['status'] != 'skipped'
+
+    def test_flag_off_is_a_no_op(self, db, monkeypatch):
+        monkeypatch.delenv(FLAG, raising=False)
+        uid = _mk_user(db)
+        _park(db, uid, 'frozen@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+        assert flf.abandon_rebuild(db, uid, jid) is False
+
+    def test_user_path_skips_before_the_live_branch(self):
+        """Felicia / Rachel hole: 2.0 live returns inside
+        run_digest_for_user and never saw the household skip."""
+        import inspect
+        import main
+        src = inspect.getsource(main.run_digest_for_user)
+        assert 'abandon_rebuild' in src
+        assert src.find('abandon_rebuild') < src.find(
+            '_run_oneshot_live_digest')
+        hh = inspect.getsource(main.run_digest_for_household)
+        assert 'abandon_rebuild' in hh
+
+    def test_run_digest_for_user_returns_without_rebuilding(
+            self, db, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+        import main
+        monkeypatch.setattr(main, 'Database', lambda *a, **kw: db)
+        uid = _mk_user(db, email='skipuser@example.com', gid='g-skip')
+        _park(db, uid, 'skipuser@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='scheduled')
+
+        class _CredsCalled(Exception):
+            pass
+
+        def _boom(_uid):
+            raise _CredsCalled(_uid)
+
+        import auth
+        monkeypatch.setattr(auth, 'get_user_credentials', _boom)
+        assert main.run_digest_for_user(uid, job_id=jid) is None
+        job = db.get_digest_job(jid)
+        assert job['status'] == 'skipped'
+
+    def test_admin_preview_is_not_skipped(self, db, monkeypatch):
+        """A non-prod render_variant still rebuilds so she can look."""
+        monkeypatch.setenv(FLAG, '1')
+        import main
+        monkeypatch.setattr(main, 'Database', lambda *a, **kw: db)
+        uid = _mk_user(db, email='preview@example.com', gid='g-prev')
+        _park(db, uid, 'preview@example.com',
+              datetime.now(timezone.utc).isoformat())
+        jid = db.create_digest_job(uid, trigger_source='direct')
+
+        class _CredsCalled(Exception):
+            pass
+
+        import auth
+        monkeypatch.setattr(auth, 'get_user_credentials',
+                            lambda _uid: (_ for _ in ()).throw(
+                                _CredsCalled(_uid)))
+        with pytest.raises(_CredsCalled):
+            main.run_digest_for_user(
+                uid, job_id=jid, render_variant='new')
 
 
 # ------------------------------------------------------------- releaser
