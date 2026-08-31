@@ -189,11 +189,13 @@ def test_the_claim_is_conditional_in_both_backends():
         body = body.split('\n    def ', 1)[0]
         claims = (body.count("WHERE id = ? AND status = 'running'")
                   + body.count("WHERE id = %s AND status = 'running'"))
-        assert claims == 3, (
+        assert claims == 4, (
             f"{path}: every state transition in the watchdog must carry "
             f"the atomic claim (found {claims})")
         assert 'success_check_window_min' not in body, (
             f"{path}: the fixed success-check window is the defect")
+        assert 'newer letter is already being written' in body, (
+            f"{path}: a live gather must block a retry of a dead row")
 
 
 def test_neither_backend_bounds_the_success_check():
@@ -205,3 +207,27 @@ def test_neither_backend_bounds_the_success_check():
         assert 'FROM digest_history' in body
         assert "+{} minutes" not in body
         assert "INTERVAL '{} minutes'" not in body
+
+
+def test_a_dead_row_is_not_retried_while_a_newer_gather_is_live(db):
+    """Becky 2026-08-31: watchdog retried a pre-restart job while the
+    live gather on the new box was still reading camp links."""
+    uid = _user(db, 'beckykatzdavis@gmail.com')
+    dead = db.create_digest_job(uid, trigger_source='admin')
+    live = db.create_digest_job(uid, trigger_source='admin')
+    _age_job(db, dead, 45)
+    _age_job(db, live, 5)
+
+    retries = db.expire_stale_digest_jobs()
+    assert retries == []
+    assert _status(db, dead) == 'failed'
+    assert _status(db, live) == 'running'
+
+
+def test_watchdog_spawn_checks_for_a_live_job():
+    """The spawn loop must refuse a retry when a live gather is already
+    running — expire_stale is not the only caller that can start a thread."""
+    text = open('web_server.py', encoding='utf-8').read()
+    body = text.split('def run_watchdog_sweep', 1)[1]
+    body = body.split('\n    def ', 1)[0] if '\n    def ' in body else body.split('\n@app.route', 1)[0]
+    assert 'has_running_digest_job' in body

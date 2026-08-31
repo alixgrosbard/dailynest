@@ -432,6 +432,19 @@ def run_watchdog_sweep() -> dict:
             max_age_minutes=STALE_DIGEST_JOB_MINUTES) or []
         for retry in retries:
             try:
+                if db.has_running_digest_job(retry['user_id']):
+                    print(
+                        f"[Watchdog] skip retry of {retry['original_job_id']} "
+                        f"— user {retry['user_id']} already has a running job"
+                    )
+                    continue
+            except Exception as e:
+                msg = (f"could not check running jobs for "
+                       f"user_id={retry['user_id']}: {e}")
+                print(f"[Watchdog] {msg}")
+                out['errors'].append(msg)
+                continue
+            try:
                 new_job_id = db.create_digest_job(
                     user_id=retry['user_id'],
                     trigger_source=retry['trigger_source'],

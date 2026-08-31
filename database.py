@@ -14597,8 +14597,14 @@ class Database:
         2. AUTO-RETRY ONCE: if no success row exists AND retry_count == 0,
            mark this job 'failed' with a deploy-orphan error message
            (no admin alert), and return it in the retry list. The
-           caller (web_server._sweep_stale_digests) is responsible for
+           caller (web_server.run_watchdog_sweep) is responsible for
            spawning the retry job + thread.
+
+           Skip the retry (still mark this row failed) when a NEWER
+           digest_jobs row for the same user is still 'running', or this
+           sweep already queued a retry for her. A dead pre-restart row
+           going stale while the live gather continues is how Becky
+           2026-08-31 got two CampLinkReaders on one worker.
 
         3. GIVE UP + ALERT: if retry_count >= 1, this is the second-time
            orphan. Mark 'failed' with a "retried-once-and-stuck" error,
@@ -14732,6 +14738,42 @@ class Database:
                 except Exception:                 # noqa: BLE001 — fail-safe
                     _retry_again = (retry_count == 0)
                 if _retry_again:
+                    # A NEWER gather for this family is still running (the
+                    # live thread on this box, after a restart left the
+                    # previous instance's row 'running'). Retrying the dead
+                    # row piles a second CampLinkReader onto the one gunicorn
+                    # worker and both die. Becky 2026-08-31. Same if this
+                    # sweep already queued a retry for her — two stale rows
+                    # must not become two new gathers.
+                    cursor.execute(
+                        "SELECT id FROM digest_jobs WHERE user_id = ? "
+                        "AND status = 'running' AND id != ? "
+                        "AND created_at > ? LIMIT 1",
+                        (user_id, job_id, created_at),
+                    )
+                    _newer = cursor.fetchone()
+                    _already = any(r['user_id'] == user_id
+                                   for r in retries_to_spawn)
+                    if _newer or _already:
+                        _live = (_newer[0] if _newer
+                                 else 'retry already queued this sweep')
+                        cursor.execute(
+                            "UPDATE digest_jobs SET status = 'failed', error = ?, "
+                            "completed_at = ? WHERE id = ? AND status = 'running'",
+                            (
+                                f'A newer letter is already being written '
+                                f'({_live}); no retry spawned',
+                                datetime.now(),
+                                job_id,
+                            ),
+                        )
+                        if cursor.rowcount:
+                            print(
+                                f"[Watchdog] Job {job_id} skipped retry — "
+                                f"newer job still running ({_live}) "
+                                f"(user={email or user_id})"
+                            )
+                        continue
                     # ATOMIC CLAIM. Only the sweep that actually flips this
                     # row out of 'running' may spawn the retry; a concurrent
                     # sweep sees 0 rows and does nothing. Without this, every
@@ -14813,6 +14855,26 @@ class Database:
                             print(f"[Watchdog] Alert send failed: {e}")
 
         return retries_to_spawn
+
+    def has_running_digest_job(self, user_id: str) -> bool:
+        """True if this user has any digest_jobs row still 'running'.
+
+        Does NOT expire stale jobs — expire is a write, and callers that
+        need it already ran it. Fail-closed (True) on error so a retry
+        spawn never piles onto a gather we cannot see.
+        """
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                    "AND status = 'running' LIMIT 1",
+                    (user_id,),
+                ).fetchone()
+            return row is not None
+        except Exception as e:                       # noqa: BLE001 — fail-closed
+            print(f"[DB] has_running_digest_job failed for {user_id} "
+                  f"(treating as running): {e}")
+            return True
 
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
