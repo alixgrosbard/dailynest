@@ -134,6 +134,39 @@ def test_family_proof_in_the_quote_counts():
         'Picture Day', '', KIDS)
 
 
+def test_family_proof_in_source_subject_stays():
+    parsed = {'events': [{
+        'title': 'ECFS picnic',
+        'child': 'Family',
+        'source_subject': 'Join us for family night Friday',
+    }]}
+    assert ar.blank_unsure_family(parsed, KIDS) == 0
+    assert parsed['events'][0]['child'] == 'Family'
+    out = oneshot_digest.apply_unsure_family_blank(
+        {'events': [{
+            'title': 'ECFS picnic',
+            'child': 'Family',
+            'source_subject': 'Join us for family night Friday',
+        }]}, KIDS)
+    assert out['events'][0]['child'] == 'Family'
+
+
+def test_nickname_in_the_detail_line_stays():
+    kids = [
+        {'name': 'Jack', 'nicknames': ['Jackie'], 'school': 'ECFS', 'grade': 1},
+        {'name': 'Lucie', 'nicknames': [], 'school': 'ECFS', 'grade': -1},
+    ]
+    parsed = {'events': [{
+        'title': 'Fall baseball season begins',
+        'description': 'Jackie is on the roster.',
+        'child': 'Jack',
+    }]}
+    out = oneshot_digest.apply_unsure_family_blank(parsed, kids)
+    assert out['events'][0]['child'] == 'Jack'
+    assert ar.attribution_ok_for_child(
+        'Jack', '', 'Soccer', 'Jackie has practice Thursday', kids)
+
+
 def test_attribution_ok_for_child_needs_proof():
     assert ar.attribution_ok_for_child('', 'anything', 'Picture Day', '', KIDS)
     assert ar.attribution_ok_for_child(
@@ -174,11 +207,13 @@ def test_oneshot_pill_school_family_is_blank():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_oneshot_pill_explicit_family_stays():
+def test_oneshot_pill_family_from_subject_stays():
     s, d = _oneshot_sender()
     try:
         pill, _title = s._v2_resolve_pill(
-            {'child': 'Family'}, 'Family picnic')
+            {'child': 'Family',
+             'source_subject': 'Join us for family night Friday'},
+            'ECFS picnic')
         assert pill == 'Family'
     finally:
         shutil.rmtree(d, ignore_errors=True)

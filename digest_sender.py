@@ -12305,10 +12305,14 @@ class DigestSender:
                     self._v2_log_pill_decision(item, None, 'oneshot:unknown')
                     return (None, title)
                 if low_raw in ('family', 'both'):
+                    extra = ' '.join((
+                        item.get('description') or '',
+                        item.get('source_subject') or '',
+                        item.get('quote') or '',
+                    ))
                     if not is_explicit_family_audience(
                             title or item.get('title') or item.get('task') or '',
-                            item.get('description') or '',
-                            self._render_children()):
+                            extra, self._render_children()):
                         self._v2_log_pill_decision(
                             item, None, 'oneshot:unsure-family')
                         return (None, title)
@@ -24760,8 +24764,13 @@ class DigestSender:
             if child.lower() in ('family', 'both'):
                 try:
                     from attribution_rules import is_explicit_family_audience
+                    extra = ' '.join((
+                        description or '',
+                        item.get('source_subject') or '',
+                        item.get('quote') or '',
+                    ))
                     show = is_explicit_family_audience(
-                        title, description, self._render_children())
+                        title, extra, self._render_children())
                 except Exception:
                     show = False
             if show:
