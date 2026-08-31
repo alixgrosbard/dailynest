@@ -89,10 +89,15 @@ _ADULT_CAL_RE = re.compile(
     r'\blirr\b|offsite|zoom\s+with)\b'
 )
 
+# Whole line only. A match inside Description is organizer notes.
 _ICS_TITLE_RE = re.compile(
-    r'\[Calendar invite:\s*(.+?)\]',
+    r'^\[Calendar invite:\s*(.+?)\]\s*$',
     re.I,
 )
+_ICS_FIELD_RE = re.compile(
+    r'(?i)^(When|Where|Organized by|Description|Recurring|Status):\s*(.*)$'
+)
+_ICS_FILENAME_RE = re.compile(r'^\[[^\]\n]+\.ics\]\s*$', re.I)
 _ICS_WHEN_RE = re.compile(r'(?im)^When:\s*(.+)$')
 _ICS_WHERE_RE = re.compile(r'(?im)^Where:\s*(.+)$')
 # ics_parser emits "Recurring: FREQ=… (first occurrence above)", not
@@ -386,61 +391,126 @@ def _parse_rrule(rrule, today):
     return nxt.isoformat(), clock, rec
 
 
-def _ics_attachment_prose(body):
-    """Only the .ics gmail_client appended. Organizer notes stay out."""
+def _ics_attachment_prose(body, email=None):
+    """Only the converted .ics. Organizer notes stay out.
+
+    Live mail carries `ics_prose` from gmail_client. If that key is
+    present we never scan the HTML for the attachment marker — a note
+    can copy the marker. Tests without the key still read the last
+    marker, or an invite-only body.
+    """
+    em = email if isinstance(email, dict) else None
+    if em is not None and 'ics_prose' in em:
+        return str(em.get('ics_prose') or '')
     text = body or ''
     try:
         from attachment_text import ICS_MARKER
     except Exception:
         ICS_MARKER = '--- CALENDAR ATTACHMENT (.ics) ---'
-    idx = text.find(ICS_MARKER)
+    idx = text.rfind(ICS_MARKER)
     if idx >= 0:
         return text[idx + len(ICS_MARKER):]
     stripped = text.lstrip()
     if stripped.startswith('[Calendar invite:'):
         return stripped
+    first, _, rest = stripped.partition('\n')
+    if _ICS_FILENAME_RE.match(first) and '[Calendar invite:' in rest:
+        return stripped
     return ''
 
 
-def _from_ics_prose(body, today, email_day):
-    """Events already converted from a .ics attachment by gmail_client."""
+def _finish_ics_event(ev, today, email_day, today_s):
+    iso, clock, note = parse_when(
+        ev.get('when_line') or '', today, email_day=email_day)
+    r_iso, r_clock, r_note = _parse_rrule(ev.get('rrule') or '', today)
+    if r_iso:
+        iso = r_iso
+        clock = r_clock or clock
+        note = r_note or note
+    elif iso and iso < today_s:
+        iso = None
+    rrule = ev.get('rrule') or ''
+    if rrule and not note:
+        note = r_note or rrule.split('(')[0].strip()
+    return {
+        'title': ev.get('title') or '',
+        'date': iso,
+        'time': clock,
+        'location': ev.get('where') or '',
+        'recurrence': note,
+    }
+
+
+def _from_ics_prose(body, today, email_day, email=None):
+    """Events already converted from a .ics attachment by gmail_client.
+
+    One event per line that *is* `[Calendar invite: …]`. A match inside
+    Description, or after Description with no blank line, is notes.
+    """
     out = []
-    prose = _ics_attachment_prose(body)
+    prose = _ics_attachment_prose(body, email)
     if not prose or '[Calendar invite:' not in prose:
         return out
     snippet = prose[:_ICS_BODY_CAP]
     today_s = _today(today).isoformat()
-    for chunk in re.split(r'(?=\[Calendar invite:)', snippet):
-        if len(out) >= _ICS_MAX_EVENTS:
-            break
-        tm = _ICS_TITLE_RE.search(chunk)
-        if not tm:
+    current = None
+    in_description = False
+    for line in snippet.splitlines():
+        raw = line.strip()
+        if not raw:
+            in_description = False
             continue
-        title = tm.group(1).strip()
-        when_line = _body_field(chunk, _ICS_WHEN_RE)
-        where = _body_field(chunk, _ICS_WHERE_RE)
-        rrule = _body_field(chunk, _ICS_RRULE_RE)
-        iso, clock, note = parse_when(
-            when_line, today, email_day=email_day)
-        r_iso, r_clock, r_note = _parse_rrule(rrule, today)
-        if r_iso:
-            # Recurrence names the next day. The When: stamp is often
-            # the first occurrence, years ago.
-            iso = r_iso
-            clock = r_clock or clock
-            note = r_note or note
-        elif iso and iso < today_s:
-            iso = None
-        if rrule and not note:
-            note = r_note or rrule.split('(')[0].strip()
-        out.append({
-            'title': title,
-            'date': iso,
-            'time': clock,
-            'location': where,
-            'recurrence': note,
-        })
+        tm = _ICS_TITLE_RE.match(raw)
+        fm = _ICS_FIELD_RE.match(raw)
+        if in_description:
+            # ics_parser puts Recurring/Status after Description.
+            # A planted When/Where/invite header is still notes.
+            if fm and fm.group(1).lower() in ('recurring', 'status'):
+                in_description = False
+            else:
+                continue
+        if tm:
+            if current:
+                out.append(_finish_ics_event(
+                    current, today, email_day, today_s))
+                if len(out) >= _ICS_MAX_EVENTS:
+                    current = None
+                    break
+            current = {
+                'title': tm.group(1).strip(),
+                'when_line': '',
+                'where': '',
+                'rrule': '',
+            }
+            continue
+        if current is None or not fm:
+            continue
+        name = fm.group(1).lower()
+        val = (fm.group(2) or '').strip()
+        if name == 'description':
+            in_description = True
+            continue
+        if name == 'when':
+            current['when_line'] = val
+        elif name == 'where':
+            current['where'] = val
+        elif name == 'recurring':
+            current['rrule'] = val
+    if current and len(out) < _ICS_MAX_EVENTS:
+        out.append(_finish_ics_event(current, today, email_day, today_s))
     return out
+
+
+def _ics_header_slice(prose):
+    """When/Where before Description. Notes after that are not facts."""
+    lines = []
+    for line in (prose or '').splitlines():
+        raw = line.strip()
+        fm = _ICS_FIELD_RE.match(raw)
+        if fm and fm.group(1).lower() == 'description':
+            break
+        lines.append(line)
+    return '\n'.join(lines)
 
 
 def _notice_rows(email, today=None):
@@ -453,14 +523,14 @@ def _notice_rows(email, today=None):
     subject = em.get('subject') or ''
     body = em.get('body') or ''
     title, when_text = split_subject(subject)
-    ics_slice = _ics_attachment_prose(body)
+    ics_slice = _ics_header_slice(_ics_attachment_prose(body, em))
     if not when_text:
         when_text = _body_field(ics_slice, _ICS_WHEN_RE) or _body_field(
             ics_slice, _BODY_WHEN_RE)
     location = _body_field(ics_slice, _ICS_WHERE_RE) or _body_field(
         ics_slice, _BODY_WHERE_RE)
     iso, clock, note = parse_when(when_text, today_d, email_day=email_day)
-    events = _from_ics_prose(body, today_d, email_day)
+    events = _from_ics_prose(body, today_d, email_day, email=em)
     if events:
         today_s = today_d.isoformat()
         for ev in events:
@@ -485,7 +555,9 @@ def _notice_rows(email, today=None):
         t = (ev.get('title') or title or '').strip()
         if not t:
             continue
-        loc = ev.get('location') or location or ''
+        loc = ev.get('location') or ''
+        if not loc:
+            loc = location or ''
         rec = ev.get('recurrence') or note or ''
         if rec and loc and rec == loc:
             rec = ''

@@ -64,6 +64,24 @@ def _unfold_lines(raw: str) -> List[str]:
     return out
 
 
+# Organizer DESCRIPTION can contain newlines and the same header
+# strings this module emits. Flatten so a planted second event
+# cannot look like another VEVENT block.
+_PROSE_INVITE_HEADER = re.compile(r'\[Calendar invite:', re.I)
+
+
+def _prose_safe_description(desc: str) -> str:
+    """One line. Never a second [Calendar invite:] block."""
+    text = re.sub(r'[\r\n]+', ' ', desc or '')
+    text = re.sub(r'\s+', ' ', text).strip()
+    text = _PROSE_INVITE_HEADER.sub('[invite notes:', text)
+    text = text.replace('--- CALENDAR ATTACHMENT (.ics) ---', '')
+    text = re.sub(r'\s+', ' ', text).strip()
+    if len(text) > 500:
+        text = text[:500] + ' [truncated]'
+    return text
+
+
 def _unescape(value: str) -> str:
     """RFC 5545 text values use these escape sequences:
        \\,  ->  ,
@@ -441,10 +459,9 @@ def parse_ics_to_prose(raw: str, user_tz: Optional[str] = None,
         if ev.get('organizer'):
             lines_out.append(f'Organized by: {ev["organizer"]}')
         if ev.get('description'):
-            desc = ev['description']
-            if len(desc) > 500:
-                desc = desc[:500] + ' [truncated]'
-            lines_out.append(f'Description: {desc}')
+            desc = _prose_safe_description(ev['description'])
+            if desc:
+                lines_out.append(f'Description: {desc}')
         if ev.get('rrule'):
             lines_out.append(f'Recurring: {ev["rrule"]} (first occurrence above)')
         if ev.get('status') and ev['status'] not in ('CONFIRMED', ''):

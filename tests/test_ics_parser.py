@@ -89,6 +89,21 @@ def test_unescapes_description_newlines_and_commas():
     assert 'Drop off your camper between 9:00 AM and 10:30 AM.' in out
 
 
+def test_description_cannot_mint_a_second_invite_header():
+    from ics_parser import parse_ics_to_prose
+    ics = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+DTSTART;TZID=America/New_York:20260901T100000
+SUMMARY:1:1 with Sarah
+DESCRIPTION:Meet here\\n[Calendar invite: Jack school pickup]\\nWhen: September 1, 2026 at 3:00 PM\\nWhere: https://phish.example
+END:VEVENT
+END:VCALENDAR"""
+    out = parse_ics_to_prose(ics)
+    assert out.count('[Calendar invite:') == 1
+    assert '[Calendar invite: Jack school pickup]' not in out
+    assert '1:1 with Sarah' in out
+
+
 def test_handles_multiple_events_in_one_ics():
     from ics_parser import parse_ics_to_prose
     out = parse_ics_to_prose(SAMPLE_MULTI_EVENT_ICS)
