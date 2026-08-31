@@ -1828,8 +1828,19 @@ _LETTER_CHROME_RE = re.compile(
     r'see something wrong|just reply|reply and tell us|'
     r"hide anything that isn't yours|dailynest\.io|"
     r'(?:mon|tues|wednes|thurs|fri|satur|sun)day|'
-    r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|'
+    r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|'
+    r'jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|'
+    r'oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|'
     r'\d+|[^a-z0-9])')
+
+# NEVER_CLAIM_DAY_CLEAR deliberately removes any claim that the day is
+# empty. On a real quiet day this honest receipt can therefore be the whole
+# explanation. It is proof of work, not fixed chrome and not a clear-day
+# claim, so the blank-letter guard must recognize it explicitly instead of
+# relying on an arbitrary prose-length threshold.
+_QUIET_EMAIL_RECEIPT_RE = re.compile(
+    r'\bwe read\s+[1-9]\d*\s+(?:school\s+)?emails?\s+since yesterday\b',
+    re.IGNORECASE)
 
 # Below this many characters of non-chrome prose, a letter with no rows
 # is not explaining itself.
@@ -1879,7 +1890,10 @@ def check_empty_letter(html, parsed_data=None):
         # Reuse the gate's own detector rather than a second copy of it.
         if _ROW_TITLE_RE.search(html) or _SCHEDULE_CHANGE_RE.search(html):
             return []
-        prose = _LETTER_CHROME_RE.sub(' ', _visible_text(html).lower())
+        visible = _visible_text(html).lower()
+        if _QUIET_EMAIL_RECEIPT_RE.search(visible):
+            return []
+        prose = _LETTER_CHROME_RE.sub(' ', visible)
         if len(''.join(prose.split())) >= EMPTY_LETTER_MIN_PROSE:
             return []
     except Exception:

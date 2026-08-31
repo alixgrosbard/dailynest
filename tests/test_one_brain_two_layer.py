@@ -1720,6 +1720,31 @@ def test_a_proven_empty_letter_renders_the_explanation_on_both_surfaces():
     assert oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY in text
 
 
+def test_empty_proof_metadata_never_contradicts_real_rows_on_text_surface():
+    """HTML and text share the same truth: rows make stale empty metadata
+    ineligible for customer-visible copy."""
+    sender = _one_brain_sender()
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_empty_proven': True,
+        '_empty_explanation': oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY,
+        'events': [{
+            'title': 'Soccer practice', 'date': '2026-09-01',
+            'child': 'Avery', 'time': '4:00 PM',
+        }],
+        'action_items': [], 'schedule_changes': [],
+        'items_to_bring': [], 'coming_up': [],
+    }
+
+    html = sender._generate_html_v2(parsed, 1)
+    text = sender._generate_text(parsed, 1)
+
+    assert oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY not in html
+    assert oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY not in text
+    assert 'Soccer practice' in html
+    assert 'Soccer practice' in text
+
+
 def test_a_letter_with_rows_is_never_re_searched():
     """The rescue must not spend a Gmail fetch or a model call on a
     letter that already has something to say."""

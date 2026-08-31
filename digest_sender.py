@@ -6210,15 +6210,15 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        sections = self._one_brain_chronological_sections(parsed_data)
         empty_explanation = ''
-        if (parsed_data or {}).get('_empty_proven'):
+        if not sections and (parsed_data or {}).get('_empty_proven'):
             empty_explanation = str(
                 (parsed_data or {}).get('_empty_explanation') or '').strip()
         if empty_explanation:
             lines.extend([empty_explanation, ''])
         _item_n = 0
-        for heading, rows in self._one_brain_chronological_sections(
-                parsed_data):
+        for heading, rows in sections:
             label = heading.upper()
             if heading == 'To do':
                 label += f' · {len(rows)} OPEN'

@@ -1511,6 +1511,24 @@ def test_a_real_quiet_day_still_sends(narrative):
     assert gate.check_empty_letter(html) == []
 
 
+def test_month_chrome_matching_does_not_eat_ordinary_words():
+    """Month removal is token-bound. It must not erase words beginning with
+    sep, dec, mar, or containing may and turn real prose into a false hold."""
+    narrative = 'Dismay separates decisions in a marching August moment.'
+    html = f'{_HERO}<p>{narrative}</p>{_EMPTY_FOOTER}'
+
+    assert gate.check_empty_letter(html) == []
+
+
+def test_honest_email_receipt_alone_is_a_valid_quiet_day_explanation():
+    """NEVER_CLAIM_DAY_CLEAR intentionally leaves only this proof line.
+    It is a truthful explanation, not a Felicia-style blank surface."""
+    html = (f'{_HERO}<p>We read 34 school emails since yesterday.</p>'
+            f'{_EMPTY_FOOTER}')
+
+    assert gate.check_empty_letter(html) == []
+
+
 @pytest.mark.parametrize('marker', [
     '<!--dn-row-->', 'dn-row-cell', 'data-dn-one-brain-row="1"',
 ])
