@@ -71,7 +71,7 @@ def test_ordinary_daily_sends_are_not_slow():
 def test_the_slow_threshold_is_longer_than_the_default():
     src = inspect.getsource(Database.expire_stale_digest_jobs)
     assert 'slow_age_minutes = 90' in src
-    assert STALE_DIGEST_JOB_MINUTES == 25
+    assert STALE_DIGEST_JOB_MINUTES == 40
 
 
 @pytest.mark.parametrize("minutes_ago,should_expire", [
@@ -105,6 +105,6 @@ def test_a_scheduled_job_is_still_expired_at_the_default(tmp_path):
     with db._connection() as conn:
         conn.execute(
             "UPDATE digest_jobs SET created_at = "
-            "datetime('now', '-30 minutes') WHERE id = ?", (job,))
+            "datetime('now', '-50 minutes') WHERE id = ?", (job,))
     db.expire_stale_digest_jobs()
     assert (db.get_digest_job(job) or {}).get('status') != 'running'

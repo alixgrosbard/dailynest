@@ -948,7 +948,17 @@ def _camp_row_protected(domain, camp_name, signals='') -> bool:
 # still-running job failed and spawn a second brief (jenna.p.wood
 # 2026-08-24). The watchdog sweep passes this same value. Slow first-send
 # triggers stay at 90 inside expire_stale_digest_jobs.
-STALE_DIGEST_JOB_MINUTES = 25
+#
+# 25 -> 40 on 2026-08-31. 25 was ON TOP OF how long a letter really takes,
+# so the cutoff was firing on live jobs. Measured from that morning's logs
+# (job start -> "Email sent to", one wave): 5.7, 6.7, 10.3, 10.9, 11.2,
+# 11.5, 23.0, 24.0, 24.1 minutes. The tail sits ON the old cutoff, and
+# lcfreeman's third copy that day came from a job declared orphaned at
+# minute 25 that had already mailed her at minute 23. 40 clears the
+# measured max by ~60% and still recovers a genuinely dead job inside the
+# hour. Re-measure before moving it again — this number only means
+# something next to the real distribution.
+STALE_DIGEST_JOB_MINUTES = 40
 
 
 class Database:
@@ -14570,10 +14580,19 @@ class Database:
         three-step recovery sequence:
 
         1. SUCCESS-CHECK GUARD: if a digest_history row exists for this
-           user with sent_at >= job.created_at AND <= job.created_at+15min,
-           the job actually completed (the row update just didn't land
-           — common with mid-deploy worker death). Mark 'success', no
-           retry, no alert.
+           user with sent_at >= job.created_at, a letter has reached this
+           family since this job started, so the job must not be retried.
+           Mark 'success', no retry, no alert.
+
+           There is deliberately NO upper bound. It used to be
+           created_at+15min, which is SHORTER than a letter takes to write
+           (measured 2026-08-31: a tail of 23-25 minutes), so a job that
+           had already mailed the family at minute 23 looked like it had
+           never sent, and the "retry" mailed them a second copy. The
+           question this step asks is "has this family had a letter since
+           this job began" — that question has no upper bound, and any
+           fixed window is a number that silently drifts out of step with
+           how long the pipeline actually takes.
 
         2. AUTO-RETRY ONCE: if no success row exists AND retry_count == 0,
            mark this job 'failed' with a deploy-orphan error message
@@ -14601,6 +14620,16 @@ class Database:
         email). Other triggers use max_age_minutes (default
         STALE_DIGEST_JOB_MINUTES, currently 25).
 
+        Every state transition below is an ATOMIC CLAIM: the UPDATE
+        carries `AND status = 'running'` and the job is only acted on when
+        it actually changed a row. Two sweeps run against this table (the
+        in-process APScheduler every 5 min and the dailynest-watchdog cron
+        every 10), so they coincide, and the unconditional UPDATE let every
+        concurrent sweep "win" the same job — on 2026-08-31 three jobs were
+        each claimed FOUR times inside the same 100ms, which is four retry
+        letters for one stuck job. The claim makes the first sweep the only
+        one that spawns a retry; the rest see 0 rows and move on.
+
         Returns: list of dicts representing jobs that need a retry spawn.
         Each dict: {user_id, trigger_source, original_job_id, retry_count}.
         Empty list when no retries needed.
@@ -14621,7 +14650,6 @@ class Database:
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
                         'connect_attach', 'onboarding_no_card', 'freeze_build')
         slow_age_minutes = 90
-        success_check_window_min = 15  # how recently a successful digest_history must exist to count as auto-resolve
 
         retries_to_spawn = []
 
@@ -14669,23 +14697,24 @@ class Database:
                     """SELECT id, sent_at FROM digest_history
                        WHERE user_id = ?
                          AND sent_at >= ?
-                         AND sent_at <= datetime(?, '+{} minutes')
-                       ORDER BY sent_at ASC LIMIT 1""".format(success_check_window_min),
-                    (user_id, created_at, created_at),
+                       ORDER BY sent_at ASC LIMIT 1""",
+                    (user_id, created_at),
                 )
                 history_row = cursor.fetchone()
                 if history_row:
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'success', error = ?, completed_at = ? WHERE id = ?",
+                        "UPDATE digest_jobs SET status = 'success', error = ?, "
+                        "completed_at = ? WHERE id = ? AND status = 'running'",
                         (
                             f'Auto-resolved: digest_history row {history_row[0]} confirms send at {history_row[1]}',
                             datetime.now(),
                             job_id,
                         ),
                     )
-                    print(
-                        f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
-                    )
+                    if cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} auto-resolved from digest_history (user={email or user_id})"
+                        )
                     continue
 
                 # Step 2: Respawn. retry_count == 0 is the original
@@ -14703,14 +14732,25 @@ class Database:
                 except Exception:                 # noqa: BLE001 — fail-safe
                     _retry_again = (retry_count == 0)
                 if _retry_again:
+                    # ATOMIC CLAIM. Only the sweep that actually flips this
+                    # row out of 'running' may spawn the retry; a concurrent
+                    # sweep sees 0 rows and does nothing. Without this, every
+                    # overlapping sweep queued its own retry for the same job.
                     cursor.execute(
-                        "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                        "UPDATE digest_jobs SET status = 'failed', error = ?, "
+                        "completed_at = ? WHERE id = ? AND status = 'running'",
                         (
                             f'Killed during deploy after {threshold} minutes; auto-retry spawned',
                             datetime.now(),
                             job_id,
                         ),
                     )
+                    if not cursor.rowcount:
+                        print(
+                            f"[Watchdog] Job {job_id} already claimed by another "
+                            f"sweep — no retry spawned (user={email or user_id})"
+                        )
+                        continue
                     retries_to_spawn.append({
                         'user_id': user_id,
                         'trigger_source': trigger_source,
@@ -14730,19 +14770,24 @@ class Database:
                 # jenna.p.wood 2026-08-24); the family-level "got no
                 # briefing today" mail that is NOT muted lives in
                 # digest_recovery._alert_exhausted.
-                print(
-                    f"[Watchdog] Job {job_id} giving up after "
-                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
-                    f"(user={email or user_id}, trigger={trigger_source}) — "
-                    f"this family has no letter unless recovery sends one"
-                )
+                # Same atomic claim as step 2 — otherwise every concurrent
+                # sweep sends the founder its own copy of this alert.
                 cursor.execute(
-                    "UPDATE digest_jobs SET status = 'failed', error = ?, completed_at = ? WHERE id = ?",
+                    "UPDATE digest_jobs SET status = 'failed', error = ?, "
+                    "completed_at = ? WHERE id = ? AND status = 'running'",
                     (
                         f'Timed out after retry (exceeded {threshold} minutes twice)',
                         datetime.now(),
                         job_id,
                     ),
+                )
+                if not cursor.rowcount:
+                    continue
+                print(
+                    f"[Watchdog] Job {job_id} giving up after "
+                    f"{retry_count} retr{'y' if retry_count == 1 else 'ies'} "
+                    f"(user={email or user_id}, trigger={trigger_source}) — "
+                    f"this family has no letter unless recovery sends one"
                 )
                 if _send_admin_alert is not None:
                     try:

@@ -152,15 +152,19 @@ def test_flag_is_registered():
     assert "('ONESHOT_FAILCLOSED_ALERTS', 'bool', None)" in text
 
 
-def test_watchdog_sweep_waits_25_minutes():
+def test_watchdog_sweep_waits_for_the_shared_threshold():
+    """Renamed from ..._waits_25_minutes on 2026-08-31: the threshold moved
+    to 40 because letters were measured taking up to 24-25 minutes, so 25
+    was killing live jobs. The point of the test is that the sweep and the
+    default are the SAME number, not what that number happens to be."""
     import inspect
     from database import Database, STALE_DIGEST_JOB_MINUTES
     from pathlib import Path
-    assert STALE_DIGEST_JOB_MINUTES == 25
+    assert STALE_DIGEST_JOB_MINUTES == 40
     default = inspect.signature(
         Database.expire_stale_digest_jobs
     ).parameters['max_age_minutes'].default
-    assert default == 25
+    assert default == STALE_DIGEST_JOB_MINUTES
     src = Path(__file__).resolve().parents[1] / 'web_server.py'
     text = src.read_text()
     assert 'max_age_minutes=STALE_DIGEST_JOB_MINUTES' in text
