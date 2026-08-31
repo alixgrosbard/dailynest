@@ -457,7 +457,7 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
             f"Body:\n{body}")
     mail_block = '\n\n'.join(mail_blocks) or '(no new mail today)'
 
-    return f"""You keep a running list for {parent_first}. Today is {today_iso}.
+    prompt = f"""You keep a running list for {parent_first}. Today is {today_iso}.
 Kids on file:
 {kids_block}
 
@@ -500,6 +500,13 @@ The rules, in the order they matter:
    both/all of them, or says family night / both children / the whole
    family). A school-wide event is not Family.
 """
+    try:
+        import calendar_alert as _cal
+        if _cal.LEDGER_OPS_RULE:
+            return prompt.rstrip() + '\n' + _cal.LEDGER_OPS_RULE + '\n'
+    except Exception as e:
+        print(f'[letter-ledger] calendar-alert ops rule skipped: {e}')
+    return prompt
 
 
 def _extract_json(text):
@@ -878,6 +885,55 @@ def scrub_unsure_kids(state, children):
         if _blank_unproved_child(row, children):
             n += 1
     return n
+
+
+def inject_calendar_alert_rows(state, emails, children, day):
+    """Deterministic adds for kid Google Calendar mail. Not model ops.
+
+    Skip lookalike / tombstone checks: a dated calendar notification is
+    the family's own signal, not a guess we should fold away. Still skip
+    a row the ledger already lists (title + date).
+    """
+    try:
+        import calendar_alert as ca
+    except Exception as err:
+        print(f'[letter-ledger] calendar-alert import skipped: {err}')
+        return state, []
+    state = {'email': state.get('email', ''),
+             'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
+             'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
+             'history': list(state.get('history') or [])}
+    existing = list(open_entries(state))
+    added = []
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        try:
+            events = ca.extract_kid_events(em, children, today=day)
+        except Exception as err:
+            print(f'[letter-ledger] calendar-alert extract skipped: {err}')
+            continue
+        for ev in events:
+            if ca.already_listed(existing, ev):
+                continue
+            data = dict(ev)
+            child = (data.get('child') or '').strip()
+            if child.lower() in ('unknown', 'n/a', 'none'):
+                data['child'] = ''
+            row_id = ll.next_id(state['rows'])
+            row = new_row(row_id, data, day,
+                          evidence=evidence_of(em),
+                          confidence=HIGH,
+                          provenance='calendar_alert')
+            if not row['title']:
+                continue
+            _blank_unproved_child(row, children, quote=row.get('title') or '')
+            state['rows'][row_id] = row
+            existing.append(row)
+            added.append(row_id)
+    if added:
+        print(f'[letter-ledger] injected {len(added)} kid calendar row(s)')
+    return state, added
 
 
 def seed_from_parsed(state, parsed, emails, day, children=None):
@@ -1492,8 +1548,11 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 return report
             state, seeded = seed_from_parsed(
                 state, parsed, emails, day, children=children)
+            state, cal_ids = inject_calendar_alert_rows(
+                state, emails, children, day)
             report['mode'] = 'seed'
             report['seeded'] = len(seeded)
+            report['calendar_alerts'] = len(cal_ids)
             log = []
         else:
             n = scrub_unsure_kids(state, children)
@@ -1514,7 +1573,10 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                 state, log = apply_ops(state, ops, fresh, day,
                                        self_email=_norm_email(user_email),
                                        children=children)
+                state, cal_ids = inject_calendar_alert_rows(
+                    state, fresh, children, day)
                 report['mode'] = 'ops'
+                report['calendar_alerts'] = len(cal_ids)
                 # One repair attempt per row, ever: its evidence never
                 # changes, so a second ask buys the same answer.
                 for rid in offered:

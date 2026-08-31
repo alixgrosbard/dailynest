@@ -1,0 +1,441 @@
+"""Kid Google Calendar alerts are a source, not chrome.
+
+Patricia Ryfa, grandmother, 2026-08-31: her whole kid signal is
+notifications from the family's shared Google Calendar
+('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+'Ellie's dentist appointment', spirit days). The pipeline captured
+four of those mails and extracted zero events.
+
+A calendar invitation states the kid, the time, and the recurrence
+outright. Include it in 1.0, 2.0, and the letter ledger.
+
+Canceled-event notices stay dropped (Frances: 'Canceled event: SH LIRR'
+hallucinated a tutoring session). Adult calendar noise (work 1:1s)
+stays out unless it names a registered kid.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, timedelta
+
+from date_reader import find_first_date, _find_time
+
+
+# Same high-precision cancel prefix the scanner already drops.
+_CANCEL_RE = re.compile(r'(?i)^\s*cancell?ed\s+event:\s')
+
+_CAL_SENDER_RE = re.compile(
+    r'(?i)calendar-notification@|calendar\.google\.com|'
+    r'google\s+calendar'
+)
+
+_PREFIX_RE = re.compile(
+    r'(?i)^\s*(?:(?:updated\s+)?invitation|notification|reminder|'
+    r'accepted|declined|tentatively\s+accepted)\s*:\s*'
+)
+
+# Google Calendar subjects: "Title @ Mon Sep 1, 2026 12pm - 1pm (EDT)"
+# or "Title @ Weekly from 5:05pm to 6:05pm on Tuesday".
+_AT_WHEN_RE = re.compile(
+    r'^(?P<title>.+?)\s+@\s+(?P<when>.+)$',
+    re.S,
+)
+_WHEN_HINT_RE = re.compile(
+    r'(?i)\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|'
+    r'mon|tue|wed|thu|fri|sat|sun|'
+    r'weekly|every\s+\d+\s+weeks?|jan|feb|mar|apr|may|jun|jul|aug|sep|'
+    r'oct|nov|dec|\d{4}|[ap]\.?m\.?)\b'
+)
+
+_WEEKDAYS = {
+    'monday': 0, 'mon': 0, 'tuesday': 1, 'tues': 1, 'tue': 1,
+    'wednesday': 2, 'wed': 2, 'thursday': 3, 'thurs': 3, 'thur': 3,
+    'thu': 3, 'friday': 4, 'fri': 4, 'saturday': 5, 'sat': 5,
+    'sunday': 6, 'sun': 6,
+}
+_WEEKDAY_ALT = '|'.join(sorted(_WEEKDAYS, key=len, reverse=True))
+
+_WEEKLY_RE = re.compile(
+    r'(?i)\b(?:weekly|every\s+week)\b'
+    r'(?:\s+from\s+(?P<start>.+?)\s+to\s+(?P<end>.+?))?'
+    r'\s+on\s+(?P<day>' + _WEEKDAY_ALT + r')\b'
+)
+_EVERY_N_RE = re.compile(
+    r'(?i)\bevery\s+(?P<n>\d+)\s+weeks?\s+on\s+(?P<day>'
+    + _WEEKDAY_ALT + r')\b'
+)
+
+# After we already know this is a calendar alert: does the event look
+# like taking care of a kid? Bare "class" is not enough (spin class).
+_KID_SHAPED_RE = re.compile(
+    r'(?i)\b(?:'
+    r'picnic|practice|game|recital|playdate|spirit(?:\s+day)?|'
+    r'pajama|picture\s*day|field[\s-]?trip|preschool|pre-?k|'
+    r'kindergarten|soccer|baseball|softball|basketball|gymnastics|'
+    r'ballet|swim(?:ming)?(?:\s+meet)?|\bcamp\b|homework|teacher|'
+    r'\bpta\b|\bpto\b|pick[\s-]?up|drop[\s-]?off|after[\s-]?school|'
+    r'childcare|pediatric|orthodont|class\s+picnic|school\s+picnic|'
+    r'tie[\s-]?dye|theme\s+day'
+    r')\b'
+)
+
+_ADULT_CAL_RE = re.compile(
+    r'(?i)\b(?:1\s*:\s*1|one[\s-]?on[\s-]?one|stand[\s-]?up|'
+    r'all[\s-]?hands|sprint\s+planning|performance\s+review|'
+    r'\blirr\b|offsite|zoom\s+with)\b'
+)
+
+_ICS_TITLE_RE = re.compile(
+    r'\[Calendar invite:\s*(.+?)\]',
+    re.I,
+)
+_ICS_WHEN_RE = re.compile(r'(?im)^When:\s*(.+)$')
+_ICS_WHERE_RE = re.compile(r'(?im)^Where:\s*(.+)$')
+_ICS_RRULE_RE = re.compile(r'(?im)^\[Recurring:\s*(.+)\]$')
+
+_BODY_WHEN_RE = re.compile(
+    r'(?im)^(?:\*\*)?when(?:\*\*)?\s*[:\-]?\s*(.+)$'
+)
+_BODY_WHERE_RE = re.compile(
+    r'(?im)^(?:\*\*)?where(?:\*\*)?\s*[:\-]?\s*(.+)$'
+)
+
+WRITER_RULE = (
+    "Google Calendar notifications, reminders, and invitations about "
+    "these kids are events — include them. Recurring weekly-on-Tuesday "
+    "is the next Tuesday. Canceled-event notices stay out. A work "
+    "meeting with no kid name stays out."
+)
+
+LEDGER_OPS_RULE = (
+    "8. A Google Calendar notification, reminder, or invitation about "
+    "these kids is new mail worth an add. Recurring weekly-on-Tuesday "
+    "is the next Tuesday. Canceled-event notices are not. A work "
+    "meeting with no kid name is not."
+)
+
+
+def _today(today):
+    if isinstance(today, date) and not isinstance(today, datetime):
+        return today
+    raw = str(today or '').strip()
+    if raw:
+        try:
+            return datetime.strptime(raw[:10], '%Y-%m-%d').date()
+        except ValueError:
+            pass
+    return date.today()
+
+
+def _email_day(email):
+    raw = str((email or {}).get('date') or '').strip()
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(raw[:10], '%Y-%m-%d').date()
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+        return dt.date() if dt is not None else None
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _gid(email):
+    em = email or {}
+    return em.get('gmail_id') or em.get('id') or em.get('source_email_id') or ''
+
+
+def is_canceled_calendar_notice(subject):
+    return bool(_CANCEL_RE.search(subject or ''))
+
+
+def is_google_calendar_alert(email):
+    """True for a Google Calendar notification / invite / reminder.
+
+    Cancellations return False so the existing cancel-skip stays in charge.
+    """
+    em = email or {}
+    subject = em.get('subject') or ''
+    if is_canceled_calendar_notice(subject):
+        return False
+    sender = em.get('sender') or ''
+    if _CAL_SENDER_RE.search(sender):
+        return True
+    stripped = _PREFIX_RE.sub('', subject).strip()
+    m = _AT_WHEN_RE.match(stripped)
+    if m and _WHEN_HINT_RE.search(m.group('when') or ''):
+        # Subject shape is Google Calendar's, even when the From line
+        # is "on behalf of" a person rather than calendar-notification@.
+        return True
+    body = em.get('body') or ''
+    if _ICS_TITLE_RE.search(body) and _CAL_SENDER_RE.search(sender):
+        return True
+    return False
+
+
+def _roster_hits(text, children):
+    """Registered first names / nicknames (3+ letters) in `text`."""
+    blob = ' ' + re.sub(r'[^a-z0-9]+', ' ', (text or '').lower()) + ' '
+    found = []
+    seen = set()
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        display = (child.get('name') or '').strip()
+        candidates = []
+        if display:
+            candidates.append(display.split()[0])
+        nicks = child.get('nicknames') or []
+        if isinstance(nicks, str):
+            nicks = [nicks]
+        candidates.extend(str(n).strip().split()[0] for n in nicks if n)
+        for first in candidates:
+            key = first.lower()
+            if len(key) < 3 or key in seen:
+                continue
+            if re.search(r'\b' + re.escape(key) + r'\b', blob):
+                seen.add(key)
+                found.append(display or first)
+                break
+    return found
+
+
+def is_kid_calendar_alert(email, children=None):
+    """A calendar alert that belongs in a kid briefing."""
+    if not is_google_calendar_alert(email):
+        return False
+    em = email or {}
+    subject = em.get('subject') or ''
+    title, _when = split_subject(subject)
+    hay = ' '.join((
+        title,
+        em.get('snippet') or '',
+        (em.get('body') or '')[:2000],
+    ))
+    names = _roster_hits(title + ' ' + hay, children)
+    if names:
+        return True
+    if _ADULT_CAL_RE.search(title) or _ADULT_CAL_RE.search(hay):
+        return False
+    return bool(_KID_SHAPED_RE.search(title) or _KID_SHAPED_RE.search(hay))
+
+
+def scanner_should_capture(email, children=None):
+    return is_kid_calendar_alert(email, children)
+
+
+def split_subject(subject):
+    """(title, when_text) from a Google Calendar subject. when_text may be ''."""
+    raw = _PREFIX_RE.sub('', subject or '').strip()
+    m = _AT_WHEN_RE.match(raw)
+    if m:
+        return m.group('title').strip(), m.group('when').strip()
+    return raw, ''
+
+
+def _next_weekday(today, weekday_idx):
+    ahead = (weekday_idx - today.weekday()) % 7
+    return today + timedelta(days=ahead)
+
+
+def _clock_label(raw):
+    """Turn '5:05pm' / '17:05' into '5:05 PM'. Empty if unreadable."""
+    s = (raw or '').strip()
+    if not s:
+        return ''
+    parsed = _find_time(s)
+    if not parsed:
+        m = re.search(r'\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\b', s, re.I)
+        if not m:
+            return ''
+        hour = int(m.group(1))
+        minute = int(m.group(2) or 0)
+        ap = m.group(3).lower()
+        if ap == 'p' and hour != 12:
+            hour += 12
+        if ap == 'a' and hour == 12:
+            hour = 0
+        parsed = f'{hour:02d}:{minute:02d}'
+    try:
+        hour, minute = [int(p) for p in parsed.split(':', 1)]
+    except (ValueError, AttributeError):
+        return ''
+    ap = 'AM' if hour < 12 else 'PM'
+    hour12 = hour % 12 or 12
+    return f'{hour12}:{minute:02d} {ap}'
+
+
+def parse_when(when_text, today, email_day=None):
+    """date ISO, clock label, recurrence note. Never invents a calendar day
+    that is not in the text or implied by a stated weekday recurrence."""
+    when = (when_text or '').strip()
+    if not when:
+        return None, '', ''
+    today = _today(today)
+    weekly = _WEEKLY_RE.search(when)
+    every_n = _EVERY_N_RE.search(when)
+    if weekly or every_n:
+        m = weekly or every_n
+        day_name = (m.group('day') or '').lower()
+        idx = _WEEKDAYS.get(day_name)
+        note = 'Weekly on ' + day_name.capitalize()
+        if every_n:
+            note = f"Every {every_n.group('n')} weeks on " + day_name.capitalize()
+        if idx is None:
+            return None, '', note
+        nxt = _next_weekday(today, idx)
+        start_raw = weekly.group('start') if weekly else ''
+        clock = _clock_label(start_raw) if start_raw else _clock_label(when)
+        return nxt.isoformat(), clock, note
+    hit = find_first_date(when, anchor=email_day or today)
+    if hit:
+        clock = _clock_label(hit.get('time') or '') or _clock_label(when)
+        return hit.get('date'), clock, ''
+    # Weekday only, no "weekly": the next that weekday from the email day.
+    m = re.search(r'(?i)\b(' + _WEEKDAY_ALT + r')\b', when)
+    if m and not re.search(r'\d', when):
+        idx = _WEEKDAYS.get(m.group(1).lower())
+        if idx is not None:
+            nxt = _next_weekday(email_day or today, idx)
+            return nxt.isoformat(), _clock_label(when), ''
+    return None, _clock_label(when), ''
+
+
+def _body_field(body, regex):
+    m = regex.search(body or '')
+    if not m:
+        return ''
+    return ' '.join((m.group(1) or '').split())[:160]
+
+
+def _from_ics_prose(body, today, email_day):
+    """Events already converted from a .ics attachment by gmail_client."""
+    out = []
+    if not body or '[Calendar invite:' not in body:
+        return out
+    chunks = re.split(r'(?=\[Calendar invite:)', body)
+    for chunk in chunks:
+        tm = _ICS_TITLE_RE.search(chunk)
+        if not tm:
+            continue
+        title = tm.group(1).strip()
+        when_line = _body_field(chunk, _ICS_WHEN_RE)
+        where = _body_field(chunk, _ICS_WHERE_RE)
+        rrule = _body_field(chunk, _ICS_RRULE_RE)
+        iso, clock, note = parse_when(
+            when_line or rrule, today, email_day=email_day)
+        if rrule and not note:
+            note = rrule
+        out.append({
+            'title': title,
+            'date': iso,
+            'time': clock,
+            'location': where,
+            'recurrence': note,
+        })
+    return out
+
+
+def extract_kid_events(email, children=None, today=None):
+    """Structured kid events from one calendar-alert email. [] if none."""
+    if not is_kid_calendar_alert(email, children):
+        return []
+    em = email or {}
+    today_d = _today(today)
+    email_day = _email_day(em)
+    subject = em.get('subject') or ''
+    body = em.get('body') or ''
+    title, when_text = split_subject(subject)
+    if not when_text:
+        when_text = _body_field(body, _BODY_WHEN_RE)
+    location = _body_field(body, _BODY_WHERE_RE)
+    iso, clock, note = parse_when(when_text, today_d, email_day=email_day)
+    events = _from_ics_prose(body, today_d, email_day)
+    if not events and title:
+        events = [{
+            'title': title,
+            'date': iso,
+            'time': clock,
+            'location': location,
+            'recurrence': note,
+        }]
+    names = _roster_hits(
+        title + ' ' + (events[0].get('title') if events else ''),
+        children,
+    )
+    child = names[0] if len(names) == 1 else (
+        'Family' if len(names) > 1 else 'Unknown')
+    gid = _gid(em)
+    out = []
+    for ev in events:
+        t = (ev.get('title') or title or '').strip()
+        if not t:
+            continue
+        loc = ev.get('location') or location or ''
+        desc = ev.get('recurrence') or note or ''
+        if desc and loc and desc == loc:
+            desc = ''
+        out.append({
+            'title': t,
+            'date': ev.get('date') or iso,
+            'time': ev.get('time') or clock or '',
+            'child': child,
+            'location': loc,
+            'description': desc,
+            'source_subject': subject.strip(),
+            'gmail_id': gid,
+            'source_email_id': gid,
+            '_calendar_alert': True,
+            '_recovered_from': 'calendar_alert',
+        })
+    return out
+
+
+def _sig_tokens(text):
+    return {w for w in re.findall(r'[a-z0-9]+', (text or '').lower())
+            if len(w) > 2}
+
+
+def already_listed(existing, incoming):
+    """True when a parsed event/action already covers this calendar row."""
+    new_title = (incoming.get('title') or incoming.get('task') or '')
+    new_toks = _sig_tokens(new_title)
+    if not new_toks:
+        return False
+    new_date = (incoming.get('date') or incoming.get('deadline') or '')[:10]
+    need = 2 if len(new_toks) >= 2 else 1
+    for row in existing or []:
+        if not isinstance(row, dict):
+            continue
+        old = _sig_tokens(row.get('title') or row.get('task') or '')
+        if len(new_toks & old) < need:
+            continue
+        old_date = (row.get('date') or row.get('deadline') or '')[:10]
+        if not new_date or not old_date or new_date == old_date:
+            return True
+    return False
+
+
+def merge_into_parsed(parsed, emails, children=None, today_iso=None):
+    """Add any missing kid calendar events to parsed['events']. Idempotent."""
+    parsed = parsed if isinstance(parsed, dict) else {}
+    events = list(parsed.get('events') or [])
+    actions = parsed.get('action_items') or []
+    existing = list(events) + list(actions)
+    added = 0
+    for em in emails or []:
+        if not isinstance(em, dict):
+            continue
+        for ev in extract_kid_events(em, children, today=today_iso):
+            if already_listed(existing, ev):
+                continue
+            events.append(ev)
+            existing.append(ev)
+            added += 1
+    if added:
+        print(f'[calendar-alert] injected {added} kid calendar event(s)')
+    parsed['events'] = events
+    return parsed

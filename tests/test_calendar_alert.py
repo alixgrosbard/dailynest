@@ -1,0 +1,241 @@
+"""Kid Google Calendar alerts belong in the briefing.
+
+Patricia Ryfa, 2026-08-31: four captured calendar notifications produced
+zero events. Jack class picnic is the founder example. Canceled-event
+notices and adult calendar stay out.
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import calendar_alert as ca
+import oneshot_digest
+import letter_ledger_engine as lle
+
+
+TODAY = '2026-08-31'  # Monday; next Tuesday is 2026-09-01
+CAL_SENDER = 'Google Calendar <calendar-notification@google.com>'
+PATRICIA = [
+    {'name': 'Ellie'},
+    {'name': 'Leighton'},
+    {'name': 'Ruby'},
+]
+JACK_KIDS = [{'name': 'Jack'}]
+
+
+def _em(subject, body='', sender=CAL_SENDER, gid='g1', date=TODAY):
+    return {
+        'id': gid,
+        'gmail_id': gid,
+        'sender': sender,
+        'subject': subject,
+        'body': body,
+        'date': date,
+        'snippet': subject,
+    }
+
+
+def _titles(events):
+    return [e.get('title') for e in events]
+
+
+# ---------------------------------------------------------------------------
+# Patricia's four + Jack class picnic
+# ---------------------------------------------------------------------------
+
+def test_patricia_soccer_practice_is_next_tuesday():
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
+    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert len(rows) == 1
+    assert rows[0]['title'] == 'Ellie Soccer Practice'
+    assert rows[0]['child'] == 'Ellie'
+    assert rows[0]['date'] == '2026-09-01'
+    assert rows[0]['time'] == '5:05 PM'
+    assert 'Weekly' in (rows[0].get('description') or '')
+
+
+def test_mimi_biweekly_pickup_is_kid_shaped_even_without_a_roster_name():
+    em = _em('Mimi pick up girls + take E to soccer practice @ Every 2 weeks on Tuesday')
+    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert len(rows) == 1
+    assert 'soccer' in rows[0]['title'].lower() or 'pick' in rows[0]['title'].lower()
+    assert rows[0]['date'] == '2026-09-01'
+    assert '2 weeks' in (rows[0].get('description') or '')
+
+
+def test_ellie_dentist_from_calendar_sender():
+    em = _em("Ellie's dentist appointment")
+    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert len(rows) == 1
+    assert rows[0]['child'] == 'Ellie'
+    assert 'dentist' in rows[0]['title'].lower()
+
+
+def test_spirit_day_names_the_roster():
+    em = _em('Leighton/Ruby green Friday, Ellie tie die')
+    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert len(rows) == 1
+    assert rows[0]['child'] == 'Family'  # three roster names
+
+
+def test_jack_class_picnic_gets_the_stated_date():
+    em = _em('jack class picnic @ Mon Sep 1, 2026 12pm')
+    rows = ca.extract_kid_events(em, JACK_KIDS, today=TODAY)
+    assert len(rows) == 1
+    assert rows[0]['child'] == 'Jack'
+    assert rows[0]['date'] == '2026-09-01'
+    assert 'picnic' in rows[0]['title'].lower()
+
+
+# ---------------------------------------------------------------------------
+# Guardrails
+# ---------------------------------------------------------------------------
+
+def test_canceled_event_is_not_an_alert():
+    em = _em('Canceled event: SH LIRR @ Thu Jul 9, 2026 4pm - 5:50pm (EDT)')
+    assert ca.is_canceled_calendar_notice(em['subject'])
+    assert not ca.is_google_calendar_alert(em)
+    assert ca.extract_kid_events(em, PATRICIA, today=TODAY) == []
+    assert not ca.scanner_should_capture(em, PATRICIA)
+
+
+def test_work_one_on_one_stays_out():
+    em = _em('1:1 with Sarah @ Tue 10am')
+    assert ca.is_google_calendar_alert(em)
+    assert not ca.is_kid_calendar_alert(em, JACK_KIDS)
+    assert ca.extract_kid_events(em, JACK_KIDS, today=TODAY) == []
+
+
+def test_lirr_without_a_kid_name_stays_out():
+    em = _em('SH LIRR @ Thu Jul 9, 2026 4pm - 5:50pm (EDT)')
+    assert not ca.is_kid_calendar_alert(em, PATRICIA)
+    assert ca.extract_kid_events(em, PATRICIA, today=TODAY) == []
+
+
+def test_spin_class_without_a_kid_name_stays_out():
+    em = _em('spin class @ Mon 5pm')
+    assert not ca.is_kid_calendar_alert(em, JACK_KIDS)
+    assert ca.extract_kid_events(em, JACK_KIDS, today=TODAY) == []
+
+
+def test_subject_at_when_shape_counts_even_without_the_google_from_line():
+    em = _em(
+        'Jack class picnic @ Mon Sep 1, 2026 12pm',
+        sender='Someone <mom@example.com>')
+    assert ca.is_google_calendar_alert(em)
+    assert ca.scanner_should_capture(em, JACK_KIDS)
+
+
+# ---------------------------------------------------------------------------
+# parse_when
+# ---------------------------------------------------------------------------
+
+def test_parse_when_weekly_and_every_n_and_dated():
+    iso, clock, note = ca.parse_when(
+        'Weekly from 5:05pm to 6:05pm on Tuesday', TODAY)
+    assert iso == '2026-09-01'
+    assert clock == '5:05 PM'
+    assert note.lower().startswith('weekly')
+
+    iso, clock, note = ca.parse_when('Every 2 weeks on Tuesday', TODAY)
+    assert iso == '2026-09-01'
+    assert '2 weeks' in note
+
+    iso, clock, note = ca.parse_when('Tue Sep 2, 2026 5:05pm', TODAY)
+    assert iso == '2026-09-02'
+    assert note == ''
+    assert clock == '5:05 PM'
+
+
+# ---------------------------------------------------------------------------
+# merge + recoverers
+# ---------------------------------------------------------------------------
+
+def test_merge_is_idempotent_when_the_writer_already_has_the_row():
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
+    parsed = {
+        'events': [{
+            'title': 'Ellie Soccer Practice',
+            'date': '2026-09-01',
+            'child': 'Ellie',
+        }],
+        'action_items': [],
+    }
+    out = ca.merge_into_parsed(parsed, [em], children=PATRICIA, today_iso=TODAY)
+    assert len(out['events']) == 1
+
+
+def test_merge_injects_when_the_writer_skipped_it():
+    em = _em('jack class picnic @ Mon Sep 1, 2026 12pm', gid='picnic1')
+    parsed = {'events': [], 'action_items': []}
+    out = ca.merge_into_parsed(parsed, [em], children=JACK_KIDS, today_iso=TODAY)
+    assert len(out['events']) == 1
+    assert out['events'][0]['_recovered_from'] == 'calendar_alert'
+
+
+def test_oneshot_recover_fail_soft_and_injects():
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
+    out = oneshot_digest.recover_calendar_alerts(
+        {'events': [], 'action_items': []}, [em], PATRICIA, TODAY)
+    assert any('Soccer' in (e.get('title') or '') for e in out['events'])
+
+
+def test_writer_prompt_carries_the_calendar_rule():
+    p = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Alix', 'email': 'alixgrosbard@gmail.com'},
+        JACK_KIDS, [], TODAY)
+    assert ca.WRITER_RULE in p
+
+
+def test_kid_week_keep_covers_picnic_and_dentist():
+    assert oneshot_digest.looks_like_kid_week({'title': 'Class picnic'})
+    assert oneshot_digest.looks_like_kid_week({'title': "Ellie's dentist"})
+
+
+# ---------------------------------------------------------------------------
+# Ledger
+# ---------------------------------------------------------------------------
+
+def test_ledger_ops_prompt_names_calendar_alerts():
+    prompt = lle.build_ops_prompt(PATRICIA, [], [], TODAY)
+    assert ca.LEDGER_OPS_RULE.strip() in prompt
+
+
+def test_ledger_injects_a_fresh_calendar_alert():
+    state = lle.blank_state('alixgrosbard@gmail.com')
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+             gid='cal-soccer')
+    state, added = lle.inject_calendar_alert_rows(
+        state, [em], PATRICIA, TODAY)
+    assert len(added) == 1
+    row = lle.open_entries(state)[0]
+    assert row['title'] == 'Ellie Soccer Practice'
+    assert row['child'] == 'Ellie'
+    assert row['date'] == '2026-09-01'
+    assert row['provenance'] == 'calendar_alert'
+    # Second pass is a no-op.
+    state, added2 = lle.inject_calendar_alert_rows(
+        state, [em], PATRICIA, TODAY)
+    assert added2 == []
+    assert len(lle.open_entries(state)) == 1
+
+
+def test_ledger_seed_does_not_double_a_writer_row():
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+             gid='cal-soccer')
+    parsed = {
+        'events': [{
+            'title': 'Ellie Soccer Practice',
+            'date': '2026-09-01',
+            'child': 'Ellie',
+            'gmail_id': 'cal-soccer',
+        }],
+        'action_items': [],
+    }
+    state = lle.blank_state('alixgrosbard@gmail.com')
+    state, seeded = lle.seed_from_parsed(state, parsed, [em], TODAY, PATRICIA)
+    assert len(seeded) == 1
+    state, added = lle.inject_calendar_alert_rows(state, [em], PATRICIA, TODAY)
+    assert added == []
+    assert len(lle.open_entries(state)) == 1

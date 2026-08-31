@@ -615,6 +615,7 @@ If the fix targets a DB-observable issue, fill in a SQL `SELECT count(*) FROM ..
 - **Admin routes** all live in `web_server.py` and gate on `request.args.get('key') == os.environ.get('ADMIN_KEY', '')` (with an explicit empty-key check so a missing env var fails closed).
 - **Render disks are 1:1 with a service.** Two services cannot share a disk. The Chief of Staff cron deliberately avoids this constraint by calling the web service over HTTP instead of touching the SQLite file directly.
 - **Don't reformat unrelated code.** The web_server.py file is long but flat — keep it that way unless asked.
+- **Kid Google Calendar notifications are a source.** Reminders, invitations, and "Title @ When" alerts about these kids mint via `calendar_alert.py` in 1.0, 2.0, and the letter ledger (Patricia: shared-calendar soccer / dentist / spirit days produced zero rows). Canceled-event notices stay dropped (`CALENDAR_CANCEL_SKIP`). Adult calendar (work 1:1, LIRR, spin class) stays out unless it names a registered kid.
 
 ## Dead-but-parked allowlists
 

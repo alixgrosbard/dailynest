@@ -909,9 +909,14 @@ def _child_line(child: dict) -> str:
 
 
 def _extra_prompt_rules(email):
-    """Founder-only prompt addenda. Empty when both flags are off so the
-    rest of the prompt stays byte-identical."""
+    """Prompt addenda. The kid-calendar rule always rides; conflict and
+    school-calendar sentences stay founder-flagged."""
     bits = []
+    try:
+        import calendar_alert as _cal
+        bits.append(_cal.WRITER_RULE)
+    except Exception as e:
+        print(f'[oneshot] calendar-alert prompt skipped (non-fatal): {e}')
     try:
         import conflict_heads_up as _ch
         if _ch.enabled_for(email):
@@ -2212,6 +2217,22 @@ def recover_published_school_days(parsed, children, today_iso):
         return parsed or {}
 
 
+def recover_calendar_alerts(parsed, emails, children, today_iso=None):
+    """Put kid Google Calendar notifications in the letter. Fail-soft.
+
+    Patricia's shared-calendar soccer / dentist / spirit days produced
+    zero rows. Cancels stay out. Adult calendar stays out. Runs even
+    in one-brain (a dated kid event is a fact, not an editorial guess).
+    """
+    try:
+        import calendar_alert as _cal
+        return _cal.merge_into_parsed(
+            parsed, emails, children=children, today_iso=today_iso)
+    except Exception as e:
+        print('[oneshot] calendar-alert recovery skipped (non-fatal): %s' % e)
+        return parsed or {}
+
+
 def apply_shared_school_family_floor(parsed, children):
     """A whole-school date at a school two or more of these kids attend must
     not carry one kid's name.
@@ -2662,6 +2683,7 @@ def _brief_daily(user, children, emails, today_iso, client, model, user_id,
     if not isinstance(data, dict):
         raise ValueError('model returned JSON that is not an object')
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    parsed = recover_calendar_alerts(parsed, emails, children, today_iso)
     if not one_brain:
         parsed = recover_unfinished_signups(parsed, source, children)
         parsed = recover_rsvp_asks(parsed, source, children)
@@ -2838,6 +2860,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             return {'error': 'model returned JSON that is not an object'}
 
         parsed = _normalize_parsed(data, children, one_brain=one_brain)
+        parsed = recover_calendar_alerts(parsed, emails, children, today_iso)
         if not one_brain:
             parsed = recover_unfinished_signups(parsed, emails, children)
             parsed = recover_rsvp_asks(parsed, emails, children)
@@ -3819,7 +3842,7 @@ _KID_WEEK_KEEP_RE = re.compile(
     r'permission|rsvp|pickup|drop[- ]?off|field[- ]?trip|homework|'
     r'teacher|pta|pto|after[- ]?school|childcare|nanny|babysitter|'
     r'sports|league|roster|uniform|swim|soccer|preschool|prek|'
-    r'pre-k|kindergarten|grade)\b',
+    r'pre-k|kindergarten|grade|picnic|dentist)\b',
     re.I)
 
 
@@ -8194,6 +8217,9 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = recover_published_school_days(
                     parsed, children, today_iso)
 
+        parsed = recover_calendar_alerts(
+            parsed, emails, children, today_iso)
+
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
         parsed.setdefault('schedule_changes', [])
@@ -9695,6 +9721,7 @@ def _brief_chunk(user, children, emails, today_iso, client, model, user_id,
         one_brain = one_brain_two_layer_enabled_for(
             (user or {}).get('email'))
     parsed = _normalize_parsed(data, children, one_brain=one_brain)
+    parsed = recover_calendar_alerts(parsed, emails, children, today_iso)
     try:
         usage = getattr(resp, 'usage', None)
         if usage is not None:
@@ -9749,12 +9776,14 @@ def _brief_gathered(user, children, emails, today_iso, client, model,
                     from chunk_err
             print(f'[oneshot] {caller} chunk {i} failed (keep others): '
                   f'{chunk_err}')
-    return (_union_parsed(
+    if not chunks:
+        return None
+    parsed = _union_parsed(
         chunks,
         one_brain=one_brain,
         children=children,
         today_iso=today_iso)
-            if chunks else None)
+    return recover_calendar_alerts(parsed, emails, children, today_iso)
 
 
 def _merge_school_lookback(parsed, extra_parsed, one_brain=False,

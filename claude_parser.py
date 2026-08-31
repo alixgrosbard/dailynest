@@ -4797,12 +4797,13 @@ class ClaudeParser:
                 "= SKIP.")
         return (
             "The distinction: an email FROM a dance studio about a recital "
-            "= INCLUDE. An email FROM another mom saying \"want to do a "
-            "playdate Saturday?\" = SKIP. An Evite with a party "
+            "= INCLUDE. A Google Calendar alert like \"Jack class picnic @ "
+            "Mon Sep 1\" = INCLUDE. An email FROM another mom saying \"want "
+            "to do a playdate Saturday?\" = SKIP. An Evite with a party "
             "date/time/location = INCLUDE. A text-like email saying \"can "
             "you send Mia's class list?\" = SKIP. A Scholastic \"25% off "
             "summer reading\" promo = SKIP. A Zillow open house listing = "
-            "SKIP.")
+            "SKIP. A work calendar ping with no kid name = SKIP.")
 
     def _rule_3_conversations(self) -> str:
         """Prompt rule 3, which flips on provenance.
@@ -5576,6 +5577,15 @@ class ClaudeParser:
                 print(f"[parser] recovered {len(recovered)} party event(s) from invites")
         except Exception as e:
             print(f"[parser] party-invite recovery failed: {e}")
+
+        try:
+            import calendar_alert as _cal_alert
+            _cal_alert.merge_into_parsed(
+                all_results, _mint_emails,
+                children=getattr(self, 'known_children', None),
+                today_iso=self._pipeline_today())
+        except Exception as e:
+            print(f"[parser] calendar-alert recovery failed: {e}")
 
         # 0a2. INBOX-DETECTED camp domains (2026-06-13). The 99% never filled
         #      children.camp, so the camp readers' kid attribution relied on a
