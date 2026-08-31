@@ -9861,10 +9861,16 @@ def _merge_school_lookback(parsed, extra_parsed, one_brain=False,
 # no way a parent signing up for this would have NOTHING about their
 # kids since May." An empty letter is a claim about the inbox, and we
 # may not make that claim until we have actually looked.
+# Deliberately NOT a day-is-clear claim. NEVER_CLAIM_DAY_CLEAR (#248,
+# anchored on allisonmgrant4) bans "all quiet" / "nothing needs you" /
+# "your day's clear", and `_strip_clear_claim_sentences` would delete
+# such a sentence outright -- which would put us straight back to a
+# blank letter. This says what we DID and what we have not found, which
+# is a report, not a promise about her life.
 EMPTY_AFTER_LOOKBACK_SUMMARY = (
-    "All quiet today. We looked back through the spring and there's "
-    "nothing about your kids that needs you yet. We're watching the "
-    "inbox.")
+    "We looked back through the spring and haven't found anything about "
+    "your kids yet. We're watching the inbox and will tell you the "
+    "moment something needs you.")
 
 
 def letter_has_any_row(parsed):

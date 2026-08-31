@@ -1740,3 +1740,18 @@ def test_the_rescue_is_not_gated_on_a_listed_school():
     import inspect
     src = inspect.getsource(oneshot_digest.rescue_empty_letter)
     assert 'children_have_listed_school' not in src
+
+
+def test_the_proven_empty_copy_is_not_a_day_is_clear_claim():
+    """NEVER_CLAIM_DAY_CLEAR (#248, anchored on allisonmgrant4) bans
+    "all quiet" / "nothing needs you" / "your day's clear", and the
+    stripper DELETES such a sentence. Copy that trips it would leave the
+    proven-empty letter blank again -- the exact defect this path
+    exists to prevent. Imports the real detector so the two cannot
+    drift apart."""
+    from digest_sender import (_is_clear_claim_text,
+                               _strip_clear_claim_sentences)
+    copy = oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY
+    assert not _is_clear_claim_text(copy)
+    assert _strip_clear_claim_sentences(copy) == copy, (
+        'the proven-empty sentence must survive the stripper')
