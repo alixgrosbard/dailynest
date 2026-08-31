@@ -43987,6 +43987,15 @@ _KNOWN_FLAGS = (
     #     a never-send kill switch, or delete once the morning
     #     scoreboard is the only alarm.
     ('ONESHOT_FAILCLOSED_ALERTS', 'bool', None),
+    #   NEVER_CLAIM_DAY_CLEAR (2026-08-30) — a briefing may never say or
+    #     imply the day is clear. Allison Grant 2026-08-29: inbox subject
+    #     "Your day's clear" after we read 34 emails and showed zero rows.
+    #     Default OFF = byte-identical. ON: empty-day voice is the
+    #     weekday briefing subject (still SEND); a failed 2.0 write still
+    #     does not send a calm letter, and founder fail-closed alerts
+    #     unmute. SUNSET: permanent kill switch — keep forever so we can
+    #     restore the old copy. Do not make unconditional and delete.
+    ('NEVER_CLAIM_DAY_CLEAR', 'bool', None),
     ('ONESHOT_FIRST_LETTER_MAY1', 'bool', None),
     #   ONESHOT_CHECK_REPORT_ONLY — look-but-don't-touch checker
     #     (2026-08-23). While Grok writes the letters, the acting model
