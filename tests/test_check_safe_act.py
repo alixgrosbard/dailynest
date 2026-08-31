@@ -21,7 +21,7 @@ import oneshot_digest
 from tests.test_oneshot_digest import CANNED_JSON, EMAILS, _mock_client, _mock_db
 
 
-PICTURE = 'Picture day — wear uniform'
+PICTURE = "Jack's picture day — wear uniform"
 
 
 def _db(email='alixgrosbard@gmail.com'):
@@ -137,7 +137,7 @@ def test_duplicate_hides_twin_keeps_survivor(grok_mode, monkeypatch):
     # Twin routed to Hidden (mark_event_hidden), not deleted from the world.
     assert db.mark_event_hidden.called
     hidden_titles = [t for (_k, _id, t) in out.get('_hidden_by_check') or []]
-    assert 'Soccer practice (moved)' in hidden_titles
+    assert "Jack's soccer practice (moved)" in hidden_titles
 
 
 def test_safe_act_off_does_not_call_check(grok_mode, monkeypatch):

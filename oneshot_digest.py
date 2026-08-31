@@ -1103,15 +1103,12 @@ Rules:
 3. "child" must be one of the registered names ({child_values}),
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
-   registered kid. If you are not sure which kid: Unknown — never
-   Family. blank beats the wrong name. A title that already names the
-   school, camp, or organization does not need a kid tag. Family ONLY
-   when the email is explicitly for every registered kid (it names
-   both/all of them, or says family night / both children / the whole
-   family). A school-wide or synagogue-wide event is Unknown, not
-   Family. Never guess from the sender, a camp, or
-   "this family usually." Adult services, High Holidays, congregation
-   tickets, and grown-up volunteering unrelated to these kids stay out.
+   registered kid. If unsure: Unknown — never Family. blank beats the wrong name.
+   A title that already names the school, camp, or organization is enough.
+   Family ONLY for both/all kids, family night, both children, or the whole family.
+   A school-wide or synagogue-wide event is Unknown, not Family. Never guess
+   from the sender, a camp, or "this family usually." Adult services, High
+   Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -7491,7 +7488,8 @@ def apply_unsure_family_blank(parsed, children):
 
     A name the row's own words already prove (title, detail, or the
     source subject) is left alone. Guessed sibling / catch-all Family
-    still go blank.
+    still go blank. This last stop never FILLS a new name — unique
+    grade already ran, and clue fill belongs earlier if at all.
     """
     parsed = parsed or {}
     try:
@@ -7499,35 +7497,41 @@ def apply_unsure_family_blank(parsed, children):
     except Exception as e:
         print('[oneshot] unique-grade relabel skipped (non-fatal): %s' % e)
     try:
-        from attribution_rules import (
-            attribution_ok_for_child, _registered_first_names,
-        )
-        from clue_attribution import apply_to_item as _clue_item
-        first_names = _registered_first_names(children)
-        changed = 0
+        from attribution_rules import attribution_ok_for_child
+        from clue_attribution import unique_kid_from_grade_band
         for key in ('events', 'action_items', 'schedule_changes',
                     'items_to_bring', 'coming_up'):
             for it in parsed.get(key) or []:
                 if not isinstance(it, dict):
                     continue
-                kid = (it.get('child') or it.get('child_name') or '').strip()
-                if kid and kid.lower() not in (
+                field = 'child' if it.get('child') is not None else (
+                    'child_name' if it.get('child_name') is not None else 'child')
+                kid = (it.get(field) or it.get('child')
+                       or it.get('child_name') or '').strip()
+                title = (it.get('title') or it.get('task')
+                         or it.get('change') or it.get('item') or '')
+                desc = it.get('description') or ''
+                blob = '%s %s %s' % (title, desc, it.get('source_subject') or '')
+                unique = unique_kid_from_grade_band(blob, children) or (
+                    _unique_grade_kid(title, children))
+                if unique and (not kid or kid.lower() in (
+                        'unknown', 'family', 'both', 'none', '?')):
+                    it[field] = unique
+                    continue
+                if not kid or kid.lower() in (
                         'unknown', 'family', 'both', 'none', '?'):
-                    title = (it.get('title') or it.get('task')
-                             or it.get('change') or it.get('item') or '')
-                    blob = '%s %s' % (
-                        it.get('description') or '',
-                        it.get('source_subject') or '')
-                    if attribution_ok_for_child(
-                            kid, blob, title, it.get('description') or '',
-                            children):
-                        continue
-                if _clue_item(it, children, first_names=first_names):
-                    changed += 1
-        if changed:
-            print('[oneshot] clue attribution changed %s row(s)' % changed)
+                    continue
+                if attribution_ok_for_child(kid, blob, title, desc, children):
+                    continue
+                if unique and unique.lower() == kid.lower():
+                    continue
+                it[field] = 'Unknown'
+                if field == 'child' and it.get('child_name'):
+                    it['child_name'] = 'Unknown'
+                elif field == 'child_name' and it.get('child'):
+                    it['child'] = 'Unknown'
     except Exception as e:
-        print('[oneshot] clue attribution skipped (non-fatal): %s' % e)
+        print('[oneshot] unproved-kid blank skipped (non-fatal): %s' % e)
     try:
         from attribution_rules import blank_unsure_family
         n = blank_unsure_family(parsed, children)
