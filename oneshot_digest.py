@@ -8046,6 +8046,16 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             import copy
             parsed = copy.deepcopy(parsed)
             if one_brain:
+                # A new family's first letter ships through this early
+                # return (the dual trial sends the letter it scored). That
+                # used to skip the empty-letter rescue, so a blank graded
+                # briefing went out as a logo and a footer. Search first.
+                model = _oneshot_model(model)
+                parsed, _ = _maybe_rescue_empty_letter(
+                    user_id, parsed, children, [], today_iso,
+                    client, model, user=user, injected=False,
+                    rescue_emails=school_retry_may1_emails,
+                    one_brain=True)
                 parsed = finalize_one_brain_letter(
                     parsed, children, today_iso=today_iso)
                 if persist:
@@ -8268,17 +8278,11 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # branch above: felicia.me3's blank letter happened precisely
         # because that path was not taken, so gating the rescue on it
         # would reproduce the defect it exists to fix.
-        if one_brain and not letter_has_any_row(parsed):
-            if client is None:
-                try:
-                    client = _oneshot_client(model)
-                except Exception as e:
-                    print(f'[oneshot] empty-rescue client skipped: {e}')
-            parsed, emails = rescue_empty_letter(
-                user_id, parsed, children, emails, today_iso,
-                client, model, user=user, injected=emails_injected,
-                rescue_emails=school_retry_may1_emails,
-                one_brain=one_brain)
+        parsed, emails = _maybe_rescue_empty_letter(
+            user_id, parsed, children, emails, today_iso,
+            client, model, user=user, injected=emails_injected,
+            rescue_emails=school_retry_may1_emails,
+            one_brain=one_brain)
 
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
@@ -9956,6 +9960,32 @@ def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
         if not str(parsed.get('summary') or '').strip():
             parsed['summary'] = EMPTY_AFTER_LOOKBACK_SUMMARY
     return parsed, emails
+
+
+def _maybe_rescue_empty_letter(user_id, parsed, children, emails, today_iso,
+                               client, model, user=None, injected=False,
+                               rescue_emails=None, one_brain=None):
+    """Run the empty-letter spring search when this letter still has
+    nothing to show.
+
+    `injected=False` on the parsed= first-letter path: a dual trial that
+    scored an injected 2-day window stamped skip_injected and never
+    looked. Shipping that letter is the second chance — actually search.
+    Already-proven and already-failed letters are left alone."""
+    emails = list(emails or [])
+    if not one_brain or letter_has_any_row(parsed):
+        return parsed, emails
+    if parsed.get('_empty_proven') or parsed.get('_empty_rescue') == 'error':
+        return parsed, emails
+    if client is None:
+        try:
+            client = _oneshot_client(model)
+        except Exception as e:
+            print(f'[oneshot] empty-rescue client skipped uid={user_id}: {e}')
+    return rescue_empty_letter(
+        user_id, parsed, children, emails, today_iso,
+        client, model, user=user, injected=injected,
+        rescue_emails=rescue_emails, one_brain=one_brain)
 
 
 def maybe_school_item_lookback(

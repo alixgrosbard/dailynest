@@ -672,7 +672,8 @@ def test_graded_one_brain_may1_letter_claims_one_brain_key(monkeypatch):
     graded['_may1_first'] = True
 
     parsed = oneshot_digest.run_oneshot_digest(
-        db, 'u1', persist=True, parsed=graded, check=False)
+        db, 'u1', persist=True, parsed=graded, check=False,
+        school_retry_may1_emails=[])
 
     assert parsed.get('error') is None
     key = oneshot_digest.deep_scan_claim_key('u1', one_brain=True)

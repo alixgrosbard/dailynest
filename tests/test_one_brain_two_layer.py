@@ -1724,13 +1724,73 @@ def test_a_failed_rescue_leaves_the_letter_alone():
 def test_the_rescue_is_not_gated_on_the_may1_first_letter_path():
     """The escalating lookback only ran when gathered_via_may1 was true,
     which is exactly why the blank letter shipped. Gating the rescue the
-    same way would reproduce the defect."""
-    import inspect
+    same way would reproduce the defect. Both the gather path AND the
+    graded first-letter early return must search."""
     src = inspect.getsource(oneshot_digest.run_oneshot_digest)
-    call = src.index('rescue_empty_letter(')
-    guard = src.rindex('if one_brain and not letter_has_any_row', 0, call)
-    between = src[guard:call]
-    assert 'gathered_via_may1' not in between
+    assert src.count('_maybe_rescue_empty_letter(') >= 2
+    parsed_block = src[src.index('if parsed is not None:'):
+                       src.index('hide_flags = parsed.get')]
+    assert '_maybe_rescue_empty_letter(' in parsed_block
+    assert 'injected=False' in parsed_block
+    assert 'gathered_via_may1' not in parsed_block
+
+
+def test_a_skipped_injected_empty_letter_is_searched_when_it_ships():
+    """A dual trial over an injected 2-day window stamps skip_injected.
+    Shipping that letter is the second chance — actually search."""
+    parsed = dict(_EMPTY)
+    parsed['_empty_rescue'] = 'skip_injected'
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=_SPRING_MAIL) as gather, \
+         patch.object(oneshot_digest, '_brief_gathered',
+                      return_value=_RESCUED):
+        out, _ = oneshot_digest._maybe_rescue_empty_letter(
+            'u1', parsed, _ROSTER, [], '2026-08-30',
+            MagicMock(), 'm', user={'email': 'f@x.com'},
+            injected=False, one_brain=True)
+    assert gather.called
+    assert out['_empty_rescue'] == 'recovered'
+    assert oneshot_digest.letter_has_any_row(out)
+
+
+def test_an_empty_graded_first_letter_still_searches_the_spring(
+        monkeypatch):
+    """A new family's already-graded letter used to skip the rescue.
+    The dual trial ships through parsed=, so that path must search."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    from tests.test_oneshot_cutover import _cutover_db
+    db = _cutover_db()
+    graded = dict(_EMPTY)
+    graded['_empty_rescue'] = 'skip_injected'
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=_SPRING_MAIL) as gather, \
+         patch.object(oneshot_digest, '_brief_gathered',
+                      return_value=_RESCUED):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', persist=False, parsed=graded, check=False,
+            as_of='2026-08-30', client=MagicMock())
+    assert gather.called, 'the graded first letter must search the spring'
+    assert oneshot_digest.letter_has_any_row(parsed)
+    assert parsed['_empty_rescue'] == 'recovered'
+
+
+def test_a_graded_first_letter_that_already_looked_is_not_searched_again(
+        monkeypatch):
+    """May-1 dual trial already searched. Do not spend a second fetch."""
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    from tests.test_oneshot_cutover import _cutover_db
+    db = _cutover_db()
+    graded = dict(_EMPTY)
+    graded['_empty_proven'] = True
+    graded['_empty_rescue'] = 'nothing_found'
+    graded['summary'] = oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY
+    with patch.object(oneshot_digest, 'gather_may1_emails') as gather:
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', persist=False, parsed=graded, check=False,
+            as_of='2026-08-30')
+    assert gather.called is False
+    assert parsed['_empty_proven'] is True
+    assert parsed['summary'] == oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY
 
 
 def test_the_rescue_is_not_gated_on_a_listed_school():
