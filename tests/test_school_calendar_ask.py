@@ -739,13 +739,18 @@ def test_a_nameless_school_builds_the_generic_variant(tmp_path):
     assert 'DailyNest team' in html
 
 
-def test_letter_sentence_is_one_calm_line():
+def test_letter_sentence_is_the_founders_approved_wording_word_for_word():
     line = ask.ask_sentence(PACKER)
-    assert line.startswith("We don't have Packer Collegiate's calendar yet")
-    assert 'Upload it or reply to this email with it attached' in line
-    assert len(line) < 220
-    assert ask.ask_sentence('').startswith(
-        "We don't have your school's calendar yet")
+    assert line == (
+        "We don't have Packer Collegiate's calendar yet, so first day "
+        "and days off may be missing. Upload it here, or reply to "
+        "your briefing with it attached."
+    )
+    assert ask.ask_sentence('') == (
+        "We don't have your school's calendar yet, so first day and days "
+        "off may be missing. Upload it here, or reply to your briefing "
+        "with it attached."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -771,10 +776,10 @@ def test_live_2point0_render_shows_the_block_and_counts_the_showing(
     assert 'School calendar' in html
     assert "Packer Collegiate" in html
     assert 'https://dailynest.io/upload' in html
-    assert 'reply to this email with it attached' in html
+    assert 'reply to your briefing with it attached' in html
     # Said once, not twice: the sentence names both ways and the link row
     # is only the tap target.
-    assert html.count('reply to this email with it attached') == 1
+    assert html.count('reply to your briefing with it attached') == 1
     assert 'save@' not in html
     assert '\u2014' not in html and '&mdash;' not in html
     key = ask.line_claim_key(uid, sc.school_key(PACKER))

@@ -843,9 +843,9 @@ def ask_sentence(school_name) -> str:
     this audience.
     """
     return (
-        "We don't have %s calendar yet, so first day and days off aren't "
-        "in here. Upload it or reply to this email with it attached, and "
-        "we'll add every date." % possessive(school_name)
+        "We don't have %s calendar yet, so first day and days off may be "
+        "missing. Upload it here, or reply to your briefing with it "
+        "attached." % possessive(school_name)
     )
 
 
