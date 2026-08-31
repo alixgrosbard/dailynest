@@ -2175,6 +2175,24 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                       f"(non-fatal): {_oshadow_err}")
             return None
 
+        # FIRST-LETTER FREEZE SKIP (FIRST_LETTER_FREEZE, 2026-08-30;
+        # skip moved onto this path 2026-08-31). Watchdog retry, Send
+        # Now, recovery, and the 2.0 live branch all land here and used
+        # to rebuild over a parked first letter (Felicia / Rachel,
+        # Sunday 2026-08-30). Admin previews (render_variant != prod)
+        # still rebuild so she can look; freeze_build is exempt inside
+        # skip_for_open_freeze. Fail-open: any error builds as today.
+        if (render_variant or 'prod') == 'prod':
+            try:
+                import first_letter_freeze as _flf_skip
+                if _flf_skip.abandon_rebuild(
+                        db, user_id, job_id,
+                        where=user_email or user_id):
+                    return None
+            except Exception as _flf_skip_err:
+                print(f"[freeze] skip check failed open (building): "
+                      f"{_flf_skip_err}")
+
         # NEVER-CONNECTED GUARD (2026-07-31, email-first signup). An account
         # can now exist before Gmail is attached. household_is_onboarded keeps
         # those accounts off the scheduler, but an admin "Send Digest Now"
@@ -5130,30 +5148,14 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
     # FIRST-LETTER FREEZE SKIP (FIRST_LETTER_FREEZE, default OFF,
     # 2026-08-30). When a frozen first letter is already parked for this
     # household's primary, the scheduled/catch-up run must NOT rebuild —
-    # the 1-minute releaser sends the reviewed snapshot at their slot,
-    # and a rebuild here would race it into a double letter (or worse,
-    # replace the letter a person just checked with a fresh unreviewed
-    # render — the exact "surprise at render time" the freeze exists to
-    # end). The freeze build itself (trigger_source='freeze_build') is
-    # exempt inside skip_for_open_freeze, and the job is completed as
-    # 'skipped' so the catch-up delivered-check reads it as non-sending.
+    # the 1-minute releaser sends the reviewed snapshot at their slot.
+    # Same helper as run_digest_for_user (watchdog / 2.0 live path).
     # Fail-open: any error builds as today.
     try:
         import first_letter_freeze as _flf_skip
-        if _flf_skip.skip_for_open_freeze(db, _stop_owner_uid, job_id):
-            if not job_id:
-                job_id = db.create_digest_job(_stop_owner_uid,
-                                              trigger_source='direct')
-            print(f"[freeze] skipping household digest build for "
-                  f"household {household_id} (job {job_id}) — a frozen "
-                  f"letter is parked and releases at their slot")
-            try:
-                db.complete_digest_job(
-                    job_id, status='skipped',
-                    error='skipped: frozen first letter awaiting release')
-            except Exception as _flf_mark_err:
-                print(f"[freeze] job mark failed (non-fatal): "
-                      f"{_flf_mark_err}")
+        if _flf_skip.abandon_rebuild(
+                db, _stop_owner_uid, job_id,
+                where=f'household {household_id}'):
             return None
     except Exception as _flf_skip_err:
         print(f"[freeze] skip check failed open (building): {_flf_skip_err}")

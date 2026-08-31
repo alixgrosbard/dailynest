@@ -45004,11 +45004,14 @@ _KNOWN_FLAGS = (
     ('QUIET_START_REQUIRES_BACKFILL', 'bool', None),
     # 2026-08-30 founder directive ("build the digest, review it, send THAT
     # ONE"): a new family's first letters are built hours before their slot,
-    # parked in held_digests for hand review at /admin/freeze, and the
-    # 1-minute releaser sends the frozen bytes at their time — no re-render.
-    # SUNSET: retire when the founder no longer wants the first-two review,
-    # or when build-early ships for everyone (convergence plan B7).
+    # parked in held_digests, and the 1-minute releaser sends those bytes
+    # at their time — no re-render. Founder 2026-08-31: first TWO letters
+    # only, not every family. FIRST_LETTER_FREEZE_COUNT (unset = 2,
+    # clamped 0-5) is that window. SUNSET: first two until the letter
+    # ledger is the live notebook; do not widen to the fleet without a
+    # new founder yes.
     ('FIRST_LETTER_FREEZE', 'bool', None),
+    ('FIRST_LETTER_FREEZE_COUNT', 'int', None),
     # 2026-08-30 founder: "the keyword list is VERY SHORT... anything with
     # the registered kids' names, schools or camps." The signup deep look's
     # older tier (day 31 -> May 1) was a static global query that never
