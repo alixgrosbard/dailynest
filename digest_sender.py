@@ -4440,8 +4440,12 @@ class DigestSender:
         # existed there was no way to know how often prod takes that path.
         # Output-neutral; never raises into a send.
         try:
+            # Item lines are indented two spaces; their date / new-time
+            # sub-lines are indented four, so counting every indented line
+            # would inflate the number by one per dated event.
             _sp_items = sum(1 for _l in (base_text or '').splitlines()
-                            if _l.startswith('  '))
+                            if _l.startswith('  ')
+                            and not _l.startswith('    '))
             _sp_found = re.search(r'DailyNest found (\d+) thing',
                                   base_text or '')
             _sp_nar = getattr(self, '_v2_rendered_narrative_text', None)
@@ -8541,11 +8545,42 @@ class DigestSender:
                         link += (f' &nbsp;<a href="{dismiss_url}" style="color:{_c_link};'
                                  'font-size:11px;text-decoration:underline;'
                                  'letter-spacing:0.3px;">Dismiss</a>')
-                rows.append(
+                _row_html = (
                     '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                     f'Helvetica,Arial,sans-serif;font-size:14px;color:{_c_title};'
                     'line-height:1.5;padding:7px 0;border-bottom:1px solid #E4DCD0;">'
                     f'{_esc(title)}{kid_tag}{link}</div>')
+                rows.append(_row_html)
+                # ONE SOURCE OF TRUTH (2026-08-31). This block renders a row the
+                # parent can see, and until now it recorded NOTHING in the two
+                # survivor ledgers every count and every secondary surface reads.
+                # Heather Carraway's letter, 2026-08-30: eleven visible items,
+                # ten recorded, so the subject said "+ 9 more" (ten) about a
+                # letter showing eleven, and the row was missing from the plain
+                # text too. The ledgers are the arrangement the count-accuracy
+                # contract already describes; the defect was a producer that
+                # rendered outside it, not a missing mechanism. Two ledgers, one
+                # append each, so they stay parallel — the truth snapshot is
+                # discarded outright if their lengths ever disagree.
+                #
+                # No manifest marker here on purpose: that would change rendered
+                # bytes for the consented accounts, and the survivor scan strips
+                # markers before comparing anyway.
+                #
+                # These rows carry no date, which is the whole reason they are in
+                # this section, so they cannot become a subject lead
+                # (subject_voice._rel_of returns None for an empty date and the
+                # candidate is dropped) and cannot enter the today-survivor
+                # screens. They only make the COUNTS honest and put the row in
+                # the plain-text part.
+                try:
+                    _u_rows = getattr(self, '_v2_rendered_op_rows', None)
+                    _u_items = getattr(self, '_v2_rendered_op_items', None)
+                    if _u_rows is not None and _u_items is not None:
+                        _u_rows.append(_row_html)
+                        _u_items.append(('event', e))
+                except Exception:
+                    pass
             intro = (
                 '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                 f'Helvetica,Arial,sans-serif;font-size:13px;color:{_c_intro};'

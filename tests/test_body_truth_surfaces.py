@@ -274,6 +274,99 @@ class SnapshotSurvivorCheck(unittest.TestCase):
                          "Two forms and a pickup, then you're clear.")
 
 
+class FourOutputsAgree(unittest.TestCase):
+    """One bug, four outputs: subject, hidden preview line, plain-text part,
+    footer count. Heather Carraway's letter, 2026-08-30, showed eleven items,
+    recorded ten, said "+ 9 more" (ten) in the subject, listed nineteen in the
+    plain text and counted fourteen in that part's footer.
+
+    The eleventh item was in the "Date to confirm" section, which rendered a
+    visible row and recorded nothing in the two survivor ledgers -- so the
+    count-accuracy arrangement was not failing, a producer was rendering
+    outside it.
+    """
+
+    def _render(self):
+        import shutil
+        import tempfile
+        from datetime import date, timedelta
+        from database import Database
+        d = tempfile.mkdtemp()
+        try:
+            db = Database(db_path=d + '/t.db')
+            uid = db.create_user('heather@example.com', 'g-h', 'Heather')
+            s = DigestSender(None, 'https://dailynest.io', db, user_id=uid)
+            soon = (date.today() + timedelta(days=3)).isoformat()
+            parsed = _parsed(
+                events=[
+                    {'title': 'GKIDS Parent Report sent home', 'date': soon,
+                     'child': 'Family', 'source_email_id': 'h1'},
+                    # The date-provenance guard stripped a guessed date, so
+                    # this renders under "Date to confirm" -- visible, and
+                    # until now invisible to every count.
+                    {'title': "Spirit Night at Willy's Mexicana Grill",
+                     'date': '', '_date_stripped': True,
+                     'child': 'Family', 'source_email_id': 'h2'},
+                ],
+                actions=[
+                    {'task': 'Purchase Cambridge Athletics All-Sports Pass',
+                     'deadline': soon, 'child': 'Family',
+                     'source_email_id': 'h3', 'parent_actionable': 1},
+                    {'task': 'Review Cambridge High School club list',
+                     'deadline': soon, 'child': 'Family',
+                     'source_email_id': 'h4', 'parent_actionable': 1},
+                ],
+                summary='Two to-dos and a picnic.')
+            with mock.patch.dict(os.environ, {}, clear=False):
+                for k in ('BODY_TRUTH_SURFACES', 'TRUTH_LIST_TEXT_ENABLED'):
+                    os.environ.pop(k, None)
+                html = s._generate_html_v2(dict(parsed), email_count=6)
+                text = s._generate_text(dict(parsed), 6)
+            return s, html, text
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_undated_row_is_recorded_as_a_survivor(self):
+        s, html, _ = self._render()
+        self.assertIn('Date to confirm', html)
+        titles = [(it.get('title') or it.get('task') or '')
+                  for _k, it in (s._v2_truth_items or [])]
+        self.assertIn("Spirit Night at Willy's Mexicana Grill", titles)
+
+    def test_ledgers_stay_parallel(self):
+        s, _, _ = self._render()
+        self.assertEqual(len(s._v2_rendered_op_rows),
+                         len(s._v2_rendered_op_items))
+        self.assertIsInstance(s._v2_truth_items, list)
+
+    def test_text_item_lines_match_the_rendered_row_count(self):
+        s, _, text = self._render()
+        # Item lines are indented two spaces; a dated event's date sub-line is
+        # indented four.
+        items = [ln for ln in text.splitlines()
+                 if ln.startswith('  ') and not ln.startswith('    ')]
+        self.assertEqual(len(items), s._v2_rendered_op_row_count)
+
+    def test_footer_count_matches_the_rendered_row_count(self):
+        import re
+        s, _, text = self._render()
+        m = re.search(r'DailyNest found (\d+) thing', text)
+        self.assertIsNotNone(m, 'footer count line missing')
+        self.assertEqual(int(m.group(1)), s._v2_rendered_op_row_count)
+
+    def test_undated_row_reaches_the_plain_text(self):
+        _, _, text = self._render()
+        self.assertIn("Spirit Night at Willy's Mexicana Grill", text)
+
+    def test_undated_row_can_never_lead_the_subject(self):
+        """It has no date by definition, so subject_voice drops it -- which is
+        why recording it is safe for the count without touching the lead."""
+        import subject_voice as sv
+        from datetime import datetime
+        self.assertIsNone(
+            sv._rel_of('', datetime.now().date()))
+
+
 class OneBrainPreheader(unittest.TestCase):
     def test_leads_with_a_row_not_the_summary(self):
         import shutil
