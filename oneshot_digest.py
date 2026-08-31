@@ -4498,6 +4498,66 @@ _NANNY_HIRING_RE = re.compile(
     re.I | re.S,
 )
 
+# RETIREMENT-AGE CONTENT. A grandparent's inbox is a different distribution
+# from the 30-45yo parent this product was shaped around, and the floor above
+# had no vocabulary for it. Patricia Ryfa signed up 2026-08-31 as "Mimi" on her
+# grandkids' household; her city parks-and-rec newsletter carries kid classes
+# and senior classes in ONE email, so her stored week came back with "Welcome
+# to Medicare", "Social Security 101 - Retirement and Medicare" and "Computer
+# Basics (ages 50+)" -- and two of the adult rows were even tagged Family.
+#
+# Same bar as every needle above: it has to be a thing NO CHILD DOES. So this
+# block deliberately does NOT try to solve the rec-catalog problem. Adult
+# pickleball, beginner improv, a tennis open and an adaptive art class all stay
+# in the letter, because a kid can plausibly do each one and a wrong hide of a
+# real kid item is the more expensive mistake.
+_SENIOR_NEEDLES = (
+    'medicare',
+    'medigap',
+    'medicare advantage',
+    'retirement planning',
+    'estate planning',
+    'reverse mortgage',
+    'docent',          # museum/zoo adult volunteer corps; stewardship family
+)
+
+# "Social Security" is only adult content when it is the BENEFIT. A school
+# asking for a social security number on a registration form is not, and that
+# is the one place this phrase legitimately reaches a kid digest.
+_SOCIAL_SECURITY_RE = re.compile(
+    r'\bsocial\s+security\b(?!\s*(?:number|no\.?|#|card))'
+    r'(?=.{0,80}\b(?:101|retirement|benefit|seminar|workshop|'
+    r'medicare|claim|spousal)\b)',
+    re.I | re.S,
+)
+
+# An explicit older-adult age band. Floors start at 50 on purpose: an "18+"
+# or "21+" band can still be a high-school senior's own event, and "ages 8+"
+# is the ordinary way a kid class states its minimum.
+_SENIOR_AGE_BAND_RE = re.compile(
+    r'(?:\bages?\s*(?:5[0-9]|6[0-9]|7[0-9])\s*\+'
+    r'|\(\s*(?:ages?\s*)?(?:5[0-9]|6[0-9]|7[0-9])\s*\+\s*\)'
+    r'|\b(?:5[0-9]|6[0-9]|7[0-9])\s*(?:\+|and\s+(?:over|older|up))\b'
+    r'\s*(?:years?|adults?)?'
+    r'|\bolder\s+adults?\b|\bseniors?\s+(?:center|centre|program)\b)',
+    re.I,
+)
+
+
+def _senior_only_hit(blob):
+    """Retirement-age content. Returns the hit label or None."""
+    text = blob or ''
+    low = text.lower()
+    for n in _SENIOR_NEEDLES:
+        if n in low:
+            return n
+    if _SOCIAL_SECURITY_RE.search(text):
+        return 'social security benefits'
+    m = _SENIOR_AGE_BAND_RE.search(text)
+    if m:
+        return 'older-adult age band: %s' % ' '.join(m.group(0).split())
+    return None
+
 
 def _adult_only_hit(blob):
     """Needle or nanny-hiring regex. Returns the hit label or None."""
@@ -4508,7 +4568,7 @@ def _adult_only_hit(blob):
             return n
     if _NANNY_HIRING_RE.search(text):
         return 'caregiver hiring'
-    return None
+    return _senior_only_hit(text)
 
 
 def adult_only_floor_enabled():

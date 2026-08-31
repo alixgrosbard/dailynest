@@ -253,6 +253,37 @@ def _parse_stamp(value):
 # The one question: does this family have a letter today?                #
 # --------------------------------------------------------------------- #
 
+# Job kinds that CANNOT put a letter in a parent's inbox, so a successful
+# one is not evidence that a letter went out.
+#
+#   initial_scan  the signup inbox backfill. Its own docstring: "Does NOT
+#                 send a digest email." It populates the store so the
+#                 first real letter has something in it.
+#   freeze_build  builds the letter and PARKS the bytes for review; the
+#                 releaser sends them later under 'freeze_release'.
+#
+# Found 2026-08-31 on Patricia Ryfa, a new signup. Her signup scan
+# succeeded at 03:00 UTC, and from that moment every same-day guard in
+# this module believed she had already been sent a letter. So the
+# first-letter freeze skipped her with "already has a letter today" and
+# digest recovery would have skipped her too -- on her FIRST MORNING, the
+# one population both features exist for. A new signup's scan succeeding
+# is the normal case, so this was not an edge.
+#
+# Excluding these is safe in the direction that matters (never mail a
+# parent twice) because `has_letter_today` reads digest_history FIRST, and
+# anything that actually calls Resend writes a history row. That includes
+# the freeze's own fail-open path, where a lost park marker sends the
+# letter at build time rather than parking it.
+#
+# Scoped to THIS question on purpose. The missed-digest watchdog asks a
+# different one -- "should I raise an alarm that nothing went out" -- and
+# for a brand-new account a successful signup scan is good reason NOT to
+# alarm on signup day. So the watchdog keeps counting every job kind, and
+# only the build-her-a-letter callers pass this list.
+NON_SENDING_TRIGGERS = ('initial_scan', 'freeze_build')
+
+
 def has_letter_today(db, user, now):
     """Authoritative same-day stop. True when a letter really went out.
 
@@ -274,7 +305,8 @@ def has_letter_today(db, user, now):
               f"{user.get('email')}, treating as sent: {e}")
         return True
     try:
-        sent = db.has_digest_job_since(user['id'], since)
+        sent = db.has_digest_job_since(
+            user['id'], since, exclude_triggers=NON_SENDING_TRIGGERS)
         if sent is None:
             print(f"[digest-recovery] jobs read failed for "
                   f"{user.get('email')}, treating as sent")

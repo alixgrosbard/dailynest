@@ -14605,8 +14605,21 @@ class Database:
         Each dict: {user_id, trigger_source, original_job_id, retry_count}.
         Empty list when no retries needed.
         """
+        # freeze_build joined this list 2026-08-31. It runs the IDENTICAL
+        # first-send pipeline as the five above -- including the one-per-life
+        # May 1 deep look-back -- so it needs the same headroom, and it was
+        # simply never added when the freeze shipped the day before.
+        # Measured on Patricia Ryfa's first letter: her freeze build started
+        # 07:04:02 UTC and was marked "Killed during deploy after 25 minutes"
+        # at 07:34 with no deploy anywhere near it. The retry then had the
+        # same 25 minutes, so the freeze could never finish a first letter --
+        # it would burn both attempts and the slot would render fresh at send
+        # time, which is the exact thing the freeze exists to prevent.
+        # A longer threshold is also the safer direction here for the reason
+        # the connect_attach note below gives: a spurious retry of a job that
+        # is still genuinely running is how you get two letters.
         SLOW_TRIGGERS = ('initial_scan', 'billing_success', 'onboarding',
-                        'connect_attach', 'onboarding_no_card')
+                        'connect_attach', 'onboarding_no_card', 'freeze_build')
         slow_age_minutes = 90
         success_check_window_min = 15  # how recently a successful digest_history must exist to count as auto-resolve
 
@@ -14770,20 +14783,36 @@ class Database:
             return dict(row) if row else None
 
     def has_digest_job_since(self, user_id: str, since_utc_iso: str,
-                             statuses=('success', 'duplicate_blocked')):
+                             statuses=('success', 'duplicate_blocked'),
+                             exclude_triggers=()):
         """True iff a digest_jobs row for user_id with status in `statuses`
         was created at/after since_utc_iso ('YYYY-MM-DD HH:MM:SS', UTC — the
         format CURRENT_TIMESTAMP writes). Used by the missed-digest watchdog
         (missed_digest_watchdog.py). Fail-soft: returns None (not False) on
         any error so the caller can abstain instead of reading an error as
-        'no send happened' and false-alarming."""
+        'no send happened' and false-alarming.
+
+        exclude_triggers narrows the question from "did any attempt run" to
+        "did an attempt that can actually MAIL her run". Empty by default, so
+        every existing caller is unchanged; digest_recovery.has_letter_today
+        passes NON_SENDING_TRIGGERS. The two questions are genuinely
+        different and must not be merged: the watchdog asks "should I raise
+        an alarm", and for a brand-new account a successful signup scan is
+        good reason NOT to alarm, while the freeze and recovery ask "should I
+        build her a letter", where that same scan is no reason to skip.
+        """
         try:
             qmarks = ','.join('?' for _ in statuses)
+            sql = (f"SELECT 1 FROM digest_jobs WHERE user_id = ? "
+                   f"AND status IN ({qmarks}) AND created_at >= ?")
+            params = [user_id, *statuses, since_utc_iso]
+            skip = tuple(exclude_triggers or ())
+            if skip:
+                sql += (" AND (trigger_source IS NULL OR trigger_source "
+                        f"NOT IN ({','.join('?' for _ in skip)}))")
+                params.extend(skip)
             with self._connection() as conn:
-                row = conn.execute(
-                    f"SELECT 1 FROM digest_jobs WHERE user_id = ? "
-                    f"AND status IN ({qmarks}) AND created_at >= ? LIMIT 1",
-                    (user_id, *statuses, since_utc_iso)).fetchone()
+                row = conn.execute(sql + " LIMIT 1", params).fetchone()
             return row is not None
         except Exception as e:                       # noqa: BLE001 — fail-soft
             print(f"[DB] has_digest_job_since failed: {e}")
