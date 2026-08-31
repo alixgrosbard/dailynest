@@ -17,6 +17,7 @@ import re
 import shutil
 import sys
 import tempfile
+from datetime import datetime
 
 import pytest
 
@@ -32,8 +33,19 @@ def sender():
     try:
         db = Database(db_path=os.path.join(d, 't.db'))
         uid = db.create_user('ypearse@gmail.com', 'g-y', 'ypearse')
-        yield DigestSender(gmail_client=None, base_url='https://dailynest.io',
-                           database=db, user_id=uid)
+        sender = DigestSender(gmail_client=None, base_url='https://dailynest.io',
+                              database=db, user_id=uid)
+        # Pin a Monday so "the dean's call on Wednesday" is this week's
+        # Wednesday — inside the letter, not a far-horizon drop. BODY_TRUTH
+        # quotes only what the HTML rendered, so a December date made the
+        # preview fall through to the empty-inbox line.
+        try:
+            from zoneinfo import ZoneInfo
+            sender._v2_local_now_cache = datetime(
+                2026, 8, 10, 7, 0, tzinfo=ZoneInfo('America/New_York'))
+        except Exception:
+            sender._v2_local_now_cache = datetime(2026, 8, 10, 7, 0)
+        yield sender
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -50,7 +62,7 @@ SHIPPED = "Hey ypearse, the big news is the dean's call on Wednesday."
 
 PARSED = {
     'summary': SHIPPED,
-    'events': [{'title': "Dean's call", 'date': '2026-12-30',
+    'events': [{'title': "Dean's call", 'date': '2026-08-12',
                 'child': 'Mia', 'source_email_id': 'g1'}],
     'action_items': [], 'schedule_changes': [], 'items_to_bring': [],
     'coming_up': [], 'class_life': [],
@@ -59,10 +71,14 @@ PARSED = {
 
 def test_preheader_never_ships_the_localpart_greeting(sender):
     html = sender._generate_html_v2(dict(PARSED), email_count=3)
-    assert 'Hey ypearse' not in _preheader(html)
+    pre = _preheader(html)
+    assert 'Hey ypearse' not in pre
     assert 'Hey ypearse' not in html
-    # The rest of the sentence survives -- we strip the greeting, not the news.
-    assert "the big news" in _preheader(html)
+    # BODY_TRUTH quotes the paragraph the HTML actually rendered (the
+    # next-up line naming the dean's call), not the raw summary. The
+    # greeting is gone; the news is still what the letter is about.
+    assert 'ypearse' not in pre.lower()
+    assert 'dean' in pre.lower()
 
 
 def test_text_part_never_ships_the_localpart_greeting(sender):

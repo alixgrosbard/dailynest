@@ -119,6 +119,25 @@ def _unescape_entities(value) -> str:
     return html.unescape(html.unescape(s))
 
 
+def _surface_text(markup) -> str:
+    """The reader-visible TEXT of a rendered HTML fragment: tags dropped,
+    entities decoded once, whitespace collapsed. The one comparator for
+    "what does this block actually say", so a secondary surface (inbox
+    preview, plain-text twin) can be built from the block the HTML shipped
+    instead of from the pre-render string it was built out of.
+
+    None / '' in gives '' out, so a caller can distinguish "nothing rendered"
+    (empty) from "we never looked" (its own None) without a second flag.
+    Pure; fail-open to ''."""
+    try:
+        if not markup:
+            return ''
+        return _unescape_entities(
+            ' '.join(re.sub(r'<[^>]+>', ' ', str(markup)).split())).strip()
+    except Exception:  # noqa: BLE001
+        return ''
+
+
 def _near_identical_text(a, b, min_len: int = 20) -> bool:
     """Defect 6 (2026-06-11): is `a` the same line as `b` for render-dedup
     purposes? Normalized equality, or containment when the contained text is
@@ -2619,7 +2638,19 @@ def _quiet_start_requires_backfill_enabled() -> bool:
 
 
 def _rerender_count_restore_enabled() -> bool:
-    """RERENDER_COUNT_RESTORE_ENABLED — default OFF. Restores BOTH body-true
+    """RERENDER_COUNT_RESTORE_ENABLED — **KILL SWITCH: unset = ON.** Set to
+    `0/false/no/off` to go back to the stale inner-render ledgers.
+
+    THE DEFAULT FLIPPED 2026-08-31. This docstring already said, below, that
+    the flag-OFF path ships a wrong value and that "there is no scenario in
+    which the stale inner-render survivor state is preferable" — and it sat
+    default-OFF anyway while three letters shipped disagreeing counts on
+    2026-08-30. It is also load-bearing for the two body-truth switches: on a
+    keep-the-original branch the survivor scan collapses, the truth snapshot
+    resolves to None, and the plain-text part falls back to dumping the raw
+    lists — the exact behaviour those switches exist to end.
+
+    Restores BOTH body-true
     survivor ledgers — _v2_rendered_op_rows (the row HTML strings) and
     _v2_rendered_op_items (the parallel (kind, item) list) — after a DISCARDED
     tier-4 / tier-5 re-render. One flag for both on purpose: they are a single
@@ -2686,7 +2717,7 @@ def _rerender_count_restore_enabled() -> bool:
     this helper, and make both save/restores unconditional at both sites.
     """
     return (os.environ.get('RERENDER_COUNT_RESTORE_ENABLED', '')
-            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+            or '').strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def _digest_is_empty(parsed_data) -> bool:
@@ -2727,13 +2758,30 @@ def _hide_authority_enabled() -> bool:
 
 
 def _truth_list_text_enabled() -> bool:
-    """TRUTH_LIST_TEXT_ENABLED (default OFF). Rec 2 of the 2026-08-14 incident
-    review: a digest shipped with subject "All clear today. Next up: Your
-    U-Haul Quote Saturday" while the PLAIN-TEXT part said "Today's digest
-    includes: 1 upcoming event(s). EVENT: First day of science" and the HTML
-    showed neither — subject, preheader, plain text and HTML each derived
-    from DIFFERENT data. The founder's rule: subject, opening sentence, item
-    count and body must all come from the exact same FINAL rendered list.
+    """TRUTH_LIST_TEXT_ENABLED — the plain-text part lists ONLY what the HTML
+    body actually rendered. **KILL SWITCH: unset = ON.** Set to
+    `0/false/no/off` to go back to the raw-list text loops.
+
+    Rec 2 of the 2026-08-14 incident review: a digest shipped with subject
+    "All clear today. Next up: Your U-Haul Quote Saturday" while the
+    PLAIN-TEXT part said "Today's digest includes: 1 upcoming event(s). EVENT:
+    First day of science" and the HTML showed neither — subject, preheader,
+    plain text and HTML each derived from DIFFERENT data. The founder's rule:
+    subject, opening sentence, item count and body must all come from the
+    exact same FINAL rendered list.
+
+    THE DEFAULT FLIPPED 2026-08-31 BECAUSE THE OPT-IN DEFAULT IS WHAT LET IT
+    RECUR. Three letters graded off the Resend HTML that shipped 2026-08-30:
+    Allison Grant's subject said "1 thing", her plain text listed 2 (the
+    missing one a speech-therapy billing review) and her footer said "found 2
+    things" over an HTML body with one row; Heather Carraway's single email
+    reported four different totals (subject 10, footer 14, plain text 19, HTML
+    11); Felicia's first-ever briefing previewed a dated FFA meeting the HTML
+    never contained. The mechanism was built and tested a fortnight earlier
+    and sat dark, so the incident it was written for happened again. There is
+    no scenario in which the plain-text part naming an item the reader cannot
+    see is preferable, which is the bar this file sets for a kill switch
+    rather than an opt-in.
 
     When ON, two consumers read the truth snapshot (self._v2_truth_items, the
     deduped (kind, item) pairs whose recorded row HTML actually survives into
@@ -2750,14 +2798,60 @@ def _truth_list_text_enabled() -> bool:
 
     Fail-open everywhere: whenever the snapshot is None (trackers unavailable,
     inconsistent, or belonging to a discarded compact/hard-fit inner render),
-    every consumer behaves byte-identically to today. Read at call time so a
-    Render env-var flip takes effect on the next send, no redeploy.
+    every consumer behaves byte-identically to the legacy path. Read at call
+    time so a Render env-var flip takes effect on the next send, no redeploy.
 
-    SUNSET: retire once ON two clean weeks with no text-vs-HTML mismatch
-    reports — then the truth path becomes the only path and the legacy
-    raw-list text loops (and this flag) are deleted together."""
-    v = (os.environ.get('TRUTH_LIST_TEXT_ENABLED') or '').strip().lower()
-    return v in ('1', 'true', 'yes', 'on')
+    SUNSET: retire once it has run two clean weeks with no text-vs-HTML
+    mismatch reports — then the truth path becomes the only path and the
+    legacy raw-list text loops (and this flag) are deleted together."""
+    return (os.environ.get('TRUTH_LIST_TEXT_ENABLED', '') or '') \
+        .strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def _body_truth_surfaces_enabled() -> bool:
+    """BODY_TRUTH_SURFACES — the OPENING SENTENCE half of the same rule the
+    truth list covers for item lines. **KILL SWITCH: unset = ON.** Set to
+    `0/false/no/off` to go back to reading the raw AI summary.
+
+    The item lists were only half the 2026-08-30 incident. The other half is
+    that `parsed_data['summary']` — the writer's opening paragraph, composed
+    BEFORE the render — is read by three surfaces independently, and only one
+    of them is subject to the HTML's own narrative guards:
+
+      * the HTML narrative paragraph, which `_v2_narrative_html` may DROP
+        outright (first-briefing lookback branch, self-contradiction veto,
+        static-body mode, recap takeover) or replace with deterministic copy;
+      * the inbox-preview preheader, which falls back to the raw summary;
+      * the plain-text intro, which uses the raw summary unconditionally.
+
+    So on Felicia's first-ever briefing the HTML rendered NO narrative, while
+    the preheader advertised "Adaleigh's Cocke County Middle FFA meeting is on
+    the calendar for Tuesday, September 8 at 3:30 PM in the Innovation" and
+    the plain text carried the whole paragraph. Gmail showed her a meeting in
+    the preview line and then a letter with three to-dos and no events at all.
+    Allison Grant's entire opening paragraph was likewise in the plain text
+    and absent from the HTML.
+
+    When ON there is one narrative, and it is the one the HTML rendered:
+      1. the preheader quotes the RENDERED narrative text; when the HTML
+         rendered no narrative it leads with the first row the reader will
+         actually see, and only then falls back to the greeting. It never
+         reaches past the render into the raw summary.
+      2. `_generate_text`'s intro is the rendered narrative text, applied
+         LAST so it outranks every legacy intro branch. No narrative in the
+         HTML means no paragraph in the plain text either.
+
+    Both consumers fail open: the snapshot is None whenever this render did
+    not compose a narrative (v1 fallback, week-ahead mail, a subject built
+    with no prior HTML render), and None is byte-identical to the legacy
+    behaviour. Read at call time.
+
+    SUNSET: pure correctness repair, and a repeat one — retire (make both
+    reads unconditional, delete this flag and the raw-summary branches) once
+    it has run two clean weeks with no report of a preview line naming
+    something the letter does not contain."""
+    return (os.environ.get('BODY_TRUTH_SURFACES', '') or '') \
+        .strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 ASSEMBLY_CONTRACT_ALLOWLIST = frozenset({'alixgrosbard@gmail.com'})
@@ -4488,6 +4582,33 @@ class DigestSender:
         except Exception:
             pass
 
+        # SURFACE PARITY LOG. One line per send naming the four numbers that
+        # must agree, plus whether each body-truth snapshot was available.
+        # Both fixes fail OPEN by design, so "the snapshot was None" is the
+        # one state in which the parts can still diverge — and until this line
+        # existed there was no way to know how often prod takes that path.
+        # Output-neutral; never raises into a send.
+        try:
+            # Count what _generate_text actually emitted as items, not every
+            # 2-space line. COMING UP rows, discovered-kid names, and
+            # one-brain meta/description lines are also indented two spaces
+            # and are not items — counting those trained us to ignore a
+            # mismatch that was never real.
+            _sp_items = getattr(self, '_v2_text_item_count', None)
+            _sp_found = re.search(r'DailyNest found (\d+) thing',
+                                  base_text or '')
+            _sp_nar = getattr(self, '_v2_rendered_narrative_text', None)
+            print(f"[surface-parity] user={self.user_id} "
+                  f"html_rows={getattr(self, '_v2_rendered_op_row_count', 0)} "
+                  f"text_items={'n/a' if _sp_items is None else _sp_items} "
+                  f"footer={_sp_found.group(1) if _sp_found else 'n/a'} "
+                  f"truth_snapshot="
+                  f"{'none' if getattr(self, '_v2_truth_items', None) is None else 'ok'} "
+                  f"narrative_snapshot="
+                  f"{'none' if _sp_nar is None else ('empty' if not _sp_nar else 'ok')}")
+        except Exception as _sp_e:
+            print(f"[surface-parity] log skipped (non-fatal): {_sp_e}")
+
         # Advisory coherence review (founder-gated, fail-open, no-op otherwise).
         # Logs '[coherence] WARN ...' and appends a founder-only HTML COMMENT
         # (invisible to readers; visible in 'view source' / via
@@ -5381,6 +5502,17 @@ class DigestSender:
             child_map[name] = CHILD_COLORS[idx]
         return child_map[name]
 
+    def _discard_v2_surface_ledgers(self) -> None:
+        """The v2 HTML was thrown away. Snapshots that describe that
+        discarded render must not leak into the letter that actually
+        ships (v1 fallback). None / False is the legacy path every
+        consumer already honours."""
+        self._v2_narrative_html_str = None
+        self._v2_rendered_narrative_text = None
+        self._v2_truth_items = None
+        self._v2_rendered_count_available = False
+        self._v2_rendered_op_row_count = 0
+
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         if getattr(self, '_use_v2_layout', False):
             try:
@@ -5393,6 +5525,15 @@ class DigestSender:
                 import traceback
                 print(f"[digest v2] HTML render error, falling back to v1: {e}")
                 traceback.print_exc()
+                # The v2 render is discarded; its ledgers must not describe
+                # the v1 letter. Before this reset, BODY_TRUTH_SURFACES copied
+                # the thrown-away opening paragraph into the plain-text part
+                # while v1 HTML opened with the raw summary — a new
+                # divergence of the class this ship exists to close.
+                try:
+                    self._discard_v2_surface_ledgers()
+                except Exception:
+                    pass
         _now_v1 = self._v2_now_local()  # user-tz anchor (defect 1)
         day = _now_v1.day
         if 4 <= day <= 20 or 24 <= day <= 30:
@@ -6069,6 +6210,7 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        _item_n = 0
         for heading, rows in self._one_brain_chronological_sections(
                 parsed_data):
             label = heading.upper()
@@ -6076,6 +6218,7 @@ class DigestSender:
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
             for kind, item in rows:
+                _item_n += 1
                 title = str(item.get(
                     'title' if kind == 'event' else 'task') or '').strip()
                 lines.append(title)
@@ -6103,6 +6246,7 @@ class DigestSender:
             'Digest Settings: ' + self.base_url + '/settings',
             'Unsubscribe: ' + self.base_url + '/unsubscribe',
         ])
+        self._v2_text_item_count = _item_n
         return '\n'.join(lines)
 
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
@@ -6209,6 +6353,26 @@ class DigestSender:
             except Exception as _ti_e:
                 print(f"[truth-list] intro rebuild skipped "
                       f"(non-fatal): {_ti_e}")
+        # BODY-TRUTH INTRO (BODY_TRUTH_SURFACES). Applied LAST, after every
+        # legacy intro branch above, because it is not one more opinion about
+        # what the opening sentence should say — it is a copy of what the HTML
+        # actually said. The HTML narrative already passed the render's own
+        # guards (self-contradiction veto, quiet-lede veto, grounding, static
+        # body), so re-deciding it here is what let the two parts diverge:
+        # Allison Grant's whole opening paragraph shipped in the plain text and
+        # nowhere in the HTML, 2026-08-30.
+        #
+        # An EMPTY snapshot means the HTML rendered no paragraph, so the plain
+        # text gets none either. None means this send composed no narrative at
+        # all (v1 fallback, week-ahead mail) and the legacy intro stands.
+        _intro_is_body_truth = False
+        try:
+            _nar_truth = getattr(self, '_v2_rendered_narrative_text', None)
+            if _body_truth_surfaces_enabled() and isinstance(_nar_truth, str):
+                _text_intro = _soften_dashes(_strip_salutation(_nar_truth))
+                _intro_is_body_truth = True
+        except Exception as _bt_e:
+            print(f"[body-truth] text-part intro skipped (non-fatal): {_bt_e}")
         lines = [
             "DAILYNEST",
             today,
@@ -6223,10 +6387,15 @@ class DigestSender:
                 lines.extend([_fb_line, ""])
         except Exception as _fb_e:
             print(f"[first-briefing] text banner skipped (non-fatal): {_fb_e}")
-        lines.extend([
-            _text_intro,
-            "",
-        ])
+        # An intro of '' is a real state on the body-truth path (the HTML
+        # rendered no opening paragraph), so don't emit the blank line its slot
+        # used to occupy. Scoped to that path so the legacy path — where '' can
+        # also arrive via the quiet-lede veto — stays byte-identical.
+        if _text_intro or not _intro_is_body_truth:
+            lines.extend([
+                _text_intro,
+                "",
+            ])
         try:
             for _line in (self._school_calendar_assurance_lines(
                     stamp_if_live=False) or []):
@@ -6420,6 +6589,7 @@ class DigestSender:
                 _text_out = _redact_sensitive_ids(_text_out)
         except Exception as _sid_e:
             print(f"[text id-redaction] skipped (non-fatal): {_sid_e}")
+        self._v2_text_item_count = total_items
         return _text_out
 
     # ------------------------------------------------------------------ #
@@ -8624,11 +8794,48 @@ class DigestSender:
                         link += (f' &nbsp;<a href="{dismiss_url}" style="color:{_c_link};'
                                  'font-size:11px;text-decoration:underline;'
                                  'letter-spacing:0.3px;">Dismiss</a>')
-                rows.append(
+                _row_html = (
                     '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                     f'Helvetica,Arial,sans-serif;font-size:14px;color:{_c_title};'
                     'line-height:1.5;padding:7px 0;border-bottom:1px solid #E4DCD0;">'
                     f'{_esc(title)}{kid_tag}{link}</div>')
+                rows.append(_row_html)
+                # ONE SOURCE OF TRUTH (2026-08-31). This block renders a row the
+                # parent can see, and until now it recorded NOTHING in the
+                # survivor ledgers every count and every secondary surface
+                # reads. Heather Carraway's letter, 2026-08-30: eleven visible
+                # items, ten recorded, so the subject said "+ 9 more" (ten)
+                # about a letter showing eleven. The count-accuracy contract
+                # was not failing; a producer was rendering outside it. Append
+                # to the two survivor ledgers AND the assembly contract's
+                # emitted-row set, so they stay parallel.
+                #
+                # No manifest marker here on purpose: that would change rendered
+                # bytes for the consented accounts, and the survivor scan strips
+                # markers before comparing anyway.
+                #
+                # These rows carry no date, which is the whole reason they are in
+                # this section, so they cannot become a subject lead
+                # (subject_voice._rel_of returns None for an empty date and the
+                # candidate is dropped) and cannot enter the today-survivor
+                # screens. They only make the COUNTS honest and put the row in
+                # the plain-text part.
+                try:
+                    _u_rows = getattr(self, '_v2_rendered_op_rows', None)
+                    _u_items = getattr(self, '_v2_rendered_op_items', None)
+                    if _u_rows is not None and _u_items is not None:
+                        _u_rows.append(_row_html)
+                        _u_items.append(('event', e))
+                    # Third ledger: the four-set contract's emitted-row
+                    # set. Same producer, same row; leaving it out made
+                    # that contract disagree with the count by exactly
+                    # these undated items.
+                    _led = getattr(self, '_assembly_ledger', None)
+                    if _led is not None:
+                        _led['final_keyed'].append(
+                            (_assembly_item_key('event', e), _row_html))
+                except Exception:
+                    pass
             intro = (
                 '<div style="font-family:Nunito,-apple-system,BlinkMacSystemFont,'
                 f'Helvetica,Arial,sans-serif;font-size:13px;color:{_c_intro};'
@@ -10056,6 +10263,34 @@ class DigestSender:
         except Exception:
             pass
         return out
+
+    def _body_truth_lead_row_text(self) -> str:
+        """BODY_TRUTH_SURFACES: the text of the FIRST operational row this
+        render emitted — the topmost thing the reader sees. Used as the
+        preheader when the HTML rendered no opening paragraph, so the inbox
+        preview still says something useful and everything it says is in the
+        letter.
+
+        Rows are appended in emit order, so index 0 is the top of the body.
+        Skip a row the second reader marked uncertain — `_subject_demoted`'s
+        contract is that it stays in the body but never leads the subject
+        *or* the preview, and every other picker already honours that.
+        The byte-budget ladder can remove rows after this point, but it only
+        ever trims FAR-FUTURE rows out of Looking Ahead, never the lead — and
+        anything it did remove would still be an item from this same letter,
+        not a pre-render leftover. Fail-open to ''."""
+        try:
+            for kind, it in (getattr(self, '_v2_rendered_op_items', None)
+                             or []):
+                if not isinstance(it, dict) or _subject_demoted(it):
+                    continue
+                for key in ('title', 'task', 'item', 'change'):
+                    val = (it.get(key) or '').strip()
+                    if val:
+                        return _soften_dashes(_unescape_entities(val))
+        except Exception:
+            pass
+        return ''
 
     def _v2_rendered_today_actions(self, today_str: str) -> list:
         """HIDE_AUTHORITY_ENABLED helper: the ACTION dicts whose deadline is
@@ -19753,6 +19988,11 @@ class DigestSender:
         '_v2_last_buckets', '_render_horizon_days',
         '_v2_deferred_camp_event_count', '_v2_last_la_row_sink',
         '_v2_final_trim_dates',
+        # The opening paragraph is part of "what this render shipped" too.
+        # The finalize-time presence check would already resolve a stale
+        # inner-render paragraph to '' rather than to the wrong text, but
+        # restoring it keeps the ledgers describing one render.
+        '_v2_narrative_html_str', '_v2_rendered_narrative_text',
     )
 
     def _v2_oneshot_whale_cut_to_30(self, html_out, parsed_data, email_count):
@@ -24589,6 +24829,11 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
         self._v2_truth_items = None
+        # This letter has no opening paragraph by design; its text twin does
+        # not print one either. Reset so a prior render's paragraph cannot
+        # leak into either surface.
+        self._v2_narrative_html_str = None
+        self._v2_rendered_narrative_text = None
         self._manifest_rows = []
         try:
             import uuid as _manifest_uuid
@@ -24623,14 +24868,23 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
-        summary = _strip_salutation(
-            str(parsed_data.get('summary') or '').strip())
         try:
             today = self._v2_now_local()
         except Exception:
             today = datetime.now()
         date_label = today.strftime('%A · %B %-d').upper()
-        preheader = summary[:120] or 'Your DailyNest briefing'
+        # BODY_TRUTH_SURFACES: this letter has no opening paragraph — it is
+        # pure chronology — so the preview line leads with the first row it
+        # actually contains. It used to lead with parsed_data['summary'], a
+        # paragraph that appears nowhere in this render, which is the same
+        # defect the daily preheader had.
+        preheader = 'Your DailyNest briefing'
+        if _body_truth_surfaces_enabled():
+            preheader = self._body_truth_lead_row_text()[:120] or preheader
+        else:
+            preheader = _strip_salutation(
+                str(parsed_data.get('summary') or '').strip())[:120] \
+                or preheader
         self._v2_rendered_op_row_count = len(
             self._v2_rendered_op_rows)
         self._v2_rendered_count_available = True
@@ -24786,6 +25040,14 @@ class DigestSender:
         # consistent. None = unavailable = every consumer falls back to
         # legacy behavior.
         self._v2_truth_items = None
+        # NARRATIVE SNAPSHOT (BODY_TRUTH_SURFACES). The exact narrative HTML
+        # this render composed, and its plain text. Reset to None every render
+        # so a prior render's paragraph never leaks into this render's text
+        # part or preheader; set at the compose site below and re-checked
+        # against the FINAL html at the finalize point. None = this render
+        # composed no narrative at all = both consumers fall back to legacy.
+        self._v2_narrative_html_str = None
+        self._v2_rendered_narrative_text = None
         # SUBJECT_VOICE cache — computed at the preheader step below (survivor
         # set known), consumed by _generate_subject_v2. Reset each render so a
         # compact/hard-fit re-render recomputes and stale values never leak.
@@ -26221,6 +26483,22 @@ class DigestSender:
                     f'ahead, {_esc(_first)}.</em></h1>'
                 )
 
+        # NARRATIVE SNAPSHOT (BODY_TRUTH_SURFACES). One record, after BOTH
+        # branches above have settled, of the opening paragraph this render
+        # composed. The recap branch blanks narrative_html deliberately (the
+        # teacher's-voice recap IS the warmth), so a recap send records '' —
+        # which is the honest answer for the preheader and the plain-text
+        # intro, since neither the recap block nor the HTML anywhere carries
+        # parsed_data['summary'] on that path.
+        #
+        # The empty string and None mean different things and both matter:
+        # '' is "this render rendered no narrative, so no other surface may
+        # quote one", while None is "no narrative was composed here at all"
+        # (v1 fallback / week-ahead mail / a subject built with no prior
+        # render) and leaves every consumer on its legacy path.
+        self._v2_narrative_html_str = narrative_html or ''
+        self._v2_rendered_narrative_text = _surface_text(narrative_html)
+
         # FOUR-SET CONTRACT: capture the HERO headline surface. The hero string
         # is composed inline here (an f-string, unlike narrative/preheader which
         # have their own helper), so this is the one place to stash it. We record
@@ -26429,6 +26707,31 @@ class DigestSender:
         elif _ph_today_events:
             preheader = preheader_clean(
                 (_ph_today_events[0].get('title') or ''), 120)
+        elif (_body_truth_surfaces_enabled()
+                and isinstance(narrative_html, str)):
+            # BODY-TRUTH PREHEADER. The three branches above are already
+            # body-true (a schedule change always renders; the today lists are
+            # survivor-filtered). This one used to be the hole: it reached PAST
+            # the render into parsed_data['summary'], the pre-render writer
+            # paragraph, and so previewed a paragraph the HTML had dropped.
+            # Felicia's first-ever briefing, 2026-08-30: Gmail showed
+            # "Adaleigh's Cocke County Middle FFA meeting ... Tuesday,
+            # September 8 at 3:30 PM" over a letter with three to-dos and no
+            # events section at all.
+            #
+            # Now it quotes the paragraph THIS render composed, and when that
+            # paragraph is empty it leads with the first row the reader will
+            # actually see — strictly better than the greeting, and true by
+            # construction. `narrative_html` is this function's own local, so
+            # there is no snapshot to go stale; the isinstance check only skips
+            # the branch on a path where no narrative was composed at all.
+            _ph_nar = _strip_salutation(_surface_text(narrative_html))
+            preheader = preheader_clean(_ph_nar, 120) if _ph_nar else ''
+            if not preheader:
+                preheader = preheader_clean(
+                    self._body_truth_lead_row_text(), 120)
+            if not preheader:
+                preheader = self._v2_greeting()
         elif parsed_data.get('summary'):
             # The AI summary is written with a salutation the HTML narrative
             # already strips. The preheader is the Gmail preview line, so an
@@ -26888,6 +27191,31 @@ class DigestSender:
         except Exception as _ts_e:
             self._v2_truth_items = None
             print(f"[truth-list] snapshot skipped (non-fatal): {_ts_e}")
+        # NARRATIVE SNAPSHOT, survivor check (BODY_TRUTH_SURFACES). Same
+        # discipline as the row ledger above: the paragraph counts as rendered
+        # only if its exact HTML is still present in the FINAL html_out. This
+        # is what makes the snapshot safe across the compact / hard-fit /
+        # adaptive re-renders — a recursive _generate_html_v2 overwrites the
+        # attribute with the INNER render's paragraph, and on the
+        # keep-the-original branch html_out is the OUTER render's. The two
+        # narratives are the same string in every case measured (the compact
+        # gates change row bytes, not the opening paragraph), so the check
+        # passes; where they ever differ it resolves to '' and the secondary
+        # surfaces lead from a rendered ROW instead. Degrading to less is the
+        # only safe direction here, which is why this is a presence test
+        # rather than a save/restore.
+        try:
+            _nar_html = getattr(self, '_v2_narrative_html_str', None)
+            if _nar_html is None:
+                self._v2_rendered_narrative_text = None
+            elif _nar_html and _nar_html in (html_out or ''):
+                self._v2_rendered_narrative_text = _surface_text(_nar_html)
+            else:
+                self._v2_rendered_narrative_text = ''
+        except Exception as _ns_e:
+            self._v2_rendered_narrative_text = None
+            print(f"[body-truth] narrative snapshot skipped "
+                  f"(non-fatal): {_ns_e}")
         # House-rule dash chokepoint (2026-06-12): no em-dash may reach
         # customer-visible copy from ANY block. Text nodes only — tags,
         # hrefs and signed links are untouched. Runs LAST so the byte-budget
