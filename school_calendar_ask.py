@@ -713,51 +713,52 @@ def ask_sentence(school_name) -> str:
     )
 
 
-def ask_lines(db, user_id, today_iso, children=None, parsed=None,
-              user=None, preview=False) -> list:
-    """Zero or one sentence for the top of a Digest 2.0 letter.
+def ask_lines_with_claim(db, user_id, today_iso, children=None, parsed=None,
+                         user=None, preview=False):
+    """(lines, claim_key, verdict) for the top of a Digest 2.0 letter.
 
-    NEVER stamps. The caller stamps only after the line has actually been
-    rendered into the letter (`spend_line_claim`), because stamping while
-    the line is suppressed spends the one chance forever.
+    NEVER stamps. The caller stamps only after the sentence has actually
+    been rendered into the letter, by handing the claim key back to
+    `spend_claim`. Stamping while the line is suppressed spends the
+    family's one chance forever, which is the failure CLAUDE.md warns
+    about and the reason these two steps are separate.
 
     preview=True renders the sentence for the admin preview even with the
     flag off, and still never stamps.
     """
+    empty = ([], '', {})
     if db is None or not user_id:
-        return []
+        return empty
     try:
         if user is None:
             user = db.get_user(user_id)
     except Exception as e:                          # noqa: BLE001
         print('[school-ask] user read failed (skip): %s' % e)
-        return []
+        return empty
     # A preview may show the sentence past the FLAG, but never past a real
     # reason to stay quiet (already asked, paused, already have the dates).
     verdict = assess(db, user, today_iso, children=children, parsed=parsed,
                      surface='letter', ignore_flag=bool(preview))
     if not verdict.get('ask') or not verdict.get('school'):
-        return []
-    return [ask_sentence(verdict['school'])]
+        return ([], '', verdict)
+    return ([ask_sentence(verdict['school'])],
+            verdict.get('claim_key') or '', verdict)
 
 
-def spend_line_claim(db, user_id, today_iso, children=None, parsed=None,
-                     user=None) -> bool:
-    """Mark the letter line as spent. Call this ONLY once the sentence is
-    in the rendered letter on a live send."""
-    try:
-        if user is None:
-            user = db.get_user(user_id)
-        verdict = assess(db, user, today_iso, children=children,
-                         parsed=parsed, surface='letter', ignore_claim=True)
-        key = verdict.get('claim_key')
-        if not key:
-            return False
-        email = (user or {}).get('email') or ''
-        return claim_ask(db, key, email)
-    except Exception as e:                          # noqa: BLE001
-        print('[school-ask] line claim skipped: %s' % e)
+def ask_lines(db, user_id, today_iso, children=None, parsed=None,
+              user=None, preview=False) -> list:
+    """Just the sentences. See `ask_lines_with_claim`."""
+    return ask_lines_with_claim(
+        db, user_id, today_iso, children=children, parsed=parsed,
+        user=user, preview=preview)[0]
+
+
+def spend_claim(db, claim_key, email='') -> bool:
+    """Mark an ask as spent. Call this ONLY once the sentence is in the
+    rendered letter (or the email really went out)."""
+    if not claim_key:
         return False
+    return claim_ask(db, claim_key, email)
 
 
 def build_ask_email(first_name, school_name, kid_names=None):

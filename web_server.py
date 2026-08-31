@@ -38151,6 +38151,125 @@ def admin_send_grade_ask():
     }
 
 
+@app.route('/admin/school-calendar-ask')
+def admin_school_calendar_ask():
+    """Look at (and, on request, send) the one-time ask for a school
+    calendar we cannot get any other way.
+
+    DRY-RUN BY DEFAULT. Without &execute=1 it reports the verdict for one
+    family, the subject and body of the email, and the sentence the 2.0
+    letter would carry. It renders both surfaces even while the flags are
+    off, so Alix can read them without flipping anything, and it never
+    stamps a one-shot claim on the dry path.
+
+    With &execute=1 it sends that ONE email to that ONE address, and only
+    if the flag is on and the family really is missing their school dates.
+    The claim is spent BEFORE the send, so a double-fired execute cannot
+    ask a parent twice; a failed send hands the claim back.
+
+    Usage:
+      /admin/school-calendar-ask?key=$ADMIN_KEY&email=parent@x.com
+      ...&execute=1                    send the one email
+      ...&today=2026-09-02             pretend it is another day
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+    email = (request.args.get('email') or '').strip()
+    if not email:
+        return {'error': 'missing required param: email'}, 400
+
+    import school_calendar_ask as _ask
+    db = Database()
+    user = db.get_user_by_email(email)
+    if not user:
+        return {'error': f'User {email} not found'}, 404
+    today_iso = ((request.args.get('today') or '').strip()
+                 or datetime.now().strftime('%Y-%m-%d'))
+    children = db.get_user_children(user['id']) or []
+    kid_names = [(c.get('name') or '').strip() for c in children
+                 if (c.get('name') or '').strip()]
+
+    # Two verdicts: what would really happen right now, and what would
+    # happen if the flag were on. The second is the preview; it is what
+    # makes this readable while both flags are off.
+    real = _ask.assess(db, user, today_iso, children=children,
+                       surface='email')
+    preview = _ask.assess(db, user, today_iso, children=children,
+                          surface='email', ignore_flag=True)
+    line_preview = _ask.assess(db, user, today_iso, children=children,
+                               surface='letter', ignore_flag=True)
+
+    out = {
+        'to': email,
+        'today': today_iso,
+        'flags': {
+            'SCHOOL_CALENDAR_ASK_EMAIL': _ask.ask_email_enabled(),
+            'SCHOOL_CALENDAR_ASK_LINE': _ask.ask_line_enabled(),
+        },
+        'email_ask': {'would_send': real.get('ask'),
+                      'skip': real.get('skip'),
+                      'if_flag_were_on': preview.get('ask'),
+                      'if_flag_were_on_skip': preview.get('skip')},
+        'letter_line': {'would_show': line_preview.get('ask'),
+                        'skip': line_preview.get('skip'),
+                        'sentence': (
+                            _ask.ask_sentence(line_preview['school'])
+                            if line_preview.get('ask') else '')},
+        'school': preview.get('school') or line_preview.get('school'),
+        'school_from': (preview.get('school_source')
+                        or line_preview.get('school_source')),
+        'kids': kid_names,
+    }
+
+    school = out['school']
+    subject = html_body = text_body = ''
+    if school:
+        first = ((user.get('display_name') or '').strip().split()[0]
+                 if (user.get('display_name') or '').strip()
+                 else email.split('@')[0])
+        subject, html_body, text_body = _ask.build_ask_email(
+            first, school, kid_names=kid_names)
+        out['subject'] = subject
+        out['text_body'] = text_body
+
+    if request.args.get('execute') != '1':
+        out['mode'] = 'dry_run'
+        out['note'] = ('add &execute=1 to send this ONE email. It refuses '
+                       'unless SCHOOL_CALENDAR_ASK_EMAIL is on and the '
+                       'family really is missing their school dates.')
+        return out
+
+    if not real.get('ask'):
+        out['mode'] = 'refused'
+        return out, 409
+    claim_key = real.get('claim_key') or ''
+    if not _ask.spend_claim(db, claim_key, email):
+        out['mode'] = 'refused'
+        out['email_ask']['skip'] = 'we already asked them once'
+        return out, 409
+    try:
+        import hashlib as _hashlib_ask
+        _idem = _hashlib_ask.sha256(
+            (subject + '|' + html_body).encode('utf-8')).hexdigest()[:16]
+        from email_service import send_school_calendar_ask_email
+        send_school_calendar_ask_email(
+            email, subject, html_body, text_body,
+            idempotency_key=f"school-cal-ask/{user['id']}/{_idem}")
+    except Exception as e:
+        released = _ask.release_ask(db, claim_key)
+        out['mode'] = 'error'
+        out['error'] = f'send failed: {type(e).__name__}: {e}'
+        out['claim_released'] = released
+        out['note'] = ('claim released; retry is safe because the stable '
+                       'idempotency key stops Resend delivering a second '
+                       'copy if the first one did go out')
+        return out, 500
+    out['mode'] = 'sent'
+    return out
+
+
 def _admin_client_ip():
     """Best-effort client IP for audit logging. Behind Render's edge
     proxy, the real IP is in X-Forwarded-For (first hop)."""
@@ -44701,6 +44820,32 @@ _KNOWN_FLAGS = (
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
+    #   SCHOOL_CALENDAR_ASK_EMAIL — the one-time email that asks a family
+    #     for their school's calendar when we cannot get it any other way
+    #     (founder 2026-08-31, Danielle/Packer: the calendar email said
+    #     "log in to the website" and carried no dates at all, so this is
+    #     not a PDF-reading bug and no better reader fixes it). Default
+    #     OFF; nothing mails a parent while it is off. Exactly-once per
+    #     family per school via code_test_sends, claimed BEFORE the send
+    #     and handed back on failure. Skips a family who is off, paused,
+    #     unsubscribed, already has an opening-day row, already has a
+    #     stored calendar, already uploaded or forwarded one, or whose
+    #     school we cannot name; every one of those reads fails CLOSED.
+    #     Preview + one-address send: /admin/school-calendar-ask.
+    #     SUNSET: retire (make the ask unconditional, delete the flag)
+    #     once ON two clean back-to-school weeks with calendars actually
+    #     arriving and no family asked twice. If two weeks bring in no
+    #     calendars, delete the surface rather than park the flag.
+    ('SCHOOL_CALENDAR_ASK_EMAIL', 'bool', None),
+    #   SCHOOL_CALENDAR_ASK_LINE — the same ask as one line inside the
+    #     Digest 2.0 letter. Default OFF, byte-identical off, 2.0 only
+    #     (1.0 renderer bytes never move). Once per user per school, same
+    #     shape as the Gap D assurance line, and the once-only marker is
+    #     stamped ONLY after the sentence really rendered on a live send
+    #     — stamping while suppressed would spend the one chance forever.
+    #     Independent of the email flag on purpose: the line is cheap and
+    #     reversible, the email is not. SUNSET: same as the email flag.
+    ('SCHOOL_CALENDAR_ASK_LINE', 'bool', None),
     #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
     #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
     #     Founder-first (oneshot_digest.ADAPTIVE_COMING_UP_ALLOWLIST; env

@@ -6066,6 +6066,16 @@ class DigestSender:
         except Exception as _sc_e:
             print(f"[school-calendar] text-part skipped (non-fatal): {_sc_e}")
         try:
+            # Read-only: the HTML block owns the stamp, so a text part
+            # built before or after it can never spend the one chance.
+            for _line in (self._school_calendar_ask_lines(
+                    parsed_data=parsed_data) or []):
+                if _line:
+                    lines.append(_line)
+                    lines.append("")
+        except Exception as _ask_e:
+            print(f"[school-ask] text-part skipped (non-fatal): {_ask_e}")
+        try:
             import conflict_heads_up as _ch_txt
             if (self._is_oneshot_render()
                     and _ch_txt.enabled_for(self._cached_user_email or '')):
@@ -22272,6 +22282,104 @@ class DigestSender:
         self._cached_school_cal_assurance = list(lines)
         return self._cached_school_cal_assurance
 
+    def _school_calendar_ask_lines(self, parsed_data=None, preview=False):
+        """Zero or one sentence asking for a school calendar we cannot get.
+
+        Read-only and cached. NEVER stamps — the caller stamps only once
+        the sentence is actually in the rendered letter, because stamping
+        while the line is suppressed spends the family's one chance
+        forever. 2.0 only; flag off returns [] so 1.0 bytes never move.
+        """
+        cached = getattr(self, '_cached_school_cal_ask', None)
+        if cached is not None:
+            return cached
+        self._cached_school_cal_ask = []
+        self._school_cal_ask_claim = ''
+        if not self._is_oneshot_render():
+            return self._cached_school_cal_ask
+        if not self.db or not self.user_id:
+            return self._cached_school_cal_ask
+        try:
+            import school_calendar_ask as _ask
+        except Exception:
+            return self._cached_school_cal_ask
+        force = bool(getattr(self, '_force_school_ask_preview', False)
+                     or preview)
+        if not force and not _ask.ask_line_enabled():
+            return self._cached_school_cal_ask
+        try:
+            today_iso = self._v2_now_local().strftime('%Y-%m-%d')
+        except Exception:
+            from datetime import datetime as _dt_ask
+            today_iso = _dt_ask.now().strftime('%Y-%m-%d')
+        try:
+            children = self.db.get_user_children(self.user_id) or []
+        except Exception as e:
+            print('[school-ask] children read skipped (non-fatal): %s' % e)
+            return self._cached_school_cal_ask
+        try:
+            lines, claim_key, _ = _ask.ask_lines_with_claim(
+                self.db, self.user_id, today_iso, children=children,
+                parsed=parsed_data or {}, preview=force)
+            self._cached_school_cal_ask = list(lines or [])
+            self._school_cal_ask_claim = claim_key or ''
+        except Exception as e:
+            print('[school-ask] line skipped (non-fatal): %s' % e)
+            self._cached_school_cal_ask = []
+        return self._cached_school_cal_ask
+
+    def _v2_school_calendar_ask(self, parsed_data: dict) -> str:
+        """One line asking her to send the school calendar, when we can see
+        her school's dates are missing and we have never asked before.
+
+        Stamped here, not in the line builder, so the family's one chance
+        is spent only when the sentence really made it into the letter on
+        a live send. A shadow, a preview and a read-only render never
+        stamp.
+        """
+        lines = self._school_calendar_ask_lines(parsed_data=parsed_data)
+        if not lines:
+            return ''
+        try:
+            import school_calendar_ask as _ask
+        except Exception:
+            return ''
+        forward = _ask.forward_in_address()
+        upload = _ask.upload_url()
+        body = ''.join(
+            f'<p style="font-family:Nunito,sans-serif;font-weight:400;'
+            f'font-size:15px;line-height:1.5;color:#1A1A1F;'
+            f'margin:0 0 {8 if i < len(lines) - 1 else 0}px 0;">'
+            f'{_esc(line)}</p>'
+            for i, line in enumerate(lines)
+        )
+        html = (
+            '<div style="margin:0 0 22px 0;">'
+            '<div style="font-family:Nunito,sans-serif;font-size:11px;'
+            'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+            'text-transform:uppercase;margin:0 0 8px 0;">'
+            'School calendar</div>'
+            f'{body}'
+            '<p style="font-family:Nunito,sans-serif;font-weight:700;'
+            'font-size:14px;line-height:1.5;margin:10px 0 0 0;">'
+            f'<a href="{upload}" style="color:#4A7AE5;'
+            f'text-decoration:none;">Upload it &rarr;</a>'
+            '<span style="font-weight:400;color:#8a8a94;">'
+            f'&nbsp;&nbsp;or forward it to {_esc(forward)}</span>'
+            '</p></div>'
+        )
+        live = (getattr(self, '_oneshot_path', False)
+                and not getattr(self, '_oneshot_read_only', False)
+                and not getattr(self, '_force_school_ask_preview', False))
+        if live:
+            try:
+                _ask.spend_claim(
+                    self.db, getattr(self, '_school_cal_ask_claim', ''),
+                    self._cached_user_email or '')
+            except Exception as e:
+                print('[school-ask] line stamp skipped: %s' % e)
+        return html
+
     def _v2_conflict_callout(self, parsed_data: dict) -> str:
         """One pullquote above Today when Digest 2.0 reported a time overlap.
         Flag off or empty list → ''. Never has buttons (the rows below do)."""
@@ -25415,6 +25523,13 @@ class DigestSender:
                 sections.append(assurance_html)
         except Exception as e:
             print(f"[school-calendar] assurance render skipped (non-fatal): {e}")
+
+        try:
+            ask_html = self._v2_school_calendar_ask(parsed_data)
+            if ask_html:
+                sections.append(ask_html)
+        except Exception as e:
+            print(f"[school-ask] render skipped (non-fatal): {e}")
 
         try:
             conflict_html = self._v2_conflict_callout(parsed_data)
