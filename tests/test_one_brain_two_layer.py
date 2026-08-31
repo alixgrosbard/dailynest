@@ -1758,6 +1758,7 @@ def test_an_empty_graded_first_letter_still_searches_the_spring(
     """A new family's already-graded letter used to skip the rescue.
     The dual trial ships through parsed=, so that path must search."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
     from tests.test_oneshot_cutover import _cutover_db
     db = _cutover_db()
     graded = dict(_EMPTY)
@@ -1778,6 +1779,7 @@ def test_a_graded_first_letter_that_already_looked_is_not_searched_again(
         monkeypatch):
     """May-1 dual trial already searched. Do not spend a second fetch."""
     monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    monkeypatch.delenv('ONESHOT_ONE_BRAIN_TWO_LAYER_ACCOUNTS', raising=False)
     from tests.test_oneshot_cutover import _cutover_db
     db = _cutover_db()
     graded = dict(_EMPTY)
