@@ -4433,6 +4433,29 @@ class DigestSender:
         base_text = self._generate_text(parsed_data, email_count)
         base_subject = self._generate_subject(parsed_data)
 
+        # SURFACE PARITY LOG. One line per send naming the four numbers that
+        # must agree, plus whether each body-truth snapshot was available.
+        # Both fixes fail OPEN by design, so "the snapshot was None" is the
+        # one state in which the parts can still diverge — and until this line
+        # existed there was no way to know how often prod takes that path.
+        # Output-neutral; never raises into a send.
+        try:
+            _sp_items = sum(1 for _l in (base_text or '').splitlines()
+                            if _l.startswith('  '))
+            _sp_found = re.search(r'DailyNest found (\d+) thing',
+                                  base_text or '')
+            _sp_nar = getattr(self, '_v2_rendered_narrative_text', None)
+            print(f"[surface-parity] user={self.user_id} "
+                  f"html_rows={getattr(self, '_v2_rendered_op_row_count', 0)} "
+                  f"text_items={_sp_items} "
+                  f"footer={_sp_found.group(1) if _sp_found else 'n/a'} "
+                  f"truth_snapshot="
+                  f"{'none' if getattr(self, '_v2_truth_items', None) is None else 'ok'} "
+                  f"narrative_snapshot="
+                  f"{'none' if _sp_nar is None else ('empty' if not _sp_nar else 'ok')}")
+        except Exception as _sp_e:
+            print(f"[surface-parity] log skipped (non-fatal): {_sp_e}")
+
         # Advisory coherence review (founder-gated, fail-open, no-op otherwise).
         # Logs '[coherence] WARN ...' and appends a founder-only HTML COMMENT
         # (invisible to readers; visible in 'view source' / via
@@ -26363,9 +26386,8 @@ class DigestSender:
             # there is no snapshot to go stale; the isinstance check only skips
             # the branch on a path where no narrative was composed at all.
             _ph_nar = _strip_salutation(_surface_text(narrative_html))
-            if _ph_nar:
-                preheader = preheader_clean(_ph_nar, 120)
-            else:
+            preheader = preheader_clean(_ph_nar, 120) if _ph_nar else ''
+            if not preheader:
                 preheader = preheader_clean(
                     self._body_truth_lead_row_text(), 120)
             if not preheader:
