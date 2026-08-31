@@ -4,8 +4,11 @@
 digests are mostly linking to the wrong emails." The founder saw the same
 thing in her own briefing that morning.
 
-**Status:** fix built behind `SOURCE_LINK_PROOF` (default OFF, OFF is
-byte-identical). Measurement endpoint `/admin/source-links` ships with it.
+**Status:** fix ships ON for everyone. `SOURCE_LINK_PROOF` is a kill
+switch (unset = ON; set `0` to restore the old index-first guessing,
+byte-identical). The founder asked for this on review — "can we fix the
+links for everyone first please" — so proof is the default, not a
+flag-flip away. Measurement endpoint `/admin/source-links` ships with it.
 
 This document is the review packet: the evidence, the four defects, what
 the change does, and what it deliberately does not touch.
@@ -98,10 +101,10 @@ letter conserves that row and `attach_source_from_store` copies the stored
 
 ## 3. The change
 
-One flag, `SOURCE_LINK_PROOF` (bool, default OFF, read at call time,
+One kill switch, `SOURCE_LINK_PROOF` (unset = ON, read at call time,
 registered on `/admin/flags`).
 
-**ON:**
+**ON (the default):**
 
 1. `attach_source_from_emails` resolves every row the way the checker
    already did: index **hint** plus subject **proof** (`_source_email_for`),
@@ -116,15 +119,20 @@ registered on `/admin/flags`).
 4. `attach_source_from_store` requires an exact title match, or a fuzzy title
    with **two agreeing dates**, before it may move a source.
 
-**OFF:** byte-identical resolution, plus one line per run:
+Every run logs what it did:
 
 ```
-[source-link] shadow rows=33 would_move=4 would_blank=11
+[source-link] rows=33 resolved=22 unresolved=11
 ```
 
-`would_blank` is rows the old path linked and the new path refuses to guess
-at; `would_move` is rows the two paths send to *different* messages. Read
-that line for a few mornings before flipping.
+`unresolved` is buttons that became a Gmail subject search because nothing
+proved which message the row came from. It is the cost of refusing to
+guess and the number to watch — a rise means the resolver got too strict,
+not that links got worse.
+
+**`SOURCE_LINK_PROOF=0`:** byte-identical to the pre-fix resolution, plus
+one line per run — `[source-link] shadow rows=33 would_move=4
+would_blank=11` — naming what the guess would change relative to proof.
 
 ## 4. Measuring it: `/admin/source-links`
 
@@ -159,14 +167,15 @@ metadata-format only, capped at `max_ids` (default 40) distinct messages.
 
 ## 6. Sunset
 
-Retire — make the proof unconditional, delete the flag and the index-only
-branch — once it has been ON two clean weeks with no rise in unresolved
-links on `/admin/source-links`.
+Permanent kill switch while it settles: after two clean weeks on
+`/admin/source-links` with no complaint about degraded (search-fallback)
+buttons, delete the flag and the index-only branch together.
 
 ## 7. Tests
 
-`tests/test_source_link_proof.py` — 13 tests. Reproduces the memory-row
+`tests/test_source_link_proof.py` — 16 tests. Reproduces the memory-row
 theft and the slice-local remap with the flag off, pins that ON refuses an
 unproven index, keeps a provable one, follows the subject when the number is
-wrong, never overwrites an id a slice already proved, and that OFF is
-byte-identical.
+wrong, never overwrites an id a slice already proved, that unset means ON
+for everyone, and that `SOURCE_LINK_PROOF=0` restores the old path
+byte-for-byte.

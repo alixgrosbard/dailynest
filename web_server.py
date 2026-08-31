@@ -44929,8 +44929,10 @@ _KNOWN_FLAGS = (
     #     flag) once ON two clean weeks with no rise in wrong hides on
     #     /admin/oneshot-qa.
     ('CHECK_ROW_EVIDENCE', 'bool', None),
-    #   SOURCE_LINK_PROOF — every "See email" link must be PROVEN, not
-    #     guessed from the model's `source_email_num`. An index is not
+    #   SOURCE_LINK_PROOF — KILL SWITCH, unset = ON for every family
+    #     (founder 2026-08-31: "can we fix the links for everyone first
+    #     please"). Every "See email" link must be PROVEN, not guessed
+    #     from the model's `source_email_num`. An index is not
     #     evidence: a conserved / REMEMBER row came from no email in the
     #     window at all (the writer prompt still demands a number), and
     #     a chunked letter numbers emails 1..n inside its own slice with
@@ -44939,11 +44941,13 @@ _KNOWN_FLAGS = (
     #     substring; anything else keeps no gmail id and the button
     #     degrades to a Gmail subject search instead of opening a
     #     stranger's mail. Also fixes the row TITLE, whose org prefix is
-    #     read off the same mis-stamped sender. OFF = byte-identical
-    #     plus one [source-link] shadow line per run. Audit:
-    #     /admin/source-links. SUNSET: retire (make the proof
-    #     unconditional, delete the flag and the index-only branch) once
-    #     ON two clean weeks with no rise in unresolved links.
+    #     read off the same mis-stamped sender. Every run logs
+    #     [source-link] rows/resolved/unresolved — watch `unresolved`,
+    #     the cost of refusing to guess. Set 0 to restore the old
+    #     index-first guessing (then it logs the shadow line instead).
+    #     Audit: /admin/source-links. SUNSET: permanent kill switch —
+    #     delete the OFF branch once two clean weeks pass with nobody
+    #     wanting the old behaviour back.
     ('SOURCE_LINK_PROOF', 'bool', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own

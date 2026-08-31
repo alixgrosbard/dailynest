@@ -3471,8 +3471,8 @@ def check_row_evidence_enabled():
 
 
 def source_link_proof_enabled():
-    """SOURCE_LINK_PROOF (default OFF). Every "See email" link must be
-    PROVEN, never guessed.
+    """SOURCE_LINK_PROOF (unset = ON, kill switch). Every "See email"
+    link must be PROVEN, never guessed.
 
     THE DEFECT (Lauren, 2026-08-31; the founder saw it in her own letter
     the same morning). `attach_source_from_emails` resolved a row to an
@@ -3496,12 +3496,29 @@ def source_link_proof_enabled():
     When nothing proves out, the link degrades to a Gmail subject search
     instead of opening the wrong message.
 
-    OFF = byte-identical, plus one `[source-link] shadow` line per run
-    saying how many rows WOULD have moved. Read at call time.
-    SUNSET: retire (make the proof unconditional, delete the flag and
-    the index-only branch) once ON two clean weeks with no rise in
-    unresolved links on /admin/source-links."""
-    return _flag_on('SOURCE_LINK_PROOF')
+    ON for every family from the day it ships (founder, 2026-08-31:
+    "can we fix the links for everyone first please"), so a proven link
+    is the default and a wrong one is not something a parent has to wait
+    for a flag flip to stop seeing. Every run logs what it resolved:
+
+        [source-link] rows=33 resolved=22 unresolved=11
+
+    `unresolved` is rows whose button became a Gmail subject search
+    because nothing proved which message they came from. That number is
+    the cost of the fix and the thing to watch — a rise in it means the
+    resolver got too strict, not that links got worse.
+
+    Set `SOURCE_LINK_PROOF=0` to restore the old index-first guessing
+    (byte-identical to the pre-fix path, with a `[source-link] shadow`
+    line naming what the guess would change). Read at call time.
+    SUNSET: permanent kill switch — a link that opens the wrong parent's
+    mail is a correctness floor, not a rollout. Delete the OFF branch
+    once it has run two clean weeks and nobody wants it back."""
+    raw = (os.environ.get('SOURCE_LINK_PROOF') or '')
+    forced = _override_for('SOURCE_LINK_PROOF')
+    if forced is not None and 'SOURCE_LINK_PROOF' in forced:
+        return bool(forced['SOURCE_LINK_PROOF'])
+    return raw.strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def check_quote_verify_enabled():
@@ -7362,7 +7379,12 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
                 would_move += 1
         if guess:
             _stamp(item, guess)
-    if rows and not proof and (would_move or would_blank):
+    if rows and proof:
+        unresolved = sum(1 for item in rows
+                         if _placeholder_gmail_id(item.get('gmail_id')))
+        print(f'[source-link] rows={len(rows)} '
+              f'resolved={len(rows) - unresolved} unresolved={unresolved}')
+    elif rows and (would_move or would_blank):
         print(f'[source-link] shadow rows={len(rows)} '
               f'would_move={would_move} would_blank={would_blank}')
     if proof and clear_email_num:

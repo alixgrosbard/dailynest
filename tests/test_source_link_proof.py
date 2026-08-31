@@ -49,9 +49,19 @@ EMAILS = [
 
 
 @pytest.fixture(autouse=True)
-def _flag_off(monkeypatch):
+def _default_state(monkeypatch):
+    """Unset = ON, the way it ships. The old index-first path is only
+    reachable by explicitly turning the kill switch off."""
     monkeypatch.delenv('SOURCE_LINK_PROOF', raising=False)
     yield
+
+
+def _off():
+    return od.forced_flags({'SOURCE_LINK_PROOF': False})
+
+
+def _on():
+    return od.forced_flags({'SOURCE_LINK_PROOF': True})
 
 
 def _row(**kw):
@@ -63,14 +73,15 @@ def _row(**kw):
 
 # ---------------------------------------------------------------- the defect
 
-def test_off_lets_a_memory_row_steal_email_one():
+def test_the_old_path_lets_a_memory_row_steal_email_one():
     """The reported symptom, reproduced. A conserved row that came from
     no email still carries a number, and the index alone is trusted."""
     parsed = {'events': [_row(title='Return library books',
                               source_subject='Library books are due',
                               source_email_num=1)],
               'action_items': []}
-    od.attach_source_from_emails(parsed, EMAILS)
+    with _off():
+        od.attach_source_from_emails(parsed, EMAILS)
     assert parsed['events'][0]['gmail_id'] == 'aaa111'
     # And the row is renamed too: the org prefix is read off this sender.
     assert parsed['events'][0]['source_sender'] == 'ase@wildwood.org'
@@ -81,7 +92,7 @@ def test_on_refuses_the_unproven_index():
                               source_subject='Library books are due',
                               source_email_num=1)],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_emails(parsed, EMAILS)
     row = parsed['events'][0]
     assert row['gmail_id'] == ''
@@ -94,7 +105,7 @@ def test_on_keeps_a_link_the_row_can_prove():
                                              'begins Monday',
                               source_email_num=1)],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_emails(parsed, EMAILS)
     assert parsed['events'][0]['gmail_id'] == 'aaa111'
 
@@ -107,7 +118,7 @@ def test_on_resolves_by_subject_when_the_number_is_wrong():
                                              "Birthday Party",
                               source_email_num=1)],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_emails(parsed, EMAILS)
     assert parsed['events'][0]['gmail_id'] == 'ccc333'
 
@@ -118,7 +129,7 @@ def test_on_never_overwrites_a_real_id_a_slice_already_proved():
                                              'begins',
                               gmail_id='bbb222', source_email_num=1)],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_emails(parsed, EMAILS)
     assert parsed['events'][0]['gmail_id'] == 'bbb222'
 
@@ -131,7 +142,7 @@ def test_clear_email_num_drops_a_slice_local_index():
                                              'begins Monday',
                               source_email_num=1)],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_emails(parsed, EMAILS, clear_email_num=True)
     assert parsed['events'][0]['source_email_num'] is None
 
@@ -147,7 +158,7 @@ def test_a_cleared_row_cannot_be_remapped_by_a_merged_window():
                                              "Birthday Party",
                               source_email_num=1)],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_emails(parsed, chunk2, clear_email_num=True)
         od.attach_source_from_emails(parsed, EMAILS + chunk2)
     assert parsed['events'][0]['gmail_id'] == 'ccc333'
@@ -160,11 +171,12 @@ STORED = [{'title': 'Soccer', 'source_email_id': 'zzz999',
            'start_time': ''}]
 
 
-def test_off_lets_a_one_word_stored_row_donate_its_email():
+def test_the_old_path_lets_a_one_word_stored_row_donate_its_email():
     parsed = {'events': [_row(title='Soccer practice moved to Thursday',
                               date='')],
               'action_items': []}
-    od.attach_source_from_store(parsed, STORED, [])
+    with _off():
+        od.attach_source_from_store(parsed, STORED, [])
     assert parsed['events'][0]['gmail_id'] == 'zzz999'
 
 
@@ -172,14 +184,14 @@ def test_on_needs_two_agreeing_dates_for_a_fuzzy_title():
     parsed = {'events': [_row(title='Soccer practice moved to Thursday',
                               date='')],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_store(parsed, STORED, [])
     assert parsed['events'][0]['gmail_id'] == ''
 
 
 def test_on_still_takes_an_exact_title_match():
     parsed = {'events': [_row(title='Soccer', date='')], 'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_store(parsed, STORED, [])
     assert parsed['events'][0]['gmail_id'] == 'zzz999'
 
@@ -188,14 +200,14 @@ def test_on_takes_a_fuzzy_title_when_both_dates_agree():
     stored = [dict(STORED[0], start_time='2026-09-12')]
     parsed = {'events': [_row(title='Soccer practice', date='2026-09-12')],
               'action_items': []}
-    with _forced({'SOURCE_LINK_PROOF': True}):
+    with _on():
         od.attach_source_from_store(parsed, stored, [])
     assert parsed['events'][0]['gmail_id'] == 'zzz999'
 
 
 # ------------------------------------------------------------------ OFF is OFF
 
-def test_off_is_byte_identical(capsys):
+def test_the_kill_switch_restores_the_old_path(capsys):
     """Everything the old path did, it still does. The only difference
     OFF may make is a log line."""
     rows = [_row(title='A', source_subject='Wildwood ASE: Fall session '
@@ -205,7 +217,8 @@ def test_off_is_byte_identical(capsys):
                  source_email_num=2),
             _row(title='C', source_subject='')]
     parsed = {'events': rows, 'action_items': []}
-    od.attach_source_from_emails(parsed, EMAILS)
+    with _off():
+        od.attach_source_from_emails(parsed, EMAILS)
     assert [r['gmail_id'] for r in parsed['events']] == \
         ['aaa111', 'bbb222', '']
     assert [r.get('source_email_num') for r in parsed['events']] == [1, 2, None]
@@ -217,10 +230,40 @@ def test_shadow_counts_what_the_flip_would_change(capsys):
                               source_subject='no such subject anywhere',
                               source_email_num=2)],
               'action_items': []}
-    od.attach_source_from_emails(parsed, EMAILS)
+    with _off():
+        od.attach_source_from_emails(parsed, EMAILS)
     out = capsys.readouterr().out
     assert 'would_blank=1' in out
 
 
-def _forced(values):
-    return od.forced_flags(values)
+# ------------------------------------------------- ON is the default now
+
+def test_default_is_proven_for_everyone(capsys):
+    """Founder, 2026-08-31: "can we fix the links for everyone first
+    please". Unset env = proof, no flag flip required."""
+    parsed = {'events': [_row(title='Return library books',
+                              source_subject='Library books are due',
+                              source_email_num=1)],
+              'action_items': []}
+    od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == ''
+    assert '[source-link] rows=1 resolved=0 unresolved=1' \
+        in capsys.readouterr().out
+
+
+def test_default_is_proven_on_the_store_path():
+    parsed = {'events': [_row(title='Soccer practice moved to Thursday',
+                              date='')],
+              'action_items': []}
+    od.attach_source_from_store(parsed, STORED, [])
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_env_zero_is_the_way_back(monkeypatch):
+    monkeypatch.setenv('SOURCE_LINK_PROOF', '0')
+    parsed = {'events': [_row(title='Return library books',
+                              source_subject='Library books are due',
+                              source_email_num=1)],
+              'action_items': []}
+    od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == 'aaa111'
