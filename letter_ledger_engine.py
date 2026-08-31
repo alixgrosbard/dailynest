@@ -411,6 +411,18 @@ OPS_SCHEMA = '''{
 }'''
 
 
+def _stamp_calendar_facts(emails, today_iso):
+    """Same [Calendar facts:] the ops model reads. apply_ops must check
+    quotes against this body, or a next-Tuesday date the stamp computed
+    is thrown away as 'not in the email'."""
+    try:
+        import calendar_alert as _cal_ann
+        return _cal_ann.annotate_emails(emails, today_iso)
+    except Exception as e:
+        print(f'[letter-ledger] calendar-alert annotate skipped: {e}')
+        return list(emails or [])
+
+
 def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent'):
     """The whole day's ask, in one string.
 
@@ -449,11 +461,7 @@ def build_ops_prompt(children, rows, emails, today_iso, parent_first='the parent
     rows_block = '\n'.join(row_lines) or '(the list is empty)'
 
     mail_blocks = []
-    try:
-        import calendar_alert as _cal_ann
-        emails = _cal_ann.annotate_emails(emails, today_iso)
-    except Exception as e:
-        print(f'[letter-ledger] calendar-alert annotate skipped: {e}')
+    emails = _stamp_calendar_facts(emails, today_iso)
     for i, em in enumerate(emails or [], 1):
         body = str((em or {}).get('body') or '')[:EVIDENCE_CHARS]
         mail_blocks.append(
@@ -632,6 +640,9 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
              'history': list(state.get('history') or [])}
     rows = state['rows']
     log = []
+    # Same stamp the ops prompt showed. A quote of next Tuesday from
+    # [Calendar facts:] must verify here or the op is dropped.
+    emails = _stamp_calendar_facts(emails, day)
 
     for op in (ops or []):
         if not isinstance(op, dict):
@@ -1534,6 +1545,9 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                     user_id, days))
             emails = fetch()
         emails = list(emails or [])
+        # Stamp once. The ops prompt and quote check must see the
+        # same body, or a computed next-Tuesday is refused as unquoted.
+        emails = _stamp_calendar_facts(emails, day)
         fresh = new_mail(emails, state)
         if children is None and db is not None:
             children = _children(db, user_id)

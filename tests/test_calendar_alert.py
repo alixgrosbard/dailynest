@@ -276,6 +276,34 @@ def test_ledger_ops_prompt_sees_next_tuesday():
     assert '2026-09-01' in prompt
 
 
+def test_ledger_accepts_a_quote_from_stamped_calendar_facts():
+    """Ops may quote next Tuesday off the stamp; apply must keep it.
+
+    The raw Gmail never says 2026-09-01. Checking the unstamped body
+    would throw the add away.
+    """
+    em = _em(
+        'Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
+    assert '2026-09-01' not in lle.evidence_of(em)
+    prompt = lle.build_ops_prompt(PATRICIA, [], [em], TODAY)
+    assert '2026-09-01' in prompt
+    state = lle.blank_state('patricia@example.com')
+    ops = [{
+        'op': 'add',
+        'kind': 'event',
+        'title': 'Ellie Soccer Practice',
+        'child': 'Ellie',
+        'date': '2026-09-01',
+        'email': 1,
+        'quote': '2026-09-01',
+    }]
+    state, log = lle.apply_ops(state, ops, [em], TODAY, children=PATRICIA)
+    assert log and log[0]['verdict'] == 'applied', log
+    row = lle.open_entries(state)[0]
+    assert row['date'] == '2026-09-01'
+    assert '2026-09-01' in (row.get('evidence') or '')
+
+
 def test_recover_does_not_reinject_rows():
     em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
     out = oneshot_digest.recover_calendar_alerts(
