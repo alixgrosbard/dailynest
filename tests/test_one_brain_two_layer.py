@@ -389,6 +389,98 @@ def test_one_brain_deterministic_finalizer_collapses_only_exact_twins():
     assert [e['time'] for e in out['events']] == ['4:00 PM', '5:00 PM']
 
 
+def test_one_brain_finalizer_merges_provable_same_source_twins():
+    """Catches one source becoming repeated cards after chunk union."""
+    first = {
+        'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
+        'time': '', 'child': 'Jack', 'location': '',
+        'description': 'Return the forms.',
+        '_editorial_layer': 'worth_knowing',
+        'gmail_id': 'outdoor-ed-1', 'source_subject': 'Outdoor Ed forms',
+    }
+    richer = dict(
+        first,
+        description='Sign and return both Outdoor Ed forms by Tuesday.',
+        _editorial_layer='must_know',
+    )
+    distinct_source = dict(richer, gmail_id='outdoor-ed-2')
+    parsed = {
+        'events': [],
+        'action_items': [first, richer, distinct_source],
+    }
+
+    out = oneshot_digest.finalize_one_brain_letter(
+        parsed, CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 2
+    merged = out['action_items'][0]
+    assert merged['description'] == richer['description']
+    assert merged['_editorial_layer'] == 'must_know'
+    assert out['action_items'][1]['gmail_id'] == 'outdoor-ed-2'
+
+
+def test_one_brain_does_not_merge_writer_claims_with_only_same_subject():
+    """A recurring subject is not proof that two rows share one message."""
+    first = {
+        'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
+        'time': '', 'child': 'Jack', 'location': '',
+        'description': 'Return the forms.',
+        '_editorial_layer': 'worth_knowing',
+        'source_subject': 'Weekly school update',
+    }
+    second = dict(
+        first, description='Sign both forms and include the medical page.')
+
+    out = oneshot_digest.finalize_one_brain_letter({
+        'events': [], 'action_items': [first, second],
+    }, CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 2
+
+
+def test_one_brain_does_not_merge_placeholder_source_ids():
+    """EMAIL 1 is a writer placeholder, never proof of one source message."""
+    first = {
+        'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
+        'time': '', 'child': 'Jack', 'location': '',
+        'description': 'Return the forms.',
+        '_editorial_layer': 'worth_knowing', 'gmail_id': 'EMAIL 1',
+    }
+    second = dict(
+        first, description='Sign both forms and include the medical page.')
+
+    out = oneshot_digest.finalize_one_brain_letter({
+        'events': [], 'action_items': [first, second],
+    }, CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 2
+
+
+def test_one_brain_gather_skips_legacy_web_enrichment(monkeypatch):
+    """Catches broad newsletter crawling delaying a one-brain letter."""
+    import invite_card
+    import link_fetcher
+
+    calls = []
+    monkeypatch.setattr(
+        link_fetcher, 'augment_body_with_newsletter_link',
+        lambda body, **kwargs: calls.append('newsletter') or body)
+    monkeypatch.setattr(
+        link_fetcher, 'augment_body_with_camp_links',
+        lambda body, **kwargs: calls.append('camp') or body)
+    monkeypatch.setattr(
+        invite_card, 'augment_body_with_invite_card',
+        lambda body, **kwargs: calls.append('invite') or body)
+
+    email = {'body': 'Direct message', 'sender': 'coach@example.com',
+             'subject': 'Practice moved'}
+    out = oneshot_digest._augment_gathered_emails(
+        [email], children=CHILDREN, one_brain=True)
+
+    assert out[0]['body'] == 'Direct message'
+    assert calls == ['invite']
+
+
 def _writer_client(payload):
     client = MagicMock()
     block = MagicMock()

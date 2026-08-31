@@ -630,6 +630,56 @@ def test_lookback_peek_true_false_and_error():
     assert oneshot_digest._lookback_already_claimed(db, '') is False
 
 
+def test_one_brain_uses_a_fresh_may1_claim_after_legacy_cutover():
+    """Catches a legacy v1 claim suppressing the first one-brain rebuild."""
+    db = MagicMock()
+    legacy_key = oneshot_digest.deep_scan_claim_key('u1')
+    one_brain_key = oneshot_digest.deep_scan_claim_key(
+        'u1', one_brain=True)
+    assert one_brain_key != legacy_key
+
+    db.has_code_test_send.side_effect = lambda key: key == legacy_key
+    assert oneshot_digest._lookback_already_claimed(
+        db, 'u1', one_brain=False) is True
+    assert oneshot_digest._lookback_already_claimed(
+        db, 'u1', one_brain=True) is False
+
+
+def test_failed_one_brain_may1_brief_releases_one_brain_claim(monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    db = _cutover_db()
+    with patch.object(oneshot_digest, 'gather_may1_emails',
+                      return_value=[RECENT]), \
+         patch.object(oneshot_digest, '_fetch_window_emails') as fetch, \
+         patch.object(oneshot_digest, '_brief_gathered',
+                      return_value=None):
+        parsed = oneshot_digest.run_oneshot_digest(
+            db, 'u1', client=_mock_client(CAMP_ONLY_JSON),
+            persist=True, as_of=AS_OF, may1_first=True, check=False)
+
+    assert parsed.get('error')
+    assert fetch.called is False
+    key = oneshot_digest.deep_scan_claim_key('u1', one_brain=True)
+    db.claim_code_test_send.assert_called_once()
+    assert db.claim_code_test_send.call_args[0][0] == key
+    db.release_code_test_send.assert_called_once_with(key)
+
+
+def test_graded_one_brain_may1_letter_claims_one_brain_key(monkeypatch):
+    monkeypatch.setenv('ONESHOT_ONE_BRAIN_TWO_LAYER', '1')
+    db = _cutover_db()
+    graded = dict(PARSED)
+    graded['_may1_first'] = True
+
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, 'u1', persist=True, parsed=graded, check=False)
+
+    assert parsed.get('error') is None
+    key = oneshot_digest.deep_scan_claim_key('u1', one_brain=True)
+    db.claim_code_test_send.assert_called_once()
+    assert db.claim_code_test_send.call_args[0][0] == key
+
+
 def test_failed_may1_brief_releases_lock():
     db = _cutover_db()
     with patch.object(oneshot_digest, 'gather_may1_emails',

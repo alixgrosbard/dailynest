@@ -129,6 +129,9 @@ DEEP_SCAN_CHUNK = 40
 ONE_BRAIN_DAILY_CHUNK = 40
 DEEP_SCAN_CLAIM_PREFIX = 'oneshot-may1'
 DEEP_SCAN_CLAIM_VERSION = 'v1'
+# A legacy one-shot may already have spent v1 before this architecture was
+# enabled. One-brain needs its own first-letter rebuild exactly once.
+ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION = 'v2-one-brain'
 FIRST_CHECK_CLAIM_PREFIX = 'oneshot-first-check'
 # v2 (2026-08-27): the key gained a per-letter ordinal so the deep review
 # runs on EACH of a new family's first letters, not once per account.
@@ -621,8 +624,10 @@ def lookback_days_to_sept1(as_of=None):
     return max((today - sept1).days, 1)
 
 
-def deep_scan_claim_key(user_id):
-    return f'{DEEP_SCAN_CLAIM_PREFIX}:{user_id}:{DEEP_SCAN_CLAIM_VERSION}'
+def deep_scan_claim_key(user_id, one_brain=False):
+    version = (ONE_BRAIN_DEEP_SCAN_CLAIM_VERSION if one_brain
+               else DEEP_SCAN_CLAIM_VERSION)
+    return f'{DEEP_SCAN_CLAIM_PREFIX}:{user_id}:{version}'
 
 
 def first_check_claim_key(user_id, ordinal=1):
@@ -2795,7 +2800,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
                         email, user.get('email') or ''))
             else:
                 emails = _fetch_window_emails(user_id, days)
-            emails = _augment_gathered_emails(emails, children=children)
+            emails = _augment_gathered_emails(
+                emails, children=children, one_brain=one_brain)
         emails = _writer_source_emails(
             emails, user.get('email') or '', one_brain)
         if len(emails) > MAX_EMAILS:
@@ -3337,7 +3343,7 @@ def build_remember_block(db, user_id, user_email, today_iso,
     return 'MEMORY:\n' + '\n'.join(lines) + '\n'
 
 
-def _augment_gathered_emails(emails, children=None):
+def _augment_gathered_emails(emails, children=None, one_brain=False):
     """link_fetcher in Gather. Camp bytes often already ride in from
     gmail_client._get_email_details; newsletter follow is the scanner-side
     gap this path would otherwise miss. Fail-soft."""
@@ -3353,16 +3359,17 @@ def _augment_gathered_emails(emails, children=None):
         body = em.get('body') or ''
         sender = em.get('sender') or ''
         subject = em.get('subject') or ''
-        try:
-            body = link_fetcher.augment_body_with_newsletter_link(
-                body, sender=sender, subject=subject, children=children)
-        except Exception as e:
-            print(f'[oneshot] newsletter-link augment skipped: {e}')
-        try:
-            body = link_fetcher.augment_body_with_camp_links(
-                body, sender=sender, subject=subject)
-        except Exception as e:
-            print(f'[oneshot] camp-link augment skipped: {e}')
+        if not one_brain:
+            try:
+                body = link_fetcher.augment_body_with_newsletter_link(
+                    body, sender=sender, subject=subject, children=children)
+            except Exception as e:
+                print(f'[oneshot] newsletter-link augment skipped: {e}')
+            try:
+                body = link_fetcher.augment_body_with_camp_links(
+                    body, sender=sender, subject=subject)
+            except Exception as e:
+                print(f'[oneshot] camp-link augment skipped: {e}')
         try:
             import invite_card
             body = invite_card.augment_body_with_invite_card(
@@ -7477,6 +7484,36 @@ def _one_brain_exact_identity(row, kind):
         '_editorial_layer'))
 
 
+def _one_brain_provable_twin_identity(row, kind):
+    """Identity for rows provably repeated from one original message."""
+    title_key = 'title' if kind == 'event' else 'task'
+    date_key = 'date' if kind == 'event' else 'deadline'
+
+    def _norm(value):
+        return ' '.join(str(value or '').split()).casefold()
+
+    core = tuple(_norm(row.get(key)) for key in (
+        title_key, date_key, 'time', 'child', 'location'))
+    gmail_id = _norm(row.get('gmail_id') or row.get('source_email_id'))
+    if gmail_id and not _placeholder_gmail_id(gmail_id):
+        return ('gmail', kind, gmail_id) + core
+    return ('exact', kind) + _one_brain_exact_identity(row, kind)
+
+
+def _merge_one_brain_provable_twins(existing, duplicate):
+    """Keep the fullest deterministic representation of one source fact."""
+    for key, value in duplicate.items():
+        if not existing.get(key) and value not in (None, ''):
+            existing[key] = value
+    old_description = str(existing.get('description') or '').strip()
+    new_description = str(duplicate.get('description') or '').strip()
+    if len(new_description) > len(old_description):
+        existing['description'] = duplicate.get('description')
+    if duplicate.get('_editorial_layer') == 'must_know':
+        existing['_editorial_layer'] = 'must_know'
+    return existing
+
+
 def finalize_one_brain_letter(parsed, children, today_iso=None):
     """Apply provable corrections without making editorial judgments.
 
@@ -7520,15 +7557,16 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         flag['_resolved'] = True
 
     for kind, key in (('event', 'events'), ('action', 'action_items')):
-        seen = set()
+        seen = {}
         kept = []
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
                 continue
-            identity = _one_brain_exact_identity(row, kind)
+            identity = _one_brain_provable_twin_identity(row, kind)
             if identity in seen:
+                _merge_one_brain_provable_twins(seen[identity], row)
                 continue
-            seen.add(identity)
+            seen[identity] = row
             kept.append(row)
         parsed[key] = kept
 
@@ -7823,7 +7861,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed = persist_one_brain_letter(
                         db, user_id, parsed, base_url)
                     if parsed.get('_may1_first'):
-                        _claim_may1_after_persist(db, user_id, user_email)
+                        _claim_may1_after_persist(
+                            db, user_id, user_email, one_brain=True)
                 else:
                     parsed = _stub_render_urls(parsed)
                 return parsed
@@ -7876,15 +7915,19 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         emails_injected = emails is not None
         gathered_via_may1 = False
         if emails is None:
-            if may1_first and not _lookback_already_claimed(db, user_id):
+            if may1_first and not _lookback_already_claimed(
+                    db, user_id, one_brain=one_brain):
                 if persist:
-                    if _claim_once(db, deep_scan_claim_key(user_id),
+                    if _claim_once(
+                            db, deep_scan_claim_key(
+                                user_id, one_brain=one_brain),
                                    user_email):
                         claimed_this_run = True
                         emails = gather_may1_emails(
                             user_id, as_of=today_iso)
                         gathered_via_may1 = True
-                    elif _lookback_already_claimed(db, user_id):
+                    elif _lookback_already_claimed(
+                            db, user_id, one_brain=one_brain):
                         emails = _fetch_window_emails(user_id, days)
                     else:
                         # Claim helper failed. Still gather so spring
@@ -7903,7 +7946,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                             email, user_email))
                 else:
                     emails = _fetch_window_emails(user_id, days)
-            emails = _augment_gathered_emails(emails, children=children)
+            emails = _augment_gathered_emails(
+                emails, children=children, one_brain=one_brain)
         elif may1_first:
             gathered_via_may1 = True
         emails = _writer_source_emails(emails, user_email, one_brain)
@@ -8049,7 +8093,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 persisted_ok = True
                 if gathered_via_may1 and not claimed_this_run:
                     _claim_may1_after_persist(
-                        db, user_id, user_email)
+                        db, user_id, user_email, one_brain=True)
             else:
                 parsed = _stub_render_urls(parsed)
             return parsed
@@ -8362,7 +8406,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         return {'error': f'{type(e).__name__}: {e}'}
     finally:
         if claimed_this_run and not persisted_ok:
-            _release_may1_lookback(db, user_id)
+            _release_may1_lookback(
+                db, user_id, one_brain=one_brain)
 
 
 def _shadow_banner_html(source_email, model=None):
@@ -8640,7 +8685,9 @@ def spawn_prompt_bench(user_id, user_email, days=2,
             children = [c for c in (db.get_user_children(user_id) or [])
                         if c.get('name')]
             emails = _fetch_window_emails(user_id, days)
-            emails = _augment_gathered_emails(emails, children=children)
+            emails = _augment_gathered_emails(
+                emails, children=children,
+                one_brain=one_brain_two_layer_enabled_for(user_email))
             results = {}
             for v in variants:
                 override = None if v == 'current' else v
@@ -9143,7 +9190,7 @@ def _claim_once(db, key, email):
         return False
 
 
-def _lookback_already_claimed(db, user_id):
+def _lookback_already_claimed(db, user_id, one_brain=False):
     """Peek whether this family already spent the May 1 lookback.
     Missing helper / error / anything other than a real True = not
     claimed, so we retry the gather. MagicMock tests without a stub
@@ -9157,20 +9204,21 @@ def _lookback_already_claimed(db, user_id):
     if not callable(fn):
         return False
     try:
-        result = fn(deep_scan_claim_key(user_id))
+        result = fn(deep_scan_claim_key(user_id, one_brain=one_brain))
     except Exception as e:
         print(f'[oneshot] lookback peek failed uid={user_id}: {e}')
         return False
     return result is True
 
 
-def _claim_may1_after_persist(db, user_id, user_email):
+def _claim_may1_after_persist(db, user_id, user_email, one_brain=False):
     """Spend the May 1 lookback after rows landed (fail-open gather path
     and graded persist)."""
-    _claim_once(db, deep_scan_claim_key(user_id), user_email)
+    _claim_once(
+        db, deep_scan_claim_key(user_id, one_brain=one_brain), user_email)
 
 
-def _release_may1_lookback(db, user_id):
+def _release_may1_lookback(db, user_id, one_brain=False):
     """Drop the lookback lock so a failed first letter can retry. Never raises."""
     if db is None or not user_id:
         return
@@ -9178,7 +9226,7 @@ def _release_may1_lookback(db, user_id):
         fn = getattr(db, 'release_code_test_send', None)
         if not callable(fn):
             return
-        fn(deep_scan_claim_key(user_id))
+        fn(deep_scan_claim_key(user_id, one_brain=one_brain))
     except Exception as e:
         print(f'[oneshot] lookback release failed uid={user_id}: {e}')
 

@@ -346,10 +346,13 @@ def _first_name_looks_like_email_handle(name, email) -> bool:
 
     Live 2026-08-30: jmorrow@gmail.com's Gmail preview read
     "Good morning, Jmorrow". Google had no profile name, so the
-    account row stored the localpart. A real first name that just
-    happens to match the first dotted segment of a longer address
-    (John / john.smith@) is kept when the display name also has a
-    family name.
+    account row stored the localpart.
+
+    Pass the FULL stored display name, never the first token alone.
+    "Sarah Smith" / sarah@ must stay a person: the first name matching
+    the inbox prefix is normal, and the family name is the proof it
+    was not auto-filled from the address. "John" / john.smith@ is
+    kept because only the dotted segment matches, not the whole prefix.
     """
     n = ('' if name is None else str(name)).strip()
     em = ('' if email is None else str(email)).strip()
@@ -20928,13 +20931,12 @@ class DigestSender:
                 email = (user.get('email') or '').strip()
                 # Never greet her by the inbox prefix. Empty name, not a
                 # manufactured "Jmorrow" from jmorrow@gmail.com.
+                # Judge the FULL stored name. Re-checking the first token
+                # would call Sarah in "Sarah Smith" / sarah@ a handle.
                 if disp and _first_name_looks_like_email_handle(disp, email):
                     return ''
                 if disp:
-                    first = disp.split()[0]
-                    if _first_name_looks_like_email_handle(first, email):
-                        return ''
-                    return first
+                    return disp.split()[0]
         except Exception:
             pass
         return ''
