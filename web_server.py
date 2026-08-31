@@ -33300,6 +33300,172 @@ def admin_inspect_emails():
     return jsonify(out)
 
 
+@app.route('/admin/source-links')
+def admin_source_links():
+    """Are the "See email" links pointing at the right message?
+
+    Lauren, 2026-08-31: "the links in her digests are mostly linking to
+    the wrong emails." This is the measurement behind SOURCE_LINK_PROOF.
+
+    Two reads over the rows we persisted in the window, one of which
+    needs no Gmail call at all:
+
+      COLLAPSE (free) — how many rows share a single source_email_id.
+      A newsletter legitimately produces several rows, so this is a
+      smell, not a verdict; the top offender is printed with its rows so
+      a human can see whether one email really said all of that.
+
+      MISMATCH (&verify=1, the verdict) — we store BOTH the id and the
+      subject the row claims came from it. Fetch each distinct id's real
+      subject from Gmail (metadata only) and compare. A row whose stored
+      subject is not the subject of the message its button opens is a
+      PROVEN wrong link, and needs no judgement call.
+
+    Bounded on purpose — this runs on the one web worker that writes
+    every morning's letters (2026-08-26 outage): verification is opt-in,
+    metadata-format only, and capped at `max_ids` distinct messages.
+
+    Usage:
+      /admin/source-links?key=...&user=lcfreeman@gmail.com
+      /admin/source-links?key=...&user=...&days=7&verify=1&max_ids=40
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    user_arg = (request.args.get('user') or '').strip()
+    if not user_arg:
+        return {'error': 'missing required param: user'}, 400
+    try:
+        days = int(request.args.get('days', '3'))
+    except (TypeError, ValueError):
+        days = 3
+    days = max(1, min(days, 60))
+    verify = (request.args.get('verify') or '').strip() in ('1', 'true', 'yes')
+    try:
+        max_ids = int(request.args.get('max_ids', '40'))
+    except (TypeError, ValueError):
+        max_ids = 40
+    max_ids = max(1, min(max_ids, 200))
+
+    db = Database()
+    user_id = user_email = None
+    with db._connection() as conn:
+        cur = conn.cursor()
+        if '@' in user_arg:
+            cur.execute('SELECT id, email FROM users WHERE email = ?',
+                        (user_arg,))
+        else:
+            cur.execute('SELECT id, email FROM users WHERE id = ?',
+                        (user_arg,))
+        row = cur.fetchone()
+        if row:
+            user_id, user_email = row[0], row[1]
+    if not user_id:
+        return {'error': f'user not found: {user_arg!r}'}, 404
+
+    cutoff = f"-{days} days"
+    rows = []
+    import sqlite3 as _sqlite3
+    with db._connection() as conn:
+        conn.row_factory = _sqlite3.Row
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT title AS label, source_email_id, source_subject
+               FROM pending_events
+               WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+            (user_id, cutoff))
+        rows += [dict(r, kind='event') for r in cur.fetchall()]
+        cur.execute(
+            """SELECT task AS label, source_email_id, source_subject
+               FROM action_items
+               WHERE user_id = ? AND created_at >= datetime('now', ?)""",
+            (user_id, cutoff))
+        rows += [dict(r, kind='action') for r in cur.fetchall()]
+
+    by_id = {}
+    no_link = 0
+    for r in rows:
+        gid = (r.get('source_email_id') or '').strip()
+        if not gid:
+            no_link += 1
+            continue
+        by_id.setdefault(gid, []).append(r)
+
+    out = {
+        'user_id': user_id,
+        'user_email': user_email,
+        'window_days': days,
+        'rows': len(rows),
+        'rows_with_no_link': no_link,
+        'distinct_source_emails': len(by_id),
+        'collapse': sorted(
+            ({'gmail_id': gid,
+              'rows': len(rs),
+              'subjects_claimed': sorted({(r.get('source_subject') or '')
+                                          for r in rs}),
+              'titles': [r.get('label') for r in rs][:20]}
+             for gid, rs in by_id.items()),
+            key=lambda d: d['rows'], reverse=True)[:10],
+        'verified': False,
+    }
+
+    if verify:
+        checked = mismatched = unreadable = 0
+        bad = []
+        try:
+            creds = get_user_credentials(user_id)
+            if not creds:
+                out['verify_error'] = 'no Gmail credentials for this user'
+                creds = None
+        except Exception as e:
+            out['verify_error'] = f'credentials failed: {e}'
+            creds = None
+        if creds:
+            from googleapiclient.discovery import build as gbuild
+            service = gbuild('gmail', 'v1', credentials=creds)
+            for gid in list(by_id)[:max_ids]:
+                try:
+                    msg = service.users().messages().get(
+                        userId='me', id=gid, format='metadata',
+                        metadataHeaders=['Subject']).execute()
+                except Exception as e:
+                    unreadable += 1
+                    bad.append({'gmail_id': gid, 'verdict': 'unreadable',
+                                'error': str(e)[:120]})
+                    continue
+                checked += 1
+                headers = (msg.get('payload') or {}).get('headers') or []
+                real = next((h.get('value') for h in headers
+                             if (h.get('name') or '').lower() == 'subject'),
+                            '') or ''
+                real_n = ' '.join(real.split()).lower()
+                for r in by_id[gid]:
+                    claimed = ' '.join(
+                        (r.get('source_subject') or '').split()).lower()
+                    if not claimed:
+                        continue
+                    if claimed == real_n or claimed in real_n \
+                            or real_n in claimed:
+                        continue
+                    mismatched += 1
+                    bad.append({'gmail_id': gid, 'verdict': 'wrong_email',
+                                'row': r.get('label'),
+                                'row_claims_subject': r.get('source_subject'),
+                                'link_actually_opens': real})
+        out['verified'] = True
+        out['verify'] = {
+            'distinct_ids_checked': checked,
+            'unreadable_ids': unreadable,
+            'rows_pointing_at_the_wrong_email': mismatched,
+            'detail': bad[:60],
+        }
+
+    from flask import jsonify
+    return jsonify(out)
+
+
 @app.route('/admin/inspect-email-body')
 def admin_inspect_email_body():
     """READ-ONLY diagnostic: fetch and return the RAW BODY TEXT of one Gmail
@@ -44763,6 +44929,22 @@ _KNOWN_FLAGS = (
     #     flag) once ON two clean weeks with no rise in wrong hides on
     #     /admin/oneshot-qa.
     ('CHECK_ROW_EVIDENCE', 'bool', None),
+    #   SOURCE_LINK_PROOF — every "See email" link must be PROVEN, not
+    #     guessed from the model's `source_email_num`. An index is not
+    #     evidence: a conserved / REMEMBER row came from no email in the
+    #     window at all (the writer prompt still demands a number), and
+    #     a chunked letter numbers emails 1..n inside its own slice with
+    #     nothing renumbering on merge. ON, a row resolves only by index
+    #     HINT + subject PROOF, a UNIQUE exact subject, or a UNIQUE long
+    #     substring; anything else keeps no gmail id and the button
+    #     degrades to a Gmail subject search instead of opening a
+    #     stranger's mail. Also fixes the row TITLE, whose org prefix is
+    #     read off the same mis-stamped sender. OFF = byte-identical
+    #     plus one [source-link] shadow line per run. Audit:
+    #     /admin/source-links. SUNSET: retire (make the proof
+    #     unconditional, delete the flag and the index-only branch) once
+    #     ON two clean weeks with no rise in unresolved links.
+    ('SOURCE_LINK_PROOF', 'bool', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in

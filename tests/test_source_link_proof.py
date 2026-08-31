@@ -1,0 +1,226 @@
+"""SOURCE_LINK_PROOF — a "See email" button must open the email the row
+actually came from.
+
+Lauren (lcfreeman@gmail.com) reported on 2026-08-31 that the links in
+her briefings were "mostly linking to the wrong emails"; the founder had
+seen the same thing in her own letter that morning. In the letter
+delivered to Lauren at 14:18 UTC that day, 8 of 31 rows pointed at ONE
+Gmail message — among them a birthday-party invitation and a
+district-wide bell-schedule notice that could not have come from it.
+
+The cause was that `attach_source_from_emails` resolved a row to an
+email by the model's `source_email_num` ALONE:
+
+  1. A conserved / REMEMBER row came from no email in the window at all,
+     but rule 11 of the writer prompt REQUIRES those rows and the schema
+     asks every row for a number, so the model writes one anyway.
+  2. A chunked letter numbers emails 1..n INSIDE ITS OWN SLICE and
+     nothing renumbers on merge, so a later pass over the merged window
+     resolves chunk 2's "EMAIL 2" to chunk 1's second message.
+
+`_source_email_for` already refused index-only resolution for the
+checker's evidence and for the founder's one-brain letters. These tests
+pin that the same proof now guards the fleet's links, that OFF is
+byte-identical, and that an unprovable row loses its id (so the button
+degrades to a Gmail subject search) instead of opening a stranger's
+mail.
+"""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest as od
+
+
+EMAILS = [
+    {'gmail_id': 'aaa111', 'sender': 'ase@wildwood.org',
+     'subject': 'Wildwood ASE: Fall session begins Monday',
+     'body': 'Fall session begins Monday.'},
+    {'gmail_id': 'bbb222', 'sender': 'office@pusd.org',
+     'subject': 'PUSD: regular bell schedule begins',
+     'body': 'Bell schedule.'},
+    {'gmail_id': 'ccc333', 'sender': 'maddiesmom@gmail.com',
+     'subject': "Maddie's Squishy Dumpling Birthday Party",
+     'body': 'Party Sep 11, 4-6pm.'},
+]
+
+
+@pytest.fixture(autouse=True)
+def _flag_off(monkeypatch):
+    monkeypatch.delenv('SOURCE_LINK_PROOF', raising=False)
+    yield
+
+
+def _row(**kw):
+    row = {'title': 'Row', 'date': '2026-09-11', 'child': 'Isabelle',
+           'source_subject': '', 'source_email_num': None, 'gmail_id': ''}
+    row.update(kw)
+    return row
+
+
+# ---------------------------------------------------------------- the defect
+
+def test_off_lets_a_memory_row_steal_email_one():
+    """The reported symptom, reproduced. A conserved row that came from
+    no email still carries a number, and the index alone is trusted."""
+    parsed = {'events': [_row(title='Return library books',
+                              source_subject='Library books are due',
+                              source_email_num=1)],
+              'action_items': []}
+    od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == 'aaa111'
+    # And the row is renamed too: the org prefix is read off this sender.
+    assert parsed['events'][0]['source_sender'] == 'ase@wildwood.org'
+
+
+def test_on_refuses_the_unproven_index():
+    parsed = {'events': [_row(title='Return library books',
+                              source_subject='Library books are due',
+                              source_email_num=1)],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_emails(parsed, EMAILS)
+    row = parsed['events'][0]
+    assert row['gmail_id'] == ''
+    assert not row.get('source_sender')
+
+
+def test_on_keeps_a_link_the_row_can_prove():
+    parsed = {'events': [_row(title='Fall session begins',
+                              source_subject='Wildwood ASE: Fall session '
+                                             'begins Monday',
+                              source_email_num=1)],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == 'aaa111'
+
+
+def test_on_resolves_by_subject_when_the_number_is_wrong():
+    """The chunk case: the number belongs to another slice, the subject
+    is the row's own. Proof follows the subject, not the number."""
+    parsed = {'events': [_row(title='Birthday party',
+                              source_subject="Maddie's Squishy Dumpling "
+                                             "Birthday Party",
+                              source_email_num=1)],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == 'ccc333'
+
+
+def test_on_never_overwrites_a_real_id_a_slice_already_proved():
+    parsed = {'events': [_row(title='Bell schedule',
+                              source_subject='PUSD: regular bell schedule '
+                                             'begins',
+                              gmail_id='bbb222', source_email_num=1)],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == 'bbb222'
+
+
+# ------------------------------------------------- slice-local numbers
+
+def test_clear_email_num_drops_a_slice_local_index():
+    parsed = {'events': [_row(title='Fall session begins',
+                              source_subject='Wildwood ASE: Fall session '
+                                             'begins Monday',
+                              source_email_num=1)],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_emails(parsed, EMAILS, clear_email_num=True)
+    assert parsed['events'][0]['source_email_num'] is None
+
+
+def test_a_cleared_row_cannot_be_remapped_by_a_merged_window():
+    """Chunk 2's row, resolved inside its own slice, then merged. The
+    global pass must not reuse the old number against the new list."""
+    chunk2 = [{'gmail_id': 'ccc333', 'sender': 'maddiesmom@gmail.com',
+               'subject': "Maddie's Squishy Dumpling Birthday Party",
+               'body': 'Party.'}]
+    parsed = {'events': [_row(title='Birthday party',
+                              source_subject="Maddie's Squishy Dumpling "
+                                             "Birthday Party",
+                              source_email_num=1)],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_emails(parsed, chunk2, clear_email_num=True)
+        od.attach_source_from_emails(parsed, EMAILS + chunk2)
+    assert parsed['events'][0]['gmail_id'] == 'ccc333'
+
+
+# ------------------------------------------------------------ from the store
+
+STORED = [{'title': 'Soccer', 'source_email_id': 'zzz999',
+           'source_subject': 'PSC Fall Rec: season info',
+           'start_time': ''}]
+
+
+def test_off_lets_a_one_word_stored_row_donate_its_email():
+    parsed = {'events': [_row(title='Soccer practice moved to Thursday',
+                              date='')],
+              'action_items': []}
+    od.attach_source_from_store(parsed, STORED, [])
+    assert parsed['events'][0]['gmail_id'] == 'zzz999'
+
+
+def test_on_needs_two_agreeing_dates_for_a_fuzzy_title():
+    parsed = {'events': [_row(title='Soccer practice moved to Thursday',
+                              date='')],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_store(parsed, STORED, [])
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_on_still_takes_an_exact_title_match():
+    parsed = {'events': [_row(title='Soccer', date='')], 'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_store(parsed, STORED, [])
+    assert parsed['events'][0]['gmail_id'] == 'zzz999'
+
+
+def test_on_takes_a_fuzzy_title_when_both_dates_agree():
+    stored = [dict(STORED[0], start_time='2026-09-12')]
+    parsed = {'events': [_row(title='Soccer practice', date='2026-09-12')],
+              'action_items': []}
+    with _forced({'SOURCE_LINK_PROOF': True}):
+        od.attach_source_from_store(parsed, stored, [])
+    assert parsed['events'][0]['gmail_id'] == 'zzz999'
+
+
+# ------------------------------------------------------------------ OFF is OFF
+
+def test_off_is_byte_identical(capsys):
+    """Everything the old path did, it still does. The only difference
+    OFF may make is a log line."""
+    rows = [_row(title='A', source_subject='Wildwood ASE: Fall session '
+                                           'begins Monday',
+                 source_email_num=1),
+            _row(title='B', source_subject='no such subject anywhere',
+                 source_email_num=2),
+            _row(title='C', source_subject='')]
+    parsed = {'events': rows, 'action_items': []}
+    od.attach_source_from_emails(parsed, EMAILS)
+    assert [r['gmail_id'] for r in parsed['events']] == \
+        ['aaa111', 'bbb222', '']
+    assert [r.get('source_email_num') for r in parsed['events']] == [1, 2, None]
+    assert '[source-link] shadow' in capsys.readouterr().out
+
+
+def test_shadow_counts_what_the_flip_would_change(capsys):
+    parsed = {'events': [_row(title='B',
+                              source_subject='no such subject anywhere',
+                              source_email_num=2)],
+              'action_items': []}
+    od.attach_source_from_emails(parsed, EMAILS)
+    out = capsys.readouterr().out
+    assert 'would_blank=1' in out
+
+
+def _forced(values):
+    return od.forced_flags(values)
