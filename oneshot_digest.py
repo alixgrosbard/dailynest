@@ -8049,6 +8049,23 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed = recover_published_school_days(
                     parsed, children, today_iso)
 
+        # An empty letter re-searches the spring before it may claim the
+        # inbox is quiet. Deliberately OUTSIDE the gathered_via_may1
+        # branch above: felicia.me3's blank letter happened precisely
+        # because that path was not taken, so gating the rescue on it
+        # would reproduce the defect it exists to fix.
+        if one_brain and not letter_has_any_row(parsed):
+            if client is None:
+                try:
+                    client = _oneshot_client(model)
+                except Exception as e:
+                    print(f'[oneshot] empty-rescue client skipped: {e}')
+            parsed, emails = rescue_empty_letter(
+                user_id, parsed, children, emails, today_iso,
+                client, model, user=user, injected=emails_injected,
+                rescue_emails=school_retry_may1_emails,
+                one_brain=one_brain)
+
         parsed['_email_count'] = len(emails or [])
         parsed['_model'] = model
         parsed.setdefault('schedule_changes', [])
@@ -9408,6 +9425,101 @@ def _merge_school_lookback(parsed, extra_parsed, one_brain=False,
         if str(k).startswith('_'):
             merged.setdefault(k, v)
     return merged
+
+
+# Founder 2026-08-31, on felicia.me3's blank 2.0 shadow: "there's just
+# no way a parent signing up for this would have NOTHING about their
+# kids since May." An empty letter is a claim about the inbox, and we
+# may not make that claim until we have actually looked.
+EMPTY_AFTER_LOOKBACK_SUMMARY = (
+    "All quiet today. We looked back through the spring and there's "
+    "nothing about your kids that needs you yet. We're watching the "
+    "inbox.")
+
+
+def letter_has_any_row(parsed):
+    """True when the letter has anything at all to show."""
+    pd = parsed or {}
+    for key in ('events', 'action_items', 'schedule_changes',
+                'items_to_bring', 'coming_up'):
+        for row in (pd.get(key) or []):
+            if isinstance(row, dict):
+                return True
+    return False
+
+
+def rescue_empty_letter(user_id, parsed, children, emails, today_iso,
+                        client, model, user=None, injected=False,
+                        rescue_emails=None, one_brain=None):
+    """A letter with NOTHING in it re-searches the whole spring before it
+    is allowed to say the inbox is quiet.
+
+    The escalating lookback already existed but could not reach this
+    case, three ways over: it ran only when the May 1 first-letter path
+    was taken (`gathered_via_may1`), only when a kid had a school on
+    file, and it asked "is a SCHOOL item missing" rather than "is this
+    letter empty". felicia.me3 hit all three and shipped a letter with a
+    logo, a date and a footer while her 1.0 digest that morning carried
+    three things.
+
+    This is the full May 1 sweep (`gather_may1_emails`, 120-day floor),
+    not the school-filtered retry, because an empty letter is missing
+    every category, not just school.
+
+    Returns (parsed, emails). Stamps `_empty_rescue` with what happened
+    so a still-empty letter is PROVEN empty rather than merely blank,
+    and gives it honest copy so the reader is told what we did. Never
+    raises: a failed rescue leaves the letter exactly as it was."""
+    parsed = parsed or {}
+    emails = list(emails or [])
+    if letter_has_any_row(parsed):
+        return parsed, emails
+    try:
+        if rescue_emails is not None:
+            extra = gather_lookback_emails(
+                user_id, as_of=today_iso, emails=rescue_emails,
+                days=lookback_days_to_may1(today_iso),
+                extra_query=ENROLLMENT_GMAIL_QUERY,
+                matcher=_is_enrollment_mail, label='empty-rescue')
+        elif injected:
+            parsed['_empty_rescue'] = 'skip_injected'
+            return parsed, emails
+        else:
+            extra = gather_may1_emails(user_id, as_of=today_iso)
+        seen = {(e.get('gmail_id') or '') for e in emails
+                if e.get('gmail_id')}
+        extra = [e for e in (extra or [])
+                 if (e.get('gmail_id') or '') not in seen]
+        if not extra:
+            parsed['_empty_rescue'] = 'nothing_found'
+        else:
+            if client is None:
+                client = _oneshot_client(model)
+            rescued = _brief_gathered(
+                user, children, extra, today_iso, client, model, user_id,
+                remember_block=_LOOKBACK_REMEMBER,
+                caller='oneshot_digest.empty_rescue', one_brain=one_brain)
+            if rescued:
+                parsed = _merge_school_lookback(
+                    parsed, rescued, one_brain=bool(one_brain),
+                    children=children, today_iso=today_iso)
+                emails.extend(extra)
+                parsed['_email_count'] = (
+                    int(parsed.get('_email_count') or 0) + len(extra))
+            parsed['_empty_rescue'] = (
+                'recovered' if letter_has_any_row(parsed) else 'searched')
+    except Exception as e:
+        print(f'[oneshot] empty-letter rescue skipped uid={user_id}: {e}')
+        parsed['_empty_rescue'] = 'error'
+        return parsed, emails
+
+    if not letter_has_any_row(parsed):
+        # Looked and found nothing. That is a real answer, and the letter
+        # says it -- a blank page is not an answer.
+        parsed['_empty_proven'] = True
+        if not str(parsed.get('summary') or '').strip():
+            parsed['summary'] = EMPTY_AFTER_LOOKBACK_SUMMARY
+    return parsed, emails
 
 
 def maybe_school_item_lookback(

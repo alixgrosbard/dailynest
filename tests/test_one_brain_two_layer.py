@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -1625,3 +1625,102 @@ def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
     # Gmail's larger clipping boundary.
     assert len(html.encode('utf-8')) < 61_608
     assert lint_digest_html(html, {'oneshot': True}) == []
+
+
+# ================================================ empty letter (2026-08-31)
+# Founder: "there's just no way a parent signing up for this would have
+# NOTHING about their kids since May." An empty letter must re-search the
+# spring before it is allowed to claim the inbox is quiet, and a parent
+# must never be met with silence.
+
+_SPRING_MAIL = [{
+    'gmail_id': 'spring-1', 'sender': 'Edgemont <news@edgemont.org>',
+    'subject': 'Kindergarten orientation',
+    'body': 'Orientation Sep 8 at 9am.', 'date': '2026-05-20',
+}]
+_RESCUED = {
+    'summary': '', 'action_items': [],
+    'events': [{'title': 'Kindergarten orientation', 'date': '2026-09-08',
+                'child': 'Adaleigh', 'gmail_id': 'spring-1',
+                'description': 'Orientation at 9am.'}],
+}
+_EMPTY = {'summary': '', 'events': [], 'action_items': []}
+_ROSTER = [{'name': 'Adaleigh', 'school': 'Edgemont'}]
+
+
+def test_an_empty_letter_researches_the_spring_and_recovers_rows():
+    """felicia.me3, 2026-08-30: a blank letter shipped while her 1.0
+    digest that morning carried three things."""
+    with patch.object(oneshot_digest, 'gather_lookback_emails',
+                      return_value=_SPRING_MAIL), \
+         patch.object(oneshot_digest, '_brief_gathered',
+                      return_value=_RESCUED):
+        parsed, _ = oneshot_digest.rescue_empty_letter(
+            'u1', dict(_EMPTY), _ROSTER, [], '2026-08-30',
+            MagicMock(), 'm', user={'email': 'f@x.com'},
+            rescue_emails=_SPRING_MAIL, one_brain=True)
+
+    assert oneshot_digest.letter_has_any_row(parsed)
+    assert parsed['_empty_rescue'] == 'recovered'
+    assert not parsed.get('_empty_proven'), 'a recovered letter is not empty'
+
+
+def test_a_proven_empty_letter_still_says_something():
+    """Looked, found nothing. That is an answer, and the reader gets it.
+    A blank page is not an answer."""
+    with patch.object(oneshot_digest, 'gather_lookback_emails',
+                      return_value=[]), \
+         patch.object(oneshot_digest, '_brief_gathered', return_value=None):
+        parsed, _ = oneshot_digest.rescue_empty_letter(
+            'u1', dict(_EMPTY), _ROSTER, [], '2026-08-30',
+            MagicMock(), 'm', user={'email': 'f@x.com'},
+            rescue_emails=[], one_brain=True)
+
+    assert parsed['_empty_proven'] is True
+    assert parsed['summary'] == oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY
+
+
+def test_a_letter_with_rows_is_never_re_searched():
+    """The rescue must not spend a Gmail fetch or a model call on a
+    letter that already has something to say."""
+    with patch.object(oneshot_digest, 'gather_lookback_emails') as gather:
+        parsed, _ = oneshot_digest.rescue_empty_letter(
+            'u1', dict(_RESCUED), _ROSTER, [], '2026-08-30',
+            MagicMock(), 'm', user={'email': 'f@x.com'}, one_brain=True)
+
+    assert gather.called is False
+    assert '_empty_rescue' not in parsed
+
+
+def test_a_failed_rescue_leaves_the_letter_alone():
+    """Never raises, never claims proven-empty on an error."""
+    with patch.object(oneshot_digest, 'gather_lookback_emails',
+                      side_effect=RuntimeError('gmail down')):
+        parsed, _ = oneshot_digest.rescue_empty_letter(
+            'u1', dict(_EMPTY), _ROSTER, [], '2026-08-30',
+            MagicMock(), 'm', user={'email': 'f@x.com'},
+            rescue_emails=_SPRING_MAIL, one_brain=True)
+
+    assert parsed['_empty_rescue'] == 'error'
+    assert not parsed.get('_empty_proven'), 'an error never proves anything'
+
+
+def test_the_rescue_is_not_gated_on_the_may1_first_letter_path():
+    """The escalating lookback only ran when gathered_via_may1 was true,
+    which is exactly why the blank letter shipped. Gating the rescue the
+    same way would reproduce the defect."""
+    import inspect
+    src = inspect.getsource(oneshot_digest.run_oneshot_digest)
+    call = src.index('rescue_empty_letter(')
+    guard = src.rindex('if one_brain and not letter_has_any_row', 0, call)
+    between = src[guard:call]
+    assert 'gathered_via_may1' not in between
+
+
+def test_the_rescue_is_not_gated_on_a_listed_school():
+    """maybe_school_item_lookback bails when no kid has a school on file.
+    A family with no school listed is exactly who cannot afford a blank
+    letter, so the rescue must not copy that gate."""
+    import inspect
+    src = inspect.getsource(oneshot_digest.rescue_empty_letter)
+    assert 'children_have_listed_school' not in src
