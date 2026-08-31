@@ -59,20 +59,20 @@ def _mock_db(user=None, children=None):
 CANNED_JSON = json.dumps({
     'summary': 'Picture day Friday; soccer practice moved to 4 PM.',
     'events': [
-        {'title': 'Picture day — wear uniform', 'date': '2026-08-21',
+        {'title': "Jack's picture day — wear uniform", 'date': '2026-08-21',
          'time': '', 'child': 'jack', 'location': 'PS 87',
          'source_subject': 'Picture Day'},
-        {'title': 'Soccer practice (moved)', 'date': 'sometime next week',
+        {'title': "Jack's soccer practice (moved)", 'date': 'sometime next week',
          'time': '4:00 PM', 'child': 'Jackie', 'location': '',
          'source_subject': 'Practice moved'},
         {'title': 'School potluck', 'date': None, 'time': '',
          'child': 'Spencer', 'location': '', 'source_subject': 'Potluck'},
     ],
     'action_items': [
-        {'task': 'Sign permission slip', 'deadline': '2026-08-19',
+        {'task': 'RSVP to family picnic', 'deadline': '2026-08-19',
          'child': 'both', 'urgency': 'HIGH',
          'source_subject': 'Permission slip'},
-        {'task': 'Pay camp balance', 'deadline': '08/25/2026',
+        {'task': "Pay Lucie's camp balance", 'deadline': '08/25/2026',
          'child': 'Lucie', 'urgency': 'not-a-level',
          'source_subject': 'Camp balance'},
     ],
@@ -521,9 +521,9 @@ def test_run_oneshot_normalizes_child_names():
     kids = [e['child'] for e in result['events']]
     assert kids[0] == 'Jack'        # 'jack' -> registered casing
     assert kids[1] == 'Jack'        # nickname 'Jackie' -> Jack
-    assert kids[2] == 'Unknown'     # unregistered 'Spencer' clamped
+    assert kids[2] in ('Unknown', '')  # unregistered 'Spencer' clamped / blanked
     action_kids = [a['child'] for a in result['action_items']]
-    assert action_kids[0] == 'Family'   # 'both' -> Family
+    assert action_kids[0] == 'Family'   # 'both' -> Family (family picnic)
     assert action_kids[1] == 'Lucie'
     # Urgency clamped to the valid set.
     assert [a['urgency'] for a in result['action_items']] == ['high', 'medium']

@@ -1097,14 +1097,14 @@ Rules:
    Do not stamp one portal deadline onto every bullet in that email.
    Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
 3. "child" must be one of the registered names ({child_values}),
-   'Family' (whole household), or 'Unknown'. Name a kid only when the
-   email names them, or a stated grade or age fits exactly one
-   registered kid. Otherwise Unknown — blank beats the wrong name. A
-   school- or synagogue-wide event, and a household task the KIDS cause
-   (handbook, a school volunteer shift, a chaperone background check),
-   is Family. Never guess from the sender, a camp, or
-   "this family usually." Adult services, High Holidays, congregation
-   tickets, and grown-up volunteering unrelated to these kids stay out.
+   'Family' (whole household only), or 'Unknown'. Name a kid only when
+   the email names them, or a stated grade or age fits exactly one
+   registered kid. If unsure: Unknown — never Family. blank beats the wrong name.
+   A title that already names the school, camp, or organization is enough.
+   Family ONLY for both/all kids, family night, both children, or the whole family.
+   A school-wide or synagogue-wide event is Unknown, not Family. Never guess
+   from the sender, a camp, or "this family usually." Adult services, High
+   Holidays, congregation tickets, and grown-up volunteering unrelated to these kids stay out.
 4. Ignore marketing, promotions, newsletters with nothing actionable,
    receipts/order confirmations, social-media notifications, adult
    entertainment (comedy, galas, auction parties), parent-only volunteer
@@ -2843,6 +2843,7 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = recover_rsvp_asks(parsed, emails, children)
             parsed = recover_standing_class_events(parsed, emails, children)
             parsed = apply_shared_school_family_floor(parsed, children)
+            parsed = apply_unsure_family_blank(parsed, children)
         parsed = recover_published_school_days(
             parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
@@ -7472,6 +7473,66 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
                               item_kind='action')
     except Exception as e:
         print(f'[oneshot] early-childhood routing skipped (non-fatal): {e}')
+    return apply_unsure_family_blank(parsed, kids)
+
+
+def apply_unsure_family_blank(parsed, children):
+    """Last-stop kid tag for Digest 2.0: unique grade, unique clue, else
+    blank. Never Family as I-don't-know. Fail-open.
+
+    A name the row's own words already prove (title, detail, or the
+    source subject) is left alone. Guessed sibling / catch-all Family
+    still go blank. This last stop never FILLS a new name — unique
+    grade already ran, and clue fill belongs earlier if at all.
+    """
+    parsed = parsed or {}
+    try:
+        _relabel_unique_grade_child(parsed, children)
+    except Exception as e:
+        print('[oneshot] unique-grade relabel skipped (non-fatal): %s' % e)
+    try:
+        from attribution_rules import attribution_ok_for_child
+        from clue_attribution import unique_kid_from_grade_band
+        for key in ('events', 'action_items', 'schedule_changes',
+                    'items_to_bring', 'coming_up'):
+            for it in parsed.get(key) or []:
+                if not isinstance(it, dict):
+                    continue
+                field = 'child' if it.get('child') is not None else (
+                    'child_name' if it.get('child_name') is not None else 'child')
+                kid = (it.get(field) or it.get('child')
+                       or it.get('child_name') or '').strip()
+                title = (it.get('title') or it.get('task')
+                         or it.get('change') or it.get('item') or '')
+                desc = it.get('description') or ''
+                blob = '%s %s %s' % (title, desc, it.get('source_subject') or '')
+                unique = unique_kid_from_grade_band(blob, children) or (
+                    _unique_grade_kid(title, children))
+                if unique and (not kid or kid.lower() in (
+                        'unknown', 'family', 'both', 'none', '?')):
+                    it[field] = unique
+                    continue
+                if not kid or kid.lower() in (
+                        'unknown', 'family', 'both', 'none', '?'):
+                    continue
+                if attribution_ok_for_child(kid, blob, title, desc, children):
+                    continue
+                if unique and unique.lower() == kid.lower():
+                    continue
+                it[field] = 'Unknown'
+                if field == 'child' and it.get('child_name'):
+                    it['child_name'] = 'Unknown'
+                elif field == 'child_name' and it.get('child'):
+                    it['child'] = 'Unknown'
+    except Exception as e:
+        print('[oneshot] unproved-kid blank skipped (non-fatal): %s' % e)
+    try:
+        from attribution_rules import blank_unsure_family
+        n = blank_unsure_family(parsed, children)
+        if n:
+            print('[oneshot] blanked %s catch-all Family row(s)' % n)
+    except Exception as e:
+        print('[oneshot] blank-unsure-family skipped (non-fatal): %s' % e)
     return parsed
 
 
@@ -7894,6 +7955,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _sg_e:
                     print(f'[school-guard] skipped (non-fatal): {_sg_e}')
             if persist:
+                parsed = apply_unsure_family_blank(parsed, children)
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
                 if parsed.get('_may1_first'):
@@ -8348,6 +8410,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, hide_flags, user_id=user_id,
                 label='oneshot-dup')
             parsed['_check_flags'] = hide_flags
+            parsed = apply_unsure_family_blank(parsed, children)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
             persisted_ok = True
@@ -9846,6 +9909,7 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         except Exception as _md_e:
             print(f'[missing-dates] skipped (non-fatal): {_md_e}')
         parsed = apply_foreign_org_prefix_strip(parsed, children)
+        parsed = apply_unsure_family_blank(parsed, children)
         if persist:
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)

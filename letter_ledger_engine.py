@@ -30,6 +30,15 @@ all -- code already knows the answer is "nothing changed", which is also
 what makes the spec's invariant (no new mail -> an identical fact list)
 true by construction rather than by hope.
 
+KID TAGS ARE THE SAME RULE AS THE LETTER
+
+Name a kid only when the cited mail (or the row's own stored evidence)
+names them, or a stated grade/age fits exactly one registered kid.
+Otherwise the tag is blank. Never Family as "I don't know." A title
+that already names the school, camp, or organization is enough "who."
+The prompt says it; seed, ops, repair, and a scrub of stored rows
+enforce it in code.
+
 THE TWO LANES
 
     Lane 1 NEW      ops from mail the ledger has not read before.
@@ -483,6 +492,13 @@ The rules, in the order they matter:
    "complete" is for a thing the mail shows is finished or paid.
 6. If nothing changed, answer {{"ops": []}}. That is a normal day and a
    good answer. Do not invent work.
+7. Name a kid on a row only when the cited mail names them, or a stated
+   grade or age fits exactly one registered kid. If you are not sure,
+   leave child "". Never write Family as "I don't know." A title that
+   already names the school, camp, or organization is enough. Family
+   only when the mail is explicitly for every registered kid (it names
+   both/all of them, or says family night / both children / the whole
+   family). A school-wide event is not Family.
 """
 
 
@@ -576,7 +592,21 @@ def parent_correct(state, row_id, field, value, day=None):
     return state
 
 
-def apply_ops(state, ops, emails, day, self_email=''):
+def _child_proved(value, quote, title, description, children):
+    """May we write this kid tag? children=None means the check is off
+    (older callers). An empty roster still refuses a guess. A crash
+    refuses the tag rather than keeping a guess."""
+    if children is None:
+        return True
+    try:
+        from attribution_rules import attribution_ok_for_child
+        return attribution_ok_for_child(
+            value, quote, title, description, children)
+    except Exception:
+        return False
+
+
+def apply_ops(state, ops, emails, day, self_email='', children=None):
     """Move the ledger by exactly the ops that earned it.
 
     Returns (state, log). The log names every refusal, because a refusal
@@ -658,6 +688,12 @@ def apply_ops(state, ops, emails, day, self_email=''):
             if not row['title']:
                 _record(log, op, 'skipped', 'no title')
                 continue
+            if not _child_proved(row.get('child'), op.get('quote'),
+                                 row.get('title'), row.get('description'),
+                                 children):
+                row['child'] = ''
+                row['notes'].append(
+                    'child left blank — the quote did not prove that kid')
             blocked = _settled_lookalike(state, row, day)
             if blocked:
                 # She already dealt with this. Do not resurrect it, and do
@@ -705,6 +741,12 @@ def apply_ops(state, ops, emails, day, self_email=''):
                 _record(log, op, 'skipped', 'nothing to fill it with',
                         row_id=target['id'])
                 continue
+            if field == 'child' and not _child_proved(
+                    value, op.get('quote'), target.get('title'),
+                    target.get('description'), children):
+                _record(log, op, 'skipped', 'kid not proved',
+                        row_id=target['id'])
+                continue
             target[field] = _day(value) if field == 'date' else value
             target['last_seen'] = day
             target['notes'].append(f'{day}: repaired {field} from its own email')
@@ -718,6 +760,12 @@ def apply_ops(state, ops, emails, day, self_email=''):
             continue
         if not value:
             _record(log, op, 'skipped', 'no new value', row_id=target['id'])
+            continue
+        if field == 'child' and not _child_proved(
+                value, op.get('quote'), target.get('title'),
+                target.get('description'), children):
+            _record(log, op, 'skipped', 'kid not proved',
+                    row_id=target['id'])
             continue
         was = target.get(field) or ''
         superseded = field in set(target.get('corrected_fields') or [])
@@ -791,14 +839,65 @@ def _open_lookalike(state, row):
 # Day one: the opening ledger
 # ---------------------------------------------------------------------------
 
-def seed_from_parsed(state, parsed, emails, day):
+def _blank_unproved_child(row, children, quote=''):
+    """Clear a kid tag this row cannot prove. Returns True if it blanked."""
+    if children is None or not isinstance(row, dict):
+        return False
+    kid = (row.get('child') or '').strip()
+    if not kid:
+        return False
+    if _child_proved(kid, quote or row.get('evidence') or '',
+                     row.get('title'), row.get('description'), children):
+        return False
+    row['child'] = ''
+    notes = row.get('notes')
+    if not isinstance(notes, list):
+        notes = []
+        row['notes'] = notes
+    notes.append('child left blank — the row did not prove that kid')
+    return True
+
+
+def scrub_unsure_kids(state, children):
+    """Same kid rule as the letter, on rows already in the ledger.
+
+    Name a kid only when the row's own words prove it. Catch-all Family
+    and a guessed sibling go blank. Settled rows stay as she left them,
+    so a tombstone still blocks the same thing tomorrow. children=None
+    leaves tags alone (older callers).
+    """
+    if children is None:
+        return 0
+    n = 0
+    for row in (state.get('rows') or {}).values():
+        if not isinstance(row, dict):
+            continue
+        if row.get('status') in ('dismissed', 'done'):
+            continue
+        if _blank_unproved_child(row, children):
+            n += 1
+    return n
+
+
+def seed_from_parsed(state, parsed, emails, day, children=None):
     """Turn one full brief into the opening ledger.
 
     The spec's first-letter exception, kept honest: day one is today's
     engine, unchanged, and the ledger starts at letter two. This costs
     ONE full write on the first morning and none after -- every later day
     is a single ops call.
+
+    children=None leaves kid tags as the brief wrote them (older
+    callers). When a roster is passed, an unproved Family or guessed
+    sibling is stored blank -- the same rule the letter uses.
     """
+    parsed = parsed or {}
+    if children is not None:
+        try:
+            from oneshot_digest import apply_unsure_family_blank
+            parsed = apply_unsure_family_blank(parsed, children)
+        except Exception as err:
+            print(f'[letter-ledger] seed blank-unsure skipped (non-fatal): {err}')
     state = {'email': state.get('email', ''),
              'rows': {k: dict(v) for k, v in (state.get('rows') or {}).items()},
              'seen_gmail_ids': list(state.get('seen_gmail_ids') or []),
@@ -821,6 +920,7 @@ def seed_from_parsed(state, parsed, emails, day):
                           provenance='seed')
             if not row['title']:
                 continue
+            _blank_unproved_child(row, children)
             state['rows'][row_id] = row
             seeded.append(row_id)
     _mark_read(state, emails)
@@ -1366,6 +1466,8 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             emails = fetch()
         emails = list(emails or [])
         fresh = new_mail(emails, state)
+        if children is None and db is not None:
+            children = _children(db, user_id)
 
         if first_letter:
             # ONE full write, once, ever. Day one is today's engine.
@@ -1386,11 +1488,15 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             if parsed.get('error'):
                 report['error'] = str(parsed['error'])
                 return report
-            state, seeded = seed_from_parsed(state, parsed, emails, day)
+            state, seeded = seed_from_parsed(
+                state, parsed, emails, day, children=children)
             report['mode'] = 'seed'
             report['seeded'] = len(seeded)
             log = []
         else:
+            n = scrub_unsure_kids(state, children)
+            if n:
+                print(f'[letter-ledger] blanked {n} unproved kid tag(s)')
             offered = [r['id'] for r in repairable_rows(open_entries(state))]
             if not has_work(state, fresh):
                 # Nothing to ask. Not a failure -- the commonest good day.
@@ -1404,7 +1510,8 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                     client=client, model=model, user_id=user_id,
                     parent_first=_first_name(db, user_id))
                 state, log = apply_ops(state, ops, fresh, day,
-                                       self_email=_norm_email(user_email))
+                                       self_email=_norm_email(user_email),
+                                       children=children)
                 report['mode'] = 'ops'
                 # One repair attempt per row, ever: its evidence never
                 # changes, so a second ask buys the same answer.

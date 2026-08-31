@@ -107,8 +107,11 @@ A. Never force a kid's name. Put a kid's name on a row ONLY when (a) that
    email names the kid, or (b) exactly one registered kid matches a grade,
    age, or school stated in that email — matching a stated grade or age
    band to the roster is good deduction. If several kids could match, or
-   none clearly does: use 'Family' for whole-household items, otherwise
-   'Unknown'. 'Unknown' is a good answer; a guessed name is a wrong answer.
+   none clearly does: 'Unknown'. Never use 'Family' as a stand-in for
+   "I don't know." Family only when the email is explicitly for every
+   registered kid. A school or organization already in the title is
+   enough; leave child Unknown. 'Unknown' is a good answer; a guessed
+   name is a wrong answer.
 B. If an item is aimed at an age, grade, or stage that fits NONE of the
    registered kids (a baby or toddler class when the youngest registered
    kid is in pre-k; a high-school program when the oldest is in 2nd
@@ -243,8 +246,10 @@ Return STRICT JSON, nothing else, exactly this shape:
 }}
 
 {TWO_RULES_BLOCK}The rest of the rules:
-1. "child" must be one of the registered names ({child_values}), 'Family',
-   or 'Unknown' — chosen by the two rules above.
+1. "child" must be one of the registered names ({child_values}),
+   'Family' (whole household only), or 'Unknown' — chosen by the two
+   rules above. Unsure = Unknown, never Family. A school or
+   organization in the title is enough; leave the kid blank.
 2. What belongs: dated events for these kids (today, tomorrow, the next
    few weeks), an enrolled program's first and last day, medical, dental
    and therapy appointments for a registered kid (never a diagnosis,

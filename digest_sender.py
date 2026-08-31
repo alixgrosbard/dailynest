@@ -12293,6 +12293,27 @@ class DigestSender:
                         detail=f"would-name:{_en.get('source') or 'enrolled'}")
         except Exception as _en_e:
             print(f"[enrollment-pill] branch skipped (non-fatal): {_en_e}")
+        # Digest 2.0: unsure is no pill, never a Family tag. A school or
+        # camp already in the title is enough "who". Family only when the
+        # words say the whole household. 1.0 is unchanged (flag-off
+        # byte-identical).
+        if self._is_oneshot_render():
+            try:
+                from attribution_rules import is_explicit_family_audience
+                low_raw = (raw or '').strip().lower()
+                if (not raw) or low_raw in ('unknown', 'none', '?'):
+                    self._v2_log_pill_decision(item, None, 'oneshot:unknown')
+                    return (None, title)
+                if low_raw in ('family', 'both'):
+                    if not is_explicit_family_audience(
+                            title or item.get('title') or item.get('task') or '',
+                            item.get('description') or '',
+                            self._render_children()):
+                        self._v2_log_pill_decision(
+                            item, None, 'oneshot:unsure-family')
+                        return (None, title)
+            except Exception as _oub_e:
+                print(f"[oneshot-blank-pill] skipped (non-fatal): {_oub_e}")
         if not _blank_attribution_enabled():
             return (raw or 'Family', title)
         # FAMILY-AS-CATCH-ALL, render side (founder 2026-07-26: "we made a
@@ -24732,15 +24753,26 @@ class DigestSender:
         pill = ''
         if child and child.lower() not in ('unknown', 'none', '?'):
             # Presentation only. The validated writer value is rendered as-is;
-            # the color helper never chooses a child.
-            names = [name.strip() for name in child.split(',') if name.strip()]
-            chips = []
-            for name in names:
-                colors = self._v2_kid_pill_colors(name)
-                chips.append(
-                    f'<span class="dn-kid" style="background:{colors["bg"]};'
-                    f'color:{colors["fg"]};">{_esc(name)}</span>')
-            pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
+            # the color helper never chooses a child. Catch-all Family is
+            # not a kid — skip the pill unless the words say the whole
+            # household.
+            show = True
+            if child.lower() in ('family', 'both'):
+                try:
+                    from attribution_rules import is_explicit_family_audience
+                    show = is_explicit_family_audience(
+                        title, description, self._render_children())
+                except Exception:
+                    show = False
+            if show:
+                names = [name.strip() for name in child.split(',') if name.strip()]
+                chips = []
+                for name in names:
+                    colors = self._v2_kid_pill_colors(name)
+                    chips.append(
+                        f'<span class="dn-kid" style="background:{colors["bg"]};'
+                        f'color:{colors["fg"]};">{_esc(name)}</span>')
+                pill = '<span class="dn-kid-sep"> &middot; </span>'.join(chips)
 
         links = []
         if date_value:
