@@ -3094,6 +3094,8 @@ class PostgresDatabase:
         with self._connection() as conn:
             cursor = conn.cursor()
 
+            # Newest first — see the SQLite twin. A stale retry must not
+            # look "live" to an older original in the same sweep.
             cursor.execute(
                 f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source,
                           dj.created_at, dj.retry_count, dj.parent_job_id
@@ -3105,7 +3107,8 @@ class PostgresDatabase:
                             AND dj.created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{slow_age_minutes} minutes')
                        OR (NOT (dj.trigger_source = ANY(%s))
                             AND dj.created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{max_age_minutes} minutes')
-                   )""",
+                   )
+                   ORDER BY dj.created_at DESC""",
                 (list(SLOW_TRIGGERS), list(SLOW_TRIGGERS)),
             )
             stale_jobs = cursor.fetchall()
@@ -3165,12 +3168,22 @@ class PostgresDatabase:
                 if _retry_again:
                     # A NEWER gather is still running — see SQLite twin.
                     # Becky 2026-08-31: retrying a dead pre-restart row
-                    # piled a second gather onto the live one.
+                    # piled a second gather onto the live one. The sibling
+                    # must itself be fresh; a stale retry this sweep is
+                    # about to give up is not a live gather.
                     cursor.execute(
-                        "SELECT id FROM digest_jobs WHERE user_id = %s "
-                        "AND status = 'running' AND id != %s "
-                        "AND created_at > %s LIMIT 1",
-                        (user_id, job_id, created_at),
+                        f"""SELECT id FROM digest_jobs WHERE user_id = %s
+                            AND status = 'running' AND id != %s
+                            AND created_at > %s
+                            AND NOT (
+                                (trigger_source = ANY(%s)
+                                     AND created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{slow_age_minutes} minutes')
+                                OR (NOT (trigger_source = ANY(%s))
+                                     AND created_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '{max_age_minutes} minutes')
+                            )
+                            LIMIT 1""",
+                        (user_id, job_id, created_at,
+                         list(SLOW_TRIGGERS), list(SLOW_TRIGGERS)),
                     )
                     _newer = cursor.fetchone()
                     _already = any(r['user_id'] == user_id

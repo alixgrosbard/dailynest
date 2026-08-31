@@ -14663,7 +14663,10 @@ class Database:
             cursor = conn.cursor()
             slow_placeholders = ','.join('?' * len(SLOW_TRIGGERS))
 
-            # Find stale jobs (existing logic, includes retry_count + parent_job_id now).
+            # Newest first so a dead retry is given up (or respawned)
+            # before an older original looks for a "live" sibling. Without
+            # that, a stale retry still marked 'running' looks live and
+            # the original skips its own respawn — zero letters.
             cursor.execute(
                 f"""SELECT dj.id, dj.user_id, u.email, dj.trigger_source,
                           dj.created_at, dj.retry_count, dj.parent_job_id
@@ -14675,7 +14678,8 @@ class Database:
                             AND dj.created_at < datetime('now', '-{slow_age_minutes} minutes'))
                        OR (dj.trigger_source NOT IN ({slow_placeholders})
                             AND dj.created_at < datetime('now', '-{max_age_minutes} minutes'))
-                   )""",
+                   )
+                   ORDER BY dj.created_at DESC""",
                 (*SLOW_TRIGGERS, *SLOW_TRIGGERS),
             )
             stale_jobs = cursor.fetchall()
@@ -14745,11 +14749,22 @@ class Database:
                     # worker and both die. Becky 2026-08-31. Same if this
                     # sweep already queued a retry for her — two stale rows
                     # must not become two new gathers.
+                    # The sibling must itself be fresh. A stale retry this
+                    # sweep is about to give up is not a live gather — treating
+                    # it as one left the original with no respawn.
                     cursor.execute(
-                        "SELECT id FROM digest_jobs WHERE user_id = ? "
-                        "AND status = 'running' AND id != ? "
-                        "AND created_at > ? LIMIT 1",
-                        (user_id, job_id, created_at),
+                        f"""SELECT id FROM digest_jobs WHERE user_id = ?
+                            AND status = 'running' AND id != ?
+                            AND created_at > ?
+                            AND NOT (
+                                (trigger_source IN ({slow_placeholders})
+                                     AND created_at < datetime('now', '-{slow_age_minutes} minutes'))
+                                OR (trigger_source NOT IN ({slow_placeholders})
+                                     AND created_at < datetime('now', '-{max_age_minutes} minutes'))
+                            )
+                            LIMIT 1""",
+                        (user_id, job_id, created_at,
+                         *SLOW_TRIGGERS, *SLOW_TRIGGERS),
                     )
                     _newer = cursor.fetchone()
                     _already = any(r['user_id'] == user_id

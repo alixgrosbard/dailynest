@@ -196,6 +196,13 @@ def test_the_claim_is_conditional_in_both_backends():
             f"{path}: the fixed success-check window is the defect")
         assert 'newer letter is already being written' in body, (
             f"{path}: a live gather must block a retry of a dead row")
+        assert 'ORDER BY dj.created_at DESC' in body, (
+            f"{path}: stale jobs must be newest-first so a dead retry "
+            f"cannot look live to an older original")
+        assert body.count('created_at < datetime') + body.count(
+            "created_at < (NOW() AT TIME ZONE 'UTC')") >= 4, (
+            f"{path}: a 'live' sibling must use the same freshness window "
+            f"as the stale fetch, not any newer running row")
 
 
 def test_neither_backend_bounds_the_success_check():
@@ -222,6 +229,23 @@ def test_a_dead_row_is_not_retried_while_a_newer_gather_is_live(db):
     assert retries == []
     assert _status(db, dead) == 'failed'
     assert _status(db, live) == 'running'
+
+
+def test_a_stale_retry_does_not_count_as_a_live_gather(db):
+    """A dead retry this sweep is about to give up is not a live letter.
+    Treating it as one left the original with no respawn."""
+    uid = _user(db, 'allison.hamilton33@gmail.com')
+    original = db.create_digest_job(uid, trigger_source='catch_up')
+    retry = db.create_digest_job(
+        uid, trigger_source='catch_up', retry_count=1, parent_job_id=original)
+    _age_job(db, original, 50)
+    _age_job(db, retry, 45)
+
+    retries = db.expire_stale_digest_jobs()
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == original
+    assert _status(db, original) == 'failed'
+    assert _status(db, retry) == 'failed'
 
 
 def test_watchdog_spawn_checks_for_a_live_job():

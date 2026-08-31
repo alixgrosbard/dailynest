@@ -1283,6 +1283,27 @@ def test_expire_stale_digest_jobs_two_stale_spawn_one_retry(db):
     assert newer_row['status'] == 'failed'
 
 
+def test_expire_stale_digest_jobs_stale_retry_does_not_block_original(db):
+    """Original + dead retry, both stale. The retry is about to be given
+    up, so it must not count as a live gather that blocks the original."""
+    user_id = _make_user(db)
+    original = db.create_digest_job(user_id, trigger_source="catch_up")
+    retry = db.create_digest_job(
+        user_id, trigger_source="catch_up", retry_count=1,
+        parent_job_id=original)
+    _set_digest_job_created_at(
+        db, original, datetime.now(timezone.utc) - timedelta(minutes=25))
+    _set_digest_job_created_at(
+        db, retry, datetime.now(timezone.utc) - timedelta(minutes=20))
+
+    retries = db.expire_stale_digest_jobs(max_age_minutes=10)
+
+    assert len(retries) == 1
+    assert retries[0]['original_job_id'] == original
+    assert db.get_digest_job(original)['status'] == 'failed'
+    assert db.get_digest_job(retry)['status'] == 'failed'
+
+
 def test_has_running_digest_job_false_when_idle(db):
     user_id = _make_user(db)
     assert db.has_running_digest_job(user_id) is False
