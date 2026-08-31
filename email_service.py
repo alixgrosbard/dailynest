@@ -945,6 +945,173 @@ def send_grade_ask_email(to_email: str, subject: str, html_body: str,
 
 
 # ===========================================================================
+# SCHOOL-CALENDAR ASK (2026-08-31 — some schools publish the year only
+# behind a parent portal, so no amount of better reading gets first day out
+# of her inbox. The only way in is to ask her for it once.)
+
+def build_school_calendar_ask_email(first_name: str, school_name: str,
+                                    kid_names=None,
+                                    forward_address: str = 'save@dailynest.io',
+                                    upload_link: str = 'https://dailynest.io/upload'):
+    """Render the one-time school-calendar ask. Returns
+    (subject, html_body, text_body).
+
+    PURE BUILDER — never sends. The gate lives in the admin route
+    (dry-run default, one named address at a time) and the exactly-once
+    claim lives in `school_calendar_ask`.
+
+    Copy rules this builder is bound by: name her ACTUAL school (a note
+    that says "your school" is the vague nudge this exists to replace),
+    say exactly what to do, no em-dashes and no `&mdash;` (they read as
+    AI-written to this audience), no emojis, no exclamation stacks.
+
+    Everything customer-supplied (her first name, the school name, kid
+    names) reaches HTML through an f-string with no autoescaping, so it is
+    escaped at the boundary here. The SUBJECT keeps raw text (a header is
+    not HTML) and is newline-stripped so a name cannot inject a header.
+    """
+    school = ' '.join((school_name or '').split())
+    if not school:
+        raise ValueError(
+            'build_school_calendar_ask_email: school_name is required — a '
+            'note that cannot name her school is the vague nudge this '
+            'email exists to replace')
+    from html import escape as _esc
+
+    def _hdr(s):
+        return ' '.join((s or '').split())
+
+    raw_first = (first_name or '').strip() or 'there'
+    safe_first = _esc(raw_first)
+    safe_school = _esc(school)
+    raw_kids = [(n or '').strip() for n in (kid_names or []) if (n or '').strip()]
+
+    def _join(seq):
+        if not seq:
+            return ''
+        if len(seq) == 1:
+            return seq[0]
+        if len(seq) == 2:
+            return '%s and %s' % (seq[0], seq[1])
+        return ', '.join(seq[:-1]) + ' and ' + seq[-1]
+
+    if raw_kids:
+        raw_whose = _join(raw_kids)
+        safe_whose = _join([_esc(n) for n in raw_kids])
+    else:
+        raw_whose = safe_whose = 'your kids'
+
+    subject = _hdr("Can you send us %s's calendar?" % school)
+
+    from drip_emails import (_branded_shell, _para, _signoff_alix,
+                             _cta_button)
+
+    eyebrow = (
+        '<div style="font-family:Nunito,sans-serif;font-size:12px;'
+        'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
+        'text-transform:uppercase;margin:0 0 14px 0;">One quick thing</div>'
+    )
+    headline = (
+        "<h1 style=\"font-family:'Fraunces',Georgia,serif;font-weight:400;"
+        "font-size:30px;line-height:1.18;letter-spacing:-0.5px;color:#E8726A;"
+        "margin:0 0 22px 0;\">"
+        f"We don't have {safe_school}'s calendar. "
+        "<em style=\"font-style:italic;font-weight:400;color:#4A7AE5;\">"
+        "Send it over and we'll do the rest.</em>"
+        "</h1>"
+    )
+    # Two ways, side by side, because whichever one she is closer to is
+    # the one that works. The forward address is text, not a mailto link:
+    # on a phone she is forwarding an email she already has, not composing
+    # a new one.
+    how_card = (
+        '<div style="background:#FFFFFF;border:1px solid #E4DCD0;'
+        'border-radius:14px;padding:18px 20px;margin:4px 0 6px 0;">'
+        '<div style="font-family:Nunito,sans-serif;font-size:11px;'
+        'font-weight:800;color:#8a8a94;letter-spacing:2.4px;'
+        'text-transform:uppercase;margin:0 0 12px 0;">Two ways</div>'
+        '<div style="font-family:Nunito,sans-serif;font-size:15px;'
+        'line-height:1.55;color:#1A1A1F;margin:0 0 10px 0;">'
+        'Forward the calendar email to '
+        f'<strong style="color:#4A7AE5;">{_esc(forward_address)}</strong>'
+        '</div>'
+        '<div style="font-family:Nunito,sans-serif;font-size:15px;'
+        'line-height:1.55;color:#1A1A1F;margin:0;">'
+        'Or upload the PDF and we\'ll pull every date out of it.'
+        '</div>'
+        '</div>'
+    )
+    content = (
+        eyebrow
+        + headline
+        + _para(f"Hi {safe_first},")
+        + _para(
+            f"{safe_school}'s calendar hasn't come through your email. Some "
+            "schools keep it behind a parent login, so it never reaches an "
+            "inbox we can read."
+        )
+        + _para(
+            f"That means first day, orientation and days off for {safe_whose} "
+            "aren't in your briefing yet. If you send us the calendar once, "
+            "they will be, and so will every closure for the rest of the year."
+        )
+        + how_card
+        + _cta_button(upload_link, 'Upload the calendar &rarr;')
+        + _para(
+            "You'll only get this note once. If you'd rather not bother, "
+            "nothing else changes.",
+            margin='0px'
+        )
+        + _signoff_alix()
+    )
+    html_body = _branded_shell(content)
+
+    text_lines = [
+        f"Hi {raw_first},",
+        "",
+        f"{school}'s calendar hasn't come through your email. Some schools "
+        "keep it behind a parent login, so it never reaches an inbox we can "
+        "read.",
+        "",
+        f"That means first day, orientation and days off for {raw_whose} "
+        "aren't in your briefing yet. If you send us the calendar once, they "
+        "will be, and so will every closure for the rest of the year.",
+        "",
+        "Two ways, whichever is easier:",
+        f"  1. Forward the calendar email to {forward_address}",
+        f"  2. Upload the PDF at {upload_link}",
+        "",
+        "You'll only get this note once. If you'd rather not bother, nothing "
+        "else changes.",
+        "",
+        "Alix",
+    ]
+    return subject, html_body, "\n".join(text_lines)
+
+
+def send_school_calendar_ask_email(to_email: str, subject: str,
+                                   html_body: str, text_body: str = None,
+                                   idempotency_key: str = None):
+    """Thin send wrapper so the admin route has one obvious call. Same
+    posture as send_grade_ask_email: the approval gate is the route, the
+    exactly-once claim is `school_calendar_ask`, and the idempotency key
+    folds a payload hash so an ambiguous retry cannot double-send."""
+    result = send_email(
+        to=to_email,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+        idempotency_key=idempotency_key,
+        extra_headers={
+            'List-Unsubscribe': '<https://dailynest.io/unsubscribe>',
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        }
+    )
+    print(f"[SchoolCalendarAsk] Sent to {to_email}")
+    return result
+
+
+# ===========================================================================
 # TRIAL-ENDING NOTICE (2026-07-31)
 #
 # Founder: "let the user get 30 days (so the mailbox gets better) then send an
