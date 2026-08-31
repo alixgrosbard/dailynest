@@ -1,0 +1,657 @@
+"""SCHOOL_CALENDAR_FLEET: do a school's stored days off actually reach a
+real family's briefing, and does flipping it move anything else?
+
+Founder, 2026-08-31: "dont wait to use customers as guinea pigs, run
+tests." Fourteen schools had a stored 2026-27 year covering 23 families and
+none of those families could see it, because every consumer of a stored
+closure gates on `school_calendar.enabled_for`, which was one hardcoded
+address. `tests/test_school_calendar.py` pins the gate itself. This file
+pins the CONSEQUENCE, on rendered output:
+
+1. Fleet ON, non-founder family, school has a stored calendar -> the
+   closures reach the writer's MEMORY and a writer that uses them lands
+   them in the rendered briefing. Fleet OFF, same fixture, same stub: the
+   letter has no closure in it at all.
+2. Fleet ON, family whose school has NO stored row -> the rendered HTML is
+   byte-identical to fleet OFF. This is the blast-radius guarantee.
+3. Fleet ON must add no prose: SCHOOL_CALENDAR_ASSURANCE stays off, so
+   "We've got X's calendar..." appears nowhere.
+4. The 30-day childcare-notice promise: fleet ON, a non-founder's published
+   closure day is exempt from the adaptive whale trim the same way the
+   founder's already was.
+5. Fleet ON, the founder: the same dates she already had, once each.
+
+The school under test is deliberately NOT the ECFS preset, so
+`school_calendar.merge_published_school_days` (preset-only, ungated by this
+flag) cannot be what carries a date into the letter. Every closure asserted
+here travelled the stored-calendar path the flag governs.
+
+Everything runs offline: sqlite on tmp, injected emails, a stubbed writer.
+No Gmail, no Anthropic, no network.
+"""
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import oneshot_digest
+import school_calendar as sc
+from database import Database
+from digest_sender import DigestSender
+
+# Helpers the render tests already share, rather than a parallel harness.
+from tests.test_coming_up_adaptive import _ev, _parsed, _STEMS
+
+FLEET = 'SCHOOL_CALENDAR_FLEET'
+SPINE = 'SCHOOL_CALENDAR_SPINE'
+ASSURANCE = 'SCHOOL_CALENDAR_ASSURANCE'
+ACCOUNTS = 'SCHOOL_CALENDAR_ACCOUNTS'
+
+FOUNDER = 'alixgrosbard@gmail.com'
+# A real non-founder on the census (Hannah Senesh, one of the 14 schools
+# whose stored year nobody but the founder could read).
+FAMILY = 'joshgold@gmail.com'
+SCHOOL = 'Hannah Senesh Community Day School'
+
+TODAY = '2026-09-01'
+
+# Stored closures for SCHOOL. Only the first three are inside the 60-day
+# Remember horizon from TODAY; Fall Recess proves the horizon still holds.
+STORED = [
+    {'date': '2026-09-09', 'title': 'First day of school',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-21', 'title': 'Yom Kippur - school closed',
+     'kind': 'no_school'},
+    {'date': '2026-10-09',
+     'title': 'Faculty professional development - no classes',
+     'kind': 'pd_day'},
+    {'date': '2026-11-25', 'end_date': '2026-11-27',
+     'title': 'Fall Recess - school closed', 'kind': 'no_school'},
+]
+
+EMAILS = [
+    {'sender': 'Coach <coach@soccer.org>', 'subject': 'Practice moved',
+     'date': 'Mon, 31 Aug 2026 09:00:00 -0400',
+     'body': 'Practice moves to 4 PM on Wednesday September 2.'},
+]
+
+
+@pytest.fixture(autouse=True)
+def _clean_env():
+    for k in (FLEET, SPINE, ASSURANCE, ACCOUNTS):
+        os.environ.pop(k, None)
+    yield
+    for k in (FLEET, SPINE, ASSURANCE, ACCOUNTS):
+        os.environ.pop(k, None)
+
+
+def _spine_on():
+    os.environ[SPINE] = '1'
+
+
+def _fleet_on():
+    os.environ[SPINE] = '1'
+    os.environ[FLEET] = '1'
+
+
+def _account(tmp, email, school=SCHOOL, dbname='fleet.db', store=True,
+             kids=(('Gabe', '3rd'),)):
+    """A family with kids at `school`, and (optionally) that school's
+    stored year on file. The calendar row is school-keyed and shared, the
+    way it is in prod."""
+    db = Database(db_path=os.path.join(tmp, dbname))
+    uid = db.create_user(
+        email, 'g-%s' % (abs(hash(email)) % 10 ** 6), 'Parent')
+    for name, grade in kids:
+        db.add_child(uid, name, school=school, grade=grade)
+    if store:
+        sc.apply_dates(db, school, school, list(STORED), source='web')
+    return db, uid
+
+
+# --------------------------------------------------------------------------
+# A writer that only repeats what MEMORY told it.
+# --------------------------------------------------------------------------
+
+BASELINE_TITLE = 'Soccer practice moved to 4 PM'
+
+
+def _faithful_writer_client(seen_prompts=None):
+    """Anthropic-shaped stub that writes one ordinary row off the injected
+    email plus one event per SCHOOL CALENDAR line it was handed, and
+    nothing else.
+
+    This is the honest way to assert on rendered output here: a stored
+    closure reaches the letter only through the writer, so the stub must
+    derive every row from the prompt it received. Hand it a prompt with no
+    SCHOOL CALENDAR block and it writes no closure -- which is exactly what
+    fleet OFF is supposed to produce. The baseline row keeps the letter a
+    real letter in both states, so "byte-identical" is a claim about a
+    briefing with content in it and not about two empty pages.
+    """
+    import json
+    import re
+
+    def _create(**kwargs):
+        prompt = ''
+        for msg in kwargs.get('messages') or []:
+            content = msg.get('content')
+            if isinstance(content, str):
+                prompt += content
+        if seen_prompts is not None:
+            seen_prompts.append(prompt)
+        events = [{
+            'title': BASELINE_TITLE,
+            'date': '2026-09-02',
+            'time': '4:00 PM',
+            'child': 'Family',
+            'location': '',
+            'description': 'Practice moves to 4 PM on Wednesday.',
+            'source_subject': 'Practice moved',
+        }]
+        for line in prompt.splitlines():
+            m = re.match(
+                r'^- (\d{4}-\d{2}-\d{2})(?:\u2013\d{4}-\d{2}-\d{2})?: '
+                r'(.+?) \[(\w+)\]$', line.strip())
+            if not m:
+                continue
+            events.append({
+                'title': m.group(2).strip(),
+                'date': m.group(1),
+                'time': '',
+                'child': 'Family',
+                'location': '',
+                'description': 'Published school calendar',
+                'source_subject': 'published school calendar',
+            })
+        block = MagicMock()
+        block.text = json.dumps({
+            'summary': 'A briefing.',
+            'events': events,
+            'action_items': [],
+            'schedule_changes': [],
+            'items_to_bring': [],
+            'coming_up': [],
+        })
+        resp = MagicMock()
+        resp.content = [block]
+        resp.usage.input_tokens = 1000
+        resp.usage.output_tokens = 200
+        return resp
+
+    client = MagicMock()
+    client.messages.create.side_effect = _create
+    return client
+
+
+def _now():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime(2026, 9, 1, 7, 0, tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        return datetime(2026, 9, 1, 7, 0)
+
+
+def _letter(db, uid, seen_prompts=None):
+    """Run the real 2.0 engine offline and render the HTML it produces."""
+    parsed = oneshot_digest.run_oneshot_digest(
+        db, uid, days=2, model='test-model',
+        client=_faithful_writer_client(seen_prompts),
+        emails=list(EMAILS), persist=False, check=False, as_of=TODAY)
+    assert 'error' not in parsed, parsed.get('error')
+    html, text, subject = oneshot_digest.render_oneshot_html(
+        db, uid, parsed, now=_now())
+    return parsed, html, text, subject
+
+
+# --------------------------------------------------------------------------
+# 1. The dates actually reach the letter.
+# --------------------------------------------------------------------------
+
+def test_fleet_on_puts_stored_days_off_in_a_real_familys_letter():
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        db, uid = _account(d, FAMILY)
+        prompts = []
+        parsed, html, _text, _subj = _letter(db, uid, prompts)
+        # The stored year reached the writer.
+        assert any('SCHOOL CALENDAR' in p for p in prompts)
+        assert any('Yom Kippur' in p for p in prompts)
+        # ...and the rendered briefing carries the closures.
+        assert 'Yom Kippur' in html
+        assert 'Sep 21' in html or 'September 21' in html
+        assert 'professional development' in html.lower()
+        assert 'First day of school' in html
+        # The 60-day horizon still holds: Fall Recess is day 85.
+        assert 'Fall Recess' not in html
+        titles = [e.get('title') or '' for e in parsed.get('events') or []]
+        assert sum('Yom Kippur' in t for t in titles) == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_fleet_off_the_same_family_gets_no_closure_at_all():
+    """Same fixture, same writer stub, flag off: the stored year never
+    reaches the prompt, so nothing about a day off can reach the letter."""
+    d = tempfile.mkdtemp()
+    try:
+        _spine_on()  # spine on, fleet off -> founder-only, as before
+        db, uid = _account(d, FAMILY)
+        prompts = []
+        _parsed_out, html, _text, _subj = _letter(db, uid, prompts)
+        assert prompts
+        assert not any('SCHOOL CALENDAR' in p for p in prompts)
+        assert 'Yom Kippur' not in html
+        assert 'professional development' not in html.lower()
+        assert 'First day of school' not in html
+        # ...and it is otherwise a real letter, so the absence above is the
+        # stored calendar going missing, not the whole briefing failing.
+        assert BASELINE_TITLE in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_fleet_on_remember_block_carries_the_stored_year():
+    """The one flag-gated hop, asserted directly: MEMORY gains the school's
+    own rows for a non-founder, and the writer is told they are
+    authoritative."""
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, FAMILY)
+        _spine_on()
+        off = oneshot_digest.build_remember_block(db, uid, FAMILY, TODAY)
+        assert 'SCHOOL CALENDAR' not in off
+        _fleet_on()
+        on = oneshot_digest.build_remember_block(db, uid, FAMILY, TODAY)
+        assert 'SCHOOL CALENDAR' in on
+        assert '2026-09-21' in on
+        assert '2026-10-09' in on
+        assert '2026-11-25' not in on          # past the 60-day horizon
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_fleet_gates_the_prompt_rule_that_makes_closures_untrimmable():
+    _spine_on()
+    rules_off = oneshot_digest._extra_prompt_rules(FAMILY)
+    assert 'SCHOOL CALENDAR rows' not in rules_off
+    _fleet_on()
+    rules_on = oneshot_digest._extra_prompt_rules(FAMILY)
+    assert 'SCHOOL CALENDAR rows' in rules_on
+    assert 'never noise to trim' in rules_on
+    os.environ.pop(FLEET, None)
+    assert oneshot_digest._extra_prompt_rules(FAMILY) == rules_off
+
+
+# --------------------------------------------------------------------------
+# 2. A family with no stored calendar is unchanged. The blast radius.
+# --------------------------------------------------------------------------
+
+def test_no_stored_calendar_is_byte_identical_on_and_off():
+    """The guarantee worth pinning hardest. Their school has no row, so
+    every consumer reads an empty list and the letter cannot move."""
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, 'nostore@example.com', school='PS 142',
+                           store=False)
+        _spine_on()
+        _p_off, html_off, text_off, subj_off = _letter(db, uid)
+        _fleet_on()
+        _p_on, html_on, text_on, subj_on = _letter(db, uid)
+        assert BASELINE_TITLE in html_off      # a real letter, not a blank
+        assert html_on == html_off
+        assert text_on == text_off
+        assert subj_on == subj_off
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_no_stored_calendar_memory_and_prompt_are_byte_identical():
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, 'nostore2@example.com', school='PS 142',
+                           store=False)
+        _spine_on()
+        off = oneshot_digest.build_remember_block(
+            db, uid, 'nostore2@example.com', TODAY)
+        _fleet_on()
+        on = oneshot_digest.build_remember_block(
+            db, uid, 'nostore2@example.com', TODAY)
+        assert on == off
+        assert 'SCHOOL CALENDAR' not in on
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_another_familys_school_row_never_leaks_across():
+    """The stored calendar is school-keyed and shared. A family at a
+    different school must not read it just because fleet is on."""
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        db, uid = _account(d, FAMILY)                    # has SCHOOL stored
+        other = db.create_user('other@example.com', 'g-other', 'Other')
+        db.add_child(other, 'Mia', school='PS 142')
+        assert db.get_school_calendar_events_for_user(other) == []
+        block = oneshot_digest.build_remember_block(
+            db, other, 'other@example.com', TODAY)
+        assert 'SCHOOL CALENDAR' not in block
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# 3. No new prose.
+# --------------------------------------------------------------------------
+
+ASSURANCE_NEEDLE = "We've got"
+
+
+def test_fleet_on_adds_no_assurance_sentence_to_the_letter():
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        os.environ.pop(ASSURANCE, None)
+        db, uid = _account(d, FAMILY)
+        _p, html, text, subject = _letter(db, uid)
+        sentence = sc.announcement_copy(SCHOOL, 1, 1)
+        for blob in (html, text, subject):
+            assert ASSURANCE_NEEDLE not in blob
+            assert 'days off in the next' not in blob.lower()
+            assert 'School calendar' not in blob      # the assurance header
+            assert sentence not in blob
+        # ...while the dates themselves are there. Dates, not prose.
+        assert 'Yom Kippur' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_assurance_stays_gated_and_unstamped_for_a_fleet_family():
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        os.environ.pop(ASSURANCE, None)
+        db, uid = _account(d, FAMILY)
+        cal = db.get_school_calendar_by_key(sc.school_key(SCHOOL))
+        assert sc.assurance_lines(db, uid, '2026-09-22', stamp=True) == []
+        assert db.school_calendar_announced(uid, cal['id']) is False
+        s = DigestSender(gmail_client=MagicMock(),
+                         base_url='https://dailynest.io',
+                         database=db, user_id=uid)
+        s._oneshot_path = True
+        s._cached_user_email = FAMILY
+        s._v2_local_now_cache = datetime(2026, 9, 22, 7, 0, 0)
+        assert s._v2_school_calendar_assurance({}) == ''
+        assert db.school_calendar_announced(uid, cal['id']) is False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# 4. The 30-day childcare notice survives the trim for a real family.
+# --------------------------------------------------------------------------
+
+def _whale_sender(db, uid, email):
+    s = DigestSender(gmail_client=MagicMock(), base_url='https://dailynest.io',
+                     database=db, user_id=uid)
+    s._use_v2_layout = True
+    s._oneshot_read_only = True
+    s._render_variant = 'new'
+    s._force_todo_surface = True
+    s._cached_user_email = email
+    try:
+        from zoneinfo import ZoneInfo
+        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0,
+                                         tzinfo=ZoneInfo('America/New_York'))
+    except Exception:
+        s._v2_local_now_cache = datetime(2026, 8, 14, 7, 0)
+    return s
+
+
+WHALE_TODAY = '2026-08-14'
+PROTECTED_DAY = '2026-09-16'
+
+
+def _whale_events():
+    """The test_coming_up_adaptive whale fixture: a pile big enough to trip
+    the hard-fit ceiling, with one row parked on a published closure day."""
+    desc = ('Bring water and a snack for the first meeting of the season.')
+    events = [_ev('Camp last day', WHALE_TODAY, desc=desc),
+              _ev('Family funday', '2026-08-15', desc=desc)]
+    for i in range(10):
+        events.append(_ev(f'{_STEMS[i]} session begins',
+                          f'2026-08-{17 + i:02d}', desc=desc))
+    events.append(_ev('Cardiology follow-up visit', '2026-08-30', desc=desc))
+    import datetime as _dt
+    base = _dt.date(2026, 8, 31)
+    far = {}
+    for i, stem in enumerate(_STEMS[10:28]):
+        day = (base + _dt.timedelta(days=i)).isoformat()
+        far[day] = f'{stem} program orientation'
+        events.append(_ev(far[day], day, desc=desc))
+    return events, far
+
+
+def _whale_calendar(db):
+    sc.apply_dates(
+        db, SCHOOL, SCHOOL,
+        [{'date': PROTECTED_DAY, 'title': 'Yom Kippur - school closed',
+          'kind': 'no_school'}],
+        source='web')
+
+
+def test_fleet_on_makes_a_real_familys_closure_days_visible_to_the_trim():
+    """The never-trim guard reads `enabled_for` too. Fleet off, a real
+    family's stored closure day is invisible to it (empty set) and the row
+    on that day is trimmable like any other; fleet on, it is protected."""
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, FAMILY, store=False)
+        _whale_calendar(db)
+        s = _whale_sender(db, uid, FAMILY)
+        _spine_on()
+        assert s._v2_school_calendar_protected_dates() == set()
+        _fleet_on()
+        assert s._v2_school_calendar_protected_dates() == {PROTECTED_DAY}
+        os.environ.pop(FLEET, None)
+        assert s._v2_school_calendar_protected_dates() == set()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_a_stored_closure_day_survives_the_whale_trim_in_a_real_render():
+    """Same guard, exercised through the render rather than read off the
+    helper. The adaptive whale trim is still founder-scoped
+    (ADAPTIVE_COMING_UP_ALLOWLIST), so this runs on the founder's account
+    with a REAL stored calendar instead of a stubbed date set -- proving the
+    stored row, not a hand-written set, is what buys the exemption."""
+    os.environ['ADAPTIVE_COMING_UP_ENABLED'] = '1'
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        db, uid = _account(d, FOUNDER, dbname='whale.db', store=False)
+        _whale_calendar(db)
+        s = _whale_sender(db, uid, FOUNDER)
+        assert s._v2_school_calendar_protected_dates() == {PROTECTED_DAY}
+        events, far = _whale_events()
+        html = s._generate_html_v2(_parsed(events), 5)
+        assert len(html.encode('utf-8')) <= s.HARD_FIT_CEILING
+        assert far[PROTECTED_DAY] in html          # the closure day survives
+        assert far['2026-09-17'] not in html       # the farthest row is cut
+    finally:
+        os.environ.pop('ADAPTIVE_COMING_UP_ENABLED', None)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# 4b. Division safety, to the extent the stored row can express it.
+# --------------------------------------------------------------------------
+
+def test_a_division_scoped_day_reaches_the_letter_in_its_own_words():
+    """KNOWN GAP, pinned honestly rather than faked.
+
+    `school_calendar_events` is (calendar_id, date, end_date, title, kind)
+    on a row shared by every family at that school -- there is no grade or
+    division column anywhere in the schema, and `remember_lines` /
+    `get_school_calendar_events_for_user` have no kid argument. So the
+    pipeline CANNOT scope a stored day to a division. The only channel that
+    exists is the title text.
+
+    What this test pins is that the channel works: "Middle School only"
+    survives verbatim into MEMORY and into the rendered letter, so a parent
+    reads the division for herself. It does NOT claim the row is withheld
+    from a Pre-K family -- it is not, and that is a real gap this flag
+    neither introduced nor can close. Fixing it needs a division column
+    plus a per-kid filter in the reader.
+    """
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        db, uid = _account(d, FAMILY, store=False,
+                           kids=(('Gabe', 'Pre-K'),))
+        sc.apply_dates(
+            db, SCHOOL, SCHOOL,
+            [{'date': '2026-09-18',
+              'title': 'Middle School only - 12:30pm dismissal',
+              'kind': 'half_day'}],
+            source='web')
+        block = oneshot_digest.build_remember_block(db, uid, FAMILY, TODAY)
+        assert 'Middle School only' in block
+        # MEMORY hands over the school's words and no kid claim of its own.
+        cal_block = block.split('SCHOOL CALENDAR')[1]
+        assert 'Gabe' not in cal_block
+        _p, html, _text, _subj = _letter(db, uid)
+        assert 'Middle School only' in html
+        assert '12:30pm dismissal' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_stored_rows_carry_no_grade_or_division_column():
+    """The reason the test above is a gap and not a guarantee, asserted so
+    nobody has to re-derive it: if a division column is ever added, this
+    fails and points at the test that should become a real guarantee."""
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, FAMILY)
+        rows = db.get_school_calendar_events_for_user(uid)
+        assert rows
+        cols = set(rows[0].keys())
+        assert not (cols & {'grade', 'grades', 'division', 'grade_band',
+                            'child_id'}), cols
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# 4c. Regression: a published closure is not an adult service.
+# --------------------------------------------------------------------------
+
+def test_a_religious_holiday_school_closure_is_not_dropped_as_adult():
+    """Found 2026-08-31 while writing the test above. The adult-congregation
+    filter (built for Jordan's synagogue, 2026-08-14) matched `yom kippur` /
+    `rosh hashanah` on the TITLE alone and DELETED the row -- not a
+    recoverable hide, no Hidden footer, no way back. Every published school
+    year in the product words its closures exactly that way, including the
+    founder's own stored ECFS year, so the single most important
+    childcare-planning date the calendar reader exists to deliver was the
+    one date it could never deliver.
+    """
+    kept = oneshot_digest.apply_congregation_adult({
+        'events': [
+            {'title': 'Yom Kippur - school closed', 'date': '2026-09-21',
+             '_school_calendar': True, 'source': 'school_calendar'},
+            {'title': 'Rosh Hashanah - no classes', 'date': '2026-09-12'},
+            {'title': 'Erev Rosh Hashanah - early dismissal',
+             'date': '2026-09-11'},
+            # Still an adult service. Still dropped.
+            {'title': 'Kol Nidre service, main sanctuary',
+             'date': '2026-09-20'},
+            {'title': 'High Holy Days: Yizkor', 'date': '2026-09-21'},
+        ],
+        'action_items': [],
+    })
+    titles = [e['title'] for e in kept['events']]
+    assert 'Yom Kippur - school closed' in titles
+    assert 'Rosh Hashanah - no classes' in titles
+    assert 'Erev Rosh Hashanah - early dismissal' in titles
+    assert 'Kol Nidre service, main sanctuary' not in titles
+    assert 'High Holy Days: Yizkor' not in titles
+
+
+def test_the_founders_own_stored_ecfs_year_survives_the_engine():
+    """The preset she actually has on file, through the real engine."""
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        db = Database(db_path=os.path.join(d, 'ecfs.db'))
+        uid = db.create_user(FOUNDER, 'g-ecfs-fleet', 'Alix')
+        db.add_child(uid, 'Jack', school='ECFS', grade='1st')
+        sc.apply_dates(db, 'ecfs.org', 'Ethical Culture Fieldston School',
+                       list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
+        _p, html, _text, _subj = _letter(db, uid)
+        assert 'Yom Kippur' in html
+        assert 'Indigenous Peoples' in html
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------
+# 5. The founder's own output does not move.
+# --------------------------------------------------------------------------
+
+def test_founder_letter_is_byte_identical_with_fleet_on():
+    """She already reads these dates. Flipping fleet must not double them
+    or change a byte of her briefing."""
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, FOUNDER, dbname='founder.db')
+        _spine_on()
+        _p_off, html_off, text_off, subj_off = _letter(db, uid)
+        _fleet_on()
+        _p_on, html_on, text_on, subj_on = _letter(db, uid)
+        assert 'Yom Kippur' in html_off       # she had them before
+        assert html_on == html_off
+        assert text_on == text_off
+        assert subj_on == subj_off
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_founder_dates_appear_once_not_twice():
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        db, uid = _account(d, FOUNDER, dbname='founder2.db')
+        block = oneshot_digest.build_remember_block(db, uid, FOUNDER, TODAY)
+        assert block.count('Yom Kippur') == 1
+        parsed, html, _text, _subj = _letter(db, uid)
+        titles = [e.get('title') or '' for e in parsed.get('events') or []]
+        assert sum('Yom Kippur' in t for t in titles) == 1
+        assert html.count('Yom Kippur') == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_founder_still_reads_her_own_calendar_when_fleet_narrows_to_her():
+    _fleet_on()
+    os.environ[ACCOUNTS] = FOUNDER
+    assert sc.enabled_for(FOUNDER) is True
+    assert sc.enabled_for(FAMILY) is False
+
+
+# --------------------------------------------------------------------------
+# The flag itself: default OFF stays OFF.
+# --------------------------------------------------------------------------
+
+def test_default_is_off_even_with_the_spine_on():
+    _spine_on()
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.enabled_for(FAMILY) is False
