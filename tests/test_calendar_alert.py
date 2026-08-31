@@ -352,6 +352,30 @@ def test_ics_facts_use_next_tuesday_not_the_old_when():
     assert 'Child:' not in stamped['body']
 
 
+def test_a_past_invite_when_is_not_put_back_on_the_stamp():
+    body = (
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: June 15, 2026 at 5:05 PM to June 15, 2026 at 6:05 PM\n'
+    )
+    em = _em('Invitation: Ellie Soccer Practice', body=body)
+    facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert '2026-06-15' not in facts
+    assert 'Ellie Soccer Practice' in facts
+
+
+def test_an_invite_file_with_no_html_still_gets_next_tuesday():
+    """gmail_client uses the body as the .ics when there is no HTML."""
+    body = (
+        '[invite.ics]\n'
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: June 15, 2026 at 5:05 PM to June 15, 2026 at 6:05 PM\n'
+        'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+    )
+    em = _em('Invitation: Ellie Soccer Practice', body=body)
+    facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert '2026-09-01' in facts
+
+
 def test_a_long_email_body_does_not_hide_the_invite_file():
     """gmail_client appends the .ics after the HTML. Cap the invite, not the chrome."""
     invite = (

@@ -530,13 +530,16 @@ def _notice_rows(email, today=None):
     location = _body_field(ics_slice, _ICS_WHERE_RE) or _body_field(
         ics_slice, _BODY_WHERE_RE)
     iso, clock, note = parse_when(when_text, today_d, email_day=email_day)
+    today_s = today_d.isoformat()
+    iso_future = bool(iso) and iso >= today_s
     events = _from_ics_prose(body, today_d, email_day, email=em)
     if events:
-        today_s = today_d.isoformat()
         for ev in events:
             ics_date = (ev.get('date') or '')[:10]
             past = bool(ics_date) and ics_date < today_s
-            if iso and (not ics_date or past):
+            # Do not write a stale first-occurrence When: back onto a
+            # row the ICS pass already left undated.
+            if iso_future and (not ics_date or past):
                 ev['date'] = iso
             if clock and (not ev.get('time') or past):
                 ev['time'] = clock
@@ -563,7 +566,7 @@ def _notice_rows(email, today=None):
             rec = ''
         out.append({
             'title': t,
-            'date': ev.get('date') or iso,
+            'date': (ev.get('date') or '') or (iso if iso_future else ''),
             'time': ev.get('time') or clock or '',
             'location': loc,
             'recurrence': rec,
