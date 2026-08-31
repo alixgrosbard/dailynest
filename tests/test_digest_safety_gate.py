@@ -1453,3 +1453,80 @@ def test_untagged_render_path_still_flags_from_data_count():
     html = '<table><tr><td>some unrelated content</td></tr></table>'
     ids = [f.check_id for f in gate.check_unfolded_source(html, pd)]
     assert ids == ['unfolded_source']
+
+
+# ==================================================== empty letter (2026-08-31)
+# felicia.me3's 2.0 shadow shipped a logo, a date, "Your daily briefing."
+# and a footer -- no rows, no sentence -- while her 1.0 digest that same
+# morning carried three things. Nothing in the gate could fire:
+# check_render_swallowed needs parsed_data to hold >= 3 items first, and
+# the defect IS that parsed_data was empty.
+
+_EMPTY_FOOTER = (
+    '<div style="border-top:1px solid #E4DCD0;font-size:12px;">'
+    '<a href="https://dailynest.io/dashboard">Open Dashboard</a> &middot; '
+    '<a href="https://dailynest.io/settings">Digest Settings</a><br>'
+    'See something wrong? Reply and tell us.<br>'
+    '<a href="https://dailynest.io/unsubscribe">Unsubscribe</a></div>')
+_HERO = ('<h1 class="dn-headline" style="color:#E8726A;">'
+         'Your daily briefing.</h1>')
+
+
+def test_a_letter_with_no_rows_and_no_explanation_is_held():
+    """The delivered felicia.me3 shadow, 2026-08-30."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+    findings = gate.check_empty_letter(html)
+    assert [f.check_id for f in findings] == ['empty_letter']
+    assert findings[0].severity == 'catastrophic'
+
+
+def test_the_empty_letter_check_is_registered_and_holds():
+    """It must run in the real gate, and must NOT be one of the findings
+    the AI reviewer sends through -- an empty letter is broken, not a
+    leftover the founder can ignore."""
+    assert gate.check_empty_letter in gate._ALL_CHECKS
+    assert 'empty_letter' not in gate._AI_REVIEWER_SEND_THROUGH
+
+
+@pytest.mark.parametrize('narrative', [
+    "Your digest is light because no kids are set up yet, so there's "
+    'nothing for us to match school mail against.',
+    "All quiet today. We're watching the inbox. You'll know the moment "
+    'something needs you.',
+    'We read 76 school emails since yesterday. Nothing needs you.',
+])
+def test_a_real_quiet_day_still_sends(narrative):
+    """A genuinely quiet day explains itself. Those are real delivered
+    letters (skreismann, 2026-08-30) and must not be held."""
+    html = f'{_HERO}<p style="font-size:16px;">{narrative}</p>{_EMPTY_FOOTER}'
+    assert gate.check_empty_letter(html) == []
+
+
+@pytest.mark.parametrize('marker', [
+    '<!--dn-row-->', 'dn-row-cell', 'data-dn-one-brain-row="1"',
+])
+def test_any_rendered_row_clears_the_check(marker):
+    """One row on either renderer is enough; the check never looks at
+    parsed_data, because the case it exists for is parsed_data empty."""
+    html = (f'{_HERO}<table class="dn-row" {marker}><tr><td>'
+            f'<div class="dn-row-title">Return Outdoor Ed forms</div>'
+            f'</td></tr></table>{_EMPTY_FOOTER}')
+    assert gate.check_empty_letter(html) == []
+
+
+def test_the_empty_letter_check_fails_open():
+    """No html, or anything unexpected, is never called broken."""
+    assert gate.check_empty_letter('') == []
+    assert gate.check_empty_letter(None) == []
+
+
+def test_the_real_quiet_day_constant_is_never_held():
+    """Imports the SHIPPING copy, not a fixture, so a future rewrite of
+    the quiet line cannot silently start holding real letters. A false
+    hold here means a customer gets no letter at all."""
+    import digest_sender
+    html = ('<h1 class="dn-headline">Your daily briefing.</h1>'
+            f'<p style="font-size:16px;">{digest_sender.QUIET_SUMMARY_LINE}</p>'
+            '<div style="border-top:1px solid #E4DCD0;">'
+            '<a href="https://dailynest.io/unsubscribe">Unsubscribe</a></div>')
+    assert gate.check_empty_letter(html) == []

@@ -29,6 +29,7 @@ import json
 import os
 import threading
 import re
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -3253,10 +3254,40 @@ def build_remember_block(db, user_id, user_email, today_iso,
     return 'MEMORY:\n' + '\n'.join(lines) + '\n'
 
 
+def _link_augment_budget_seconds():
+    """Total wall-clock a single gather may spend following links.
+
+    A letter stalled in shadow because this loop follows links for every
+    email in the window and `link_fetcher` allows a 90s READ per URL
+    (link_fetcher.py, `timeout=(10, 90)`), so the cost is unbounded in
+    the number of newsletters a family gets. Switching the follow OFF
+    bounds it, but one-brain would then read LESS school mail than 1.0
+    does, and these letters are graded on completeness -- that trades a
+    slow letter for a thin one.
+
+    A budget bounds it without losing the content: the fast majority of
+    fetches still run, and the first genuinely slow morning stops the
+    walk instead of the whole window paying for it. Checked BEFORE each
+    call, so the worst case is the budget plus one hung fetch, not one
+    hung fetch per email.
+
+    ONESHOT_LINK_AUGMENT_BUDGET_S=0 spends nothing and follows no links,
+    which is the switched-off behaviour, kept as a one-value rollback if
+    a slow morning ever needs it."""
+    try:
+        v = float(os.environ.get('ONESHOT_LINK_AUGMENT_BUDGET_S', '') or 20)
+    except Exception:
+        return 20.0
+    return v if v > 0 else 0.0
+
+
 def _augment_gathered_emails(emails, children=None, one_brain=False):
     """link_fetcher in Gather. Camp bytes often already ride in from
     gmail_client._get_email_details; newsletter follow is the scanner-side
-    gap this path would otherwise miss. Fail-soft."""
+    gap this path would otherwise miss. Fail-soft.
+
+    One-brain keeps the follow but spends at most
+    `_link_augment_budget_seconds()` on it across the whole window."""
     if not emails:
         return emails
     try:
@@ -3264,12 +3295,25 @@ def _augment_gathered_emails(emails, children=None, one_brain=False):
     except Exception as e:
         print(f'[oneshot] link_fetcher import skipped: {e}')
         return emails
+    budget = _link_augment_budget_seconds() if one_brain else None
+    started = time.monotonic()
+    spent_out = False
+    followed = 0
     out = []
     for em in emails:
         body = em.get('body') or ''
         sender = em.get('sender') or ''
         subject = em.get('subject') or ''
-        if not one_brain:
+        may_follow = True
+        if budget is not None and time.monotonic() - started >= budget:
+            may_follow = False
+            if not spent_out:
+                spent_out = True
+                print(f'[oneshot] link augment budget {budget:.0f}s spent '
+                      f'after {followed} email(s); serving direct email '
+                      f'text for the rest')
+        if may_follow:
+            followed += 1
             try:
                 body = link_fetcher.augment_body_with_newsletter_link(
                     body, sender=sender, subject=subject, children=children)
@@ -7336,13 +7380,25 @@ def _one_brain_exact_identity(row, kind):
         '_editorial_layer'))
 
 
+# Two rows minted from ONE original message, on one date, for one kid,
+# whose titles are near-restatements of each other are the same fact
+# written twice. 0.8, not the legacy union's 0.6: this pass may DELETE a
+# writer row, and keeping a duplicate is a nuisance while dropping a real
+# item is the cardinal sin. At 0.8 "Return Outdoor Ed forms" / "Return
+# the Outdoor Ed forms" collapses, and "Bring soccer cleats" / "Bring
+# soccer shirt" (0.67) stays two rows.
+ONE_BRAIN_TWIN_TITLE_THRESHOLD = 0.8
+
+
+def _norm_twin_field(value):
+    return ' '.join(str(value or '').split()).casefold()
+
+
 def _one_brain_provable_twin_identity(row, kind):
     """Identity for rows provably repeated from one original message."""
     title_key = 'title' if kind == 'event' else 'task'
     date_key = 'date' if kind == 'event' else 'deadline'
-
-    def _norm(value):
-        return ' '.join(str(value or '').split()).casefold()
+    _norm = _norm_twin_field
 
     core = tuple(_norm(row.get(key)) for key in (
         title_key, date_key, 'time', 'child', 'location'))
@@ -7350,6 +7406,64 @@ def _one_brain_provable_twin_identity(row, kind):
     if gmail_id and not _placeholder_gmail_id(gmail_id):
         return ('gmail', kind, gmail_id) + core
     return ('exact', kind) + _one_brain_exact_identity(row, kind)
+
+
+# The generic labels, same set the kid-scope dedup already uses
+# (`database._kid_scope_set`: blank / Family / Unknown / Both). Note the
+# writer's blank arrives here as 'Unknown', because
+# `_normalize_child_one_brain` runs before this pass.
+_ONE_BRAIN_GENERIC_CHILD = frozenset({'', 'family', 'unknown', 'both'})
+
+
+def _one_brain_twin_audience(value):
+    """Every generic label is one audience for twin-matching.
+
+    A row the writer left unlabelled in one chunk and tagged Family in
+    another is the same task written twice -- that inconsistency IS the
+    duplicate (the delivered allisonmgrant4 shadow carried the same
+    permission-slip to-do three times, one of them tagged Family). A
+    NAMED kid never folds into any of them: blank might be Jack, and
+    might not."""
+    child = _norm_twin_field(value)
+    return 'family' if child in _ONE_BRAIN_GENERIC_CHILD else child
+
+
+def _one_brain_same_source_group(row, kind):
+    """Key for rows minted from one original message, on one date, for
+    one audience, at one time and place.
+
+    The writer chunks a big window (ONE_BRAIN_DAILY_CHUNK) and the
+    school retry unions a second pass onto the first letter, so one
+    message can be described twice in slightly different words.
+    Identity-by-hash cannot see that; this group plus a title threshold
+    can.
+
+    The source is the row's real Gmail id when it has one. When it does
+    NOT -- which is every undated standing to-do, because those render a
+    subject-search link instead (`_v2_source_url`) -- the cited
+    `source_subject` is the link back to one message. Subject ALONE is
+    weak: a recurring newsletter title carries different rows every
+    week. It is not used alone here. It only groups rows that already
+    agree on date, audience, time and place, and a title threshold still
+    has to clear on top. Two real to-dos out of one newsletter
+    ("Submit the permission slip" / "Get fingerprinted") share every one
+    of those and stay two rows, because their titles do not match.
+
+    None when the row cites no source at all -- then nothing is provable
+    and exact identity is the only safe answer."""
+    date_key = 'date' if kind == 'event' else 'deadline'
+    _norm = _norm_twin_field
+    gmail_id = _norm(row.get('gmail_id') or row.get('source_email_id'))
+    if gmail_id and not _placeholder_gmail_id(gmail_id):
+        source = ('gmail', gmail_id)
+    else:
+        subject = _norm(row.get('source_subject'))
+        if not subject:
+            return None
+        source = ('subject', subject)
+    return (kind, source, _norm(row.get(date_key))[:10],
+            _one_brain_twin_audience(row.get('child')),
+            _norm(row.get('time')), _norm(row.get('location')))
 
 
 def _merge_one_brain_provable_twins(existing, duplicate):
@@ -7409,7 +7523,9 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
         flag['_resolved'] = True
 
     for kind, key in (('event', 'events'), ('action', 'action_items')):
+        title_key = 'title' if kind == 'event' else 'task'
         seen = {}
+        groups = {}
         kept = []
         for row in parsed.get(key) or []:
             if not isinstance(row, dict):
@@ -7418,6 +7534,19 @@ def finalize_one_brain_letter(parsed, children, today_iso=None):
             if identity in seen:
                 _merge_one_brain_provable_twins(seen[identity], row)
                 continue
+            group = _one_brain_same_source_group(row, kind)
+            if group is not None:
+                twin = None
+                for prev in groups.get(group) or ():
+                    if _titles_match(
+                            row.get(title_key), prev.get(title_key),
+                            threshold=ONE_BRAIN_TWIN_TITLE_THRESHOLD):
+                        twin = prev
+                        break
+                if twin is not None:
+                    _merge_one_brain_provable_twins(twin, row)
+                    continue
+                groups.setdefault(group, []).append(row)
             seen[identity] = row
             kept.append(row)
         parsed[key] = kept

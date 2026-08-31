@@ -419,20 +419,85 @@ def test_one_brain_finalizer_merges_provable_same_source_twins():
     assert out['action_items'][1]['gmail_id'] == 'outdoor-ed-2'
 
 
-def test_one_brain_does_not_merge_writer_claims_with_only_same_subject():
-    """A recurring subject is not proof that two rows share one message."""
+def test_a_recurring_subject_alone_does_not_merge_two_rows():
+    """A recurring subject carries different rows every week, so it never
+    merges on its own: these two differ on the date."""
     first = {
-        'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
+        'task': 'Return the picture day form', 'deadline': '2026-09-01',
         'time': '', 'child': 'Jack', 'location': '',
         'description': 'Return the forms.',
         '_editorial_layer': 'worth_knowing',
         'source_subject': 'Weekly school update',
     }
-    second = dict(
-        first, description='Sign both forms and include the medical page.')
+    second = dict(first, deadline='2026-09-08')
 
     out = oneshot_digest.finalize_one_brain_letter({
         'events': [], 'action_items': [first, second],
+    }, CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 2
+
+
+def test_two_real_todos_from_one_newsletter_stay_two_rows():
+    """The safety case for subject-grouped merging: same subject, same
+    (empty) date, same audience, different task."""
+    base = {
+        'deadline': '', 'time': '', 'child': 'Family', 'location': '',
+        'description': '', '_editorial_layer': 'worth_knowing',
+        'source_subject': 'Back to school information',
+    }
+    out = oneshot_digest.finalize_one_brain_letter({
+        'events': [],
+        'action_items': [
+            dict(base, task='Submit a signed permission slip'),
+            dict(base, task='Get fingerprinted before volunteering'),
+        ],
+    }, CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 2
+
+
+def test_undated_todo_restated_across_chunks_collapses():
+    """The delivered allisonmgrant4 shadow (2026-08-30) carried the same
+    standing to-do THREE times -- twice unlabelled, once tagged Family,
+    each with different wording. Those rows cite a subject, not a Gmail
+    id, so gmail-keyed dedup alone cannot reach them."""
+    base = {
+        'deadline': '', 'time': '', 'location': '',
+        '_editorial_layer': 'worth_knowing',
+        'source_subject': 'Complete and submit a signed permission slip '
+                          'before each field trip',
+    }
+    out = oneshot_digest.finalize_one_brain_letter({
+        'events': [],
+        'action_items': [
+            dict(base, task='Submit a signed permission slip before each '
+                            'field trip', child='',
+                 description='Standing requirement.'),
+            dict(base, task='Submit a signed permission slip before each '
+                            'field trip', child='',
+                 description='Required before each scheduled field trip.'),
+            dict(base, task='Submit a signed permission slip before each '
+                            'field trip', child='Family',
+                 description='Required before each scheduled field trip.'),
+        ],
+    }, CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 1
+
+
+def test_a_named_kid_never_folds_into_a_generic_row():
+    """Blank and Family are one audience. Jack is not."""
+    base = {
+        'task': 'Submit a signed permission slip', 'deadline': '',
+        'time': '', 'location': '', 'description': '',
+        '_editorial_layer': 'worth_knowing',
+        'source_subject': 'Permission slips',
+    }
+    out = oneshot_digest.finalize_one_brain_letter({
+        'events': [],
+        'action_items': [dict(base, child='Jack'),
+                         dict(base, child='Family')],
     }, CHILDREN, '2026-08-29')
 
     assert len(out['action_items']) == 2
@@ -456,15 +521,19 @@ def test_one_brain_does_not_merge_placeholder_source_ids():
     assert len(out['action_items']) == 2
 
 
-def test_one_brain_gather_skips_legacy_web_enrichment(monkeypatch):
-    """Catches broad newsletter crawling delaying a one-brain letter."""
+def _patch_augmenters(monkeypatch, calls, delay=0.0):
+    import time as _t
     import invite_card
     import link_fetcher
 
-    calls = []
+    def newsletter(body, **kwargs):
+        calls.append('newsletter')
+        if delay:
+            _t.sleep(delay)
+        return body + '\n[NEWSLETTER]'
+
     monkeypatch.setattr(
-        link_fetcher, 'augment_body_with_newsletter_link',
-        lambda body, **kwargs: calls.append('newsletter') or body)
+        link_fetcher, 'augment_body_with_newsletter_link', newsletter)
     monkeypatch.setattr(
         link_fetcher, 'augment_body_with_camp_links',
         lambda body, **kwargs: calls.append('camp') or body)
@@ -472,13 +541,130 @@ def test_one_brain_gather_skips_legacy_web_enrichment(monkeypatch):
         invite_card, 'augment_body_with_invite_card',
         lambda body, **kwargs: calls.append('invite') or body)
 
-    email = {'body': 'Direct message', 'sender': 'coach@example.com',
-             'subject': 'Practice moved'}
+
+def test_one_brain_gather_still_reads_school_newsletters(monkeypatch):
+    """One-brain must not see LESS school mail than 1.0.
+
+    Switching the newsletter follow off bounds latency by making the
+    letter thinner, and these letters are graded on completeness."""
+    monkeypatch.setenv('ONESHOT_LINK_AUGMENT_BUDGET_S', '30')
+    calls = []
+    _patch_augmenters(monkeypatch, calls)
+
+    email = {'body': 'Direct message', 'sender': 'news@ps198.org',
+             'subject': 'Weekly newsletter'}
     out = oneshot_digest._augment_gathered_emails(
         [email], children=CHILDREN, one_brain=True)
 
-    assert out[0]['body'] == 'Direct message'
-    assert calls == ['invite']
+    assert '[NEWSLETTER]' in out[0]['body']
+    assert calls == ['newsletter', 'camp', 'invite']
+
+
+def test_one_brain_gather_stops_following_links_when_budget_is_spent(
+        monkeypatch):
+    """Catches broad newsletter crawling stalling a one-brain letter.
+
+    The follow is bounded by total wall clock, not switched off: early
+    emails are still enriched, and every email is still delivered."""
+    monkeypatch.setenv('ONESHOT_LINK_AUGMENT_BUDGET_S', '0.25')
+    calls = []
+    _patch_augmenters(monkeypatch, calls, delay=0.3)
+
+    emails = [{'body': f'mail {i}', 'sender': f's{i}@ps198.org',
+               'subject': 'Weekly newsletter'} for i in range(10)]
+    out = oneshot_digest._augment_gathered_emails(
+        emails, children=CHILDREN, one_brain=True)
+
+    assert len(out) == 10, 'no email may be dropped by the budget'
+    followed = calls.count('newsletter')
+    assert followed >= 1, 'the budget must not disable the follow'
+    assert followed < 10, 'the budget must stop the walk'
+    assert calls.count('invite') == 10, 'invite cards are never budgeted'
+
+
+def test_link_augment_budget_is_only_applied_to_one_brain(monkeypatch):
+    """Flag-off gather keeps its existing unbounded behaviour."""
+    monkeypatch.setenv('ONESHOT_LINK_AUGMENT_BUDGET_S', '0.01')
+    calls = []
+    _patch_augmenters(monkeypatch, calls, delay=0.02)
+
+    emails = [{'body': f'mail {i}', 'sender': f's{i}@ps198.org',
+               'subject': 'News'} for i in range(5)]
+    oneshot_digest._augment_gathered_emails(
+        emails, children=CHILDREN, one_brain=False)
+
+    assert calls.count('newsletter') == 5
+
+
+def test_one_brain_collapses_a_reworded_twin_from_one_source_email():
+    """THE duplicate-card shape: one message, two chunk passes, the
+    writer worded the title slightly differently the second time.
+
+    Hash identity cannot see this because the title is part of the
+    hash, which is why exact-twin dedup alone left both cards in."""
+    base = {
+        'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
+        'time': '', 'child': 'Jack', 'location': '',
+        'description': 'Return the forms.',
+        '_editorial_layer': 'worth_knowing', 'gmail_id': 'ed-1',
+    }
+    reworded = dict(
+        base, task='Return the Outdoor Ed forms',
+        description='Sign and return both Outdoor Ed forms by Tuesday.',
+        _editorial_layer='must_know')
+
+    out = oneshot_digest.finalize_one_brain_letter(
+        {'events': [], 'action_items': [base, reworded]},
+        CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 1
+    kept = out['action_items'][0]
+    assert kept['description'] == reworded['description']
+    assert kept['_editorial_layer'] == 'must_know'
+
+
+@pytest.mark.parametrize('a,b', [
+    ('Bring soccer cleats', 'Bring soccer shirt'),
+    ('Return picture day form', 'Return field trip form'),
+    ('Picture day', 'Field day'),
+])
+def test_one_brain_never_collapses_two_distinct_facts(a, b):
+    """One email listing two real things stays two rows. Dropping a real
+    item is the cardinal sin; a duplicate is only a nuisance."""
+    base = {
+        'deadline': '2026-09-01', 'time': '', 'child': 'Jack',
+        'location': '', 'description': '', 'gmail_id': 'ed-1',
+        '_editorial_layer': 'worth_knowing',
+    }
+    out = oneshot_digest.finalize_one_brain_letter(
+        {'events': [],
+         'action_items': [dict(base, task=a), dict(base, task=b)]},
+        CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 2
+
+
+@pytest.mark.parametrize('field,value', [
+    ('gmail_id', 'ed-2'),
+    ('child', 'Lucie'),
+    ('deadline', '2026-09-08'),
+])
+def test_one_brain_twin_merge_needs_one_provable_source(field, value):
+    """Near-identical wording is not enough on its own: a different
+    source email, kid or date is a different fact."""
+    base = {
+        'task': 'Return Outdoor Ed forms', 'deadline': '2026-09-01',
+        'time': '', 'child': 'Jack', 'location': '', 'description': '',
+        '_editorial_layer': 'worth_knowing', 'gmail_id': 'ed-1',
+    }
+    other = dict(base, task='Return the Outdoor Ed forms')
+    other[field] = value
+
+    out = oneshot_digest.finalize_one_brain_letter(
+        {'events': [], 'action_items': [base, other]},
+        CHILDREN, '2026-08-29')
+
+    assert len(out['action_items']) == 2
 
 
 def _writer_client(payload):

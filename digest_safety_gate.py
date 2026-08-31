@@ -1812,6 +1812,83 @@ def _structured_items(parsed_data):
     return items
 
 
+# A row always leaves one of these behind, on both the 1.0 and the 2.0
+# renderers. Cheap and renderer-agnostic on purpose: this check must not
+# depend on parsed_data, because the case it exists for is parsed_data
+# being EMPTY.
+_ROW_MARKERS = ('<!--dn-row-->', 'dn-row-cell', 'data-dn-one-brain-row',
+                'dn-row-title', 'dn-row-date', 'dn-section-heading')
+
+# The fixed chrome every letter carries whether or not it has content:
+# brand, date eyebrow, hero, footer links. Anything BEYOND this is the
+# letter actually saying something.
+_LETTER_CHROME_RE = re.compile(
+    r'(?i)(dailynest|your daily briefing|open dashboard|digest settings|'
+    r'unsubscribe|cancel anytime|manage or stop these emails|'
+    r'see something wrong|just reply|reply and tell us|'
+    r"hide anything that isn't yours|dailynest\.io|"
+    r'(?:mon|tues|wednes|thurs|fri|satur|sun)day|'
+    r'(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|'
+    r'\d+|[^a-z0-9])')
+
+# Below this many characters of non-chrome prose, a letter with no rows
+# is not explaining itself.
+EMPTY_LETTER_MIN_PROSE = 40
+
+
+def check_empty_letter(html, parsed_data=None):
+    """(f) CATASTROPHIC: the letter has no rows AND says nothing.
+
+    felicia.me3's 2.0 shadow on 2026-08-30 shipped a logo, a date, the
+    words "Your daily briefing." and a footer. No rows, no to-dos, no
+    sentence. That family's 1.0 digest the same morning carried three
+    things, and the writer's own preheader said the pass "did not
+    include Edgemont, CTE, or appointment notices" -- so it knew.
+
+    Nothing caught it. `check_render_swallowed` is the closest check and
+    it cannot fire here: it needs `parsed_data` to hold >= 3 items
+    before it looks at anything, and the whole defect is that
+    parsed_data was EMPTY. A letter that loses its rows in the renderer
+    was guarded; a letter that never had any was not.
+
+    Scoped to a letter with NO structured rows either: rows that exist
+    but failed to render are `check_render_swallowed`'s defect, not this
+    one.
+
+    A genuinely quiet day is NOT this and must still send. Those letters
+    explain themselves -- "Your digest is light because no kids are set
+    up yet", "We read 76 school emails since yesterday", "All quiet
+    today" -- so prose beyond the fixed chrome is the discriminator, not
+    the row count alone. Fails open on anything unexpected: a letter is
+    only called broken when it demonstrably has neither."""
+    if not html:
+        return []
+    try:
+        # Rows EXIST but did not render is a different defect with its own
+        # check (`check_render_swallowed`). This one is only about a letter
+        # that never had anything to show -- felicia's parsed_data was
+        # empty. Staying out of the other check's lane also keeps this from
+        # second-guessing a renderer it does not model.
+        if _structured_items(parsed_data):
+            return []
+        if any(marker in html for marker in _ROW_MARKERS):
+            return []
+        # The 1.0 renderer marks a row title by inline style, not a class.
+        # Reuse the gate's own detector rather than a second copy of it.
+        if _ROW_TITLE_RE.search(html) or _SCHEDULE_CHANGE_RE.search(html):
+            return []
+        prose = _LETTER_CHROME_RE.sub(' ', _visible_text(html).lower())
+        if len(''.join(prose.split())) >= EMPTY_LETTER_MIN_PROSE:
+            return []
+    except Exception:
+        return []
+    return [Finding(
+        check_id='empty_letter', layer='pre_send', severity='catastrophic',
+        message=('The letter has no rows and no explanation — the reader '
+                 'gets a logo, a date and a footer.'),
+        can_pre_send=True)]
+
+
 def check_render_swallowed(html, parsed_data=None):
     """(e) CATASTROPHIC: the structured data carried >=3 items but NONE of
     their titles appear in the visible text — the render swallowed the
@@ -2134,6 +2211,7 @@ _ALL_CHECKS = (
     check_visible_entities,
     check_title_repeats,
     check_hero_truncation,
+    check_empty_letter,
     check_render_swallowed,
     check_em_dash,
     check_unfolded_source,
