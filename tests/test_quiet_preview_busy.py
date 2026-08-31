@@ -100,10 +100,14 @@ def test_an_undated_todo_alone_is_enough_to_kill_the_quiet_claim(sender):
 
 
 def test_a_genuinely_empty_letter_may_still_say_quiet(sender):
-    """The floor must not become "never say quiet". Nothing open here."""
+    """The floor must not become "never say the day is empty". Nothing open here."""
     html = sender._generate_html_v2(_parsed(), email_count=0)
     text = sender._generate_text(_parsed(), email_count=0)
-    assert 'quiet' in (_preheader(html) + ' ' + text).lower()
+    combined = (_preheader(html) + ' ' + text).lower()
+    # The HTML empty-day line is "We're watching the inbox...", not the
+    # writer's "Enjoy the quiet!". BODY_TRUTH copies that, so the preview
+    # is allowed to say the day is empty in the body's own words.
+    assert ('quiet' in combined or 'watching the inbox' in combined)
 
 
 def test_hidden_and_dismissed_rows_do_not_count_as_work():
