@@ -2567,8 +2567,17 @@ def _lean_emails(emails):
     for em in (emails or [])[:LEAN_EMAIL_CAP]:
         em = dict(em)
         body = em.get('body') or ''
-        if _has_attachment_text(body) or len(body) > LEAN_BODY_CHARS:
-            em['body'] = trim_body(body, max_chars=LEAN_BODY_CHARS)
+        if len(body) > LEAN_BODY_CHARS:
+            # Same budget as before (the retry has to be smaller or it
+            # times out again), but spend it on the extracted calendar
+            # instead of the "log in to see it" prose sitting above it.
+            start = -1
+            for _m in _ATTACHMENT_MARKERS:
+                _p = body.find(_m)
+                if _p != -1 and (start < 0 or _p < start):
+                    start = _p
+            em['body'] = (body[start:start + LEAN_BODY_CHARS] if start >= 0
+                          else body[:LEAN_BODY_CHARS])
         lean.append(em)
     return lean
 
