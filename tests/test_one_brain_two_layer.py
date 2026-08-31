@@ -66,6 +66,21 @@ HOMECOMING_EMAIL = {
     ),
 }
 
+CALENDAR_NOTICE_EMAILS = [{
+    'gmail_id': 'calendar-invite',
+    'sender': 'Google Calendar <calendar-notification@google.com>',
+    'subject': 'Invitation: Ellie Soccer Practice @ Tue Sep 8 5:05pm',
+    'date': 'Mon, 31 Aug 2026 09:00:00 -0400',
+    'body': ('Ellie Soccer Practice\nWhen: Tuesday, September 8, 2026, '
+             '5:05 PM - 6:05 PM\nRecurring: weekly'),
+}, {
+    'gmail_id': 'calendar-cancel',
+    'sender': 'Google Calendar <calendar-notification@google.com>',
+    'subject': 'Canceled event: Ellie Soccer Practice @ Tue Sep 15 5:05pm',
+    'date': 'Mon, 31 Aug 2026 10:00:00 -0400',
+    'body': 'Ellie Soccer Practice on September 15 has been canceled.',
+}]
+
 
 def _prompt(email):
     return oneshot_digest.build_oneshot_prompt(
@@ -124,6 +139,25 @@ def test_flag_on_writer_owns_complete_kid_scope_and_layer(monkeypatch):
     assert 'caregiver schedules and trials' in flat
     assert 'future stored items that are still true' in flat
     assert 'must appear' in flat
+    assert 'calendar invitation, update, cancellation, or reminder' in flat
+    assert 'direct fact source' in flat
+    assert 'never infer a child' in flat
+
+
+def test_one_brain_reads_kid_calendar_notices_as_direct_sources():
+    """The one-brain gather bypasses the legacy scanner. Invitations and
+    cancellations must reach the writer with their stated facts intact."""
+    source = oneshot_digest._writer_source_emails(
+        CALENDAR_NOTICE_EMAILS, FOUNDER, one_brain=True)
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN, source,
+        '2026-08-31', one_brain_override=True)
+
+    assert source == CALENDAR_NOTICE_EMAILS
+    assert 'Invitation: Ellie Soccer Practice' in prompt
+    assert 'Canceled event: Ellie Soccer Practice' in prompt
+    assert 'Recurring: weekly' in prompt
+    assert 'calendar invitation, update, cancellation, or reminder' in prompt
 
 
 def test_one_brain_prompt_contract_cannot_silently_miss_a_patch():

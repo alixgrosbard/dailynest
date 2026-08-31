@@ -1212,6 +1212,16 @@ from. "source_subject" is that email's subject line.
             'childcare scope')
         out = _required_one_brain_prompt_replace(
             out,
+            'required gear and supplies.',
+            'required gear and supplies. A kid-related calendar invitation, '
+            'update, cancellation, or reminder is a direct fact source, not '
+            'machine-summary noise. Include the event or schedule change from '
+            'what the notice states. Preserve its date, time, location, and '
+            'recurrence. Use a registered child only when the notice proves '
+            'the name; never infer a child.',
+            'calendar notice source contract')
+        out = _required_one_brain_prompt_replace(
+            out,
             '11. OPEN TO-DOS that are still true MUST appear in action_items. '
             'FUTURE\n    STORED ITEMS are candidate facts — include a row if '
             'it is still true,\n    still for THESE kids, and still a real '
