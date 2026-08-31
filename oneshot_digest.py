@@ -1191,7 +1191,12 @@ from. "source_subject" is that email's subject line.
             'and leagues; ballet, music, tutoring, and clubs; camps; medical '
             'and other appointments; parties and social events; deadlines, '
             'forms, and payments; schedule, location, or cancellation '
-            'changes; and required gear and supplies.',
+            'changes; and required gear and supplies. A kid-related calendar '
+            'invitation, update, cancellation, or reminder is a direct fact '
+            'source, not machine-summary noise. Include the event or schedule '
+            'change from what the notice states. Preserve its date, time, '
+            'location, and recurrence. Use a registered child only when the '
+            'notice proves the name; never infer a child.',
             'complete two-layer scope')
         out = _required_one_brain_prompt_replace(
             out,
@@ -1210,16 +1215,6 @@ from. "source_subject" is that email's subject line.
             'Important kid information includes school; childcare, including '
             'caregiver schedules and trials;',
             'childcare scope')
-        out = _required_one_brain_prompt_replace(
-            out,
-            'required gear and supplies.',
-            'required gear and supplies. A kid-related calendar invitation, '
-            'update, cancellation, or reminder is a direct fact source, not '
-            'machine-summary noise. Include the event or schedule change from '
-            'what the notice states. Preserve its date, time, location, and '
-            'recurrence. Use a registered child only when the notice proves '
-            'the name; never infer a child.',
-            'calendar notice source contract')
         out = _required_one_brain_prompt_replace(
             out,
             '11. OPEN TO-DOS that are still true MUST appear in action_items. '

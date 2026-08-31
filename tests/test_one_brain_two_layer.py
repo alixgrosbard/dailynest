@@ -160,6 +160,20 @@ def test_one_brain_reads_kid_calendar_notices_as_direct_sources():
     assert 'calendar invitation, update, cancellation, or reminder' in prompt
 
 
+def test_calendar_source_contract_cannot_collide_with_customer_email_copy():
+    """Prompt guards must inspect architecture text, not natural phrases that
+    can also appear in a camp or team gear-list email."""
+    email = dict(EMAILS[0])
+    email['body'] = 'Please pack all required gear and supplies.'
+
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {'display_name': 'Pat Parent', 'email': FOUNDER}, CHILDREN, [email],
+        '2026-08-31', one_brain_override=True)
+
+    assert 'required gear and supplies' in prompt
+    assert 'calendar invitation, update, cancellation, or reminder' in prompt
+
+
 def test_one_brain_prompt_contract_cannot_silently_miss_a_patch():
     """Catches prompt drift silently removing a required architecture rule."""
     with pytest.raises(RuntimeError, match='one-brain prompt contract drift'):
