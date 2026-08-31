@@ -64,22 +64,29 @@ def _unfold_lines(raw: str) -> List[str]:
     return out
 
 
-# Organizer DESCRIPTION can contain newlines and the same header
-# strings this module emits. Flatten so a planted second event
-# cannot look like another VEVENT block.
+# Organizer text can contain newlines and the same header strings
+# this module emits. Flatten every free-text field so a planted
+# second event cannot look like another VEVENT block.
 _PROSE_INVITE_HEADER = re.compile(r'\[Calendar invite:', re.I)
 
 
-def _prose_safe_description(desc: str) -> str:
-    """One line. Never a second [Calendar invite:] block."""
-    text = re.sub(r'[\r\n]+', ' ', desc or '')
-    text = re.sub(r'\s+', ' ', text).strip()
-    text = _PROSE_INVITE_HEADER.sub('[invite notes:', text)
-    text = text.replace('--- CALENDAR ATTACHMENT (.ics) ---', '')
-    text = re.sub(r'\s+', ' ', text).strip()
-    if len(text) > 500:
-        text = text[:500] + ' [truncated]'
-    return text
+def _prose_safe_text(text: str, cap=500, cut_invite=False) -> str:
+    """One line. Never a second [Calendar invite:] block.
+
+    cut_invite: drop a planted header and everything after it (title
+    and location). Description keeps the words as notes.
+    """
+    out = re.sub(r'[\r\n]+', ' ', text or '')
+    out = re.sub(r'\s+', ' ', out).strip()
+    if cut_invite:
+        out = _PROSE_INVITE_HEADER.split(out, 1)[0].strip().rstrip(']')
+    else:
+        out = _PROSE_INVITE_HEADER.sub('[invite notes:', out)
+    out = out.replace('--- CALENDAR ATTACHMENT (.ics) ---', '')
+    out = re.sub(r'\s+', ' ', out).strip()
+    if cap and len(out) > cap:
+        out = out[:cap] + ' [truncated]'
+    return out
 
 
 def _unescape(value: str) -> str:
@@ -447,7 +454,9 @@ def parse_ics_to_prose(raw: str, user_tz: Optional[str] = None,
             # (2) Future-only: drop past one-offs; roll RRULE rows forward.
             if _future_filter_drops(ev, today, target_tz):
                 continue
-        title = ev.get('summary', '(untitled event)')
+        title = _prose_safe_text(
+            ev.get('summary', '(untitled event)'), cap=200, cut_invite=True
+        ) or '(untitled event)'
         lines_out: List[str] = [f'[Calendar invite: {title}]']
         when = ev.get('dtstart_pretty', '')
         if ev.get('dtend_pretty'):
@@ -455,11 +464,17 @@ def parse_ics_to_prose(raw: str, user_tz: Optional[str] = None,
         if when:
             lines_out.append(f'When: {when}')
         if ev.get('location'):
-            lines_out.append(f'Where: {ev["location"]}')
+            where = _prose_safe_text(
+                ev['location'], cap=200, cut_invite=True)
+            if where:
+                lines_out.append(f'Where: {where}')
         if ev.get('organizer'):
-            lines_out.append(f'Organized by: {ev["organizer"]}')
+            org = _prose_safe_text(
+                ev['organizer'], cap=200, cut_invite=True)
+            if org:
+                lines_out.append(f'Organized by: {org}')
         if ev.get('description'):
-            desc = _prose_safe_description(ev['description'])
+            desc = _prose_safe_text(ev['description'])
             if desc:
                 lines_out.append(f'Description: {desc}')
         if ev.get('rrule'):

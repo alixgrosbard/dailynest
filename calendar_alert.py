@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 
+from email.utils import parseaddr
 from date_reader import find_first_date, _find_time
 
 
@@ -179,10 +180,20 @@ def _gid(email):
 
 
 def _from_addr(sender):
-    """The actual address in a From line. Display name is ignored."""
+    """The mailbox in a From line. Display name is ignored.
+
+    The last <addr> is the mailbox. A display name can embed a fake
+    first one like calendar-notification@google.com.
+    """
     raw = (sender or '').strip()
-    m = re.search(r'<([^<>]+)>', raw)
-    addr = (m.group(1) if m else raw).strip().strip('"').lower()
+    _, parsed = parseaddr(raw)
+    addr = (parsed or '').strip().strip('"').lower()
+    if not addr or '@' not in addr or any(c.isspace() for c in addr):
+        matches = re.findall(r'<([^<>]+)>', raw)
+        if matches:
+            addr = matches[-1].strip().strip('"').lower()
+        else:
+            addr = raw.strip().strip('"').lower()
     if '@' not in addr or any(c.isspace() for c in addr):
         return ''
     return addr
