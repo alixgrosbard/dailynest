@@ -4452,18 +4452,18 @@ class DigestSender:
         # existed there was no way to know how often prod takes that path.
         # Output-neutral; never raises into a send.
         try:
-            # Item lines are indented two spaces; their date / new-time
-            # sub-lines are indented four, so counting every indented line
-            # would inflate the number by one per dated event.
-            _sp_items = sum(1 for _l in (base_text or '').splitlines()
-                            if _l.startswith('  ')
-                            and not _l.startswith('    '))
+            # Count what _generate_text actually emitted as items, not every
+            # 2-space line. COMING UP rows, discovered-kid names, and
+            # one-brain meta/description lines are also indented two spaces
+            # and are not items — counting those trained us to ignore a
+            # mismatch that was never real.
+            _sp_items = getattr(self, '_v2_text_item_count', None)
             _sp_found = re.search(r'DailyNest found (\d+) thing',
                                   base_text or '')
             _sp_nar = getattr(self, '_v2_rendered_narrative_text', None)
             print(f"[surface-parity] user={self.user_id} "
                   f"html_rows={getattr(self, '_v2_rendered_op_row_count', 0)} "
-                  f"text_items={_sp_items} "
+                  f"text_items={'n/a' if _sp_items is None else _sp_items} "
                   f"footer={_sp_found.group(1) if _sp_found else 'n/a'} "
                   f"truth_snapshot="
                   f"{'none' if getattr(self, '_v2_truth_items', None) is None else 'ok'} "
@@ -5358,6 +5358,17 @@ class DigestSender:
             child_map[name] = CHILD_COLORS[idx]
         return child_map[name]
 
+    def _discard_v2_surface_ledgers(self) -> None:
+        """The v2 HTML was thrown away. Snapshots that describe that
+        discarded render must not leak into the letter that actually
+        ships (v1 fallback). None / False is the legacy path every
+        consumer already honours."""
+        self._v2_narrative_html_str = None
+        self._v2_rendered_narrative_text = None
+        self._v2_truth_items = None
+        self._v2_rendered_count_available = False
+        self._v2_rendered_op_row_count = 0
+
     def _generate_html(self, parsed_data: Dict, email_count: int) -> str:
         if getattr(self, '_use_v2_layout', False):
             try:
@@ -5370,6 +5381,15 @@ class DigestSender:
                 import traceback
                 print(f"[digest v2] HTML render error, falling back to v1: {e}")
                 traceback.print_exc()
+                # The v2 render is discarded; its ledgers must not describe
+                # the v1 letter. Before this reset, BODY_TRUTH_SURFACES copied
+                # the thrown-away opening paragraph into the plain-text part
+                # while v1 HTML opened with the raw summary — a new
+                # divergence of the class this ship exists to close.
+                try:
+                    self._discard_v2_surface_ledgers()
+                except Exception:
+                    pass
         _now_v1 = self._v2_now_local()  # user-tz anchor (defect 1)
         day = _now_v1.day
         if 4 <= day <= 20 or 24 <= day <= 30:
@@ -6029,6 +6049,7 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        _item_n = 0
         for heading, rows in self._one_brain_chronological_sections(
                 parsed_data):
             label = heading.upper()
@@ -6036,6 +6057,7 @@ class DigestSender:
                 label += f' · {len(rows)} OPEN'
             lines.append(label)
             for kind, item in rows:
+                _item_n += 1
                 title = str(item.get(
                     'title' if kind == 'event' else 'task') or '').strip()
                 lines.append(title)
@@ -6063,6 +6085,7 @@ class DigestSender:
             'Digest Settings: ' + self.base_url + '/settings',
             'Unsubscribe: ' + self.base_url + '/unsubscribe',
         ])
+        self._v2_text_item_count = _item_n
         return '\n'.join(lines)
 
     def _generate_text(self, parsed_data: Dict, email_count: int) -> str:
@@ -6389,6 +6412,7 @@ class DigestSender:
                 _text_out = _redact_sensitive_ids(_text_out)
         except Exception as _sid_e:
             print(f"[text id-redaction] skipped (non-fatal): {_sid_e}")
+        self._v2_text_item_count = total_items
         return _text_out
 
     # ------------------------------------------------------------------ #
@@ -8564,16 +8588,14 @@ class DigestSender:
                     f'{_esc(title)}{kid_tag}{link}</div>')
                 rows.append(_row_html)
                 # ONE SOURCE OF TRUTH (2026-08-31). This block renders a row the
-                # parent can see, and until now it recorded NOTHING in the two
-                # survivor ledgers every count and every secondary surface reads.
-                # Heather Carraway's letter, 2026-08-30: eleven visible items,
-                # ten recorded, so the subject said "+ 9 more" (ten) about a
-                # letter showing eleven, and the row was missing from the plain
-                # text too. The ledgers are the arrangement the count-accuracy
-                # contract already describes; the defect was a producer that
-                # rendered outside it, not a missing mechanism. Two ledgers, one
-                # append each, so they stay parallel — the truth snapshot is
-                # discarded outright if their lengths ever disagree.
+                # parent can see, and until now it recorded NOTHING in the
+                # survivor ledgers every count and every secondary surface
+                # reads. Heather Carraway's letter, 2026-08-30: eleven visible
+                # items, ten recorded, so the subject said "+ 9 more" (ten)
+                # about a letter showing eleven. The count-accuracy contract
+                # was not failing; a producer was rendering outside it. Append
+                # to the two survivor ledgers AND the assembly contract's
+                # emitted-row set, so they stay parallel.
                 #
                 # No manifest marker here on purpose: that would change rendered
                 # bytes for the consented accounts, and the survivor scan strips
@@ -8591,6 +8613,14 @@ class DigestSender:
                     if _u_rows is not None and _u_items is not None:
                         _u_rows.append(_row_html)
                         _u_items.append(('event', e))
+                    # Third ledger: the four-set contract's emitted-row
+                    # set. Same producer, same row; leaving it out made
+                    # that contract disagree with the count by exactly
+                    # these undated items.
+                    _led = getattr(self, '_assembly_ledger', None)
+                    if _led is not None:
+                        _led['final_keyed'].append(
+                            (_assembly_item_key('event', e), _row_html))
                 except Exception:
                     pass
             intro = (
@@ -10026,6 +10056,9 @@ class DigestSender:
         letter.
 
         Rows are appended in emit order, so index 0 is the top of the body.
+        Skip a row the second reader marked uncertain — `_subject_demoted`'s
+        contract is that it stays in the body but never leads the subject
+        *or* the preview, and every other picker already honours that.
         The byte-budget ladder can remove rows after this point, but it only
         ever trims FAR-FUTURE rows out of Looking Ahead, never the lead — and
         anything it did remove would still be an item from this same letter,
@@ -10033,7 +10066,7 @@ class DigestSender:
         try:
             for kind, it in (getattr(self, '_v2_rendered_op_items', None)
                              or []):
-                if not isinstance(it, dict):
+                if not isinstance(it, dict) or _subject_demoted(it):
                     continue
                 for key in ('title', 'task', 'item', 'change'):
                     val = (it.get(key) or '').strip()

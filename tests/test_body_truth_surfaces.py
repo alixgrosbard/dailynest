@@ -392,5 +392,87 @@ class OneBrainPreheader(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class LeadRowSkipsDemoted(unittest.TestCase):
+    """_subject_demoted's contract: an uncertain row stays in the body but
+    never leads the subject or the preview. This picker feeds the preview."""
+
+    def test_uncertain_row_does_not_lead(self):
+        s = _sender()
+        s._v2_rendered_op_items = [
+            ('event', {'title': 'Maybe a gala', '_check_uncertain': True}),
+            ('action', {'task': 'Return the field-trip form'}),
+        ]
+        self.assertEqual(s._body_truth_lead_row_text(),
+                         'Return the field-trip form')
+
+    def test_plain_first_row_still_leads(self):
+        s = _sender()
+        s._v2_rendered_op_items = [
+            ('action', {'task': 'Return the field-trip form'}),
+        ]
+        self.assertEqual(s._body_truth_lead_row_text(),
+                         'Return the field-trip form')
+
+    def test_all_demoted_falls_open_to_empty(self):
+        s = _sender()
+        s._v2_rendered_op_items = [
+            ('event', {'title': 'Maybe a gala', '_check_uncertain': True}),
+        ]
+        self.assertEqual(s._body_truth_lead_row_text(), '')
+
+
+class V1FallbackDropsV2Snapshot(unittest.TestCase):
+    """When v2 raises after writing its snapshots, v1 HTML ships and the
+    discarded v2 paragraph must not open the plain-text part."""
+
+    SUMMARY = "the raw writer paragraph the v1 HTML will actually show."
+    DISCARDED = "Next up: Mia's Picture day. Nothing needs you before then."
+
+    def _parsed(self):
+        return _parsed(actions=[{'task': 'Sign the form', 'child': 'Mia'}],
+                       summary=self.SUMMARY)
+
+    def test_text_opens_with_the_v1_summary(self):
+        s = _sender()
+        s._use_v2_layout = True
+
+        def boom(_parsed, _n):
+            s._v2_narrative_html_str = f'<p>{self.DISCARDED}</p>'
+            s._v2_rendered_narrative_text = self.DISCARDED
+            s._v2_truth_items = [('event', {'title': "Mia's Picture day"})]
+            s._v2_rendered_count_available = True
+            raise RuntimeError('late v2 explosion')
+
+        with mock.patch.object(s, '_generate_html_v2', side_effect=boom):
+            html = s._generate_html(self._parsed(), 4)
+        self.assertIn(self.SUMMARY, html)
+        self.assertNotIn("Mia's Picture day", html)
+        self.assertIsNone(s._v2_rendered_narrative_text)
+        self.assertIsNone(s._v2_truth_items)
+        self.assertFalse(s._v2_rendered_count_available)
+        text = s._generate_text(self._parsed(), 4)
+        self.assertIn(self.SUMMARY, text)
+        self.assertNotIn("Mia's Picture day", text)
+
+
+class SurfaceParityCountsItemsNotIndent(unittest.TestCase):
+    def test_coming_up_lines_are_not_items(self):
+        s = _sender()
+        s._v2_truth_items = None
+        parsed = _parsed(
+            actions=[{'task': 'Sign the form'}],
+            summary='One to-do.')
+        parsed['coming_up'] = [
+            {'title': 'Far picnic', 'start_time': '2026-12-01',
+             'child_name': 'Family'},
+        ]
+        with mock.patch.dict(os.environ, {'TRUTH_LIST_TEXT_ENABLED': '0'}):
+            text = s._generate_text(parsed, 3)
+        self.assertIn('Far picnic', text)
+        # Footer counts events+actions+changes+bring, not coming_up.
+        self.assertEqual(s._v2_text_item_count, 1)
+        self.assertIn('DailyNest found 1 thing', text)
+
+
 if __name__ == '__main__':
     unittest.main()
