@@ -950,7 +950,7 @@ def send_grade_ask_email(to_email: str, subject: str, html_body: str,
 # of her inbox. The only way in is to ask her for it once.)
 
 def build_school_calendar_ask_email(first_name: str, school_name: str = '',
-                                    kid_names=None,
+                                    kid_names=None, child_name: str = '',
                                     upload_link: str = 'https://dailynest.io/upload'):
     """Render the school-calendar ask. Returns (subject, html, text).
 
@@ -985,9 +985,21 @@ def build_school_calendar_ask_email(first_name: str, school_name: str = '',
     kid_names is accepted and deliberately unused: the approved copy talks
     about "your child's school calendar", never a named kid, and naming
     the wrong kid is the failure that would matter most here.
+
+    `child_name` (2026-08-31) is the exception, and it is one word into one
+    slot the copy already has. The ask became per school when we found
+    families with one child's calendar and not the other's, so the generic
+    variant's "your child's school calendar" fills with that child's name
+    when the caller knows exactly which kid the missing school belongs to.
+    No sentence is rewritten, and with no child the wording is
+    byte-identical to the approved copy. The NAMED variant is untouched:
+    it already says the school out loud, and there is nowhere in those
+    sentences a kid's name can go without rewriting one of them, which is
+    the founder's call and not ours.
     """
     school = ' '.join((school_name or '').split())
     named = bool(school)
+    child = ' '.join((child_name or '').split())
     from html import escape as _esc
 
     def _hdr(s):
@@ -996,6 +1008,15 @@ def build_school_calendar_ask_email(first_name: str, school_name: str = '',
     raw_first = (first_name or '').strip() or 'there'
     safe_first = _esc(raw_first)
     safe_school = _esc(school)
+    # "your child's" is the slot. A known kid's name goes in it, nothing
+    # else changes. With no child the literal is passed through unescaped,
+    # exactly as the approved copy has always rendered it, so the bytes of
+    # her sentence do not move.
+    if child:
+        raw_whose = child + "'" if child.endswith('s') else child + "'s"
+        safe_whose = _esc(raw_whose)
+    else:
+        raw_whose = safe_whose = "your child's"
 
     from drip_emails import (_branded_shell, _para, _signoff_alix,
                              _cta_button)
@@ -1056,7 +1077,7 @@ def build_school_calendar_ask_email(first_name: str, school_name: str = '',
         content = (
             _para(f"Hi {safe_first},")
             + _para(
-                "We haven't found your child's school calendar in your "
+                f"We haven't found {safe_whose} school calendar in your "
                 "inbox, which means it may be behind a login portal."
             )
             + _para("To make sure we include all the important dates:")
@@ -1070,7 +1091,7 @@ def build_school_calendar_ask_email(first_name: str, school_name: str = '',
         text_lines = [
             f"Hi {raw_first},",
             "",
-            "We haven't found your child's school calendar in your inbox, "
+            f"We haven't found {raw_whose} school calendar in your inbox, "
             "which means it may be behind a login portal.",
             "",
             "To make sure we include all the important dates:",

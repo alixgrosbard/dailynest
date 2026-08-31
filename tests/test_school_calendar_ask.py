@@ -5,6 +5,18 @@ at Packer Collegiate. We DID read the "26-27 Packer Calendar" email on
 2026-08-14 and every item it produced said "log in to the Packer website."
 Zero dates. So the fix is not a better reader, it is asking her once.
 
+Two defects fixed 2026-08-31, before either flag was ever flipped, and
+both are pinned below:
+
+  1. The ask went quiet the moment it saw a FIRST DAY OF SCHOOL. First day
+     is one date; the calendar is the year. The test is now "do we hold
+     upcoming days off for this kid's school", so a family whose only
+     school row is an opening day IS asked.
+  2. The ask was per family; it is now per SCHOOL, therefore per kid.
+     Allison Rothbart has Brownstone and not Brearley. Telling her we do
+     not have "your school's" calendar while her older child's days off
+     are right there in the letter reads as broken software.
+
 What these tests pin:
   * OFF is byte-identical for BOTH surfaces (no line in the letter, no
     email, and no claim spent).
@@ -267,7 +279,7 @@ def test_skip_when_we_already_hold_their_calendar(tmp_path, monkeypatch):
     sc.apply_dates(db, 'ecfs.org', 'Ethical Culture Fieldston School',
                    list(sc.ECFS_SHORT_CALENDAR_2026_27), source='web')
     assert _assess(db, uid)['skip'] == \
-        'we already hold a calendar for their school'
+        'we already hold their days off for that school'
 
 
 def test_skip_when_she_already_uploaded_a_calendar(tmp_path, monkeypatch):
@@ -297,10 +309,15 @@ def test_skip_when_she_already_forwarded_something(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Already have opening day: the inverse of the anchor
+# DEFECT 1: the question is upcoming DAYS OFF, not opening day
 # ---------------------------------------------------------------------------
 
-def test_no_ask_when_first_day_already_on_file(tmp_path, monkeypatch):
+def test_a_first_day_row_on_its_own_does_not_silence_the_ask(
+        tmp_path, monkeypatch):
+    """THE DEFECT. First day is one date; the calendar is the year. A
+    family whose only school row is an opening day still has no days off,
+    no half days and no conferences, so they are exactly who this ask is
+    for. This failed before the fix."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
@@ -309,12 +326,13 @@ def test_no_ask_when_first_day_already_on_file(tmp_path, monkeypatch):
         start_time='2026-09-09', user_id=uid, child_name='Mila',
         source_email_id='g1', source_subject='Welcome back',
         source_sender='head@packer.edu')
-    assert _assess(db, uid)['skip'] == \
-        'they already have an opening-day date on file'
+    verdict = _assess(db, uid)
+    assert verdict['ask'] is True, verdict['skip']
 
 
-def test_no_ask_when_first_day_names_the_school_instead(tmp_path, monkeypatch):
-    """"First Day at Packer" counts. Frances's 2026-08-28 title shape."""
+def test_a_first_day_naming_the_school_does_not_silence_it_either(
+        tmp_path, monkeypatch):
+    """"First Day at Packer" is still one date."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db, roster_school='Packer Collegiate')
@@ -323,12 +341,12 @@ def test_no_ask_when_first_day_names_the_school_instead(tmp_path, monkeypatch):
         start_time='2026-09-09', user_id=uid, child_name='Mila',
         source_email_id='g2', source_subject='Welcome back',
         source_sender='head@packer.edu')
-    assert _assess(db, uid)['skip'] == \
-        'they already have an opening-day date on file'
+    assert _assess(db, uid)['ask'] is True
 
 
-def test_no_ask_when_the_letter_already_names_opening_day(
+def test_a_first_day_in_the_letter_does_not_silence_the_ask(
         tmp_path, monkeypatch):
+    """Same defect on the letter side."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
@@ -336,21 +354,51 @@ def test_no_ask_when_the_letter_already_names_opening_day(
                           'date': '2026-09-09', 'child': 'Mila'}]}
     verdict = ask.assess(db, db.get_user(uid), TODAY, parsed=parsed,
                          surface='letter')
-    assert verdict['skip'] == 'the letter already names opening day'
-    assert ask.ask_lines(db, uid, TODAY, parsed=parsed) == []
+    assert verdict['ask'] is True, verdict['skip']
+    assert len(ask.ask_lines(db, uid, TODAY, parsed=parsed)) == 1
 
 
-def test_no_ask_when_remember_carries_opening_day(tmp_path, monkeypatch):
-    """Coming Up / Remember counts the same as Today."""
+def test_no_ask_when_the_letter_carries_upcoming_days_off(
+        tmp_path, monkeypatch):
+    """The real coverage test: her own briefing already tells her when
+    school is closed."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
-    parsed = {'coming_up': [{'title': 'Kindergarten orientation',
-                             'date': '2026-09-04'}]}
+    parsed = {'coming_up': [{'title': 'No school Monday, Yom Kippur',
+                             'date': '2026-09-21'}]}
+    verdict = ask.assess(db, db.get_user(uid), TODAY, parsed=parsed,
+                         surface='letter')
+    assert verdict['skip'] == \
+        'their briefing already carries upcoming days off'
     assert ask.ask_lines(db, uid, TODAY, parsed=parsed) == []
 
 
-def test_a_published_calendar_row_counts_as_opening_day(tmp_path, monkeypatch):
+def test_a_half_day_and_a_conference_day_also_count(tmp_path, monkeypatch):
+    """Days off is the class, not the word. A half day and parent-teacher
+    conferences are both childcare the parent has to arrange."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    for title in ('Half day Friday, 12:30 dismissal',
+                  'Parent-teacher conferences, no classes for students',
+                  'Faculty professional development, no classes for students'):
+        parsed = {'events': [{'title': title, 'date': '2026-09-18'}]}
+        assert ask.ask_lines(db, uid, TODAY, parsed=parsed) == [], title
+
+
+def test_a_day_off_that_has_already_passed_is_not_coverage(
+        tmp_path, monkeypatch):
+    """A closure she can no longer plan around is not a calendar."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    parsed = {'events': [{'title': 'No school, Labor Day',
+                          'date': '2026-08-03'}]}
+    assert len(ask.ask_lines(db, uid, TODAY, parsed=parsed)) == 1
+
+
+def test_a_published_closure_row_counts(tmp_path, monkeypatch):
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
@@ -359,9 +407,24 @@ def test_a_published_calendar_row_counts_as_opening_day(tmp_path, monkeypatch):
     assert ask.ask_lines(db, uid, TODAY, parsed=parsed) == []
 
 
-def test_picture_day_is_not_opening_day(tmp_path, monkeypatch):
-    """Deliberately narrower than the school-items gap finder: a picture
-    day is a school item but it is not the calendar we are missing."""
+def test_camp_chess_and_ballet_are_not_school_days_off(tmp_path, monkeypatch):
+    """None of these is the school year we are missing, and none of them
+    may silence the ask."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db)
+    for title in ('Camp Ramapo closed Monday',
+                  'Chess club, no class next week',
+                  'Ballet first day of class',
+                  'Log in to view the full 26-27 school calendar',
+                  'Spring break camp registration is open',
+                  'Dance studio holiday closure'):
+        parsed = {'events': [{'title': title, 'date': '2026-09-18'}]}
+        assert len(ask.ask_lines(db, uid, TODAY, parsed=parsed)) == 1, title
+
+
+def test_picture_day_is_not_a_day_off(tmp_path, monkeypatch):
+    """A picture day is a school item but it is not a day off."""
     _flags_on(monkeypatch)
     db = _db(tmp_path)
     uid = _danielle(db)
@@ -371,6 +434,33 @@ def test_picture_day_is_not_opening_day(tmp_path, monkeypatch):
         source_email_id='g3', source_subject='Smile',
         source_sender='photos@packer.edu')
     assert _assess(db, uid)['ask'] is True
+
+
+def test_a_stored_calendar_whose_dates_have_all_passed_is_not_coverage(
+        tmp_path, monkeypatch):
+    """"We hold a calendar" used to mean a row existed. A year whose days
+    are all behind us is not days off she can plan around."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db, roster_school='Packer Collegiate')
+    sc.apply_dates(db, 'Packer Collegiate', 'Packer Collegiate',
+                   [{'date': '2026-01-19', 'title': 'MLK Day - school closed',
+                     'kind': 'no_school'}], source='web')
+    verdict = _assess(db, uid)
+    assert verdict['ask'] is True, verdict['skip']
+
+
+def test_a_stored_calendar_with_upcoming_closures_is_coverage(
+        tmp_path, monkeypatch):
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _danielle(db, roster_school='Packer Collegiate')
+    sc.apply_dates(db, 'Packer Collegiate', 'Packer Collegiate',
+                   [{'date': '2026-09-21',
+                     'title': 'Yom Kippur - school closed',
+                     'kind': 'no_school'}], source='web')
+    assert _assess(db, uid)['skip'] == \
+        'we already hold their days off for that school'
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +662,137 @@ def test_a_second_school_gets_its_own_chance(tmp_path, monkeypatch):
     assert again['school'] == 'The Dalton School'
 
 
+# ---------------------------------------------------------------------------
+# DEFECT 2: per school, therefore per kid
+# ---------------------------------------------------------------------------
+
+def _allison(db):
+    """Allison Rothbart's real shape: Brownstone covered, Brearley not."""
+    uid = db.create_user('allisonrothbart@gmail.com',
+                         f'g-{uuid.uuid4().hex[:8]}', 'Allison Rothbart')
+    db.add_child(uid, 'Millie', school='The Brearley School')
+    db.add_child(uid, 'Theo', school='Brownstone Preschool')
+    sc.apply_dates(db, 'Brownstone Preschool', 'Brownstone Preschool',
+                   [{'date': '2026-09-21',
+                     'title': 'Yom Kippur - school closed',
+                     'kind': 'no_school'}], source='web')
+    return uid
+
+
+def test_the_covered_school_does_not_silence_the_uncovered_one(
+        tmp_path, monkeypatch):
+    """THE DEFECT. Allison can already see Brownstone's days off. Saying
+    "we don't have your school's calendar" reads as broken software, and
+    saying nothing at all leaves Brearley missing forever."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _allison(db)
+    verdict = _assess(db, uid)
+    assert verdict['ask'] is True, verdict['skip']
+    assert verdict['school'] == 'The Brearley School'
+    assert verdict['child'] == 'Millie'
+
+
+def test_the_letter_line_names_that_child_and_that_school(
+        tmp_path, monkeypatch):
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _allison(db)
+    lines = ask.ask_lines(db, uid, TODAY)
+    assert len(lines) == 1
+    assert "Brearley School's calendar for Millie" in lines[0]
+    assert 'Brownstone' not in lines[0]
+
+
+def test_the_covered_school_reads_as_covered_not_as_a_family_skip(
+        tmp_path, monkeypatch):
+    """Per-school verdicts, so the admin page can say which is which."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _allison(db)
+    verdicts = ask.assess_all(db, db.get_user(uid), TODAY)
+    by_school = {v['school']: v for v in verdicts}
+    assert by_school['Brownstone Preschool']['ask'] is False
+    assert by_school['Brownstone Preschool']['skip'] == \
+        'we already hold their days off for that school'
+    assert by_school['The Brearley School']['ask'] is True
+
+
+def test_two_uncovered_schools_are_never_asked_about_twice_in_one_go(
+        tmp_path, monkeypatch):
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = db.create_user('frances@example.com',
+                         f'g-{uuid.uuid4().hex[:8]}', 'Frances Fontaine')
+    db.add_child(uid, 'Cleo', school='Sacred Heart')
+    db.add_child(uid, 'Ike', school='PS 198')
+    assert len(ask.assess_all(db, db.get_user(uid), TODAY)) == 2
+    # One verdict, one line, one claim key.
+    assert _assess(db, uid)['ask'] is True
+    assert len(ask.ask_lines(db, uid, TODAY)) == 1
+
+
+def test_covering_the_second_school_later_does_not_re_ask_the_first(
+        tmp_path, monkeypatch):
+    """The claim keys are per school, so Brownstone's chance is not spent
+    by Brearley's ask and Brearley's is not re-spent when Brownstone
+    finally lands."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = _allison(db)
+    first = _assess(db, uid)
+    assert first['school'] == 'The Brearley School'
+    assert ask.spend_claim(db, first['claim_key'], 'x@y.com') is True
+
+    # Brearley is spent, Brownstone is covered, so nobody is asked again.
+    assert _assess(db, uid)['ask'] is False
+
+    # Brearley's calendar arrives. Brownstone's chance was never spent,
+    # and covering Brearley must not open a second Brearley ask either.
+    sc.apply_dates(db, 'The Brearley School', 'The Brearley School',
+                   [{'date': '2026-10-12',
+                     'title': "Indigenous Peoples' Day - school closed",
+                     'kind': 'no_school'}], source='web')
+    verdicts = ask.assess_all(db, db.get_user(uid), TODAY)
+    assert all(v['ask'] is False for v in verdicts)
+    for v in verdicts:
+        assert v['skip'] == 'we already hold their days off for that school'
+
+
+def test_asking_about_one_school_does_not_spend_the_others_chance(
+        tmp_path, monkeypatch):
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = db.create_user('becky@example.com',
+                         f'g-{uuid.uuid4().hex[:8]}', 'Becky Katz')
+    db.add_child(uid, 'Ruby', school='North Mianus School')
+    db.add_child(uid, 'Sam', school='Temple Sholom')
+    first = _assess(db, uid)
+    assert ask.spend_claim(db, first['claim_key'], 'x@y.com') is True
+    second = _assess(db, uid)
+    assert second['ask'] is True
+    assert second['school'] != first['school']
+    assert ask.email_claim_key(uid, sc.school_key(first['school'])) != \
+        ask.email_claim_key(uid, sc.school_key(second['school']))
+
+
+def test_two_siblings_at_one_school_are_one_ask_and_no_named_kid(
+        tmp_path, monkeypatch):
+    """Naming one of two siblings is naming the wrong one half the time,
+    so the copy names neither."""
+    _flags_on(monkeypatch)
+    db = _db(tmp_path)
+    uid = db.create_user('emily@example.com',
+                         f'g-{uuid.uuid4().hex[:8]}', 'Emily Silnicki')
+    db.add_child(uid, 'Nora', school='PS 9')
+    db.add_child(uid, 'Otis', school='PS 9')
+    assert len(ask.assess_all(db, db.get_user(uid), TODAY)) == 1
+    verdict = _assess(db, uid)
+    assert verdict['child'] == ''
+    assert sorted(verdict['kids']) == ['Nora', 'Otis']
+    assert 'for Nora' not in ask.ask_lines(db, uid, TODAY)[0]
+
+
 def test_email_and_letter_claims_are_independent(tmp_path, monkeypatch):
     """Two different asks. Neither spends the other's chance."""
     _flags_on(monkeypatch)
@@ -618,9 +839,36 @@ def test_an_unreadable_database_asks_nobody(monkeypatch):
     assert verdict['skip']
     assert ask.already_asked(broken, 'k') is True
     assert ask.claim_ask(broken, 'k', 'x@y.com') is False
-    assert ask.stored_school_start(broken, 'u1', TODAY) is True
-    assert ask.stored_calendar(broken, 'u1', 'k') is True
+    assert ask.stored_calendar(broken, 'u1', 'k', TODAY) is True
+    assert ask.stored_days_off(broken, 7, TODAY) is True
     assert ask.already_handed_us_a_calendar(broken, 'u1', TODAY) is True
+    assert ask.line_show_state(broken, 'u1', 'k')[0] == ask.LINE_MAX_SHOWS
+
+
+def test_an_unreadable_calendar_read_stays_quiet_per_school(monkeypatch):
+    """A database hiccup on one school's calendar must not turn into an
+    email. Fail closed means "we already hold it"."""
+    _flags_on(monkeypatch)
+
+    class _CalBoom:
+        def is_paused(self, _uid):
+            return False
+
+        def digests_stopped(self, _uid):
+            return False
+
+        def _connection(self):
+            raise RuntimeError('database is down')
+
+        def get_school_calendar_by_key(self, _key):
+            raise RuntimeError('database is down')
+
+    user = {'id': 'u1', 'email': 'x@y.com', 'is_active': 1}
+    verdict = ask.assess(_CalBoom(), user, TODAY,
+                         children=[{'name': 'Millie',
+                                    'school': 'The Brearley School'}])
+    assert verdict['ask'] is False
+    assert verdict['skip']
 
 
 def test_a_user_with_no_row_is_never_asked(tmp_path, monkeypatch):
@@ -751,6 +999,57 @@ def test_letter_sentence_is_the_founders_approved_wording_word_for_word():
         "off may be missing. Upload it here, or reply to your briefing "
         "with it attached."
     )
+
+
+def test_the_child_slot_is_two_words_and_nothing_else_moves():
+    """Founder-locked copy. The only addition is `for <Child>` between
+    "calendar" and "yet", and it renders only when we know the kid."""
+    with_kid = ask.ask_sentence('The Brearley School', 'Millie')
+    assert with_kid == (
+        "We don't have Brearley School's calendar for Millie yet, so "
+        "first day and days off may be missing. Upload it here, or reply "
+        "to your briefing with it attached."
+    )
+    # Same sentence minus the slot, word for word.
+    assert with_kid.replace(' for Millie', '') == \
+        ask.ask_sentence('The Brearley School')
+    assert '\u2014' not in with_kid and '!' not in with_kid
+
+
+def test_the_generic_email_fills_the_slot_the_copy_already_had():
+    """"your child's school calendar" is a name slot. A known kid goes in
+    it. Every other word is hers."""
+    _s, html, text = email_service.build_school_calendar_ask_email(
+        'Allison', '', child_name='Millie')
+    assert ("We haven't found Millie's school calendar in your inbox, "
+            'which means it may be behind a login portal.' in text)
+    # The kid's name reaches HTML escaped, so the apostrophe is an entity.
+    assert ("We haven't found Millie&#x27;s school calendar in your "
+            'inbox, which means it may be behind a login portal.' in html)
+    # And with no child it is byte-identical to the approved copy.
+    _s2, html2, text2 = email_service.build_school_calendar_ask_email(
+        'Allison', '')
+    assert html2 == email_service.build_school_calendar_ask_email(
+        'Allison', '', child_name='')[1]
+    assert "your child's school calendar" in text2
+
+
+def test_the_named_email_variant_is_left_exactly_as_the_founder_wrote_it():
+    """It already names the school. A kid's name cannot go into those
+    sentences without rewriting one, which is her call, not ours."""
+    named = email_service.build_school_calendar_ask_email(
+        'Danielle', PACKER, child_name='Mila')
+    plain = email_service.build_school_calendar_ask_email('Danielle', PACKER)
+    assert named == plain
+    assert 'Mila' not in named[1]
+
+
+def test_a_kid_name_in_the_email_is_escaped():
+    _s, html, text = email_service.build_school_calendar_ask_email(
+        'Allison', '', child_name='<Millie>')
+    assert '<Millie>' not in html
+    assert '&lt;Millie&gt;' in html
+    assert '<Millie>' in text
 
 
 # ---------------------------------------------------------------------------

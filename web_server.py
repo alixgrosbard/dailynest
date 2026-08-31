@@ -38200,6 +38200,10 @@ def admin_school_calendar_ask():
                           surface='email', ignore_flag=True)
     line_preview = _ask.assess(db, user, today_iso, children=children,
                                surface='letter', ignore_flag=True)
+    # The per-school picture, so a family with one covered school and one
+    # uncovered one reads as exactly that instead of one flat verdict.
+    per_school = _ask.assess_all(db, user, today_iso, children=children,
+                                 surface='email', ignore_flag=True)
 
     out = {
         'to': email,
@@ -38217,13 +38221,19 @@ def admin_school_calendar_ask():
                         'shows_so_far': line_preview.get('shows'),
                         'max_shows': _ask.LINE_MAX_SHOWS,
                         'sentence': (
-                            _ask.ask_sentence(line_preview.get('school'))
+                            _ask.ask_sentence(line_preview.get('school'),
+                                              line_preview.get('child'))
                             if line_preview.get('ask') else '')},
         'school': preview.get('school') or line_preview.get('school'),
         'school_from': (preview.get('school_source')
                         or line_preview.get('school_source')),
+        'child': preview.get('child') or line_preview.get('child'),
         'variant': preview.get('variant') or line_preview.get('variant'),
         'kids': kid_names,
+        'schools': [{'school': v.get('school'),
+                     'child': v.get('child'),
+                     'would_ask': v.get('ask'),
+                     'skip': v.get('skip')} for v in per_school],
     }
 
     # A family whose school we cannot name is NOT skipped any more: they
@@ -38234,7 +38244,8 @@ def admin_school_calendar_ask():
              if (user.get('display_name') or '').strip()
              else email.split('@')[0])
     subject, html_body, text_body = _ask.build_ask_email(
-        first, school, kid_names=kid_names)
+        first, school, kid_names=kid_names,
+        child_name=(preview.get('child') or line_preview.get('child') or ''))
     out['subject'] = subject
     out['text_body'] = text_body
 

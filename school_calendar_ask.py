@@ -18,7 +18,7 @@ which lands with a human because `email_service.send_email` puts
 `hi@dailynest.io` in Reply-To on every send. This module owns both asks:
 
   (A) `assess()` + `build_ask_email()` — one email to a family whose
-      opening day we do not have. Two variants, both founder-approved
+      school days off we do not have. Two variants, both founder-approved
       word for word: variant `named` when we can name the school (signed
       by Alix), variant `generic` when we cannot (signed by the DailyNest
       team). A family we cannot name is NOT a skip — the founder asked
@@ -27,6 +27,29 @@ which lands with a human because `email_service.send_email` puts
   (B) `ask_lines()` — one line in the Digest 2.0 letter itself, in the
       same place as the Gap D assurance line in
       `school_calendar.assurance_lines`.
+
+**THE TEST IS UPCOMING DAYS OFF, NOT OPENING DAY** (fixed 2026-08-31,
+before either flag was ever flipped). The first cut went quiet the moment
+it saw a first day of school anywhere — in the letter or on file. First
+day is ONE date; the calendar is the YEAR (days off, school closed, PD
+days, half days, early dismissal, conferences, last day). Most of these
+families' first day has already passed or is days away, so "do we have
+first day?" answered a question nobody asked and silenced the ask for
+exactly the families who are missing the calendar. The question now is
+"do we hold UPCOMING days off for this kid's school?", and a lone
+first-day row no longer answers it. Chess, camp, ballet, "first day of
+class" and "log in to view the calendar" are not school dates either.
+
+**THE ASK IS PER SCHOOL, THEREFORE PER KID** (same fix). Several families
+have one child's calendar and not the other's: Allison Rothbart has
+Brownstone and not Brearley, Becky Katz has North Mianus and not Temple
+Sholom, Samantha Rappaport has Fieldston and not Dalton. Telling a mother
+"we don't have your school's calendar" while she can already see her
+older child's days off in the letter reads as broken software. So
+`assess_all()` walks one verdict per school, `assess()` returns the first
+school that is actually uncovered, and every claim key is per school so
+covering Brearley later does not re-ask about Brownstone. One school is
+asked about per run, never two.
 
 Two flags, both default OFF, both read at call time
 (`SCHOOL_CALENDAR_ASK_EMAIL`, `SCHOOL_CALENDAR_ASK_LINE`). OFF is
@@ -95,23 +118,31 @@ MAIL_SCHOOL_MIN_EMAILS = 3
 MAIL_LOOKBACK_DAYS = 365
 MAIL_SENDER_SCAN_CAP = 4000
 
-# A school-start row. Narrower than school_items_gap.SCHOOLISH_RE on
-# purpose: picture day and a snow day are school items but they are not
-# the opening-day information this ask exists to collect.
-SCHOOL_START_RE = re.compile(
-    r'\bfirst day of (?:school|classes|pre-?k|kindergarten'
-    r'|\d{1,2}(?:st|nd|rd|th)\s+grade)\b'
-    r'|\bfirst day\b.{0,24}\b(?:school|classes|kindergarten|pre-?k)\b'
-    r'|\bfirst day (?:at|back)\b'
-    r'|\bphase[\s-]*ins?\b'
-    r'|\bstaggered start\b'
-    r'|\bschool (?:year )?(?:starts?|begins?|reopens?)\b'
-    r'|\bopening day\b'
-    r'|\b(?:new[\s-]?student|student|kindergarten|pre-?k)\s+orientation\b'
-    r'|\borientation day\b'
-    r'|\bmeet the teacher\b'
-    r'|\bback[\s-]to[\s-]school night\b'
-    r'|\bcurriculum night\b',
+# The published-calendar kinds that mean "a day this family has to plan
+# childcare around". `first_last_day` is DELIBERATELY ABSENT: one opening
+# day is not the year, and treating it as coverage is the defect this
+# module was rewritten to fix. Everything here is a subset of
+# `school_calendar.STRUCTURE_KINDS`, which stays the source of truth for
+# what a structure day is.
+CLOSURE_KINDS = frozenset({'no_school', 'half_day', 'pd_day', 'conference'})
+
+# A named school recess, which `school_items_gap.SCHOOLISH_RE` does not
+# carry (bare "break" and "recess" are too loose for mail). Only ever
+# consulted after the closure kind already matched.
+_NAMED_RECESS_RE = re.compile(
+    r'\b(?:fall|winter|spring|thanksgiving|holiday|mid[\s-]?winter'
+    r'|february|april|december)\s+(?:recess|break|vacation)\b',
+    re.I,
+)
+
+# Not school. A camp closing, a chess club skipping a week, ballet's first
+# day of class: real rows, none of them the school year we are missing.
+_NOT_SCHOOL_CONTEXT_RE = re.compile(
+    r'\bcamps?\b|\bsleepaway\b|\bbunk\b|\bchess\b|\bballet\b|\bdance\b'
+    r'|\bkarate\b|\btaekwondo\b|\bsoccer\b|\bswim\w*\b|\bbasketball\b'
+    r'|\bbaseball\b|\bhockey\b|\blacrosse\b|\btennis\b|\bgymnastics\b'
+    r'|\btutor\w*\b|\bpiano\b|\bviolin\b|\bmusic lesson\b|\bart class\b'
+    r'|\brobotics\b|\bscouts?\b|\bstudio\b',
     re.I,
 )
 
@@ -244,19 +275,34 @@ def _is_junk_school(raw, kid_names=None) -> bool:
 
 
 def roster_schools(children) -> list:
-    """Real school names typed by the parent, deduped by canonical key."""
+    """Real school names typed by the parent, deduped by canonical key.
+
+    One entry per SCHOOL, not per child, because the calendar is a
+    property of the school. `kids` carries every child at that school and
+    `child` names the one kid only when there is exactly one: two
+    siblings at the same school means we cannot name a kid without
+    naming the wrong one half the time, so we name neither.
+    """
     kid_names = [(c.get('name') or '') for c in (children or [])]
-    out, seen = [], set()
+    out, by_key = [], {}
     for c in children or []:
         raw = (c.get('school') or '').strip().strip(' ,;|/')
         if not raw or _is_junk_school(raw, kid_names):
             continue
         key = _school_key(raw)
-        if not key or key in seen:
+        if not key:
             continue
-        seen.add(key)
-        out.append({'name': raw, 'key': key, 'source': 'roster',
-                    'child': (c.get('name') or '').strip()})
+        kid = (c.get('name') or '').strip()
+        if key in by_key:
+            if kid and kid not in by_key[key]['kids']:
+                by_key[key]['kids'].append(kid)
+            continue
+        entry = {'name': raw, 'key': key, 'source': 'roster',
+                 'kids': [kid] if kid else []}
+        by_key[key] = entry
+        out.append(entry)
+    for entry in out:
+        entry['child'] = entry['kids'][0] if len(entry['kids']) == 1 else ''
     return out
 
 
@@ -337,7 +383,7 @@ def _display_name_for(display, label):
     return name
 
 
-def mail_school(db, user_id, today_iso=None) -> dict | None:
+def mail_school(db, user_id, children=None, today_iso=None) -> dict | None:
     """The school we can read off this family's own scanned mail, or None.
 
     Danielle's shape: nothing usable on the roster, but `chess@packer.edu`
@@ -389,7 +435,11 @@ def mail_school(db, user_id, today_iso=None) -> dict | None:
     key = _school_key(name)
     if not name or not key:
         return None
-    return {'name': name, 'key': key, 'source': 'mail', 'child': '',
+    kids = [(c.get('name') or '').strip() for c in (children or [])
+            if (c.get('name') or '').strip()] if children else []
+    return {'name': name, 'key': key, 'source': 'mail',
+            'kids': list(kids),
+            'child': kids[0] if len(kids) == 1 else '',
             'evidence_emails': n}
 
 
@@ -403,34 +453,33 @@ def named_school(db, user_id, children, today_iso=None) -> dict | None:
     schools = roster_schools(children)
     if schools:
         return schools[0]
-    return mail_school(db, user_id, today_iso=today_iso)
+    return mail_school(db, user_id, children=children, today_iso=today_iso)
+
+
+def school_candidates(db, user_id, children, today_iso=None) -> list:
+    """Every school this family might be missing a calendar for.
+
+    One entry per school so `assess_all` can answer per kid. Roster first
+    (she typed those names herself), her own mail only when the roster
+    gives us nothing. Always at least one entry: a family with no school
+    anywhere still gets the generic ask, which is what the founder asked
+    for.
+    """
+    schools = roster_schools(children)
+    if schools:
+        return schools
+    one = mail_school(db, user_id, children=children, today_iso=today_iso)
+    if one:
+        return [one]
+    kids = [(c.get('name') or '').strip() for c in (children or [])
+            if (c.get('name') or '').strip()]
+    return [{'name': '', 'key': '', 'source': '', 'kids': kids,
+             'child': kids[0] if len(kids) == 1 else ''}]
 
 
 # ---------------------------------------------------------------------------
-# Do we already have their school dates?
+# Do we already hold their UPCOMING DAYS OFF?
 # ---------------------------------------------------------------------------
-
-def _is_school_start_text(text, school_tokens=()) -> bool:
-    t = (text or '').strip()
-    if not t:
-        return False
-    if SCHOOL_START_RE.search(t):
-        return True
-    try:
-        from oneshot_digest import _is_first_last_day_of_school
-        if _is_first_last_day_of_school(t):
-            return True
-    except Exception:
-        pass
-    # "First Day at Sacred Heart (SH91)" — the words say first day and the
-    # school's own name stands in for "of school".
-    if re.search(r'\b(?:first|last)\s+day\b', t, re.I):
-        low = t.lower()
-        for tok in school_tokens or ():
-            if len(tok) >= 3 and re.search(r'\b%s\b' % re.escape(tok), low):
-                return True
-    return False
-
 
 def _school_tokens(name):
     try:
@@ -440,62 +489,120 @@ def _school_tokens(name):
         return set()
 
 
-def stored_school_start(db, user_id, today_iso, school_name='') -> bool:
-    """True when a school-start row is already on file for this family.
+def coverage_horizon_days() -> int:
+    """How far ahead a day off has to be to count as coverage.
 
-    Fails CLOSED to True: if we cannot read her rows we assume she has
-    the date and say nothing.
+    The 2.0 Remember block's own horizon, imported by name rather than
+    copied, so "we have their calendar" means here what it means in the
+    letter she reads.
     """
-    if db is None or not user_id:
-        return True
-    start, end = school_year_window(today_iso)
-    toks = _school_tokens(school_name)
     try:
-        with db._connection() as conn:
-            ev = conn.execute(
-                'SELECT title, start_time FROM pending_events '
-                'WHERE user_id = ? AND dismissed_at IS NULL '
-                'AND (start_time IS NULL OR start_time >= ?) '
-                'LIMIT 2000', (user_id, start)).fetchall()
-            ac = conn.execute(
-                'SELECT task, deadline FROM action_items '
-                'WHERE user_id = ? AND dismissed_at IS NULL '
-                'LIMIT 2000', (user_id,)).fetchall()
-    except Exception as e:                          # noqa: BLE001
-        print('[school-ask] stored-row read failed (skip): %s' % e)
-        return True
-    for row in list(ev or []) + list(ac or []):
-        text = row[0] if not isinstance(row, dict) else (
-            row.get('title') or row.get('task'))
-        when = str((row[1] if not isinstance(row, dict) else '') or '')[:10]
-        if when and when > end:
-            continue
-        if _is_school_start_text(text, toks):
+        import school_calendar as _sc
+        return int(_sc.REMEMBER_HORIZON_DAYS)
+    except Exception:
+        return 60
+
+
+def _names_school(low, school_tokens=()) -> bool:
+    for tok in school_tokens or ():
+        if len(tok) >= 2 and re.search(r'\b%s\b' % re.escape(tok), low):
             return True
     return False
 
 
-def stored_calendar(db, user_id, school_key='') -> bool:
-    """True when we already hold an active calendar for a school of
-    theirs. Fails CLOSED to True."""
+def is_school_closure_text(text, school_tokens=()) -> bool:
+    """True when this row is a SCHOOL day off, half day, PD day or
+    conference day. False for a first day of school on its own.
+
+    First day is one date and the calendar is the year, so an opening-day
+    row is not coverage (that was the defect). A camp closing, a chess
+    club skipping a week and "first day of class" at ballet are not
+    coverage either.
+
+    Two reused judgements, never reimplemented: the closure KIND comes
+    from `school_calendar.classify` (the published-calendar classifier)
+    and the SCHOOL SHAPE from `school_items_gap.is_schoolish` (the
+    high-precision mail test). Both have to agree.
+    """
+    t = (text or '').strip()
+    if not t:
+        return False
+    low = t.lower()
+    names_school = _names_school(low, school_tokens)
+    if (_NOT_SCHOOL_CONTEXT_RE.search(low) and not names_school
+            and not re.search(r'\bschool\b', low)):
+        return False
+    try:
+        import school_calendar as _sc
+        kind = _sc.classify(t)
+    except Exception as e:                          # noqa: BLE001
+        print('[school-ask] classify failed (skip): %s' % e)
+        return False
+    if kind not in CLOSURE_KINDS:
+        return False
+    try:
+        import school_items_gap as _gap
+        if _gap.is_schoolish(t, school_tokens):
+            return True
+    except Exception as e:                          # noqa: BLE001
+        print('[school-ask] schoolish read failed (skip): %s' % e)
+    return bool(_NAMED_RECESS_RE.search(low))
+
+
+def stored_calendar(db, user_id, school_key='', today_iso=None) -> bool:
+    """True when we hold UPCOMING days off for THIS school.
+
+    Two things changed here on 2026-08-31, and both were blocking the ask.
+    It used to say yes the moment ANY active calendar row existed for ANY
+    of the family's schools, which is how Allison's Brownstone calendar
+    silenced her Brearley ask. And it counted a ROW EXISTING rather than
+    days a parent can still plan around, so a calendar whose dates have
+    all passed read as coverage.
+
+    Fails CLOSED to True: an unreadable answer means we say nothing.
+    """
     if db is None or not user_id:
         return True
-    try:
-        cals = db.list_school_calendars_for_user(user_id) or []
-    except Exception as e:                          # noqa: BLE001
-        print('[school-ask] calendar read failed (skip): %s' % e)
-        return True
-    for cal in cals:
-        if (cal.get('status') or '') == 'active':
-            return True
     if not school_key:
+        # No school named, so there is no stored calendar this could be
+        # about. Not a reason to stay quiet: the generic ask is for
+        # exactly this family.
         return False
     try:
         cal = db.get_school_calendar_by_key(school_key)
     except Exception as e:                          # noqa: BLE001
         print('[school-ask] calendar key read failed (skip): %s' % e)
         return True
-    return bool(cal and (cal.get('status') or '') == 'active')
+    if not cal or (cal.get('status') or '') != 'active':
+        return False
+    return stored_days_off(db, cal.get('id'), today_iso)
+
+
+def stored_days_off(db, calendar_id, today_iso=None) -> bool:
+    """True when that stored calendar has a structure day still coming.
+
+    Fails CLOSED to True. `first_last_day` counts HERE and only here: a
+    row in `school_calendar_events` came off a published calendar we
+    really hold, which is a different claim from one first-day line a
+    parser found in the mail.
+    """
+    if db is None or not calendar_id:
+        return True
+    day = _as_day(today_iso) or date.today()
+    start = day.isoformat()
+    end = (day + timedelta(days=coverage_horizon_days())).isoformat()
+    try:
+        import school_calendar as _sc
+        kinds = sorted(_sc.STRUCTURE_KINDS)
+    except Exception:
+        kinds = sorted(CLOSURE_KINDS | {'first_last_day'})
+    try:
+        rows = db.get_school_calendar_events(
+            calendar_id, start=start, end=end, kinds=kinds) or []
+    except Exception as e:                          # noqa: BLE001
+        print('[school-ask] calendar day read failed (skip): %s' % e)
+        return True
+    return bool(rows)
 
 
 def already_handed_us_a_calendar(db, user_id, today_iso=None) -> bool:
@@ -528,14 +635,40 @@ def already_handed_us_a_calendar(db, user_id, today_iso=None) -> bool:
         return True
 
 
-def letter_has_school_start(parsed, children=None, school_name='') -> bool:
-    """True when the letter being written already names opening day.
+_DATE_FIELDS = ('date', 'start_time', 'deadline', 'when', 'end_date')
+
+
+def _row_is_not_past(row, today) -> bool:
+    """A row with no readable date counts as still coming.
+
+    Deliberately generous: an undated closure is one we cannot prove has
+    passed, and the fail-closed posture says an unprovable answer means
+    stay quiet.
+    """
+    for field in _DATE_FIELDS:
+        raw = row.get(field)
+        if not raw:
+            continue
+        when = _as_day(str(raw)[:10])
+        if when is None:
+            continue
+        return when >= today
+    return True
+
+
+def letter_has_upcoming_closures(parsed, children=None, school_name='',
+                                 today_iso=None) -> bool:
+    """True when the briefing being written already carries this school's
+    upcoming days off.
 
     Pure — no database. Reads the 2.0 shapes (events, coming_up, action
-    items, schedule changes) plus the published-calendar marker the
-    school-calendar spine stamps on rows it recovered.
+    items, schedule changes). A first day of school on its own is NOT
+    coverage: that is the whole defect. Anything already dated in the past
+    is not coverage either, because a day off she cannot plan around is
+    not a calendar.
     """
     parsed = parsed or {}
+    today = _as_day(today_iso) or date.today()
     toks = _school_tokens(school_name)
     for c in children or []:
         toks |= _school_tokens(c.get('school'))
@@ -549,10 +682,10 @@ def letter_has_school_start(parsed, children=None, school_name='') -> bool:
         for row in (parsed.get(bucket) or []):
             if not isinstance(row, dict):
                 continue
-            if row.get('_school_calendar') or row.get('source') == 'school_calendar':
-                return True
             text = ' '.join((row.get(f) or '') for f in fields)
-            if _is_school_start_text(text, toks):
+            if not is_school_closure_text(text, toks):
+                continue
+            if _row_is_not_past(row, today):
                 return True
     return False
 
@@ -715,43 +848,49 @@ def _quiet_reason(db, user) -> str:
     return ''
 
 
-def assess(db, user, today_iso, children=None, parsed=None,
-           surface='email', ignore_claim=False, ignore_flag=False) -> dict:
-    """Should we ask THIS family for THIS school's calendar? Read-only.
+def _blank_verdict(user, surface) -> dict:
+    return {'ask': False, 'skip': '', 'surface': surface,
+            'school': '', 'school_key': '', 'school_source': '',
+            'child': '', 'kids': [],
+            'variant': 'generic', 'shows': 0,
+            'user_id': (user or {}).get('id'),
+            'email': ((user or {}).get('email') or '').strip().lower()}
 
-    Returns a dict that always carries `ask` and, when False, a plain
-    English `skip` naming the one reason. Never raises.
 
-    `ignore_flag` is for the admin preview ONLY, so Alix can see both
-    surfaces without flipping anything. It skips the flag test and
-    nothing else: every real reason to stay quiet still applies, and
-    nothing is stamped or sent from an assessment.
+def assess_all(db, user, today_iso, children=None, parsed=None,
+               surface='email', ignore_claim=False, ignore_flag=False) -> list:
+    """One verdict per SCHOOL, therefore per kid. Read-only, never raises.
+
+    A family with two schools where one is covered and one is not gets two
+    verdicts: the covered one skipped, the uncovered one asked about. The
+    caller asks about ONE of them, so a family with two uncovered schools
+    is never asked twice in one go.
+
+    Family-level reasons to stay quiet (the flag, the pause, the season,
+    a calendar she already handed us) short-circuit to a single verdict,
+    because they are not about a school.
     """
-    out = {'ask': False, 'skip': '', 'surface': surface,
-           'school': '', 'school_key': '', 'school_source': '',
-           'variant': 'generic', 'shows': 0,
-           'user_id': (user or {}).get('id'),
-           'email': ((user or {}).get('email') or '').strip().lower()}
+    out = _blank_verdict(user, surface)
     if not user:
         out['skip'] = 'no account'
-        return out
+        return [out]
     try:
         if not ignore_flag:
             if surface == 'email' and not ask_email_enabled():
                 out['skip'] = 'the email ask is switched off'
-                return out
+                return [out]
             if surface == 'letter' and not ask_line_enabled():
                 out['skip'] = 'the letter line is switched off'
-                return out
+                return [out]
 
         quiet = _quiet_reason(db, user)
         if quiet:
             out['skip'] = quiet
-            return out
+            return [out]
 
         if not in_back_to_school_season(today_iso):
             out['skip'] = 'not back-to-school season'
-            return out
+            return [out]
 
         if children is None:
             try:
@@ -759,30 +898,73 @@ def assess(db, user, today_iso, children=None, parsed=None,
             except Exception as e:                  # noqa: BLE001
                 print('[school-ask] children read failed (skip): %s' % e)
                 out['skip'] = 'could not read their kids'
-                return out
+                return [out]
 
-        # No school name is not a skip any more: it picks the generic
-        # variant of the copy (founder 2026-08-31 asked for a version for
-        # "any user where we're missing school calendar days").
-        school = named_school(db, user['id'], children, today_iso=today_iso)
+        # Family-level, and deliberately so: she handed us a calendar, and
+        # asking again after that is the nag this module exists to avoid.
+        if already_handed_us_a_calendar(db, user['id'], today_iso):
+            out['skip'] = 'they already sent or uploaded a calendar'
+            return [out]
+
+        verdicts = []
+        for school in school_candidates(db, user['id'], children,
+                                       today_iso=today_iso):
+            verdicts.append(_assess_one(
+                db, user, today_iso, children, parsed, surface,
+                school, ignore_claim))
+        return verdicts or [out]
+    except Exception as e:                          # noqa: BLE001
+        print('[school-ask] assess failed (skip): %s' % e)
+        out['ask'] = False
+        out['skip'] = 'could not work it out'
+        return [out]
+
+
+def assess(db, user, today_iso, children=None, parsed=None,
+           surface='email', ignore_claim=False, ignore_flag=False) -> dict:
+    """The ONE school we would ask this family about right now.
+
+    Returns a dict that always carries `ask` and, when False, a plain
+    English `skip` naming the one reason. Never raises. See `assess_all`
+    for the whole per-school picture, which is what the admin page shows.
+
+    `ignore_flag` is for the admin preview ONLY, so Alix can see both
+    surfaces without flipping anything. It skips the flag test and
+    nothing else: every real reason to stay quiet still applies, and
+    nothing is stamped or sent from an assessment.
+    """
+    verdicts = assess_all(db, user, today_iso, children=children,
+                          parsed=parsed, surface=surface,
+                          ignore_claim=ignore_claim, ignore_flag=ignore_flag)
+    for verdict in verdicts:
+        if verdict.get('ask'):
+            return verdict
+    return verdicts[0] if verdicts else _blank_verdict(user, surface)
+
+
+def _assess_one(db, user, today_iso, children, parsed, surface,
+                school, ignore_claim) -> dict:
+    """Should we ask about THIS ONE school? Never raises."""
+    out = _blank_verdict(user, surface)
+    try:
+        # No school name is not a skip: it picks the generic variant of
+        # the copy (founder 2026-08-31 asked for a version for "any user
+        # where we're missing school calendar days").
         school_name = (school or {}).get('name') or ''
         school_key = (school or {}).get('key') or ''
         out['school'] = school_name
         out['school_key'] = school_key
         out['school_source'] = (school or {}).get('source') or ''
+        out['child'] = (school or {}).get('child') or ''
+        out['kids'] = list((school or {}).get('kids') or [])
         out['variant'] = 'named' if school_name else 'generic'
 
-        if stored_calendar(db, user['id'], school_key):
-            out['skip'] = 'we already hold a calendar for their school'
+        if stored_calendar(db, user['id'], school_key, today_iso):
+            out['skip'] = 'we already hold their days off for that school'
             return out
-        if already_handed_us_a_calendar(db, user['id'], today_iso):
-            out['skip'] = 'they already sent or uploaded a calendar'
-            return out
-        if letter_has_school_start(parsed, children, school_name):
-            out['skip'] = 'the letter already names opening day'
-            return out
-        if stored_school_start(db, user['id'], today_iso, school_name):
-            out['skip'] = 'they already have an opening-day date on file'
+        if letter_has_upcoming_closures(parsed, children, school_name,
+                                        today_iso):
+            out['skip'] = 'their briefing already carries upcoming days off'
             return out
 
         if surface == 'email':
@@ -831,8 +1013,21 @@ def possessive(name) -> str:
     return n + "'" if n.endswith('s') else n + "'s"
 
 
-def ask_sentence(school_name) -> str:
+def ask_sentence(school_name, child_name='') -> str:
     """The letter line. One sentence, deterministic, never model-written.
+
+    FOUNDER-LOCKED WORDING. Her sentence is preserved word for word and in
+    order. The only addition is a two-word slot, `for <Child>`, between
+    "calendar" and "yet", and it renders ONLY when we know exactly which
+    kid that school belongs to. Without a child it is byte-identical to
+    the sentence she approved.
+
+    The slot exists because the ask is now per school: Allison Rothbart
+    can already see Brownstone's days off in her letter, so a line that
+    says only "we don't have your school's calendar" reads as broken
+    software. Naming the school and the kid is what makes it read true.
+    Two siblings at one school render no child, because naming one of
+    them would be naming the wrong one half the time.
 
     Two hand-offs, and save@dailynest.io is not one of them: that address
     receives nothing (inbound was never wired at DNS or Resend), so the
@@ -842,10 +1037,12 @@ def ask_sentence(school_name) -> str:
     No em-dashes and no `&mdash;`: house rule, they read as AI-written to
     this audience.
     """
+    kid = ' '.join((child_name or '').split())
+    for_kid = (' for %s' % kid) if kid else ''
     return (
-        "We don't have %s calendar yet, so first day and days off may be "
+        "We don't have %s calendar%s yet, so first day and days off may be "
         "missing. Upload it here, or reply to your briefing with it "
-        "attached." % possessive(school_name)
+        "attached." % (possessive(school_name), for_kid)
     )
 
 
@@ -878,7 +1075,8 @@ def ask_lines_with_claim(db, user_id, today_iso, children=None, parsed=None,
     if not verdict.get('ask'):
         return ([], '', verdict)
     # No school name is fine: the sentence says "your school's calendar".
-    return ([ask_sentence(verdict.get('school'))],
+    # One school per letter, even when two are uncovered.
+    return ([ask_sentence(verdict.get('school'), verdict.get('child'))],
             verdict.get('claim_key') or '', verdict)
 
 
@@ -898,14 +1096,21 @@ def spend_claim(db, claim_key, email='') -> bool:
     return claim_ask(db, claim_key, email)
 
 
-def build_ask_email(first_name, school_name='', kid_names=None):
+def build_ask_email(first_name, school_name='', kid_names=None,
+                    child_name=''):
     """(subject, html, text) for the one-time ask. Brand shell reused from
     email_service; nothing new is hand-rolled here.
 
     A school name selects the founder-signed variant that names it. No
     name selects the generic variant signed by the DailyNest team.
+
+    `child_name` fills the ONE name slot the founder's copy already has,
+    the generic variant's "your child's school calendar". The named
+    variant is left exactly as she wrote it: it already names the school,
+    and there is nowhere in those sentences a kid's name can go without
+    rewriting one of them.
     """
     from email_service import build_school_calendar_ask_email
     return build_school_calendar_ask_email(
         first_name, school_name, kid_names=kid_names,
-        upload_link=upload_url())
+        child_name=child_name, upload_link=upload_url())
