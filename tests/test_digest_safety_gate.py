@@ -1480,6 +1480,24 @@ def test_a_letter_with_no_rows_and_no_explanation_is_held():
     assert findings[0].severity == 'catastrophic'
 
 
+def test_hidden_preheader_cannot_exempt_a_blank_render():
+    """Inbox-preview copy is not a reader-visible explanation in the letter.
+    A rollback of BODY_TRUTH_SURFACES must not let Felicia's blank shape send."""
+    html = (
+        '<div style="display:none;max-height:0;overflow:hidden;">'
+        'The hidden inbox preview describes several important family facts.'
+        '</div>'
+        + _HERO
+        + '<div style="margin:18px 0 0 0;"></div>'
+        + _EMPTY_FOOTER
+    )
+
+    findings = gate.check_empty_letter(
+        html, {'_email_count': 34, 'events': [], 'action_items': []})
+
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
 def test_proven_empty_metadata_cannot_exempt_a_blank_render():
     """The proof must be visible in the letter, not only in parsed data."""
     html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER

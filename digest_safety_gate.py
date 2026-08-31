@@ -1525,6 +1525,10 @@ def digests_paused() -> bool:
 _COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
 _STYLE_RE = re.compile(r'<style\b.*?</style>', re.S | re.I)
 _SCRIPT_RE = re.compile(r'<script\b.*?</script>', re.S | re.I)
+_DISPLAY_NONE_CONTAINER_RE = re.compile(
+    r'<(?P<tag>[a-z][\w:-]*)\b(?=[^>]*\bstyle\s*=\s*["\'][^"\']*'
+    r'display\s*:\s*none\b)[^>]*>.*?</(?P=tag)\s*>',
+    re.S | re.I)
 _TAG_RE = re.compile(r'<[^>]+>')
 
 # An entity-looking token in DECODED text = the reader literally sees it.
@@ -1904,7 +1908,11 @@ def check_empty_letter(html, parsed_data=None):
         # Reuse the gate's own detector rather than a second copy of it.
         if _ROW_TITLE_RE.search(html) or _SCHEDULE_CHANGE_RE.search(html):
             return []
-        visible = _visible_text(html).lower()
+        # Inbox-preview copy is intentionally hidden in the rendered letter.
+        # It may describe real rows even when a renderer bug swallows them, so
+        # it cannot count as the reader-visible explanation required here.
+        reader_html = _DISPLAY_NONE_CONTAINER_RE.sub(' ', html)
+        visible = _visible_text(reader_html).lower()
         if _QUIET_EMAIL_RECEIPT_RE.search(visible):
             return []
         prose = _LETTER_CHROME_RE.sub(' ', visible)
