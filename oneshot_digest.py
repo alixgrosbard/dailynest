@@ -8021,10 +8021,16 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
 
         if should_run_school_start_lookback(
                 gathered_via_may1, parsed, children, emails, today_iso,
-                open_events=open_events):
+                open_events=open_events, db=db, user_id=user_id):
             if gathered_via_may1:
                 parsed['_may1_first'] = True
                 parsed['_lookback_days'] = lookback_days_to_may1(today_iso)
+            elif persist:
+                # Spend the weekly slot BEFORE the work. A hunt that
+                # crashes must not retry every morning for the rest of
+                # the season.
+                _claim_once(db, school_hunt_week_key(user_id, today_iso),
+                            user_email)
             if client is None:
                 try:
                     client = _oneshot_client(model)
@@ -9007,12 +9013,47 @@ def in_back_to_school_season(today_iso):
     return (d.month == 8 and d.day >= 15) or d.month == 9
 
 
+def school_hunt_week_key(user_id, today_iso):
+    """One school-start hunt per family per calendar week."""
+    day = _parse_iso_day(today_iso) or datetime.now().date()
+    year, week, _ = day.isocalendar()
+    return 'school_start_hunt:%s:%04d-W%02d' % (user_id or '?', year, week)
+
+
+def school_hunt_on_cooldown(db, user_id, today_iso):
+    """True when this family already had their weekly hunt.
+
+    Most families' first day is in the PAST by mid-September, so "the
+    letter has no first day" stays true forever and the hunt would fire
+    every single morning: a second writer call plus an extra Gmail
+    gather per family per day, on one worker. That is the shape of job
+    that took the site down during the 7am wave on 2026-08-26. Fails
+    CLOSED (treat as on cooldown) because a missed hunt costs one
+    school row and a runaway hunt costs the morning.
+    """
+    if not user_id:
+        return True
+    try:
+        fn = getattr(db, 'has_code_test_send', None)
+    except Exception:
+        return True
+    if not callable(fn):
+        return False
+    try:
+        return fn(school_hunt_week_key(user_id, today_iso)) is True
+    except Exception as e:
+        print(f'[oneshot] school-hunt cooldown peek failed uid={user_id}: {e}')
+        return True
+
+
 def should_run_school_start_lookback(gathered_via_may1, parsed, children,
-                                     emails, today_iso, open_events=None):
+                                     emails, today_iso, open_events=None,
+                                     db=None, user_id=None):
     """First letter always tries (existing). Daily tries only in
     back-to-school season, when the May-1 flag is on, we know the
-    school, and neither this letter nor Remember already has a start
-    row. Flag off = no daily hunt."""
+    school, neither this letter nor Remember already has a start row,
+    and this family has not already had their hunt this week. Flag off
+    = no daily hunt."""
     if gathered_via_may1:
         return True
     if not first_letter_may1_enabled():
@@ -9023,7 +9064,11 @@ def should_run_school_start_lookback(gathered_via_may1, parsed, children,
     if letter_has_school_start(
             parsed, children, open_events=open_events, extra_tokens=extra):
         return False
-    return family_knows_school(children, emails, parsed)
+    if not family_knows_school(children, emails, parsed):
+        return False
+    if db is not None and school_hunt_on_cooldown(db, user_id, today_iso):
+        return False
+    return True
 
 
 def _email_day(email, as_of=None):
