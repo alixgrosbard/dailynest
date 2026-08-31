@@ -2515,7 +2515,19 @@ def _quiet_start_requires_backfill_enabled() -> bool:
 
 
 def _rerender_count_restore_enabled() -> bool:
-    """RERENDER_COUNT_RESTORE_ENABLED — default OFF. Restores BOTH body-true
+    """RERENDER_COUNT_RESTORE_ENABLED — **KILL SWITCH: unset = ON.** Set to
+    `0/false/no/off` to go back to the stale inner-render ledgers.
+
+    THE DEFAULT FLIPPED 2026-08-31. This docstring already said, below, that
+    the flag-OFF path ships a wrong value and that "there is no scenario in
+    which the stale inner-render survivor state is preferable" — and it sat
+    default-OFF anyway while three letters shipped disagreeing counts on
+    2026-08-30. It is also load-bearing for the two body-truth switches: on a
+    keep-the-original branch the survivor scan collapses, the truth snapshot
+    resolves to None, and the plain-text part falls back to dumping the raw
+    lists — the exact behaviour those switches exist to end.
+
+    Restores BOTH body-true
     survivor ledgers — _v2_rendered_op_rows (the row HTML strings) and
     _v2_rendered_op_items (the parallel (kind, item) list) — after a DISCARDED
     tier-4 / tier-5 re-render. One flag for both on purpose: they are a single
@@ -2582,7 +2594,7 @@ def _rerender_count_restore_enabled() -> bool:
     this helper, and make both save/restores unconditional at both sites.
     """
     return (os.environ.get('RERENDER_COUNT_RESTORE_ENABLED', '')
-            or '').strip().lower() in ('1', 'true', 'yes', 'on')
+            or '').strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def _digest_is_empty(parsed_data) -> bool:

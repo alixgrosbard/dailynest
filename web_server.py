@@ -43368,7 +43368,12 @@ _KNOWN_FLAGS = (
     # customer-visible render path and must roll back on its own. Sunset:
     # retire once ON 2 clean weeks with no subject_count_mismatch regression;
     # then delete the flag and make both restores unconditional.
-    ('RERENDER_COUNT_RESTORE_ENABLED', 'bool', None),
+    # DEFAULT FLIPPED TO ON 2026-08-31: its own docstring already said the
+    # OFF path ships a wrong value and that the stale state is never
+    # preferable, and it is load-bearing for the two body-truth switches
+    # above -- on a keep-the-original branch the collapsed count sends the
+    # truth snapshot to None and the plain-text part back to the raw lists.
+    ('RERENDER_COUNT_RESTORE_ENABLED', 'killsw', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
     # Default OFF (grade_utils._sibling_rescue_school_text_enabled), 2026-08-11.
     # Additive path in the sibling-rescue digit-grade branch: rescues on the

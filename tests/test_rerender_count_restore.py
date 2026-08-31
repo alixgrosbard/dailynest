@@ -217,7 +217,7 @@ def test_flag_off_the_count_collapses_on_keep_the_original(
     discarded inner render's rows against the outer html, so the count
     collapses. If someone repairs this WITHOUT the flag, this test fails
     loudly instead of the change going in silently."""
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, '0')
     parsed = _parsed()
 
     s_ref, _, _ = _sender(tmp_path)
@@ -242,7 +242,7 @@ def test_flag_off_the_count_collapses_to_zero_with_no_schedule_changes(
     treats as 'this digest is empty'. Schedule-change rows happen to render
     identically in compact mode, which is the only reason the collapse is
     partial rather than total on the fixture above."""
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, '0')
     parsed = _parsed(with_schedule_changes=False)
 
     s_ref, _, _ = _sender(tmp_path)
@@ -336,7 +336,7 @@ def test_todays_compact_mode_changes_row_bytes_not_row_selection(
     wrong value on the keep-the-original branch and the flag's docstring
     needs rewriting — that is the point of testing it.
     """
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, '0')
     parsed = _parsed()
     s, _, _ = _sender(tmp_path)
     state = _render_forcing_keep_original(s, parsed, tier='compact')
@@ -368,7 +368,7 @@ def test_flag_off_leaves_the_inner_renders_item_ledger_in_place(
     `_v2_rendered_today_actions` also read this list, but both run INSIDE the
     render, before any re-render can happen.)
     """
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, '0')
     s, _, _ = _sender(tmp_path)
     _render_forcing_keep_original(s, _parsed(), tier=tier,
                                   mark_inner_items=True)
@@ -460,7 +460,7 @@ def test_quiet_start_HIJACKS_a_real_first_digest_with_the_flag_off(
     send path. A first-ever digest carrying six real operational rows is
     replaced by the "nothing needs you yet" email because the collapsed count
     told `_maybe_send_quiet_start` the body was empty."""
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, '0')
     monkeypatch.setenv('QUIET_START_EMAIL', '1')       # its prod state
     monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '0')
     s, seen, state = _first_digest_send(monkeypatch, tmp_path)
@@ -503,7 +503,7 @@ def test_flag_makes_no_difference_when_no_rerender_fires(monkeypatch,
     identical and the comparison is a real byte comparison."""
     parsed = _parsed()
     s_off, db, uid = _sender(tmp_path)
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, '0')
     html_off = s_off._generate_html_v2(parsed, 4)
 
     monkeypatch.setenv(FLAG, '1')
@@ -523,7 +523,7 @@ def test_flag_off_leaves_the_html_of_the_keep_original_branch_untouched(
     keep-the-original branch is the outer render's in both states."""
     parsed = _parsed()
 
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, '0')
     s_off, db, uid = _sender(tmp_path)
     off = _render_forcing_keep_original(s_off, parsed, tier='compact')
 
@@ -550,3 +550,20 @@ def test_flag_is_registered_in_known_flags():
         'must not be chained to RENDER_MANIFEST_ENABLED — that is a '
         'measurement gate scoped to three consented accounts, this is a '
         'fleet-wide render path and has to roll back on its own')
+    kind = {n: k for n, k, _c in web_server._KNOWN_FLAGS}[FLAG]
+    assert kind == 'killsw', (
+        'registered as a kill switch since 2026-08-31 — /admin/flags would '
+        'otherwise report OFF for a repair that is now the default')
+
+
+def test_default_is_on(monkeypatch):
+    """Flipped 2026-08-31. The docstring always said the OFF path ships a
+    wrong value; leaving it opt-in is how three letters shipped disagreeing
+    counts on 2026-08-30, and it is what sends the truth snapshot to None on
+    a keep-the-original branch."""
+    import digest_sender as ds
+    monkeypatch.delenv(FLAG, raising=False)
+    assert ds._rerender_count_restore_enabled() is True
+    for off in ('0', 'false', 'no', 'off'):
+        monkeypatch.setenv(FLAG, off)
+        assert ds._rerender_count_restore_enabled() is False
