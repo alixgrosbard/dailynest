@@ -153,8 +153,25 @@ def founder_checkin_enabled() -> bool:
 
 
 def _first_name(user: dict) -> str:
+    """First name for a greeting, or 'there' when we don't really have one.
+
+    Google hands us a display_name, but for 20 of 74 active customers
+    (measured 2026-08-31) that name IS their email localpart, so every
+    lifecycle letter opened "Hi savannahdboyd,". A handle is worse than no
+    name: "Hi there," reads like a person wrote it, "Hi savannahdboyd,"
+    reads like a mail merge. Anything carrying a digit, a dot or an
+    underscore is a handle for the same reason.
+    """
     raw = (user.get('display_name') or '').strip()
-    return raw.split()[0] if raw else 'there'
+    if not raw:
+        return 'there'
+    first = raw.split()[0]
+    localpart = (user.get('email') or '').split('@')[0].strip()
+    if localpart and first.lower() == localpart.lower():
+        return 'there'
+    if any(ch.isdigit() or ch in '._' for ch in first):
+        return 'there'
+    return first
 
 
 def _parse_dt(value) -> Optional[datetime]:
@@ -1738,3 +1755,97 @@ def process_feature_announcement(db=None, variant: str = 'texting',
         counts[outcome] = counts.get(outcome, 0) + 1
     return {'variant': variant, 'dry_run': False, 'attempted': len(users),
             'counts': counts}
+
+
+# ---------------------------------------------------------------------------
+# The 60-second checkup, for a customer who has been here a while (2026-08-31)
+#
+# Email 5 (build_checkup_email) asks four generic questions and names nothing,
+# which is fine two weeks in but weak for someone who signed up in the spring:
+# the answer to "are all the right children listed?" is only useful if we show
+# her what we have. This variant reads the account back to her — kids, grades,
+# school, delivery time, who else gets it — so a wrong row is visible without
+# opening anything.
+#
+# Timed for back-to-school on purpose: grades and schools go stale exactly
+# once a year, and this is the week.
+#
+# Every value here is customer-entered, so every value is escaped.
+# ---------------------------------------------------------------------------
+def _kid_line(child: dict) -> str:
+    """'Brooks — 7th grade at Heritage', degrading as fields go missing."""
+    from database import grade_label_for
+    name = (child.get('name') or '').strip()
+    grade = grade_label_for(child.get('grade'))
+    school = (child.get('school') or '').strip()
+    if grade and school:
+        tail = f"{grade} at {school}"
+    elif grade:
+        tail = grade
+    elif school:
+        tail = f"{school} (no grade on file)"
+    else:
+        tail = 'no grade or school on file'
+    return f"{name} — {tail}"
+
+
+def _digest_time_label(raw) -> str:
+    """'19:00' -> '7:00 PM'. Falls back to whatever is stored."""
+    text = str(raw or '').strip()
+    try:
+        hh, mm = text.split(':')[:2]
+        hour = int(hh)
+        suffix = 'AM' if hour < 12 else 'PM'
+        display = hour % 12 or 12
+        return f"{display}:{int(mm):02d} {suffix}"
+    except Exception:
+        return text or 'your usual time'
+
+
+def build_checkup_for_customer(user: dict, children: list,
+                               recipients: list = None) -> dict:
+    """The checkup with this family's own details read back to them."""
+    kids = [c for c in (children or []) if (c.get('name') or '').strip()]
+    kid_lines = [_kid_line(c) for c in kids]
+    recipients = [r for r in (recipients or [])
+                  if (r.get('email') or '').strip()]
+
+    if kid_lines:
+        roster_html = ('<strong>On file for your family:</strong><br>'
+                       + '<br>'.join(html.escape(l) for l in kid_lines))
+        roster_text = ('On file for your family:\n'
+                       + '\n'.join(kid_lines))
+    else:
+        roster_html = roster_text = (
+            "We don't have any children on file for you yet, which means "
+            "your briefing is working with less than it could be.")
+
+    time_label = _digest_time_label(user.get('digest_time'))
+    if recipients:
+        names = [(r.get('name') or r.get('email') or '').strip()
+                 for r in recipients]
+        who = ', '.join(html.escape(n) for n in names)
+        who_text = ', '.join(names)
+        delivery_html = (f"Your briefing arrives at {html.escape(time_label)}, "
+                         f"and it also goes to {who}.")
+        delivery_text = (f"Your briefing arrives at {time_label}, and it also "
+                         f"goes to {who_text}.")
+    else:
+        delivery_html = (f"Your briefing arrives at {html.escape(time_label)}, "
+                         f"and you're the only one getting it.")
+        delivery_text = delivery_html
+
+    closing = ("If a grade moved up, a school changed, or someone else should "
+               "be seeing this too, it takes about a minute to fix.")
+    opening = ("The school year just turned over, so it's worth thirty "
+               "seconds on what DailyNest has on file for your family.")
+
+    return {
+        'subject': 'A 60-second checkup before the school year',
+        'html_body': _shell_html(
+            _first_name(user), [opening, roster_html, delivery_html, closing],
+            'Check my details', DASHBOARD_URL),
+        'text_body': _shell_text(
+            _first_name(user), [opening, roster_text, delivery_text, closing],
+            'Check my details', DASHBOARD_URL),
+    }

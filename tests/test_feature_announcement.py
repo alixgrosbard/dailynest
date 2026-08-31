@@ -184,3 +184,67 @@ def test_unknown_variant_is_refused_without_sending(db):
         db=db, variant='nope', execute=True, sender=sender)
     assert 'error' in out
     assert sender.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Greeting
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('name,email,expected', [
+    ('Karyn Marciniak', 'karyn.marciniak@gmail.com', 'Karyn'),
+    ('Alix Grosbard', 'alixgrosbard@gmail.com', 'Alix'),
+    # 20 of 74 active customers carry their email localpart as a display
+    # name (measured 2026-08-31). "Hi savannahdboyd," is worse than no name.
+    ('savannahdboyd', 'savannahdboyd@gmail.com', 'there'),
+    ('meg.murphy07', 'meg.murphy07@gmail.com', 'there'),
+    ('', 'someone@example.com', 'there'),
+])
+def test_greeting_never_uses_an_email_handle(name, email, expected):
+    assert lifecycle._first_name(
+        {'display_name': name, 'email': email}) == expected
+
+
+# ---------------------------------------------------------------------------
+# The back-to-school checkup, read back to the customer
+# ---------------------------------------------------------------------------
+
+def _kid(name, school=None, grade=None):
+    return {'name': name, 'school': school, 'grade': grade}
+
+
+def test_checkup_names_every_kid_with_grade_and_school():
+    built = lifecycle.build_checkup_for_customer(
+        {'display_name': 'Karyn Marciniak',
+         'email': 'karyn.marciniak@gmail.com', 'digest_time': '19:00'},
+        [_kid('Hazel', 'PS 87', 2), _kid('Etta', 'The Brownstone School')])
+    text = built['text_body']
+    assert 'Hazel — 2nd grade at PS 87' in text
+    # A missing grade is stated, not hidden: it is a thing to go fix.
+    assert 'Etta — The Brownstone School (no grade on file)' in text
+    assert '7:00 PM' in text
+
+
+def test_checkup_says_who_else_gets_it():
+    user = {'display_name': 'Karyn Marciniak',
+            'email': 'karyn.marciniak@gmail.com', 'digest_time': '07:00'}
+    solo = lifecycle.build_checkup_for_customer(user, [_kid('Hazel')])
+    assert "you're the only one getting it" in solo['text_body']
+    shared = lifecycle.build_checkup_for_customer(
+        user, [_kid('Hazel')], [{'email': 'dad@example.com', 'name': 'Mike'}])
+    assert 'also goes to Mike' in shared['text_body']
+    assert '7:00 AM' in shared['text_body']
+
+
+def test_checkup_survives_an_empty_roster():
+    built = lifecycle.build_checkup_for_customer(
+        {'display_name': 'Karyn Marciniak',
+         'email': 'karyn.marciniak@gmail.com', 'digest_time': '19:00'}, [])
+    assert "don't have any children on file" in built['text_body']
+
+
+def test_checkup_escapes_customer_entered_text():
+    built = lifecycle.build_checkup_for_customer(
+        {'display_name': 'Karyn Marciniak',
+         'email': 'karyn.marciniak@gmail.com', 'digest_time': '19:00'},
+        [_kid('<script>x</script>', 'PS 87', 2)])
+    assert '<script>' not in built['html_body']
