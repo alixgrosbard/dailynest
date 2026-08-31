@@ -98,6 +98,13 @@ _ICS_WHERE_RE = re.compile(r'(?im)^Where:\s*(.+)$')
 # ics_parser emits "Recurring: FREQ=… (first occurrence above)", not
 # the bracketed form its own docstring still shows.
 _ICS_RRULE_RE = re.compile(r'(?im)^\[?Recurring:\s*(.+?)\]?\s*$')
+_ICS_BODY_CAP = 8000
+_ICS_MAX_EVENTS = 8
+_FACTS_BLOCK_CAP = 1200
+_PLANTED_FACTS_RE = re.compile(
+    r'\[Calendar facts:\][^\n]*(?:\n(?!\[)[^\n]*)*',
+    re.I,
+)
 
 _BYDAY_IDX = {
     'MO': 0, 'TU': 1, 'WE': 2, 'TH': 3, 'FR': 4, 'SA': 5, 'SU': 6,
@@ -388,9 +395,11 @@ def _from_ics_prose(body, today, email_day):
     out = []
     if not body or '[Calendar invite:' not in body:
         return out
+    snippet = body[:_ICS_BODY_CAP]
     today_s = _today(today).isoformat()
-    chunks = re.split(r'(?=\[Calendar invite:)', body)
-    for chunk in chunks:
+    for chunk in re.split(r'(?=\[Calendar invite:)', snippet):
+        if len(out) >= _ICS_MAX_EVENTS:
+            break
         tm = _ICS_TITLE_RE.search(chunk)
         if not tm:
             continue
@@ -492,7 +501,7 @@ def facts_block(email, today=None):
             lines.append('Repeats: ' + r['recurrence'])
         if r.get('location'):
             lines.append('Where: ' + r['location'])
-    return '\n'.join(lines)
+    return '\n'.join(lines)[:_FACTS_BLOCK_CAP]
 
 
 def annotate_emails(emails, today=None):
@@ -514,11 +523,9 @@ def annotate_emails(emails, today=None):
             continue
         stamped = dict(em)
         stamped['_calendar_facts'] = True
-        body = stamped.get('body') or ''
-        if '[Calendar facts:]' not in body:
-            # Prepend so trim_body's 2500-char cap cannot drop the date
-            # (same reason invite cards go first).
-            stamped['body'] = (block + '\n\n' + body).strip()
+        body = _PLANTED_FACTS_RE.sub('', stamped.get('body') or '').strip()
+        # Always rebuild. A planted [Calendar facts:] block is not ours.
+        stamped['body'] = (block + '\n\n' + body).strip()
         out.append(stamped)
     return out
 
