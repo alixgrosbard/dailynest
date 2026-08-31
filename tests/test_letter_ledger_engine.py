@@ -1483,3 +1483,21 @@ def test_scrub_blanks_old_family_dumps_and_keeps_a_real_family_night():
     picture = (by_title['ECFS Picture Day'] or '').strip()
     assert picture.lower() in ('', 'unknown')
     assert by_title['ECFS Family picnic'] == 'Family'
+
+
+def test_scrub_skips_when_the_roster_is_missing():
+    state = seeded([
+        {'kind': 'event', 'title': "Jack's baseball game", 'child': 'Jack',
+         '_evidence': e._norm_quote('Jack has a game Thursday.')},
+    ])
+    assert e.scrub_unsure_kids(state, None) == 0
+    assert e.scrub_unsure_kids(state, []) == 0
+    assert e.open_entries(state)[0]['child'] == 'Jack'
+
+
+def test_children_read_failure_does_not_look_like_an_empty_roster():
+    class Boom:
+        def get_user_children(self, user_id):
+            raise RuntimeError('db down')
+
+    assert e._children(Boom(), 'u1') is None

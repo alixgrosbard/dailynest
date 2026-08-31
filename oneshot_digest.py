@@ -7480,10 +7480,11 @@ def apply_unsure_family_blank(parsed, children):
     """Last-stop kid tag for Digest 2.0: unique grade, unique clue, else
     blank. Never Family as I-don't-know. Fail-open.
 
-    A name the row's own words already prove (title, detail, or the
-    source subject) is left alone. Guessed sibling / catch-all Family
-    still go blank. This last stop never FILLS a new name — unique
-    grade already ran, and clue fill belongs earlier if at all.
+    A name the row's own words already prove (title, detail, source
+    subject, or a parent-typed nickname) is left alone. Guessed sibling
+    / catch-all Family still go blank. This last stop never FILLS a new
+    name — unique grade already ran, and clue fill belongs earlier if at
+    all.
     """
     parsed = parsed or {}
     try:

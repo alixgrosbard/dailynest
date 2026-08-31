@@ -4743,8 +4743,36 @@ _BLANK_UNSURE_FAMILY_BUCKETS = (
 )
 
 
+def _child_match_tokens(child):
+    """Roster first name plus parent-entered nicknames.
+
+    A nickname is proof of that kid, not a second kid. Display stays the
+    roster first name."""
+    tokens = []
+    if not isinstance(child, dict):
+        return tokens
+    name = (child.get('name') or '').strip()
+    first = name.split()[0] if name else ''
+    if len(first) >= 2:
+        tokens.append(first)
+    nicks = child.get('nicknames') or []
+    if isinstance(nicks, str):
+        nicks = [n.strip() for n in nicks.split(',') if n.strip()]
+    seen = {first.lower()} if first else set()
+    for nick in nicks:
+        token = str(nick or '').strip()
+        key = token.lower()
+        if len(token) < 2 or key in seen:
+            continue
+        seen.add(key)
+        tokens.append(token)
+    return tokens
+
+
 def _roster_first_names_in_text(text, children):
-    """Registered first names that appear as whole words in `text`."""
+    """Registered first names that appear as whole words in `text`.
+
+    A parent-entered nickname counts as that kid (Jackie → Jack)."""
     found = []
     seen = set()
     blob = text or ''
@@ -4760,10 +4788,24 @@ def _roster_first_names_in_text(text, children):
         key = first.lower()
         if key in seen:
             continue
-        if re.search(r'\b' + re.escape(first) + r'\b', blob, re.I):
+        if any(re.search(r'\b' + re.escape(token) + r'\b', blob, re.I)
+               for token in _child_match_tokens(child)):
             seen.add(key)
             found.append(first)
     return found
+
+
+def _audience_extra(item):
+    """Non-title words that can prove Family or a named kid.
+
+    Title is passed separately. The email subject and a cited quote are
+    the same class of proof as the detail line — without them, a real
+    Family night whose title is just the school event goes blank."""
+    if not isinstance(item, dict):
+        return ''
+    return ' '.join(
+        str(item.get(k) or '') for k in (
+            'description', 'source_subject', 'quote', 'evidence'))
 
 
 def is_explicit_family_audience(title, description='', children=None):
@@ -4842,7 +4884,7 @@ def blank_unsure_family(parsed, children) -> int:
                     continue
                 title = item.get(text_key) or item.get('title') or ''
                 if is_explicit_family_audience(
-                        title, item.get('description') or '', children):
+                        title, _audience_extra(item), children):
                     continue
                 item[key] = 'Unknown'
                 if key == 'child' and item.get('child_name'):

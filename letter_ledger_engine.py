@@ -593,10 +593,10 @@ def parent_correct(state, row_id, field, value, day=None):
 
 
 def _child_proved(value, quote, title, description, children):
-    """May we write this kid tag? children=None means the check is off
-    (older callers). An empty roster still refuses a guess. A crash
+    """May we write this kid tag? children=None or empty means the check
+    is off (older callers, or we could not read the roster). A crash
     refuses the tag rather than keeping a guess."""
-    if children is None:
+    if not children:
         return True
     try:
         from attribution_rules import attribution_ok_for_child
@@ -841,7 +841,7 @@ def _open_lookalike(state, row):
 
 def _blank_unproved_child(row, children, quote=''):
     """Clear a kid tag this row cannot prove. Returns True if it blanked."""
-    if children is None or not isinstance(row, dict):
+    if not children or not isinstance(row, dict):
         return False
     kid = (row.get('child') or '').strip()
     if not kid:
@@ -864,9 +864,10 @@ def scrub_unsure_kids(state, children):
     Name a kid only when the row's own words prove it. Catch-all Family
     and a guessed sibling go blank. Settled rows stay as she left them,
     so a tombstone still blocks the same thing tomorrow. children=None
-    leaves tags alone (older callers).
+    or an empty roster leaves tags alone — a missing kid list must not
+    wipe every open name.
     """
-    if children is None:
+    if not children:
         return 0
     n = 0
     for row in (state.get('rows') or {}).values():
@@ -887,12 +888,13 @@ def seed_from_parsed(state, parsed, emails, day, children=None):
     ONE full write on the first morning and none after -- every later day
     is a single ops call.
 
-    children=None leaves kid tags as the brief wrote them (older
-    callers). When a roster is passed, an unproved Family or guessed
-    sibling is stored blank -- the same rule the letter uses.
+    children=None or [] leaves kid tags as the brief wrote them (older
+    callers, or a roster we could not read). When a roster is passed, an
+    unproved Family or guessed sibling is stored blank -- the same rule
+    the letter uses.
     """
     parsed = parsed or {}
-    if children is not None:
+    if children:
         try:
             from oneshot_digest import apply_unsure_family_blank
             parsed = apply_unsure_family_blank(parsed, children)
@@ -1585,10 +1587,18 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
 
 
 def _children(db, user_id):
+    """The roster, or None if we could not read it.
+
+    None (not []) is what tells seed/scrub/ops to leave kid tags alone.
+    An exception used to return [] and the next morning wiped every
+    open name."""
     try:
-        return db.get_user_children(user_id) or []
+        kids = db.get_user_children(user_id)
+        if kids is None:
+            return None
+        return list(kids)
     except Exception:
-        return []
+        return None
 
 
 def _first_name(db, user_id):
