@@ -239,6 +239,32 @@ def school_calendar_assurance_enabled():
     return _truthy(os.environ.get('SCHOOL_CALENDAR_ASSURANCE'))
 
 
+def school_calendar_fleet_enabled():
+    """Every family reads their own school's stored closures, not just
+    the founder. Default OFF, chained to SCHOOL_CALENDAR_SPINE, read at
+    call time.
+
+    Born 2026-08-31: fourteen schools had a stored 2026-27 year on file
+    (23 families) and not one of those families could see it, because
+    `enabled_for` gated on FOUNDER_ALLOWLIST and `SCHOOL_CALENDAR_ACCOUNTS`
+    can only NARROW that frozenset. Seeding a calendar therefore did
+    nothing for anybody but the founder, and no env var could change it.
+
+    A family with no stored calendar renders exactly as before: every
+    consumer reads `get_school_calendar_events_for_user`, which returns
+    nothing when the school has no row. The intro sentence is NOT part of
+    this — it keeps its own SCHOOL_CALENDAR_ASSURANCE gate, so flipping
+    this adds dates and no new prose.
+
+    SUNSET: retire (make unconditional, delete this flag and
+    FOUNDER_ALLOWLIST together) once ON two clean weeks with no family
+    reporting a closure we published that their school did not have.
+    """
+    if not school_calendar_spine_enabled():
+        return False
+    return _truthy(os.environ.get('SCHOOL_CALENDAR_FLEET'))
+
+
 def _narrow_allowlist(allowed, env_name):
     raw = (os.environ.get(env_name) or '').strip()
     if not raw:
@@ -247,10 +273,21 @@ def _narrow_allowlist(allowed, env_name):
     return frozenset(e for e in wanted if e in allowed)
 
 
+def _narrow_or_all(env_name):
+    """Fleet scope: an address list narrows it, empty means everyone."""
+    raw = (os.environ.get(env_name) or '').strip()
+    if not raw:
+        return None
+    return frozenset(e.strip().lower() for e in raw.split(',') if e.strip())
+
+
 def enabled_for(email):
     if not school_calendar_spine_enabled():
         return False
     addr = (email or '').strip().lower()
+    if school_calendar_fleet_enabled():
+        scope = _narrow_or_all('SCHOOL_CALENDAR_ACCOUNTS')
+        return bool(addr) and (scope is None or addr in scope)
     return addr in _narrow_allowlist(FOUNDER_ALLOWLIST, 'SCHOOL_CALENDAR_ACCOUNTS')
 
 

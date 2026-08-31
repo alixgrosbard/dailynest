@@ -353,6 +353,43 @@ def test_env_may_only_narrow(monkeypatch):
     assert sc.enabled_for('alixgrosbard@gmail.com') is False
 
 
+def test_fleet_off_is_founder_only(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.delenv('SCHOOL_CALENDAR_FLEET', raising=False)
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('joshgold@gmail.com') is False
+
+
+def test_fleet_on_reaches_every_family(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.delenv('SCHOOL_CALENDAR_ACCOUNTS', raising=False)
+    assert sc.enabled_for('joshgold@gmail.com') is True
+    assert sc.enabled_for('bfzaretsky@gmail.com') is True
+    assert sc.enabled_for('alixgrosbard@gmail.com') is True
+    assert sc.enabled_for('') is False
+    assert sc.enabled_for(None) is False
+
+
+def test_fleet_accounts_narrows_the_rollout(monkeypatch):
+    monkeypatch.setenv('SCHOOL_CALENDAR_SPINE', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    monkeypatch.setenv('SCHOOL_CALENDAR_ACCOUNTS', 'joshgold@gmail.com')
+    assert sc.enabled_for('joshgold@gmail.com') is True
+    assert sc.enabled_for('bfzaretsky@gmail.com') is False
+    # The founder is not automatically exempt from a narrowed rollout.
+    assert sc.enabled_for('alixgrosbard@gmail.com') is False
+
+
+def test_fleet_is_chained_to_the_spine(monkeypatch):
+    monkeypatch.delenv('SCHOOL_CALENDAR_SPINE', raising=False)
+    monkeypatch.setenv('SCHOOL_CALENDAR_FLEET', '1')
+    assert sc.school_calendar_fleet_enabled() is False
+    assert sc.enabled_for('joshgold@gmail.com') is False
+
+
 # ---------------------------------------------------------------------------
 # Gap C — PDF ingest + coverage sweep
 # ---------------------------------------------------------------------------
