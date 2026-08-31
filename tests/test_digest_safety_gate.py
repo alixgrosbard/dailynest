@@ -1489,6 +1489,16 @@ def test_proven_empty_metadata_cannot_exempt_a_blank_render():
     assert [f.check_id for f in findings] == ['empty_letter']
 
 
+def test_zero_email_quiet_morning_does_not_change_flag_off_delivery():
+    """A known zero-email gather is direct proof of an empty input window.
+    Existing 2.0 renders no receipt at zero, so the new fleet-wide guard must
+    not turn that legitimate flag-off send into a permanent hold."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+
+    assert gate.check_empty_letter(
+        html, {'_email_count': 0, 'events': [], 'action_items': []}) == []
+
+
 def test_the_empty_letter_check_is_registered_and_holds():
     """It must run in the real gate, and must NOT be one of the findings
     the AI reviewer sends through -- an empty letter is broken, not a

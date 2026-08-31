@@ -1885,6 +1885,16 @@ def check_empty_letter(html, parsed_data=None):
         # second-guessing a renderer it does not model.
         if _structured_items(parsed_data):
             return []
+        # The existing 2.0 renderer intentionally prints no receipt when the
+        # gather found exactly zero emails. A present integer count of zero is
+        # direct input proof, not forged empty-render metadata. Keep that
+        # legitimate flag-off quiet morning out of this fleet-wide guard;
+        # Felicia's broken letter had mail in its window and still falls
+        # through to the visible-surface check below.
+        email_count = ((parsed_data or {}).get('_email_count')
+                       if isinstance(parsed_data, dict) else None)
+        if type(email_count) is int and email_count == 0:
+            return []
         if any(marker in html for marker in _ROW_MARKERS):
             return []
         # The 1.0 renderer marks a row title by inline style, not a class.
