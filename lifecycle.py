@@ -41,7 +41,7 @@ from __future__ import annotations
 import html
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Optional
 
 TEMPLATE_VERSION = '2026-08-12'
@@ -1601,6 +1601,9 @@ def process_onboarding_lifecycle(db=None, now: datetime = None, sender=None) -> 
     now = now or _now()
     out = {
         'founder_checkin': process_founder_checkin(db, now=now, sender=sender),
+        # The three dated Tuesday letters. Own flag, own schedule; runs
+        # whether or not the onboarding sequence below is enabled.
+        'announce': process_announcement_schedule(db, now=now, sender=sender),
     }
     if not onboarding_lifecycle_enabled():
         out['skipped_disabled'] = True
@@ -1636,7 +1639,19 @@ UPLOAD_URL = 'https://dailynest.io/upload'
 
 # variant -> (step key, builder). The step key is half the idempotency key,
 # so changing it re-sends to everyone. Don't.
-ANNOUNCE_VARIANTS = ('texting', 'upload_schedule')
+ANNOUNCE_VARIANTS = ('upload_schedule', 'texting', 'checkup')
+
+# The Tuesday run (Alix, 2026-08-31). One letter a week, 10:00-11:59 in the
+# customer's own timezone, three weeks, then done. A date that is missed —
+# the box is down, the flag is off — is simply not sent: this is a seasonal
+# announcement, not a queue, and a late "before the school year" letter is
+# worse than none. Dates are the schedule; the claim is what stops a repeat.
+ANNOUNCE_SCHEDULE = {
+    date(2026, 9, 1): 'upload_schedule',
+    date(2026, 9, 8): 'texting',
+    date(2026, 9, 15): 'checkup',
+}
+ANNOUNCE_SEND_HOURS = (10, 11)
 
 
 def build_texting_announcement_email(first_name: str) -> dict:
@@ -1683,6 +1698,22 @@ ANNOUNCE_BUILDERS = {
 }
 
 
+def build_announcement(db, variant: str, user: dict) -> dict:
+    """One letter for one customer. The checkup reads their own account
+    back to them, so it needs the rows, not just a first name."""
+    if variant == 'checkup':
+        try:
+            children = db.get_user_children(user['id'])
+        except Exception:
+            children = []
+        try:
+            recipients = db.get_user_recipients(user['id'])
+        except Exception:
+            recipients = []
+        return build_checkup_for_customer(user, children, recipients)
+    return ANNOUNCE_BUILDERS[variant](_first_name(user))
+
+
 def announcement_recipients(db, variant: str, now: datetime = None,
                             min_account_age_days: int = 14) -> list:
     """Active, onboarded customers who should get this one-off letter.
@@ -1716,8 +1747,11 @@ def announcement_recipients(db, variant: str, now: datetime = None,
             continue
         if not (user.get('email') or '').strip():
             continue
-        if variant == 'texting' and already_sent(
-                db, user['id'], 'onboarding', 'onboard_3', ONBOARD_EPISODE):
+        # Don't say the same thing twice: onboarding Email 3 is the texting
+        # letter and Email 5 is the checkup.
+        _twin = {'texting': 'onboard_3', 'checkup': 'onboard_5'}.get(variant)
+        if _twin and already_sent(db, user['id'], 'onboarding', _twin,
+                                  ONBOARD_EPISODE):
             continue
         if already_sent(db, user['id'], ANNOUNCE_CAMPAIGN, step,
                         ANNOUNCE_EPISODE):
@@ -1731,7 +1765,7 @@ def process_feature_announcement(db=None, variant: str = 'texting',
                                  min_account_age_days: int = 14,
                                  now: datetime = None, sender=None) -> dict:
     """One-off feature letter. DRY RUN unless execute=True."""
-    if variant not in ANNOUNCE_BUILDERS:
+    if variant not in ANNOUNCE_VARIANTS:
         return {'error': f'unknown variant {variant}',
                 'variants': list(ANNOUNCE_VARIANTS)}
     from database import Database
@@ -1746,7 +1780,7 @@ def process_feature_announcement(db=None, variant: str = 'texting',
                 'would_send': [u.get('email') for u in users]}
     counts = {}
     for user in users:
-        built = ANNOUNCE_BUILDERS[variant](_first_name(user))
+        built = build_announcement(db, variant, user)
         outcome = _send_lifecycle(
             db, user, ANNOUNCE_CAMPAIGN, variant,
             episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
@@ -1849,3 +1883,105 @@ def build_checkup_for_customer(user: dict, children: list,
             _first_name(user), [opening, roster_text, delivery_text, closing],
             'Check my details', DASHBOARD_URL),
     }
+
+
+def feature_announce_enabled() -> bool:
+    """FEATURE_ANNOUNCE_ENABLED. Default OFF: the Tuesday run does not send.
+
+    Read at call time, so unsetting it in Render stops the remaining weeks
+    without a deploy. Deliberately NOT chained to CRM_EMAILS_PAUSED — that
+    flag guards the automated nurture sequence, and these are three dated
+    letters Alix approved one at a time.
+    """
+    try:
+        return (os.environ.get('FEATURE_ANNOUNCE_ENABLED') or '').strip(
+        ).lower() in ('1', 'true', 'yes', 'on')
+    except Exception:
+        return False
+
+
+def _is_announce_send_hour(timezone_str: str, now: datetime = None) -> bool:
+    """True during 10:00-11:59 in the customer's own timezone.
+
+    Same fail-closed shape as _is_catchup_send_hour, minus the weekday test:
+    the schedule already names the day, and a Tuesday cannot be a weekend.
+    """
+    import pytz
+    if now is None:
+        now_utc = datetime.now(pytz.utc)
+    elif now.tzinfo is None:
+        now_utc = pytz.utc.localize(now)
+    else:
+        now_utc = now
+    tz_name = (timezone_str or '').strip() or 'America/New_York'
+    try:
+        local_dt = now_utc.astimezone(pytz.timezone(tz_name))
+    except Exception:
+        try:
+            local_dt = now_utc.astimezone(pytz.timezone('America/New_York'))
+        except Exception:
+            return False
+    return (local_dt.date() == _scheduled_local_date(now_utc)
+            and local_dt.hour in ANNOUNCE_SEND_HOURS)
+
+
+def _scheduled_local_date(now_utc) -> Optional[date]:
+    """The scheduled date this moment could belong to.
+
+    A customer in Los Angeles hits 10am local at 17:00 UTC the same day, so
+    the UTC date is the right key; a customer far enough east that their
+    10am falls on the previous UTC day is covered by checking both.
+    """
+    today = now_utc.date()
+    for candidate in (today, today + timedelta(days=1)):
+        if candidate in ANNOUNCE_SCHEDULE:
+            return candidate
+    return None
+
+
+def scheduled_variant_for(now: datetime = None) -> Optional[str]:
+    """Which letter, if any, this moment belongs to."""
+    import pytz
+    if now is None:
+        now_utc = datetime.now(pytz.utc)
+    elif now.tzinfo is None:
+        now_utc = pytz.utc.localize(now)
+    else:
+        now_utc = now
+    scheduled = _scheduled_local_date(now_utc)
+    return ANNOUNCE_SCHEDULE.get(scheduled) if scheduled else None
+
+
+def process_announcement_schedule(db=None, now: datetime = None,
+                                  sender=None) -> dict:
+    """Hourly. On a scheduled Tuesday, send that week's letter to the
+    customers whose local clock is in the 10am window right now.
+
+    Everything that makes this safe is already in place: the unique claim
+    means a customer can be reached once and only once per letter, the
+    eligibility pass drops anyone who unsubscribed, stopped, or is too new,
+    and a letter's own twin check drops anyone the onboarding sequence
+    already told.
+    """
+    variant = scheduled_variant_for(now)
+    if variant is None:
+        return {'scheduled': False}
+    if not feature_announce_enabled():
+        return {'scheduled': True, 'variant': variant, 'skipped_disabled': True}
+    from database import Database
+    db = db or Database()
+    due = [u for u in announcement_recipients(db, variant, now=now)
+           if _is_announce_send_hour(u.get('timezone'), now)]
+    counts = {}
+    for user in due:
+        built = build_announcement(db, variant, user)
+        outcome = _send_lifecycle(
+            db, user, ANNOUNCE_CAMPAIGN, variant,
+            episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
+            subject=built['subject'], html_body=built['html_body'],
+            text_body=built['text_body'], sender=sender, now=now)
+        counts[outcome] = counts.get(outcome, 0) + 1
+    if counts:
+        print(f"[announce] {variant} {counts}")
+    return {'scheduled': True, 'variant': variant, 'due': len(due),
+            'counts': counts}

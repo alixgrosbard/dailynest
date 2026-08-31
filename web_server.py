@@ -20793,11 +20793,21 @@ def admin_feature_announce():
         return {'error': 'unknown variant',
                 'variants': list(lifecycle.ANNOUNCE_VARIANTS)}, 400
 
-    # Read the letter itself without touching the customer list.
+    # Read the letter itself without touching the customer list. For the
+    # checkup, &email= renders that customer's real kids, grades, school and
+    # delivery time — the only way to see what they will actually receive.
     if request.args.get('preview') == '1':
-        built = lifecycle.ANNOUNCE_BUILDERS[variant](
-            (request.args.get('name') or 'Sarah').strip())
         to = (request.args.get('email') or '').strip()
+        db = Database()
+        subject_user = db.get_user_by_email(to) if to else None
+        if subject_user:
+            built = lifecycle.build_announcement(db, variant, subject_user)
+        elif variant == 'checkup':
+            return {'error': 'checkup preview needs a real customer',
+                    'usage': '&preview=1&email=<customer@example.com>'}, 400
+        else:
+            built = lifecycle.ANNOUNCE_BUILDERS[variant](
+                (request.args.get('name') or 'Sarah').strip())
         if request.args.get('send') == '1' and to:
             from email_service import send_email
             send_email(to=to, subject=f"[PREVIEW] {built['subject']}",
@@ -20822,6 +20832,9 @@ def admin_feature_announce():
         limit=limit,
         min_account_age_days=min_days,
     )
+    result['schedule'] = {d.isoformat(): v for d, v
+                          in sorted(lifecycle.ANNOUNCE_SCHEDULE.items())}
+    result['schedule_enabled'] = lifecycle.feature_announce_enabled()
     return result
 
 
@@ -44579,6 +44592,15 @@ _KNOWN_FLAGS = (
     #     this is the only first-week human path, or keep as a never-send
     #     kill switch.
     ('FOUNDER_CHECKIN_ENABLED', 'bool', None),
+    #   FEATURE_ANNOUNCE_ENABLED — the three dated Tuesday letters to
+    #   EXISTING customers (upload a schedule Sep 1, texting Sep 8, the
+    #   back-to-school checkup Sep 15), each sent once, 10:00-11:59 in the
+    #   customer's own timezone. Default OFF. NOT chained to
+    #   CRM_EMAILS_PAUSED: that flag guards the automated nurture sequence,
+    #   and these are three letters Alix approved one at a time. Unsetting
+    #   it stops the remaining weeks with no deploy. Retires when the last
+    #   date passes — delete the flag, the schedule and the builders.
+    ('FEATURE_ANNOUNCE_ENABLED', 'bool', None),
     #   CONTENT_ENGINE_ENABLED — weekly "this week's post" picker
     #     (2026-08-19). Kill switch, unset = ON. Sunday cron emails Alix
     #     one timely SEO post (existing pile first, then Growth Decisions,
