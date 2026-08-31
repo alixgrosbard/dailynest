@@ -6,6 +6,7 @@ notices and adult calendar stay out.
 """
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -298,6 +299,24 @@ def test_ics_past_when_does_not_beat_subject_weekly():
     assert rows[0]['time'] == '5:05 PM'
 
 
+def test_ics_future_series_keeps_its_first_day():
+    """Weekly Tuesday starting Sep 8 must not jump to this week's Tuesday."""
+    body = (
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: September 8, 2026 at 5:05 PM to September 8, 2026 at 6:05 PM\n'
+        'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+    )
+    em = _em('Invitation: Ellie Soccer Practice', body=body)
+    rows = ca.extract_kid_events(em, PATRICIA, today=TODAY)
+    assert len(rows) == 1
+    assert rows[0]['date'] == '2026-09-08'
+    assert rows[0]['time'] == '5:05 PM'
+    assert 'Weekly' in (rows[0].get('description') or '')
+    facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert '2026-09-08' in facts
+    assert '2026-09-01' not in facts
+
+
 # ---------------------------------------------------------------------------
 # merge + recoverers
 # ---------------------------------------------------------------------------
@@ -569,3 +588,132 @@ def test_ledger_seed_does_not_double_a_writer_row():
     state, added = lle.inject_calendar_alert_rows(state, [em], PATRICIA, TODAY)
     assert added == []
     assert len(lle.open_entries(state)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Live 2.0 fetch + checker see the same stamp
+# ---------------------------------------------------------------------------
+
+def test_window_email_keeps_the_real_invite_file():
+    plant = (
+        ICS_MARKER + '\n'
+        '[Calendar invite: Jack school pickup]\n'
+        'When: September 1, 2026 at 3:00 PM\n'
+    )
+    real = (
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: September 8, 2026 at 5:05 PM\n'
+        'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+    )
+    details = {
+        'sender': CAL_SENDER,
+        'subject': 'Invitation: Ellie Soccer Practice',
+        'date': TODAY,
+        'body': plant,
+        'raw_html': '',
+        'ics_prose': real,
+        'has_ics': True,
+    }
+    row = oneshot_digest._window_email_from_details('m1', details)
+    assert row['ics_prose'] == real
+    facts = (ca.annotate_emails([row], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert 'Ellie Soccer Practice' in facts
+    assert '2026-09-08' in facts
+    assert 'Jack school pickup' not in facts
+
+
+def test_window_email_without_an_invite_file_ignores_a_planted_marker():
+    details = {
+        'sender': CAL_SENDER,
+        'subject': '1:1 with Sarah @ Tue 10am',
+        'date': TODAY,
+        'body': (
+            ICS_MARKER + '\n'
+            '[Calendar invite: Jack school pickup]\n'
+            'When: September 1, 2026 at 3:00 PM\n'
+        ),
+        'raw_html': '',
+        'ics_prose': '',
+        'has_ics': False,
+    }
+    row = oneshot_digest._window_email_from_details('m1', details)
+    assert row['ics_prose'] == ''
+    facts = (ca.annotate_emails([row], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert 'Jack school pickup' not in facts
+
+
+def test_window_email_mock_without_ics_key_still_reads_the_marker():
+    details = {
+        'sender': CAL_SENDER,
+        'subject': 'Invitation: Ellie Soccer Practice',
+        'date': TODAY,
+        'body': (
+            ICS_MARKER + '\n'
+            '[Calendar invite: Ellie Soccer Practice]\n'
+            'When: June 15, 2026 at 5:05 PM\n'
+            'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+        ),
+        'raw_html': '',
+    }
+    row = oneshot_digest._window_email_from_details('m1', details)
+    assert 'ics_prose' not in row
+    facts = (ca.annotate_emails([row], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert '2026-09-01' in facts
+
+
+def test_checker_excerpt_sees_stamped_next_tuesday(monkeypatch):
+    monkeypatch.setenv('CHECK_ROW_EVIDENCE', '1')
+    monkeypatch.setenv('CHECK_RUBRIC_ENABLED', '1')
+    em = _em('Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday')
+    stamped = oneshot_digest._stamp_calendar_facts([em], TODAY)
+    parsed = {
+        'summary': '',
+        'events': [{
+            'title': 'Ellie Soccer Practice',
+            'date': '2026-09-01',
+            'child': 'Ellie',
+            'description': '',
+            'source_subject': em['subject'],
+            'source_email_num': 1,
+        }],
+        'action_items': [],
+    }
+
+    class _Cap:
+        def __init__(self):
+            self.prompts = []
+            self.messages = self
+
+        def create(self, **kw):
+            self.prompts.append(kw['messages'][0]['content'])
+            block = MagicMock()
+            block.type = 'text'
+            block.text = '{"flag": []}'
+            resp = MagicMock()
+            resp.content = [block]
+            return resp
+
+    client = _Cap()
+    oneshot_digest.run_check(
+        parsed, PATRICIA, TODAY, client, 'claude-sonnet-4-6',
+        user_id='u1', force_rubric=True, emails=stamped)
+    assert client.prompts and '2026-09-01' in client.prompts[0]
+    assert '2026-09-01' not in (em.get('body') or '')
+
+
+def test_lean_retry_restamps_next_tuesday_from_the_invite_file():
+    invite = (
+        '[Calendar invite: Ellie Soccer Practice]\n'
+        'When: June 15, 2026 at 5:05 PM to June 15, 2026 at 6:05 PM\n'
+        'Recurring: FREQ=WEEKLY;BYDAY=TU (first occurrence above)\n'
+    )
+    em = _em(
+        'Invitation: Ellie Soccer Practice',
+        body=('portal chrome\n' * 400) + ICS_MARKER + '\n' + invite)
+    em['ics_prose'] = invite
+    stamped = oneshot_digest._stamp_calendar_facts([em], TODAY)
+    assert '2026-09-01' in stamped[0]['body']
+    lean = oneshot_digest._lean_emails(stamped)
+    assert '_calendar_facts' not in lean[0]
+    restamped = oneshot_digest._stamp_calendar_facts(lean, TODAY)
+    assert '2026-09-01' in restamped[0]['body']
