@@ -188,6 +188,13 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
     kids_block = '\n'.join(kid_lines) if kid_lines else '- (no kids registered)'
     child_values = ', '.join(f"'{n}'" for n in kid_names) or '(none registered)'
 
+    emails = list(emails or [])
+    try:
+        import calendar_alert as _cal_ann
+        emails = _cal_ann.annotate_emails(emails, today_iso)
+    except Exception as e:
+        print(f'[oneshot] calendar-alert annotate skipped (non-fatal): {e}')
+
     email_blocks = []
     for i, em in enumerate(emails or [], 1):
         email_blocks.append(
@@ -219,6 +226,7 @@ def build_slim_prompt(user_profile, children, emails, today_iso,
         pass
 
     today_line, calendar_block = od._calendar_context(today_iso)
+    cal_rule = od._calendar_writer_rule()
 
     return f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -268,7 +276,7 @@ Return STRICT JSON, nothing else, exactly this shape:
    Skip "if interested", optional, donate, and photo-gallery items.
 4. Never invent a date. No date in the email = null — do not guess. Read
    every weekday off the CALENDAR strip, never compute one. Do not stamp
-   one deadline onto every bullet from the same email.
+   one deadline onto every bullet from the same email. {cal_rule}
 5. One entry per real-world event or task, even if several emails mention
    it — prefer the most recent, most complete version. An RSVP is a
    to-do, not a second calendar row. Never nest a to-do inside an event.

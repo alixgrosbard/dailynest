@@ -153,6 +153,24 @@ def test_slim_prompt_is_meaningfully_shorter(slim_on, variants_off_later=None):
     assert len(slim) < len(current)
 
 
+def test_slim_prompt_carries_calendar_facts():
+    """Slim rebuilds the rulebook; calendar facts still have to ride."""
+    import calendar_alert as ca
+    em = {
+        'sender': 'Google Calendar <calendar-notification@google.com>',
+        'subject': 'Ellie Soccer Practice @ Weekly from 5:05pm to 6:05pm on Tuesday',
+        'date': '2026-08-31',
+        'body': 'portal chrome\n' * 400,
+    }
+    p = od.build_oneshot_prompt(
+        {'display_name': 'Someone', 'email': OTHER}, KIDS, [em],
+        '2026-08-31', remember_block='', extra_rules='',
+        variant_override='slim')
+    assert ca.WRITER_RULE in p
+    assert '2026-09-01' in p
+    assert 'THE TWO RULES ABOVE ALL OTHERS' in p
+
+
 # ------------------------------------------------- admin bench override
 
 def test_override_applies_to_any_account_env_off(variants_off):
