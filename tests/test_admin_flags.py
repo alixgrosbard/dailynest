@@ -192,6 +192,40 @@ def test_add_event_dedups_against_existing(client, temp_db, monkeypatch):
     assert n == 1
 
 
+def test_add_event_dedup_stamps_inbox_twin_as_curated(client, temp_db, monkeypatch):
+    """Same-day fuzzy fold must still mark the survivor as a person-checked
+    row. kid_write_source='user' alone is not the floor."""
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    temp_db.add_pending_event(
+        event_id='inbox-twin', title='Ramapo Spirit Day',
+        start_time='2026-07-23', child_name='Jack,Lucie', user_id=uid,
+        source_subject='Spirit Day next week!',
+        source_sender='camp@ramapo.org', memory_type='durable')
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=Ramapo Spirit Day'
+                   '&date=2026-07-23&child=Jack,Lucie'
+                   '&source_subject=Hand-curated%20for%20first%20briefing'
+                   '&execute=1')
+    d = r.get_json()
+    assert d['dry_run'] is False
+    with temp_db._connection() as conn:
+        rows = conn.execute(
+            "SELECT event_id, source_sender, source_subject, kid_write_source "
+            "FROM pending_events WHERE user_id=?", (uid,)).fetchall()
+    assert len(rows) == 1
+    assert rows[0][1] == 'admin manual add'
+    assert (rows[0][2] or '').startswith('Hand-curated')
+    assert rows[0][3] == 'user'
+    import curated_events as ce
+    self_row = {
+        'source_sender': rows[0][1],
+        'source_subject': rows[0][2],
+        'kid_write_source': rows[0][3],
+    }
+    assert ce.is_curated_row(self_row)
+
+
 def test_enrollment_pill_registered_and_unchained(client, monkeypatch):
     """R10: registry absence reads as "unknown in production". ENROLLMENT_PILL
     is chained to nothing, so its effective state is its own."""

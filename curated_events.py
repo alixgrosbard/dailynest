@@ -9,14 +9,16 @@ because a person picked, wrote, and reviewed them.
 Reuse existing provenance rather than a new column:
 
 - ``source_sender = 'admin manual add'`` — what ``/admin/add-event``
-  already stamps
-- ``source_subject`` starting ``Hand-curated`` — the mark used on
-  Patricia's twelve rows
+  already stamps. This is the only store mark. A Gmail subject that
+  starts ``Hand-curated`` is not enough: that field is also the inbound
+  subject, so a mailed prefix would skip every hide.
 - ``_curated`` on a parsed/render row copied from one of those
 
 ``kid_write_source='user'`` alone is NOT enough: a parent retagging a
 junk row must not make that junk immortal. Admin add also stamps
 ``kid_write_source='user'`` so door-kid restamp cannot undo the pill.
+``CURATED_SUBJECT_PREFIX`` is still written on admin add so the rows
+are easy to find in SQL; it is not a floor by itself.
 
 The floor is unconditional (correctness, not a rollout). Non-curated
 rows are byte-identical. SUNSET: this is the standing mark until the
@@ -50,12 +52,30 @@ def is_curated_row(row) -> bool:
         sender = (row.get('source_sender') or '').strip().lower()
         if sender == CURATED_SENDER:
             return True
-        subj = (row.get('source_subject') or '').strip()
-        if subj.startswith(CURATED_SUBJECT_PREFIX):
-            return True
     except Exception:
         return False
     return False
+
+
+def curated_hide_allowed(flag, row, as_of=None) -> bool:
+    """True when a hide on a curated row should still apply.
+
+    Only a past stale date, or a parent who already tapped Dismiss.
+    Fail-closed to False so a broken flag never unlocks a junk hide.
+    """
+    if not isinstance(flag, dict):
+        return False
+    cls = (flag.get('cls') or '').strip().lower()
+    if cls not in CURATED_HIDE_OK_CLASSES:
+        return False
+    if cls == 'dismissed_returning':
+        return True
+    as_of = (as_of or '')[:10]
+    if not as_of:
+        from datetime import datetime
+        as_of = datetime.now().strftime('%Y-%m-%d')
+    date = _row_date(row)
+    return bool(date and date < as_of)
 
 
 def stamp_curated(row: dict) -> dict:
@@ -140,9 +160,7 @@ def curated_guard_flags(flags, parsed, as_of=None, label='curated-guard'):
             out.append(f)
             continue
         cls = (f.get('cls') or '').strip().lower()
-        date = _row_date(row)
-        past = bool(date and date < as_of)
-        if cls in CURATED_HIDE_OK_CLASSES and (cls != 'stale' or past):
+        if curated_hide_allowed(f, row, as_of=as_of):
             out.append(f)
             continue
         g = dict(f)

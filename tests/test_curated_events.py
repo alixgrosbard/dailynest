@@ -35,7 +35,7 @@ def _curated(**kw):
         'source_sender': kw.get('source_sender', ce.CURATED_SENDER),
         'source_subject': kw.get(
             'source_subject',
-            'Hand-curated for first briefing 2026-08-31'),
+            ce.CURATED_SUBJECT_PREFIX + ' for first briefing 2026-08-31'),
     }
     row.update({k: v for k, v in kw.items() if k not in row})
     return row
@@ -46,9 +46,16 @@ class TestIsCurated(unittest.TestCase):
         self.assertTrue(ce.is_curated_row(
             {'title': 'X', 'source_sender': 'admin manual add'}))
 
-    def test_hand_curated_subject(self):
-        self.assertTrue(ce.is_curated_row({
+    def test_hand_curated_subject_alone_is_not(self):
+        # Inbound Gmail subjects also live in source_subject. A mailed
+        # "Hand-curated …" prefix must not skip hides.
+        self.assertFalse(ce.is_curated_row({
             'title': 'X',
+            'source_subject': 'Hand-curated for first briefing 2026-08-31',
+        }))
+        self.assertFalse(ce.is_curated_row({
+            'title': 'X',
+            'source_sender': 'promo@evil.com',
             'source_subject': 'Hand-curated for first briefing 2026-08-31',
         }))
 
@@ -161,6 +168,25 @@ class TestGuard(unittest.TestCase):
                   'idx': 0, 'title': parsed['events'][0]['title']}]
         out = self._guard(flags, parsed, as_of='2026-08-31')
         self.assertEqual(out[0]['action'], 'report')
+
+    def test_apply_check_actions_stale_past_curated_hides(self):
+        parsed = {'events': [_curated(date='2026-08-20')], 'action_items': []}
+        flags = [{'cls': 'stale', 'action': 'hide', 'kind': 'event',
+                  'idx': 0, 'title': parsed['events'][0]['title']}]
+        od.apply_check_actions(parsed, flags)
+        self.assertTrue(parsed['events'][0].get('_check_hidden'))
+        self.assertTrue(od._row_is_hidden(
+            parsed['events'][0], 'event', flags))
+
+    def test_apply_check_actions_dismissed_returning_hides(self):
+        parsed = {'events': [_curated(date='2026-09-07')], 'action_items': []}
+        flags = [{'cls': 'dismissed_returning', 'action': 'hide',
+                  'kind': 'event', 'idx': 0,
+                  'title': parsed['events'][0]['title']}]
+        od.apply_check_actions(parsed, flags)
+        self.assertTrue(parsed['events'][0].get('_check_hidden'))
+        self.assertTrue(od._row_is_hidden(
+            parsed['events'][0], 'event', flags))
 
     def test_non_curated_junk_still_hides(self):
         parsed = {'events': [

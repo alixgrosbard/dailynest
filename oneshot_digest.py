@@ -6166,15 +6166,19 @@ def apply_check_actions(parsed, flags):
             row['_check_hidden'] = flag.get('reason') or 'duplicate'
             flag['_resolved'] = True
         elif action == 'hide':
+            curated_ok_hide = False
             try:
-                from curated_events import is_curated_row
+                from curated_events import is_curated_row, curated_hide_allowed
                 if is_curated_row(row):
-                    print('[check-rubric] hide skipped — curated')
-                    flag['_resolved'] = True
-                    continue
+                    if not curated_hide_allowed(flag, row):
+                        print('[check-rubric] hide skipped — curated')
+                        flag['_resolved'] = True
+                        continue
+                    curated_ok_hide = True
             except Exception:
                 pass
-            if _is_store_floor(row) and not flag.get('store_ok'):
+            if (not curated_ok_hide
+                    and _is_store_floor(row) and not flag.get('store_ok')):
                 print('[check-rubric] hide skipped — store floor')
                 flag['_resolved'] = True
                 continue
@@ -7565,6 +7569,15 @@ def _row_is_hidden(row, kind, flags):
     made a real dated kid item vanish, and froze the family on 1.0.
     """
     if _is_store_floor(row):
+        # A permitted curated hide (past / parent dismissed) still
+        # conceals. Other store-floor rows stay visible.
+        if _row_marked_hidden(row):
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    return True
+            except Exception:
+                pass
         return False
     if _row_marked_hidden(row):
         return True

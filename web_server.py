@@ -42753,17 +42753,28 @@ def admin_add_event():
         child_name=child or '', user_id=uid,
         source_subject=source_subject or 'admin manual add',
         source_sender='admin manual add', memory_type='durable')
-    if new_id:
-        # A person wrote this row. Stamp so door-kid restamp cannot undo
-        # a blank pill, and so the curated floor can find it.
+    stamp_id = new_id
+    if stamp_id:
+        # Insert OR same-day fuzzy dedup: both return an id. Stamp the
+        # survivor so an inbox-extracted twin becomes curated instead of
+        # staying droppable (kid_write_source='user' alone is not a floor).
         try:
             with db._connection() as conn:
-                conn.execute(
-                    "UPDATE pending_events SET kid_write_source = 'user' "
-                    "WHERE event_id = ? AND user_id = ?",
-                    (new_id, uid))
+                if source_subject:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add', "
+                        "source_subject = ? "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (source_subject, stamp_id, uid))
+                else:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add' "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (stamp_id, uid))
         except Exception as _e:
-            print(f"[admin-add] kid_write_source stamp failed (non-fatal): {_e}")
+            print(f"[admin-add] curated stamp failed (non-fatal): {_e}")
     try:
         import json as _json_ae
         db.log_quality_event(
