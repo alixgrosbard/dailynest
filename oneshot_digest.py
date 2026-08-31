@@ -58,6 +58,11 @@ CONSERVE_ACTION_HORIZON_DAYS = 14
 ONESHOT_ACTION_CAP = 5
 ONESHOT_TITLE_CHARS = 90
 ONESHOT_BULLET_CHARS = 90
+# To-do titles are the thing to do. The 90-char shorten amputated Allison
+# Grant's only Sunday row (2026-08-30 Resend HTML 937e9143) to
+# "...your child is" with no dots; the store had "scheduled to attend".
+# Same runaway as DigestSender._NEW_TITLE_SOFT_CAP — wrap, don't cut.
+ONESHOT_ACTION_TITLE_RUNAWAY = 280
 # Remember may show farther stored events so a May enrollment still
 # surfaces as a candidate (Lucie Sept 2 gymnastics = 19d; Jordan first
 # day of school Sept 10 = 27d). Past this, the model only sees it if
@@ -1698,6 +1703,27 @@ def _shorten_oneshot_line(text, limit=ONESHOT_TITLE_CHARS, seps=None):
     return _clean_oneshot_title(picked)
 
 
+def _todo_title_for_letter(text):
+    """Keep the words that tell the parent what to do.
+
+    Cleaning (markup, dangling and/to, unclosed parens) still runs.
+    The 90-char shorten does not. A true runaway (past
+    ONESHOT_ACTION_TITLE_RUNAWAY) still cuts and MUST end '...' so it
+    cannot look like a finished sentence.
+
+    Live 2026-08-30: Allison's conserved 1.0 title was complete at 101
+    chars; `_shorten_oneshot_line` cut it at 90 and `_clean_oneshot_title`
+    shipped "...your child is" with no dots.
+    """
+    t = _clean_oneshot_title(text)
+    if len(t) <= int(ONESHOT_ACTION_TITLE_RUNAWAY):
+        return t
+    picked = _shorten_oneshot_line(t, ONESHOT_ACTION_TITLE_RUNAWAY)
+    if picked != t and not picked.endswith(('...', '…')):
+        picked = picked.rstrip(' .,;:') + '...'
+    return picked
+
+
 def _is_weak_todo(task):
     """Optional / catalog lines are not the 7am To do list."""
     t = (task or '').strip().lower()
@@ -2179,7 +2205,7 @@ def recover_unfinished_signups(parsed, emails, children):
             else:
                 child = 'Unknown'
             actions.append({
-                'task': _shorten_oneshot_line(sentence),
+                'task': _todo_title_for_letter(sentence),
                 'deadline': None,
                 'child': child,
                 'urgency': 'medium',
@@ -2251,7 +2277,7 @@ def recover_rsvp_asks(parsed, emails, children):
                 continue
             child = 'Unknown'
         actions.append({
-            'task': _shorten_oneshot_line(sentence),
+            'task': _todo_title_for_letter(sentence),
             'deadline': None,
             'child': child,
             'urgency': 'medium',
@@ -2391,7 +2417,7 @@ def _normalize_parsed(data, children, one_brain=False):
         if urgency not in VALID_URGENCIES:
             urgency = 'medium'
         row = {
-            'task': (task if one_brain else _shorten_oneshot_line(task)),
+            'task': _todo_title_for_letter(task),
             'deadline': _normalize_date(a.get('deadline')),
             'child': (_normalize_child_one_brain(a.get('child'), children)
                       if one_brain else
@@ -2806,12 +2832,13 @@ def _visible_floor_has_store(items, kind, stored, flags=None,
                              stored_child=None, children=None):
     """True when a still-shown copied-in row is this saved line.
 
-    Conserved undated to-dos and enrolled events display a shortened
-    title. A later conserve pass that only compared the full store
-    wording would miss that shortening and paste a twin. When the row
-    has `_store_title`, that stamp is identity — two long lines can
-    share a shorten prefix and both still have to ride. Same stamp
-    plus two roster kids is two forms, not a twin.
+    Conserved enrolled events may still display a shortened title.
+    Conserved to-dos keep the saved wording. A later conserve pass
+    that only compared the full store wording used to miss a shortened
+    twin and paste a duplicate. When the row has `_store_title`, that
+    stamp is identity — two long lines can share a shorten prefix and
+    both still have to ride. Same stamp plus two roster kids is two
+    forms, not a twin.
     """
     want = (stored or '').strip().lower()
     if not want:
@@ -6878,10 +6905,10 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         pa = row.get('parent_actionable')
         if str(pa).strip() not in ('0', '1'):
             pa = 1
-        # Dated homework keeps the saved wording so the cutover check
-        # can still see it. Undated to-dos stay short for the 7am list.
-        shown = _clean_oneshot_title(
-            task if deadline else _shorten_oneshot_line(task))
+        # Keep the saved wording. A to-do that says what to do is not
+        # shortened to 90 characters (Allison 2026-08-30: "...your child
+        # is" with no dots; the store had "scheduled to attend").
+        shown = _todo_title_for_letter(task)
         actions.append({
             'task': shown,
             'deadline': deadline,

@@ -670,8 +670,9 @@ def test_title_cap_75_char_magnus_title_compresses_cleanly():
     title = ('Magnus needs to bring his signed permission slip and lunch '
              'money by Friday')
     # Founder directive 2026-07-19 (two cut-off reports in one spot check):
-    # cap raised 60 -> 120 so sentence-length tasks render WHOLE; anything
-    # still cut must end with an ellipsis. This title fits: byte-identical.
+    # cap raised 60 -> 120 so sentence-length tasks render WHOLE. Raised
+    # again 120 -> 280 on 2026-08-31 after Sunday letters still cut the
+    # half of the to-do that says what to do. This title fits: byte-identical.
     out = s._v2_new_title_cap(title)
     assert out == title
 
@@ -716,10 +717,10 @@ def test_title_cap_never_ends_on_dangling_word():
     s = _sender('new')
     t = ("Confirm school transfer to Riverside School is fully processed "
          "and review the enrollment paperwork in the portal")
-    # 2026-07-19: under the 120 cap this renders WHOLE — the strongest
-    # possible fix for the original mid-thought complaint. The dangling-word
-    # guard still applies to titles that exceed the cap (see the long-title
-    # ellipsis test in test_founder_spotcheck_20260719.py).
+    # 2026-07-19: under the 120 cap this rendered WHOLE; it still does
+    # under 280. The dangling-word guard still applies to titles that
+    # exceed the cap (see the long-title ellipsis test in
+    # test_founder_spotcheck_20260719.py).
     capped = s._v2_new_title_cap(t)
     assert capped == t
 
@@ -728,5 +729,5 @@ def test_title_cap_leaves_solid_endings_alone():
     s = _sender('new')
     t = 'Pay the Faubion Middle School band fee via Presto Assistant today ok'
     capped = s._v2_new_title_cap(t)
-    # Fits the 120 cap: unchanged.
+    # Fits the runaway cap: unchanged.
     assert capped == t
