@@ -24585,6 +24585,53 @@ def admin_school_calendar_coverage():
     return jsonify(payload)
 
 
+@app.route('/admin/source-map')
+def admin_source_map():
+    """Visible household source inventory. Founder-only flag.
+
+    Usage: /admin/source-map?key=...&email=alixgrosbard@gmail.com
+           &assemble=1  gather now (reads calendars / discovers pages)
+           add &execute=1 with assemble to persist
+    Read-only without assemble. No customer email.
+    """
+    denied = _admin_key_or_404()
+    if denied:
+        return denied
+    import household_source_map as _hsm
+    email = (request.args.get('email') or '').strip().lower()
+    db = Database()
+    user = db.get_user_by_email(email) if email else None
+    if not user:
+        return jsonify({
+            'error': 'user not found',
+            'flag_on': _hsm.source_map_flag_on(),
+            'enabled_for': _hsm.enabled_for(email),
+        }), 404
+    user_id = user.get('id')
+    payload = _hsm.inventory_payload(db, user_id, email)
+    if request.args.get('assemble', '') == '1':
+        children = db.get_user_children(user_id) or []
+        today = datetime.utcnow().strftime('%Y-%m-%d')
+        assembled = _hsm.assemble(
+            db, user_id, email, today, children=children)
+        payload['assembled'] = {
+            'n_sources': len(assembled.get('inventory') or []),
+            'n_facts': len(assembled.get('facts') or []),
+            'inventory': assembled.get('inventory') or [],
+            'facts': assembled.get('facts') or [],
+        }
+        if request.args.get('execute', '') == '1':
+            household_id = user.get('household_id') or user_id
+            _hsm.persist_inventory(
+                db, household_id, user_id,
+                assembled.get('inventory') or [],
+                assembled.get('facts') or [])
+            payload['persisted'] = True
+            payload['sources'] = db.list_household_sources(household_id)
+            payload['facts'] = db.list_household_source_facts(household_id)
+    return jsonify(payload)
+
+
 @app.route('/admin/school-items-gap')
 def admin_school_items_gap():
     """Families whose briefings are missing school items from mail.
@@ -44904,6 +44951,19 @@ _KNOWN_FLAGS = (
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
+    #   HOUSEHOLD_SOURCE_MAP_ENABLED (2026-08-31). One upstream inventory
+    #     per household: inbox, shared Google Calendar, school calendars,
+    #     childcare, after-school, sports, arts, tutoring, camps, medical.
+    #     Reads connected calendars (cancellations stay facts), discovers
+    #     public calendar pages beyond the first link, and feeds the one
+    #     writer. Overlapping scopes are not merged. A validator may blank
+    #     a disproven kid name and never chooses a replacement. Default OFF,
+    #     founder-only; HOUSEHOLD_SOURCE_MAP_ACCOUNTS may only narrow.
+    #     Admin: /admin/source-map. OFF = byte-identical. SUNSET: after two
+    #     clean founder shadow weeks, widen; retire when this is the only
+    #     2.0 gather path. Not PR 275 (that minted rows after the writer
+    #     and dropped cancellations).
+    ('HOUSEHOLD_SOURCE_MAP_ENABLED', 'bool', None),
     #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
     #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
     #     Founder-first (oneshot_digest.ADAPTIVE_COMING_UP_ALLOWLIST; env

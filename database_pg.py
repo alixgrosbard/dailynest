@@ -6891,6 +6891,103 @@ class PostgresDatabase:
                 "DELETE FROM school_calendar_announcements WHERE calendar_id = %s",
                 (calendar_id,))
 
+    def replace_household_sources(self, household_id, user_id, sources):
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return 0
+        sources = list(sources or [])
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM household_sources WHERE household_id = %s",
+                (household_id,))
+            n = 0
+            now = datetime.utcnow()
+            for src in sources:
+                kind = (src.get('kind') or '').strip()
+                scope = (src.get('scope_key') or kind).strip()
+                if not kind or not scope:
+                    continue
+                cursor.execute(
+                    """INSERT INTO household_sources
+                           (household_id, user_id, kind, scope_key, label,
+                            url, calendar_id, status, attempt_count,
+                            last_ok_at, last_error, updated_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (household_id, user_id or '', kind, scope,
+                     (src.get('label') or '')[:200],
+                     (src.get('url') or '')[:500],
+                     (src.get('calendar_id') or '')[:200],
+                     (src.get('status') or 'pending')[:40],
+                     int(src.get('attempt_count') or 0),
+                     src.get('last_ok_at') or None,
+                     (src.get('last_error') or '')[:200],
+                     now))
+                n += 1
+            return n
+
+    def list_household_sources(self, household_id):
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return []
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM household_sources WHERE household_id = %s "
+                "ORDER BY id",
+                (household_id,))
+            return list(cursor.fetchall() or [])
+
+    def replace_household_source_facts(self, household_id, facts):
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return 0
+        facts = list(facts or [])
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM household_source_facts WHERE household_id = %s",
+                (household_id,))
+            n = 0
+            for item in facts:
+                title = (item.get('title') or '').strip()
+                if not title:
+                    continue
+                cursor.execute(
+                    """INSERT INTO household_source_facts
+                           (household_id, kind, scope_key, title, date,
+                            end_date, time, location, recurrence, status,
+                            child_hint, provenance_url, raw_uid, source_label)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (household_id,
+                     (item.get('kind') or '')[:40],
+                     (item.get('scope') or item.get('scope_key') or '')[:200],
+                     title[:300],
+                     (item.get('date') or '')[:10] or None,
+                     (item.get('end_date') or '')[:10] or None,
+                     (item.get('time') or '')[:40],
+                     (item.get('location') or '')[:200],
+                     (item.get('recurrence') or '')[:300],
+                     (item.get('status') or 'active')[:40],
+                     (item.get('child_hint') or '')[:80],
+                     (item.get('provenance_url') or '')[:500],
+                     (item.get('raw_uid') or '')[:200],
+                     (item.get('source_label') or '')[:200]))
+                n += 1
+            return n
+
+    def list_household_source_facts(self, household_id):
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return []
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT * FROM household_source_facts WHERE household_id = %s "
+                "ORDER BY date, title",
+                (household_id,))
+            return list(cursor.fetchall() or [])
+
     def log_editor_action(self, user_id: str = None, user_email: str = None,
                           digest_history_id: int = None, item_kind: str = None,
                           item_id: str = None, action: str = '',

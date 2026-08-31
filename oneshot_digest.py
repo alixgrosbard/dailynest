@@ -948,6 +948,14 @@ def _extra_prompt_rules(email):
             )
     except Exception as e:
         print(f'[oneshot] calendar prompt skipped (non-fatal): {e}')
+    try:
+        import household_source_map as _hsm
+        if _hsm.enabled_for(email):
+            extra = _hsm.extra_prompt_rule(email)
+            if extra:
+                bits.append(extra)
+    except Exception as e:
+        print(f'[oneshot] source-map prompt skipped (non-fatal): {e}')
     if not bits:
         return ''
     return '\n' + '\n'.join(bits) + '\n'
@@ -1235,6 +1243,23 @@ from. "source_subject" is that email's subject line.
                 variant_override=variant_override)
         except Exception as _variant_err:
             print(f'[oneshot] prompt variant skipped (non-fatal): {_variant_err}')
+    try:
+        import household_source_map as _hsm
+        if _hsm.enabled_for(email):
+            out = out.replace(
+                '"source_subject": str, "source_email_num": 1}}',
+                '"source_subject": str, "source_email_num": 1, '
+                '"source_kind": str, "source_label": str, '
+                '"source_url": str}}',
+                1)
+            out = out.replace(
+                '"source_subject": str, "source_email_num": 1,\n      "description":',
+                '"source_subject": str, "source_email_num": 1, '
+                '"source_kind": str, "source_label": str, '
+                '"source_url": str,\n      "description":',
+                1)
+    except Exception as _hsm_err:
+        print(f'[oneshot] source-map schema skipped (non-fatal): {_hsm_err}')
     return out
 
 
@@ -2843,7 +2868,8 @@ def run_oneshot(db, user_id, days=7, model=None, client=None, emails=None,
             parsed = recover_rsvp_asks(parsed, emails, children)
             parsed = recover_standing_class_events(parsed, emails, children)
             parsed = apply_shared_school_family_floor(parsed, children)
-            parsed = apply_unsure_family_blank(parsed, children)
+            parsed = apply_unsure_family_blank(
+                parsed, children, email=user.get('email'))
         parsed = recover_published_school_days(
             parsed, children, today_iso)
         parsed = attach_source_from_emails(parsed, emails)
@@ -3338,6 +3364,17 @@ def build_remember_block(db, user_id, user_email, today_iso,
                 lines.append('')
     except Exception as e:
         print(f'[oneshot] school-calendar remember skipped (non-fatal): {e}')
+
+    try:
+        import household_source_map as _hsm
+        if _hsm.enabled_for(user_email):
+            src_lines = _hsm.remember_lines(
+                db, user_id, user_email, today_iso, children=children)
+            if src_lines:
+                lines.extend(src_lines)
+                lines.append('')
+    except Exception as e:
+        print(f'[oneshot] source-map remember skipped (non-fatal): {e}')
 
     if not lines:
         return ''
@@ -7533,10 +7570,10 @@ def _apply_oneshot_attribution_fixes(parsed, children, emails=None,
                               item_kind='action')
     except Exception as e:
         print(f'[oneshot] early-childhood routing skipped (non-fatal): {e}')
-    return apply_unsure_family_blank(parsed, kids)
+    return apply_unsure_family_blank(parsed, kids, email=user_email)
 
 
-def apply_unsure_family_blank(parsed, children):
+def apply_unsure_family_blank(parsed, children, email=None):
     """Last-stop kid tag for Digest 2.0: unique grade, unique clue, else
     blank. Never Family as I-don't-know. Fail-open.
 
@@ -7594,6 +7631,12 @@ def apply_unsure_family_blank(parsed, children):
             print('[oneshot] blanked %s catch-all Family row(s)' % n)
     except Exception as e:
         print('[oneshot] blank-unsure-family skipped (non-fatal): %s' % e)
+    try:
+        import household_source_map as _hsm
+        if _hsm.enabled_for(email):
+            parsed = _hsm.blank_disproven_children(parsed, children)
+    except Exception as e:
+        print('[oneshot] source-map kid blank skipped (non-fatal): %s' % e)
     return parsed
 
 
@@ -8016,7 +8059,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 except Exception as _sg_e:
                     print(f'[school-guard] skipped (non-fatal): {_sg_e}')
             if persist:
-                parsed = apply_unsure_family_blank(parsed, children)
+                parsed = apply_unsure_family_blank(
+                    parsed, children, email=user_email)
                 parsed = persist_parsed(
                     db, user_id, parsed, base_url, hide_flags=hide_flags)
                 if parsed.get('_may1_first'):
@@ -8471,7 +8515,8 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 parsed, hide_flags, user_id=user_id,
                 label='oneshot-dup')
             parsed['_check_flags'] = hide_flags
-            parsed = apply_unsure_family_blank(parsed, children)
+            parsed = apply_unsure_family_blank(
+                parsed, children, email=user_email)
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)
             persisted_ok = True
@@ -9970,7 +10015,8 @@ def run_oneshot_deep_scan(db, user_id, model=None, client=None, emails=None,
         except Exception as _md_e:
             print(f'[missing-dates] skipped (non-fatal): {_md_e}')
         parsed = apply_foreign_org_prefix_strip(parsed, children)
-        parsed = apply_unsure_family_blank(parsed, children)
+        parsed = apply_unsure_family_blank(
+            parsed, children, email=user_email)
         if persist:
             parsed = persist_parsed(
                 db, user_id, parsed, base_url, hide_flags=hide_flags)

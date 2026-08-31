@@ -6238,8 +6238,8 @@ class DigestSender:
                     str(item.get('gmail_id') or
                         item.get('source_email_id') or ''),
                     str(item.get('source_subject') or ''))
-                if source_url:
-                    lines.append('  See email: ' + source_url)
+                for spec in self._v2_source_mute_specs(item, source_url):
+                    lines.append('  %s: %s' % (spec['label'], spec['url']))
                 lines.append('')
         lines.extend([
             'Open Dashboard: ' + self.base_url + '/dashboard',
@@ -10986,6 +10986,22 @@ class DigestSender:
             return f'https://mail.google.com/mail/u/0/#search/{search_query}'
         return ''
 
+    def _v2_source_mute_specs(self, item, email_url=''):
+        """Mute-tier source links. Flag-off: the existing See email URL."""
+        item = item or {}
+        try:
+            import household_source_map as _hsm
+            email = self._cached_user_email or ''
+            if _hsm.enabled_for(email):
+                specs = _hsm.row_source_links(item, email_url=email_url)
+                if specs:
+                    return specs
+        except Exception:
+            pass
+        if email_url:
+            return [{'url': email_url, 'label': 'See email'}]
+        return []
+
     # ============ ON DECK render helpers ============
 
     # On Deck is now generally available (rolled out 2026-05-03 alongside
@@ -14986,10 +15002,17 @@ class DigestSender:
                 self.base_url, self.user_id, 'action', action_id,
                 'see_email', source_url, source='digest',
             ) if action_id else source_url
-            secondary_links.append(
-                f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
-                f'See email</a>'
-            )
+            for spec in self._v2_source_mute_specs(action_dict, tracked_src):
+                secondary_links.append(
+                    f'<a href="{spec["url"]}"{_dn_style_attr("secondary10")}>'
+                    f'{spec["label"]}</a>'
+                )
+        else:
+            for spec in self._v2_source_mute_specs(action_dict, ''):
+                secondary_links.append(
+                    f'<a href="{spec["url"]}"{_dn_style_attr("secondary10")}>'
+                    f'{spec["label"]}</a>'
+                )
 
         sep = (
             f'<span{_dn_style_attr("sep-old")}>&middot;</span>'
@@ -15128,8 +15151,15 @@ class DigestSender:
                 # (Hide + See email); compression = meta + padding only.
                 if _hide_link:
                     quiet_links.append(_hide_link)
-                quiet_links.append(
-                    self._v2_new_quiet_link(_tracked_src2, 'See email'))
+                _act_specs = self._v2_source_mute_specs(
+                    action_dict, _tracked_src2 if source_url else '')
+                if _act_specs:
+                    for spec in _act_specs:
+                        quiet_links.append(
+                            self._v2_new_quiet_link(spec['url'], spec['label']))
+                else:
+                    quiet_links.append(
+                        self._v2_new_quiet_link(_tracked_src2, 'See email'))
                 _new_sep = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
                 _links_html = _new_sep.join(quiet_links)
                 affordances_html = self._v2_split_affordance_row(
@@ -16274,10 +16304,17 @@ class DigestSender:
                 self.base_url, self.user_id, 'event', event_id,
                 'see_email', source_url, source='digest',
             ) if event_id else source_url
-            secondary_links.append(
-                f'<a href="{tracked_src}"{_dn_style_attr("secondary10")}>'
-                f'See email</a>'
-            )
+            for spec in self._v2_source_mute_specs(event_dict, tracked_src):
+                secondary_links.append(
+                    f'<a href="{spec["url"]}"{_dn_style_attr("secondary10")}>'
+                    f'{spec["label"]}</a>'
+                )
+        else:
+            for spec in self._v2_source_mute_specs(event_dict, ''):
+                secondary_links.append(
+                    f'<a href="{spec["url"]}"{_dn_style_attr("secondary10")}>'
+                    f'{spec["label"]}</a>'
+                )
 
         sep = (
             f'<span{_dn_style_attr("sep-old")}>&middot;</span>'
@@ -16382,8 +16419,15 @@ class DigestSender:
                 _tracked_src_ev = (
                     f'{(self.base_url or "https://dailynest.io").rstrip("/")}'
                     f'/dashboard')
-            _mute_links.append(
-                self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
+            _source_specs = self._v2_source_mute_specs(
+                event_dict, _tracked_src_ev if source_url else '')
+            if _source_specs:
+                for spec in _source_specs:
+                    _mute_links.append(
+                        self._v2_new_quiet_link(spec['url'], spec['label']))
+            else:
+                _mute_links.append(
+                    self._v2_new_quiet_link(_tracked_src_ev, 'See email'))
             _new_sep_ev = f'<span{_dn_style_attr("sep-new")}>&middot;</span>'
             _mute_html_ev = _new_sep_ev.join(_mute_links)
             affordances_html = self._v2_split_affordance_row(

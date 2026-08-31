@@ -4760,6 +4760,56 @@ class Database:
                 "ON school_calendar_changes(calendar_id, reported_at)"
             )
 
+            # Household source map (2026-08-31). Per-household inventory of
+            # inbox / calendars / school / childcare / programs. SQLite
+            # source of truth; Alembic 0042 mirrors Postgres.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS household_sources (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    household_id TEXT NOT NULL,
+                    user_id TEXT,
+                    kind TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    label TEXT,
+                    url TEXT,
+                    calendar_id TEXT,
+                    status TEXT,
+                    attempt_count INTEGER DEFAULT 0,
+                    last_ok_at TIMESTAMP,
+                    last_error TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(household_id, kind, scope_key)
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_household_sources_hh "
+                "ON household_sources(household_id)"
+            )
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS household_source_facts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    household_id TEXT NOT NULL,
+                    kind TEXT,
+                    scope_key TEXT,
+                    title TEXT NOT NULL,
+                    date TEXT,
+                    end_date TEXT,
+                    time TEXT,
+                    location TEXT,
+                    recurrence TEXT,
+                    status TEXT,
+                    child_hint TEXT,
+                    provenance_url TEXT,
+                    raw_uid TEXT,
+                    source_label TEXT
+                )
+            """)
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_household_source_facts_hh "
+                "ON household_source_facts(household_id, date)"
+            )
+
             conn.commit()
 
         # One-shot backfill — idempotent, only acts on rows with NULL
@@ -20162,6 +20212,102 @@ class Database:
             conn.execute(
                 "DELETE FROM school_calendar_announcements WHERE calendar_id = ?",
                 (calendar_id,))
+
+    def replace_household_sources(self, household_id, user_id, sources):
+        """Replace the visible source inventory for one household."""
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return 0
+        sources = list(sources or [])
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM household_sources WHERE household_id = ?",
+                (household_id,))
+            n = 0
+            now = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+            for src in sources:
+                kind = (src.get('kind') or '').strip()
+                scope = (src.get('scope_key') or kind).strip()
+                if not kind or not scope:
+                    continue
+                cur.execute(
+                    """INSERT INTO household_sources
+                           (household_id, user_id, kind, scope_key, label,
+                            url, calendar_id, status, attempt_count,
+                            last_ok_at, last_error, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (household_id, user_id or '', kind, scope,
+                     (src.get('label') or '')[:200],
+                     (src.get('url') or '')[:500],
+                     (src.get('calendar_id') or '')[:200],
+                     (src.get('status') or 'pending')[:40],
+                     int(src.get('attempt_count') or 0),
+                     src.get('last_ok_at') or None,
+                     (src.get('last_error') or '')[:200],
+                     now))
+                n += 1
+            return n
+
+    def list_household_sources(self, household_id):
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM household_sources WHERE household_id = ? "
+                "ORDER BY id",
+                (household_id,)).fetchall()]
+
+    def replace_household_source_facts(self, household_id, facts):
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return 0
+        facts = list(facts or [])
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM household_source_facts WHERE household_id = ?",
+                (household_id,))
+            n = 0
+            for item in facts:
+                title = (item.get('title') or '').strip()
+                if not title:
+                    continue
+                cur.execute(
+                    """INSERT INTO household_source_facts
+                           (household_id, kind, scope_key, title, date,
+                            end_date, time, location, recurrence, status,
+                            child_hint, provenance_url, raw_uid, source_label)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (household_id,
+                     (item.get('kind') or '')[:40],
+                     (item.get('scope') or item.get('scope_key') or '')[:200],
+                     title[:300],
+                     (item.get('date') or '')[:10] or None,
+                     (item.get('end_date') or '')[:10] or None,
+                     (item.get('time') or '')[:40],
+                     (item.get('location') or '')[:200],
+                     (item.get('recurrence') or '')[:300],
+                     (item.get('status') or 'active')[:40],
+                     (item.get('child_hint') or '')[:80],
+                     (item.get('provenance_url') or '')[:500],
+                     (item.get('raw_uid') or '')[:200],
+                     (item.get('source_label') or '')[:200]))
+                n += 1
+            return n
+
+    def list_household_source_facts(self, household_id):
+        household_id = (household_id or '').strip()
+        if not household_id:
+            return []
+        with self._connection() as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(r) for r in conn.execute(
+                "SELECT * FROM household_source_facts WHERE household_id = ? "
+                "ORDER BY date, title",
+                (household_id,)).fetchall()]
 
     def log_editor_action(self, user_id: str = None, user_email: str = None,
                           digest_history_id: int = None, item_kind: str = None,

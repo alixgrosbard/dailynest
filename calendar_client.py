@@ -119,6 +119,66 @@ class CalendarClient:
 
         return dt_str
 
+    def list_calendars(self):
+        """List calendars this grant can see. Fail-soft.
+
+        calendar.events can read events on a known id but calendarList
+        often needs calendar.readonly. A 403 returns ([], reason) so
+        the source map can still read primary.
+        """
+        try:
+            result = self.service.calendarList().list().execute()
+            items = result.get('items') or []
+            return items, ''
+        except HttpError as error:
+            status = None
+            try:
+                status = int(error.resp.status)
+            except Exception:
+                pass
+            reason = ('needs_calendar_readonly' if status == 403
+                      else 'http_%s' % (status or 'error'))
+            print(f"Calendar list failed: {error}")
+            return [], reason
+        except Exception as error:
+            print(f"Calendar list failed: {error}")
+            return [], 'list_error'
+
+    def list_events(self, calendar_id: str = None, time_min: str = None,
+                    time_max: str = None, show_deleted: bool = True):
+        """Read events including cancelled ones. Expands recurrence."""
+        calendar_id = calendar_id or self.calendar_id or 'primary'
+        params = {
+            'calendarId': calendar_id,
+            'singleEvents': True,
+            'showDeleted': bool(show_deleted),
+            'maxResults': 2500,
+        }
+        if time_min:
+            day = str(time_min)[:10]
+            params['timeMin'] = day + 'T00:00:00Z'
+        if time_max:
+            day = str(time_max)[:10]
+            params['timeMax'] = day + 'T23:59:59Z'
+        items = []
+        try:
+            page_token = None
+            while True:
+                if page_token:
+                    params['pageToken'] = page_token
+                result = self.service.events().list(**params).execute()
+                items.extend(result.get('items') or [])
+                page_token = result.get('nextPageToken')
+                if not page_token:
+                    break
+            return items, ''
+        except HttpError as error:
+            print(f"Calendar events list failed: {error}")
+            return items, 'http_error'
+        except Exception as error:
+            print(f"Calendar events list failed: {error}")
+            return items, 'list_error'
+
     def get_event(self, event_id: str) -> Optional[Dict]:
         """Get an event by ID."""
         try:

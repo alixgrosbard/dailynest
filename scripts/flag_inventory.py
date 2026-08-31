@@ -55,7 +55,8 @@ _LETTER = {
     'letter_ledger_engine.py', 'todo_promotion.py', 'todo_hygiene.py',
     'date_sanity.py', 'date_provenance.py', 'date_span_admission.py',
     'event_consolidation.py', 'description_hygiene.py',
-    'conflict_heads_up.py', 'school_calendar.py', 'digest_recovery.py',
+    'conflict_heads_up.py', 'school_calendar.py', 'household_source_map.py',
+    'digest_recovery.py',
     'oneshot_qa.py', 'oneshot_xai_compare.py', 'llm_client.py',
 }
 _CRM = {
