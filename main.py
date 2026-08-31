@@ -226,6 +226,184 @@ def _door_kid_source_of(item):
     return src or None
 
 
+def persist_parsed_like_initial_scan(db, user_id, parsed_data, user_tz,
+                                     log_prefix='[InitialScan]'):
+    """Write parser output the way the signup/admin initial scan does.
+
+    No digest, no customer email. One persistence rule for initial scan
+    and the 2026-08-26 exact-ID outage replay. Counts `events_persisted`
+    the same way the initial scan always has (every successful add_*
+    call, including a dedup hit). Also reports added vs deduped so
+    recovery never calls a folded twin a new row.
+    """
+    parsed_data = parsed_data or {}
+    counts = {
+        'events_persisted': 0,
+        'action_items_persisted': 0,
+        'events_added': 0,
+        'events_deduped': 0,
+        'actions_added': 0,
+        'actions_deduped': 0,
+        'persist_errors': [],
+    }
+    today_str = today_iso(user_tz)
+    for event in parsed_data.get('events', []):
+        try:
+            event_date = (event.get('date') or '').strip()
+            if not event_date:
+                continue
+            if event_date[:10] < today_str:
+                continue
+            title = (event.get('title') or '').strip() or 'Event'
+            memory_type = (event.get('memory_type') or 'durable').strip().lower()
+            if memory_type not in ('durable', 'milestone', 'transactional'):
+                memory_type = 'durable'
+            new_id = str(uuid.uuid4())
+            returned = db.add_pending_event(
+                event_id=new_id,
+                title=title,
+                start_time=event_date,
+                end_time=event.get('end_date'),
+                description=event.get('description') or '',
+                all_day=event.get('all_day', True),
+                child_name=event.get('child'),
+                source_email_id=event.get('gmail_id') or '',
+                source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
+                source_sender=event.get('source_sender') or '',
+                user_id=user_id,
+                memory_type=memory_type,
+                activity_type=_normalize_activity_type(event.get('activity_type')),
+                priority=bool(event.get('priority')),
+                thread_id=event.get('thread_id') or '',
+                event_group_id=event.get('event_group_id'),
+                door_kid_source=_door_kid_source_of(event),
+            )
+            counts['events_persisted'] += 1
+            if returned == new_id:
+                counts['events_added'] += 1
+            else:
+                counts['events_deduped'] += 1
+        except Exception as e:
+            import traceback as _tb
+            _title = (event.get('title') or '').strip() or 'Event'
+            _date = (event.get('date') or '').strip()
+            msg = (
+                f"{log_prefix} persist-fail event uid={user_id} "
+                f"title={_title!r} kid={event.get('child')!r} "
+                f"date={_date!r} src_email={event.get('gmail_id')!r} "
+                f"exc_type={type(e).__name__} exc={e!r}"
+            )
+            print(msg)
+            _tb.print_exc()
+            counts['persist_errors'].append(msg)
+            continue
+
+    for item in parsed_data.get('action_items', []):
+        try:
+            task = (item.get('task') or '').strip()
+            if not task:
+                continue
+            new_id = str(uuid.uuid4())
+            returned = db.add_action_item(
+                item_id=new_id,
+                task=task,
+                user_id=user_id,
+                deadline=item.get('deadline'),
+                urgency=item.get('urgency', 'low'),
+                child_name=item.get('child'),
+                source_email_id=item.get('gmail_id') or '',
+                source_subject=item.get('source_subject_full') or '',
+                item_type='action',
+                activity_type=_normalize_activity_type(item.get('activity_type')),
+                priority=bool(item.get('priority')),
+                thread_id=item.get('thread_id') or '',
+                event_group_id=item.get('event_group_id'),
+                parent_actionable=item.get('parent_actionable'),
+                door_kid_source=_door_kid_source_of(item),
+            )
+            counts['action_items_persisted'] += 1
+            if returned == new_id:
+                counts['actions_added'] += 1
+            else:
+                counts['actions_deduped'] += 1
+        except Exception as e:
+            import traceback as _tb
+            _task = (item.get('task') or '').strip() or '(empty)'
+            msg = (
+                f"{log_prefix} persist-fail action uid={user_id} "
+                f"task={_task!r} kid={item.get('child')!r} "
+                f"deadline={item.get('deadline')!r} "
+                f"src_email={item.get('gmail_id')!r} "
+                f"exc_type={type(e).__name__} exc={e!r}"
+            )
+            print(msg)
+            _tb.print_exc()
+            counts['persist_errors'].append(msg)
+            continue
+
+    try:
+        db.save_history_items(user_id, parsed_data)
+    except Exception as e:
+        print(f"{log_prefix} history items save failed: {e}")
+        counts['persist_errors'].append(f'history: {e}')
+
+    try:
+        for ent in parsed_data.get('entities', []) or []:
+            etype = (ent.get('type') or '').strip().lower()
+            name = (ent.get('name') or '').strip()
+            kid = (ent.get('child') or 'Family').strip()
+            if not etype or not name:
+                continue
+            db.upsert_extracted_entity(
+                user_id=user_id,
+                child_name=kid,
+                entity_type=etype,
+                name=name,
+                role_hint=(ent.get('role_hint') or None),
+                source_email_id=(ent.get('gmail_id') or None),
+            )
+        for sig in parsed_data.get('kid_profile_signals', []) or []:
+            kid = (sig.get('child') or '').strip()
+            if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
+                continue
+            activities = sig.get('activities') or []
+            db.update_kid_profile(
+                user_id=user_id,
+                child_name=kid,
+                school=sig.get('school'),
+                teacher=sig.get('teacher'),
+                grade=sig.get('grade'),
+                classroom=sig.get('classroom'),
+                activities=activities if activities else None,
+                source_email_id=(sig.get('gmail_id') or None),
+                resolution_source=(sig.get('kid_resolution_source') or None),
+                resolution_detail=(sig.get('kid_resolution_detail') or None),
+            )
+    except Exception as e:
+        print(f"{log_prefix} entity/profile save failed: {e}")
+        counts['persist_errors'].append(f'entity/profile: {e}')
+
+    try:
+        for cl in parsed_data.get('class_life', []) or []:
+            kid = (cl.get('child') or '').strip()
+            narrative = (cl.get('narrative') or '').strip()
+            if not kid or not narrative:
+                continue
+            db.upsert_class_life_entry(
+                user_id=user_id,
+                child_name=kid,
+                narrative=narrative,
+                headline_phrase=cl.get('headline_phrase') or None,
+                source_email_id=cl.get('gmail_id') or None,
+                source_subject=cl.get('source_subject') or None,
+            )
+    except Exception as e:
+        print(f"{log_prefix} class_life save failed: {e}")
+        counts['persist_errors'].append(f'class_life: {e}')
+
+    return counts
+
+
 def _surfacing_gate_pass(distinct_email_count: int,
                            distinct_sender_count: int) -> bool:
     """Gate that decides whether a discovered_kids row is strong enough
@@ -5572,153 +5750,10 @@ def run_initial_scan_for_user(user_id: str, hours_back: int = None, job_id: str 
         )
         parsed_data = parser.parse_emails(emails)
 
-        # Persist events directly — no digest_sender, no email
-        today_str = today_iso(user_tz)  # V11: parent-local day, not server UTC
-        for event in parsed_data.get('events', []):
-            try:
-                event_date = (event.get('date') or '').strip()
-                if not event_date:
-                    continue
-                # Skip past events — pending_events is for upcoming only
-                if event_date[:10] < today_str:
-                    continue
-                title = (event.get('title') or '').strip() or 'Event'
-                memory_type = (event.get('memory_type') or 'durable').strip().lower()
-                if memory_type not in ('durable', 'milestone', 'transactional'):
-                    memory_type = 'durable'
-                db.add_pending_event(
-                    event_id=str(uuid.uuid4()),
-                    title=title,
-                    start_time=event_date,
-                    end_time=event.get('end_date'),
-                    description=event.get('description') or '',
-                    all_day=event.get('all_day', True),
-                    child_name=event.get('child'),
-                    source_email_id=event.get('gmail_id') or '',
-                    source_subject=event.get('source_subject_full') or event.get('source_subject') or '',
-                    source_sender=event.get('source_sender') or '',
-                    user_id=user_id,
-                    memory_type=memory_type,
-                    activity_type=_normalize_activity_type(event.get('activity_type')),
-                    priority=bool(event.get('priority')),
-                    thread_id=event.get('thread_id') or '',
-                    event_group_id=event.get('event_group_id'),
-                    door_kid_source=_door_kid_source_of(event),
-                )
-                counts['events_persisted'] += 1
-            except Exception as e:
-                import traceback as _tb
-                _title = (event.get('title') or '').strip() or 'Event'
-                _date = (event.get('date') or '').strip()
-                print(
-                    f"[InitialScan persist-fail event] uid={user_id} "
-                    f"title={_title!r} kid={event.get('child')!r} "
-                    f"date={_date!r} src_email={event.get('gmail_id')!r} "
-                    f"exc_type={type(e).__name__} exc={e!r}"
-                )
-                _tb.print_exc()
-                continue
-
-        # Persist action items so they show in the next digest
-        for item in parsed_data.get('action_items', []):
-            try:
-                task = (item.get('task') or '').strip()
-                if not task:
-                    continue
-                db.add_action_item(
-                    item_id=str(uuid.uuid4()),
-                    task=task,
-                    user_id=user_id,
-                    deadline=item.get('deadline'),
-                    urgency=item.get('urgency', 'low'),
-                    child_name=item.get('child'),
-                    source_email_id=item.get('gmail_id') or '',
-                    source_subject=item.get('source_subject_full') or '',
-                    item_type='action',
-                    activity_type=_normalize_activity_type(item.get('activity_type')),
-                    priority=bool(item.get('priority')),
-                    thread_id=item.get('thread_id') or '',
-                    event_group_id=item.get('event_group_id'),
-                    parent_actionable=item.get('parent_actionable'),
-                    door_kid_source=_door_kid_source_of(item),
-                )
-                counts['action_items_persisted'] += 1
-            except Exception as e:
-                import traceback as _tb
-                _task = (item.get('task') or '').strip() or '(empty)'
-                print(
-                    f"[InitialScan persist-fail action] uid={user_id} "
-                    f"task={_task!r} kid={item.get('child')!r} "
-                    f"deadline={item.get('deadline')!r} "
-                    f"src_email={item.get('gmail_id')!r} "
-                    f"exc_type={type(e).__name__} exc={e!r}"
-                )
-                _tb.print_exc()
-                continue
-
-        # Save to child history timeline for permanent record
-        try:
-            db.save_history_items(user_id, parsed_data)
-        except Exception as e:
-            print(f"[InitialScan] history items save failed: {e}")
-
-        # Persist extracted entities + kid_profile signals (same logic as
-        # the live digest path). Failure is non-fatal.
-        try:
-            for ent in parsed_data.get('entities', []) or []:
-                etype = (ent.get('type') or '').strip().lower()
-                name = (ent.get('name') or '').strip()
-                kid = (ent.get('child') or 'Family').strip()
-                if not etype or not name:
-                    continue
-                db.upsert_extracted_entity(
-                    user_id=user_id,
-                    child_name=kid,
-                    entity_type=etype,
-                    name=name,
-                    role_hint=(ent.get('role_hint') or None),
-                    source_email_id=(ent.get('gmail_id') or None),
-                )
-            for sig in parsed_data.get('kid_profile_signals', []) or []:
-                kid = (sig.get('child') or '').strip()
-                if not kid or kid.lower() in ('family', 'unknown', 'both', ''):
-                    continue
-                activities = sig.get('activities') or []
-                db.update_kid_profile(
-                    user_id=user_id,
-                    child_name=kid,
-                    school=sig.get('school'),
-                    teacher=sig.get('teacher'),
-                    grade=sig.get('grade'),
-                    classroom=sig.get('classroom'),
-                    activities=activities if activities else None,
-                    source_email_id=(sig.get('gmail_id') or None),
-                    # Same provenance forwarding as the live digest path.
-                    resolution_source=(sig.get('kid_resolution_source') or None),
-                    resolution_detail=(sig.get('kid_resolution_detail') or None),
-                )
-        except Exception as e:
-            print(f"[InitialScan] entity/profile save failed: {e}")
-
-        # Same class_life persistence as the live digest path — backfill
-        # populates the 7-day window so a brand-new user's first
-        # Saturday recap has narrative material to draw on.
-        try:
-            for cl in parsed_data.get('class_life', []) or []:
-                kid = (cl.get('child') or '').strip()
-                narrative = (cl.get('narrative') or '').strip()
-                if not kid or not narrative:
-                    continue
-                db.upsert_class_life_entry(
-                    user_id=user_id,
-                    child_name=kid,
-                    narrative=narrative,
-                    headline_phrase=cl.get('headline_phrase') or None,
-                    source_email_id=cl.get('gmail_id') or None,
-                    source_subject=cl.get('source_subject') or None,
-                )
-        except Exception as e:
-            print(f"[InitialScan] class_life save failed: {e}")
+        persisted = persist_parsed_like_initial_scan(
+            db, user_id, parsed_data, user_tz)
+        counts['events_persisted'] = persisted['events_persisted']
+        counts['action_items_persisted'] = persisted['action_items_persisted']
 
         print(f"[InitialScan] Persisted {counts['events_persisted']} event(s) "
               f"and {counts['action_items_persisted']} action(s) for {user.get('email')}")
