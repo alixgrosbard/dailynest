@@ -22353,8 +22353,11 @@ class DigestSender:
             f'{_esc(line)}</p>'
             for i, line in enumerate(lines)
         )
+        # 26px top margin matches the Today eyebrow. The block can land
+        # directly under the hero's dot divider, which carries no bottom
+        # margin, and without this the eyebrow renders on top of the dots.
         html = (
-            '<div style="margin:0 0 22px 0;">'
+            '<div style="margin:26px 0 22px 0;">'
             '<div style="font-family:Nunito,sans-serif;font-size:11px;'
             'font-weight:800;color:#E8726A;letter-spacing:2.4px;'
             'text-transform:uppercase;margin:0 0 8px 0;">'
