@@ -246,23 +246,19 @@ def _roster_hits(text, children):
 
 
 def is_kid_calendar_alert(email, children=None):
-    """A calendar alert that belongs in a kid briefing."""
+    """A calendar alert that belongs in a kid briefing.
+
+    Kid-shape is the event TITLE only. Organizer notes are not a way
+    to make a work meeting look like Jack's picnic.
+    """
     if not is_google_calendar_alert(email):
         return False
-    em = email or {}
-    subject = em.get('subject') or ''
-    title, _when = split_subject(subject)
-    hay = ' '.join((
-        title,
-        em.get('snippet') or '',
-        (em.get('body') or '')[:2000],
-    ))
-    names = _roster_hits(title + ' ' + hay, children)
-    if names:
+    title, _when = split_subject((email or {}).get('subject') or '')
+    if _roster_hits(title, children):
         return True
-    if _ADULT_CAL_RE.search(title) or _ADULT_CAL_RE.search(hay):
+    if _ADULT_CAL_RE.search(title):
         return False
-    return bool(_KID_SHAPED_RE.search(title) or _KID_SHAPED_RE.search(hay))
+    return bool(_KID_SHAPED_RE.search(title))
 
 
 def scanner_should_capture(email, children=None):
@@ -390,12 +386,29 @@ def _parse_rrule(rrule, today):
     return nxt.isoformat(), clock, rec
 
 
+def _ics_attachment_prose(body):
+    """Only the .ics gmail_client appended. Organizer notes stay out."""
+    text = body or ''
+    try:
+        from attachment_text import ICS_MARKER
+    except Exception:
+        ICS_MARKER = '--- CALENDAR ATTACHMENT (.ics) ---'
+    idx = text.find(ICS_MARKER)
+    if idx >= 0:
+        return text[idx + len(ICS_MARKER):]
+    stripped = text.lstrip()
+    if stripped.startswith('[Calendar invite:'):
+        return stripped
+    return ''
+
+
 def _from_ics_prose(body, today, email_day):
     """Events already converted from a .ics attachment by gmail_client."""
     out = []
-    if not body or '[Calendar invite:' not in body:
+    prose = _ics_attachment_prose(body)
+    if not prose or '[Calendar invite:' not in prose:
         return out
-    snippet = body[:_ICS_BODY_CAP]
+    snippet = prose[:_ICS_BODY_CAP]
     today_s = _today(today).isoformat()
     for chunk in re.split(r'(?=\[Calendar invite:)', snippet):
         if len(out) >= _ICS_MAX_EVENTS:
@@ -440,9 +453,12 @@ def _notice_rows(email, today=None):
     subject = em.get('subject') or ''
     body = em.get('body') or ''
     title, when_text = split_subject(subject)
-    if not when_text and '[Calendar invite:' not in body:
-        when_text = _body_field(body, _BODY_WHEN_RE)
-    location = _body_field(body, _BODY_WHERE_RE)
+    ics_slice = _ics_attachment_prose(body)
+    if not when_text:
+        when_text = _body_field(ics_slice, _ICS_WHEN_RE) or _body_field(
+            ics_slice, _BODY_WHEN_RE)
+    location = _body_field(ics_slice, _ICS_WHERE_RE) or _body_field(
+        ics_slice, _BODY_WHERE_RE)
     iso, clock, note = parse_when(when_text, today_d, email_day=email_day)
     events = _from_ics_prose(body, today_d, email_day)
     if events:

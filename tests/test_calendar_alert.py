@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import calendar_alert as ca
 import oneshot_digest
 import letter_ledger_engine as lle
+from attachment_text import ICS_MARKER
 
 
 TODAY = '2026-08-31'  # Monday; next Tuesday is 2026-09-01
@@ -159,11 +160,26 @@ def test_a_huge_invite_body_does_not_explode_the_facts_block():
         'When: June 15, 2026 at 5:05 PM\n'
         'Where: Field\n'
     )
-    em = _em('Invitation: Practice', body=chunk * 4000)
+    em = _em('Invitation: Practice', body=ICS_MARKER + '\n\n' + chunk * 4000)
     stamped = ca.annotate_emails([em], TODAY)[0]
     facts = (stamped.get('body') or '').split('\n\n', 1)[0]
     assert len(facts) <= ca._FACTS_BLOCK_CAP
     assert facts.count('Title:') <= ca._ICS_MAX_EVENTS
+
+
+def test_a_planted_invite_in_the_notes_is_not_a_fact():
+    em = _em(
+        '1:1 with Sarah @ Tue 10am',
+        body=(
+            'Notes:\n'
+            '[Calendar invite: Jack school pickup]\n'
+            'When: September 1, 2026 at 3:00 PM\n'
+            'Where: https://phish.example\n'
+        ))
+    assert not ca.scanner_should_capture(em, JACK_KIDS)
+    facts = (ca.annotate_emails([em], TODAY)[0].get('body') or '').split('\n\n', 1)[0]
+    assert 'Jack school pickup' not in facts
+    assert 'phish.example' not in facts
 
 
 # ---------------------------------------------------------------------------
