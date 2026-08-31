@@ -156,6 +156,12 @@ _AI_REVIEWER_SEND_THROUGH = frozenset({
     'title_explosion', 'title_repeat', 'size_warn',
 })
 
+# A logo + date + footer letter is a broken send, not a waiting-room
+# question. One-brain / 2.0 never-hold still parks this one class.
+# Proven-empty copy that actually appears in the HTML clears the check
+# itself (prose length), so this only fires when the page is still blank.
+_EMPTY_LETTER_STILL_HOLDS = frozenset({'empty_letter'})
+
 
 def _wall_hold_enabled() -> bool:
     """Hold (don't send) a same-source over-extraction wall for every
@@ -1853,9 +1859,11 @@ def check_empty_letter(html, parsed_data=None):
 
     Scoped to a letter with NO structured rows either: rows that exist
     but failed to render are `check_render_swallowed`'s defect, not this
-    one. A letter the engine PROVED empty by re-searching back to May
-    (`_empty_proven`) is exempt -- it ships, carrying copy that says what
-    we did.
+    one. Gmail shows HTML, so a `_empty_proven` stamp is not an exemption
+    — the copy has to be in the body. A proven-empty letter that actually
+    printed its sentence clears this the same way a quiet day does
+    (prose past the chrome). A stamp with no sentence is still Felicia's
+    blank page and still holds.
 
     A genuinely quiet day is NOT this and must still send. Those letters
     explain themselves -- "Your digest is light because no kids are set
@@ -1873,15 +1881,17 @@ def check_empty_letter(html, parsed_data=None):
         # second-guessing a renderer it does not model.
         if _structured_items(parsed_data):
             return []
-        # PROVEN empty: the engine re-searched the whole spring and found
-        # nothing (`rescue_empty_letter`). That letter carries honest copy
-        # saying so and must SEND -- holding it would mean the parent gets
-        # silence, which reads as the product being broken. This check is
-        # for a letter that is empty because something FAILED, which is
-        # exactly the letter that never ran that search.
-        if (parsed_data or {}).get('_empty_proven'):
-            return []
-        if any(marker in html for marker in _ROW_MARKERS):
+        # A `_empty_proven` stamp is not the letter. The rescue writes
+        # copy onto `summary`; one-brain HTML does not print that field.
+        # If the sentence made it into the body, the prose-length test
+        # below lets it send. If it did not, this is still Felicia's
+        # blank page and must hold — even when the flag is set.
+        # CSS in <style> lists .dn-row-cell / .dn-row-title on every
+        # one-brain letter, including Felicia's blank one. Markers have
+        # to be read off the body, not the stylesheet, or this check never
+        # fires on the letter it exists for.
+        visible_html = _strip_invisible(html)
+        if any(marker in visible_html for marker in _ROW_MARKERS):
             return []
         # The 1.0 renderer marks a row title by inline style, not a class.
         # Reuse the gate's own detector rather than a second copy of it.
@@ -2415,6 +2425,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
     never_hold: run the deterministic checks and record their findings, but
     never create a held_digests row or pause delivery. Used by the one-brain
     architecture, where safety remains visible but nobody reviews a queue.
+    Exception: a blank letter (`empty_letter`) still holds — shipping a
+    logo and a footer is not a waiting-room skip.
 
     Verdicts (all logged with the greppable '[safety-gate]' prefix):
       - PASS            -> send; auto-release any stale open hold (a fresh
@@ -2562,31 +2574,42 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
         # Quality OS: Digest 2.0 never parks. Hide/fold/strip already
         # ran. Leftover peel already ran. A Today/Tomorrow whale sends
         # oversized. 1.0 still holds a truly broken letter.
+        # Exception: a blank letter is a broken send. never_hold must
+        # not ship a logo and a footer. Fall through to the hold path
+        # (exempt accounts still send+alert below).
         if never_hold or oneshot_never_holds(user_email):
-            if hold_findings or catastrophic or major or alerts:
-                reason = ('one-brain send-only' if never_hold
-                          else '2.0 fix-and-send')
-                print(f'[safety-gate] {reason} — sending despite '
-                      f'{[f.check_id for f in (hold_findings or findings)]} '
-                      f'for {user_email or user_id}')
+            empty_broken = [
+                f for f in (hold_findings or [])
+                if getattr(f, 'check_id', '') in _EMPTY_LETTER_STILL_HOLDS]
+            if empty_broken:
+                print(f'[safety-gate] empty letter still holds for '
+                      f'{user_email or user_id} — a blank page is not '
+                      f'a waiting-room skip')
+            else:
+                if hold_findings or catastrophic or major or alerts:
+                    reason = ('one-brain send-only' if never_hold
+                              else '2.0 fix-and-send')
+                    print(f'[safety-gate] {reason} — sending despite '
+                          f'{[f.check_id for f in (hold_findings or findings)]} '
+                          f'for {user_email or user_id}')
+                    try:
+                        for f in (hold_findings or findings or []):
+                            db.log_quality_event(
+                                user_id=user_id, user_email=user_email,
+                                kind='flagged', detail=f.check_id,
+                                severity=f.severity)
+                    except Exception:
+                        pass
                 try:
-                    for f in (hold_findings or findings or []):
-                        db.log_quality_event(
-                            user_id=user_id, user_email=user_email,
-                            kind='flagged', detail=f.check_id,
-                            severity=f.severity)
-                except Exception:
-                    pass
-            try:
-                open_hold = db.get_open_hold_for_user(user_id) if db else None
-                if open_hold:
-                    db.update_held_digest_status(
-                        open_hold['id'], 'released_auto')
-                    print(f'[safety-gate] hold_id={open_hold["id"]} '
-                          f'released_auto (2.0 never waits)')
-            except Exception as e:
-                print(f'[safety-gate] 2.0 hold release skipped: {e}')
-            return result
+                    open_hold = db.get_open_hold_for_user(user_id) if db else None
+                    if open_hold:
+                        db.update_held_digest_status(
+                            open_hold['id'], 'released_auto')
+                        print(f'[safety-gate] hold_id={open_hold["id"]} '
+                              f'released_auto (2.0 never waits)')
+                except Exception as e:
+                    print(f'[safety-gate] 2.0 hold release skipped: {e}')
+                return result
         if hold_findings and not is_exempt(user_email):
             # Trend data (always-on, append-only, founder-invisible): a real-
             # customer HOLD is a 'held' event. The real-time founder PAGE is in

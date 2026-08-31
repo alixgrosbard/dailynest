@@ -1530,3 +1530,19 @@ def test_the_real_quiet_day_constant_is_never_held():
             '<div style="border-top:1px solid #E4DCD0;">'
             '<a href="https://dailynest.io/unsubscribe">Unsubscribe</a></div>')
     assert gate.check_empty_letter(html) == []
+
+
+def test_an_empty_proven_stamp_without_the_sentence_in_html_is_held():
+    """Gmail shows HTML. The flag is not an exemption."""
+    html = _HERO + '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER
+    findings = gate.check_empty_letter(html, {'_empty_proven': True})
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
+def test_stylesheet_row_classes_do_not_clear_the_empty_check():
+    """One-brain CSS always lists .dn-row-cell. That is not a row."""
+    html = (_HERO + '<style>.dn-row-cell,.dn-row-title,.dn-row-date'
+            '{color:#1A1A1F}</style>'
+            '<div style="margin:18px 0 0 0;"></div>' + _EMPTY_FOOTER)
+    findings = gate.check_empty_letter(html)
+    assert [f.check_id for f in findings] == ['empty_letter']

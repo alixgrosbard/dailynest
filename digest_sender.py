@@ -6210,6 +6210,9 @@ class DigestSender:
         """Plain-text twin of the complete chronological HTML letter."""
         today = self._v2_now_local().strftime('%A, %B %d, %Y')
         lines = ['DAILYNEST', today, '', 'YOUR DAILY BRIEFING.', '']
+        empty_copy = self._one_brain_proven_empty_copy(parsed_data)
+        if empty_copy:
+            lines.extend([empty_copy, ''])
         _item_n = 0
         for heading, rows in self._one_brain_chronological_sections(
                 parsed_data):
@@ -24877,6 +24880,17 @@ class DigestSender:
             pass
         return row_html
 
+    @staticmethod
+    def _one_brain_proven_empty_copy(parsed_data) -> str:
+        """The sentence a proven-empty letter must actually SHOW.
+
+        One-brain HTML has no opening paragraph by design, so stuffing
+        this on parsed_data['summary'] never reaches Gmail. The renderer
+        has to print it. The flag is not the letter."""
+        if not (parsed_data or {}).get('_empty_proven'):
+            return ''
+        return str((parsed_data or {}).get('summary') or '').strip()
+
     def _generate_html_v2_one_brain(self, parsed_data: Dict,
                                     email_count: int) -> str:
         """Pure chronological letter. No downstream relevance or size policy."""
@@ -24885,9 +24899,9 @@ class DigestSender:
         self._v2_rendered_count_available = False
         self._v2_rendered_op_row_count = 0
         self._v2_truth_items = None
-        # This letter has no opening paragraph by design; its text twin does
-        # not print one either. Reset so a prior render's paragraph cannot
-        # leak into either surface.
+        # This letter has no opening paragraph by design — except a
+        # proven-empty letter, which must SAY what we looked for. Reset
+        # so a prior render's paragraph cannot leak into either surface.
         self._v2_narrative_html_str = None
         self._v2_rendered_narrative_text = None
         self._manifest_rows = []
@@ -24924,6 +24938,15 @@ class DigestSender:
             _section(title, rows)
             for title, rows in self._one_brain_chronological_sections(
                 parsed_data))
+        empty_copy = self._one_brain_proven_empty_copy(parsed_data)
+        empty_html = ''
+        if empty_copy:
+            empty_html = (
+                f'<p style="font-family:Nunito,Arial,sans-serif;'
+                f'font-size:16px;line-height:1.5;color:#1A1A1F;'
+                f'margin:8px 0 0 0;">{_esc(empty_copy)}</p>')
+            self._v2_narrative_html_str = empty_html
+            self._v2_rendered_narrative_text = empty_copy
         try:
             today = self._v2_now_local()
         except Exception:
@@ -24931,11 +24954,12 @@ class DigestSender:
         date_label = today.strftime('%A · %B %-d').upper()
         # BODY_TRUTH_SURFACES: this letter has no opening paragraph — it is
         # pure chronology — so the preview line leads with the first row it
-        # actually contains. It used to lead with parsed_data['summary'], a
-        # paragraph that appears nowhere in this render, which is the same
-        # defect the daily preheader had.
+        # actually contains. A proven-empty letter is the exception: the
+        # sentence we just printed is the thing Gmail should preview.
         preheader = 'Your DailyNest briefing'
-        if _body_truth_surfaces_enabled():
+        if empty_copy:
+            preheader = empty_copy[:120]
+        elif _body_truth_surfaces_enabled():
             preheader = self._body_truth_lead_row_text()[:120] or preheader
         else:
             preheader = _strip_salutation(
@@ -24992,6 +25016,7 @@ class DigestSender:
             'font-weight:400;font-size:32px;line-height:1.18;color:#E8726A;'
             'margin:0 0 14px 0;letter-spacing:-0.5px;">'
             'Your daily briefing.</h1>'
+            f'{empty_html}'
             '<div style="margin:18px 0 0 0;line-height:0;font-size:0;">'
             '<span style="display:inline-block;width:5px;height:7px;'
             'border-radius:50%;background:#E4DCD0;margin-right:8px;">&nbsp;</span>'

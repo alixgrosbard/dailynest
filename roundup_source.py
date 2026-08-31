@@ -231,9 +231,13 @@ _ASSISTANT_FINGERPRINT_RE = re.compile(
     r')'
 )
 
-# Sender-only. Read against the From header, never the body.
+# A vendor domain, after any non-domain character. The first cut required
+# start / @ / . / space / <, which missed the footer that actually appears
+# on a relayed digest: `https://fambot.com` has `/` before the name.
+# Lookbehind keeps `notfambot.com` out and still matches From headers,
+# `www.fambot.com`, and a bare `fambot.com` in prose.
 _ASSISTANT_VENDOR_DOMAIN_RE = re.compile(
-    r'(?i)(?:^|[@.\s<])('
+    r'(?i)(?<![A-Za-z0-9-])('
     r'usemotion\.com|reclaim\.ai|shortwave\.com|sunsama\.com|'
     r'superhuman\.com|mem\.ai|spoke\.ai|friday\.app|fambot\.com'
     r')'

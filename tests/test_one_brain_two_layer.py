@@ -1755,3 +1755,111 @@ def test_the_proven_empty_copy_is_not_a_day_is_clear_claim():
     assert not _is_clear_claim_text(copy)
     assert _strip_clear_claim_sentences(copy) == copy, (
         'the proven-empty sentence must survive the stripper')
+
+
+def test_a_proven_empty_letter_prints_the_copy_in_html_and_text():
+    """Gmail shows HTML. The summary field is not the letter."""
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_empty_proven': True,
+        'summary': oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY,
+        'events': [], 'action_items': [],
+        'schedule_changes': [], 'items_to_bring': [], 'coming_up': [],
+    }
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 30, 7, 0)
+    html = sender._generate_html_v2(parsed, 0)
+    text = sender._generate_text(parsed, 0)
+    body = _body_only(html)
+    copy = oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY
+    # Apostrophes HTML-escape, so Gmail's visible text is the contract.
+    assert 'looked back through the spring' in body
+    assert copy in digest_safety_gate._visible_text(html)
+    assert copy in text
+    assert digest_safety_gate.check_empty_letter(html, parsed) == []
+
+
+def test_a_real_one_brain_blank_letter_is_held():
+    """The delivered felicia.me3 shadow was this renderer, not a toy
+    hero+footer fixture. The stylesheet lists .dn-row-cell on every
+    letter, so a raw-html marker scan never fires on the real thing."""
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 30, 7, 0)
+    parsed = {'_one_brain_two_layer': True, '_empty_rescue': 'error'}
+    html = sender._generate_html_v2(parsed, 0)
+    findings = digest_safety_gate.check_empty_letter(html, parsed)
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
+def test_a_stamped_empty_flag_without_the_sentence_in_html_is_still_held():
+    """The flag is not the letter. A stamp with no sentence is Felicia."""
+    html = (
+        '<h1 class="dn-headline">Your daily briefing.</h1>'
+        '<div style="margin:18px 0 0 0;"></div>'
+        '<div style="border-top:1px solid #E4DCD0;">'
+        '<a href="https://dailynest.io/unsubscribe">Unsubscribe</a></div>')
+    findings = digest_safety_gate.check_empty_letter(
+        html, {'_empty_proven': True, 'summary':
+               oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY})
+    assert [f.check_id for f in findings] == ['empty_letter']
+
+
+def test_a_failed_rescue_blank_letter_is_held_even_on_one_brain(
+        monkeypatch):
+    """never_hold must not ship a logo and a footer."""
+    monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
+    monkeypatch.setattr(
+        digest_safety_gate, 'process_stale_holds', lambda _db: None)
+    monkeypatch.setattr(
+        digest_safety_gate, '_send_founder_alert', lambda *_a, **_k: True)
+    db = MagicMock()
+    db.get_user.return_value = {'email': OUTSIDER}
+    db.get_open_hold_for_user.return_value = None
+    db.create_held_digest.return_value = 'hold-empty-1'
+
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 30, 7, 0)
+    html = sender._generate_html_v2({
+        '_one_brain_two_layer': True,
+        '_empty_rescue': 'error',
+    }, 0)
+    result = digest_safety_gate.evaluate_and_act(
+        db=db, user_id='u1', html=html, text_body='briefing',
+        subject='DailyNest', parsed_data={
+            '_one_brain_two_layer': True,
+            '_empty_rescue': 'error',
+        },
+        recipients=[OUTSIDER], never_hold=True)
+
+    assert result['action'] == 'hold'
+    db.create_held_digest.assert_called()
+
+
+def test_a_proven_empty_rendered_letter_still_sends_on_one_brain(
+        monkeypatch):
+    """Looked, found nothing, said so. That letter goes out."""
+    monkeypatch.setenv('DIGEST_SAFETY_GATE_ENABLED', '1')
+    monkeypatch.setenv('DIGEST_GATE_STRICT', '1')
+    monkeypatch.setattr(
+        digest_safety_gate, 'process_stale_holds', lambda _db: None)
+    db = MagicMock()
+    db.get_user.return_value = {'email': OUTSIDER}
+    db.get_open_hold_for_user.return_value = None
+
+    parsed = {
+        '_one_brain_two_layer': True,
+        '_empty_proven': True,
+        'summary': oneshot_digest.EMPTY_AFTER_LOOKBACK_SUMMARY,
+        'events': [], 'action_items': [],
+    }
+    sender = _one_brain_sender()
+    sender._v2_local_now_cache = datetime(2026, 8, 30, 7, 0)
+    html = sender._generate_html_v2(parsed, 0)
+    result = digest_safety_gate.evaluate_and_act(
+        db=db, user_id='u1', html=html, text_body='briefing',
+        subject='DailyNest', parsed_data=parsed,
+        recipients=[OUTSIDER], never_hold=True)
+
+    assert result['action'] == 'send'
+    db.create_held_digest.assert_not_called()

@@ -279,6 +279,32 @@ def test_a_relayed_vendor_digest_is_still_condemned():
     assert rs.is_roundup(email, 'parent@example.com') is True
 
 
+def test_a_relayed_vendor_digest_linked_as_a_url_is_still_condemned():
+    """The footer that actually ships is `https://fambot.com`, not a
+    bare domain after a space. The first regex required start/@/./space/<
+    and missed the slash."""
+    email = {
+        'gmail_id': 'relayed-url',
+        'sender': 'Digest <no-reply@mailer.example>',
+        'subject': 'Your daily digest',
+        'body': (f'Your daily digest.\n{_SCHOOL_SHAPE}\n'
+                 f'{_MAILBOX_BACKLINKS}\nManage at https://fambot.com'),
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is True
+
+
+def test_a_school_newsletter_linking_a_vendor_url_stays_primary():
+    """A school that writes `https://fambot.com` is still ordinary mail.
+    Weak vendor + fan-out without mailbox backlinks must not condemn."""
+    email = {
+        'gmail_id': 'school-url',
+        'sender': 'PTA <news@ps198.org>',
+        'subject': 'Family technology night',
+        'body': f'Sign up at https://fambot.com.\n{_SCHOOL_SHAPE}',
+    }
+    assert rs.is_roundup(email, 'parent@example.com') is False
+
+
 def test_a_school_newsletter_naming_a_vendor_needs_backlinks_too():
     """The same weak signal must NOT condemn on fan-out alone: six
     section headings is ordinary school mail (see MIN_FANOUT_ITEMS)."""
