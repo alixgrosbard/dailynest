@@ -2,11 +2,11 @@
 real family's briefing, and does flipping it move anything else?
 
 Founder, 2026-08-31: "dont wait to use customers as guinea pigs, run
-tests." Fourteen schools had a stored 2026-27 year covering 23 families and
-none of those families could see it, because every consumer of a stored
-closure gates on `school_calendar.enabled_for`, which was one hardcoded
-address. `tests/test_school_calendar.py` pins the gate itself. This file
-pins the CONSEQUENCE, on rendered output:
+tests." Thirty-seven schools had a stored 2026-27 year on file, covering 54
+kid-school rows, and none of those families could see it, because every
+consumer of a stored closure gates on `school_calendar.enabled_for`, which
+was one hardcoded address. `tests/test_school_calendar.py` pins the gate
+itself. This file pins the CONSEQUENCE, on rendered output:
 
 1. Fleet ON, non-founder family, school has a stored calendar -> the
    closures reach the writer's MEMORY and a writer that uses them lands
@@ -54,9 +54,12 @@ ASSURANCE = 'SCHOOL_CALENDAR_ASSURANCE'
 ACCOUNTS = 'SCHOOL_CALENDAR_ACCOUNTS'
 
 FOUNDER = 'alixgrosbard@gmail.com'
-# A real non-founder on the census (Hannah Senesh, one of the 14 schools
-# whose stored year nobody but the founder could read).
-FAMILY = 'joshgold@gmail.com'
+# A stand-in for any of the families on the coverage census. Synthetic on
+# purpose: no real customer's address belongs in a test fixture.
+FAMILY = 'not-the-founder@example.com'
+SECOND_FAMILY = 'also-not-the-founder@example.com'
+# A plain school name that is NOT one of the PRESETS, so the preset path
+# (ungated by this flag) can never be what carries a date into the letter.
 SCHOOL = 'Hannah Senesh Community Day School'
 
 TODAY = '2026-09-01'
@@ -584,6 +587,188 @@ def test_a_religious_holiday_school_closure_is_not_dropped_as_adult():
     assert 'Erev Rosh Hashanah - early dismissal' in titles
     assert 'Kol Nidre service, main sanctuary' not in titles
     assert 'High Holy Days: Yizkor' not in titles
+
+
+def test_a_closure_titled_only_with_the_holiday_name_is_not_dropped_either():
+    """The same bug one wording further out, and the reason the stored
+    calendar has to leave a mark on the row.
+
+    The wording fix above reads the title for "school closed" / "no
+    classes". Plenty of school years title the same day with nothing but
+    the holiday -- a bare "Yom Kippur" on the September grid -- and from
+    the title alone that is genuinely indistinguishable from a synagogue
+    service. The evidence that settles it is the stored calendar, so the
+    engine now stamps the rows that came off one and the filter reads the
+    stamp instead of guessing.
+    """
+    kept = oneshot_digest.apply_congregation_adult({
+        'events': [
+            {'title': 'Yom Kippur', 'date': '2026-09-21',
+             '_school_calendar': True, 'source': 'school_calendar',
+             '_school_calendar_kind': 'no_school'},
+            {'title': 'Rosh Hashanah', 'date': '2026-09-12',
+             'source': 'school_calendar'},
+            # No stamp, no closure wording: still an adult service.
+            {'title': 'Yom Kippur', 'date': '2026-09-21'},
+        ],
+        'action_items': [],
+    })
+    stamped = [e for e in kept['events'] if e.get('source') == 'school_calendar']
+    assert len(stamped) == 2
+    assert not [e for e in kept['events']
+                if not e.get('source') and e['title'] == 'Yom Kippur']
+
+
+def test_the_engine_stamps_a_bare_holiday_closure_off_the_stored_calendar():
+    """End to end: the stored year says "Yom Kippur", the writer echoes it,
+    and the row reaches the rendered letter instead of being deleted.
+
+    Fleet OFF is the control and it is not a nicer version of the same
+    letter -- the stored year never reaches the writer at all, so there is
+    no closure row to save.
+    """
+    d = tempfile.mkdtemp()
+    try:
+        bare = [{'date': '2026-09-21', 'title': 'Yom Kippur',
+                 'kind': 'no_school'}]
+        _fleet_on()
+        db, uid = _account(d, FAMILY, store=False, dbname='bare.db')
+        sc.apply_dates(db, SCHOOL, SCHOOL, list(bare), source='web')
+        parsed, html, _text, _subj = _letter(db, uid)
+        assert 'Yom Kippur' in html
+        row = [e for e in parsed['events']
+               if 'Yom Kippur' in (e.get('title') or '')]
+        assert len(row) == 1
+        # The stamp is what saved it, and it carries the school's own kind.
+        assert row[0].get('_school_calendar') is True
+        assert row[0].get('_school_calendar_kind') == 'no_school'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_the_stamp_is_gated_and_never_marks_a_row_it_did_not_publish():
+    d = tempfile.mkdtemp()
+    try:
+        db, uid = _account(d, FAMILY, dbname='stamp.db')
+        # An ordinary soccer row on a day the school published nothing.
+        def _events():
+            return [{'title': 'Soccer practice', 'date': '2026-09-15'},
+                    {'title': 'Yom Kippur', 'date': '2026-09-21'}]
+
+        _spine_on()
+        off = oneshot_digest.stamp_stored_school_days(
+            db, uid, FAMILY, {'events': _events()}, TODAY)
+        assert not any(e.get('_school_calendar') for e in off['events'])
+
+        _fleet_on()
+        on = oneshot_digest.stamp_stored_school_days(
+            db, uid, FAMILY, {'events': _events()}, TODAY)
+        soccer, yk = on['events']
+        assert soccer.get('_school_calendar') is None
+        assert yk.get('_school_calendar') is True
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_a_stamped_half_day_is_not_reported_as_school_closed():
+    """The stamp lets a published closure lead the inbox. It must not let a
+    half day or a first day claim the school is shut -- those are school
+    days, and a parent who reads "closed" keeps a kid home."""
+    import subject_voice
+    closed = {'title': 'Yom Kippur', '_school_calendar': True,
+              '_school_calendar_kind': 'no_school'}
+    half = {'title': 'Founder\'s Day - 12:30pm dismissal',
+            '_school_calendar': True, '_school_calendar_kind': 'half_day'}
+    first = {'title': 'First day of school', '_school_calendar': True,
+             '_school_calendar_kind': 'first_last_day'}
+    assert subject_voice.is_hard_school_closure(closed) is True
+    assert subject_voice.is_hard_school_closure(half) is False
+    assert subject_voice.is_hard_school_closure(first) is False
+    assert subject_voice.should_block_school_closed_lead(
+        'No school Wednesday', half) is True
+    assert subject_voice.should_block_school_closed_lead(
+        'No school Wednesday', closed) is False
+
+
+# --------------------------------------------------------------------------
+# 4d. The refresh / preset-seed consumer: flipping fleet must not add a
+#     per-family network fetch to the morning send wave.
+# --------------------------------------------------------------------------
+
+def test_fleet_on_adds_no_network_fetch_for_a_set_dates_school():
+    """`enabled_for` also gates `refresh_for_user`, so fleet ON points that
+    at every family instead of one. The 37 stored years were seeded by
+    hand and carry no feed URL, so there is nothing to fetch -- pinned,
+    because a synchronous Gmail-or-HTTP call per family inside the 7am wave
+    on one worker is how the site went down on 2026-08-26."""
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        db, uid = _account(d, FAMILY, dbname='nofetch.db')
+        with patch.object(sc, 'fetch_ics') as fetched:
+            _p, html, _t, _s = _letter(db, uid)
+        assert fetched.call_count == 0
+        assert 'Yom Kippur' in html          # dates still arrived
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_a_shared_feed_is_fetched_once_for_the_school_not_once_per_family():
+    """When a school DOES have an ICS feed, the calendar row is shared, so
+    the first family's refresh stamps `last_fetched_at` and every other
+    family at that school skips. Bounded per school per refresh window,
+    not multiplied by the roster."""
+    d = tempfile.mkdtemp()
+    try:
+        _fleet_on()
+        feed_school = 'Riverbend Friends School'
+        db, uid = _account(d, FAMILY, school=feed_school, store=False,
+                           dbname='shared.db')
+        uid2 = db.create_user(SECOND_FAMILY, 'g-second', 'Other Parent')
+        db.add_child(uid2, 'Noa', school=feed_school, grade='1st')
+        # A feed-backed calendar that has never been fetched: upsert alone
+        # does not stamp last_fetched_at, so the staleness gate is open.
+        db.upsert_school_calendar(
+            school_key=sc.school_key(feed_school), school_name=feed_school,
+            feed_url='https://riverbend.example/calendar.ics',
+            source='email_link', status='active')
+
+        result = MagicMock()
+        result.ok = True
+        result.events = list(STORED)
+        result.error = ''
+        with patch.object(sc, 'fetch_ics', return_value=result) as fetched:
+            sc.refresh_for_user(db, uid)
+            sc.refresh_for_user(db, uid2)
+        assert fetched.call_count == 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_fleet_on_lets_a_non_founder_at_a_preset_school_get_a_stored_year():
+    """The other half of the same consumer: `seed_presets_for_user`. Fleet
+    OFF it never runs for a non-founder, so the school has no stored row
+    and nothing downstream (Coming Up notice, never-trim, assurance) can
+    read one."""
+    d = tempfile.mkdtemp()
+    try:
+        key = sc.school_key('ecfs.org')
+        db, uid = _account(d, FAMILY, school='ECFS', store=False,
+                           dbname='preset_off.db')
+        _spine_on()
+        _letter(db, uid)
+        assert db.get_school_calendar_by_key(key) is None
+
+        db2, uid2 = _account(d, FAMILY, school='ECFS', store=False,
+                             dbname='preset_on.db')
+        _fleet_on()
+        _letter(db2, uid2)
+        cal = db2.get_school_calendar_by_key(key)
+        assert cal is not None
+        rows = db2.get_school_calendar_events(cal['id'])
+        assert any('Yom Kippur' in (r.get('title') or '') for r in rows)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_the_founders_own_stored_ecfs_year_survives_the_engine():
