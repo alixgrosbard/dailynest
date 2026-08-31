@@ -43235,14 +43235,31 @@ _KNOWN_FLAGS = (
     ('NARRATIVE_POST_FILTER_GROUNDING', 'bool', None),
     ('FACT_PRESERVING_TRUNCATION', 'bool', None),
     ('HIDE_AUTHORITY_ENABLED', 'bool', None),
+    # ONE SOURCE OF TRUTH FOR THE LETTER'S SECONDARY SURFACES. Two kill
+    # switches, both unset = ON, both fail-open to the legacy path.
+    #
     # Rec 2 of the 2026-08-14 U-Haul incident: plain-text item lines + the
     # "found N things" count render from the FINAL surviving rendered rows
     # (the truth snapshot stashed where _v2_rendered_op_row_count is
     # computed), and an EMPTY survivor list stops the subject's pre-filter
     # bucket fallback (digest_sender._truth_list_text_enabled). Fail-open to
-    # legacy whenever the snapshot is None. Sunset: retire once ON two clean
-    # weeks and the legacy raw-list text path is deleted.
-    ('TRUTH_LIST_TEXT_ENABLED', 'bool', None),
+    # legacy whenever the snapshot is None. DEFAULT FLIPPED TO ON 2026-08-31
+    # after the same incident recurred on three letters graded off the
+    # shipped Resend HTML (Allison Grant subject 1 / text 2 / footer 2 over a
+    # 1-row body; Heather Carraway four different totals in one email).
+    # Sunset: retire once it has run two clean weeks and the legacy raw-list
+    # text path is deleted.
+    ('TRUTH_LIST_TEXT_ENABLED', 'killsw', None),
+    # The opening-sentence half of the same rule. The preheader and the
+    # plain-text intro derive from the narrative paragraph the HTML actually
+    # rendered, not from parsed_data['summary'] (the pre-render writer text
+    # the HTML's own guards may have dropped). Felicia's first-ever briefing
+    # previewed a dated FFA meeting the HTML never contained; Allison's whole
+    # opening paragraph shipped in the plain text and nowhere in the HTML.
+    # When the HTML rendered no paragraph the preheader leads with the first
+    # rendered ROW instead. Sunset: retire (make unconditional, delete the
+    # raw-summary branches) once it has run two clean weeks.
+    ('BODY_TRUTH_SURFACES', 'killsw', None),
     ('SUBJECT_STAMP_ALWAYS', 'bool', None),
     ('CAMP_MILESTONE_MULTIMINT', 'bool', None),
     # event consolidation (event_consolidation.py; absent from this registry
@@ -43351,7 +43368,12 @@ _KNOWN_FLAGS = (
     # customer-visible render path and must roll back on its own. Sunset:
     # retire once ON 2 clean weeks with no subject_count_mismatch regression;
     # then delete the flag and make both restores unconditional.
-    ('RERENDER_COUNT_RESTORE_ENABLED', 'bool', None),
+    # DEFAULT FLIPPED TO ON 2026-08-31: its own docstring already said the
+    # OFF path ships a wrong value and that the stale state is never
+    # preferable, and it is load-bearing for the two body-truth switches
+    # above -- on a keep-the-original branch the collapsed count sends the
+    # truth snapshot to None and the plain-text part back to the raw lists.
+    ('RERENDER_COUNT_RESTORE_ENABLED', 'killsw', None),
     ('GRADE_SIBLING_RESCUE_ENABLED', 'killsw', None),
     # Default OFF (grade_utils._sibling_rescue_school_text_enabled), 2026-08-11.
     # Additive path in the sibling-rescue digit-grade branch: rescues on the

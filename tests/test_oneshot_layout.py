@@ -27,6 +27,20 @@ def _pinned_now():
         return datetime(2026, 8, 14, 7, 0)
 
 
+_PREHEADER_SPAN = re.compile(r'<div style="display:none.*?</div>', re.S)
+
+
+def _body_only(html):
+    """The letter with the hidden inbox-preview span removed.
+
+    Section-ORDER assertions below locate a row by string position, and since
+    BODY_TRUTH_SURFACES the preview line leads with the first rendered row --
+    so an unfiltered `find()` hits that span at the very top of the document
+    instead of the row it means to find. The span is not part of the body.
+    """
+    return _PREHEADER_SPAN.sub('', html or '')
+
+
 def _sender(tmp):
     db = Database(db_path=os.path.join(tmp, 'oneshot_layout.db'))
     uid = db.create_user('alixgrosbard@gmail.com', 'g-oneshot', 'Alix')
@@ -455,10 +469,11 @@ def test_monday_event_is_tomorrow_when_today_is_sunday():
             'action_items': [],
         })
         html = s._generate_html_v2(parsed, 1)
-        tom = html.find('>Tomorrow<')
-        later = html.find('>Later<')
-        gifted = html.lower().find('gifted class')
-        coffee = html.lower().find('coffee with principals')
+        body = _body_only(html)
+        tom = body.find('>Tomorrow<')
+        later = body.find('>Later<')
+        gifted = body.lower().find('gifted class')
+        coffee = body.lower().find('coffee with principals')
         assert tom != -1 and later != -1
         assert tom < gifted < later < coffee
         assert '9 am' in html
@@ -494,10 +509,11 @@ def test_monday_event_is_tomorrow_even_without_sunday_flag():
             'action_items': [],
         })
         html = s._generate_html_v2(parsed, 1)
-        tom = html.find('>Tomorrow<')
-        later = html.find('>Later<')
-        gifted = html.lower().find('gifted class')
-        coffee = html.lower().find('coffee with principals')
+        body = _body_only(html)
+        tom = body.find('>Tomorrow<')
+        later = body.find('>Later<')
+        gifted = body.lower().find('gifted class')
+        coffee = body.lower().find('coffee with principals')
         assert tom != -1 and later != -1
         assert tom < gifted < later < coffee
     finally:

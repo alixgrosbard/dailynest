@@ -4,6 +4,7 @@ import copy
 import inspect
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from unittest.mock import MagicMock
@@ -1044,6 +1045,19 @@ def test_one_brain_honors_parent_done_and_dismiss_only_on_exact_store_match():
     assert 'Pack soccer cleats' in html
 
 
+_PREHEADER_SPAN = re.compile(r'<div style="display:none.*?</div>', re.S)
+
+
+def _body_only(html):
+    """The letter with the hidden inbox-preview span removed.
+
+    BODY_TRUTH_SURFACES puts the first rendered row in that span, so an
+    unfiltered find()/count() hits the preview at the top of the document
+    instead of the row. Same helper as tests/test_oneshot_layout.py.
+    """
+    return _PREHEADER_SPAN.sub('', html or '')
+
+
 def _one_brain_sender():
     sender = DigestSender(
         gmail_client=None, base_url='https://dailynest.io',
@@ -1087,16 +1101,17 @@ def test_one_brain_renderer_is_one_complete_chronological_letter():
     }
 
     html = sender._generate_html_v2(parsed, 4)
+    body = _body_only(html)
     assert 'Must know' not in html
     assert 'Worth knowing' not in html
     assert 'Your daily briefing.' in html
-    assert html.index('Today') < html.index('Picture day today')
-    assert html.index('Picture day today') < html.index('Tomorrow')
-    assert html.index('Tomorrow') < html.index('Pay ballet tuition tomorrow')
-    assert html.index('Pay ballet tuition tomorrow') < html.index('Later')
-    assert html.index('Later') < html.index('Fall soccer calendar')
-    assert html.index('Fall soccer calendar') < html.index('To do')
-    assert html.index('To do') < html.index('Save the pediatrician paperwork')
+    assert body.index('Today') < body.index('Picture day today')
+    assert body.index('Picture day today') < body.index('Tomorrow')
+    assert body.index('Tomorrow') < body.index('Pay ballet tuition tomorrow')
+    assert body.index('Pay ballet tuition tomorrow') < body.index('Later')
+    assert body.index('Later') < body.index('Fall soccer calendar')
+    assert body.index('Fall soccer calendar') < body.index('To do')
+    assert body.index('To do') < body.index('Save the pediatrician paperwork')
     for text in (
         'Picture day today', 'Pay ballet tuition tomorrow', 'Fall soccer calendar',
         'Save the pediatrician paperwork', 'Wear the blue shirt.',
@@ -1104,7 +1119,7 @@ def test_one_brain_renderer_is_one_complete_chronological_letter():
         'League dates through October.', 'The invoice is in the email.',
         'Bring it to the appointment.',
     ):
-        assert html.count(text) == 1
+        assert body.count(text) == 1
 
 
 def test_one_brain_letter_restores_the_original_unaddressed_headline():
@@ -1432,9 +1447,10 @@ def test_one_brain_59_row_letter_keeps_every_title_without_gmail_clip():
     }
 
     html = _one_brain_sender()._generate_html_v2(parsed, 59)
+    body = _body_only(html)
     for idx in range(59):
-        assert html.count(f'Kid information row {idx + 1:02d}') == 1
-        assert html.count(f'Complete source-backed detail {idx + 1:02d}.') == 1
+        assert body.count(f'Kid information row {idx + 1:02d}') == 1
+        assert body.count(f'Complete source-backed detail {idx + 1:02d}.') == 1
     # Stay under DailyNest's own conservative pre-send ceiling, not merely
     # Gmail's larger clipping boundary.
     assert len(html.encode('utf-8')) < 61_608
