@@ -23,6 +23,8 @@ computed at render from (resolved date, render day, parent timezone).
 | `family_label_is_really_unsure` | `attribution_rules.py` | no | yes (Family → unsure) | no | no | no |
 | `apply_title_kid_override` | `attribution_rules.py` | fill / replace from title | no | no | no | no |
 | `apply_to_parsed` / `apply_to_item` | `clue_attribution.py` | yes (unique clue only) | **yes** (no unique clue) | no | no | no |
+| `blank_unsure_family` | `attribution_rules.py` | no | yes (catch-all Family → Unknown) | no | no | no |
+| `apply_unsure_family_blank` | `oneshot_digest.py` | unique grade / unique clue | **yes** (unsure → Unknown) | no | no | no |
 | `stamp_attribution_provenance` | `claude_parser.py` | no | no | no | no | no |
 | `stamp_attribution_evidence` | `attribution_rules.py` | no | no | no | no | no |
 | `add_pending_event` | `database.py` / `database_pg.py` | canonicalize name | no | no | no | no |

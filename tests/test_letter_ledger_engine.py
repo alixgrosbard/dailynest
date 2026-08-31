@@ -1357,3 +1357,62 @@ def test_a_failed_forced_retry_does_not_hand_back_someone_elses_claim(
     assert e.spawn_shadow_day('u1', 'alixgrosbard@gmail.com', day=DAY,
                               force=True)
     assert not e.claim_day('alixgrosbard@gmail.com', DAY)
+
+
+KIDS = [
+    {'name': 'Jack', 'grade': 1, 'school': 'ECFS'},
+    {'name': 'Lucie', 'grade': -1, 'school': 'ECFS'},
+]
+
+
+def test_ops_prompt_says_leave_the_kid_blank_when_unsure():
+    prompt = e.build_ops_prompt(KIDS, [], [], DAY)
+    assert 'Never write Family as "I don\'t know."' in prompt
+    assert 'already names the school' in prompt
+
+
+def test_add_without_proof_blanks_the_kid():
+    state = seeded([])
+    ops = [{'op': 'add', 'kind': 'event', 'title': 'ECFS Picture Day',
+            'child': 'Jack', 'email': 1, 'quote': 'Picture day is Friday'}]
+    state, log = e.apply_ops(
+        state, ops, [mail('Picture day is Friday. Wear uniforms.')], DAY,
+        children=KIDS)
+    assert log[0]['verdict'] == 'applied'
+    assert e.open_entries(state)[0]['child'] == ''
+
+
+def test_add_keeps_a_kid_the_quote_names():
+    state = seeded([])
+    ops = [{'op': 'add', 'kind': 'event', 'title': 'Soccer',
+            'child': 'Jack', 'email': 1,
+            'quote': 'Jack has practice Thursday'}]
+    state, log = e.apply_ops(
+        state, ops, [mail('Jack has practice Thursday at 4.')], DAY,
+        children=KIDS)
+    assert e.open_entries(state)[0]['child'] == 'Jack'
+
+
+def test_repair_child_without_proof_is_refused():
+    state = seeded([{
+        'kind': 'event', 'title': 'Picture Day', 'child': '',
+        '_evidence': e._norm_quote('Picture day is Friday. Wear uniforms.'),
+    }])
+    ops = [{'op': 'repair', 'id': 'r1', 'field': 'child',
+            'value': 'Jack', 'quote': 'Picture day is Friday'}]
+    state, log = e.apply_ops(state, ops, [], DAY, children=KIDS)
+    assert e.open_entries(state)[0]['child'] == ''
+    assert log[0]['verdict'] == 'skipped'
+    assert log[0]['reason'] == 'kid not proved'
+
+
+def test_repair_child_from_unique_grade_is_allowed():
+    state = seeded([{
+        'kind': 'event', 'title': 'Orientation', 'child': '',
+        '_evidence': e._norm_quote('Dear Pre-K families, orientation is Tuesday.'),
+    }])
+    ops = [{'op': 'repair', 'id': 'r1', 'field': 'child',
+            'value': 'Lucie', 'quote': 'Dear Pre-K families'}]
+    state, log = e.apply_ops(state, ops, [], DAY, children=KIDS)
+    assert log[0]['verdict'] == 'applied'
+    assert e.open_entries(state)[0]['child'] == 'Lucie'

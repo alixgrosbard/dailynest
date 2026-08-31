@@ -23,6 +23,8 @@ WRITERS = [
     ('apply_title_kid_override', 'attribution_rules.py'),
     ('apply_to_parsed', 'clue_attribution.py'),
     ('apply_to_item', 'clue_attribution.py'),
+    ('blank_unsure_family', 'attribution_rules.py'),
+    ('apply_unsure_family_blank', 'oneshot_digest.py'),
     ('stamp_attribution_provenance', 'claude_parser.py'),
     ('stamp_attribution_evidence', 'attribution_rules.py'),
     ('add_pending_event', 'database.py'),

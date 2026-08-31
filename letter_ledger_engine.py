@@ -483,6 +483,13 @@ The rules, in the order they matter:
    "complete" is for a thing the mail shows is finished or paid.
 6. If nothing changed, answer {{"ops": []}}. That is a normal day and a
    good answer. Do not invent work.
+7. Name a kid on a row only when the cited mail names them, or a stated
+   grade or age fits exactly one registered kid. If you are not sure,
+   leave child "". Never write Family as "I don't know." A title that
+   already names the school, camp, or organization is enough. Family
+   only when the mail is explicitly for every registered kid (it names
+   both/all of them, or says family night / both children / the whole
+   family). A school-wide event is not Family.
 """
 
 
@@ -576,7 +583,20 @@ def parent_correct(state, row_id, field, value, day=None):
     return state
 
 
-def apply_ops(state, ops, emails, day, self_email=''):
+def _child_proved(value, quote, title, description, children):
+    """May we write this kid tag? children=None means the check is off
+    (older callers). An empty roster still refuses a guess."""
+    if children is None:
+        return True
+    try:
+        from attribution_rules import attribution_ok_for_child
+        return attribution_ok_for_child(
+            value, quote, title, description, children)
+    except Exception:
+        return True
+
+
+def apply_ops(state, ops, emails, day, self_email='', children=None):
     """Move the ledger by exactly the ops that earned it.
 
     Returns (state, log). The log names every refusal, because a refusal
@@ -658,6 +678,12 @@ def apply_ops(state, ops, emails, day, self_email=''):
             if not row['title']:
                 _record(log, op, 'skipped', 'no title')
                 continue
+            if not _child_proved(row.get('child'), op.get('quote'),
+                                 row.get('title'), row.get('description'),
+                                 children):
+                row['child'] = ''
+                row['notes'].append(
+                    'child left blank — the quote did not prove that kid')
             blocked = _settled_lookalike(state, row, day)
             if blocked:
                 # She already dealt with this. Do not resurrect it, and do
@@ -705,6 +731,12 @@ def apply_ops(state, ops, emails, day, self_email=''):
                 _record(log, op, 'skipped', 'nothing to fill it with',
                         row_id=target['id'])
                 continue
+            if field == 'child' and not _child_proved(
+                    value, op.get('quote'), target.get('title'),
+                    target.get('description'), children):
+                _record(log, op, 'skipped', 'kid not proved',
+                        row_id=target['id'])
+                continue
             target[field] = _day(value) if field == 'date' else value
             target['last_seen'] = day
             target['notes'].append(f'{day}: repaired {field} from its own email')
@@ -718,6 +750,12 @@ def apply_ops(state, ops, emails, day, self_email=''):
             continue
         if not value:
             _record(log, op, 'skipped', 'no new value', row_id=target['id'])
+            continue
+        if field == 'child' and not _child_proved(
+                value, op.get('quote'), target.get('title'),
+                target.get('description'), children):
+            _record(log, op, 'skipped', 'kid not proved',
+                    row_id=target['id'])
             continue
         was = target.get(field) or ''
         superseded = field in set(target.get('corrected_fields') or [])
@@ -1404,7 +1442,8 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
                     client=client, model=model, user_id=user_id,
                     parent_first=_first_name(db, user_id))
                 state, log = apply_ops(state, ops, fresh, day,
-                                       self_email=_norm_email(user_email))
+                                       self_email=_norm_email(user_email),
+                                       children=children)
                 report['mode'] = 'ops'
                 # One repair attempt per row, ever: its evidence never
                 # changes, so a second ask buys the same answer.

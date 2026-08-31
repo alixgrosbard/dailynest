@@ -1,0 +1,176 @@
+"""Unsure kid tags stay blank — never Family, never a guessed sibling.
+
+Founder: name a kid only when the email/title names them, or a stated
+grade/age fits exactly one registered kid. Otherwise Unknown. Family
+only for an explicit whole-household claim. A school or camp already
+in the title is enough "who".
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+from unittest.mock import MagicMock
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import attribution_rules as ar
+import oneshot_digest
+from database import Database
+from digest_sender import DigestSender
+
+KIDS = [
+    {'name': 'Jack', 'school': 'Ethical Culture Fieldston School', 'grade': 1},
+    {'name': 'Lucie', 'school': 'Ethical Culture Fieldston School', 'grade': -1},
+]
+
+
+def test_picture_day_family_becomes_unknown():
+    parsed = {'events': [{
+        'title': 'ECFS Picture Day', 'date': '2026-09-18', 'child': 'Family',
+    }]}
+    assert ar.blank_unsure_family(parsed, KIDS) == 1
+    assert parsed['events'][0]['child'] == 'Unknown'
+
+
+def test_family_picnic_stays_family():
+    parsed = {'events': [{
+        'title': 'ECFS Family picnic', 'date': '2026-09-08', 'child': 'Family',
+    }]}
+    assert ar.blank_unsure_family(parsed, KIDS) == 0
+    assert parsed['events'][0]['child'] == 'Family'
+
+
+def test_both_kids_named_stays_family():
+    parsed = {'events': [{
+        'title': 'Jack and Lucie skating', 'child': 'Family',
+    }]}
+    assert ar.blank_unsure_family(parsed, KIDS) == 0
+    assert parsed['events'][0]['child'] == 'Family'
+
+
+def test_unique_grade_family_becomes_lucie_not_blank():
+    parsed = {'events': [{
+        'title': 'ECFS: Pre-K Orientation', 'date': '2026-09-09',
+        'child': 'Family',
+    }]}
+    out = oneshot_digest.apply_unsure_family_blank(parsed, KIDS)
+    assert out['events'][0]['child'] == 'Lucie'
+
+
+def test_guessed_sibling_on_schoolwide_row_is_blanked():
+    parsed = {'events': [{
+        'title': 'ECFS Picture Day', 'date': '2026-09-18', 'child': 'Jack',
+    }]}
+    out = oneshot_digest.apply_unsure_family_blank(parsed, KIDS)
+    kid = (out['events'][0].get('child') or '').strip()
+    assert kid.lower() in ('', 'unknown')
+
+
+def test_named_kid_in_title_stays():
+    parsed = {'events': [{
+        'title': "Jack's baseball game", 'date': '2026-09-02', 'child': 'Jack',
+    }]}
+    out = oneshot_digest.apply_unsure_family_blank(parsed, KIDS)
+    assert out['events'][0]['child'] == 'Jack'
+
+
+def test_writer_prompt_says_unknown_not_family():
+    text = oneshot_digest.build_oneshot_prompt(
+        {'email': 'alixgrosbard@gmail.com'},
+        KIDS,
+        [{'gmail_id': 'g1', 'sender': 'school@ecfs.org',
+          'subject': 'Welcome', 'date': 'Mon, 24 Aug 2026 12:00:00 -0400',
+          'body': 'Picnic is September 8.'}],
+        '2026-08-25')
+    assert 'Unknown — never' in text or 'never Family' in text
+    assert 'school, camp, or organization' in text
+    assert 'blank beats the wrong name' in text
+
+
+def test_explicit_family_helper():
+    assert ar.is_explicit_family_audience('Family picnic', '', KIDS)
+    assert ar.is_explicit_family_audience('both kids skate night', '', KIDS)
+    assert not ar.is_explicit_family_audience('ECFS Picture Day', '', KIDS)
+    assert not ar.is_explicit_family_audience('Dear Families', '', KIDS)
+
+
+def test_attribution_ok_for_child_needs_proof():
+    assert ar.attribution_ok_for_child('', 'anything', 'Picture Day', '', KIDS)
+    assert ar.attribution_ok_for_child(
+        'Jack', 'Jack has practice Thursday', 'Soccer', '', KIDS)
+    assert not ar.attribution_ok_for_child(
+        'Jack', 'Picture day is Friday', 'ECFS Picture Day', '', KIDS)
+    assert ar.attribution_ok_for_child(
+        'Lucie', 'Dear Pre-K families', 'Orientation', '', KIDS)
+    assert ar.attribution_ok_for_child(
+        'Family', 'Join us for family night', 'Family night', '', KIDS)
+    assert not ar.attribution_ok_for_child(
+        'Family', 'Picture day is Friday', 'ECFS Picture Day', '', KIDS)
+
+
+def _oneshot_sender():
+    d = tempfile.mkdtemp()
+    db = Database(db_path=d + '/blank_unsure.db')
+    uid = db.create_user('blankkid@example.com', 'g-blank', 'U User')
+    db.add_child(uid, 'Jack', school='Ethical Culture Fieldston School',
+                 grade=1)
+    db.add_child(uid, 'Lucie', school='Ethical Culture Fieldston School',
+                 grade=-1)
+    s = DigestSender(gmail_client=MagicMock(), base_url='http://localhost:5000',
+                     database=db, user_id=uid)
+    s._oneshot_path = True
+    return s, d
+
+
+def test_oneshot_pill_school_family_is_blank():
+    s, d = _oneshot_sender()
+    try:
+        pill, _title = s._v2_resolve_pill(
+            {'child': 'Family'}, 'ECFS Picture Day')
+        assert pill is None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_pill_explicit_family_stays():
+    s, d = _oneshot_sender()
+    try:
+        pill, _title = s._v2_resolve_pill(
+            {'child': 'Family'}, 'Family picnic')
+        assert pill == 'Family'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_pill_unknown_is_blank():
+    s, d = _oneshot_sender()
+    try:
+        pill, _title = s._v2_resolve_pill(
+            {'child': 'Unknown'}, 'ECFS Picture Day')
+        assert pill is None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_pill_named_lucie_on_prek_stays():
+    s, d = _oneshot_sender()
+    try:
+        pill, _title = s._v2_resolve_pill(
+            {'child': 'Lucie'}, 'ECFS: Pre-K Orientation')
+        assert pill == 'Lucie'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_oneshot_off_family_still_renders_family():
+    s, d = _oneshot_sender()
+    try:
+        s._oneshot_path = False
+        pill, _title = s._v2_resolve_pill(
+            {'child': 'Family'}, 'ECFS Picture Day')
+        assert pill == 'Family'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
