@@ -80,6 +80,22 @@ def test_subjects_are_the_ones_alix_approved():
         'Sarah')['subject'] == 'Upload the schedule once')
 
 
+def test_texting_letter_keeps_alixs_sign_off():
+    built = lifecycle.build_texting_announcement_email('Sarah')
+    assert built['text_body'].rstrip().endswith('-DailyNest team')
+    assert '-DailyNest team' in built['html_body']
+
+
+@pytest.mark.parametrize('builder', [
+    'build_welcome_email', 'build_first_briefing_email',
+    'build_texting_email', 'build_household_email', 'build_checkup_email'])
+def test_every_other_letter_keeps_the_house_sign_off(builder):
+    # The sign-off override exists for one letter. The shared shell that
+    # every onboarding email uses must be unchanged.
+    body = getattr(lifecycle, builder)('Sarah')['text_body']
+    assert body.rstrip().endswith('The DailyNest team')
+
+
 # ---------------------------------------------------------------------------
 # Who gets it
 # ---------------------------------------------------------------------------

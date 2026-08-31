@@ -319,7 +319,7 @@ def _is_catchup_send_hour(timezone_str: str, now: datetime = None) -> bool:
 # ---------------------------------------------------------------------------
 
 def _shell_html(first_name: str, paragraphs: list, cta_label: str,
-                cta_url: str) -> str:
+                cta_url: str, sign_off: str = 'The DailyNest team') -> str:
     safe = html.escape(first_name or 'there')
     body = ''.join(
         f'<p style="font-family:\'Fraunces\',Georgia,serif;font-size:17px;'
@@ -349,7 +349,7 @@ def _shell_html(first_name: str, paragraphs: list, cta_label: str,
           </a>
         </div>
         <p style="font-family:'Fraunces',Georgia,serif;font-size:17px;line-height:1.6;color:#1a1a1f;margin:0 0 18px 0;">
-          The DailyNest team
+          {html.escape(sign_off)}
         </p>
       </td></tr>
     </table>
@@ -359,13 +359,13 @@ def _shell_html(first_name: str, paragraphs: list, cta_label: str,
 
 
 def _shell_text(first_name: str, paragraphs: list, cta_label: str,
-                cta_url: str) -> str:
+                cta_url: str, sign_off: str = 'The DailyNest team') -> str:
     body = '\n\n'.join(paragraphs)
     return (
         f"Hi {first_name or 'there'},\n\n"
         f"{body}\n\n"
         f"{cta_label}: {cta_url}\n\n"
-        "The DailyNest team\n"
+        f"{sign_off}\n"
     )
 
 
@@ -1634,21 +1634,22 @@ def build_texting_announcement_email(first_name: str) -> dict:
     ]
     return {
         'subject': 'Text us the class WhatsApp thread',
-        'html_body': _shell_html(first_name, paras,
-                                 'Set up texting', DASHBOARD_URL),
-        'text_body': _shell_text(first_name, paras,
-                                 'Set up texting', DASHBOARD_URL),
+        'html_body': _shell_html(first_name, paras, 'Set up texting',
+                                 DASHBOARD_URL, sign_off='-DailyNest team'),
+        'text_body': _shell_text(first_name, paras, 'Set up texting',
+                                 DASHBOARD_URL, sign_off='-DailyNest team'),
     }
 
 
 def build_upload_schedule_announcement_email(first_name: str) -> dict:
     paras = [
-        "If you have a schedule sitting in a PDF or in a portal, you don't "
-        "have to type it into your calendar manually.",
-        "Upload it once, as a PDF or a photo, and we pull every date out of "
-        "it. Those days then show up in your briefing as they get close, "
+        "This year's school calendar, weekend soccer schedule, dance recital "
+        "dates.",
+        "If you have a schedule sitting in a PDF or behind a portal, you "
+        "don't have to type it into your calendar manually.",
+        "Upload it once, as a PDF or a screenshot, and we pull out every "
+        "date. Those days then show up in your briefing as they get close, "
         "with everything else that week.",
-        "It's on your dashboard, just under your kids.",
     ]
     return {
         'subject': 'Upload the schedule once',
