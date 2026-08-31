@@ -7273,22 +7273,34 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
     parsed = parsed or {}
     emails = [em for em in (emails or []) if isinstance(em, dict)]
     by_subject = {}
+    subject_counts = {}
     for em in emails:
         subj = (em.get('subject') or '').strip().lower()
-        if subj and subj not in by_subject:
+        if not subj:
+            continue
+        subject_counts[subj] = subject_counts.get(subj, 0) + 1
+        if subj not in by_subject:
             by_subject[subj] = em
 
     def _gid(em):
         return (em.get('gmail_id') or em.get('id') or '').strip()
 
-    def _stamp(item, em):
+    def _stamp(item, em, authoritative=False):
+        """`authoritative` (proof mode only): this email was PROVEN to be
+        the row's source, so it corrects a stale real-looking id too —
+        yesterday's mis-stamp rides in from the store via persist +
+        conserve, and fill-only stamping preserved that corruption
+        forever while logging the row as resolved (Codex review,
+        2026-08-31). Legacy path never passes it."""
         if not isinstance(item, dict) or not em:
             return
         sender = (em.get('sender') or '').strip()
-        if sender and not (item.get('source_sender') or '').strip():
+        if sender and (authoritative
+                       or not (item.get('source_sender') or '').strip()):
             item['source_sender'] = sender
         gid = _gid(em)
-        if gid and _placeholder_gmail_id(item.get('gmail_id')):
+        if gid and (authoritative
+                    or _placeholder_gmail_id(item.get('gmail_id'))):
             item['gmail_id'] = gid
         subj = (em.get('subject') or '').strip()
         if subj and not (item.get('source_subject') or '').strip():
@@ -7304,11 +7316,18 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
             return num
         return None
 
-    def _unique_substring(subj):
+    def _unique_substring(subj, strict=False):
+        """`strict` (proof mode): by_subject deduplicates identical
+        subjects, so two emails titled "Weekly Update from Room 5" look
+        like ONE hit and the first silently wins (Codex review,
+        2026-08-31). Under proof a duplicated subject is ambiguous —
+        resolve nothing rather than guess between twins."""
         if not subj or len(subj) < 16:
             return None
         hits = []
         for k, v in by_subject.items():
+            if strict and subject_counts.get(k, 0) > 1:
+                continue
             # A short email subject ("Isabelle", "Reminder") sitting
             # inside a longer item subject is not a match — it is how
             # every button used to collapse onto the newest kid-name
@@ -7344,12 +7363,13 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
 
     def _proven(item):
         """Index HINT plus subject PROOF, else a UNIQUE exact subject,
-        else a UNIQUE long-substring subject. Never an index alone."""
+        else a UNIQUE long-substring subject. Never an index alone, and
+        never a subject two emails share."""
         em = _source_email_for(item, emails)
         if em:
             return em
         subj = (item.get('source_subject') or '').strip().lower()
-        return _unique_substring(subj)
+        return _unique_substring(subj, strict=True)
 
     proof = bool(require_subject_proof) or source_link_proof_enabled()
     rows = [item for item in ((parsed.get('events') or [])
@@ -7360,7 +7380,7 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         if proof:
             em = _proven(item)
             if em:
-                _stamp(item, em)
+                _stamp(item, em, authoritative=True)
             elif _placeholder_gmail_id(item.get('gmail_id')):
                 # Nothing proves this row's source. An empty id sends the
                 # renderer to a Gmail subject search, which is a worse

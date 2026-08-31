@@ -123,15 +123,72 @@ def test_on_resolves_by_subject_when_the_number_is_wrong():
     assert parsed['events'][0]['gmail_id'] == 'ccc333'
 
 
-def test_on_never_overwrites_a_real_id_a_slice_already_proved():
+def test_on_keeps_a_real_id_it_cannot_disprove():
+    """A stored id the window can neither confirm nor contradict stays:
+    the store's word beats no evidence. Only positive proof of a
+    DIFFERENT message may correct it (test below)."""
     parsed = {'events': [_row(title='Bell schedule',
-                              source_subject='PUSD: regular bell schedule '
-                                             'begins',
-                              gmail_id='bbb222', source_email_num=1)],
+                              source_subject='a subject not in this window',
+                              gmail_id='bbb222', source_email_num=None)],
               'action_items': []}
     with _on():
         od.attach_source_from_emails(parsed, EMAILS)
     assert parsed['events'][0]['gmail_id'] == 'bbb222'
+
+
+def test_proof_corrects_a_stale_stored_wrong_id():
+    """Codex review, 2026-08-31 (P1): yesterday's mis-stamped id rides
+    back in through persist + conserve, and fill-only stamping kept
+    `wrong999` forever while logging the row as resolved. Positive
+    subject proof of the real message now corrects the id AND the
+    sender the org prefix is read from."""
+    parsed = {'events': [_row(title='Bell schedule',
+                              source_subject='PUSD: regular bell schedule '
+                                             'begins',
+                              gmail_id='wrong999',
+                              source_sender='ase@wildwood.org')],
+              'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, EMAILS)
+    assert parsed['events'][0]['gmail_id'] == 'bbb222'
+    assert parsed['events'][0]['source_sender'] == 'office@pusd.org'
+
+
+def test_duplicate_subjects_are_ambiguous_not_first_wins():
+    """Codex review, 2026-08-31 (P1): by_subject deduplicates identical
+    subjects, so two "Weekly Update from Room 5" emails looked like ONE
+    unique hit and the first silently won. Under proof, twins resolve
+    nothing — the button degrades to a subject search."""
+    twins = [
+        {'gmail_id': 'week1', 'sender': 'room5@ps.org',
+         'subject': 'Weekly Update from Room 5'},
+        {'gmail_id': 'week2', 'sender': 'room5@ps.org',
+         'subject': 'Weekly Update from Room 5'},
+    ]
+    parsed = {'events': [_row(title='Bake sale Friday',
+                              source_subject='Weekly Update from Room 5')],
+              'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, twins)
+    assert parsed['events'][0]['gmail_id'] == ''
+
+
+def test_duplicate_subjects_with_an_agreeing_number_still_resolve():
+    """The one honest tie-break twins allow: the model's number names one
+    of them and the subject confirms it."""
+    twins = [
+        {'gmail_id': 'week1', 'sender': 'room5@ps.org',
+         'subject': 'Weekly Update from Room 5'},
+        {'gmail_id': 'week2', 'sender': 'room5@ps.org',
+         'subject': 'Weekly Update from Room 5'},
+    ]
+    parsed = {'events': [_row(title='Bake sale Friday',
+                              source_subject='Weekly Update from Room 5',
+                              source_email_num=2)],
+              'action_items': []}
+    with _on():
+        od.attach_source_from_emails(parsed, twins)
+    assert parsed['events'][0]['gmail_id'] == 'week2'
 
 
 # ------------------------------------------------- slice-local numbers

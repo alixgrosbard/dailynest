@@ -118,6 +118,16 @@ registered on `/admin/flags`).
    is still the list in hand. A merged window can no longer reuse it.
 4. `attach_source_from_store` requires an exact title match, or a fuzzy title
    with **two agreeing dates**, before it may move a source.
+5. Positive proof is authoritative (Codex review, same day): when the subject
+   proves a different message than the real-looking id a row carried in from
+   the store, the id and the sender are corrected — fill-only stamping was
+   preserving yesterday's corruption forever while logging the row as
+   resolved. A row the window can neither confirm nor contradict keeps its
+   stored id.
+6. Two emails sharing one subject are ambiguous, not first-wins (Codex
+   review, same day): `by_subject` deduplicates identical subjects, so twins
+   looked like one unique hit. Under proof, twins resolve nothing unless the
+   model's number names one of them and the subject confirms it.
 
 Every run logs what it did:
 
@@ -173,7 +183,7 @@ buttons, delete the flag and the index-only branch together.
 
 ## 7. Tests
 
-`tests/test_source_link_proof.py` — 16 tests. Reproduces the memory-row
+`tests/test_source_link_proof.py` — 19 tests. Reproduces the memory-row
 theft and the slice-local remap with the flag off, pins that ON refuses an
 unproven index, keeps a provable one, follows the subject when the number is
 wrong, never overwrites an id a slice already proved, that unset means ON

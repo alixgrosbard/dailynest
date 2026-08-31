@@ -44948,7 +44948,7 @@ _KNOWN_FLAGS = (
     #     Audit: /admin/source-links. SUNSET: permanent kill switch —
     #     delete the OFF branch once two clean weeks pass with nobody
     #     wanting the old behaviour back.
-    ('SOURCE_LINK_PROOF', 'bool', None),
+    ('SOURCE_LINK_PROOF', 'killsw', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in
