@@ -2893,9 +2893,20 @@ def _titles_match(a, b, threshold=0.6):
 
 
 def _is_store_floor(row):
-    """Copied from the family's saved 1.0 list. The check may not hide it."""
-    return bool(isinstance(row, dict) and (
-        row.get('_from_store') or row.get('_conserved')))
+    """Copied from the family's saved 1.0 list. The check may not hide it.
+
+    A human-verified (curated) row is the same floor: a person picked,
+    wrote, and checked it. Checker / judge / stale-today may not drop it.
+    """
+    if not isinstance(row, dict):
+        return False
+    if row.get('_from_store') or row.get('_conserved'):
+        return True
+    try:
+        from curated_events import is_curated_row
+        return is_curated_row(row)
+    except Exception:
+        return False
 
 
 def _visible_floor_has_store(items, kind, stored, flags=None,
@@ -4255,6 +4266,12 @@ def junk_needle_findings(parsed, children=None, needles=None, as_of=None):
         for idx, row in enumerate((parsed or {}).get(key) or []):
             if not isinstance(row, dict):
                 continue
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    continue
+            except Exception:
+                pass
             # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
             # narrows that to "untouchable by a GUESS": a needle matching
             # this row's own words is not a guess, and without this the
@@ -4645,6 +4662,12 @@ def adult_only_findings(parsed, children=None):
         for idx, row in enumerate((parsed or {}).get(key) or []):
             if not isinstance(row, dict):
                 continue
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    continue
+            except Exception:
+                pass
             # A stored row is normally untouchable. JUNK_FLOOR_BEATS_STORE
             # narrows that to "untouchable by a GUESS": a needle matching
             # this row's own words is not a guess, and without this the
@@ -6091,6 +6114,14 @@ def apply_check_actions(parsed, flags):
             row['_check_uncertain'] = flag.get('reason') or 'uncertain'
             flag['_resolved'] = True
         elif action == 'relabel':
+            # A person already named the kid. Do not blank a curated pill.
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    print('[check-rubric] relabel skipped — curated')
+                    continue
+            except Exception:
+                pass
             # Blank, never guess a replacement. A wrong pill becomes no
             # pill; the row itself always survives.
             row['child'] = ''
@@ -6121,6 +6152,13 @@ def apply_check_actions(parsed, flags):
             # The flagged row is the TWIN; `keep` names the survivor. The
             # twin routes to the Hidden footer through the normal hide
             # path, so a fold is recoverable, never a silent drop.
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    print('[check-rubric] fold skipped — curated twin stays')
+                    continue
+            except Exception:
+                pass
             if not _survivor_exists(flag, row):
                 print('[check-rubric] fold skipped — would remove the last '
                       f'copy of {_item_title(row, "event") or "row"!r}')
@@ -6128,6 +6166,14 @@ def apply_check_actions(parsed, flags):
             row['_check_hidden'] = flag.get('reason') or 'duplicate'
             flag['_resolved'] = True
         elif action == 'hide':
+            try:
+                from curated_events import is_curated_row
+                if is_curated_row(row):
+                    print('[check-rubric] hide skipped — curated')
+                    flag['_resolved'] = True
+                    continue
+            except Exception:
+                pass
             if _is_store_floor(row) and not flag.get('store_ok'):
                 print('[check-rubric] hide skipped — store floor')
                 flag['_resolved'] = True
@@ -6611,11 +6657,18 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
     coming = list(parsed.get('coming_up') or [])
     for row in open_events or []:
         title = (row.get('title') or '').strip()
-        if not title or _conserve_is_catalog_noise(
-                title, children=children, as_of=as_of):
+        try:
+            from curated_events import is_curated_row, stamp_curated
+            curated = is_curated_row(row)
+        except Exception:
+            curated = False
+            stamp_curated = None
+        if not title or (
+                not curated and _conserve_is_catalog_noise(
+                    title, children=children, as_of=as_of)):
             continue
         # Half (a), event side. Same reason as the action gate above.
-        _jf = junk_floor_blocks_conserve(
+        _jf = None if curated else junk_floor_blocks_conserve(
             '%s %s' % (title, row.get('source_subject') or ''))
         if _jf:
             print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
@@ -6624,13 +6677,13 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
         kid = (row.get('child_name') or row.get('child') or '').strip().lower()
         generic = (not kid or kid in (
             'family', 'unknown', 'both', 'all', '', 'none'))
-        if generic:
+        if generic and not curated:
             # Family pill still seeds when the headline names a roster
             # kid as a person (Neha: "Enroll Lyla … Camp Walden"). A
             # token overlap is too loose: "grace period" is not Grace.
             if not _title_names_roster_kid(title, children):
                 continue
-        elif firsts and not any(
+        elif not curated and firsts and not any(
                 n == kid or n in kid.split(',') or n in kid.split()
                 for n in firsts):
             continue
@@ -6658,9 +6711,12 @@ def seed_coming_up_from_store(parsed, open_events, children=None, as_of=None,
             'location': (row.get('location') or '').strip(),
             'description': (row.get('description') or '').strip(),
             'source_subject': (row.get('source_subject') or '').strip(),
+            'source_sender': (row.get('source_sender') or '').strip(),
             'source_email_id': (row.get('source_email_id') or '').strip(),
             '_from_store': True,
         })
+        if curated and stamp_curated:
+            stamp_curated(coming[-1])
         existing.append(title)
         existing_kids.append(kid)
     parsed['coming_up'] = coming
@@ -6809,6 +6865,13 @@ def apply_congregation_adult(parsed):
     events = []
     for e in (parsed.get('events') or []):
         title = _item_title(e, 'event')
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(e):
+                events.append(e)
+                continue
+        except Exception:
+            pass
         if _is_congregation_adult(title):
             dropped.append(title)
             continue
@@ -6816,6 +6879,13 @@ def apply_congregation_adult(parsed):
     actions = []
     for a in (parsed.get('action_items') or []):
         title = _item_title(a, 'action')
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(a):
+                actions.append(a)
+                continue
+        except Exception:
+            pass
         if _is_congregation_adult(title):
             if _CONGREGATION_TICKET_RE.search(title):
                 a = dict(a)
@@ -6847,6 +6917,13 @@ def apply_other_family_ceremonies(parsed, children):
     kept_events = []
     for e in parsed.get('events') or []:
         title = _item_title(e, 'event')
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(e):
+                kept_events.append(e)
+                continue
+        except Exception:
+            pass
         if (_OTHER_FAMILY_CEREMONY_RE.search(title)
                 and not _roster_names_in_text(title, children)):
             dropped.append(title)
@@ -6855,6 +6932,13 @@ def apply_other_family_ceremonies(parsed, children):
     kept_actions = []
     for a in parsed.get('action_items') or []:
         title = _item_title(a, 'action')
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(a):
+                kept_actions.append(a)
+                continue
+        except Exception:
+            pass
         if (_OTHER_FAMILY_CEREMONY_RE.search(title)
                 and not _roster_names_in_text(title, children)):
             dropped.append(title)
@@ -7087,6 +7171,12 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
         # shift re-entered the letter every morning.
         _jf = junk_floor_blocks_conserve(
             '%s %s' % (task, row.get('source_subject') or ''))
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(row):
+                _jf = None
+        except Exception:
+            pass
         if _jf:
             print(f'[oneshot-conserve] skipped re-add (junk floor: {_jf}) '
                   f'{str(task)[:80]!r}')
@@ -7132,8 +7222,13 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                  or (school_events_never_hidden_enabled()
                      and _is_first_last_day_at_named_school(
                          title, children))))
+        try:
+            from curated_events import is_curated_row
+            curated = is_curated_row(row)
+        except Exception:
+            curated = False
         horizon = (REMEMBER_EVENT_HORIZON_DAYS
-                   if (enrolled or phase_in or first_last_day)
+                   if (enrolled or phase_in or first_last_day or curated)
                    else event_horizon_days)
         if int(horizon or 0) <= 0:
             continue
@@ -7156,9 +7251,9 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                 events, 'event', title, flags,
                 stored_child=kid, children=children):
             continue
-        if _is_congregation_adult(title):
+        if _is_congregation_adult(title) and not curated:
             continue
-        events.append({
+        _ev = {
             'title': _shorten_oneshot_line(title),
             'date': date,
             'time': _parse_clock_to_hhmm(row.get('time')) or (
@@ -7174,7 +7269,16 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
                          or '').strip(),
             '_conserved': True,
             '_store_title': title,
-        })
+        }
+        if curated:
+            try:
+                from curated_events import stamp_curated
+                stamp_curated(_ev)
+                if not kid:
+                    _ev['child'] = ''
+            except Exception:
+                pass
+        events.append(_ev)
         existing_event_titles.append(title)
         existing_event_children.append(kid)
         conserved.append({'kind': 'event', 'title': title})
@@ -8015,6 +8119,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                     parsed['_check_flags'] = hide_flags
                 except Exception as _sg_e:
                     print(f'[school-guard] skipped (non-fatal): {_sg_e}')
+            try:
+                from curated_events import curated_guard_flags
+                hide_flags = curated_guard_flags(
+                    hide_flags, parsed, as_of=today_iso)
+                parsed['_check_flags'] = hide_flags
+            except Exception as _cg_e:
+                print(f'[curated-guard] skipped (non-fatal): {_cg_e}')
             if persist:
                 parsed = apply_unsure_family_blank(parsed, children)
                 parsed = persist_parsed(
@@ -8375,6 +8486,12 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 hide_flags, parsed, children, as_of=today_iso)
         except Exception as _sg_e:
             print(f'[school-guard] skipped (non-fatal): {_sg_e}')
+        try:
+            from curated_events import curated_guard_flags
+            hide_flags = curated_guard_flags(
+                hide_flags, parsed, as_of=today_iso)
+        except Exception as _cg_e:
+            print(f'[curated-guard] skipped (non-fatal): {_cg_e}')
         parsed['_check_flags'] = hide_flags
         # Rubric actions that are NOT hides (relabel a wrong pill, drop an
         # unsupported date) apply to the rows themselves before persist or
@@ -8416,6 +8533,13 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
                 _detected = school_guard_flags(
                     _detected, parsed, children, as_of=today_iso,
                     label='school-guard-detect')
+                try:
+                    from curated_events import curated_guard_flags
+                    _detected = curated_guard_flags(
+                        _detected, parsed, as_of=today_iso,
+                        label='curated-guard-detect')
+                except Exception as _cg_e:
+                    print(f'[curated-guard-detect] skipped (non-fatal): {_cg_e}')
                 _dcounts = {}
                 for _f in _detected:
                     _dcounts[_f['cls']] = _dcounts.get(_f['cls'], 0) + 1

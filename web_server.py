@@ -42593,9 +42593,13 @@ def admin_add_event():
 
     Guardrails: child= must resolve to a registered kid's first name (comma
     list allowed) or Family/Unknown — same roster rule as edit-item's
-    reassignment. Goes through db.add_pending_event, so canonicalization +
-    the fuzzy same-day dedup apply (inserting an existing event is a no-op).
-    Audited into digest_quality_events kind='admin_edit'. Dry by default.
+    reassignment. Empty child is BLANK, never Family (north star §7:
+    a day off school belongs to no single child). Goes through
+    db.add_pending_event, so canonicalization + the fuzzy same-day dedup
+    apply (inserting an existing event is a no-op). Stamps
+    kid_write_source='user' so a human-verified row cannot be restamped
+    or dropped. Audited into digest_quality_events kind='admin_edit'.
+    Dry by default.
 
     Usage:
       /admin/add-event?key=...&user=<email>&title=...&date=YYYY-MM-DD
@@ -42645,7 +42649,7 @@ def admin_add_event():
                                  f'for {user_email} (or Family/Unknown)'}, 400
         child = ','.join(resolved)
     payload = {'user': user_email, 'title': title, 'date': date,
-               'child': child or 'Family', 'description': description}
+               'child': child, 'description': description}
     if not execute:
         return {'dry_run': True, 'would_add': payload,
                 'note': 'add &execute=1 to insert'}
@@ -42653,9 +42657,20 @@ def admin_add_event():
     new_id = db.add_pending_event(
         event_id=str(_uuid_ae.uuid4()), title=title, start_time=date,
         description=description or None, all_day=(' ' not in date),
-        child_name=child or 'Family', user_id=uid,
+        child_name=child or '', user_id=uid,
         source_subject=source_subject or 'admin manual add',
         source_sender='admin manual add', memory_type='durable')
+    if new_id:
+        # A person wrote this row. Stamp so door-kid restamp cannot undo
+        # a blank pill, and so the curated floor can find it.
+        try:
+            with db._connection() as conn:
+                conn.execute(
+                    "UPDATE pending_events SET kid_write_source = 'user' "
+                    "WHERE event_id = ? AND user_id = ?",
+                    (new_id, uid))
+        except Exception as _e:
+            print(f"[admin-add] kid_write_source stamp failed (non-fatal): {_e}")
     try:
         import json as _json_ae
         db.log_quality_event(

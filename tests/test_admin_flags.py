@@ -145,6 +145,40 @@ def test_add_event_rejects_bad_date(client, temp_db, monkeypatch):
     assert r.status_code == 400
 
 
+def test_add_event_empty_child_is_blank_not_family(client, temp_db, monkeypatch):
+    """North star §7 / §11: empty child on a closure row is blank, never Family."""
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=Labor%20Day%20closure'
+                   '&date=2026-09-07&execute=1')
+    d = r.get_json()
+    assert d['dry_run'] is False and d['inserted_id']
+    assert d['added']['child'] == ''
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT child_name, kid_write_source, source_sender "
+            "FROM pending_events WHERE user_id=?", (uid,)).fetchone()
+    assert row[0] in ('', None)
+    assert row[1] == 'user'
+    assert row[2] == 'admin manual add'
+
+
+def test_add_event_explicit_family_still_family(client, temp_db, monkeypatch):
+    monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
+    uid = _seed_add(temp_db)
+    r = client.get('/admin/add-event?key=test-admin-key-only'
+                   '&user=add@example.com&title=All-school%20picnic'
+                   '&date=2026-09-10&child=family&execute=1')
+    d = r.get_json()
+    assert d['added']['child'] == 'Family'
+    with temp_db._connection() as conn:
+        row = conn.execute(
+            "SELECT child_name FROM pending_events WHERE user_id=?",
+            (uid,)).fetchone()
+    assert row[0] == 'Family'
+
+
 def test_add_event_dedups_against_existing(client, temp_db, monkeypatch):
     monkeypatch.setenv('ADMIN_KEY', 'test-admin-key-only')
     uid = _seed_add(temp_db)
