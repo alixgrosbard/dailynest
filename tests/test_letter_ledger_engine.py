@@ -1501,3 +1501,24 @@ def test_children_read_failure_does_not_look_like_an_empty_roster():
             raise RuntimeError('db down')
 
     assert e._children(Boom(), 'u1') is None
+
+
+def test_children_none_from_db_is_not_an_empty_roster():
+    class Quiet:
+        def get_user_children(self, user_id):
+            return None
+
+    assert e._children(Quiet(), 'u1') is None
+
+
+def test_seed_skips_when_the_roster_is_empty():
+    """[] used to look like 'we checked' and wiped every open name."""
+    state = e.blank_state('alixgrosbard@gmail.com')
+    parsed = {'events': [{'title': "Jack's baseball game", 'child': 'Jack',
+                          'date': '2026-09-02', 'gmail_id': 'g1'}],
+              'action_items': []}
+    state, ids = e.seed_from_parsed(
+        state, parsed, [mail('Jack has a game Thursday.', gmail_id='g1')],
+        DAY, children=[])
+    assert ids
+    assert state['rows']['r1']['child'] == 'Jack'

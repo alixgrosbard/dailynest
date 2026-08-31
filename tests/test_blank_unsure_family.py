@@ -248,3 +248,98 @@ def test_oneshot_off_family_still_renders_family():
         assert pill == 'Family'
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_child_match_tokens_accepts_comma_nicks_and_skips_junk():
+    """Parent-typed nicknames arrive as a list or a comma string."""
+    assert ar._child_match_tokens(
+        {'name': 'Jack Grosbard', 'nicknames': 'Jackie, J, JJ'}) == [
+            'Jack', 'Jackie', 'JJ']
+    assert ar._child_match_tokens(
+        {'name': 'Jack', 'nicknames': ['Jack', 'Jackie']}) == ['Jack', 'Jackie']
+    assert ar._child_match_tokens('not a child') == []
+    assert ar._child_match_tokens(None) == []
+
+
+def test_family_proof_in_evidence_or_quote_stays():
+    for key in ('evidence', 'quote'):
+        parsed = {'events': [{
+            'title': 'ECFS picnic',
+            'child': 'Family',
+            key: 'Join us for family night Friday',
+        }]}
+        assert ar.blank_unsure_family(parsed, KIDS) == 0, key
+        assert parsed['events'][0]['child'] == 'Family'
+
+
+def test_last_stop_does_not_rerun_clue(monkeypatch):
+    """580b9aae: unique grade already ran. Clue fill belongs earlier."""
+    import clue_attribution
+
+    def boom(*_a, **_k):
+        raise AssertionError('clue fill ran at last stop')
+
+    monkeypatch.setattr(clue_attribution, 'apply_to_item', boom)
+    parsed = {'events': [{
+        'title': 'ECFS Picture Day', 'date': '2026-09-18', 'child': 'Family',
+    }]}
+    out = oneshot_digest.apply_unsure_family_blank(parsed, KIDS)
+    assert out['events'][0]['child'] == 'Unknown'
+
+
+def _one_brain_sender():
+    s = DigestSender(gmail_client=MagicMock(), base_url='http://localhost:5000',
+                     database=None, user_id=None)
+    s._use_v2_layout = True
+    s._oneshot_read_only = True
+    s._cached_user_email = 'alixgrosbard@gmail.com'
+    return s
+
+
+def test_one_brain_row_hides_catchall_family_pill():
+    """Picture Day + 'Families are reminded' is not a household event."""
+    html = _one_brain_sender()._v2_one_brain_row({
+        'title': 'ECFS Picture Day',
+        'date': '2026-09-18',
+        'child': 'Family',
+        'description': 'Families are reminded to wear navy.',
+    }, 'event')
+    assert 'dn-kid' not in html
+    assert '>Family<' not in html
+
+
+def test_one_brain_row_keeps_family_night_from_subject():
+    """Proof can live only on the email subject — title is just the school."""
+    html = _one_brain_sender()._v2_one_brain_row({
+        'title': 'ECFS picnic',
+        'date': '2026-09-08',
+        'child': 'Family',
+        'source_subject': 'Join us for family night Friday',
+    }, 'event')
+    assert 'dn-kid' in html
+    assert '>Family<' in html
+
+
+def test_one_brain_row_keeps_family_night_from_quote():
+    html = _one_brain_sender()._v2_one_brain_row({
+        'title': 'ECFS picnic',
+        'date': '2026-09-08',
+        'child': 'Family',
+        'quote': 'Join us for family night Friday',
+    }, 'event')
+    assert 'dn-kid' in html
+    assert '>Family<' in html
+
+
+def test_coming_up_unique_grade_fills_and_catchall_blanks():
+    """Last stop walks Coming Up too — events-only relabel used to miss it."""
+    parsed = {
+        'coming_up': [
+            {'title': 'ECFS: Pre-K Orientation', 'child': 'Family'},
+            {'title': 'ECFS Picture Day', 'child': 'Family'},
+        ],
+    }
+    out = oneshot_digest.apply_unsure_family_blank(parsed, KIDS)
+    assert out['coming_up'][0]['child'] == 'Lucie'
+    kid = (out['coming_up'][1].get('child') or '').strip()
+    assert kid.lower() in ('', 'unknown')
