@@ -1592,3 +1592,151 @@ def process_onboarding_lifecycle(db=None, now: datetime = None, sender=None) -> 
     out['catchup'] = process_catchup(db, now=now, sender=sender)
     out['incomplete'] = process_incomplete_signup(db, now=now, sender=sender)
     return out
+
+
+# ---------------------------------------------------------------------------
+# One-off feature announcements to EXISTING customers (2026-08-31)
+#
+# The onboarding sequence teaches texting (Email 3) and nothing teaches the
+# schedule upload at all, so a customer who signed up before that sequence
+# shipped has never been told about either. This is a one-shot letter per
+# feature, deliberately NOT a new recurring drip.
+#
+# Sends through _send_lifecycle, so it inherits the unique-claim (a re-run
+# can never double-send), the signed unsubscribe footer + List-Unsubscribe
+# header, and the Resend idempotency key.
+#
+# NOT gated on CRM_EMAILS_PAUSED: that flag guards the automated nurture
+# sequence. This is a founder-triggered one-off with an explicit execute
+# step, the same posture as the 2026-07 SMS beta announcement.
+#
+# SUNSET: delete the builders, the processor and the admin route once both
+# letters have gone out. A one-shot announcement has no steady state.
+# ---------------------------------------------------------------------------
+ANNOUNCE_CAMPAIGN = 'announce'
+ANNOUNCE_EPISODE = '2026-08'
+UPLOAD_URL = 'https://dailynest.io/upload'
+
+# variant -> (step key, builder). The step key is half the idempotency key,
+# so changing it re-sends to everyone. Don't.
+ANNOUNCE_VARIANTS = ('texting', 'upload_schedule')
+
+
+def build_texting_announcement_email(first_name: str) -> dict:
+    paras = [
+        "Not everything about your kids arrives by email.",
+        "The class WhatsApp thread. A flyer that came home in a backpack. "
+        "A sign-up sheet taped to the school door. Something another parent "
+        "mentions at pickup.",
+        "You can send those to DailyNest by text. Screenshot it, photograph "
+        "it, or just type the note. We pull out the dates and the to-dos, "
+        "and they land in your briefing alongside your school email.",
+        "Most useful for the stuff you would otherwise try to remember.",
+    ]
+    return {
+        'subject': 'Text us the class WhatsApp screenshot',
+        'html_body': _shell_html(first_name, paras,
+                                 'Set up texting', DASHBOARD_URL),
+        'text_body': _shell_text(first_name, paras,
+                                 'Set up texting', DASHBOARD_URL),
+    }
+
+
+def build_upload_schedule_announcement_email(first_name: str) -> dict:
+    paras = [
+        "If you have a schedule sitting in a PDF, you don't have to type it "
+        "into your calendar.",
+        "The school year calendar. The soccer season. Dance recital dates. "
+        "The camp packet nobody reads twice.",
+        "Upload it once, as a PDF or a photo, and we pull every date out of "
+        "it. Those days then show up in your briefing as they get close, "
+        "with everything else that week.",
+        "It's on your dashboard, just under your kids.",
+    ]
+    return {
+        'subject': 'Upload the season schedule once',
+        'html_body': _shell_html(first_name, paras,
+                                 'Upload a schedule', UPLOAD_URL),
+        'text_body': _shell_text(first_name, paras,
+                                 'Upload a schedule', UPLOAD_URL),
+    }
+
+
+ANNOUNCE_BUILDERS = {
+    'texting': build_texting_announcement_email,
+    'upload_schedule': build_upload_schedule_announcement_email,
+}
+
+
+def announcement_recipients(db, variant: str, now: datetime = None,
+                            min_account_age_days: int = 14) -> list:
+    """Active, onboarded customers who should get this one-off letter.
+
+    Every exclusion here is someone the letter would be wrong for:
+      - half-signed-up accounts (the rescue funnel owns those)
+      - anyone who unsubscribed or stopped their digest
+      - a dead Gmail token (the reconnect sequence owns them; a feature
+        letter on top of "your inbox is broken" reads badly)
+      - accounts younger than min_account_age_days, who are still inside
+        the onboarding sequence and would get this on top of it
+      - for the texting letter, anyone who already got onboarding Email 3,
+        which says the same thing
+    Already-sent is NOT filtered here: the unique claim in _send_lifecycle
+    is the authority, so a crashed run resumes without double-sending.
+    """
+    now = now or _now()
+    step = variant
+    out = []
+    for user in db.get_active_users():
+        if not user.get('onboarding_complete'):
+            continue
+        if user.get('email_unsubscribed_at'):
+            continue
+        if user.get('digests_stopped_at'):
+            continue
+        if _disconnected(user):
+            continue
+        created = _parse_dt(user.get('created_at'))
+        if created is not None and (now - created).days < min_account_age_days:
+            continue
+        if not (user.get('email') or '').strip():
+            continue
+        if variant == 'texting' and already_sent(
+                db, user['id'], 'onboarding', 'onboard_3', ONBOARD_EPISODE):
+            continue
+        if already_sent(db, user['id'], ANNOUNCE_CAMPAIGN, step,
+                        ANNOUNCE_EPISODE):
+            continue
+        out.append(user)
+    return out
+
+
+def process_feature_announcement(db=None, variant: str = 'texting',
+                                 execute: bool = False, limit: int = None,
+                                 min_account_age_days: int = 14,
+                                 now: datetime = None, sender=None) -> dict:
+    """One-off feature letter. DRY RUN unless execute=True."""
+    if variant not in ANNOUNCE_BUILDERS:
+        return {'error': f'unknown variant {variant}',
+                'variants': list(ANNOUNCE_VARIANTS)}
+    from database import Database
+    db = db or Database()
+    now = now or _now()
+    users = announcement_recipients(
+        db, variant, now=now, min_account_age_days=min_account_age_days)
+    if limit:
+        users = users[:limit]
+    if not execute:
+        return {'variant': variant, 'dry_run': True, 'eligible': len(users),
+                'would_send': [u.get('email') for u in users]}
+    counts = {}
+    for user in users:
+        built = ANNOUNCE_BUILDERS[variant](_first_name(user))
+        outcome = _send_lifecycle(
+            db, user, ANNOUNCE_CAMPAIGN, variant,
+            episode_id=ANNOUNCE_EPISODE, trigger=f'announce_{variant}',
+            subject=built['subject'], html_body=built['html_body'],
+            text_body=built['text_body'], sender=sender, now=now)
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return {'variant': variant, 'dry_run': False, 'attempted': len(users),
+            'counts': counts}

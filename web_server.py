@@ -20761,6 +20761,70 @@ def admin_preview_trial_ending():
             'charge_label': charge_label, 'results': results}
 
 
+@app.route('/admin/feature-announce')
+def admin_feature_announce():
+    """One-off feature letter to EXISTING customers (2026-08-31).
+
+    Two letters, one per feature, each sent at most once per customer:
+      variant=texting          -> "Text us the class WhatsApp screenshot"
+      variant=upload_schedule  -> "Upload the season schedule once"
+
+    DRY RUN by default. Nothing sends without &execute=1.
+
+      /admin/feature-announce?key=...&variant=texting
+      /admin/feature-announce?key=...&variant=texting&preview=1
+      /admin/feature-announce?key=...&variant=texting&execute=1&limit=2
+      /admin/feature-announce?key=...&variant=texting&execute=1
+
+    limit is the canary: send to the first N and read the result before
+    running the rest. min_days (default 14) keeps the letter off accounts
+    still inside the onboarding sequence.
+
+    SUNSET: delete this route with the builders once both letters are out.
+    """
+    admin_key = request.args.get('key', '')
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    import lifecycle
+    variant = (request.args.get('variant') or 'texting').strip()
+    if variant not in lifecycle.ANNOUNCE_BUILDERS:
+        return {'error': 'unknown variant',
+                'variants': list(lifecycle.ANNOUNCE_VARIANTS)}, 400
+
+    # Read the letter itself without touching the customer list.
+    if request.args.get('preview') == '1':
+        built = lifecycle.ANNOUNCE_BUILDERS[variant](
+            (request.args.get('name') or 'Sarah').strip())
+        to = (request.args.get('email') or '').strip()
+        if request.args.get('send') == '1' and to:
+            from email_service import send_email
+            send_email(to=to, subject=f"[PREVIEW] {built['subject']}",
+                       html_body=built['html_body'],
+                       text_body=built['text_body'])
+            return {'variant': variant, 'preview_sent_to': to,
+                    'subject': built['subject']}
+        return Response(built['html_body'], mimetype='text/html')
+
+    try:
+        min_days = int(request.args.get('min_days') or 14)
+    except (TypeError, ValueError):
+        min_days = 14
+    try:
+        limit = int(request.args.get('limit') or 0) or None
+    except (TypeError, ValueError):
+        limit = None
+
+    result = lifecycle.process_feature_announcement(
+        variant=variant,
+        execute=(request.args.get('execute') == '1'),
+        limit=limit,
+        min_account_age_days=min_days,
+    )
+    return result
+
+
 @app.route('/admin/preview-founder-checkin')
 def admin_preview_founder_checkin():
     """Render Alix's check-in note. Optional send.
