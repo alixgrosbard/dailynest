@@ -40,7 +40,17 @@ import stored_clock
 # normal week is never truncated.
 MAX_EMAILS = 120
 MAX_BODY_CHARS = 2500
+# 1.0 already keeps attached PDF/DOCX/XLSX whole up to 30k (no middle
+# cut). 2.0 was taking the first 2500 chars — the login prose — so a
+# Year at a Glance calendar PDF never reached the writer (Danielle /
+# Packer, 2026-08-30). Same cap, same markers.
+ATTACHMENT_BODY_CHARS = 30000
 MAX_OUTPUT_TOKENS = 8000
+_PDF_MARKER = '--- PDF ATTACHMENT TEXT ---'
+_DOCX_MARKER = '--- DOCX ATTACHMENT ---'
+_XLSX_MARKER = '--- XLSX ATTACHMENT ---'
+_ICS_MARKER = '--- CALENDAR ATTACHMENT (.ics) ---'
+_ATTACHMENT_MARKERS = (_PDF_MARKER, _DOCX_MARKER, _XLSX_MARKER, _ICS_MARKER)
 
 VALID_URGENCIES = ('low', 'medium', 'high')
 
@@ -755,9 +765,46 @@ def _strip_quoted_tail(body: str) -> str:
         return body
 
 
+def _has_attachment_text(body: str) -> bool:
+    """gmail_client already extracted this PDF/DOCX/XLSX/ICS. Import the
+    1.0 predicate by name when it exists so the markers cannot drift."""
+    try:
+        from claude_parser import _has_attachment_text as _parser_has
+        if _parser_has(body):
+            return True
+    except Exception:
+        pass
+    blob = body or ''
+    return any(m in blob for m in _ATTACHMENT_MARKERS)
+
+
+def _trim_keeping_attachment(text, prose_cap, attach_cap=ATTACHMENT_BODY_CHARS):
+    """Keep the extracted attachment block. Cut the email prose, not the
+    calendar dates that live after the marker."""
+    idx = -1
+    for m in _ATTACHMENT_MARKERS:
+        p = (text or '').find(m)
+        if p != -1 and (idx < 0 or p < idx):
+            idx = p
+    if idx < 0:
+        if len(text) > prose_cap:
+            return text[:prose_cap] + ' [truncated]'
+        return text
+    head = text[:idx].strip()
+    tail = text[idx:].strip()
+    if len(head) > prose_cap:
+        head = head[:prose_cap] + ' [truncated]'
+    if len(tail) > attach_cap:
+        tail = tail[:attach_cap] + ' [truncated]'
+    return (head + '\n\n' + tail).strip()
+
+
 def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
     """Trim one email body for the one-shot prompt: strip the quoted-reply
-    tail, drop base64/tracking-URL noise, collapse whitespace, cap length."""
+    tail, drop base64/tracking-URL noise, collapse whitespace, cap length.
+
+    An attached school calendar PDF is already read (gmail_client). Do
+    not throw those dates away to keep the first 2500 characters."""
     text = _strip_quoted_tail(body or '')
     try:
         # Long unbroken tokens are base64 blobs / tracking strings — never prose.
@@ -770,6 +817,8 @@ def trim_body(body: str, max_chars: int = MAX_BODY_CHARS) -> str:
         text = text.strip()
     except Exception:
         text = (text or '').strip()
+    if _has_attachment_text(text):
+        return _trim_keeping_attachment(text, max_chars)
     if len(text) > max_chars:
         text = text[:max_chars] + ' [truncated]'
     return text
@@ -2504,8 +2553,8 @@ def _lean_emails(emails):
     for em in (emails or [])[:LEAN_EMAIL_CAP]:
         em = dict(em)
         body = em.get('body') or ''
-        if len(body) > LEAN_BODY_CHARS:
-            em['body'] = body[:LEAN_BODY_CHARS]
+        if _has_attachment_text(body) or len(body) > LEAN_BODY_CHARS:
+            em['body'] = trim_body(body, max_chars=LEAN_BODY_CHARS)
         lean.append(em)
     return lean
 

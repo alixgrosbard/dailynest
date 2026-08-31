@@ -113,6 +113,29 @@ def test_prompt_trims_long_bodies():
     assert '[truncated]' in prompt
 
 
+def test_trim_keeps_calendar_pdf_dates_past_the_prose_cap():
+    """gmail_client already read the PDF. 2.0 was cutting at 2500 chars
+    and losing first day. Keep the attachment block."""
+    prose = ('Log in to Packer+ to view the monthly calendar. ' * 80)
+    pdf = (
+        oneshot_digest._PDF_MARKER
+        + '\nYear at a Glance\nFirst day of school Tuesday September 8 2026\n'
+        + 'Opening day assembly 8:15am\n'
+    )
+    body = prose + '\n\n' + pdf
+    assert len(body) > oneshot_digest.MAX_BODY_CHARS
+    trimmed = oneshot_digest.trim_body(body)
+    assert 'First day of school Tuesday September 8 2026' in trimmed
+    assert oneshot_digest._PDF_MARKER in trimmed
+    prompt = oneshot_digest.build_oneshot_prompt(
+        {}, [],
+        [{'sender': 'noreply@packer.edu',
+          'subject': '26-27 Packer Calendar',
+          'date': '', 'body': body}],
+        '2026-08-30')
+    assert 'First day of school Tuesday September 8 2026' in prompt
+
+
 def test_prompt_strips_quoted_reply_tail():
     email = {'sender': 'a@b.c', 'subject': 'Re: trip', 'date': '',
              'body': ('Yes we will be there!\n\n'
