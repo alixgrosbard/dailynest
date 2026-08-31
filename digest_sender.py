@@ -8208,7 +8208,34 @@ class DigestSender:
         gets tagged 'Bodie,Lyla' by the routing pass and surfaces
         here as two adjacent pills. Single-value calls behave exactly
         as before — back-compat preserved.
+
+        LAST-MILE NON-ANSWER (UNKNOWN_LABEL_BLANK_ENABLED, 2026-08-31).
+        `_v2_resolve_pill` is the chokepoint that decides the printed label,
+        but it is not the only caller of this method: `_v2_render_flagged_block`
+        and `_v2_render_schedule_changes_block` each build their own
+        `kid = row.get('child') or 'Family'` and hand it straight here, so the
+        resolver's abstention never runs for them. This method then coerced ''
+        and 'unknown' into a 'Family' pill unconditionally, which is the exact
+        thing the founder has asked us to stop printing: "if the model isn't
+        sure about which kid it is leave it BLANK. not family. BLANK."
+        Digest 2.0 rows carry no `source_sender`, so an unsure 2.0 row has no
+        org to fall back on and lands in precisely this bucket.
+        Gated on the SAME flag as the resolver's abstention so the whole rule
+        is one switch and OFF is byte-identical. 'both' is a parser-ASSERTED
+        whole-household claim, not a non-answer, so it keeps its Family pill.
+        Returns '' (no pill), never drops the row — every caller interpolates
+        this string into a row that renders either way.
         """
+        # Read the RAW argument, not the 'Family'-defaulted `name` below: the
+        # question is what the caller knew, and blank vs 'Family' is the whole
+        # distinction. Fail-open — any error keeps today's pill.
+        try:
+            _raw = (kid_name or '').strip()
+            if (not _raw or _raw.lower() == 'unknown') \
+                    and _unknown_label_blank_enabled():
+                return ''
+        except Exception:
+            pass
         name = (kid_name or 'Family').strip()
         if ',' in name:
             parts = [p.strip() for p in name.split(',') if p.strip()]
@@ -8263,6 +8290,13 @@ class DigestSender:
             if len(parts) == 1:
                 name = parts[0]
             else:
+                # Every member was a non-answer ('Unknown,unknown'). Same rule
+                # as the raw check at the top of this method.
+                try:
+                    if _unknown_label_blank_enabled():
+                        return ''
+                except Exception:
+                    pass
                 name = 'Family'
         if name.lower() in ('', 'unknown', 'both'):
             name = 'Family'
@@ -16027,7 +16061,14 @@ class DigestSender:
                      or it.get('change') or '').strip()
             if not title:
                 continue
-            kid = (it.get('child') or it.get('child_name') or 'Family').strip() or 'Family'
+            # Same rule as every other row: a blank stays blank rather than
+            # becoming a confident 'Family'. Legacy expression passed verbatim
+            # so OFF is byte-identical.
+            _kid_raw = it.get('child') or it.get('child_name')
+            kid = self._v2_blank_child_value(
+                _kid_raw,
+                (it.get('child') or it.get('child_name')
+                 or 'Family').strip() or 'Family')
             date_raw = (it.get('date') or it.get('start_time') or it.get('deadline') or '')
             date_lbl = ''
             if date_raw:
@@ -22371,7 +22412,13 @@ class DigestSender:
             except Exception as _sch_e:
                 print(f"[v2 SC] hygiene skipped (non-fatal): {_sch_e}")
             date_label = self._v2_format_date(date_iso) if date_iso else ''
-            kid = sc.get('child') or 'Family'
+            # Same rule as every other row: a blank stays blank rather than
+            # becoming a confident 'Family'. Legacy expression passed verbatim
+            # so OFF is byte-identical. `_who` below reads the same value and
+            # already treats '' as 'your family' in prose, so the co-parent
+            # sentence is unaffected either way.
+            kid = self._v2_blank_child_value(
+                sc.get('child'), sc.get('child') or 'Family')
             # SCHEDULE_CHANGE_TRUNCATION_GUARD (default OFF, read at call
             # time, fail-open). `change` is LLM-written prose with no
             # completion check anywhere upstream — unlike the narrative
