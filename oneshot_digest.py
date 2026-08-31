@@ -908,15 +908,19 @@ def _child_line(child: dict) -> str:
     return '- ' + ' — '.join(parts)
 
 
-def _extra_prompt_rules(email):
-    """Prompt addenda. The kid-calendar rule always rides; conflict and
-    school-calendar sentences stay founder-flagged."""
-    bits = []
+def _calendar_writer_rule():
+    """Kid Google Calendar facts ride on rule 2, not a new numbered line."""
     try:
         import calendar_alert as _cal
-        bits.append(_cal.WRITER_RULE)
+        return _cal.WRITER_RULE
     except Exception as e:
         print(f'[oneshot] calendar-alert prompt skipped (non-fatal): {e}')
+        return ''
+
+
+def _extra_prompt_rules(email):
+    """Founder-flagged prompt addenda. Kid-calendar facts are on rule 2."""
+    bits = []
     try:
         import conflict_heads_up as _ch
         if _ch.enabled_for(email):
@@ -1050,6 +1054,7 @@ def build_oneshot_prompt(user_profile, children, emails, today_iso,
         pass
 
     today_line, calendar_block = _calendar_context(today_iso)
+    cal_rule = _calendar_writer_rule()
 
     out = f"""You are a sharp family chief-of-staff reviewing this parent's inbox. \
 {today_line} You work for {parent_first}. Kids on file:
@@ -1107,7 +1112,7 @@ Rules:
    one calendar row per day. Never fold them into one.
 2. Never invent dates. If an email gives no date, use null — do not guess.
    Do not stamp one portal deadline onto every bullet in that email.
-   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday).
+   Weekday words obey the CALENDAR strip (a Tuesday class is never a Monday). {cal_rule}
 3. "child" must be one of the registered names ({child_values}),
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
