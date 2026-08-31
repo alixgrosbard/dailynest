@@ -1104,7 +1104,7 @@ Rules:
    'Family' (whole household only), or 'Unknown'. Name a kid only when
    the email names them, or a stated grade or age fits exactly one
    registered kid. If you are not sure which kid: Unknown — never
-   Family. Blank beats the wrong name. A title that already names the
+   Family. blank beats the wrong name. A title that already names the
    school, camp, or organization does not need a kid tag. Family ONLY
    when the email is explicitly for every registered kid (it names
    both/all of them, or says family night / both children / the whole
