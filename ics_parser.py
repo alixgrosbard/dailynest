@@ -79,7 +79,10 @@ def _prose_safe_text(text: str, cap=500, cut_invite=False) -> str:
     out = re.sub(r'[\r\n]+', ' ', text or '')
     out = re.sub(r'\s+', ' ', out).strip()
     if cut_invite:
-        out = _PROSE_INVITE_HEADER.split(out, 1)[0].strip().rstrip(']')
+        parts = _PROSE_INVITE_HEADER.split(out, 1)
+        out = parts[0].strip()
+        if len(parts) > 1:
+            out = out.rstrip(']')
     else:
         out = _PROSE_INVITE_HEADER.sub('[invite notes:', out)
     out = out.replace('--- CALENDAR ATTACHMENT (.ics) ---', '')

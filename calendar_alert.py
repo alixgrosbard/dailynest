@@ -17,7 +17,6 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta
 
-from email.utils import parseaddr
 from date_reader import find_first_date, _find_time
 
 
@@ -179,22 +178,32 @@ def _gid(email):
     return em.get('gmail_id') or em.get('id') or em.get('source_email_id') or ''
 
 
+_EMAIL_RE = re.compile(
+    r'^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$',
+    re.I,
+)
+
+
 def _from_addr(sender):
     """The mailbox in a From line. Display name is ignored.
 
-    The last <addr> is the mailbox. A display name can embed a fake
-    first one like calendar-notification@google.com.
+    One <addr>, and no @ in the display name. Two mailboxes, or an
+    address glued to the name, are not trusted.
     """
     raw = (sender or '').strip()
-    _, parsed = parseaddr(raw)
-    addr = (parsed or '').strip().strip('"').lower()
-    if not addr or '@' not in addr or any(c.isspace() for c in addr):
-        matches = re.findall(r'<([^<>]+)>', raw)
-        if matches:
-            addr = matches[-1].strip().strip('"').lower()
-        else:
-            addr = raw.strip().strip('"').lower()
-    if '@' not in addr or any(c.isspace() for c in addr):
+    if not raw:
+        return ''
+    pairs = re.findall(r'<([^<>]+)>', raw)
+    if len(pairs) > 1:
+        return ''
+    if len(pairs) == 1:
+        outside = re.sub(r'<[^<>]+>', '', raw)
+        if '@' in outside:
+            return ''
+        addr = pairs[0].strip().strip('"').lower()
+    else:
+        addr = raw.strip().strip('"').lower()
+    if not _EMAIL_RE.match(addr):
         return ''
     return addr
 

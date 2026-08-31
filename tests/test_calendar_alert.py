@@ -138,6 +138,7 @@ def test_a_forged_google_from_line_does_not_stamp_facts():
         'calendar-notification@google.com <attacker@example.net>',
         '"calendar-notification@google.com" <attacker@example.net>',
         'Foo <calendar-notification@google.com> <attacker@example.net>',
+        'calendar-notification@google.com<attacker@example.net>',
     ):
         em = _em(picnic, sender=sender)
         assert not ca.is_calendar_notice(em), sender

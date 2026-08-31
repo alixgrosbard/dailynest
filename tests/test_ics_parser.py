@@ -120,6 +120,20 @@ END:VCALENDAR"""
     assert 'https://phish.example' not in out
 
 
+def test_real_bracket_in_the_title_is_kept():
+    from ics_parser import parse_ics_to_prose
+    ics = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+DTSTART;TZID=America/New_York:20260901T100000
+SUMMARY:Soccer [U10]
+LOCATION:Gym [Zoom]
+END:VEVENT
+END:VCALENDAR"""
+    out = parse_ics_to_prose(ics)
+    assert '[Calendar invite: Soccer [U10]]' in out
+    assert 'Where: Gym [Zoom]' in out
+
+
 def test_handles_multiple_events_in_one_ics():
     from ics_parser import parse_ics_to_prose
     out = parse_ics_to_prose(SAMPLE_MULTI_EVENT_ICS)
