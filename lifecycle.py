@@ -1631,10 +1631,9 @@ def build_texting_announcement_email(first_name: str) -> dict:
         "You can send those to DailyNest by text. Screenshot it, photograph "
         "it, or just type the note. We pull out the dates and the to-dos, "
         "and they land in your briefing alongside your school email.",
-        "Most useful for the stuff you would otherwise try to remember.",
     ]
     return {
-        'subject': 'Text us the class WhatsApp screenshot',
+        'subject': 'Text us the class WhatsApp thread',
         'html_body': _shell_html(first_name, paras,
                                  'Set up texting', DASHBOARD_URL),
         'text_body': _shell_text(first_name, paras,
@@ -1644,17 +1643,15 @@ def build_texting_announcement_email(first_name: str) -> dict:
 
 def build_upload_schedule_announcement_email(first_name: str) -> dict:
     paras = [
-        "If you have a schedule sitting in a PDF, you don't have to type it "
-        "into your calendar.",
-        "The school year calendar. The soccer season. Dance recital dates. "
-        "The camp packet nobody reads twice.",
+        "If you have a schedule sitting in a PDF or in a portal, you don't "
+        "have to type it into your calendar manually.",
         "Upload it once, as a PDF or a photo, and we pull every date out of "
         "it. Those days then show up in your briefing as they get close, "
         "with everything else that week.",
         "It's on your dashboard, just under your kids.",
     ]
     return {
-        'subject': 'Upload the season schedule once',
+        'subject': 'Upload the schedule once',
         'html_body': _shell_html(first_name, paras,
                                  'Upload a schedule', UPLOAD_URL),
         'text_body': _shell_text(first_name, paras,

@@ -72,6 +72,14 @@ def test_upload_letter_points_at_the_upload_page():
     assert 'dailynest.io/upload' in body
 
 
+def test_subjects_are_the_ones_alix_approved():
+    # Approved verbatim 2026-08-31. Change these only on her word.
+    assert (lifecycle.build_texting_announcement_email('Sarah')['subject']
+            == 'Text us the class WhatsApp thread')
+    assert (lifecycle.build_upload_schedule_announcement_email(
+        'Sarah')['subject'] == 'Upload the schedule once')
+
+
 # ---------------------------------------------------------------------------
 # Who gets it
 # ---------------------------------------------------------------------------
