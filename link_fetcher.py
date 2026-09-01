@@ -412,12 +412,41 @@ _SENDER_DISPLAY_CAMP_RE = re.compile(
 # in its from-line. "school" alone is fine here because it is being read
 # off the sender or the subject, never the body -- "back to school sale"
 # in a Gap blast never reaches this test.
+# NOTE: `back-to-school` is deliberately ABSENT. It is a retail phrase
+# before it is a school one -- with it in this list, Kohl's, Hibbett and
+# a lesson-plan shop all sailed straight through the tightened gate on
+# 2026-09-01 and pulled 5,510 / 8,491 / 11,728 characters apiece.
+# `ISD`/`USD`/`CISD` are IN, because a US district's own newsletter
+# ("McKinney ISD Weekly Communication") was being refused -- the exact
+# mail this reader exists for.
 _SCHOOL_RE = re.compile(
-    r'\b(school|schools|pta|pto|principal|headmaster|head\s+of\s+school|'
+    r'\b(school|schools|isd|usd|cisd|cusd|psd|pta|pto|principal|'
+    r'headmaster|head\s+of\s+school|'
     r'classroom|kindergarten|pre-?k|preschool|elementary|middle\s+school|'
     r'high\s+school|academy|montessori|district|superintendent|'
-    r'back-?to-?school|first\s+day|parent\s+teacher|report\s+card|'
+    r'first\s+day|parent\s+teacher|report\s+card|'
     r'dismissal|early\s+release|homeroom)\b', re.I)
+
+
+# A subject may be trusted, but not when it is plainly selling something.
+# "Back-to-School Sale" contains the word school and is a Kohl's blast.
+# Applied ONLY on the subject path -- a real school's own address is
+# still trusted even if it is running a fundraiser.
+_COMMERCE_SUBJECT_RE = re.compile(
+    r'(\bsale\b|\bsavings\b|\bdeals?\b|\bshop\b|\bcoupon\b|\bpromo\b|'
+    r'\bclearance\b|\bfor\s+free\b|\bfree\s+shipping\b|\border\b|'
+    r'\d{1,3}%\s*off|\bbuy\b|\bcart\b|\bends\s+(tonight|today|soon)\b)',
+    re.I)
+
+
+# Substrings that mark a SENDER DOMAIN as a school's own mail server.
+# Substring, not whole word, because a district domain is one run-on
+# token: mckinneyisd.net, friscoisd.org, lisd.net. The cost of a false
+# positive here is one followed link, so the bar is deliberately low.
+_SCHOOL_DOMAIN_HINTS = (
+    'school', 'academy', 'district', 'elementary', 'montessori',
+    'isd', 'usd', 'k12', 'edu',
+)
 
 
 # Our own mail. We send these; re-reading the pages linked in our own past
@@ -465,9 +494,7 @@ def _camp_signal_source(sender, subject, body_text):
             # shape. Not .org -- far too broad, and a real school .org
             # still passes on its display name or subject.
             if (domain.endswith('.edu')
-                    or '.k12.' in domain
-                    or re.search(r'\b(school|schools|academy|district)\b',
-                                 domain.replace('.', ' ').replace('-', ' '))):
+                    or any(h in domain for h in _SCHOOL_DOMAIN_HINTS)):
                 return 'school'
         display = sender_l.split('<', 1)[0]
         if display and _SENDER_DISPLAY_CAMP_RE.search(display):
@@ -479,7 +506,11 @@ def _camp_signal_source(sender, subject, body_text):
     try:
         subj = subject if isinstance(subject, str) else ''
         if _CAMP_RE.search(subj) or _SCHOOL_RE.search(subj):
-            return 'subject'
+            # ...unless the subject is selling. Measured 2026-09-01:
+            # Kohl's, Hibbett and a lesson-plan shop all cleared the
+            # gate on "Back-to-School <sale word>".
+            if not _COMMERCE_SUBJECT_RE.search(subj):
+                return 'subject'
         body = body_text if isinstance(body_text, str) else ''
         return 'text' if _CAMP_RE.search(body) else None
     except Exception:  # noqa: BLE001 -- junk in, no signal out

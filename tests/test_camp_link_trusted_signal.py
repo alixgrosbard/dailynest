@@ -253,3 +253,50 @@ class TestFailsOpen:
             subject='Your FedEx return pickup',
             http_get=_never_called)
         assert out == ''
+
+
+# ------------------- measured 18:24-18:41 UTC, after the first ship
+
+class TestWhatTheFirstHourCaughtAndMissed:
+    """Watching the tightened gate on real mail found one leak and one
+    over-refusal, both in the school branch I had just written."""
+
+    @pytest.mark.parametrize('sender,subject', [
+        ('"Kohl\'s" <Kohls@s.kohls.com>',
+         'Ends tonight \u23f0 Shop the Back-to-School Sale'),
+        ('Hibbett <hibbett@email.hibbett.com>',
+         '\u270f\ufe0f Back-to-school savings stack up \U0001f389'),
+        ("\"Tammy's Teaching Tools\" <tammyf@tammystools.com>",
+         '\U0001f58d\ufe0f Back to School\u2026for FREE!'),
+    ])
+    def test_retail_back_to_school_no_longer_leaks(self, sender, subject):
+        """These three were FULLY FETCHED at 18:31-18:40 -- 5,510 / 8,491
+        / 11,822 characters -- because `back-to-school` was in the school
+        word list. It is a retail phrase before it is a school one."""
+        assert _sig(sender, subject, '') is None
+
+    def test_a_district_newsletter_is_no_longer_refused(self):
+        """Refused at 18:40:12, which is the exact mail this reader is
+        for. `mckinneyisd.net` is one run-on token, so a whole-word
+        domain test could never see it, and 'ISD' was not a school word."""
+        assert _sig('McKinney ISD <noreply@mckinneyisd.net>',
+                    'McKinney ISD Weekly Communication', '') == 'school'
+
+    @pytest.mark.parametrize('domain', [
+        'mckinneyisd.net', 'friscoisd.org', 'lisd.net',
+        'riverside.edu', 'ps198.k12.ny.us', 'brownstoneschool.org',
+    ])
+    def test_district_domain_shapes(self, domain):
+        assert _sig(f'Office <noreply@{domain}>', 'Weekly update',
+                    '') == 'school'
+
+    def test_a_real_school_may_still_run_a_sale(self):
+        """The commerce veto is on the SUBJECT path only. A school's own
+        address is trusted even when it is fundraising."""
+        assert _sig('Riverside School <office@riverside.edu>',
+                    'Fall fundraiser: shop our sale', '') == 'school'
+
+    def test_the_school_pto_case_still_works(self):
+        assert _sig('West University Elementary PTO <info@westu.org>',
+                    '9/1: HISD After-School Activities Cancelled',
+                    '') == 'school'
