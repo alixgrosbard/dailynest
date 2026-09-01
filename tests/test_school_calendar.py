@@ -56,7 +56,11 @@ def test_school_key_aliases_collapse():
     assert a == sc.school_key('ECFS')
     assert a == sc.school_key('Ethical Culture Fieldston School')
     assert a == sc.school_key('www.ecfs.org')
-    assert a == 'ethical-culture-fieldston-school'
+    assert a == 'ethical-culture-fieldston'
+    assert sc.school_key('ECFS', fold=False) == 'ethical-culture-fieldston-school'
+    keys = sc.roster_calendar_keys('ECFS')
+    assert 'ethical-culture-fieldston' in keys
+    assert 'ethical-culture-fieldston-school' in keys
 
 
 def test_parse_ics_value_date_and_classify():

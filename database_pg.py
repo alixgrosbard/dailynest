@@ -6693,6 +6693,24 @@ class PostgresDatabase:
                 "SELECT * FROM school_calendars ORDER BY school_name")
             return [dict(r) for r in cursor.fetchall()]
 
+    def rekey_school_calendar(self, calendar_id: int, new_key: str) -> bool:
+        """Rename school_key. False if new_key already belongs to another row."""
+        new_key = (new_key or '').strip()
+        if not new_key or not calendar_id:
+            return False
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id FROM school_calendars WHERE school_key = %s",
+                (new_key,))
+            row = cursor.fetchone()
+            if row and int(row['id']) != int(calendar_id):
+                return False
+            cursor.execute(
+                "UPDATE school_calendars SET school_key = %s WHERE id = %s",
+                (new_key, calendar_id))
+            return cursor.rowcount > 0
+
     def touch_school_calendar(self, calendar_id: int, status: str = None,
                               last_error: str = None, fetched: bool = False):
         sets = []
@@ -6762,15 +6780,8 @@ class PostgresDatabase:
             return [dict(r) for r in cursor.fetchall()]
 
     def list_school_calendars_for_user(self, user_id: str):
-        keys = self._school_keys_for_user(user_id)
-        if not keys:
-            return []
-        q = ("SELECT * FROM school_calendars WHERE school_key IN (%s)"
-             % ','.join(['%s'] * len(keys)))
-        with self._connection() as conn:
-            cursor = self._dict_cursor(conn)
-            cursor.execute(q, keys)
-            return [dict(r) for r in cursor.fetchall()]
+        import school_calendar as _sc
+        return _sc.calendars_for_user(self, user_id)
 
     def _school_keys_for_user(self, user_id: str):
         children = self.get_user_children(user_id) or []
@@ -6780,14 +6791,27 @@ class PostgresDatabase:
             import school_calendar as _sc
         except Exception:
             _sc = None
+        stored = None
+        if _sc:
+            try:
+                stored = self.list_school_calendars() or []
+            except Exception:
+                stored = []
         for c in children:
             raw = (c.get('school') or '').strip()
             if not raw:
                 continue
-            key = _sc.school_key(raw) if _sc else raw.lower()
-            if key and key not in seen:
-                seen.add(key)
-                keys.append(key)
+            if _sc:
+                for key in _sc.roster_calendar_keys(
+                        raw, stored_calendars=stored):
+                    if key and key not in seen:
+                        seen.add(key)
+                        keys.append(key)
+            else:
+                key = raw.lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    keys.append(key)
         return keys
 
     def get_school_calendar_events_for_user(self, user_id: str, start: str = None,
@@ -6819,44 +6843,17 @@ class PostgresDatabase:
                  ORDER BY family_count DESC, school
             """)
             rows = cursor.fetchall()
+        grouped = [{'school': r['school'],
+                    'family_count': int(r['family_count'] or 0)} for r in rows]
         try:
             import school_calendar as _sc
+            return _sc.decorate_coverage_rows(self, grouped)
         except Exception:
-            _sc = None
-        out = []
-        for r in rows:
-            school = r['school']
-            key = _sc.school_key(school) if _sc else (school or '').lower()
-            cal = self.get_school_calendar_by_key(key) if key else None
-            event_count = 0
-            if cal:
-                start = datetime.now().strftime('%Y-%m-%d')
-                end = (datetime.now() + timedelta(days=60)).strftime('%Y-%m-%d')
-                kinds = None
-                if _sc is not None:
-                    kinds = sorted(getattr(_sc, 'STRUCTURE_KINDS', []) or [])
-                    if not kinds:
-                        kinds = None
-                event_count = len(self.get_school_calendar_events(
-                    cal['id'], start=start, end=end, kinds=kinds))
-            out.append({
-                'school': school,
-                'school_key': key,
-                'family_count': int(r['family_count'] or 0),
-                'calendar_id': cal['id'] if cal else None,
-                'status': (cal or {}).get('status'),
-                'source': (cal or {}).get('source'),
-                'last_fetched_at': (cal or {}).get('last_fetched_at'),
-                'last_error': (cal or {}).get('last_error'),
-                'event_count_60d': event_count,
-                'covered': bool(cal and (cal.get('status') == 'active')
-                                and event_count > 0),
-            })
-        return out
+            return grouped
 
     def list_user_ids_for_school(self, school_key_val: str):
-        key = (school_key_val or '').strip()
-        if not key:
+        raw_want = (school_key_val or '').strip()
+        if not raw_want:
             return []
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
@@ -6872,9 +6869,12 @@ class PostgresDatabase:
             import school_calendar as _sc
         except Exception:
             return []
+        want = _sc.school_key(raw_want)
+        if not want:
+            return []
         out, seen = [], set()
         for r in rows:
-            if _sc.school_key(r['school']) != key:
+            if _sc.school_key(r['school']) != want:
                 continue
             uid = r['user_id']
             if uid not in seen:

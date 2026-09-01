@@ -146,9 +146,10 @@ SCHOOL_CALENDAR_PAGES = {
     ),
 }
 
-# Known domains for the coverage sweep. Key = school_key() output.
-# Sweep may only use these to probe; it never invents a covered row
-# without a successful ICS/PDF parse.
+# Known domains for the coverage sweep. Keys are the *legacy* slugs
+# (school_key(..., fold=False)) so existing prod rows still match.
+# guess_domain compares by folded school_key, so ECFS / Dalton /
+# Horace Mann still resolve after trailing "school" is stripped.
 SCHOOL_DOMAINS = {
     'ethical-culture-fieldston-school': 'ecfs.org',
     'the-dalton-school': 'dalton.org',
@@ -272,8 +273,117 @@ def preset_for_school(school_name):
     return None
 
 
-def school_key(raw):
-    """Canonical key for a school name or domain. Shared across families."""
+# Generic K-12 tails, longest first. Stripped only when fold=True.
+# Distinguishing suffixes (children's center, preschool, nursery,
+# montessori, academy, university, college, day school, prep) stay.
+_K12_TAILS = (
+    'elementary school',
+    'middle school',
+    'junior high',
+    'high school',
+    'public school',
+    'charter school',
+    'magnet school',
+    'elementary',
+)
+_PROTECTED_TAILS = (
+    "children's center",
+    'childrens center',
+    'children center',
+    'preschool',
+    'nursery',
+    'montessori',
+    'academy',
+    'university',
+    'college',
+    'day school',
+    'prep',
+)
+
+
+def _legacy_school_key(canon):
+    """Today's slug: alias output → hyphen. No unslug, no tail fold."""
+    return re.sub(r'[^a-z0-9]+', '-', (canon or '').lower()).strip('-')
+
+
+def _unslug_words(text):
+    """walnut-acres-elementary-school → words, so old rows still fold."""
+    return re.sub(r'\s+', ' ', (text or '').replace('-', ' ')).strip()
+
+
+def _fold_possessives(text):
+    """children's → childrens; glue a leftover lone s (paul-s → pauls)."""
+    t = re.sub(r"([a-z0-9])['\u2019]s\b", r'\1s', text or '')
+    return re.sub(r'\b([a-z0-9]+) s\b', r'\1s', t)
+
+
+def _strip_trailing_parens(text):
+    """Atlanta International School (AIS) → Atlanta International School."""
+    return re.sub(r'\s*\([^)]*\)\s*$', '', text or '').strip()
+
+
+def _tokens_end_with(tokens, phrase):
+    parts = (phrase or '').split()
+    if not parts or len(tokens) < len(parts):
+        return False
+    return tokens[-len(parts):] == parts
+
+
+def _fold_k12_tails(text):
+    """Strip generic K-12 tails; keep distinguishing suffixes."""
+    t = re.sub(r'\s+', ' ', (text or '').strip().lower())
+    if not t:
+        return t
+    tokens = t.split()
+    protected = []
+    for phrase in sorted(_PROTECTED_TAILS, key=len, reverse=True):
+        if _tokens_end_with(tokens, phrase):
+            n = len(phrase.split())
+            protected = tokens[-n:]
+            tokens = tokens[:-n]
+            break
+    changed = True
+    while changed and tokens:
+        changed = False
+        for tail in _K12_TAILS:
+            parts = tail.split()
+            if not _tokens_end_with(tokens, tail):
+                continue
+            leftover = tokens[:-len(parts)]
+            if leftover:
+                tokens = leftover
+                changed = True
+                break
+        if changed:
+            continue
+        if (tokens and tokens[-1] == 'school'
+                and len(tokens) >= 3):
+            tokens = tokens[:-1]
+            changed = True
+    tokens = tokens + protected
+    t = ' '.join(tokens).strip()
+    while t.startswith('the '):
+        t = t[4:].strip()
+    return t
+
+
+def _fold_phrase(canon):
+    """Unslug + possessives + parens + K-12 tails + leading the."""
+    t = _unslug_words((canon or '').lower())
+    t = _fold_possessives(t)
+    t = _strip_trailing_parens(t)
+    t = _fold_k12_tails(t)
+    return t
+
+
+def school_key(raw, fold=True):
+    """Canonical key for a school name or domain. Shared across families.
+
+    fold=True (default): alias lookup, then strip generic K-12 tails so
+    Walnut Acres Elementary School and Walnut Acres share a calendar.
+    fold=False: today's slug — byte-identical on typed names
+    (ECFS → ethical-culture-fieldston-school). No unslug, no tail fold.
+    """
     s = (raw or '').strip()
     if not s:
         return ''
@@ -291,8 +401,197 @@ def school_key(raw):
         canon = normalize_school_name(low) or low
     except Exception:
         canon = low
-    slug = re.sub(r'[^a-z0-9]+', '-', canon.lower()).strip('-')
-    return slug
+    if not fold:
+        return _legacy_school_key(canon)
+    folded = _fold_phrase(canon)
+    return _legacy_school_key(folded or canon)
+
+
+def roster_calendar_keys(raw, stored_calendars=None):
+    """Canonical + legacy + stored keys/names that fold to the same school."""
+    canonical = school_key(raw, fold=True)
+    legacy = school_key(raw, fold=False)
+    out = []
+    seen = set()
+
+    def _add(k):
+        k = (k or '').strip()
+        if k and k not in seen:
+            seen.add(k)
+            out.append(k)
+
+    _add(canonical)
+    _add(legacy)
+    if not canonical:
+        return out
+    for cal in stored_calendars or []:
+        if not isinstance(cal, dict):
+            continue
+        stored_key = (cal.get('school_key') or '').strip()
+        stored_name = (cal.get('school_name') or '').strip()
+        folded_stored = school_key(stored_key, fold=True) if stored_key else ''
+        folded_name = school_key(stored_name, fold=True) if stored_name else ''
+        if folded_stored == canonical or folded_name == canonical:
+            _add(stored_key)
+            if stored_name:
+                _add(school_key(stored_name, fold=False))
+                _add(folded_name)
+    return out
+
+
+def find_calendar(db, name, stored=None):
+    """Resolve a roster string to one calendar row.
+
+    Exact canonical, then exact legacy, then walk stored rows by folded
+    match. Prefer the row whose key is already canonical so
+    edgemont-elementary-school still hits a family who typed Edgemont.
+    """
+    canonical = school_key(name, fold=True)
+    legacy = school_key(name, fold=False)
+    if not canonical and not legacy:
+        return None
+
+    def _by_key(k):
+        if not k:
+            return None
+        try:
+            return db.get_school_calendar_by_key(k)
+        except Exception:
+            return None
+
+    hit = _by_key(canonical)
+    if hit:
+        return hit
+    if legacy != canonical:
+        hit = _by_key(legacy)
+        if hit:
+            return hit
+    if stored is None:
+        try:
+            stored = db.list_school_calendars() or []
+        except Exception:
+            stored = []
+    matches = []
+    for cal in stored or []:
+        if not isinstance(cal, dict):
+            continue
+        stored_key = cal.get('school_key') or ''
+        stored_name = cal.get('school_name') or ''
+        if not canonical:
+            continue
+        if (school_key(stored_key, fold=True) == canonical
+                or school_key(stored_name, fold=True) == canonical):
+            matches.append(cal)
+    if not matches:
+        return None
+    for cal in matches:
+        if (cal.get('school_key') or '') == canonical:
+            return cal
+    return matches[0]
+
+
+def calendars_for_user(db, user_id):
+    """One calendar per child school, unique by calendar id."""
+    try:
+        children = db.get_user_children(user_id) or []
+    except Exception:
+        children = []
+    try:
+        stored = db.list_school_calendars() or []
+    except Exception:
+        stored = []
+    out = []
+    seen_ids = set()
+    for child in children:
+        raw = ((child or {}).get('school') or '').strip()
+        if not raw:
+            continue
+        cal = find_calendar(db, raw, stored=stored)
+        if not cal:
+            continue
+        cid = cal.get('id')
+        if cid in seen_ids:
+            continue
+        seen_ids.add(cid)
+        out.append(cal)
+    return out
+
+
+def _calendar_for_write(db, name, canonical_key):
+    """Find the row to write. Rekey an old slug when the canonical is free."""
+    found = find_calendar(db, name)
+    taken = None
+    try:
+        taken = (db.get_school_calendar_by_key(canonical_key)
+                 if canonical_key else None)
+    except Exception:
+        taken = None
+    if not found:
+        return taken
+    if (found.get('school_key') or '') == canonical_key:
+        return found
+    if taken and taken.get('id') != found.get('id'):
+        return taken
+    try:
+        ok = db.rekey_school_calendar(found['id'], canonical_key)
+        if not ok and taken:
+            return taken
+    except Exception as e:
+        print('[school-calendar] rekey skipped: %s' % e)
+        return taken or found
+    try:
+        return db.get_school_calendar(found['id']) or found
+    except Exception:
+        return found
+
+
+def decorate_coverage_rows(db, grouped_schools):
+    """Resolve via find_calendar and list other roster strings on the same key."""
+    try:
+        stored = db.list_school_calendars() or []
+    except Exception:
+        stored = []
+    today = datetime.now().strftime('%Y-%m-%d')
+    end = (datetime.now() + timedelta(days=60)).strftime('%Y-%m-%d')
+    kinds = sorted(STRUCTURE_KINDS)
+    out = []
+    for r in grouped_schools or []:
+        school = (r.get('school') if isinstance(r, dict) else '') or ''
+        family_count = 0
+        if isinstance(r, dict):
+            family_count = int(r.get('family_count') or 0)
+        key = school_key(school)
+        cal = find_calendar(db, school, stored=stored) if school else None
+        event_count = 0
+        if cal:
+            try:
+                event_count = len(db.get_school_calendar_events(
+                    cal['id'], start=today, end=end, kinds=kinds) or [])
+            except Exception:
+                event_count = 0
+        out.append({
+            'school': school,
+            'school_key': key,
+            'family_count': family_count,
+            'calendar_id': cal['id'] if cal else None,
+            'status': (cal or {}).get('status'),
+            'source': (cal or {}).get('source'),
+            'last_fetched_at': (cal or {}).get('last_fetched_at'),
+            'last_error': (cal or {}).get('last_error'),
+            'event_count_60d': event_count,
+            'covered': bool(cal and (cal.get('status') == 'active')
+                            and event_count > 0),
+            'same_key_as': [],
+        })
+    by_key = {}
+    for item in out:
+        by_key.setdefault(item.get('school_key') or '', []).append(
+            item.get('school'))
+    for item in out:
+        k = item.get('school_key') or ''
+        item['same_key_as'] = [
+            s for s in by_key.get(k, []) if s != item.get('school')]
+    return out
 
 
 def classify(summary):
@@ -731,11 +1030,7 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
     key = school_key(school_key_raw) or school_key(school_name)
     if not key:
         raise ValueError('missing school_key')
-    prev = None
-    try:
-        prev = db.get_school_calendar_by_key(key)
-    except Exception:
-        prev = None
+    prev = _calendar_for_write(db, school_key_raw or school_name, key)
     prev_status = (prev or {}).get('status')
     cal_id = db.upsert_school_calendar(
         school_key=key,
@@ -776,7 +1071,7 @@ def seed_presets_for_user(db, user_id, children):
             continue
         seen.add(key)
         try:
-            existing = db.get_school_calendar_by_key(key)
+            existing = find_calendar(db, preset.get('school_name') or key)
         except Exception:
             existing = None
         if existing and (existing.get('status') or '') == 'active':
@@ -801,7 +1096,7 @@ def seed_presets_for_user(db, user_id, children):
 def _child_for_school(children, key):
     names = []
     for child in children or []:
-        if school_key((child or {}).get('school')) != key:
+        if school_key((child or {}).get('school')) != school_key(key):
             continue
         name = ((child or {}).get('name') or '').strip()
         if name:
@@ -1541,6 +1836,11 @@ def guess_domain(school_name, key=None):
     k = key or school_key(school_name)
     if k in SCHOOL_DOMAINS:
         return SCHOOL_DOMAINS[k]
+    want = school_key(k) if k else ''
+    if want:
+        for map_key, domain in SCHOOL_DOMAINS.items():
+            if school_key(map_key) == want:
+                return domain
     # already a domain?
     raw = (school_name or '').strip().lower()
     if raw.count('.') == 1 and ' ' not in raw and not raw.startswith('www.'):
@@ -1725,6 +2025,7 @@ def discover_school(db, school, domain=None, user_id=None, days=90,
     elif execute and outcome in ('found_pdf', 'found_html') and winner:
         src = 'pdf' if outcome == 'found_pdf' else (
             'email_link' if winner.get('origin') == 'email' else 'web')
+        _calendar_for_write(db, school or domain, key)
         cal_id = db.upsert_school_calendar(
             school_key=key,
             school_name=school or domain or key,
