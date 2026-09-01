@@ -40270,6 +40270,99 @@ def admin_freeze_edit():
             'note': 'saved — this exact version sends at the slot'}
 
 
+@app.route('/admin/freeze/build')
+def admin_freeze_build():
+    """Build ONE family's letter now and PARK it, so the bytes a person
+    reviewed are the bytes that send at their slot.
+
+    Why this exists (founder, 2026-08-31, on Patricia Ryfa's first
+    morning): "the point was you were sending what you created and fix.
+    not letting her 10 am PT send and surprise you." The freeze sweep is
+    the automatic version of this, but it is a sweep — it decides for
+    itself who is eligible, it is capped at two attempts per family per
+    day, and once those are spent there is no way to ask for one. A
+    person who wants to review a specific letter had no door at all.
+
+    Deliberately bypasses the sweep's SCHEDULING guards, because an
+    operator asking by name has already made that decision:
+      - the lead window (a build is normally only started within
+        FREEZE_LEAD_HOURS of the slot), and
+      - the two-attempts-per-day cap.
+
+    Deliberately does NOT bypass the guards that protect the customer:
+      - the freeze must be enabled at all,
+      - she must still be inside her first-letters window, so this can
+        never park letter 3 for someone,
+      - she must not already have a letter today, and
+      - an intentionally quiet account (paused, stopped, dead Gmail
+        token) is refused.
+    A prior open freeze hold is left alone here; digest_sender supersedes
+    it when the new letter parks, which is the existing behaviour for a
+    watchdog-retried build.
+
+    The parked row's release_at comes from first_letter_freeze, so it
+    lands on the family's own next slot with no date arithmetic here.
+
+    Usage:
+      /admin/freeze/build?key=...&user=EMAIL              -> dry run
+      /admin/freeze/build?key=...&user=EMAIL&execute=1    -> build + park
+    Then read it at /admin/freeze, view it at /admin/freeze/view, replace
+    it with /admin/freeze/edit, and it sends itself at the slot.
+    """
+    admin_key = (request.headers.get('X-Admin-Key')
+                 or request.args.get('key', ''))
+    expected_key = os.environ.get('ADMIN_KEY', '')
+    if not expected_key or admin_key != expected_key:
+        return {'error': 'not found'}, 404
+
+    target = (request.args.get('user') or '').strip().lower()
+    if not target:
+        return {'error': "missing 'user' query parameter"}, 400
+
+    db = Database()
+    user = db.get_user_by_email(target)
+    if not user:
+        return {'error': f'no user found for {target}'}, 404
+
+    import first_letter_freeze as _flf
+    import digest_recovery as _dr
+    from datetime import datetime as _dt, timezone as _tz
+    now = _dt.now(_tz.utc)
+
+    refusals = []
+    if not _flf.freeze_enabled():
+        refusals.append('the freeze is switched off (FIRST_LETTER_FREEZE)')
+    if not _flf.within_first_letters(db, user['id']):
+        refusals.append('past their first-letters window — this would '
+                        'park an ordinary daily letter')
+    quiet = _dr._intentionally_quiet(db, user)
+    if quiet:
+        refusals.append(f'intentionally quiet ({quiet})')
+    if _dr.has_letter_today(db, user, now):
+        refusals.append('already has a letter today')
+
+    existing = _flf.open_freeze_hold(db, user['id'])
+    plan = {
+        'user': target,
+        'would_release_at_utc': _flf.release_at_for(user, now),
+        'existing_open_hold': (existing or {}).get('id'),
+        'note': ('an existing parked letter is superseded when the new '
+                 'one parks' if existing else None),
+    }
+    if refusals:
+        return {'status': 'refused', 'reasons': refusals, **plan}, 409
+
+    if (request.args.get('execute') or '').strip().lower() not in (
+            '1', 'true', 'yes', 'on'):
+        return {'status': 'dry_run',
+                'note': 'add &execute=1 to build and park it', **plan}
+
+    job_id = _flf._dispatch(db, user['id'])
+    print(f"[freeze] MANUAL build dispatched for {target} (job {job_id}) "
+          f"via /admin/freeze/build — parks for review, sends at their slot")
+    return {'status': 'building', 'job_id': job_id, **plan}
+
+
 @app.route('/admin/digest-gate/release')
 def admin_digest_gate_release():
     """One-click release of a held digest: sends the EXACT held HTML snapshot
@@ -42772,9 +42865,13 @@ def admin_add_event():
 
     Guardrails: child= must resolve to a registered kid's first name (comma
     list allowed) or Family/Unknown — same roster rule as edit-item's
-    reassignment. Goes through db.add_pending_event, so canonicalization +
-    the fuzzy same-day dedup apply (inserting an existing event is a no-op).
-    Audited into digest_quality_events kind='admin_edit'. Dry by default.
+    reassignment. Empty child is BLANK, never Family (north star §7:
+    a day off school belongs to no single child). Goes through
+    db.add_pending_event, so canonicalization + the fuzzy same-day dedup
+    apply (inserting an existing event is a no-op). Stamps
+    kid_write_source='user' so a human-verified row cannot be restamped
+    or dropped. Audited into digest_quality_events kind='admin_edit'.
+    Dry by default.
 
     Usage:
       /admin/add-event?key=...&user=<email>&title=...&date=YYYY-MM-DD
@@ -42824,7 +42921,7 @@ def admin_add_event():
                                  f'for {user_email} (or Family/Unknown)'}, 400
         child = ','.join(resolved)
     payload = {'user': user_email, 'title': title, 'date': date,
-               'child': child or 'Family', 'description': description}
+               'child': child, 'description': description}
     if not execute:
         return {'dry_run': True, 'would_add': payload,
                 'note': 'add &execute=1 to insert'}
@@ -42832,9 +42929,31 @@ def admin_add_event():
     new_id = db.add_pending_event(
         event_id=str(_uuid_ae.uuid4()), title=title, start_time=date,
         description=description or None, all_day=(' ' not in date),
-        child_name=child or 'Family', user_id=uid,
+        child_name=child or '', user_id=uid,
         source_subject=source_subject or 'admin manual add',
         source_sender='admin manual add', memory_type='durable')
+    stamp_id = new_id
+    if stamp_id:
+        # Insert OR same-day fuzzy dedup: both return an id. Stamp the
+        # survivor so an inbox-extracted twin becomes curated instead of
+        # staying droppable (kid_write_source='user' alone is not a floor).
+        try:
+            with db._connection() as conn:
+                if source_subject:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add', "
+                        "source_subject = ? "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (source_subject, stamp_id, uid))
+                else:
+                    conn.execute(
+                        "UPDATE pending_events SET kid_write_source = 'user', "
+                        "source_sender = 'admin manual add' "
+                        "WHERE event_id = ? AND user_id = ?",
+                        (stamp_id, uid))
+        except Exception as _e:
+            print(f"[admin-add] curated stamp failed (non-fatal): {_e}")
     try:
         import json as _json_ae
         db.log_quality_event(

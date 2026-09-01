@@ -10749,6 +10749,13 @@ class DigestSender:
                 if _is_user_submitted(it):
                     kept_actions.append(it)
                     continue
+                try:
+                    from curated_events import is_curated_row
+                    if is_curated_row(it):
+                        kept_actions.append(it)
+                        continue
+                except Exception:
+                    pass
                 hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
                 if hide:
                     self._lup_log_filtered_item(
@@ -10760,6 +10767,13 @@ class DigestSender:
                 if _is_user_submitted(it):
                     kept_events.append(it)
                     continue
+                try:
+                    from curated_events import is_curated_row
+                    if is_curated_row(it):
+                        kept_events.append(it)
+                        continue
+                except Exception:
+                    pass
                 hide, score, matched = _lp.should_hide_item(it, user_context, active_patterns)
                 if hide:
                     self._lup_log_filtered_item(
@@ -21098,6 +21112,12 @@ class DigestSender:
         try:
             from oneshot_digest import _is_first_last_day_of_school
             if _is_first_last_day_of_school(today_ev.get('title') or ''):
+                return False
+        except Exception:
+            pass
+        try:
+            from curated_events import is_curated_row
+            if is_curated_row(today_ev):
                 return False
         except Exception:
             pass
