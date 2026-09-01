@@ -90,11 +90,184 @@ ECFS_SHORT_CALENDAR_2026_27 = (
      'kind': 'first_last_day'},
 )
 
+# Avenues New York Family Calendar 2026-27. Grace Ormond emailed the
+# screenshot 2026-08-31; dates in red (Eid, May conferences) are stored
+# as published and still subject to the school's own change note.
+AVENUES_NY_FAMILY_CALENDAR_2026_27 = (
+    {'date': '2026-09-07', 'title': 'Labor Day, campus closed',
+     'kind': 'no_school'},
+    {'date': '2026-09-09',
+     'title': 'First day for LD & UD, phase-in begins for ELC',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-21', 'title': 'Yom Kippur, campus closed',
+     'kind': 'no_school'},
+    {'date': '2026-10-09',
+     'title': 'Professional Development, no classes for students',
+     'kind': 'pd_day'},
+    {'date': '2026-10-12',
+     'title': "Indigenous Peoples' Day, campus closed",
+     'kind': 'no_school'},
+    {'date': '2026-11-23', 'end_date': '2026-11-24',
+     'title': 'ELC, LD, & UD virtual conferences, no classes for students',
+     'kind': 'conference'},
+    {'date': '2026-11-25', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, campus closed',
+     'kind': 'no_school'},
+    {'date': '2026-12-21', 'end_date': '2027-01-03',
+     'title': 'Winter break, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-01-18',
+     'title': 'Martin Luther King Jr. Day, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-02-11', 'end_date': '2027-02-12',
+     'title': 'ELC virtual conferences, no classes for ELC students only',
+     'kind': 'conference'},
+    {'date': '2027-02-15', 'title': "Presidents' Day, campus closed",
+     'kind': 'no_school'},
+    {'date': '2027-02-16',
+     'title': 'Professional Development, no classes for students',
+     'kind': 'pd_day'},
+    {'date': '2027-03-09', 'title': 'Eid al Fitr, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-03-15', 'end_date': '2027-03-28',
+     'title': 'Spring break, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-04-22', 'title': 'Passover, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-04-23', 'end_date': '2027-04-26',
+     'title': 'UD virtual conferences, no classes for UD students',
+     'kind': 'conference'},
+    {'date': '2027-05-27', 'end_date': '2027-05-28',
+     'title': 'ELC & LD virtual conferences, no classes for ELC & LD students',
+     'kind': 'conference'},
+    {'date': '2027-05-31', 'title': 'Memorial Day, campus closed',
+     'kind': 'no_school'},
+    {'date': '2027-06-04',
+     'title': 'Graduation, no classes for UD students only',
+     'kind': 'conference'},
+    {'date': '2027-06-18',
+     'title': 'Last day of school, half day for students',
+     'kind': 'first_last_day'},
+)
+
+# Hopkins Public Schools 2026-27 (PDF rev 3/16/2026). Nora's roster says
+# Eisenhower; Malachi/Mecca are at Eisenhower Elementary. E-12 and E-5
+# closures only — middle/high conference days stay out.
+HOPKINS_EISENHOWER_2026_27 = (
+    {'date': '2026-08-31',
+     'title': 'First day of school, grades 1-5',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-01',
+     'title': 'First day of school, kindergarten',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-07', 'title': 'Labor Day, no school',
+     'kind': 'no_school'},
+    {'date': '2026-09-21', 'title': 'Yom Kippur, no school',
+     'kind': 'no_school'},
+    {'date': '2026-10-12',
+     'title': 'Grading day and professional development, no school E-5',
+     'kind': 'pd_day'},
+    {'date': '2026-10-13', 'end_date': '2026-10-14',
+     'title': 'Conferences, no school E-5',
+     'kind': 'conference'},
+    {'date': '2026-10-15', 'end_date': '2026-10-16',
+     'title': 'MEA, no school',
+     'kind': 'no_school'},
+    {'date': '2026-11-03',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2026-11-25', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, no school',
+     'kind': 'no_school'},
+    {'date': '2026-11-30',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2026-12-21', 'end_date': '2027-01-01',
+     'title': 'Winter break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-01-18',
+     'title': 'Martin Luther King Jr. Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-01-22', 'title': 'Grading day, no school',
+     'kind': 'pd_day'},
+    {'date': '2027-02-15',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2027-03-05',
+     'title': 'Grading day and professional development, no school E-5',
+     'kind': 'pd_day'},
+    {'date': '2027-03-08', 'end_date': '2027-03-09',
+     'title': 'Conferences, no school E-5',
+     'kind': 'conference'},
+    {'date': '2027-03-10', 'title': 'Eid al-Fitr, no school',
+     'kind': 'no_school'},
+    {'date': '2027-03-26',
+     'title': 'Professional development, no school',
+     'kind': 'pd_day'},
+    {'date': '2027-03-29', 'end_date': '2027-04-02',
+     'title': 'Spring break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-17', 'title': 'Eid al-Adha, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-31', 'title': 'Memorial Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-06-09', 'title': 'Last day of school',
+     'kind': 'first_last_day'},
+)
+
+# Fort Worth ISD Traditional 2026-27 for Waverly Park. Alix: use Ft. Worth
+# (not Lynbrook NY). Student days only.
+FWISD_WAVERLY_PARK_2026_27 = (
+    {'date': '2026-08-10', 'title': 'First day of school',
+     'kind': 'first_last_day'},
+    {'date': '2026-09-07', 'title': 'Labor Day, no school',
+     'kind': 'no_school'},
+    {'date': '2026-09-21', 'title': 'Student holiday, no school',
+     'kind': 'no_school'},
+    {'date': '2026-10-08', 'end_date': '2026-10-12',
+     'title': 'Fall break, no school',
+     'kind': 'no_school'},
+    {'date': '2026-11-23', 'end_date': '2026-11-27',
+     'title': 'Thanksgiving break, no school',
+     'kind': 'no_school'},
+    {'date': '2026-12-21', 'end_date': '2027-01-04',
+     'title': 'Winter break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-01-18',
+     'title': 'Martin Luther King Jr. Day, no school',
+     'kind': 'no_school'},
+    {'date': '2027-02-15',
+     'title': "Presidents' Day, no school",
+     'kind': 'no_school'},
+    {'date': '2027-03-15', 'end_date': '2027-03-19',
+     'title': 'Spring break, no school',
+     'kind': 'no_school'},
+    {'date': '2027-03-26', 'title': 'Good Friday, no school',
+     'kind': 'no_school'},
+    {'date': '2027-05-21', 'title': 'Last day of school',
+     'kind': 'first_last_day'},
+)
+
 PRESETS = {
     'ecfs-2026-27': {
         'school_key': 'ecfs.org',
         'school_name': 'Ethical Culture Fieldston School',
         'dates': ECFS_SHORT_CALENDAR_2026_27,
+    },
+    'avenues-ny-2026-27': {
+        'school_key': 'avenues-the-world',
+        'school_name': 'Avenues The World School',
+        'dates': AVENUES_NY_FAMILY_CALENDAR_2026_27,
+    },
+    'hopkins-eisenhower-2026-27': {
+        'school_key': 'eisenhower',
+        'school_name': 'Eisenhower',
+        'dates': HOPKINS_EISENHOWER_2026_27,
+    },
+    'fwisd-waverly-park-2026-27': {
+        'school_key': 'waverly-park',
+        'school_name': 'Waverly Park',
+        'dates': FWISD_WAVERLY_PARK_2026_27,
     },
 }
 
@@ -106,6 +279,21 @@ _STRUCTURE_DEDUP_NEEDLES = (
     'spring recess', 'professional development', 'conference',
     'half day', 'eid', 'passover', 'memorial day', 'presidents day',
     "founder's day", 'founders day', 'martin luther',
+)
+
+# A synagogue/church service on the same date as a stored closure must
+# not count as that closure. "yom kippur" is a structure needle, so
+# "Yom Kippur morning service" would otherwise steal the stamp and then
+# survive apply_congregation_adult. School-closed wording still matches.
+_ADULT_SERVICE_SHAPE_RE = re.compile(
+    r'\b(?:services?|sanctuary|yizkor|kol\s+nidre|sermon|tickets?|'
+    r'memorial\s+book|yahrzeit)\b',
+    re.IGNORECASE,
+)
+_SCHOOL_DAY_SHAPE_RE = re.compile(
+    r'\b(?:school\s+closed|schools\s+closed|no\s+school|no\s+classes|'
+    r'early\s+dismissal|half\s+day|building\s+closed)\b',
+    re.IGNORECASE,
 )
 
 # Known public ICS URLs (not date presets). Probe these first so the
@@ -240,6 +428,32 @@ def school_calendar_assurance_enabled():
     return _truthy(os.environ.get('SCHOOL_CALENDAR_ASSURANCE'))
 
 
+def school_calendar_fleet_enabled():
+    """Every family reads their own school's stored closures, not just
+    the founder. Default OFF, chained to SCHOOL_CALENDAR_SPINE, read at
+    call time.
+
+    Born 2026-08-31: fourteen schools had a stored 2026-27 year on file
+    (23 families) and not one of those families could see it, because
+    `enabled_for` gated on FOUNDER_ALLOWLIST and `SCHOOL_CALENDAR_ACCOUNTS`
+    can only NARROW that frozenset. Seeding a calendar therefore did
+    nothing for anybody but the founder, and no env var could change it.
+
+    A family with no stored calendar renders exactly as before: every
+    consumer reads `get_school_calendar_events_for_user`, which returns
+    nothing when the school has no row. The intro sentence is NOT part of
+    this — it keeps its own SCHOOL_CALENDAR_ASSURANCE gate, so flipping
+    this adds dates and no new prose.
+
+    SUNSET: retire (make unconditional, delete this flag and
+    FOUNDER_ALLOWLIST together) once ON two clean weeks with no family
+    reporting a closure we published that their school did not have.
+    """
+    if not school_calendar_spine_enabled():
+        return False
+    return _truthy(os.environ.get('SCHOOL_CALENDAR_FLEET'))
+
+
 def _narrow_allowlist(allowed, env_name):
     raw = (os.environ.get(env_name) or '').strip()
     if not raw:
@@ -248,10 +462,21 @@ def _narrow_allowlist(allowed, env_name):
     return frozenset(e for e in wanted if e in allowed)
 
 
+def _narrow_or_all(env_name):
+    """Fleet scope: an address list narrows it, empty means everyone."""
+    raw = (os.environ.get(env_name) or '').strip()
+    if not raw:
+        return None
+    return frozenset(e.strip().lower() for e in raw.split(',') if e.strip())
+
+
 def enabled_for(email):
     if not school_calendar_spine_enabled():
         return False
     addr = (email or '').strip().lower()
+    if school_calendar_fleet_enabled():
+        scope = _narrow_or_all('SCHOOL_CALENDAR_ACCOUNTS')
+        return bool(addr) and (scope is None or addr in scope)
     return addr in _narrow_allowlist(FOUNDER_ALLOWLIST, 'SCHOOL_CALENDAR_ACCOUNTS')
 
 
@@ -1052,12 +1277,52 @@ def apply_dates(db, school_key_raw, school_name, dates, source='web',
     return db.get_school_calendar_by_key(key)
 
 
-def seed_presets_for_user(db, user_id, children):
-    """Store published dates for this family's schools if none sit yet.
+def _preset_dates_fully_stored(existing_rows, preset_dates):
+    """True when every preset start-date already sits on the calendar.
 
-    Does not wipe an active calendar that already has closure rows.
-    Fills Remember when SCHOOL_CALENDAR_SPINE is on, without an admin
-    set-dates click.
+    A thin year (first day + two conference windows) must not block the
+    rest of a published preset. Merge fills the holes; this only skips
+    a no-op rewrite.
+    """
+    have = {(r.get('date') or '')[:10] for r in (existing_rows or [])
+            if (r.get('date') or '')[:10]}
+    want = {(d.get('date') or '')[:10] for d in (preset_dates or [])
+            if isinstance(d, dict) and (d.get('date') or '')[:10]}
+    return bool(want) and want.issubset(have)
+
+
+def _seed_one_preset(db, preset, log_uid=''):
+    """Merge one published year. Returns True when apply_dates ran."""
+    key = (school_key(preset.get('school_key'))
+           or school_key(preset.get('school_name')))
+    dates = list(preset.get('dates') or [])
+    if not key or not dates:
+        return False
+    try:
+        existing = find_calendar(db, preset.get('school_name') or key)
+    except Exception:
+        existing = None
+    if existing and (existing.get('status') or '') == 'active':
+        try:
+            rows = db.get_school_calendar_events(existing['id']) or []
+        except Exception:
+            rows = []
+        if _preset_dates_fully_stored(rows, dates):
+            return False
+    apply_dates(
+        db, key, preset.get('school_name') or '',
+        dates, source='web', merge=True)
+    extra = (' uid=%s' % log_uid) if log_uid else ''
+    print('[school-calendar] seeded preset %s%s' % (key, extra))
+    return True
+
+
+def seed_presets_for_user(db, user_id, children):
+    """Store published dates for this family's schools.
+
+    Merges a published year onto a thin calendar (Grace's Avenues first
+    day plus two conference windows must still get Labor Day / winter
+    break). Does not wipe extra rows the preset does not mention.
     """
     seeded = 0
     seen = set()
@@ -1071,23 +1336,20 @@ def seed_presets_for_user(db, user_id, children):
             continue
         seen.add(key)
         try:
-            existing = find_calendar(db, preset.get('school_name') or key)
-        except Exception:
-            existing = None
-        if existing and (existing.get('status') or '') == 'active':
-            try:
-                rows = db.get_school_calendar_events(existing['id']) or []
-            except Exception:
-                rows = []
-            if any((r.get('kind') or '') in STRUCTURE_KINDS for r in rows):
-                continue
+            if _seed_one_preset(db, preset, log_uid=user_id):
+                seeded += 1
+        except Exception as e:
+            print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
+    return seeded
+
+
+def seed_all_presets(db):
+    """Merge every published year. Safe on boot; skip when already full."""
+    seeded = 0
+    for preset in PRESETS.values():
         try:
-            apply_dates(
-                db, key, preset.get('school_name') or '',
-                list(preset.get('dates') or []), source='web')
-            seeded += 1
-            print('[school-calendar] seeded preset %s uid=%s' % (
-                key, user_id))
+            if _seed_one_preset(db, preset):
+                seeded += 1
         except Exception as e:
             print('[school-calendar] preset seed skipped (non-fatal): %s' % e)
     return seeded
@@ -1127,19 +1389,41 @@ def _structure_titles_match(existing_title, new_title):
     return False
 
 
+def _is_adult_service_not_school_day(title):
+    """Synagogue service / tickets / yizkor — not a published school day."""
+    t = title or ''
+    if _SCHOOL_DAY_SHAPE_RE.search(t):
+        return False
+    return bool(_ADULT_SERVICE_SHAPE_RE.search(t))
+
+
 def _existing_covers_published_day(events, date_iso, title):
-    """Return the matching brief row, or None."""
+    """Return the matching brief row, or None.
+
+    An adult congregation service on the same date is not a match even
+    when it shares a holiday name with the stored closure.
+    """
     want = (date_iso or '')[:10]
     if not want:
         return None
+    candidates = []
     for ev in events or []:
         if not isinstance(ev, dict):
             continue
         if (ev.get('date') or '')[:10] != want:
             continue
-        if _structure_titles_match(ev.get('title'), title):
+        ev_title = ev.get('title')
+        if _is_adult_service_not_school_day(ev_title):
+            continue
+        if _structure_titles_match(ev_title, title):
+            candidates.append(ev)
+    if not candidates:
+        return None
+    want_title = (title or '').strip().lower()
+    for ev in candidates:
+        if (ev.get('title') or '').strip().lower() == want_title:
             return ev
-    return None
+    return candidates[0]
 
 
 def _stamp_published_school_day(ev, kind):
@@ -1156,6 +1440,65 @@ def _stamp_published_school_day(ev, kind):
         ev['_school_calendar_kind'] = kind
     if not (ev.get('source_subject') or '').strip():
         ev['source_subject'] = 'published school calendar'
+
+
+def stamp_stored_school_days(db, user_id, parsed, today_iso):
+    """Mark the letter's own rows that ARE a day this school published.
+
+    A stored calendar never injects a row — the writer keeps editorial
+    authority and Remember is how it hears about the year. But a row the
+    writer DID write off a published closure arrived carrying no mark of
+    where it came from, so every later reader had to guess the answer
+    from the wording alone. `oneshot_digest._is_congregation_adult`
+    guesses on the title, and a school year that words its closures with
+    only the holiday's name ("Yom Kippur", "Rosh Hashanah") reads as an
+    adult synagogue service: the row was DELETED, with no Hidden footer
+    and no way back. That is the one date the calendar reader exists to
+    deliver.
+
+    The preset path has always stamped (`_stamp_published_school_day`,
+    used by `merge_published_school_days`); stored calendars are the
+    path the fleet flag opens, and they had no equivalent.
+
+    Stamp only. Nothing is added, removed, re-dated or re-titled, and
+    the same date-plus-title comparator the preset path uses decides
+    what counts as a match — not a second one. Caller gates on
+    `enabled_for`, so this is inside the flag.
+    """
+    parsed = parsed or {}
+    if parsed.get('error') or db is None or not user_id:
+        return parsed
+    start = (today_iso or '')[:10]
+    if not start:
+        return parsed
+    try:
+        end = _add_days(start, REMEMBER_HORIZON_DAYS)
+        rows = db.get_school_calendar_events_for_user(
+            user_id, start=start, end=end,
+            kinds=sorted(STRUCTURE_KINDS)) or []
+    except Exception as e:
+        print('[school-calendar] stamp read failed (non-fatal): %s' % e)
+        return parsed
+    if not rows:
+        return parsed
+    events = parsed.get('events') or []
+    stamped = 0
+    for row in rows:
+        date = (row.get('date') or '')[:10]
+        title = (row.get('title') or '').strip()
+        if not date or not title:
+            continue
+        existing = _existing_covers_published_day(events, date, title)
+        if existing is None:
+            continue
+        if existing.get('_school_calendar'):
+            continue
+        _stamp_published_school_day(existing, row.get('kind') or '')
+        stamped += 1
+    if stamped:
+        print('[school-calendar] stamped %s stored day(s) uid=%s as_of=%s' % (
+            stamped, user_id, start))
+    return parsed
 
 
 def merge_published_school_days(parsed, children, today_iso):

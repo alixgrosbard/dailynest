@@ -901,6 +901,20 @@ def _start_scheduler():
         threading.Thread(target=_run_code_test_sends, daemon=True,
                          name='code-test-sends').start()
 
+        # Published school years (Avenues, ECFS, …) merge onto disk at
+        # boot so a family whose calendar we already know does not wait
+        # until their next letter. merge=True; already-full years no-op.
+        def _seed_school_calendar_presets():
+            try:
+                import school_calendar as _sc
+                n = _sc.seed_all_presets(Database())
+                if n:
+                    print('[school-calendar] boot seeded %s preset(s)' % n)
+            except Exception as e:  # noqa: BLE001
+                print('[school-calendar] boot seed skipped (non-fatal): %s' % e)
+        threading.Thread(target=_seed_school_calendar_presets, daemon=True,
+                         name='school-calendar-seed').start()
+
         # Retro cleanup for the 2026-08-12 spend-cap outage
         # (RETRO_CLEANUP_ON_BOOT='1'): recoverably hides the junk the
         # failed-open classifier persisted while every AI call was erroring,
@@ -45271,8 +45285,20 @@ _KNOWN_FLAGS = (
     #     waits until a stored first-day date is today or past
     #     (NOW-only). SUNSET: flip ON when the founder wants the
     #     intro in mail; delete once that is the default.
+    #   SCHOOL_CALENDAR_FLEET — every family reads their own school's
+    #     stored closures, not only the founder. Chained to
+    #     SCHOOL_CALENDAR_SPINE. Without it a seeded calendar reaches
+    #     nobody: enabled_for gated on FOUNDER_ALLOWLIST and
+    #     SCHOOL_CALENDAR_ACCOUNTS could only narrow that frozenset, so
+    #     14 stored school years sat unread by the 23 families they
+    #     belonged to. With fleet on, SCHOOL_CALENDAR_ACCOUNTS narrows
+    #     the rollout instead. Adds dates only — the intro sentence keeps
+    #     its own SCHOOL_CALENDAR_ASSURANCE gate. SUNSET: retire (make
+    #     unconditional, delete the flag and FOUNDER_ALLOWLIST) after 2
+    #     clean weeks with no wrongly-published closure.
     ('CONFLICT_HEADSUP_ENABLED', 'bool', None),
     ('SCHOOL_CALENDAR_SPINE', 'bool', None),
+    ('SCHOOL_CALENDAR_FLEET', 'bool', 'SCHOOL_CALENDAR_SPINE'),
     ('SCHOOL_CALENDAR_ASSURANCE', 'bool', None),
     #   ADAPTIVE_COMING_UP_ENABLED — Digest 2.0 Coming Up (revised plan,
     #     PR #41 / docs/plans/2026-08-16-adaptive-coming-up-plan.md).
