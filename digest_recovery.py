@@ -284,6 +284,23 @@ def _parse_stamp(value):
 NON_SENDING_TRIGGERS = ('initial_scan', 'freeze_build')
 
 
+def history_has_letter_today(db, user, now):
+    """True only when digest_history has a same-local-day row.
+
+    That row means Resend was called. A success digest_jobs row without
+    one is a hold, a quiet-start, or a parked freeze — not a mailed
+    letter. Raises on an unreadable DB so callers pick fail-open
+    (send path) or fail-closed (recovery).
+    """
+    since = local_day_start_utc(user, now)
+    floor = _parse_stamp(since)
+    for row in db.get_user_digest_history(user['id'], limit=10) or []:
+        stamp = _parse_stamp(row.get('sent_at'))
+        if stamp is not None and floor is not None and stamp >= floor:
+            return True
+    return False
+
+
 def has_letter_today(db, user, now):
     """Authoritative same-day stop. True when a letter really went out.
 
@@ -294,12 +311,9 @@ def has_letter_today(db, user, now):
     cost of a wrong True is one more quiet sweep.
     """
     since = local_day_start_utc(user, now)
-    floor = _parse_stamp(since)
     try:
-        for row in db.get_user_digest_history(user['id'], limit=10) or []:
-            stamp = _parse_stamp(row.get('sent_at'))
-            if stamp is not None and floor is not None and stamp >= floor:
-                return True
+        if history_has_letter_today(db, user, now):
+            return True
     except Exception as e:                        # noqa: BLE001 — fail-closed
         print(f"[digest-recovery] history read failed for "
               f"{user.get('email')}, treating as sent: {e}")

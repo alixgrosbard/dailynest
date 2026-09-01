@@ -159,6 +159,17 @@ def test_a_failed_send_is_not_a_letter(db, uid):
     assert dr.has_letter_today(db, uid_user(db, uid), _now()) is False
 
 
+def test_a_success_job_without_history_is_not_a_mailed_letter(db, uid):
+    """Hold / quiet-start / parked freeze: job success, inbox empty.
+    Recovery still treats the job as sent (fail-closed). The send
+    path must not — history_has_letter_today is False."""
+    _finished(db, uid, 'scheduled', status='success')
+    user = uid_user(db, uid)
+    now = _now()
+    assert dr.has_letter_today(db, user, now) is True
+    assert dr.history_has_letter_today(db, user, now) is False
+
+
 def test_duplicate_blocked_still_counts_as_sent(db, uid):
     """A duplicate-blocked scheduled row means the letter was already out."""
     _finished(db, uid, 'scheduled', status='duplicate_blocked')

@@ -39975,8 +39975,9 @@ def admin_send_digest(email):
     # Browser navigation can retry even when its UI reports a block. Claim a
     # short-lived per-user lock before creating a job or thread, and release it
     # when the worker finishes. A deliberate overlapping copy must be explicit.
-    if str(request.args.get('repeat') or '').strip().lower() not in (
-            '1', 'true', 'yes', 'on'):
+    allow_repeat = str(request.args.get('repeat') or '').strip().lower() in (
+            '1', 'true', 'yes', 'on')
+    if not allow_repeat:
         send_claim_key = f'admin-send-active:{user_id}'
         send_claim_owner = f'{email}:{uuid.uuid4().hex}'
         try:
@@ -40065,7 +40066,7 @@ def admin_send_digest(email):
     if request.args.get('unsafe_sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat)
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -40079,7 +40080,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat)
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()

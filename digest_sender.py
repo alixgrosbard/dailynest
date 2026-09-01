@@ -5114,6 +5114,44 @@ class DigestSender:
         # member whose send failed while others succeeded.
         sent_recipients = []
         failed_recipients = []
+        items_count = (
+            len(parsed_data.get('events', [])) +
+            len(parsed_data.get('action_items', [])) +
+            len(parsed_data.get('schedule_changes', [])) +
+            len(parsed_data.get('items_to_bring', []))
+        )
+        # Record the send as soon as the FIRST recipient succeeds (Blair
+        # 2026-08-31: worker died mid-loop, her copy reached Resend, Matt
+        # never got that one, digest_history was empty, every later job
+        # believed she had never been mailed). log_digest returns the row
+        # id the render-manifest persist links to, and stores the first
+        # recipient's Resend id — both still work from this early write.
+        # A log failure must not abort remaining recipients; we retry
+        # after the loop.
+        primary_resend_id_to_log = None
+        _digest_history_id = None
+        _manifest_persisted = False
+
+        def _record_sent_letter():
+            nonlocal _digest_history_id, _manifest_persisted
+            if _digest_history_id is not None:
+                return
+            _digest_history_id = self.db.log_digest(
+                email_count, items_count, base_html,
+                user_id=self.user_id,
+                digest_state=getattr(self, '_v2_digest_state', None),
+                resend_message_id=primary_resend_id_to_log,
+                subject=(base_subject or '').strip() or None,
+            )
+            if _manifest_persisted or _manifest_result is None:
+                return
+            try:
+                self._persist_render_manifest(
+                    _manifest_result, status='sent',
+                    digest_history_id=_digest_history_id)
+                _manifest_persisted = True
+            except Exception as _mf_err:
+                print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
         for recipient_email in to_emails:
             override = recipient_name_by_email.get(
                 (recipient_email or '').strip().lower()
@@ -5315,10 +5353,14 @@ class DigestSender:
                 if send_count == 0 and isinstance(resend_response, dict):
                     primary_resend_id = resend_response.get('id') or None
                     if primary_resend_id:
-                        # Stash for log_digest below.
                         primary_resend_id_to_log = primary_resend_id
                 send_count += 1
                 sent_recipients.append(recipient_email)
+                try:
+                    _record_sent_letter()
+                except Exception as _log_err:
+                    print(f"[digest] log_digest after first recipient failed "
+                          f"(will retry after remaining sends): {_log_err}")
             except Exception as e:
                 last_error = e
                 failed_recipients.append(recipient_email)
@@ -5342,36 +5384,15 @@ class DigestSender:
             error_detail = f": {last_error}" if last_error else ""
             raise RuntimeError(f"Failed to send digest email to any recipient ({to_emails}){error_detail}")
 
-        items_count = (
-            len(parsed_data.get('events', [])) +
-            len(parsed_data.get('action_items', [])) +
-            len(parsed_data.get('schedule_changes', [])) +
-            len(parsed_data.get('items_to_bring', []))
-        )
-        # Log the base (account-holder) render — that's what the founder
-        # dashboard shows when the user clicks into a past digest.
-        # digest_state is captured for open-rate slicing (v3+ users
-        # carry a label; legacy users get NULL).
-        # resend_message_id threads webhook events (opens/bounces/
-        # complaints) back to this row — best-effort, NULL when the
-        # send response didn't include an id.
-        _digest_history_id = self.db.log_digest(
-            email_count, items_count, base_html,
-            user_id=self.user_id,
-            digest_state=getattr(self, '_v2_digest_state', None),
-            resend_message_id=locals().get('primary_resend_id_to_log'),
-            subject=(base_subject or '').strip() or None,
-        )
-        # B1: persist the 'sent' manifest, linked to the digest_history row
-        # just written via log_digest's new return value. Fail-open — the
-        # send already happened; nothing here may raise past this point.
-        try:
-            if _manifest_result is not None:
+        if _digest_history_id is None:
+            _record_sent_letter()
+        elif _manifest_result is not None and not _manifest_persisted:
+            try:
                 self._persist_render_manifest(
                     _manifest_result, status='sent',
                     digest_history_id=_digest_history_id)
-        except Exception as _mf_err:
-            print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
+            except Exception as _mf_err:
+                print(f"[manifest] sent persist skipped (non-fatal): {_mf_err}")
         return True
 
     @staticmethod
