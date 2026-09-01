@@ -976,32 +976,50 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     # may never reconstruct the letter at send time.
     _letter_ledger_live = None
     _use_letter_ledger = False
+    _advance_context = None
     _ledger_switch = str(
         os.environ.get('LETTER_LEDGER_LIVE_ENABLED') or '').strip().lower()
     if _ledger_switch in ('1', 'true', 'yes', 'on'):
         import letter_ledger_live as _letter_ledger_live
-        _use_letter_ledger = _letter_ledger_live.enabled_for(
-            user_email, user=user, db=db)
+        try:
+            _use_letter_ledger = _letter_ledger_live.enabled_for(
+                user_email, user=user, db=db, strict=True)
+        except Exception as _eligibility_err:
+            error = f'live letter ledger eligibility failed: {_eligibility_err}'
+            try:
+                db.complete_digest_job(job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            import first_letter_freeze as _flf_alert
+            _flf_alert.alert_advance_failure(
+                f'DailyNest: advance build eligibility failed for {user_email}',
+                error)
+            return None
     # A release that already delivered this morning owns the send. Check
     # before the send-time ledger refusal so the scheduler records a truthful
     # duplicate skip instead of a false architecture failure.
     if _already_sent_recently(db, user_id, job_id, user_email,
                              allow_repeat=allow_repeat):
         return None
-    if _use_letter_ledger and not _letter_ledger_live.is_advance_build_job(
-            db, job_id):
-        error = 'live letter ledger requires an advance snapshot build'
-        print(f"[letter-ledger-live] refusing send-time rebuild for "
-              f"{user_email} (job {job_id})")
+    if _use_letter_ledger:
         try:
-            db.complete_digest_job(job_id, status='failed', error=error)
-        except Exception:
-            pass
-        oneshot_digest.maybe_alert_failclosed(
-            f"DailyNest: advance snapshot missing for {user_email}",
-            "The scheduled send found no delivered or parked advance "
-            "snapshot, so nothing shipped.")
-        return None
+            import first_letter_freeze as _flf_context
+            _advance_context = _flf_context.require_advance_build_context(
+                db, user, job_id)
+        except Exception as _context_err:
+            error = ('live letter ledger requires a current advance snapshot '
+                     f'build: {_context_err}')
+            print(f"[letter-ledger-live] refusing send-time or stale rebuild "
+                  f"for {user_email} (job {job_id}): {_context_err}")
+            try:
+                db.complete_digest_job(job_id, status='failed', error=error[:500])
+            except Exception:
+                pass
+            _flf_context.alert_advance_failure(
+                f"DailyNest: advance snapshot missing for {user_email}",
+                "The scheduled send found no delivered or parked advance "
+                "snapshot, so nothing shipped.\n\n" + str(_context_err))
+            return None
 
     # May 1 first letter. ONESHOT_FIRST_LETTER_MAY1 ON: a family's FIRST
     # 2.0 letter gathers mail back to May 1 (120-day floor) and briefs
@@ -1022,7 +1040,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                 'graded letter')}
         else:
             parsed = _letter_ledger_live.build_letter(
-                db, user_id, user_email, base_url=base_url)
+                db, user_id, user_email,
+                day=_advance_context['delivery_day'], base_url=base_url)
     else:
         may1_first = (
             graded is None and oneshot_digest.first_letter_may1_enabled())
@@ -1066,7 +1085,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
     try:
         import first_letter_freeze as _flf_mark
         _freeze_marked = _flf_mark.arm_sender_for_job(
-            sender, db, user, job_id, automatic=_use_letter_ledger)
+            sender, db, user, job_id, automatic=_use_letter_ledger,
+            advance_context=_advance_context)
     except Exception as _flf_err:
         error = str(_flf_err)
         try:

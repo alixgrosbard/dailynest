@@ -284,6 +284,40 @@ def test_new_mail_from_school_beats_her_correction_but_says_so():
     assert 'date' not in row['corrected_fields']
 
 
+def test_invalid_model_date_cannot_replace_a_proved_date():
+    state = seeded([{
+        'kind': 'event', 'title': 'Recital', 'child': 'Lucie',
+        'date': '2026-09-20',
+    }])
+    ops = [{
+        'op': 'update', 'id': 'r1', 'field': 'date',
+        'value': 'next Thursday', 'email': 1,
+        'quote': 'the recital is next Thursday',
+    }]
+
+    state, log = e.apply_ops(
+        state, ops, [mail('The recital is next Thursday.')], DAY)
+
+    assert state['rows']['r1']['date'] == '2026-09-20'
+    assert log[0]['verdict'] == 'skipped'
+    assert log[0]['reason'] == 'invalid date'
+
+
+def test_parent_corrected_child_is_proof_and_survives_the_scrubber():
+    children = [{'name': 'Lucie'}, {'name': 'Jack'}]
+    state = seeded([{
+        'kind': 'event', 'title': 'Soccer practice', 'child': '',
+        '_evidence': 'Weekly practice is Tuesday.',
+    }])
+    state = e.parent_correct(state, 'r1', 'child', 'Lucie', day=DAY)
+
+    changed = e.scrub_unsure_kids(state, children)
+
+    assert changed == 0
+    assert state['rows']['r1']['child'] == 'Lucie'
+    assert 'child' in state['rows']['r1']['corrected_fields']
+
+
 def test_an_update_points_see_email_at_the_message_that_proves_the_change():
     state = seeded([{
         'kind': 'event', 'title': 'Recital', 'child': 'Lucie',
@@ -446,6 +480,28 @@ def test_state_round_trips(tmp_path):
     e.save_state(state, 'alixgrosbard@gmail.com', path=p)
     assert e.load_state('alixgrosbard@gmail.com', path=p)['rows']['r1']['title'] \
         == 'Picnic'
+
+
+def test_state_save_flushes_before_atomic_replace(tmp_path, monkeypatch):
+    p = str(tmp_path / 'durable.json')
+    state = seeded([{'kind': 'event', 'title': 'Picnic'}])
+    events = []
+    real_replace = e.os.replace
+
+    monkeypatch.setattr(
+        e.os, 'fsync', lambda _fd: events.append('fsync'))
+    monkeypatch.setattr(
+        e.os, 'replace',
+        lambda source, target: (
+            events.append('replace'), real_replace(source, target))[1])
+
+    e.save_state(state, 'alixgrosbard@gmail.com', path=p)
+
+    assert events[0] == 'fsync'
+    assert 'replace' in events
+    assert events.index('fsync') < events.index('replace')
+    assert e.load_state('alixgrosbard@gmail.com', path=p)['rows']['r1'][
+        'title'] == 'Picnic'
 
 
 def test_artifact_names_outside_our_own_are_refused():
@@ -640,9 +696,65 @@ def test_calendar_reminder_uses_stable_identity_and_cannot_resurrect_a_hide():
     state, changed = e.inject_calendar_alert_rows(
         state, [reminder], children, '2026-09-02')
 
-    assert changed == ['r1']
+    assert changed == []
     assert e.open_entries(state) == []
     assert list(state['rows']) == ['r1']
+
+
+def test_calendar_reminder_cannot_overwrite_a_parent_correction():
+    children = [{'name': 'Ellie'}]
+    state, _ = e.admit_source_rows(
+        e.blank_state('alixgrosbard@gmail.com'), [{
+            'kind': 'event', 'title': 'Ellie Soccer Practice',
+            'date': '2026-09-08', 'time': '5:05 PM',
+            'source_kind': 'google_calendar',
+            'source_uid': 'google_calendar|ellie-soccer',
+            '_provenance': 'calendar_alert',
+            '_evidence': 'Ellie Soccer Practice is Tuesday at 5:05 PM.',
+        }], DAY, children=children)
+    state = e.parent_correct(
+        state, 'r1', 'time', '5:15 PM', day='2026-09-04')
+
+    state, changed = e.admit_source_rows(state, [{
+        'kind': 'event', 'title': 'Ellie Soccer Practice reminder',
+        'date': '2026-09-08', 'time': '5:05 PM',
+        'source_kind': 'google_calendar',
+        'source_uid': 'google_calendar|ellie-soccer',
+        '_source_change': 'event',
+        '_provenance': 'calendar_alert',
+        '_evidence': 'Reminder for Ellie Soccer Practice at 5:05 PM.',
+    }], '2026-09-05', children=children)
+
+    assert changed == []
+    assert state['rows']['r1']['time'] == '5:15 PM'
+    assert 'time' in state['rows']['r1']['corrected_fields']
+
+
+def test_explicit_calendar_update_can_supersede_a_parent_correction():
+    state, _ = e.admit_source_rows(
+        e.blank_state('alixgrosbard@gmail.com'), [{
+            'kind': 'event', 'title': 'Soccer Practice',
+            'date': '2026-09-08', 'time': '5:05 PM',
+            'source_kind': 'google_calendar',
+            'source_uid': 'google_calendar|soccer',
+            '_provenance': 'calendar_alert',
+        }], DAY)
+    state = e.parent_correct(
+        state, 'r1', 'time', '5:15 PM', day='2026-09-04')
+
+    state, changed = e.admit_source_rows(state, [{
+        'kind': 'event', 'title': 'Soccer Practice',
+        'date': '2026-09-08', 'time': '5:30 PM',
+        'source_kind': 'google_calendar',
+        'source_uid': 'google_calendar|soccer',
+        '_source_change': 'update',
+        '_provenance': 'calendar_alert',
+    }], '2026-09-05')
+
+    assert changed == ['r1']
+    assert state['rows']['r1']['time'] == '5:30 PM'
+    assert 'time' not in state['rows']['r1']['corrected_fields']
+    assert any('superseded' in note for note in state['rows']['r1']['notes'])
 
 
 def test_calendar_cancel_cannot_retarget_a_same_title_different_date_row():

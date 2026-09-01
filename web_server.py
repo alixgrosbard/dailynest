@@ -741,7 +741,7 @@ def _release_expired_review_holds():
         import send_hold_review as _shr
         db = Database()
         try:
-            recovered = db.requeue_stale_held_digest_releases(minutes=10)
+            recovered = db.requeue_stale_held_digest_releases(minutes=40)
             if recovered:
                 print(f"[send-hold] recovered {recovered} stale release "
                       "claim(s) for idempotent retry")
@@ -753,12 +753,17 @@ def _release_expired_review_holds():
         except Exception as _dbell_err:  # noqa: BLE001
             print(f"[send-hold] doorbell call failed (non-fatal): {_dbell_err}")
         rows = db.list_held_digests(status='held', limit=200) or []
+        partial_rows = (
+            db.list_held_digests(status='released_partial', limit=200) or [])
+        rows += [row for row in partial_rows
+                 if row.get('status') == 'released_partial']
         t_norm, t_first = _shr.env_timeouts()
         now = _dt.utcnow()
         released = 0
         timed_out = []
         for row in rows:
             reason = (row.get('reasons') or '')
+            _is_partial = row.get('status') == 'released_partial'
             # FIRST-LETTER FREEZE rows release at the customer's own slot
             # (release_at in the reason meta), not on the review timeout.
             # Same exact-snapshot send below; a letter the family already
@@ -771,15 +776,28 @@ def _release_expired_review_holds():
             except Exception:
                 _is_freeze = False
             if _is_freeze:
-                if not _flf.freeze_due(reason, now=now):
+                if (not _is_partial
+                        and _flf.automatic_snapshot_expired(reason, now=now)):
+                    if db.transition_held_digest_status(
+                            row['id'], 'held', 'expired'):
+                        _flf.alert_advance_failure(
+                            '[DailyNest Alert] stale advance snapshot expired',
+                            f"Snapshot {row['id']} for "
+                            f"{row.get('user_email')} missed its bounded "
+                            "delivery window and was not sent late.")
+                    continue
+                if _is_partial:
+                    pass
+                elif not _flf.freeze_due(reason, now=now):
                     continue
                 try:
                     import digest_recovery as _fz_drec
                     from datetime import timezone as _fz_tz
                     _fz_user = db.get_user(row.get('user_id')) or {}
-                    if _fz_user and _fz_drec.has_letter_today(
+                    if (not _is_partial and _fz_user
+                            and _fz_drec.has_letter_today(
                             db, _fz_user,
-                            now.replace(tzinfo=_fz_tz.utc)):
+                            now.replace(tzinfo=_fz_tz.utc))):
                         if db.transition_held_digest_status(
                                 row['id'], 'held', 'superseded'):
                             print(f"[freeze] hold_id={row['id']} superseded; "
@@ -788,6 +806,8 @@ def _release_expired_review_holds():
                 except Exception as _fz_sup_err:  # noqa: BLE001
                     print(f"[freeze] supersede check failed open "
                           f"(releasing): {_fz_sup_err}")
+            elif _is_partial:
+                pass
             elif not _shr.is_manual_review_hold(reason):
                 continue
             else:
@@ -801,14 +821,15 @@ def _release_expired_review_holds():
                 if now - created < _td(minutes=timeout):
                     continue
             hold = db.get_held_digest(row['id'])
-            if not hold or hold.get('status') != 'held':
+            expected_status = ('released_partial' if _is_partial else 'held')
+            if not hold or hold.get('status') != expected_status:
                 continue
             recipients = _held_digest_recipients(hold)
             if not recipients or not (hold.get('html') or '').strip():
                 # Silent-drop edge (review fix): mark it distinctly and
                 # alert the founder instead of pretending it released.
                 if db.transition_held_digest_status(
-                        hold['id'], 'held', 'release_failed_empty'):
+                        hold['id'], expected_status, 'release_failed_empty'):
                     print(f"[send-hold] hold_id={hold['id']} EMPTY "
                           "(no recipients or no html) - alerted, not sent")
                     _alert_founder_empty_hold(hold)
@@ -816,7 +837,7 @@ def _release_expired_review_holds():
             release = _claim_and_release_held_digest(
                 db, hold, recipients)
             sent, errors = release['sent'], release['errors']
-            if release['released']:
+            if release.get('primary_newly_delivered'):
                 released += 1
                 if _is_freeze:
                     # A frozen first letter releasing at its slot is the
@@ -840,9 +861,12 @@ def _release_expired_review_holds():
                     print(f"[send-hold] hold_id={hold['id']} TIMED OUT after "
                           f"{timeout}m - sent to {sent}"
                           + (f" (errors: {errors})" if errors else ""))
-            elif release['claimed']:
+            elif release['claimed'] and not release.get('primary_delivered'):
                 print(f"[send-hold] hold_id={hold['id']} release incomplete; "
                       f"snapshot requeued for idempotent retry: {errors}")
+            elif release['claimed'] and not release['released']:
+                print(f"[send-hold] hold_id={hold['id']} primary delivered; "
+                      f"remaining recipients will retry: {errors}")
         if released:
             print(f"[send-hold] releaser pass sent {released} digest(s)")
             try:
@@ -40872,16 +40896,17 @@ def admin_digest_gate_release():
     if hold.get('status') != 'held':
         return {'error': f"hold {hold_id} is '{hold.get('status')}' — "
                          "only 'held' digests can be released"}, 409
+    try:
+        import first_letter_freeze as _release_flf
+        if _release_flf.is_freeze_hold(hold.get('reasons')):
+            return {'error': (
+                'timed snapshots release only at their scheduled slot')}, 409
+    except Exception:
+        return {'error': 'timed-snapshot eligibility could not be verified'}, 409
     if not (hold.get('html') or '').strip():
         return {'error': f'hold {hold_id} has no HTML snapshot'}, 409
 
-    try:
-        recipients = json.loads(hold.get('recipients') or '[]')
-    except (TypeError, ValueError):
-        recipients = []
-    recipients = [r for r in recipients if (r or '').strip()]
-    if not recipients:
-        recipients = [hold.get('user_email')] if hold.get('user_email') else []
+    recipients = _held_digest_recipients(hold)
     if not recipients:
         return {'error': f'hold {hold_id} has no recipients'}, 409
 
@@ -40889,12 +40914,13 @@ def admin_digest_gate_release():
     sent, errors = release['sent'], release['errors']
     if not release['claimed']:
         return {'error': 'hold is already being released or is no longer held'}, 409
-    if not release['released']:
+    if not release.get('primary_delivered'):
         return {'error': 'release send failed for every recipient',
                 'details': errors}, 502
     print(f"[safety-gate] hold_id={hold['id']} RELEASED by admin — "
           f"sent to {sent}")
-    return {'status': 'released', 'hold_id': hold['id'],
+    return {'status': ('released' if release['released']
+                       else 'released_partial'), 'hold_id': hold['id'],
             'sent_to': sent, 'errors': errors}
 
 
@@ -40915,19 +40941,21 @@ def _write_history_for_released_hold(db, hold):
                 meta = json.loads(reason.split('|', 1)[1])
             except (TypeError, ValueError):
                 meta = {}
-        db.log_digest(
-            int(meta.get('email_count') or 0),
-            int(meta.get('items_count') or 0),
-            hold.get('html') or '',
+        db.log_held_digest_once(
+            hold.get('id'),
             user_id=hold.get('user_id'),
+            email_count=int(meta.get('email_count') or 0),
+            items_extracted=int(meta.get('items_count') or 0),
+            content=hold.get('html') or '',
             digest_state=meta.get('digest_state'),
-            resend_message_id=None,
             subject=(meta.get('base_subject')
                      or (hold.get('subject') or '').strip() or None),
         )
+        return True
     except Exception as e:  # noqa: BLE001
         print(f"[send-hold] history write failed for hold "
               f"{hold.get('id')} (non-fatal): {e}")
+        return False
 
 
 def _alert_founder_empty_hold(hold):
@@ -40980,16 +41008,23 @@ def admin_send_hold_list():
 
 def _held_digest_recipients(hold):
     """Recipient list for a held_digests row: the JSON snapshot, falling
-    back to the user's own address. Empty list when neither exists."""
+    back to the user's own address. The household address is always first."""
     import json
     try:
         recipients = json.loads(hold.get('recipients') or '[]')
     except (TypeError, ValueError):
         recipients = []
-    recipients = [r for r in recipients if (r or '').strip()]
-    if not recipients:
-        recipients = [hold.get('user_email')] if hold.get('user_email') else []
-    return recipients
+    if not isinstance(recipients, list):
+        recipients = []
+    ordered = [hold.get('user_email')] + list(recipients or [])
+    out, seen = [], set()
+    for value in ordered:
+        clean = str(value or '').strip()
+        key = clean.lower()
+        if clean and key not in seen:
+            seen.add(key)
+            out.append(clean)
+    return out
 
 
 def _send_held_digest_snapshot(hold, recipients):
@@ -41022,28 +41057,239 @@ def _send_held_digest_snapshot(hold, recipients):
     return sent, errors
 
 
+_HELD_RECIPIENT_RETRY_MINUTES = 5
+_HELD_RECIPIENT_MAX_ATTEMPTS = 5
+_HELD_PROVIDER_SAFE_RETRY_HOURS = 12
+
+
+def _delivery_time(value):
+    """Parse one UTC-ish delivery timestamp, returning None on bad state."""
+    from datetime import datetime as _dt, timezone as _tz
+    try:
+        parsed = _dt.fromisoformat(str(value or '').replace('Z', '+00:00'))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_tz.utc)
+    return parsed.astimezone(_tz.utc)
+
+
+def _held_delivery_state(hold, recipients):
+    """Load or initialize the durable progress for an immutable snapshot."""
+    import hashlib
+    import json
+    try:
+        state = json.loads(hold.get('delivery_state') or '{}')
+    except (TypeError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    saved = state.get('recipients')
+    if not isinstance(saved, dict):
+        saved = {}
+
+    ordered = []
+    seen = set()
+    for address in recipients or []:
+        clean = str(address or '').strip()
+        key = clean.lower()
+        if not clean or key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+        prior = saved.get(key) if isinstance(saved.get(key), dict) else {}
+        prior['address'] = clean
+        prior.setdefault('status', 'pending')
+        prior.setdefault('attempts', 0)
+        prior.setdefault(
+            'idempotency_key',
+            'held-digest/{}/{}'.format(
+                hold.get('id'), hashlib.sha256(
+                    key.encode('utf-8')).hexdigest()[:24]))
+        saved[key] = prior
+
+    primary = str(hold.get('user_email') or '').strip().lower()
+    if primary not in seen:
+        primary = ordered[0] if ordered else ''
+    state.update({
+        'version': 1,
+        'primary': primary,
+        'order': ordered,
+        'recipients': saved,
+        'history_written': bool(state.get('history_written')),
+    })
+    return state
+
+
+def _persist_held_delivery_state(db, hold_id, state, claim_status):
+    if not db.update_held_digest_delivery_state(
+            hold_id, state, expected_status=claim_status):
+        raise RuntimeError('release owner lost while saving delivery progress')
+
+
+def _alert_held_delivery_failure(hold, detail):
+    subject = (f"[DailyNest Alert] held digest {hold.get('id')} "
+               "has an unresolved delivery")
+    body = (f"Snapshot {hold.get('id')} for {hold.get('user_email')} was not "
+            f"automatically retried because doing so could duplicate a "
+            f"delivery. {detail}")
+    try:
+        import first_letter_freeze as _flf
+        if str(hold.get('reasons') or '').startswith(
+                _flf.ADVANCE_SNAPSHOT_PREFIX):
+            return _flf.alert_advance_failure(subject, body)
+    except Exception:
+        pass
+    try:
+        from notifications import send_alert_email
+        send_alert_email(subject, body)
+        return True
+    except Exception as err:  # noqa: BLE001
+        print(f"[send-hold] delivery alert failed (non-fatal): {err}")
+        return False
+
+
 def _claim_and_release_held_digest(db, hold, recipients):
-    """One atomic release owner, one immutable provider payload."""
-    result = {'claimed': False, 'released': False, 'sent': [], 'errors': []}
+    """Release one immutable snapshot with durable per-recipient progress.
+
+    The family's own address is the primary delivery. Once it succeeds, the
+    daily lifecycle closes even if a co-recipient needs a later retry. Every
+    successful address is remembered before the claim closes, so it can never
+    be resent merely because another address failed.
+    """
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+    result = {
+        'claimed': False, 'released': False, 'primary_delivered': False,
+        'primary_newly_delivered': False, 'sent': [], 'errors': [],
+    }
     hold_id = hold.get('id')
+    source_status = str(hold.get('status') or 'held')
+    if source_status == 'held':
+        claim_status = 'releasing'
+    elif source_status == 'released_partial':
+        claim_status = 'releasing_partial'
+    else:
+        return result
     if not db.transition_held_digest_status(
-            hold_id, 'held', 'releasing'):
+            hold_id, source_status, claim_status):
         return result
     result['claimed'] = True
     claimed = db.get_held_digest(hold_id) or dict(hold)
-    sent, errors = _send_held_digest_snapshot(claimed, recipients)
-    result['sent'], result['errors'] = sent, errors
-    if not sent or errors:
-        db.transition_held_digest_status(
-            hold_id, 'releasing', 'held')
-        return result
+    claimed['status'] = claim_status
+    state = _held_delivery_state(claimed, recipients)
+    now = _dt.now(_tz.utc)
+    primary = state.get('primary') or ''
+    newly_sent_keys = set()
+
+    # Always attempt the household's address first. It determines whether the
+    # family received its letter and whether a new day's build may proceed.
+    order = list(state.get('order') or [])
+    if primary in order:
+        order = [primary] + [key for key in order if key != primary]
+
+    for key in order:
+        progress = state['recipients'][key]
+        status = str(progress.get('status') or 'pending')
+        if status == 'sent':
+            continue
+        attempted = _delivery_time(progress.get('attempted_at'))
+        attempts = int(progress.get('attempts') or 0)
+        if (status in ('sending', 'failed') and attempted
+                and now - attempted > _td(
+                    hours=_HELD_PROVIDER_SAFE_RETRY_HOURS)):
+            progress['status'] = 'uncertain'
+            progress['error'] = (
+                'provider outcome is too old for a duplicate-safe retry')
+            _persist_held_delivery_state(
+                db, hold_id, state, claim_status)
+            _alert_held_delivery_failure(
+                claimed, f"Recipient {progress.get('address')} has an "
+                "uncertain provider outcome.")
+            continue
+        if status == 'failed' and attempted:
+            if attempts >= _HELD_RECIPIENT_MAX_ATTEMPTS:
+                progress['status'] = 'abandoned'
+                _persist_held_delivery_state(
+                    db, hold_id, state, claim_status)
+                _alert_held_delivery_failure(
+                    claimed, f"Recipient {progress.get('address')} exhausted "
+                    f"{attempts} duplicate-safe attempts.")
+                continue
+            if now - attempted < _td(
+                    minutes=_HELD_RECIPIENT_RETRY_MINUTES):
+                result['errors'].append({
+                    'to': progress.get('address'),
+                    'error': 'retry window has not opened yet',
+                })
+                continue
+        if status in ('uncertain', 'abandoned'):
+            continue
+
+        progress['status'] = 'sending'
+        progress['attempts'] = attempts + 1
+        progress['attempted_at'] = now.isoformat()
+        progress.pop('error', None)
+        _persist_held_delivery_state(db, hold_id, state, claim_status)
+
+        sent, errors = _send_held_digest_snapshot(
+            claimed, [progress.get('address')])
+        if sent:
+            progress['status'] = 'sent'
+            progress['sent_at'] = _dt.now(_tz.utc).isoformat()
+            progress.pop('error', None)
+            newly_sent_keys.add(key)
+        else:
+            progress['status'] = 'failed'
+            progress['error'] = str(
+                (errors[0] if errors else {}).get('error')
+                or 'provider send failed')
+            result['errors'].extend(errors or [{
+                'to': progress.get('address'),
+                'error': progress['error'],
+            }])
+        _persist_held_delivery_state(db, hold_id, state, claim_status)
+
+    primary_progress = (state.get('recipients') or {}).get(primary) or {}
+    primary_delivered = primary_progress.get('status') == 'sent'
+    result['primary_delivered'] = primary_delivered
+    result['primary_newly_delivered'] = primary in newly_sent_keys
+
+    if primary_delivered and not state.get('history_written'):
+        if _write_history_for_released_hold(db, claimed):
+            state['history_written'] = True
+            _persist_held_delivery_state(db, hold_id, state, claim_status)
+        else:
+            result['errors'].append({
+                'to': '', 'error': 'delivery history is not recorded yet'})
+
+    progress_rows = [state['recipients'][key] for key in order]
+    result['sent'] = [row.get('address') for row in progress_rows
+                      if row.get('status') == 'sent']
+    complete = (bool(progress_rows)
+                and all(row.get('status') == 'sent' for row in progress_rows)
+                and bool(state.get('history_written')))
+    terminal = any(row.get('status') in ('uncertain', 'abandoned')
+                   for row in progress_rows)
+    primary_terminal = primary_progress.get('status') in (
+        'uncertain', 'abandoned')
+    if complete:
+        target_status = 'released'
+    elif primary_delivered:
+        target_status = ('released_with_failures' if terminal
+                         else 'released_partial')
+    elif primary_terminal:
+        target_status = 'release_failed_delivery'
+    else:
+        target_status = 'held'
+
     if not db.transition_held_digest_status(
-            hold_id, 'releasing', 'released'):
+            hold_id, claim_status, target_status):
         result['errors'].append({
-            'to': '', 'error': 'delivery happened but release state did not close'})
+            'to': '', 'error': (
+                'delivery happened but release state did not close')})
         return result
-    _write_history_for_released_hold(db, claimed)
-    result['released'] = True
+    result['released'] = target_status == 'released'
     return result
 
 
@@ -41080,7 +41326,8 @@ def digest_gate_release_signed(hold_id):
         )
 
     status = hold.get('status')
-    if status in ('released', 'released_auto'):
+    if status in ('released', 'released_auto', 'released_partial',
+                  'released_with_failures'):
         # Idempotent: the email link can be clicked twice; never re-send.
         return _page('Already released.',
                      'This digest was already released and sent. Nothing to do.')
@@ -41091,6 +41338,18 @@ def digest_gate_release_signed(hold_id):
     if not (hold.get('html') or '').strip():
         return _page('Nothing to release.',
                      'This hold has no saved digest to send.')
+
+    try:
+        import first_letter_freeze as _release_flf
+        if _release_flf.is_freeze_hold(hold.get('reasons')):
+            return _page(
+                'Scheduled for later.',
+                'This timed snapshot will release automatically at the '
+                'family\'s scheduled slot.'), 409
+    except Exception:
+        return _page(
+            'Nothing released.',
+            'The scheduled release could not be verified safely.'), 409
 
     recipients = _held_digest_recipients(hold)
     if not recipients:
@@ -41103,7 +41362,7 @@ def digest_gate_release_signed(hold_id):
         return _page('Already releasing.',
                      'Another request already owns this release. Nothing '
                      'else was sent.'), 409
-    if not release['released']:
+    if not release.get('primary_delivered'):
         print(f"[safety-gate] hold_id={hold['id']} signed release send "
               f"FAILED for every recipient: {errors}")
         return _page('Send failed.',
@@ -41111,8 +41370,13 @@ def digest_gate_release_signed(hold_id):
                      'minute, or release it from /admin.'), 502
     print(f"[safety-gate] hold_id={hold['id']} RELEASED via signed link — "
           f"sent to {sent}")
-    return _page('Digest released and sent.',
-                 'The held digest just went out exactly as reviewed.')
+    if release['released']:
+        return _page('Digest released and sent.',
+                     'The held digest just went out exactly as reviewed.')
+    return _page(
+        'Primary digest released.',
+        'The family address received the held digest. Any additional '
+        'recipient will retry automatically.'), 200
 
 
 @app.route('/admin/initial-scan/<email>')

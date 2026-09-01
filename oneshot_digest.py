@@ -702,7 +702,7 @@ def deep_review_model(fallback=None):
     return raw
 
 
-def user_on_live_path(email, user=None, db=None):
+def user_on_live_path(email, user=None, db=None, strict=False):
     """True when this account's morning send is the 2.0 engine.
 
     Master off → False. A parked family (`oneshot_blocked_at`) stays on
@@ -718,6 +718,8 @@ def user_on_live_path(email, user=None, db=None):
         return bool(oneshot_cutover.cutover_live_for(
             email, user=user, db=db))
     except Exception as e:
+        if strict:
+            raise RuntimeError('2.0 live-path eligibility is unreadable') from e
         print(f'[oneshot] cutover live-path fell back to allowlist: {e}')
         addr = _norm_email(email)
         return addr in _narrow_allowlist(

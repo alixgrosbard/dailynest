@@ -83,6 +83,7 @@ ADVANCE_SNAPSHOT_PREFIX = 'advance_snapshot'
 # Don't start a freeze build inside this margin — too close to the slot
 # to finish + be reviewed; the normal scheduled path owns it instead.
 MIN_LEAD_MINUTES = 15
+ADVANCE_SNAPSHOT_MAX_LAG_HOURS = 6
 
 # Release slightly AFTER the slot, on purpose. At slot time the scheduled
 # cron fires first, hits the open-hold skip deterministically (the hold is
@@ -274,6 +275,29 @@ def freeze_due(reason, now=None) -> bool:
     return now >= release_at
 
 
+def automatic_snapshot_expired(reason, now=None) -> bool:
+    """Fail closed when an automatic snapshot missed its delivery day.
+
+    A malformed legacy first-letter hold keeps its historical send-now
+    behavior. Automatic ledger snapshots cannot safely send without a valid
+    slot or more than one bounded recovery window after that slot.
+    """
+    if not str(reason or '').startswith(ADVANCE_SNAPSHOT_PREFIX):
+        return False
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    stamp = freeze_meta(reason).get('release_at')
+    try:
+        release_at = datetime.fromisoformat(str(stamp or ''))
+        if release_at.tzinfo is None:
+            release_at = release_at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    return now > release_at + timedelta(
+        hours=ADVANCE_SNAPSHOT_MAX_LAG_HOURS)
+
+
 def release_at_for(user, now=None) -> str:
     """The customer's next send slot (today's if still ahead, else
     tomorrow's), plus the small post-slot delay, as an aware-UTC ISO
@@ -285,6 +309,64 @@ def release_at_for(user, now=None) -> str:
         slot = slot + timedelta(days=1)
     release = slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
     return release.astimezone(timezone.utc).isoformat()
+
+
+def _utc_stamp(value):
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        raw = str(value or '').strip().replace('Z', '+00:00')
+        if not raw:
+            raise RuntimeError('advance build job has no creation time')
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except (TypeError, ValueError) as err:
+            raise RuntimeError(
+                'advance build job has an invalid creation time') from err
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def require_advance_build_context(db, user, job_id, now=None):
+    """Bind an automatic build to the slot it was dispatched to serve."""
+    if not db or not job_id or not hasattr(db, 'get_digest_job'):
+        raise RuntimeError('advance build job cannot be verified')
+    job = db.get_digest_job(job_id)
+    if not job:
+        raise RuntimeError('advance build job does not exist')
+    if str(job.get('trigger_source') or '').strip() != 'freeze_build':
+        raise RuntimeError('job is not an advance snapshot build')
+
+    import digest_recovery
+    created_at = _utc_stamp(job.get('created_at'))
+    now = _utc_stamp(now or datetime.now(timezone.utc))
+    slot = digest_recovery.scheduled_send_local(user, created_at)
+    created_local = created_at.astimezone(slot.tzinfo)
+    if created_local < slot - timedelta(hours=lead_hours()):
+        raise RuntimeError('advance build job started outside its lead window')
+    if created_local >= slot - timedelta(minutes=MIN_LEAD_MINUTES):
+        raise RuntimeError('advance build job started too close to its slot')
+    if now >= slot.astimezone(timezone.utc):
+        raise RuntimeError('advance build scheduled slot has passed')
+    release_at = slot + timedelta(seconds=RELEASE_DELAY_SECONDS)
+    return {
+        'delivery_day': slot.strftime('%Y-%m-%d'),
+        'slot_at': slot.astimezone(timezone.utc).isoformat(),
+        'release_at': release_at.astimezone(timezone.utc).isoformat(),
+        'job_id': str(job_id),
+    }
+
+
+def alert_advance_failure(subject, body):
+    """Advance delivery failures are never hidden by the legacy alert flag."""
+    try:
+        from notifications import send_alert_email
+        send_alert_email(str(subject or ''), str(body or ''))
+        return True
+    except Exception as err:  # noqa: BLE001
+        print(f'[advance-snapshot] founder alert failed: {err}')
+        return False
 
 
 # ------------------------------------------------------------ eligibility
@@ -311,9 +393,11 @@ def within_first_letters(db, user_id) -> bool:
 
 
 def open_freeze_hold(db, user_id):
-    """The newest still-held row for this user IF it is a freeze row."""
+    """The newest parked or releasing row IF it is a timed snapshot."""
     try:
-        row = db.get_open_hold_for_user(user_id)
+        getter = getattr(db, 'get_active_hold_for_user', None)
+        row = (getter(user_id) if getter
+               else db.get_open_hold_for_user(user_id))
     except Exception:
         return None
     if row and is_freeze_hold(row.get('reasons')):
@@ -605,7 +689,8 @@ def maybe_mark_sender(sender, db, user, job_id):
         return False
 
 
-def maybe_mark_advance_sender(sender, db, user, job_id):
+def maybe_mark_advance_sender(sender, db, user, job_id,
+                              advance_context=None):
     """Arm an automatic advance snapshot for the live ledger.
 
     The caller owns the founder-only live flag. This function proves only the
@@ -613,35 +698,28 @@ def maybe_mark_advance_sender(sender, db, user, job_id):
     It does not consult the legacy review flag, first-letter count, or cohort
     window, and it never creates a human approval dependency.
     """
-    try:
-        if not job_id or not hasattr(db, 'get_digest_job'):
-            return False
-        job = db.get_digest_job(job_id) or {}
-        if str(job.get('trigger_source') or '').strip() != 'freeze_build':
-            return False
-        sender._freeze_park = {
-            'release_at': release_at_for(user),
-            'user_email': user.get('email') or '',
-            'automatic_advance_snapshot': True,
-        }
-        return True
-    except Exception as e:  # noqa: BLE001
-        print(f"[advance-snapshot] sender mark failed: {e}")
-        return False
+    context = advance_context or require_advance_build_context(
+        db, user, job_id)
+    if datetime.now(timezone.utc) >= _utc_stamp(context.get('slot_at')):
+        raise RuntimeError('advance build finished after its scheduled slot')
+    sender._freeze_park = {
+        'release_at': context['release_at'],
+        'user_email': user.get('email') or '',
+        'automatic_advance_snapshot': True,
+    }
+    return True
 
 
 def is_advance_build_job(db, job_id) -> bool:
     """True when this job was explicitly created to build before send time."""
     if not db or not job_id or not hasattr(db, 'get_digest_job'):
         return False
-    try:
-        job = db.get_digest_job(job_id) or {}
-    except Exception:
-        return False
+    job = db.get_digest_job(job_id) or {}
     return str(job.get('trigger_source') or '').strip() == 'freeze_build'
 
 
-def arm_sender_for_job(sender, db, user, job_id, automatic=False):
+def arm_sender_for_job(sender, db, user, job_id, automatic=False,
+                       advance_context=None):
     """Arm a pre-build snapshot or refuse the early-send path entirely.
 
     Feature flags may change after the scheduler creates a freeze_build job.
@@ -650,8 +728,12 @@ def arm_sender_for_job(sender, db, user, job_id, automatic=False):
     """
     if not is_advance_build_job(db, job_id):
         return False
-    marker = (maybe_mark_advance_sender if automatic else maybe_mark_sender)
-    marked = marker(sender, db, user, job_id)
+    if automatic:
+        marked = maybe_mark_advance_sender(
+            sender, db, user, job_id,
+            advance_context=advance_context)
+    else:
+        marked = maybe_mark_sender(sender, db, user, job_id)
     if not (marked and getattr(sender, '_freeze_park', None)):
         raise RuntimeError(
             'advance build cannot arm a parked snapshot; refusing early send')

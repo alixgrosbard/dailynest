@@ -16,10 +16,11 @@ Pins:
   - AI_REVIEW_REPLACES_HOLD ON = those three founder emails stay silent
     (the AI is the reviewer; staggered parks were one ding per account).
 """
+import json
 import os
 import sys
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -149,7 +150,7 @@ def test_releaser_sends_expired_only(monkeypatch):
     # Review fix: every released hold writes the digest_history row a
     # normal send writes.
     hist_users = [c.kwargs.get('user_id') for c in
-                  dbm.log_digest.call_args_list]
+                  dbm.log_held_digest_once.call_args_list]
     assert len(hist_users) == 2
     # Fresh hold 2 is the doorbell roster; expired 1+3 are the
     # unreviewed-timeout alert. Safety-gate hold 4 is in neither.
@@ -248,32 +249,197 @@ def test_held_snapshot_send_uses_stable_provider_idempotency(monkeypatch):
     assert seen[0].startswith('held-digest/42/')
 
 
-def test_partial_recipient_failure_requeues_the_same_snapshot(monkeypatch):
+def test_held_snapshot_recipients_always_start_with_household_address():
     import web_server as ws
 
-    dbm = mock.MagicMock()
-    dbm.transition_held_digest_status.return_value = True
-    hold = {
-        'id': 42, 'status': 'held', 'subject': 'Exact',
-        'html': '<p>exact</p>', 'text_body': 'exact',
+    recipients = ws._held_digest_recipients({
+        'user_email': 'Primary@Example.com',
+        'recipients': '["secondary@example.com","PRIMARY@example.com"]',
+    })
+
+    assert recipients == ['Primary@Example.com', 'secondary@example.com']
+    assert ws._held_digest_recipients({
+        'user_email': 'Primary@Example.com',
+        'recipients': '"not-a-recipient-list"',
+    }) == ['Primary@Example.com']
+
+
+def test_partial_recipient_retry_never_resends_the_successful_parent(
+        monkeypatch, tmp_path):
+    import email_service
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'partial.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        subject='Exact', recipients='["one@example.com","two@example.com"]')
+    calls = []
+    secondary_attempts = {'count': 0}
+
+    def provider(**kwargs):
+        recipient = kwargs['to']
+        calls.append(recipient)
+        if recipient == 'two@example.com':
+            secondary_attempts['count'] += 1
+            if secondary_attempts['count'] == 1:
+                raise RuntimeError('temporary')
+        return {'id': 'sent'}
+
+    monkeypatch.setattr(email_service, 'send_email', provider)
+    first = ws._claim_and_release_held_digest(
+        db, db.get_held_digest(hold_id),
+        ['one@example.com', 'two@example.com'])
+
+    assert first['primary_delivered'] is True
+    assert first['released'] is False
+    assert db.get_held_digest(hold_id)['status'] == 'released_partial'
+    with db._connection() as conn:
+        assert conn.execute(
+            'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
+            (uid,)).fetchone()[0] == 1
+
+    # The production releaser waits between attempts. Backdate only the
+    # failed recipient so this direct retry exercises the same durable state.
+    state = json.loads(db.get_held_digest(hold_id)['delivery_state'])
+    state['recipients']['two@example.com']['attempted_at'] = (
+        datetime.utcnow() - timedelta(minutes=10)).isoformat()
+    db.update_held_digest_delivery_state(hold_id, state)
+    second = ws._claim_and_release_held_digest(
+        db, db.get_held_digest(hold_id),
+        ['one@example.com', 'two@example.com'])
+
+    assert second['released'] is True
+    assert db.get_held_digest(hold_id)['status'] == 'released'
+    assert calls == ['one@example.com', 'two@example.com', 'two@example.com']
+    with db._connection() as conn:
+        assert conn.execute(
+            'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
+            (uid,)).fetchone()[0] == 1
+
+
+def test_released_snapshot_history_is_idempotent_across_crash_retry(tmp_path):
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'history-once.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com',
+        'advance_snapshot|{"email_count":4,"items_count":3}',
+        '<p>exact</p>', subject='Exact')
+    hold = db.get_held_digest(hold_id)
+
+    assert ws._write_history_for_released_hold(db, hold) is True
+    assert ws._write_history_for_released_hold(db, hold) is True
+
+    with db._connection() as conn:
+        assert conn.execute(
+            'SELECT COUNT(*) FROM digest_history WHERE user_id = ?',
+            (uid,)).fetchone()[0] == 1
+
+
+def test_old_failed_recipient_is_not_retried_after_idempotency_safety_window(
+        monkeypatch, tmp_path):
+    import email_service
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'old-failed.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        recipients='["one@example.com","two@example.com"]')
+    assert db.transition_held_digest_status(
+        hold_id, 'held', 'released_partial')
+    old = (datetime.now(timezone.utc) - timedelta(hours=13)).isoformat()
+    state = {
+        'version': 1, 'primary': 'one@example.com',
+        'order': ['one@example.com', 'two@example.com'],
+        'history_written': True,
+        'recipients': {
+            'one@example.com': {
+                'address': 'one@example.com', 'status': 'sent',
+                'attempts': 1, 'sent_at': old,
+                'idempotency_key': 'held-digest/1/one',
+            },
+            'two@example.com': {
+                'address': 'two@example.com', 'status': 'failed',
+                'attempts': 1, 'attempted_at': old,
+                'error': 'provider timeout',
+                'idempotency_key': 'held-digest/1/two',
+            },
+        },
     }
-    dbm.get_held_digest.return_value = dict(hold, status='releasing')
+    db.update_held_digest_delivery_state(hold_id, state)
     monkeypatch.setattr(
-        ws, '_send_held_digest_snapshot',
-        lambda *_a, **_k: (
-            ['one@example.com'],
-            [{'to': 'two@example.com', 'error': 'temporary'}]))
+        email_service, 'send_email',
+        lambda **_k: (_ for _ in ()).throw(
+            AssertionError('unsafe old recipient was retried')))
+    monkeypatch.setattr(ws, '_alert_held_delivery_failure', lambda *_a: True)
 
     result = ws._claim_and_release_held_digest(
-        dbm, hold, ['one@example.com', 'two@example.com'])
+        db, db.get_held_digest(hold_id),
+        ['one@example.com', 'two@example.com'])
 
     assert result['released'] is False
-    assert [call.args for call in
-            dbm.transition_held_digest_status.call_args_list] == [
-        (42, 'held', 'releasing'),
-        (42, 'releasing', 'held'),
-    ]
-    dbm.log_digest.assert_not_called()
+    assert db.get_held_digest(hold_id)['status'] == 'released_with_failures'
+    saved = json.loads(db.get_held_digest(hold_id)['delivery_state'])
+    assert saved['recipients']['two@example.com']['status'] == 'uncertain'
+
+
+def test_terminal_secondary_never_stops_a_retryable_primary(
+        monkeypatch, tmp_path):
+    import email_service
+    import web_server as ws
+
+    db = Database(db_path=str(tmp_path / 'primary-still-retries.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>',
+        recipients='["one@example.com","two@example.com"]')
+    state = {
+        'version': 1, 'primary': 'one@example.com',
+        'order': ['one@example.com', 'two@example.com'],
+        'history_written': False,
+        'recipients': {
+            'one@example.com': {
+                'address': 'one@example.com', 'status': 'pending',
+                'attempts': 0, 'idempotency_key': 'held-digest/1/one',
+            },
+            'two@example.com': {
+                'address': 'two@example.com', 'status': 'abandoned',
+                'attempts': 5, 'idempotency_key': 'held-digest/1/two',
+            },
+        },
+    }
+    db.update_held_digest_delivery_state(hold_id, state)
+    monkeypatch.setattr(
+        email_service, 'send_email',
+        lambda **_k: (_ for _ in ()).throw(RuntimeError('temporary')))
+
+    result = ws._claim_and_release_held_digest(
+        db, db.get_held_digest(hold_id),
+        ['one@example.com', 'two@example.com'])
+
+    assert result['primary_delivered'] is False
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+
+
+def test_stale_partial_claim_recovers_to_partial_not_held(tmp_path):
+    db = Database(db_path=str(tmp_path / 'partial-recovery.db'))
+    uid = db.create_user('one@example.com', 'g-one', 'One')
+    hold_id = db.create_held_digest(
+        uid, 'one@example.com', 'advance_snapshot|{}', '<p>exact</p>')
+    assert db.transition_held_digest_status(
+        hold_id, 'held', 'released_partial')
+    assert db.transition_held_digest_status(
+        hold_id, 'released_partial', 'releasing_partial')
+    with db._connection() as conn:
+        conn.execute(
+            "UPDATE held_digests SET release_claimed_at = "
+            "datetime('now','-45 minutes') WHERE id = ?", (hold_id,))
+
+    assert db.requeue_stale_held_digest_releases(minutes=40) == 1
+    assert db.get_held_digest(hold_id)['status'] == 'released_partial'
 
 
 def test_releaser_defined_before_scheduler_start():

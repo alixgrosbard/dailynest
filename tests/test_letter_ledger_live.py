@@ -206,6 +206,75 @@ def test_repeated_parent_action_is_idempotent():
     assert [row['mode'] for row in saved['history']] == ['parent_dismiss']
 
 
+def test_parent_action_busy_during_build_is_durable_and_applies_next_build(
+        db, monkeypatch):
+    import contextlib
+
+    store, uid = db
+    state = engine.blank_state(FOUNDER)
+    state['initialized_at'] = DAY
+    state['rows']['r1'] = engine.new_row(
+        'r1', {'kind': 'action', 'task': 'Return the medical form'}, DAY)
+    engine.save_state(state, FOUNDER, path=live.state_path(FOUNDER))
+
+    @contextlib.contextmanager
+    def busy(_address):
+        raise live.LedgerBusyError('build owns the ledger')
+        yield
+
+    original_lock = live._build_lock
+    monkeypatch.setattr(live, '_build_lock', busy)
+    queued = live.dismiss_row(FOUNDER, 'r1', day=DAY)
+
+    assert queued['ok'] is True
+    assert queued['queued'] is True
+    assert engine.load_state(
+        FOUNDER, path=live.state_path(FOUNDER))['rows']['r1']['status'] == 'open'
+
+    monkeypatch.setattr(live, '_build_lock', original_lock)
+    built = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02', emails=[],
+        request_ops_fn=lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('parent action called the model')))
+
+    assert not built.get('error'), built
+    saved = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert saved['rows']['r1']['status'] == 'dismissed'
+    assert saved['rows']['r1']['dismissed_by'] == 'parent'
+    assert not __import__('pathlib').Path(
+        live.parent_action_path(FOUNDER)).read_text(encoding='utf-8').strip()
+
+
+def test_undo_after_queued_hide_preserves_parent_order(monkeypatch):
+    import contextlib
+
+    state = engine.blank_state(FOUNDER)
+    state['initialized_at'] = DAY
+    state['rows']['r1'] = engine.new_row(
+        'r1', {'kind': 'action', 'task': 'Return the medical form'}, DAY)
+    engine.save_state(state, FOUNDER, path=live.state_path(FOUNDER))
+
+    @contextlib.contextmanager
+    def busy(_address):
+        raise live.LedgerBusyError('build owns the ledger')
+        yield
+
+    original_lock = live._build_lock
+    monkeypatch.setattr(live, '_build_lock', busy)
+    assert live.dismiss_row(FOUNDER, 'r1', day=DAY)['queued'] is True
+
+    monkeypatch.setattr(live, '_build_lock', original_lock)
+    undone = live.undismiss_row(FOUNDER, 'r1', day=DAY)
+
+    assert undone['ok'] is True
+    saved = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert saved['rows']['r1']['status'] == 'open'
+    assert [row['mode'] for row in saved['history']] == [
+        'parent_dismiss', 'parent_undismiss']
+    assert not __import__('pathlib').Path(
+        live.parent_action_path(FOUNDER)).read_text(encoding='utf-8').strip()
+
+
 def test_first_build_seeds_once_then_later_build_uses_ops(db):
     store, uid = db
     calls = {'brief': 0, 'ops': 0}
@@ -354,7 +423,8 @@ def test_seed_writer_never_receives_machine_roundup_mail(
     captured = {}
     monkeypatch.setattr(
         engine, 'is_primary',
-        lambda item, _self='': item.get('gmail_id') != 'roundup')
+        lambda item, _self='', strict=False:
+        item.get('gmail_id') != 'roundup')
 
     def seed(_db, _uid, emails, *_args, **_kwargs):
         captured['ids'] = [item['gmail_id'] for item in emails]
@@ -374,6 +444,28 @@ def test_seed_writer_never_receives_machine_roundup_mail(
 
     assert not parsed.get('error'), parsed
     assert captured['ids'] == ['primary']
+
+
+def test_live_build_fails_closed_when_roundup_detection_is_unavailable(
+        db, monkeypatch):
+    import roundup_source
+
+    store, uid = db
+    monkeypatch.setattr(
+        roundup_source, 'is_roundup',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            RuntimeError('roundup detector unavailable')))
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY,
+        emails=[_mail('Field Day is September 18.', 'g1')],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert 'roundup detector unavailable' in parsed['error']
+    assert not __import__('pathlib').Path(live.state_path(FOUNDER)).exists()
 
 
 def test_first_ledger_build_uses_the_full_opening_lookback(db, monkeypatch):
@@ -464,6 +556,69 @@ def test_calendar_notification_is_a_direct_source_not_an_ops_guess(db):
     assert parsed['events'][0]['gmail_id'] == 'cal-1'
 
 
+def test_kid_calendar_notice_bypasses_mailbox_roundup_exclusion(
+        db, monkeypatch):
+    store, uid = db
+    calendar = _mail(
+        '', 'cal-direct',
+        subject='Lucie Field Day @ Fri Sep 18, 2026 9:00am',
+        sender='calendar-notification@google.com')
+    monkeypatch.setattr(
+        engine, 'is_primary',
+        lambda *_a, **_k: False)
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[calendar],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert [row['title'] for row in parsed['events']] == ['Lucie Field Day']
+    assert parsed['events'][0]['gmail_id'] == 'cal-direct'
+
+
+def test_unparsed_calendar_notice_is_not_consumed(db, monkeypatch):
+    store, uid = db
+    calendar = _mail(
+        '', 'cal-broken', subject='Updated invitation: Lucie Field Day',
+        sender='calendar-notification@google.com')
+    monkeypatch.setattr(
+        'calendar_alert.extract_kid_events',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            RuntimeError('calendar parser down')))
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[calendar],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error'), parsed
+    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert 'cal-broken' not in state['seen_gmail_ids']
+
+
+def test_calendar_notice_is_consumed_after_deterministic_admission(db):
+    store, uid = db
+    calendar = _mail(
+        '', 'cal-good',
+        subject='Lucie Soccer Practice @ Tue Sep 8, 2026 5:05pm',
+        sender='calendar-notification@google.com')
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[calendar],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error'), parsed
+    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert state['seen_gmail_ids'] == ['cal-good']
+
+
 def test_only_an_advance_build_job_may_write_the_live_letter(db):
     store, uid = db
     advance = store.create_digest_job(uid, trigger_source='freeze_build')
@@ -472,6 +627,19 @@ def test_only_an_advance_build_job_may_write_the_live_letter(db):
     assert live.is_advance_build_job(store, advance) is True
     assert live.is_advance_build_job(store, scheduled) is False
     assert live.is_advance_build_job(store, None) is False
+
+
+def test_live_eligibility_error_fails_closed_instead_of_using_legacy(
+        db, monkeypatch):
+    store, uid = db
+    user = store.get_user(uid)
+    monkeypatch.setattr(
+        'oneshot_digest.user_on_live_path',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            RuntimeError('cutover database unavailable')))
+
+    with pytest.raises(RuntimeError, match='live letter ledger eligibility'):
+        live.enabled_for(FOUNDER, user=user, db=store, strict=True)
 
 
 def test_main_live_path_uses_ledger_and_requires_a_park(monkeypatch):
@@ -496,6 +664,14 @@ def test_main_live_path_uses_ledger_and_requires_a_park(monkeypatch):
                         lambda _creds: object())
     monkeypatch.setattr(main, '_already_sent_recently',
                         lambda *a, **k: False)
+    monkeypatch.setattr(
+        'first_letter_freeze.require_advance_build_context',
+        lambda *_a, **_k: {
+            'delivery_day': DAY,
+            'slot_at': '2099-09-01T11:00:00+00:00',
+            'release_at': '2099-09-01T11:01:00+00:00',
+            'job_id': 'job1',
+        })
 
     class Sender:
         def __init__(self, *_a, **_k):
@@ -542,7 +718,7 @@ def test_scheduled_live_job_cannot_rebuild_at_send_time(monkeypatch):
                         lambda *a, **k: False)
     alerts = []
     monkeypatch.setattr(
-        'oneshot_digest.maybe_alert_failclosed',
+        'first_letter_freeze.alert_advance_failure',
         lambda *args, **kwargs: alerts.append((args, kwargs)))
     monkeypatch.setattr(
         live, 'build_letter',

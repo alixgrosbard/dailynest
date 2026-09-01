@@ -2606,7 +2606,8 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
                 except Exception:
                     pass
             try:
-                open_hold = db.get_open_hold_for_user(user_id) if db else None
+                open_hold = (db.get_open_safety_hold_for_user(user_id)
+                             if db else None)
                 if open_hold:
                     db.update_held_digest_status(
                         open_hold['id'], 'released_auto')
@@ -2673,7 +2674,7 @@ def evaluate_and_act(db=None, user_id=None, html=None, text_body=None,
 
         # Clean pass — a fresh good render supersedes any open hold.
         try:
-            open_hold = db.get_open_hold_for_user(user_id)
+            open_hold = db.get_open_safety_hold_for_user(user_id)
             if open_hold:
                 db.update_held_digest_status(open_hold['id'], 'released_auto')
                 print(f"[safety-gate] hold_id={open_hold['id']} released_auto "
@@ -2698,7 +2699,7 @@ def _hold(db, user_id, user_email, findings, hold_findings, html, text_body,
     findings (no catastrophic present) — the alert subject says so, so the
     founder can tell a would-have-sent-anyway hold from a true catastrophe.
     """
-    open_hold = db.get_open_hold_for_user(user_id)
+    open_hold = db.get_open_safety_hold_for_user(user_id)
     if open_hold:
         hold_id = open_hold['id']
         # Keep the hold's reasons current with the LATEST failed attempt so

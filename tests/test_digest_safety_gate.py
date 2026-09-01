@@ -422,6 +422,24 @@ def test_founder_account_is_never_held(tmp, monkeypatch, sent_emails):
     assert len(alerts) == 1, 'founder still gets the alert'
 
 
+def test_one_brain_gate_cannot_release_an_advance_snapshot(
+        tmp, monkeypatch):
+    _s, db, uid = _sender_with_db(tmp)
+    hold_id = db.create_held_digest(
+        uid, 'parent@example.com',
+        reasons='advance_snapshot|{"release_at":"later"}',
+        html='<p>parked bytes</p>')
+    monkeypatch.setattr(gate, 'run_checks', lambda *_a, **_k: [])
+
+    result = gate.evaluate_and_act(
+        db=db, user_id=uid, html='<p>new render</p>',
+        text_body='new render', subject='Digest', parsed_data={},
+        recipients=['parent@example.com'], never_hold=True)
+
+    assert result['action'] == 'send'
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+
+
 def test_preview_allowlist_account_is_never_held(tmp, monkeypatch, sent_emails):
     sends, _alerts = sent_emails
     # Founder is the remaining test-bed account (friends paused 2026-06-11;
@@ -917,6 +935,24 @@ def test_release_endpoint_fails_closed(gate_client):
         '/admin/digest-gate/release?key=wrong&hold_id=1').status_code == 404
 
 
+def test_admin_release_cannot_send_a_timed_advance_snapshot_early(
+        gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid = db.create_user('advance@example.com', 'g-advance', 'Advance')
+    hold_id = db.create_held_digest(
+        uid, 'advance@example.com',
+        'advance_snapshot|{"release_at":"2099-01-01T12:00:00+00:00"}',
+        '<html>future</html>', recipients='["advance@example.com"]')
+
+    response = client.get(
+        f'/admin/digest-gate/release?key=test-admin-key-123&hold_id={hold_id}')
+
+    assert response.status_code == 409
+    assert sends == []
+    assert db.get_held_digest(hold_id)['status'] == 'held'
+
+
 # ============================== signed (credential-free) release from email
 
 def _held_for_signed(db, email='signed@example.com'):
@@ -958,6 +994,24 @@ def test_signed_release_link_sends_held_html_once(gate_client, monkeypatch):
     assert resp2.status_code == 200
     assert 'Already released' in resp2.get_data(as_text=True)
     assert len(sends) == 1
+
+
+def test_signed_release_cannot_send_a_timed_advance_snapshot_early(
+        gate_client, monkeypatch):
+    client, db = gate_client
+    sends = _capture_sends(monkeypatch)
+    uid = db.create_user('advance2@example.com', 'g-advance2', 'Advance')
+    hold_id = db.create_held_digest(
+        uid, 'advance2@example.com',
+        'advance_snapshot|{"release_at":"2099-01-01T12:00:00+00:00"}',
+        '<html>future</html>', recipients='["advance2@example.com"]')
+    url = gate.signed_release_url('', hold_id, uid)
+
+    response = client.get(url)
+
+    assert response.status_code == 409
+    assert sends == []
+    assert db.get_held_digest(hold_id)['status'] == 'held'
 
 
 def test_signed_release_tampered_token_is_404_and_sends_nothing(

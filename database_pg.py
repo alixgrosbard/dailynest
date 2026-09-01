@@ -4434,14 +4434,48 @@ class PostgresDatabase:
         return dict(row) if row else None
 
     def get_open_hold_for_user(self, user_id: str) -> Optional[Dict]:
-        """Newest held or actively releasing row for a user."""
+        """Newest still-held row for legacy hold callers."""
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
                 "SELECT id, user_id, user_email, created_at, reasons, status, "
                 "       rerun_attempted_at, reminder_sent_at "
                 "FROM held_digests WHERE user_id = %s "
-                "AND status IN ('held', 'releasing') "
+                "AND status = 'held' "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def get_active_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Newest transport row that is parked or actively releasing."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = %s "
+                "AND status IN ('held', 'releasing', "
+                "               'released_partial', 'releasing_partial') "
+                "AND (COALESCE(reasons, '') LIKE 'first_letter_freeze%%' "
+                "     OR COALESCE(reasons, '') LIKE 'advance_snapshot%%') "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (user_id,)
+            )
+            row = cursor.fetchone()
+        return dict(row) if row else None
+
+    def get_open_safety_hold_for_user(self, user_id: str) -> Optional[Dict]:
+        """Held safety-gate row, excluding timed transport snapshots."""
+        with self._connection() as conn:
+            cursor = self._dict_cursor(conn)
+            cursor.execute(
+                "SELECT id, user_id, user_email, created_at, reasons, status, "
+                "       rerun_attempted_at, reminder_sent_at "
+                "FROM held_digests WHERE user_id = %s AND status = 'held' "
+                "AND COALESCE(reasons, '') NOT LIKE 'first_letter_freeze%%' "
+                "AND COALESCE(reasons, '') NOT LIKE 'advance_snapshot%%' "
                 "ORDER BY created_at DESC, id DESC LIMIT 1",
                 (user_id,)
             )
@@ -4475,7 +4509,8 @@ class PostgresDatabase:
         released_at."""
         with self._connection() as conn:
             cursor = conn.cursor()
-            if status in ('released', 'released_auto', 'expired'):
+            if status in ('released', 'released_auto', 'released_partial',
+                          'released_with_failures', 'expired'):
                 cursor.execute(
                     "UPDATE held_digests SET status = %s, "
                     "released_at = CURRENT_TIMESTAMP WHERE id = %s",
@@ -4491,16 +4526,19 @@ class PostgresDatabase:
         """Compare-and-swap one hold lifecycle transition."""
         with self._connection() as conn:
             cursor = conn.cursor()
-            if new_status == 'releasing':
+            if new_status in ('releasing', 'releasing_partial'):
                 cursor.execute(
                     "UPDATE held_digests SET status = %s, "
                     "release_claimed_at = CURRENT_TIMESTAMP "
                     "WHERE id = %s AND status = %s",
                     (new_status, hold_id, expected_status))
-            elif new_status in ('released', 'released_auto', 'expired'):
+            elif new_status in ('released', 'released_auto',
+                                'released_partial',
+                                'released_with_failures', 'expired'):
                 cursor.execute(
                     "UPDATE held_digests SET status = %s, "
-                    "released_at = CURRENT_TIMESTAMP "
+                    "released_at = CURRENT_TIMESTAMP, "
+                    "release_claimed_at = NULL "
                     "WHERE id = %s AND status = %s",
                     (new_status, hold_id, expected_status))
             elif new_status == 'held':
@@ -4516,15 +4554,64 @@ class PostgresDatabase:
                     (new_status, hold_id, expected_status))
             return cursor.rowcount > 0
 
-    def requeue_stale_held_digest_releases(self, minutes: int = 10) -> int:
-        """Recover a worker crash after claim, before lifecycle completion."""
-        minutes = max(1, min(int(minutes or 10), 120))
+    def update_held_digest_delivery_state(self, hold_id, state,
+                                          expected_status: str = None) -> bool:
+        """Persist per-recipient progress while one release owner holds CAS."""
+        payload = json.dumps(state or {}, sort_keys=True, separators=(',', ':'))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            if expected_status:
+                cursor.execute(
+                    "UPDATE held_digests SET delivery_state = %s "
+                    "WHERE id = %s AND status = %s",
+                    (payload, hold_id, expected_status))
+            else:
+                cursor.execute(
+                    "UPDATE held_digests SET delivery_state = %s WHERE id = %s",
+                    (payload, hold_id))
+            return cursor.rowcount > 0
+
+    def log_held_digest_once(self, hold_id, user_id: str,
+                             email_count: int, items_extracted: int,
+                             content: str, digest_state: str = None,
+                             subject: str = None):
+        """Atomically attach exactly one digest_history row to a hold."""
         with self._connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE held_digests SET status = 'held', "
+                "SELECT digest_history_id FROM held_digests "
+                "WHERE id = %s FOR UPDATE", (hold_id,))
+            row = cursor.fetchone()
+            if not row:
+                raise RuntimeError('held digest does not exist')
+            if row[0] is not None:
+                return row[0]
+            cursor.execute(
+                """INSERT INTO digest_history
+                   (user_id, email_count, items_extracted, digest_content,
+                    digest_state, resend_message_id, subject)
+                   VALUES (%s, %s, %s, %s, %s, NULL, %s)
+                   RETURNING id""",
+                (user_id, email_count, items_extracted, content,
+                 digest_state, subject))
+            history_id = cursor.fetchone()[0]
+            cursor.execute(
+                "UPDATE held_digests SET digest_history_id = %s "
+                "WHERE id = %s", (history_id, hold_id))
+            return history_id
+
+    def requeue_stale_held_digest_releases(self, minutes: int = 40) -> int:
+        """Recover a worker crash after claim, before lifecycle completion."""
+        minutes = max(1, min(int(minutes or 40), 120))
+        with self._connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE held_digests SET status = CASE "
+                "WHEN status = 'releasing_partial' THEN 'released_partial' "
+                "ELSE 'held' END, "
                 "release_claimed_at = NULL "
-                "WHERE status = 'releasing' AND release_claimed_at IS NOT NULL "
+                "WHERE status IN ('releasing', 'releasing_partial') "
+                "AND release_claimed_at IS NOT NULL "
                 "AND release_claimed_at < CURRENT_TIMESTAMP "
                 "- (%s * INTERVAL '1 minute')",
                 (minutes,))
@@ -6953,6 +7040,12 @@ class PostgresDatabase:
                 r = dict(r)
                 r['school_key'] = cal.get('school_key')
                 r['school_name'] = cal.get('school_name')
+                feed_url = str(cal.get('feed_url') or '').strip()
+                source = str(cal.get('source') or '').strip()
+                r['source_url'] = (
+                    feed_url if feed_url.startswith(('http://', 'https://'))
+                    else source if source.startswith(('http://', 'https://'))
+                    else '')
                 out.append(r)
         out.sort(key=lambda r: ((r.get('date') or ''), r.get('title') or ''))
         return out

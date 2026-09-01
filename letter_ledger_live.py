@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import letter_ledger_engine as engine
@@ -52,7 +53,7 @@ def _single_send_slot(user):
     return len([part for part in raw.split(',') if part.strip()]) == 1
 
 
-def enabled_for(user_email, user=None, db=None):
+def enabled_for(user_email, user=None, db=None, strict=False):
     if (not _truthy(os.environ.get('LETTER_LEDGER_LIVE_ENABLED'))
             or _email(user_email) not in scope()):
         return False
@@ -61,10 +62,13 @@ def enabled_for(user_email, user=None, db=None):
         if not oneshot_digest.one_brain_two_layer_enabled_for(user_email):
             return False
         if not oneshot_digest.user_on_live_path(
-                user_email, user=user, db=db):
+                user_email, user=user, db=db, strict=strict):
             return False
         return _single_send_slot(user)
-    except Exception:
+    except Exception as err:
+        if strict:
+            raise RuntimeError(
+                'live letter ledger eligibility is unreadable') from err
         return False
 
 
@@ -72,10 +76,7 @@ def is_advance_build_job(db, job_id):
     """True only for the job that writes and parks before the send slot."""
     if not db or not job_id:
         return False
-    try:
-        job = db.get_digest_job(job_id) or {}
-    except Exception:
-        return False
+    job = db.get_digest_job(job_id) or {}
     return str(job.get('trigger_source') or '').strip() == 'freeze_build'
 
 
@@ -111,47 +112,147 @@ def _load_live_state(user_email, path):
     return state
 
 
+class LedgerBusyError(RuntimeError):
+    """Another process owns this family's writer lock."""
+
+
+def parent_action_path(user_email, path=None):
+    return (path or state_path(user_email)) + '.actions'
+
+
+@contextlib.contextmanager
+def _action_queue_lock(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handle = open(path + '.lock', 'a+', encoding='utf-8')
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+def _read_parent_actions(path):
+    if not os.path.exists(path):
+        return []
+    out = []
+    with open(path, encoding='utf-8') as handle:
+        for line in handle:
+            try:
+                item = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(item, dict) and item.get('id'):
+                out.append(item)
+    return out
+
+
+def _queue_parent_action(user_email, row_id, action, day, path):
+    queue_path = parent_action_path(user_email, path=path)
+    item = {
+        'id': uuid.uuid4().hex,
+        'row_id': str(row_id or ''),
+        'action': str(action or ''),
+        'day': str(day or '')[:10],
+        'queued_at': datetime.now(timezone.utc).isoformat(),
+    }
+    with _action_queue_lock(queue_path):
+        with open(queue_path, 'a', encoding='utf-8') as handle:
+            handle.write(json.dumps(item, sort_keys=True) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+    return item
+
+
+def _ack_parent_actions(user_email, action_ids, path):
+    ids = {str(value) for value in action_ids or [] if value}
+    if not ids:
+        return
+    queue_path = parent_action_path(user_email, path=path)
+    with _action_queue_lock(queue_path):
+        keep = [item for item in _read_parent_actions(queue_path)
+                if str(item.get('id')) not in ids]
+        with open(queue_path, 'w', encoding='utf-8') as handle:
+            for item in keep:
+                handle.write(json.dumps(item, sort_keys=True) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+
+
+def _apply_parent_action_to_state(state, row_id, action, day):
+    row = (state.get('rows') or {}).get(str(row_id or ''))
+    if not row:
+        return {'ok': False, 'reason': 'no such ledger row'}
+    title = row.get('title') or ''
+    already = (
+        action == 'dismiss'
+        and row.get('status') == 'dismissed'
+        and row.get('dismissed_by') == 'parent'
+    ) or (
+        action == 'undismiss' and row.get('status') == 'open'
+    )
+    if already:
+        return {
+            'ok': True, 'title': title,
+            'version': int(state.get('version') or 0),
+            'changed': False,
+        }
+    if action == 'dismiss':
+        ok = engine.parent_dismiss(state, row_id, day=day)
+    elif action == 'undismiss':
+        ok = engine.parent_undismiss(state, row_id, day=day)
+    else:
+        ok = False
+    if not ok:
+        return {'ok': False, 'reason': 'row cannot be changed'}
+    state['version'] = int(state.get('version') or 0) + 1
+    state['history'] = (state.get('history') or [])[-30:] + [{
+        'day': day, 'mode': f'parent_{action}',
+        'row_id': str(row_id), 'version': state['version'],
+    }]
+    return {
+        'ok': True, 'title': title, 'version': state['version'],
+        'changed': True,
+    }
+
+
+def _drain_parent_actions(state, user_email, path):
+    queue_path = parent_action_path(user_email, path=path)
+    with _action_queue_lock(queue_path):
+        pending = _read_parent_actions(queue_path)
+    processed = []
+    for item in pending:
+        _apply_parent_action_to_state(
+            state, item.get('row_id'), item.get('action'),
+            str(item.get('day') or '')[:10])
+        processed.append(item.get('id'))
+    return processed
+
+
 def _parent_action(user_email, row_id, action, day=None, path=None):
-    """Apply one signed parent action under the writer's process lock."""
+    """Apply now, or durably queue when the family writer is busy."""
     address = _email(user_email)
     target = path or state_path(address)
     day = str(day or datetime.now(timezone.utc).strftime('%Y-%m-%d'))[:10]
-    with _build_lock(address):
-        state = _load_live_state(address, target)
-        row = (state.get('rows') or {}).get(str(row_id or ''))
-        if not row:
-            return {'ok': False, 'reason': 'no such ledger row'}
-        title = row.get('title') or ''
-        already = (
-            action == 'dismiss'
-            and row.get('status') == 'dismissed'
-            and row.get('dismissed_by') == 'parent'
-        ) or (
-            action == 'undismiss' and row.get('status') == 'open'
-        )
-        if already:
-            return {
-                'ok': True, 'title': title,
-                'version': int(state.get('version') or 0),
-                'changed': False,
-            }
-        if action == 'dismiss':
-            ok = engine.parent_dismiss(state, row_id, day=day)
-        elif action == 'undismiss':
-            ok = engine.parent_undismiss(state, row_id, day=day)
-        else:
-            ok = False
-        if not ok:
-            return {'ok': False, 'reason': 'row cannot be changed'}
-        state['version'] = int(state.get('version') or 0) + 1
-        state['history'] = (state.get('history') or [])[-30:] + [{
-            'day': day, 'mode': f'parent_{action}',
-            'row_id': str(row_id), 'version': state['version'],
-        }]
-        engine.save_state(state, address, path=target)
+    try:
+        with _build_lock(address):
+            state = _load_live_state(address, target)
+            queued_action_ids = _drain_parent_actions(
+                state, address, target)
+            result = _apply_parent_action_to_state(
+                state, row_id, action, day)
+            if queued_action_ids or result.get('changed'):
+                engine.save_state(state, address, path=target)
+                _ack_parent_actions(address, queued_action_ids, target)
+            return result
+    except LedgerBusyError:
+        item = _queue_parent_action(
+            address, row_id, action, day, target)
         return {
-            'ok': True, 'title': title, 'version': state['version'],
-            'changed': True,
+            'ok': True, 'title': 'This item', 'changed': False,
+            'queued': True, 'action_id': item['id'],
         }
 
 
@@ -175,7 +276,8 @@ def _build_lock(user_email):
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as err:
-            raise RuntimeError('another letter ledger build is running') from err
+            raise LedgerBusyError(
+                'another letter ledger build is running') from err
         yield
     finally:
         try:
@@ -239,7 +341,7 @@ def _default_seed(db, user_id, emails, day, days, base_url):
     return parsed
 
 
-def _calendar_split(emails, children):
+def _calendar_split(emails, children, strict=False):
     calendar_mail, model_mail = [], []
     try:
         import calendar_alert
@@ -248,7 +350,10 @@ def _calendar_split(emails, children):
                 calendar_mail.append(item)
             else:
                 model_mail.append(item)
-    except Exception:
+    except Exception as err:
+        if strict:
+            raise RuntimeError(
+                'kid calendar source classification is unavailable') from err
         return [], list(emails)
     return calendar_mail, model_mail
 
@@ -288,19 +393,23 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                         user_email=user_email)
                 emails = fetch()
             emails = list(emails or [])
-            # Machine-made mailbox roundups never become evidence. Filter them
-            # before both the seed writer and the unread cursor, so they cannot
-            # consume the writer window or be remembered as a source.
-            emails = [
-                item for item in emails
-                if engine.is_primary(item, user_email)
+            if children is None:
+                children = engine._children(db, user_id)
+            # A kid calendar notice is itself a direct fact source, even
+            # though the provider generated the notification. Separate it
+            # before excluding mailbox-summary roundups, then keep those
+            # roundups away from both the seed writer and the unread cursor.
+            direct_calendar, mailbox_mail = _calendar_split(
+                emails, children, strict=True)
+            emails = direct_calendar + [
+                item for item in mailbox_mail
+                if engine.is_primary(item, user_email, strict=True)
             ]
             emails = engine._stamp_calendar_facts(emails, day)
             fresh = engine.new_mail(emails, state)
 
-            if children is None:
-                children = engine._children(db, user_id)
-            calendar_mail, model_mail = _calendar_split(fresh, children)
+            calendar_mail, model_mail = _calendar_split(
+                fresh, children, strict=True)
 
             mode = 'quiet'
             op_log = []
@@ -335,9 +444,11 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                             state['rows'][row_id]['repair_tried'] = day
                     mode = 'ops'
 
-            state, calendar_added = engine.inject_calendar_alert_rows(
-                state, calendar_mail, children, day)
-            engine._mark_read(state, calendar_mail)
+            state, calendar_added, calendar_consumed = (
+                engine.inject_calendar_alert_rows(
+                    state, calendar_mail, children, day,
+                    return_consumed=True))
+            engine._mark_read(state, calendar_consumed)
             state, school_added = engine.inject_published_school_rows(
                 state, db, user_id, day, children=children, strict=True)
             if mode == 'quiet' and (calendar_added or school_added):
@@ -354,7 +465,10 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                 'source_rows_added': len(calendar_added) + len(school_added),
                 'version': state['version'],
             }]
+            queued_action_ids = _drain_parent_actions(
+                state, user_email, target)
             engine.save_state(state, user_email, path=target)
+            _ack_parent_actions(user_email, queued_action_ids, target)
 
             parsed = engine.to_parsed(state, email_count=len(emails))
             parsed['_letter_ledger_live'] = True

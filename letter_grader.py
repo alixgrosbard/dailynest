@@ -44,7 +44,8 @@ _TITLE_RE = re.compile(
     re.S,
 )
 _PILL_RE = re.compile(
-    r"<span(?=[^>]*(?:class=\"[^\"]*\bdn-kid\b[^\"]*\"|"
+    r"<span(?=[^>]*(?:class=\"(?:[^\"\s]+\s+)*dn-kid"
+    r"(?:\s+[^\"\s]+)*\"|"
     r"style=\"[^\"]*border-radius:100px;[^\"]*\"))[^>]*>"
     r"([^<]{1,40})</span>"
 )

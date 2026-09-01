@@ -1640,6 +1640,7 @@ def _live_ledger_parking_sender():
     db = MagicMock()
     db.get_user.return_value = {'email': FOUNDER}
     db.get_open_hold_for_user.return_value = None
+    db.get_open_safety_hold_for_user.return_value = None
     db.replace_held_digest.return_value = 77
     sender = DigestSender(
         gmail_client=None, base_url='https://dailynest.io',

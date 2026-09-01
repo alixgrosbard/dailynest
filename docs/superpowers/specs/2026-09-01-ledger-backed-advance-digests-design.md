@@ -47,7 +47,9 @@ from:
   program sources
 
 Machine generated mailbox summaries are never evidence. They may not add,
-date, corroborate, or remove a row.
+date, corroborate, or remove a row. A trusted kid calendar notification is a
+direct calendar source, not a mailbox summary, and is admitted before roundup
+exclusion so that classification cannot throw away the clearest event fact.
 
 PR 277 is the open source collection work. This PR does not duplicate its
 calendar or web discovery. It provides the stable fact admission seam that PR
@@ -157,13 +159,26 @@ snapshot body to the legacy view or edit tools. An authenticated discard may
 supersede one as an emergency kill switch before the timed releaser claims it.
 
 Snapshot release is an atomic database claim, not a read followed by a send.
-Only one worker may move a snapshot from held to releasing. It uses one stable
-provider idempotency key for every recipient and retry. Complete delivery
-moves it to released. A partial provider failure returns it to held so only
-the missing provider acknowledgements are retried. A stale releasing claim is
-recoverable after a bounded timeout. Discard may win only while the snapshot
-is still held. These rules prevent double delivery, false release, and a
-discard that claims to stop bytes already being sent.
+Only one worker may move a snapshot from held to releasing. Each recipient has
+a durable delivery record and a stable provider idempotency key. The primary
+household address is always included and attempted first. If it succeeds while a secondary address
+fails, the snapshot becomes `released_partial`; later passes retry only the
+missing address and never resend the primary. Delivery history is written once
+after primary delivery using an atomic hold-to-history link, so a crash between
+the history insert and local progress update cannot count one letter twice. A
+bounded retry budget ends in an alerted terminal state. A provider call whose
+outcome cannot be proved is marked uncertain and is never retried blindly.
+
+A stale release claim is recoverable only after forty minutes, which is beyond
+the measured twenty-four-minute send tail. Partial claims recover back to the
+partial lifecycle, not to the original held state. Discard may win only while
+the snapshot is still held. These rules prevent double delivery, false
+release, and a discard that claims to stop bytes already being sent.
+
+Automatic snapshots have a six-hour maximum delivery lag. Bad or stale timing
+metadata expires with a founder alert instead of sending an old letter. Admin
+and signed safety-release routes cannot release an automatic snapshot before
+its scheduled slot.
 
 At the scheduled slot, an already recorded delivery is a duplicate skip. A
 missing required snapshot is a fail-closed send failure and a founder alert,
@@ -215,10 +230,15 @@ job logs, and delivered HTML prove it.
 * Conservation mismatch: do not create a sendable snapshot.
 * Snapshot missing at send time: do not silently rewrite the letter.
 * Concurrent releasers: one atomic claimant sends; every other worker exits.
-* Partial provider failure: return the snapshot to held and retry with the same
-  idempotency keys.
+* Partial provider failure: persist each recipient's result and retry only the
+  missing addresses with their existing idempotency keys.
+* Unknown provider result: mark that recipient uncertain and alert; never
+  blindly resend it.
+* Stale automatic snapshot: expire and alert instead of sending it late.
 * Parent dismissal: settle only that stable row id; later inference cannot
   restore it.
+* Parent action during a build: durably queue it, apply it on the next locked
+  build, and acknowledge it only after the ledger state is saved.
 * Multiple daily slots: remain on the existing path until snapshots are keyed
   per slot.
 * Flag off: run the existing path unchanged.
@@ -226,8 +246,12 @@ job logs, and delivered HTML prove it.
 ## Non goals
 
 * No change to PR 227 or its measurement policy.
+* No merge, close, replacement, or fleet rollout of PR 251. This founder-only
+  architecture reuses the advance wrapper already on current main; the open
+  fleet-wide timing proposal remains a separate decision.
+* No replacement of PR 277 source discovery. Its connected-calendar and web
+  collection work can feed this architecture's fact-admission seam later.
 * No merge, deployment, restart, environment change, or customer send.
-* No duplicate implementation of PR 277 source discovery.
 * No human review queue.
 * No new family assignment model or validator.
 
@@ -263,3 +287,40 @@ The implementation is ready for a draft PR when tests prove:
 21. Parent actions do not advance the source cursor.
 22. Automatic snapshot metadata is listed for emergency discard while its
     subject and body remain unavailable to legacy review and edit routes.
+23. A primary success plus secondary failure never resends the primary and
+    writes delivery history only once.
+24. A stale or malformed automatic snapshot expires and cannot be manually
+    released early.
+25. A parent action that collides with a build survives in a durable queue and
+    is applied after the next successful state save.
+26. An unreadable roundup detector fails the live build closed instead of
+    admitting machine-generated summary mail.
+27. Every published school row preserves its direct source URL.
+28. A trusted kid calendar notice survives even when a mailbox-summary
+    classifier would exclude generated mail.
+29. The primary household address cannot be omitted by a stale recipient
+    snapshot, and crash retries cannot create a second history row.
+
+## Final review adjudication
+
+Valid review findings changed architectural boundaries rather than adding
+content-specific cleanup rules. The implementation now has durable
+per-recipient delivery state, bounded stale-snapshot behavior, strict source
+admission, direct published-source provenance, collision-safe parent actions,
+transactional delivery history, and proof that a discarded advance snapshot
+is replaced on the same scheduler tick.
+
+Three proposed failures were rejected after tracing the actual path and adding
+proof where useful:
+
+* The one-brain renderer returns before legacy trim, folding, stale, and
+  duplicate cleanup code, so those components cannot delete ledger rows.
+* A flag-off advance build failing closed is the intended early-send safety
+  boundary; it preserves normal scheduled sends and prevents an advance job
+  from mailing immediately.
+* Discard already triggers replacement through the freeze candidate loop. A
+  test now proves that the same tick creates and dispatches the replacement.
+
+The legacy safety-gate collision was valid and is fixed. Automatic snapshots
+bypass that human-review lifecycle, cannot be auto-released by it, and remain
+timed transport records only.

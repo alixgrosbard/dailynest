@@ -105,6 +105,23 @@ def test_refresh_idempotent(tmp_path):
     assert titles.count('Yom Kippur - school closed') == 1
 
 
+def test_family_calendar_rows_carry_the_published_source_url(tmp_path):
+    db = _db(str(tmp_path))
+    uid = db.create_user('parent@example.com', 'g-parent', 'Parent')
+    db.add_child(uid, 'Maya', school='Walnut Acres Elementary')
+    source_url = 'https://www.walnutacrespfc.net/key-dates'
+    sc.apply_dates(
+        db, 'walnut-acres', 'Walnut Acres Elementary',
+        [{'date': '2026-09-08', 'title': 'First day of school',
+          'kind': 'first_last_day'}],
+        source='web', feed_url=source_url)
+
+    rows = db.get_school_calendar_events_for_user(uid)
+
+    assert len(rows) == 1
+    assert rows[0]['source_url'] == source_url
+
+
 def test_preset_has_sept10_and_sept21():
     dates = sc.PRESETS['ecfs-2026-27']['dates']
     by_date = {d['date']: d for d in dates}
@@ -1146,4 +1163,3 @@ def test_last_day_title_is_not_a_first_day(tmp_path):
           'kind': 'first_last_day'}],
         source='web')
     assert sc.school_has_started(db, cal['id'], '2026-08-16') is False
-

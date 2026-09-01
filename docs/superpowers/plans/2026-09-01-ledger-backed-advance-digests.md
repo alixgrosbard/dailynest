@@ -187,9 +187,11 @@ not as content patches:
 2. Direct calendar facts use stable event identity. A new reminder message
    cannot resurrect a hidden row, and a same-title different-date fact cannot
    retarget a cancellation.
-3. Snapshot lifecycle is an atomic `held -> releasing -> released` claim with
-   stable provider idempotency keys, partial-failure requeue, and stale-claim
-   recovery. Discard may claim only `held` rows.
+3. Snapshot lifecycle is an atomic claim with durable per-recipient outcomes.
+   A primary success plus secondary failure moves to `released_partial`, and
+   later passes retry only missing addresses with stable idempotency keys.
+   Stale claims recover to the correct lifecycle after forty minutes. Discard
+   may claim only `held` rows.
 4. The scheduled job checks recorded delivery before reporting a missing
    snapshot. An actual missing snapshot fails closed and alerts the founder.
 5. Multi-slot accounts stay outside the live rollout until snapshot keys are
@@ -203,3 +205,34 @@ not as content patches:
    family's timezone.
 10. Every stored snapshot records its evidence cursor, ledger version, and
     conservation manifest so its inputs and output can be audited together.
+
+## Final Fable review work
+
+1. Reject proposed deletion paths only after tracing the exact return path.
+   Prove the one-brain renderer exits before legacy trim, fold, stale, and
+   duplicate cleanup.
+2. Keep flag-off advance-build failure closed. It is a timing safety contract,
+   not a customer-path regression.
+3. Prove a discarded snapshot is rebuilt and dispatched by the same freeze
+   tick.
+4. Separate automatic timed snapshots from safety-gate holds so no human hold
+   or safety auto-release can enter the path.
+5. Persist recipient delivery state, retry only missing secondary recipients,
+   write history once after primary delivery, and terminate with an alert after
+   the retry budget.
+6. Expire malformed or more-than-six-hour-late automatic snapshots. Block
+   manual and signed early release of timed snapshots.
+7. Fail strict live builds closed when roundup classification or source
+   eligibility cannot be read.
+8. Preserve direct source URLs on published school rows.
+9. Queue signed parent Hide and Undo actions durably when the family writer is
+   locked, then acknowledge them only after the next state save.
+10. Admit trusted kid calendar notices before mailbox-summary exclusion.
+    Roundups still never reach the writer or evidence cursor.
+11. Always place the household address first and link each held snapshot to
+    one history row in the same database transaction.
+12. Keep retryable primary delivery alive even when a secondary address has
+    reached a terminal state. Never retry an old unknown provider outcome
+    beyond the conservative idempotency safety window.
+13. Flush the ledger file before atomic replacement, and preserve click order
+    when an Undo follows a Hide queued during a build.

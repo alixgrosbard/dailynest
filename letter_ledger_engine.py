@@ -209,11 +209,25 @@ def load_state(email, path=None):
 
 def save_state(state, email=None, path=None):
     p = path or state_path(email or (state or {}).get('email'))
-    os.makedirs(os.path.dirname(p), exist_ok=True)
+    directory = os.path.dirname(p)
+    os.makedirs(directory, exist_ok=True)
     tmp = p + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(state, f, indent=1, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, p)
+    try:
+        flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
+        directory_fd = os.open(directory, flags)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError:
+        # The file itself is already durable. Some platforms/filesystems do
+        # not expose directory fsync; atomic replace still protects readers.
+        pass
     return p
 
 
@@ -310,14 +324,17 @@ def email_is_about_row(row, email):
     return len(tokens & hay) >= (len(tokens) + 1) // 2
 
 
-def is_primary(email, self_email=''):
+def is_primary(email, self_email='', strict=False):
     """Mail that is not a machine-made summary of this parent's own
     mailbox. Shape, not a sender list -- the founder's standing objection
     to needle lists applies to sender lists equally."""
     try:
         import roundup_source
         return not roundup_source.is_roundup(email or {}, self_email or '')
-    except Exception:
+    except Exception as err:
+        if strict:
+            raise RuntimeError(
+                f'roundup detector unavailable: {err}') from err
         # A detector that will not load must not silently widen what may
         # enter the ledger, but it must not freeze the engine either.
         # Treat the mail as primary and say so in the op record.
@@ -333,7 +350,14 @@ def _clean(text, cap=240):
 
 
 def _day(value):
-    return str(value or '')[:10]
+    raw = str(value or '').strip()[:10]
+    if not raw:
+        return ''
+    try:
+        datetime.strptime(raw, '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return ''
+    return raw
 
 
 def new_row(row_id, data, day, evidence='', confidence=LOW,
@@ -632,7 +656,10 @@ def parent_correct(state, row_id, field, value, day=None):
     row = (state.get('rows') or {}).get(row_id)
     if not row or field not in UPDATABLE:
         return state
-    row[field] = _clean(value, 400)
+    cleaned = _day(value) if field == 'date' else _clean(value, 400)
+    if not cleaned:
+        return state
+    row[field] = cleaned
     row['confidence'] = HIGH
     row['provenance'] = 'parent'
     corrected = set(row.get('corrected_fields') or [])
@@ -831,6 +858,10 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
                 _record(log, op, 'skipped', 'nothing to fill it with',
                         row_id=target['id'])
                 continue
+            if field == 'date' and not _day(value):
+                _record(log, op, 'skipped', 'invalid date',
+                        row_id=target['id'])
+                continue
             if field == 'child' and not _child_proved(
                     value, op.get('quote'), target.get('title'),
                     target.get('description'), children):
@@ -850,6 +881,9 @@ def apply_ops(state, ops, emails, day, self_email='', children=None):
             continue
         if not value:
             _record(log, op, 'skipped', 'no new value', row_id=target['id'])
+            continue
+        if field == 'date' and not _day(value):
+            _record(log, op, 'skipped', 'invalid date', row_id=target['id'])
             continue
         if field == 'child' and not _child_proved(
                 value, op.get('quote'), target.get('title'),
@@ -957,6 +991,10 @@ def _blank_unproved_child(row, children, quote=''):
     kid = (row.get('child') or '').strip()
     if not kid:
         return False
+    # A signed parent correction is direct evidence. The validator may blank
+    # an unsupported model guess, but it may not erase what the parent said.
+    if 'child' in set(row.get('corrected_fields') or []):
+        return False
     proof = ' '.join(value for value in (
         str(quote or '').strip(), str(row.get('evidence') or '').strip())
                      if value)
@@ -1050,6 +1088,8 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
         'gmail_id', 'source_subject', 'source_kind', 'source_label',
         'source_url', 'source_uid', 'recurrence',
     )
+    corrected = set(row.get('corrected_fields') or [])
+    superseded = []
     for field in fields:
         incoming = _source_field_value(field, data.get(field))
         if not incoming:
@@ -1058,6 +1098,9 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
             continue
         if overwrite or not row.get(field):
             if row.get(field) != incoming:
+                if overwrite and field in corrected:
+                    superseded.append((field, row.get(field)))
+                    corrected.discard(field)
                 row[field] = incoming
                 changed = True
 
@@ -1076,11 +1119,15 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
             data.get('description'), children):
         if overwrite or not row.get('child'):
             if row.get('child') != incoming_child:
+                if overwrite and 'child' in corrected:
+                    superseded.append(('child', row.get('child')))
+                    corrected.discard('child')
                 row['child'] = incoming_child
                 changed = True
 
     evidence = str(data.get('_evidence') or '')
-    if evidence and row.get('evidence') != evidence:
+    if (evidence and (overwrite or not row.get('evidence'))
+            and row.get('evidence') != evidence):
         row['evidence'] = evidence
         changed = True
 
@@ -1105,6 +1152,12 @@ def _apply_source_candidate(row, data, day, children, overwrite=False):
         changed = True
 
     if changed:
+        row['corrected_fields'] = sorted(corrected)
+        notes = row.setdefault('notes', [])
+        for field, old_value in superseded:
+            notes.append(
+                f'{day}: source update superseded your {field} correction '
+                f'("{old_value}")')
         row['last_seen'] = day
         row['confidence'] = HIGH
         row['provenance'] = data.get('_provenance') or row.get(
@@ -1164,11 +1217,14 @@ def admit_source_rows(state, candidates, day, children=None):
                 target = matches[0]
 
         if target is not None:
+            explicit_change = data.get('_source_change') in (
+                'update', 'cancel')
+            source_can_refresh = (
+                identity_match
+                and data.get('source_kind') != 'google_calendar')
             if _apply_source_candidate(
                     target, data, day, children,
-                    overwrite=(identity_match
-                               or data.get('_source_change') in
-                               ('update', 'cancel'))):
+                    overwrite=(explicit_change or source_can_refresh)):
                 changed_ids.append(target.get('id'))
             continue
 
@@ -1192,14 +1248,22 @@ def admit_source_rows(state, candidates, day, children=None):
     return state, changed_ids
 
 
-def inject_calendar_alert_rows(state, emails, children, day):
-    """Admit trusted kid calendar notices before the editorial writer."""
+def inject_calendar_alert_rows(state, emails, children, day,
+                               return_consumed=False):
+    """Admit trusted kid calendar notices before the editorial writer.
+
+    A notice is consumed only after deterministic parsing produced at least
+    one event and the source admission completed. A transient parser failure
+    or an unparsed notice remains unread so the next build can try again.
+    """
     try:
         import calendar_alert as ca
     except Exception as err:
         print(f'[letter-ledger] calendar-alert import skipped: {err}')
-        return state, []
+        empty = (state, [], []) if return_consumed else (state, [])
+        return empty
     candidates = []
+    consumed = []
     for em in emails or []:
         if not isinstance(em, dict):
             continue
@@ -1209,6 +1273,9 @@ def inject_calendar_alert_rows(state, emails, children, day):
         except Exception as err:
             print(f'[letter-ledger] calendar-alert extract skipped: {err}')
             continue
+        if not events:
+            continue
+        consumed.append(em)
         subject = str(em.get('subject') or '')
         change = ('cancel' if ca.is_canceled_calendar_notice(subject)
                   else 'update' if re.match(
@@ -1229,6 +1296,8 @@ def inject_calendar_alert_rows(state, emails, children, day):
         state, candidates, day, children=children)
     if changed:
         print(f'[letter-ledger] admitted {len(changed)} kid calendar row(s)')
+    if return_consumed:
+        return state, changed, consumed
     return state, changed
 
 
@@ -2052,10 +2121,10 @@ def run_shadow_day(db, user_id, user_email, day=None, emails=None,
             report['ops_skipped'] = [r for r in log if r['verdict'] == 'skipped']
             report['op_log'] = log
 
-        state, calendar_added = inject_calendar_alert_rows(
-            state, calendar_mail, children, day)
+        state, calendar_added, calendar_consumed = inject_calendar_alert_rows(
+            state, calendar_mail, children, day, return_consumed=True)
         # Calendar mail bypassed apply_ops, so record its read receipt here.
-        _mark_read(state, calendar_mail)
+        _mark_read(state, calendar_consumed)
         state, school_added = inject_published_school_rows(
             state, db, user_id, day, children=children)
         source_added = list(calendar_added) + list(school_added)
