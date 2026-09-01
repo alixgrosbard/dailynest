@@ -46,7 +46,7 @@ on the spot.
 cd /opt/render/project/src
 python3 scripts/postgres_backfill.py \
     --sqlite-path /var/data/dailynest.db \
-    --database-url "$DAILYNEST_DEV_PG_URL"
+    --database-url "<the dailynest_dev_pg connection string from the Render dashboard>"
 ```
 
 No `--expect-db-name` needed for dry-run (zero writes either way), but it
@@ -60,7 +60,7 @@ here.
 ```bash
 python3 scripts/postgres_backfill.py --execute \
     --sqlite-path /var/data/dailynest.db \
-    --database-url "$DAILYNEST_DEV_PG_URL" \
+    --database-url "<the dailynest_dev_pg connection string from the Render dashboard>" \
     --expect-db-name dailynest_dev_pg
 ```
 
@@ -87,7 +87,7 @@ Read the final line. It's one of:
 ```bash
 python3 scripts/postgres_backfill_verify.py \
     --sqlite-path /var/data/dailynest.db \
-    --database-url "$DAILYNEST_DEV_PG_URL" \
+    --database-url "<the dailynest_dev_pg connection string from the Render dashboard>" \
     --expect-db-name dailynest_dev_pg \
     --backfill-report /tmp/dailynest_backfill_reports/postgres_backfill_report_<TIMESTAMP FROM STEP 2>.json
 ```

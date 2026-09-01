@@ -257,19 +257,30 @@ def run_verify(sqlite_path: str, database_url: str, expect_db_name: str,
         pk_cols = s_pk
         result['tables_checked'].append(table)
 
-        # SQLite side: PK -> full row (dict).
+        # Both sides: PK -> content HASH, never PK -> full row. The first
+        # version of this script kept every full row of a table in memory
+        # on both sides at once -- the exact whole-table-in-memory mistake
+        # the 2026-09-01 hardening pass removed from the backfill script
+        # itself, re-introduced one file over. On a table of email bodies
+        # that's hundreds of MB, twice, on the one memory-constrained web
+        # box this runs on. Hashing as rows stream in keeps it to ~100
+        # bytes per row per side regardless of row width. Postgres side
+        # uses a named (server-side) cursor for the same reason: the
+        # default client-side cursor materializes the whole result set.
         cur = sconn.execute(f"SELECT {', '.join(use_cols)} FROM {table}")
         s_rows = {}
         for raw in cur:
             row = dict(zip(use_cols, raw))
-            s_rows[_pk_key(row, pk_cols)] = row
+            s_rows[_pk_key(row, pk_cols)] = _row_hash(row)
 
-        # Postgres side: PK -> full row (dict).
-        pcur.execute(f"SELECT {', '.join(use_cols)} FROM {table}")
         p_rows = {}
-        for raw in pcur.fetchall():
+        ss_cur = pconn.cursor(name=f"verify_{table}")
+        ss_cur.itersize = 5000
+        ss_cur.execute(f"SELECT {', '.join(use_cols)} FROM {table}")
+        for raw in ss_cur:
             row = dict(zip(use_cols, raw))
-            p_rows[_pk_key(row, pk_cols)] = row
+            p_rows[_pk_key(row, pk_cols)] = _row_hash(row)
+        ss_cur.close()
 
         s_keys = set(s_rows.keys())
         p_keys = set(p_rows.keys())
@@ -308,7 +319,7 @@ def run_verify(sqlite_path: str, database_url: str, expect_db_name: str,
 
         mismatches = []
         for key in matched:
-            if _row_hash(s_rows[key]) != _row_hash(p_rows[key]):
+            if s_rows[key] != p_rows[key]:
                 mismatches.append(key)
         if mismatches:
             result['content_mismatches'][table] = sorted(mismatches, key=str)

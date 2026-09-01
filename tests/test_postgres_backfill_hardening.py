@@ -266,6 +266,43 @@ class TestSnapshot:
             pb._cleanup_snapshot(snap_path)
         assert not os.path.exists(snap_path)
 
+    def test_cleanup_removes_wal_and_shm_sidecars(self, sqlite_path):
+        # The real source DB is in WAL mode; a backup inherits it, and merely
+        # opening the copy creates -wal/-shm files beside it. Cleanup must
+        # take those too, or every run leaves two files behind on the disk
+        # (found by counting: 6 -> 8 across one execute run, 2026-09-01).
+        conn = sqlite3.connect(sqlite_path)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.commit()
+        conn.close()
+        snap_path = pb.snapshot_sqlite(sqlite_path)
+        # Open the snapshot the way the backfill does, which materializes
+        # the sidecars for a WAL-mode file.
+        c = pb._sqlite_connect_readonly(snap_path)
+        c.execute("SELECT count(*) FROM users").fetchone()
+        c.close()
+        pb._cleanup_snapshot(snap_path)
+        leftovers = [snap_path + s for s in ('', '-wal', '-shm', '-journal')
+                     if os.path.exists(snap_path + s)]
+        assert leftovers == [], f"snapshot cleanup left files behind: {leftovers}"
+
+    def test_snapshot_lands_beside_source_not_in_system_tmp(self, sqlite_path):
+        # On Render the system temp dir is the small ephemeral root fs, not
+        # the persistent disk the database lives on. Default must be the
+        # source file's own directory.
+        snap_path = pb.snapshot_sqlite(sqlite_path)
+        try:
+            assert os.path.dirname(snap_path) == os.path.dirname(os.path.abspath(sqlite_path))
+        finally:
+            pb._cleanup_snapshot(snap_path)
+
+    def test_snapshot_refuses_when_disk_too_full(self, sqlite_path, monkeypatch):
+        import collections
+        Usage = collections.namedtuple('usage', 'total used free')
+        monkeypatch.setattr(pb.shutil, 'disk_usage', lambda _p: Usage(100, 100, 0))
+        with pytest.raises(SystemExit):
+            pb.snapshot_sqlite(sqlite_path)
+
     def test_cleanup_snapshot_handles_none(self):
         pb._cleanup_snapshot(None)  # must not raise
 

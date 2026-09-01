@@ -127,6 +127,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -173,7 +174,7 @@ def _sqlite_connect_readonly(path: str) -> sqlite3.Connection:
     return sqlite3.connect(uri, uri=True)
 
 
-def snapshot_sqlite(path: str) -> str:
+def snapshot_sqlite(path: str, snapshot_dir: str | None = None) -> str:
     """Take a consistent, point-in-time copy of (possibly live) SQLite via
     the engine's own online backup API -- safe to run against a database
     the production app is actively writing to, and gives every table this
@@ -181,11 +182,30 @@ def snapshot_sqlite(path: str) -> str:
     table's own SELECT happened to land on over a multi-hour run. Returns
     the path to the copy; caller deletes it when done (see
     _cleanup_snapshot). Read-only against the source: opens it with the
-    same mode=ro URI as the rest of this script."""
+    same mode=ro URI as the rest of this script.
+
+    WHERE the copy goes matters on Render: the first version of this wrote
+    to the system temp dir, which on the web service is the instance's
+    small ephemeral root filesystem, not the 5 GB persistent disk the
+    database lives on -- a full copy of a multi-GB database there would
+    fill it or fail partway. Default is now the SOURCE FILE'S OWN
+    DIRECTORY (the persistent disk), overridable with --snapshot-dir, and
+    the copy is refused up front if free space there is under 1.1x the
+    database's size, rather than discovering that at the 90% mark."""
+    src_size = os.path.getsize(path)
+    target_dir = snapshot_dir or os.path.dirname(os.path.abspath(path))
+    free = shutil.disk_usage(target_dir).free
+    needed = int(src_size * 1.1)
+    if free < needed:
+        raise SystemExit(
+            f"[postgres_backfill] ERROR: not enough free space in {target_dir} for a "
+            f"snapshot: database is {src_size / 1e9:.2f} GB, need ~{needed / 1e9:.2f} GB "
+            f"free, have {free / 1e9:.2f} GB. Pass --snapshot-dir pointing somewhere "
+            f"with room, or --no-snapshot (only if the source file is static).")
     src = _sqlite_connect_readonly(path)
     try:
         fd, tmp_path = tempfile.mkstemp(
-            suffix='.sqlite3', prefix='dailynest_backfill_snapshot_')
+            suffix='.sqlite3', prefix='dailynest_backfill_snapshot_', dir=target_dir)
         os.close(fd)
         os.remove(tmp_path)  # backup() creates the destination file itself
         dest = sqlite3.connect(tmp_path)
@@ -199,12 +219,22 @@ def snapshot_sqlite(path: str) -> str:
 
 
 def _cleanup_snapshot(path: str | None) -> None:
+    """Remove the snapshot AND its SQLite sidecar files. The source
+    database runs in WAL mode, the backup copy inherits it, and opening
+    the copy (even read-only) materializes `<path>-wal` / `<path>-shm`
+    next to it -- the first version of this deleted only the base file and
+    left a pair of sidecars behind on every run (found 2026-09-01 by
+    counting files before/after a run: 6 -> 8). Harmless in size, but on
+    the persistent disk they'd accumulate forever, and "cleanup that misses
+    the sidecars" is the kind of thing that turns into a real problem the
+    day someone snapshots a table-sized file instead of a 32 KB one."""
     if not path:
         return
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        try:
+            os.remove(path + suffix)
+        except OSError:
+            pass
 
 
 def _pg_connect(database_url: str):
@@ -741,9 +771,16 @@ def main():
                          help='Skip taking a point-in-time SQLite snapshot before '
                               'reading. Only safe when --sqlite-path is already static '
                               '(a local rehearsal file, not the live production disk) -- '
-                              'default is to snapshot, so a multi-hour run against a '
-                              "database the app is still writing to can't read one "
-                              'table at minute 5 and another at minute 90.')
+                              'default with --execute is to snapshot, so a multi-hour run '
+                              "against a database the app is still writing to can't read "
+                              'one table at minute 5 and another at minute 90. Dry-run '
+                              'never snapshots (its numbers are a preview, not the record).')
+    parser.add_argument('--snapshot-dir', default=None,
+                         help='Where the snapshot copy is written. Defaults to the source '
+                              "database's own directory (on Render, the persistent disk) "
+                              '-- NOT the system temp dir, which on the web service is the '
+                              'small ephemeral root filesystem. Refuses to start if free '
+                              "space there is under 1.1x the database's size.")
     parser.add_argument('--report-dir', default='/tmp/dailynest_backfill_reports',
                          help='Where to write the JSON report. Defaults OUTSIDE the '
                               'git repo on purpose -- the skip_log contains real '
@@ -776,12 +813,13 @@ def main():
 
     snapshot_path = None
     run_sqlite_path = args.sqlite_path
-    if not args.no_snapshot:
+    if args.execute and not args.no_snapshot:
         print("[postgres_backfill] taking a point-in-time SQLite snapshot before reading "
               "(pass --no-snapshot to skip -- only safe against an already-static file)...")
-        snapshot_path = snapshot_sqlite(args.sqlite_path)
+        snapshot_path = snapshot_sqlite(args.sqlite_path, args.snapshot_dir)
         run_sqlite_path = snapshot_path
-        print(f"[postgres_backfill] snapshot ready: {snapshot_path}")
+        print(f"[postgres_backfill] snapshot ready: {snapshot_path} "
+              f"({os.path.getsize(snapshot_path) / 1e9:.2f} GB)")
 
     try:
         try:
