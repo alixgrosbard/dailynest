@@ -40893,13 +40893,61 @@ def _send_held_digest_snapshot(hold, recipients):
     and the signed one-click release from the founder alert email."""
     import email_service
     sent, errors = [], []
+    # A co-parent's copy of a RELEASED letter must carry the co-parent's
+    # own footer, exactly as the normal per-recipient send loop in
+    # digest_sender gives it to them (RECIPIENT_UNSUBSCRIBE_ENABLED). The
+    # snapshot was rendered once for the holder, so mailing hold['html']
+    # verbatim handed every co-parent the holder's dead /unsubscribe link
+    # and the holder's Cancel link. Same helpers, imported, not copied;
+    # the holder's bytes are untouched. Fail-open: any lookup error mails
+    # the snapshot as before.
+    holder = (hold.get('user_email') or '').strip().lower()
+    recipient_id_by_email = {}
+    try:
+        for r in (Database().get_user_recipients(hold.get('user_id')) or []):
+            em = (r.get('email') or '').strip().lower()
+            if em and r.get('id'):
+                recipient_id_by_email[em] = r['id']
+    except Exception as e:  # noqa: BLE001
+        print(f"[held-send] recipient map skipped (non-fatal): {e}")
     for recipient in recipients:
+        html_to_send = hold['html']
+        text_to_send = hold.get('text_body') or None
+        extra_headers = None
+        try:
+            addr = (recipient or '').strip().lower()
+            rid = None if addr == holder else recipient_id_by_email.get(addr)
+            if rid:
+                from digest_sender import (apply_recipient_unsubscribe_footer,
+                                           strip_holder_cancel_footer)
+                base_url = 'https://dailynest.io'
+                unsub = email_service.signed_recipient_unsubscribe_url(
+                    rid, base_url)
+                if unsub:
+                    if email_service.recipient_unsubscribe_enabled():
+                        html_to_send, text_to_send = (
+                            apply_recipient_unsubscribe_footer(
+                                html_to_send, text_to_send, base_url, unsub))
+                    extra_headers = {
+                        'List-Unsubscribe': f'<{unsub}>',
+                        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                    }
+                # Always, even with the footer flag off: a co-parent must
+                # not get the holder's Cancel link.
+                html_to_send = strip_holder_cancel_footer(html_to_send, base_url)
+        except Exception as e:  # noqa: BLE001
+            print(f"[held-send] recipient footer skipped for {recipient} "
+                  f"(non-fatal): {e}")
+            html_to_send = hold['html']
+            text_to_send = hold.get('text_body') or None
+            extra_headers = None
         try:
             email_service.send_email(
                 to=recipient,
                 subject=hold.get('subject') or 'Your DailyNest digest',
-                html_body=hold['html'],
-                text_body=hold.get('text_body') or None,
+                html_body=html_to_send,
+                text_body=text_to_send,
+                extra_headers=extra_headers,
             )
             sent.append(recipient)
         except Exception as e:
