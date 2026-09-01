@@ -302,8 +302,9 @@ The implementation is ready for a draft PR when tests prove:
     snapshot, and crash retries cannot create a second history row.
 30. The ordinary flag-off 2.0 path repeats its duplicate-send check immediately
     before provider delivery, so overlapping writers cannot both mail.
-31. A malformed or token-truncated ops response fails the advance build without
-    saving ledger state or consuming unread source mail.
+31. A malformed, structurally garbled, or token-truncated ops response fails
+    the advance build without saving ledger state or consuming unread source
+    mail.
 32. Failure to inspect advance jobs cannot abort an ordinary flag-off scheduled
     send, while the live advance path still fails closed on the same uncertainty.
 33. If a process dies after the primary recipient succeeds, stale-claim recovery
@@ -312,6 +313,12 @@ The implementation is ready for a draft PR when tests prove:
 34. A trusted kid calendar notice whose detailed parser crashes survives as a
     conservative undated row carrying only source-stated facts, including a
     cancellation marker when present.
+35. A stale initial claim with only a co-recipient delivered recovers to held,
+    retries only the primary, skips the successful co-recipient, and writes
+    history once the primary succeeds.
+36. The calendar title fallback runs only after a parser exception. A deliberate
+    empty result remains unread and cannot be minted into a row by a second
+    admission branch.
 
 ## Final review adjudication
 
@@ -348,3 +355,15 @@ neighboring failure did exist when the detailed parser raised, so the source
 admission seam now preserves a conservative undated row rather than retrying
 until the mailbox lookback expires. These changes add no content-specific rule,
 second reader, deletion authority, or human hold.
+
+Fable's second exact-head review found two additional contract gaps and two
+missing mirrors. The production configuration kept the legacy freeze switch on,
+so an ordinary scheduled job still queried its job row merely to prove it was
+ordinary. Dispatchers now carry their known trigger into the pipeline; scheduled
+and recovery jobs do not make that optional read, while a known advance build
+still fails closed if it cannot park. A valid JSON envelope containing only
+garbled operation members could also consume new evidence. The live coordinator
+now rejects every structurally invalid member before applying any operation or
+saving state. The reverse partial-delivery crash is pinned end to end, and the
+calendar fallback is both directly pinned and limited to parser exceptions.
+None of these changes adds interpretation, deletion, or send-time rebuilding.

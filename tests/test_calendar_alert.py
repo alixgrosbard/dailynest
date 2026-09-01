@@ -117,6 +117,24 @@ def test_kid_cancellation_is_a_direct_calendar_fact():
     assert rows[0]['canceled'] is True
 
 
+def test_parser_failure_fallback_keeps_only_source_stated_safe_fields():
+    em = _em(
+        'Canceled event: Ellie and Ruby Soccer Practice @ sometime later',
+        body='Untrusted body claims Leighton is there.', gid='fallback-1')
+
+    rows = ca.fallback_kid_events(em, PATRICIA)
+
+    assert len(rows) == 1
+    assert rows[0]['title'] == 'Ellie and Ruby Soccer Practice'
+    assert rows[0]['child'] == ''
+    assert rows[0]['date'] == ''
+    assert rows[0]['time'] == ''
+    assert rows[0]['location'] == ''
+    assert rows[0]['recurrence'] == ''
+    assert rows[0]['canceled'] is True
+    assert rows[0]['gmail_id'] == 'fallback-1'
+
+
 def test_work_one_on_one_stays_out():
     em = _em('1:1 with Sarah @ Tue 10am')
     assert ca.is_google_calendar_alert(em)

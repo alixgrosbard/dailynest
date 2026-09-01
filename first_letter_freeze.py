@@ -580,10 +580,14 @@ def _dispatch(db, user_id):
         try:
             if hh_id:
                 from main import run_digest_for_household
-                run_digest_for_household(hh_id, job_id=job_id)
+                run_digest_for_household(
+                    hh_id, job_id=job_id,
+                    _job_trigger_source='freeze_build')
             else:
                 from main import run_digest_for_user
-                run_digest_for_user(user_id, job_id=job_id)
+                run_digest_for_user(
+                    user_id, job_id=job_id,
+                    _job_trigger_source='freeze_build')
         except Exception as e:  # noqa: BLE001
             print(f"[freeze] build {job_id} failed: {e}")
         finally:
@@ -651,7 +655,7 @@ def freeze_tick(db, now=None):
 
 # --------------------------------------------------- pipeline integration
 
-def maybe_mark_sender(sender, db, user, job_id):
+def maybe_mark_sender(sender, db, user, job_id, trigger_source=None):
     """Called where main builds the DigestSender. When this run was
     dispatched as a freeze build (job trigger_source='freeze_build') and
     the family is still in its first-letters window OR its configured
@@ -661,9 +665,12 @@ def maybe_mark_sender(sender, db, user, job_id):
     try:
         if not freeze_enabled() or not job_id:
             return False
-        job = db.get_digest_job(job_id) if hasattr(db, 'get_digest_job') \
-            else None
-        trigger = ((job or {}).get('trigger_source') or '').strip()
+        if trigger_source is None:
+            job = db.get_digest_job(job_id) if hasattr(
+                db, 'get_digest_job') else None
+            trigger = ((job or {}).get('trigger_source') or '').strip()
+        else:
+            trigger = str(trigger_source or '').strip()
         if trigger != 'freeze_build':
             return False
         if (not within_first_letters(db, user.get('id'))
@@ -719,7 +726,7 @@ def is_advance_build_job(db, job_id) -> bool:
 
 
 def arm_sender_for_job(sender, db, user, job_id, automatic=False,
-                       advance_context=None):
+                       advance_context=None, trigger_source=None):
     """Arm a pre-build snapshot or refuse the early-send path entirely.
 
     Feature flags may change after the scheduler creates a freeze_build job.
@@ -727,7 +734,10 @@ def arm_sender_for_job(sender, db, user, job_id, automatic=False,
     build into an early customer send. Ordinary jobs remain untouched.
     """
     try:
-        advance_job = is_advance_build_job(db, job_id)
+        advance_job = (
+            str(trigger_source or '').strip() == 'freeze_build'
+            if trigger_source is not None
+            else is_advance_build_job(db, job_id))
     except Exception:
         # An ordinary flag-off send did not opt into the advance subsystem.
         # Preserve its historical fail-open behavior when the optional job
@@ -744,7 +754,8 @@ def arm_sender_for_job(sender, db, user, job_id, automatic=False,
             sender, db, user, job_id,
             advance_context=advance_context)
     else:
-        marked = maybe_mark_sender(sender, db, user, job_id)
+        marked = maybe_mark_sender(
+            sender, db, user, job_id, trigger_source=trigger_source)
     if not (marked and getattr(sender, '_freeze_park', None)):
         raise RuntimeError(
             'advance build cannot arm a parked snapshot; refusing early send')

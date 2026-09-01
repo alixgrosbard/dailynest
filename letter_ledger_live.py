@@ -436,6 +436,7 @@ def build_letter(db, user_id, user_email, day=None, emails=None,
                         children, engine.open_entries(state), model_mail, day,
                         client=client, model=model, user_id=user_id,
                         parent_first=engine._first_name(db, user_id))
+                    ops = engine.validate_ops_structure(ops)
                     state, op_log = engine.apply_ops(
                         state, ops, model_mail, day,
                         self_email=user_email, children=children)

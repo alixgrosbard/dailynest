@@ -153,6 +153,21 @@ class TestFlagOff:
                 S(), BrokenDB(), {'email': 'normal@example.com'},
                 'job-normal', automatic=False)
 
+    def test_known_scheduled_job_never_reads_the_optional_advance_row(
+            self, monkeypatch):
+        monkeypatch.setenv(FLAG, '1')
+
+        class BrokenDB:
+            def get_digest_job(self, _job_id):
+                raise AssertionError('ordinary scheduled send queried job')
+
+        class S:
+            pass
+
+        assert flf.arm_sender_for_job(
+            S(), BrokenDB(), {'email': 'normal@example.com'}, 'job-normal',
+            automatic=False, trigger_source='scheduled') is False
+
 
 # ------------------------------------------------------------ due clock
 

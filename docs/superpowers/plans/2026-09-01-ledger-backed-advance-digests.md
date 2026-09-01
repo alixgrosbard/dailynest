@@ -254,3 +254,25 @@ not as content patches:
    parser-exception fallback at the source seam, preserving only the trusted
    title, explicit child, source identity, and cancellation state.
 6. Re-run focused and full tests, then ask Fable to review the new exact head.
+
+## Second exact-head Fable review
+
+1. Carry the trigger source already known by scheduled, catch-up, recovery,
+   manual, admin, and advance dispatchers into the pipeline. Use a database
+   lookup only as compatibility fallback for callers that did not create the
+   job in memory.
+2. Prove a known ordinary job never reads the optional advance job row even
+   when the legacy freeze switch is on. A known advance job retains the
+   fail-closed park requirement.
+3. Validate the entire ops list before application. Empty is valid; every
+   non-empty member must be an object with one supported operation verb.
+   Structurally garbled output fails the whole build before state save or
+   evidence-cursor movement. Evidence-level refusals remain normal and stale.
+4. Pin the reverse release crash: co-recipient sent, primary failed, process
+   dies. Recovery returns to held, skips the successful co-recipient, retries
+   only the primary, and writes one history row after primary success.
+5. Limit the conservative calendar fallback to an actual parser exception.
+   Add a direct safe-field test and prove an intentional empty parse result is
+   not consumed.
+6. Run focused and full tests, then return the exact new head to Fable for the
+   final static verdict before private shadow proof.

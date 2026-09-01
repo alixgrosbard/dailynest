@@ -601,6 +601,27 @@ def _extract_json(text):
     return None
 
 
+def validate_ops_structure(ops):
+    """Return a complete ops list or reject the whole model response.
+
+    Evidence may be consumed only after every list member has the schema's
+    basic shape. Evidence-level refusals still degrade to stale inside
+    ``apply_ops``; strings, unknown verbs, and partial objects mean the model
+    response itself is garbled, so no part of the day advances.
+    """
+    if not isinstance(ops, list):
+        raise RuntimeError('letter ledger ops were structurally invalid')
+    for index, op in enumerate(ops):
+        if not isinstance(op, dict):
+            raise RuntimeError(
+                f'letter ledger ops were structurally invalid at {index}')
+        kind = str(op.get('op') or '').strip().lower()
+        if kind not in _ACTING_OPS:
+            raise RuntimeError(
+                f'letter ledger ops were structurally invalid at {index}')
+    return list(ops)
+
+
 def request_ops(children, rows, emails, today_iso, client=None, model=None,
                 parent_first='the parent', user_id=None):
     """One model call. Returns (ops, meta). Never two full writes."""
@@ -624,8 +645,8 @@ def request_ops(children, rows, emails, today_iso, client=None, model=None,
     if not isinstance(data, dict) or not isinstance(data.get('ops'), list):
         raise RuntimeError(
             'letter ledger ops response was not a complete JSON ops object')
-    ops = data['ops']
-    return list(ops), {
+    ops = validate_ops_structure(data['ops'])
+    return ops, {
         'model': model, 'prompt_chars': len(prompt),
         'rows_in': len(rows), 'mail_in': len(emails or [])}
 
@@ -1282,8 +1303,6 @@ def inject_calendar_alert_rows(state, emails, children, day,
         except Exception as err:
             print(f'[letter-ledger] calendar-alert extract degraded to '
                   f'proven title: {err}')
-            events = ca.fallback_kid_events(em, children)
-        if not events and ca.is_kid_calendar_notice(em, children):
             events = ca.fallback_kid_events(em, children)
         if not events:
             continue

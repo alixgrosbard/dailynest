@@ -463,7 +463,8 @@ def run_watchdog_sweep() -> dict:
                     if trig == 'initial_scan':
                         run_initial_scan_for_user(uid, job_id=jid)
                     else:
-                        run_digest_for_user(uid, job_id=jid)
+                        run_digest_for_user(
+                            uid, job_id=jid, _job_trigger_source=trig)
                 except Exception as e:
                     print(f"[Watchdog retry {jid}] failed: {e}")
 
@@ -3906,7 +3907,8 @@ def _fire_first_digest_async(user_id: str, source: str = 'onboarding') -> None:
             # claim so a later trigger / manual send can re-attempt.
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, job_id=jid)
+                run_digest_for_user(
+                    uid, job_id=jid, _job_trigger_source=source)
                 print(f"[FirstDigest] sent first digest for user={uid}")
             except Exception as e:
                 import traceback as _tb
@@ -11045,7 +11047,8 @@ def trigger_digest():
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, job_id=jid)
+                run_digest_for_user(
+                    uid, job_id=jid, _job_trigger_source='manual')
             except Exception:
                 pass  # Error already logged to digest_jobs by run_digest_for_user
 
@@ -40506,7 +40509,7 @@ def admin_send_digest(email):
     if request.args.get('unsafe_sync'):
         try:
             from main import run_digest_for_user
-            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat)
+            run_digest_for_user(user_id, recipient_emails=to_recips, job_id=job_id, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat, _job_trigger_source='admin')
             return {'status': 'sent', 'email': email, 'user_id': user_id, 'job_id': job_id, 'variant': variant}
         except Exception as e:
             import traceback
@@ -40520,7 +40523,7 @@ def admin_send_digest(email):
         with app_context:
             try:
                 from main import run_digest_for_user
-                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat)
+                run_digest_for_user(uid, recipient_emails=to_recips, job_id=jid, render_variant=variant, subject_override=subject_override, force_unknown_pillless=force_pillless, force_todo_surface=force_todo, force_enrollment_pill=force_enroll, force_layout_refresh=force_refresh, allow_repeat=allow_repeat, _job_trigger_source='admin')
             except Exception as e:
                 import traceback
                 app._last_error = traceback.format_exc()

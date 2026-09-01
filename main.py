@@ -953,7 +953,7 @@ def _one_brain_dual_trial_must_fail_closed(user_email):
 
 def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
                              recipient_emails, config, graded=None,
-                             allow_repeat=False):
+                             allow_repeat=False, job_trigger_source=None):
     """Digest 2.0 live engine for one allowlisted account. Skips the parser,
     promoters, and B4.x. Fail-closed: AI down → no send, founder alert.
     Pass `graded=` to ship a briefing we already scored (new-user dual
@@ -1086,7 +1086,8 @@ def _run_oneshot_live_digest(db, user, user_id, user_email, job_id,
         import first_letter_freeze as _flf_mark
         _freeze_marked = _flf_mark.arm_sender_for_job(
             sender, db, user, job_id, automatic=_use_letter_ledger,
-            advance_context=_advance_context)
+            advance_context=_advance_context,
+            trigger_source=job_trigger_source)
     except Exception as _flf_err:
         error = str(_flf_err)
         try:
@@ -2378,7 +2379,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                          force_enrollment_pill: bool = False,
                          force_layout_refresh: bool = False,
                          _inbox_health_failures: list = None,
-                         allow_repeat: bool = False):
+                         allow_repeat: bool = False,
+                         _job_trigger_source: str = None):
     """
     Run the digest workflow for a specific multi-user platform user.
     Uses their OAuth credentials and recipients from the database.
@@ -2433,6 +2435,7 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
     # If no job_id provided, create one so errors are always tracked
     if not job_id:
         job_id = db.create_digest_job(user_id, trigger_source='direct')
+        _job_trigger_source = 'direct'
 
     try:
         user = db.get_user(user_id)
@@ -2560,7 +2563,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                 return _run_oneshot_live_digest(
                     db, user, user_id, user_email, job_id,
                     recipient_emails, config,
-                    allow_repeat=allow_repeat)
+                    allow_repeat=allow_repeat,
+                    job_trigger_source=_job_trigger_source)
         except Exception as _oneshot_live_err:
             # Do not fall through into the old pipeline on a live-path
             # exception after the branch was taken — fail closed.
@@ -2673,7 +2677,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
                         db, user, user_id, user_email, job_id,
                         recipient_emails, config,
                         graded=_dual.get('oneshot_result'),
-                        allow_repeat=allow_repeat)
+                        allow_repeat=allow_repeat,
+                        job_trigger_source=_job_trigger_source)
                 _dual_parsed = _dual.get('pipeline_parsed')
                 print(
                     f"[Digest] dual trial kept 1.0 for {user_email}: "
@@ -4880,7 +4885,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
         try:
             import first_letter_freeze as _flf_mark
             _flf_mark.arm_sender_for_job(
-                sender, db, user, job_id, automatic=False)
+                sender, db, user, job_id, automatic=False,
+                trigger_source=_job_trigger_source)
         except Exception as _flf_err:
             error = str(_flf_err)
             try:
@@ -5400,7 +5406,8 @@ def run_digest_for_user(user_id: str, recipient_emails: list = None,
 
 
 def run_digest_for_household(household_id: str, recipient_emails: list = None,
-                             job_id: str = None, force_saturday_recap: bool = False):
+                             job_id: str = None, force_saturday_recap: bool = False,
+                             _job_trigger_source: str = None):
     """Run the digest workflow for a whole household: ONE digest, pulling from
     every active member's inbox, deduplicated, sent to every household
     recipient (members + co-parents/sitters from digest_recipients).
@@ -5456,6 +5463,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         if not job_id:
             job_id = db.create_digest_job(_stop_owner_uid,
                                           trigger_source='direct')
+            _job_trigger_source = 'direct'
         print(f"[digests-stopped] skipping household digest for household "
               f"{household_id} (job {job_id}) — account holder stopped digests")
         try:
@@ -5515,6 +5523,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
                 if not job_id:
                     job_id = db.create_digest_job(_stop_owner_uid,
                                                   trigger_source='direct')
+                    _job_trigger_source = 'direct'
                 print(f"[first-digest-gate] skipping household digest for "
                       f"household {household_id} (job {job_id}) — first-send "
                       f"backfill still running; catch-up will send after it "
@@ -5542,6 +5551,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
             recipient_emails=recipient_emails,
             job_id=job_id,
             force_saturday_recap=force_saturday_recap,
+            _job_trigger_source=_job_trigger_source,
         )
 
     # FULL-PAUSE SWITCH (DIGESTS_PAUSED): the paired path scans EVERY member
@@ -5555,6 +5565,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         skip_user_id = members[0]['id']
         if not job_id:
             job_id = db.create_digest_job(skip_user_id, trigger_source='direct')
+            _job_trigger_source = 'direct'
         print(f"[digests-paused] skipping household digest for "
               f"household {household_id} (job {job_id}) — DIGESTS_PAUSED is on")
         try:
@@ -5624,6 +5635,7 @@ def run_digest_for_household(household_id: str, recipient_emails: list = None,
         force_saturday_recap=force_saturday_recap,
         _preloaded_emails=merged_emails,
         _inbox_health_failures=_health_failures,
+        _job_trigger_source=_job_trigger_source,
     )
 
 

@@ -415,6 +415,33 @@ def test_failed_ops_response_does_not_consume_mail_or_save_state(
     assert 'g2' not in before['seen_gmail_ids']
 
 
+def test_structurally_garbled_ops_do_not_consume_mail_or_save_state(db):
+    store, uid = db
+    first_mail = _mail('MEA is October 15.', 'g1')
+    live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[first_mail],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [{
+                'title': 'MEA', 'date': '2026-10-15', 'gmail_id': 'g1',
+            }],
+            'action_items': [],
+        })
+    path = live.state_path(FOUNDER)
+    before = engine.load_state(FOUNDER, path=path)
+
+    failed = live.build_letter(
+        store, uid, FOUNDER, day='2026-09-02',
+        emails=[first_mail, _mail('Field Day is September 18.', 'g2')],
+        request_ops_fn=lambda *_a, **_k: (
+            ['garbage', {'op': 'invent', 'email': 'g2'}],
+            {'model': 'test'}))
+
+    assert 'structurally invalid' in failed.get('error', '')
+    assert engine.load_state(FOUNDER, path=path) == before
+    assert 'g2' not in before['seen_gmail_ids']
+
+
 def test_corrupt_live_memory_fails_closed_instead_of_starting_over(db):
     store, uid = db
     path = live.state_path(FOUNDER)
@@ -692,6 +719,32 @@ def test_calendar_parser_exception_preserves_a_cancellation_notice(
     state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
     assert state['rows']['r1']['canceled'] is True
     assert state['seen_gmail_ids'] == ['cal-canceled']
+
+
+def test_calendar_extractor_intentionally_returning_empty_does_not_fallback(
+        db, monkeypatch):
+    store, uid = db
+    calendar = _mail(
+        '', 'cal-deliberate-empty', subject='Lucie Field Day',
+        sender='calendar-notification@google.com')
+    monkeypatch.setattr('calendar_alert.extract_kid_events',
+                        lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        'calendar_alert.fallback_kid_events',
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError('fallback is only for a parser exception')))
+
+    parsed = live.build_letter(
+        store, uid, FOUNDER, day=DAY, emails=[calendar],
+        full_brief=lambda: {
+            '_one_brain_two_layer': True,
+            'events': [], 'action_items': [],
+        })
+
+    assert not parsed.get('error'), parsed
+    assert parsed['events'] == []
+    state = engine.load_state(FOUNDER, path=live.state_path(FOUNDER))
+    assert 'cal-deliberate-empty' not in state['seen_gmail_ids']
 
 
 def test_calendar_notice_is_consumed_after_deterministic_admission(db):

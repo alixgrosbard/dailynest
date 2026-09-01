@@ -468,10 +468,12 @@ def _dispatch(db, user_id, job_id):
         try:
             if hh_id:
                 from main import run_digest_for_household
-                run_digest_for_household(hh_id, job_id=job_id)
+                run_digest_for_household(
+                    hh_id, job_id=job_id, _job_trigger_source=TRIGGER)
             else:
                 from main import run_digest_for_user
-                run_digest_for_user(user_id, job_id=job_id)
+                run_digest_for_user(
+                    user_id, job_id=job_id, _job_trigger_source=TRIGGER)
         except Exception as e:                    # noqa: BLE001 — fail-soft
             print(f"[digest-recovery] run {job_id} failed: {e}")
         finally:
