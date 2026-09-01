@@ -45466,6 +45466,14 @@ _KNOWN_FLAGS = (
     #   link ships only when the email it points to contains the row's
     #   distinctive words (the 1.0 guarantee, restored as a check).
     ('SOURCE_LINK_CONTENT_GATE', 'killsw', None),
+    #   ROW_HYGIENE_ENABLED -- KILL SWITCH, unset = ON. 2.0 row hygiene at
+    #   one renderer choke point: stale to-dos, fragment titles and
+    #   duplicate twins go to the Hidden page (recoverable); a kid's
+    #   possessive is kept when a pronoun would dangle; a doubled org
+    #   prefix and "8:30 Am" are repaired. Set 0 for the pre-hygiene
+    #   letter. SUNSET: delete with row_hygiene.py when the letter
+    #   ledger's admission rules replace it.
+    ('ROW_HYGIENE_ENABLED', 'killsw', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in

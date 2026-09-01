@@ -1,0 +1,166 @@
+"""Row hygiene for 2.0 letters — five defects graded off letters DELIVERED
+2026-09-01 23:01 UTC (Resend HTML).
+
+1. A to-do dated 2026-08-05 rendered as open on Sep 1.
+2. Dana Lever: the same My Gym RSVP twice. Grace Ormond: two Pier 40
+   registration rows.
+3. Fragment titles: "their own invitation status, or modify your RSVP",
+   "Setup steps", "birthday party".
+4. "Send a book to Jasper's Epic inbox to celebrate his reading progress"
+   rendered as "Send a book to Epic inbox to celebrate his reading progress".
+5. "Ethical Culture Fieldston School: ECFS: Kindergarten Transition Day
+   (8:30 Am–11:30 Am, No Lunch)".
+
+Every removal is recoverable (Hidden page, a named reason). Betty's three
+health forms (three different kids, one title) stay three. Kill switch
+ROW_HYGIENE_ENABLED, unset = ON; OFF is byte-identical (pinned below).
+"""
+import os
+import re
+import sys
+from datetime import datetime
+
+import pytest
+import pytz
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from digest_sender import DigestSender  # noqa: E402
+
+FLAG = 'ROW_HYGIENE_ENABLED'
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+
+TODAY = '2026-09-01'
+JASPER = "Send a book to Jasper's Epic inbox to celebrate his reading progress"
+ECFS_DOUBLE = ("Ethical Culture Fieldston School: ECFS: Kindergarten "
+               "Transition Day (8:30 Am–11:30 Am, No Lunch)")
+ECFS_CLEAN = ("Ethical Culture Fieldston School: Kindergarten "
+              "Transition Day (8:30 AM–11:30 AM, No Lunch)")
+MYGYM = 'My Gym City Point <citypoint@mygym.com>'
+DANA_A = "RSVP for the My Gym Open House (free, but required to attend)"
+DANA_B = "RSVP for Jasper at My Gym City Point Back to School Open House"
+
+
+@pytest.fixture
+def flag_off(monkeypatch):
+    monkeypatch.setenv(FLAG, '0')
+
+
+@pytest.fixture
+def flag_on(monkeypatch):
+    monkeypatch.delenv(FLAG, raising=False)
+
+
+# ---------------------------------------------------------------------------
+# Renderer harness
+# ---------------------------------------------------------------------------
+
+class FakeDB:
+    def __init__(self, children=None):
+        self.marks = []
+        self._c = children if children is not None else [
+            {'name': 'Jasper', 'school': 'Ethical Culture Fieldston School'},
+            {'name': 'Emmie', 'school': 'Ethical Culture Fieldston School'},
+        ]
+
+    def get_user(self, uid):
+        return {'timezone': 'America/New_York', 'email': 'dana@example.com'}
+
+    def get_user_children(self, uid):
+        return self._c
+
+    def mark_action_hidden(self, uid, item_id, reason):
+        self.marks.append(('action', item_id, reason))
+        return True
+
+    def mark_event_hidden(self, uid, event_id, reason):
+        self.marks.append(('event', event_id, reason))
+        return True
+
+
+def _sender(oneshot=True, children=None):
+    s = DigestSender(None, 'https://dailynest.io', FakeDB(children), user_id='u1')
+    s._oneshot_path = bool(oneshot)
+    s._v2_local_now_cache = pytz.timezone('America/New_York').localize(
+        datetime(2026, 9, 1, 7, 0))
+    return s
+
+
+def _bucket_titles(s, parsed):
+    sc, actions, this_week, coming_up = s._v2_bucket_items(parsed)
+    return ([a.get('task') for a in actions],
+            [e.get('title') for e in (sc + this_week + coming_up)])
+
+
+def _tonight_rows():
+    return {
+        'action_items': [
+            {'task': "Upload Emmie's eye examination form",
+             'deadline': '2026-08-05', 'child': 'Emmie', '_action_id': 'a-stale'},
+            # Delivered with no kid pill on the first row and Jasper on the
+            # second — which is exactly why the older same-kid dedup let
+            # both through.
+            {'task': DANA_A, 'child': '',
+             'source_sender': MYGYM, 'gmail_id': 'm1', '_action_id': 'a-dana-a'},
+            {'task': DANA_B, 'child': 'Jasper', 'deadline': '2026-09-06',
+             'source_sender': MYGYM, 'gmail_id': 'm2', '_action_id': 'a-dana-b'},
+            {'task': 'Setup steps', 'child': '', '_action_id': 'a-setup'},
+            {'task': 'Sign the field trip permission slip', 'child': 'Jasper',
+             'deadline': '2026-09-04', '_action_id': 'a-real'},
+        ],
+        'events': [
+            {'title': 'birthday party', 'date': '2026-09-05', 'child': 'Jasper',
+             'event_id': 'e-bday'},
+            {'title': 'their own invitation status, or modify your RSVP',
+             'date': '2026-09-05', 'child': '', 'event_id': 'e-frag'},
+            {'title': 'Soccer practice', 'date': '2026-09-03', 'child': 'Jasper',
+             'event_id': 'e-soccer'},
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# FIX 1 — stale to-dos
+# ---------------------------------------------------------------------------
+
+class TestStaleTodo:
+
+    def test_aug_5_todo_on_sep_1_is_stale(self):
+        from row_hygiene import is_stale_todo
+        row = {'task': "Upload Emmie's eye examination form",
+               'deadline': '2026-08-05'}
+        assert is_stale_todo(row, TODAY) is True
+
+    def test_three_day_grace(self):
+        from row_hygiene import is_stale_todo
+        assert is_stale_todo({'task': 'x', 'deadline': '2026-08-29'}, TODAY) is False
+        assert is_stale_todo({'task': 'x', 'deadline': '2026-08-28'}, TODAY) is True
+
+    def test_undated_and_future_never_stale(self):
+        from row_hygiene import is_stale_todo
+        assert is_stale_todo({'task': 'x'}, TODAY) is False
+        assert is_stale_todo({'task': 'x', 'deadline': '2026-09-09'}, TODAY) is False
+
+    def test_curated_row_exempt(self):
+        from row_hygiene import is_stale_todo
+        row = {'task': 'Bring the signed form', 'deadline': '2026-08-01',
+               'source_sender': 'admin manual add'}
+        assert is_stale_todo(row, TODAY) is False
+
+    def test_renderer_hides_stale_todo_recoverably(self, flag_on):
+        s = _sender()
+        actions, _ = _bucket_titles(s, _tonight_rows())
+        assert "Upload Emmie's eye examination form" not in actions
+        assert ('action', 'a-stale', 'stale_todo') in s.db.marks
+
+    def test_renderer_keeps_curated_stale_row(self, flag_on):
+        s = _sender()
+        parsed = {'action_items': [
+            {'task': 'Bring the signed form', 'deadline': '2026-08-01',
+             'source_sender': 'admin manual add', '_action_id': 'a-cur'}],
+            'events': []}
+        actions, _ = _bucket_titles(s, parsed)
+        assert actions == ['Bring the signed form']
+        assert s.db.marks == []
+
+

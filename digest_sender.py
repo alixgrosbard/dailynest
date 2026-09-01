@@ -2968,6 +2968,29 @@ def _desc_sentence_fidelity_enabled() -> bool:
     return v in ('1', 'true', 'yes', 'on')
 
 
+def _row_hygiene_enabled() -> bool:
+    """ROW_HYGIENE_ENABLED — KILL SWITCH, unset = ON. Read at call time.
+
+    Five row defects graded off letters DELIVERED 2026-09-01 (Resend HTML):
+    a to-do dated Aug 5 still open on Sep 1; the same RSVP twice (Dana) and
+    the same registration twice (Grace); fragment titles ("Setup steps",
+    "birthday party", "their own invitation status, or modify your RSVP");
+    "Send a book to Epic inbox to celebrate his reading progress" after the
+    kid's possessive was stripped; and "Ethical Culture Fieldston School:
+    ECFS: ... (8:30 Am–11:30 Am ...)". The text logic lives in
+    `row_hygiene.py` (pure, no DB); the hide/fold pass is wired at ONE
+    renderer choke point (`_v2_bucket_items`, 2.0 letters only) and every
+    removal is a RECOVERABLE hide (Hidden page, reasons `stale_todo` /
+    `duplicate_fold` / `fragment_title`). The two title repairs (dangling
+    pronoun, doubled org prefix + AM/PM case) apply to every render.
+
+    Set `0` for a byte-identical pre-hygiene letter. SUNSET: delete this
+    flag and `row_hygiene.py` when the letter ledger's admission rules
+    replace it (stale / duplicate / fragment become mint-time decisions)."""
+    return (os.environ.get('ROW_HYGIENE_ENABLED', '') or '') \
+        .strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 def _row_title_echo_suppress_enabled() -> bool:
     """ROW_TITLE_ECHO_SUPPRESS — DEFAULT OFF. Mistakes-ledger M2: Becky's
     Stevie-party row rendered its own title a second time as the muted 12px
@@ -17293,6 +17316,114 @@ class DigestSender:
             print(f"[v2] day-camp flood deferral failed (non-fatal): {e}")
             return (list(events or []), [])
 
+    def _v2_row_hygiene_hide(self, kind: str, row: dict, reason: str,
+                             survivor: dict = None) -> None:
+        """Route one row the hygiene pass removed to the RECOVERABLE Hidden
+        mechanism (never a silent drop): marked hidden in the DB with the
+        reason when this is a live send and the row has an id, else folded
+        into self._qc_hidden (the same fallback _v2_render_sanity_filter
+        uses). Shadows / previews / strict policy-lab renders never write.
+        Greppable: [row-hygiene]."""
+        if kind == 'action':
+            rid = str(row.get('_action_id') or row.get('item_id') or '').strip()
+            marker = 'mark_action_hidden'
+        else:
+            rid = str(row.get('event_id') or row.get('_event_id')
+                      or row.get('id') or '').strip()
+            marker = 'mark_event_hidden'
+        marked = False
+        writable = (self.db and self.user_id and rid
+                    and not getattr(self, '_oneshot_read_only', False)
+                    and not getattr(self, '_strict_shadow_render', False))
+        if writable and hasattr(self.db, marker):
+            try:
+                marked = bool(getattr(self.db, marker)(
+                    self.user_id, rid, reason))
+            except Exception as e:
+                print(f"[row-hygiene] {marker} failed for {rid}: {e}")
+        title = str(row.get('task') or row.get('title') or '')[:100]
+        extra = ''
+        if survivor is not None:
+            extra = (f" survivor="
+                     f"{str(survivor.get('task') or survivor.get('title') or '')[:100]!r}")
+        print(f"[row-hygiene] hid {kind} ({reason}) id={rid or 'none'} "
+              f"marked_in_db={marked} title={title!r}{extra}")
+        if not marked:
+            qc = getattr(self, '_qc_hidden', None)
+            if qc is None:
+                qc = []
+                self._qc_hidden = qc
+            already = any(
+                (rid and str(x.get('_action_id') or x.get('item_id')
+                             or x.get('event_id') or x.get('_event_id')
+                             or x.get('id') or '') == rid)
+                or (not rid and (x.get('task') or x.get('title') or '')
+                    == (row.get('task') or row.get('title') or ''))
+                for x in qc if isinstance(x, dict))
+            if not already:
+                copy = dict(row)
+                copy['hidden_reason'] = reason
+                qc.append(copy)
+
+    def _v2_apply_row_hygiene(self, parsed_data) -> None:
+        """ROW_HYGIENE_ENABLED (kill switch, unset = ON) — the ONE choke
+        point for the 2.0 row-hygiene pass (see `_row_hygiene_enabled` and
+        `row_hygiene.py`). Runs once per parsed_data dict (stamped
+        `_row_hygiene_done`), 2.0 renders only, before any bucket reads the
+        lists, so the subject, preheader, plain text and HTML all see the
+        same survivors. Stale to-dos, fragment titles and duplicate twins
+        leave the lists through `_v2_row_hygiene_hide` (recoverable);
+        doubled org prefixes / AM-PM case are repaired in place. Logs
+        `[row-hygiene] hidden=N folded=N fixed=N` per render. Fail-open:
+        any error leaves parsed_data exactly as it was."""
+        if not isinstance(parsed_data, dict):
+            return
+        if parsed_data.get('_row_hygiene_done'):
+            return
+        if not self._is_oneshot_render():
+            return
+        if not _row_hygiene_enabled():
+            return
+        try:
+            import row_hygiene as _rh
+        except Exception as e:
+            print(f"[row-hygiene] import failed (non-fatal): {e}")
+            return
+        try:
+            parsed_data['_row_hygiene_done'] = True
+            today_iso = self._v2_now_local().strftime('%Y-%m-%d')
+            try:
+                kids = list(self._roster_prefix_cache() or [])
+            except Exception:
+                kids = []
+            try:
+                schools = list(self._v2_registered_org_names() or [])
+            except Exception:
+                schools = []
+
+            def _org_of(row):
+                try:
+                    return self._v2_extract_org_name(
+                        row.get('source_sender') or '') or ''
+                except Exception:
+                    return ''
+
+            res = _rh.apply(
+                parsed_data.get('action_items') or [],
+                parsed_data.get('events') or [],
+                today_iso, kids, schools, schools, _org_of)
+            if res.hidden or res.folded or res.fixed:
+                parsed_data['action_items'] = res.actions
+                parsed_data['events'] = res.events
+            for kind, row, reason in res.hidden:
+                self._v2_row_hygiene_hide(kind, row, reason)
+            for kind, twin, survivor in res.folded:
+                self._v2_row_hygiene_hide(
+                    kind, twin, _rh.REASON_DUPLICATE, survivor)
+            print(res.log_line())
+        except Exception as e:
+            print(f"[row-hygiene] skipped (non-fatal): {e}")
+
     def _v2_bucket_items(self, parsed_data: Dict):
         """Bucket parsed_data into four lists for the combined format:
           schedule_changes — today + future, rendered as a red-flag block
@@ -17310,6 +17441,10 @@ class DigestSender:
         # server "today" was already tomorrow in user terms).
         today = self._v2_now_local()
         today_str = today.strftime('%Y-%m-%d')
+        # ROW HYGIENE (2.0 only, kill switch ROW_HYGIENE_ENABLED): the one
+        # choke point. Stale to-dos, fragments and duplicate twins leave
+        # the lists here, recoverably, before any bucket reads them.
+        self._v2_apply_row_hygiene(parsed_data)
         # First-digest 30-day lookback. Reset here so a standalone bucket
         # call (admin preview, tests) cannot leak yesterday's rows into
         # a later render. Actions are filled later in _generate_html_v2.
