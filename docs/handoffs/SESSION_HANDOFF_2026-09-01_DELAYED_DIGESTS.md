@@ -102,8 +102,8 @@ these customers.
 
 ## Part 2 — What is LIVE
 
-Deployed 2026-09-01, commits `8c8d13b`, `87362ab`, `e02807f`, merged
-`4f34e04`.
+Deployed 2026-09-01. Commits `8c8d13b`, `87362ab`, `e02807f` (merge
+`4f34e04`), then `d292761`, `8545094` (merge `0fb7d14`).
 
 | Change | Setting | Effect |
 |---|---|---|
@@ -127,11 +127,18 @@ floor is the old behaviour.
 
 ---
 
-## Part 3 — What is BUILT but NOT shipped
+## Part 3 — Shipped later the same day
 
-**The link reader stops fetching retail ad pages.** On the branch, tested
-(22 tests), deliberately **not** deployed so tonight's pre-builder run has
-one variable.
+**The link reader stops fetching retail ad pages** (`d292761`, PR #291,
+22 tests). While writing a letter we were opening the websites linked
+inside marketing mail — Ulta, Sephora, Dick's, Shutterfly — because one
+word in the body looked camp-ish. Minutes per letter spent on a store
+ad, and long letters are what get killed. Now a link is followed only
+when the mail genuinely reads like a camp or program, and never from a
+bulk-mail sender. Kill switch `CAMP_LINK_SKIP_MARKETING`, unset = ON.
+
+Held back from the first deploy on purpose so the pre-builder's first
+night had one variable; shipped once that night was read.
 
 The camp gate falls through to a text search over subject+body, so any
 marketing blast containing the word "camp" (DICK'S sells camping gear)
@@ -173,7 +180,32 @@ Recorded because they are the same class as the bugs being fixed.
 3. **Fixed the wrong half first.** Raising retries 2 → 4 helps a letter
    that is *dying*; for one that is merely *slow* it just buys more
    40-minute loops. The threshold was the real lever.
-4. **Two wrong readings, corrected by measurement:** claimed Meg's account
+4. **The cohort widening mailed a customer's letter five hours early.**
+   `FREEZE_COHORT_HOURS` went on fleet-wide at ~15:50 UTC. At 16:04 the
+   pre-builder dispatched skreismann@gmail.com's build; at 16:12 it
+   mailed the letter, for a slot around 21:00 UTC.
+
+   ```
+   [freeze] build dispatched for skreismann@gmail.com — parks for review, sends at their slot
+   [send-hold] reviewer skip — manual-review park cut, sending now
+   Email sent to skreismann@gmail.com via Resend
+   ```
+
+   Rolled back to empty at 16:26 (one customer affected, one early
+   letter, nothing lost). Cause: **three** gates decide a freeze
+   letter's fate — `eligible()` (build early?), `_candidates()` (who is
+   considered?) and `maybe_mark_sender()` (does the built letter
+   *park*?). The widening moved the first two. The third still read the
+   first-letters window alone, so an established family passed the gates
+   that start a build and failed the one that holds it: the worst of
+   both, an early build **and** an early send.
+
+   Fixed in `8545094` with eight new tests, including one that walks
+   every enrolled wave and asserts that anyone we will build early we
+   will also park. The old suite covered the two dispatch gates and
+   never the park path, which is exactly the seam the bug lived in.
+   Re-enabled after the fix deployed.
+5. **Two wrong readings, corrected by measurement:** claimed Meg's account
    was inherently slow (it wasn't — mis-read which log line ended the
    scan), then over-corrected to "it's all queueing" (also wrong — her
    scan really was ~8 min baseline).
@@ -188,7 +220,7 @@ Recorded because they are the same class as the bugs being fixed.
 | 2 | **7 families with dead Gmail tokens** getting nothing, nobody told. `REAUTH_RESCUE_ENABLED` is off | **P0** |
 | 3 | **Capacity.** One process writes every letter (flock in `_start_scheduler`). More gunicorn workers do NOT help | P1 |
 | 4 | **Postgres.** Rehearsal paused since Aug 3, died on `claude_calls` (~155k rows), diagnostics added, never re-run. Blocks the worker split — Render disks are 1:1 with a service, so a second service cannot open the SQLite file | P1 |
-| 5 | Ship the link-reader fix after one clean pre-builder day | P2 |
+| 5 | ~~Ship the link-reader fix~~ — **done**, `d292761` / PR #291 | — |
 | 6 | No visibility into *lateness* below the 30-min alarm. Today's median was +25 min and nothing reported it | P2 |
 | 7 | `test_event_vs_task.py` 3000-char budget test fails on certain dates (fails on untouched `origin/main` too) | P3 |
 
@@ -204,6 +236,33 @@ Recorded because they are the same class as the bugs being fixed.
    a reason per skipped family.
 4. Grade the **Resend HTML**, never the plain-text twin
    (`.cursor/rules/grade-shipped-letters.mdc`).
+
+## Part 7 — Notion boards written for this work
+
+Per `CLAUDE.md`, three boards. All written 2026-09-01:
+
+**Production Log** (`1d889967-162c-40b5-9aec-e5140265dda3`)
+- Every briefing is now written hours before it sends, so a server hiccup can't eat it
+- The watchdog stops killing letters that are just slow — its patience is now adjustable and set to 75 minutes
+- We stopped reading store ad pages while writing a kid's briefing
+- One family got their evening letter five hours early — fixed the same hour
+
+**Cursor Tasks** (`3bd4f2f9-9ec5-805c-8f8f-000b583153ee`)
+- Build every briefing hours early so a server hiccup can't eat it — Done / On the site
+- One family's evening letter sent five hours early — closed — Done / On the site
+- Stop reading store ad pages while writing a briefing — Done / On the site
+- The site keeps killing itself several times an hour — Waiting on you / Not started
+
+**🗺️ Roadmap** (`b9c83210-b7a4-4ecb-972e-e8d127fd81ec`)
+- Find out why the site keeps dying several times an hour — P0, This Week
+- Seven families' Gmail is disconnected — they are getting nothing — P0, This Week
+- Move the database to Postgres so briefings can run on their own machine — P1, Backlog
+
+The Cursor Tasks and Roadmap rows were written **late** — at the end of
+the session rather than as the work happened, which is what the standing
+rule asks for. Noted so the next session does not repeat it.
+
+---
 
 ## House rules that bit during this work
 
