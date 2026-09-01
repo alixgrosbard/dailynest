@@ -13,7 +13,8 @@ what was left:
      "never sent".
 
 The question is now "already today, in this family's timezone" —
-digest_recovery.has_letter_today, not a second clock. A job the
+digest_recovery.history_has_letter_today, not a second clock. A
+success job without a history row is not a mailed letter. A job the
 watchdog already auto-resolved must not still mail. repeat=1 is the
 deliberate second copy.
 """
@@ -175,12 +176,14 @@ def test_same_local_day_is_skipped_even_after_six_hours(monkeypatch):
     assert main._already_sent_recently(db, 'u1', 'j-felicia') is True
 
 
-def test_guard_calls_has_letter_today_by_name():
-    """Measurement-parity: do not write a second 'already today' clock."""
+def test_guard_calls_history_has_letter_today_by_name():
+    """Measurement-parity: same local-day clock, history row only.
+    has_letter_today's job fallback would skip a hold rerun."""
     import inspect
     src = inspect.getsource(main._already_sent_recently)
-    assert 'has_letter_today' in src
+    assert 'history_has_letter_today' in src
     assert 'digest_recovery' in src
+    assert src.count('has_letter_today') == src.count('history_has_letter_today')
 
 
 def test_yesterdays_letter_does_not_block_todays(monkeypatch):
@@ -201,6 +204,42 @@ def test_auto_resolved_job_does_not_still_send(monkeypatch):
     _freeze(monkeypatch)
     db = FakeDB(trigger='admin', last=_iso(20), status='success')
     assert main._already_sent_recently(db, 'u1', '77862247') is True
+    assert db.completed == []
+
+
+def test_hold_success_without_history_does_not_block_the_rerun(monkeypatch):
+    """A safety-gate hold finalizes the job as success and writes no
+    digest_history. The 2h auto-rerun goes through run_digest_for_user
+    as direct. A success job is not a mailed letter.
+    """
+    monkeypatch.delenv('DUPLICATE_SEND_GUARD', raising=False)
+    _freeze(monkeypatch)
+    db = FakeDB(trigger='direct', last=None, status='running', job_since=True)
+    assert main._already_sent_recently(db, 'u1', 'j-hold-rerun') is False
+    assert db.completed == []
+
+
+def test_failed_job_without_history_still_sends(monkeypatch):
+    """Watchdog marked this job failed while the thread was still
+    writing. No letter went out. Skipping would leave the family
+    silent, especially with the retry ladder off.
+    """
+    monkeypatch.delenv('DUPLICATE_SEND_GUARD', raising=False)
+    _freeze(monkeypatch)
+    db = FakeDB(trigger='scheduled', last=None, status='failed')
+    assert main._already_sent_recently(db, 'u1', 'j-orphan') is False
+    assert db.completed == []
+
+
+def test_failed_job_with_history_does_not_send_again(monkeypatch):
+    """The letter already reached her; the watchdog then expired the
+    still-running row as failed. Do not mail a second copy, and do
+    not overwrite that status.
+    """
+    monkeypatch.delenv('DUPLICATE_SEND_GUARD', raising=False)
+    _freeze(monkeypatch)
+    db = FakeDB(trigger='scheduled', last=_iso(10), status='failed')
+    assert main._already_sent_recently(db, 'u1', 'j-late-fail') is True
     assert db.completed == []
 
 

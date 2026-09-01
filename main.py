@@ -851,8 +851,8 @@ _DUP_GUARD_TRIGGERS = (
 
 def duplicate_send_guard_enabled():
     """DUPLICATE_SEND_GUARD (unset = ON). Right before a send, ask
-    digest_recovery.has_letter_today: if this family already got today's
-    briefing in their own timezone, skip this one.
+    digest_recovery.history_has_letter_today: if this family already
+    got today's briefing in their own timezone, skip this one.
 
     Aug 31 2026: eleven families got the same letter more than once.
     Admin/manual used to skip the guard entirely (a loop hitting
@@ -860,6 +860,11 @@ def duplicate_send_guard_enabled():
     let a late catch-up mail Felicia a second copy of the morning
     letter. The watchdog can auto-resolve a job while its thread is
     still writing — that thread must not still send.
+
+    Send-path proof is digest_history only (Resend was called). A
+    success job without that row is a hold, a quiet-start, or a
+    parked freeze — the 2h hold rerun and a failed orphan with an
+    empty inbox must still mail. Recovery still uses has_letter_today.
 
     Trade: one late letter over a duplicate, and over silence. A
     genuine second copy the same day requires repeat=1. Set 0 to
@@ -876,15 +881,14 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
     received today — the caller must then skip the send and mark the
     job 'skipped_duplicate' (unless the watchdog already closed it).
 
-    Same question as digest_recovery.has_letter_today (measurement
-    parity — do not write a second clock). A job that is no longer
-    'running' (watchdog auto-resolved it from digest_history) must
-    not send, and must not overwrite that status.
+    Proof is digest_recovery.history_has_letter_today (same local-day
+    clock as recovery, history row only). A success/failed job with
+    no history is not a mailed letter. A job the watchdog already
+    closed must not have its status overwritten.
 
     Fail-open on a missing user, a missing job, or an unexpected
     error: a missed skip is a duplicate, a wrong skip is a missing
-    letter. has_letter_today's own fail-closed is the recovery
-    contract — if it says they have today's letter, we believe it.
+    letter.
     """
     if not duplicate_send_guard_enabled():
         return False
@@ -904,17 +908,12 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
         status = status_raw.strip().lower() if isinstance(status_raw, str) else 'running'
         if not status:
             status = 'running'
-        if job and status not in ('running',):
-            print(f"[dup-send-guard] SKIP {trigger} send for "
-                  f"{user_email or user_id} — job {job_id} already "
-                  f"{status}")
-            return True
         user = db.get_user(user_id) if user_id else None
         if not user:
             return False
         import digest_recovery
         now = datetime.now(timezone.utc)
-        if not digest_recovery.has_letter_today(db, user, now):
+        if not digest_recovery.history_has_letter_today(db, user, now):
             return False
         last = None
         try:
@@ -925,6 +924,10 @@ def _already_sent_recently(db, user_id, job_id, user_email='',
         print(f"[dup-send-guard] SKIP {trigger} send for "
               f"{user_email or user_id} — already has today's letter"
               f"{f' (sent {last})' if last else ''} (job {job_id})")
+        if job and status not in ('running',):
+            print(f"[dup-send-guard] job {job_id} already {status}; "
+                  f"not overwriting")
+            return True
         try:
             db.complete_digest_job(
                 job_id, status='skipped_duplicate',
