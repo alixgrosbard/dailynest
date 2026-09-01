@@ -67,6 +67,23 @@ class TestSignalSource:
 
 class TestTheSkip:
     def test_marketing_sender_with_text_only_signal_is_refused(self):
+        """Still refused. Since CAMP_LINK_TRUSTED_ONLY shipped later the
+        same day, the refusal usually comes from the stronger gate (no
+        school/camp signal in sender or subject) before this narrower
+        marketing test is reached -- so assert the OUTCOME, not which
+        layer produced it."""
+        appended, outcomes = link_fetcher.fetch_linked_camp_content(
+            CAMPY_HTML, sender='"DICK\'S | Clearance" <DSG@e.dcsg.com>',
+            subject='Score EPIC end-of-summer savings!', http_get=_no_http)
+        assert appended == ''
+        assert [o['reason'] for o in outcomes] in (
+            ['marketing_sender'], ['untrusted_signal'])
+
+    def test_the_narrow_marketing_layer_still_works_on_its_own(self,
+                                                              monkeypatch):
+        """With the broader gate off, the 2026-08-30 fix still stands by
+        itself -- it is the fallback if the broader one is rolled back."""
+        monkeypatch.setenv('CAMP_LINK_TRUSTED_ONLY', '0')
         appended, outcomes = link_fetcher.fetch_linked_camp_content(
             CAMPY_HTML, sender='"DICK\'S | Clearance" <DSG@e.dcsg.com>',
             subject='Score EPIC end-of-summer savings!', http_get=_no_http)
@@ -75,6 +92,8 @@ class TestTheSkip:
                              'chars': 0}]
 
     def test_kill_switch_restores_the_old_behaviour(self, monkeypatch):
+        # Both layers off = the original fetch-everything behaviour.
+        monkeypatch.setenv('CAMP_LINK_TRUSTED_ONLY', '0')
         monkeypatch.setenv('CAMP_LINK_SKIP_MARKETING', '0')
         calls = []
 
@@ -152,6 +171,11 @@ class TestRealCampsStillFetch:
 class TestFailsOpen:
     def test_a_broken_marketing_check_fetches_rather_than_drops(
             self, monkeypatch):
+        # Scoped to this layer: with the broader trusted-signal gate on,
+        # a DICK'S blast is refused before _bulk_mail_sender is consulted
+        # at all, so turn that one off to exercise this fail-open path.
+        monkeypatch.setenv('CAMP_LINK_TRUSTED_ONLY', '0')
+
         def _boom(_s):
             raise RuntimeError('down')
 

@@ -44,6 +44,9 @@ from database import (
     _pending_events_date_sql,
     _pending_events_title_sql,
     _kid_scope_set,
+    # 2026-09-01: the watchdog's patience is a knob, not a constant, and
+    # both backends must read the SAME one (measurement-parity rule).
+    stale_job_minutes,
     # DEDUP_SCOPE_ASYMMETRY_GUARD (2026-08-09): one predicate for both
     # backends, so SQLite and Postgres cannot drift on an invariant whose
     # entire failure mode is invisibility.
@@ -3056,7 +3059,12 @@ class PostgresDatabase:
 
     def get_digest_job(self, job_id: str) -> Optional[Dict]:
         """Get a digest job by ID."""
-        self.expire_stale_digest_jobs()
+        # 2026-09-01: pass the knob explicitly. STALE_DIGEST_JOB_MINUTES
+        # is the module DEFAULT (40); the live value is stale_job_minutes()
+        # (75 in prod). A bare call here silently ran the sweep at 40 and
+        # killed Becky's working 45-minute letter from an incidental job
+        # lookup, while the watchdog itself was correctly using 75.
+        self.expire_stale_digest_jobs(max_age_minutes=stale_job_minutes())
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute("SELECT * FROM digest_jobs WHERE id = %s", (job_id,))
@@ -3297,7 +3305,12 @@ class PostgresDatabase:
 
     def get_latest_digest_job(self, user_id: str) -> Optional[Dict]:
         """Get the most recent digest job for a user."""
-        self.expire_stale_digest_jobs()
+        # 2026-09-01: pass the knob explicitly. STALE_DIGEST_JOB_MINUTES
+        # is the module DEFAULT (40); the live value is stale_job_minutes()
+        # (75 in prod). A bare call here silently ran the sweep at 40 and
+        # killed Becky's working 45-minute letter from an incidental job
+        # lookup, while the watchdog itself was correctly using 75.
+        self.expire_stale_digest_jobs(max_age_minutes=stale_job_minutes())
         with self._connection() as conn:
             cursor = self._dict_cursor(conn)
             cursor.execute(
