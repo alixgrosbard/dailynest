@@ -418,127 +418,7 @@ def test_endpoint_helper_says_so_when_there_are_no_credentials():
     assert 'no Gmail credentials' in out['error']
 
 
-# ------------------------------------------------- the render-time guard
-#
-# The repair drawer cleans what is stored. This keeps TOMORROW'S letter
-# honest while that cleanup is pending, using only rows already in hand:
-# writer rule 9 makes source_subject the email's verbatim subject line,
-# so rows genuinely from one newsletter share it and wrongly-collapsed
-# rows do not.
-
-def _parsed(*rows):
-    return {'events': [r for r in rows if r.get('_k') != 'a'],
-            'action_items': [r for r in rows if r.get('_k') == 'a']}
-
-
-def _r(gid, subject, title='row', kind='e'):
-    return {'_k': kind, 'title': title, 'gmail_id': gid,
-            'source_subject': subject}
-
-
-def test_lcfreeman_conflict_is_resolved_in_the_letter_itself():
-    """Her three rows, one id, three different subjects. The enrichment
-    email is in today's window, so the class row keeps the link and the
-    other two fall back to a search for their own subject."""
-    p = _parsed(
-        _r(WILDWOOD, 'Library day is Thursday - please return books',
-           'Return library books', kind='a'),
-        _r(WILDWOOD, REAL_SUBJECTS[WILDWOOD], 'Junior Mystery Adventures'),
-        _r(WILDWOOD, REAL_SUBJECTS[PARTY], "Maddie's party"),
-    )
-    emails = [{'gmail_id': WILDWOOD, 'subject': REAL_SUBJECTS[WILDWOOD]}]
-    slr.resolve_render_conflicts(p, emails)
-
-    rows = p['events'] + p['action_items']
-    by_title = {r['title']: r for r in rows}
-    assert by_title['Junior Mystery Adventures']['gmail_id'] == WILDWOOD
-    assert by_title['Return library books']['gmail_id'] == ''
-    assert by_title["Maddie's party"]['gmail_id'] == ''
-    # Every row keeps its subject, so every row keeps a button.
-    assert all(r['source_subject'] for r in rows)
-
-
-def test_a_newsletter_fanning_into_several_rows_keeps_every_link():
-    """The common case. The guard must not cost it anything."""
-    subj = 'Girl Scouts council news for September'
-    p = _parsed(_r('msg_gs', subj, 'craft event'),
-                _r('msg_gs', subj, 'rewards due Oct 26'),
-                _r('msg_gs', subj, 'Media Squad cohort'),
-                _r('msg_gs', subj, 'retail shop open', kind='a'))
-    slr.resolve_render_conflicts(p, [{'gmail_id': 'msg_gs',
-                                      'subject': subj}])
-    rows = p['events'] + p['action_items']
-    assert all(r['gmail_id'] == 'msg_gs' for r in rows)
-
-
-def test_a_trimmed_subject_in_the_same_group_is_not_a_conflict():
-    """Same email, slightly different renderings, still one source."""
-    p = _parsed(_r('msg_gs', 'Girl Scouts council news for September'),
-                _r('msg_gs', 'Girl Scouts council news'))
-    slr.resolve_render_conflicts(p, [])
-    # Two distinct strings, so the group IS examined; neither can be
-    # proven without the window, so both drop to their own search
-    # rather than one silently winning.
-    assert [r['gmail_id'] for r in p['events']] == ['', '']
-    assert all(r['source_subject'] for r in p['events'])
-
-
-def test_when_the_email_is_not_in_todays_window_nobody_is_guessed():
-    p = _parsed(_r(WILDWOOD, 'Subject A'), _r(WILDWOOD, 'Subject B'))
-    slr.resolve_render_conflicts(p, [])
-    assert [r['gmail_id'] for r in p['events']] == ['', '']
-
-
-def test_a_row_with_no_subject_keeps_its_link_rather_than_losing_the_button():
-    """The window proves this id is the enrichment mail, so the party
-    row is contradicted and drops even though it is the only claim in
-    its group. The subject-less row has nothing to search on, so it
-    keeps the link — a maybe-wrong button beats no button."""
-    p = _parsed(_r(WILDWOOD, REAL_SUBJECTS[PARTY], 'party'),
-                _r(WILDWOOD, '', 'no subject on this one'))
-    slr.resolve_render_conflicts(
-        p, [{'gmail_id': WILDWOOD, 'subject': REAL_SUBJECTS[WILDWOOD]}])
-    by_title = {r['title']: r for r in p['events']}
-    assert by_title['party']['gmail_id'] == ''
-    assert by_title['no subject on this one']['gmail_id'] == WILDWOOD
-
-
-def test_one_row_alone_on_an_id_it_contradicts_still_drops():
-    """No second claim to compare against — the window is the proof."""
-    p = _parsed(_r(WILDWOOD, REAL_SUBJECTS[PARTY], 'party'))
-    slr.resolve_render_conflicts(
-        p, [{'gmail_id': WILDWOOD, 'subject': REAL_SUBJECTS[WILDWOOD]}])
-    assert p['events'][0]['gmail_id'] == ''
-    assert p['events'][0]['source_subject'] == REAL_SUBJECTS[PARTY]
-
-
-def test_one_row_alone_on_an_id_it_agrees_with_is_untouched():
-    p = _parsed(_r(WILDWOOD, REAL_SUBJECTS[WILDWOOD], 'class'))
-    slr.resolve_render_conflicts(
-        p, [{'gmail_id': WILDWOOD, 'subject': REAL_SUBJECTS[WILDWOOD]}])
-    assert p['events'][0]['gmail_id'] == WILDWOOD
-
-
-def test_rows_with_no_link_at_all_are_untouched():
-    p = _parsed(_r('', 'Subject A'), _r('', 'Subject B'))
-    slr.resolve_render_conflicts(p, [])
-    assert [r['gmail_id'] for r in p['events']] == ['', '']
-
-
-def test_the_guard_is_wired_into_both_send_paths_and_fails_open():
-    """A guard nobody calls is the bug this whole thread is about."""
-    import pathlib
-    src = pathlib.Path('oneshot_digest.py').read_text()
-    # Both the fleet path and the one-brain path.
-    assert src.count('_resolve_source_link_conflicts(parsed, emails)') == 2
-    wrapper = src.split('def _resolve_source_link_conflicts', 1)[1][:900]
-    # It may only ever remove a link it cannot justify, so an exception
-    # must leave today's behaviour rather than cost a family a letter.
-    assert 'fail-open' in wrapper
-    assert 'return parsed' in wrapper
-
-
-# ------------------------------------------------- the content check (shadow)
+# ------------------------------------------------------ the content gate
 #
 # 1.0 stamped gmail_id off the loop variable, so a link was a fact. 2.0
 # asks the model which EMAIL a row came from, so it became an opinion —
@@ -615,32 +495,137 @@ def test_generic_school_words_alone_are_not_evidence():
     assert verdict == 'insufficient'
 
 
-def test_the_audit_changes_nothing():
-    """Report-only is the whole point: the last two fixes on this bug
-    acted on an assumption that turned out to be false."""
-    rows = [{'title': "Maddie's Squishy Dumpling Birthday Party",
-             'gmail_id': WILDWOOD}]
-    parsed = {'events': rows, 'action_items': []}
-    before = [dict(r) for r in rows]
-    out = slr.audit_link_support(parsed, [ENRICHMENT])
-    assert out['unsupported'] == 1
-    assert rows == before          # not one field touched
+def test_the_gate_drops_the_party_link_and_keeps_the_subject():
+    """Her complaint, end to end: the row loses the wrong link and the
+    button degrades to a search on its own subject."""
+    row = {'title': "Maddie's Squishy Dumpling Birthday Party",
+           'gmail_id': WILDWOOD, 'source_subject': REAL_SUBJECTS[PARTY]}
+    parsed = {'events': [row], 'action_items': []}
+    out = slr.enforce_link_support(parsed, [ENRICHMENT], act=True)
+    assert out['dropped'] == 1
+    assert row['gmail_id'] == ''
+    assert row['source_subject'] == REAL_SUBJECTS[PARTY]
+
+
+def test_the_gate_leaves_a_supported_link_alone():
+    row = {'title': 'Wildwood ASE: Junior Mystery Adventures first class',
+           'gmail_id': WILDWOOD}
+    slr.enforce_link_support({'events': [row], 'action_items': []},
+                             [ENRICHMENT], act=True)
+    assert row['gmail_id'] == WILDWOOD
+
+
+def test_shadow_mode_changes_nothing():
+    """SOURCE_LINK_CONTENT_GATE=0 turns the gate back into a log line."""
+    row = {'title': "Maddie's Squishy Dumpling Birthday Party",
+           'gmail_id': WILDWOOD}
+    out = slr.enforce_link_support({'events': [row], 'action_items': []},
+                                   [ENRICHMENT], act=False)
+    assert out['unsupported'] == 1 and out['dropped'] == 0
+    assert row['gmail_id'] == WILDWOOD
+
+
+def test_kill_switch(monkeypatch):
+    monkeypatch.delenv('SOURCE_LINK_CONTENT_GATE', raising=False)
+    assert slr.content_gate_enabled() is True
+    monkeypatch.setenv('SOURCE_LINK_CONTENT_GATE', '0')
+    assert slr.content_gate_enabled() is False
 
 
 def test_a_row_whose_email_is_not_in_the_window_is_never_judged():
-    """The honest limit: no text to check against, so no opinion."""
-    parsed = {'events': [{'title': 'Something specific and distinctive',
-                          'gmail_id': 'msg_from_last_month'}],
-              'action_items': []}
-    out = slr.audit_link_support(parsed, [ENRICHMENT])
+    """The honest limit at send time: no text to check against, so no
+    opinion. The store cleanup below is what reaches those."""
+    row = {'title': 'Something specific and distinctive',
+           'gmail_id': 'msg_from_last_month'}
+    out = slr.enforce_link_support({'events': [row], 'action_items': []},
+                                   [ENRICHMENT], act=True)
     assert out['email_not_in_window'] == 1
-    assert out['unsupported'] == 0
+    assert row['gmail_id'] == 'msg_from_last_month'
 
 
-def test_the_shadow_is_wired_in_and_cannot_break_a_letter():
+def test_the_gate_is_wired_into_both_send_paths_and_fails_open():
     import pathlib
     src = pathlib.Path('oneshot_digest.py').read_text()
-    assert '_audit_source_link_support(parsed, emails)' in src
-    wrapper = src.split('def _audit_source_link_support', 1)[1][:1400]
-    assert 'REPORT ONLY' in wrapper
-    assert 'shadow skipped' in wrapper
+    assert src.count('_gate_source_links(parsed, emails)') == 2
+    wrapper = src.split('def _gate_source_links', 1)[1][:1200]
+    assert 'fail-open' in wrapper and 'return parsed' in wrapper
+    # The subject-conflict guard is gone: it could not catch the case.
+    assert '_resolve_source_link_conflicts' not in src
+    assert 'resolve_render_conflicts' not in pathlib.Path(
+        'source_link_repair.py').read_text()
+
+
+# ---------------------------------------------------------- the quote arm
+#
+# The strongest proof: a phrase copied verbatim from the source email is
+# in that email and nowhere else. A phrase the model invented is in no
+# email and proves nothing -- the failure mode we want.
+
+def test_a_verbatim_quote_finds_exactly_the_invitation():
+    party = {'gmail_id': PARTY, 'subject': REAL_SUBJECTS[PARTY],
+             'body': ("You're invited! Maddie is turning 7 and we're "
+                      "having a Squishy Dumpling party at Dumpling Time, "
+                      "Friday September 11, 4-6 PM. No gifts please.")}
+    hits = slr.find_by_quote('Squishy Dumpling party at Dumpling Time',
+                             [ENRICHMENT, NEWSLETTER, party])
+    assert [h['gmail_id'] for h in hits] == [PARTY]
+
+
+def test_a_made_up_quote_matches_nothing():
+    assert slr.find_by_quote('this phrase was never written anywhere',
+                             [ENRICHMENT, NEWSLETTER]) == []
+
+
+def test_a_two_word_quote_is_too_short_to_prove_anything():
+    assert slr.find_by_quote('Junior Mystery', [ENRICHMENT]) == []
+
+
+def test_the_writer_is_asked_for_the_quote_in_both_prompts():
+    import pathlib
+    for path in ('oneshot_digest.py', 'oneshot_prompt_variants.py'):
+        src = pathlib.Path(path).read_text()
+        assert src.count('"source_quote"') >= 2, path      # events + actions
+        assert 'copied EXACTLY' in src, path
+
+
+def test_the_quote_is_tried_before_the_email_number():
+    import pathlib
+    src = pathlib.Path('oneshot_digest.py').read_text()
+    proven = src.split('    def _proven(item):', 1)[1][:1200]
+    assert proven.index('find_by_quote') < proven.index('_source_email_for')
+
+
+# ------------------------------------------------- the store cleanup (once)
+
+def test_content_repair_unlinks_the_party_row_in_the_store():
+    """Rows minted before the gate: fetch the linked email's text and ask
+    the same question."""
+    def body_for(gid):
+        if gid == WILDWOOD:
+            return (ENRICHMENT['subject'], ENRICHMENT['body'])
+        return None
+
+    rows = [_row('event', 'r-party', "Maddie's Squishy Dumpling Birthday "
+                 "Party", WILDWOOD, REAL_SUBJECTS[WILDWOOD]),
+            _row('event', 'r-class', 'Wildwood ASE: Junior Mystery '
+                 'Adventures first class', WILDWOOD,
+                 REAL_SUBJECTS[WILDWOOD])]
+    actions, stats = slr.plan_content_repairs(rows, body_for)
+    assert stats['unsupported'] == 1 and stats['supported'] == 1
+    assert [a['row_id'] for a in actions] == ['r-party']
+    assert actions[0]['verdict'] == slr.VERDICT_UNLINK
+    assert actions[0]['to_id'] == ''
+    # Writable by the same apply path as the subject repair.
+    assert actions[0]['verdict'] in slr.ACTING_VERDICTS
+
+
+def test_content_repair_never_touches_an_unreadable_or_uncertain_row():
+    rows = [_row('event', 'r1', 'Return library books on library day',
+                 WILDWOOD, ''),
+            _row('event', 'r2', 'Distinctive enough to judge alright',
+                 'msg_gone', '')]
+    actions, stats = slr.plan_content_repairs(
+        rows, lambda g: (ENRICHMENT['subject'], ENRICHMENT['body'])
+        if g == WILDWOOD else None)
+    assert actions == []
+    assert stats['insufficient'] == 1 and stats['unreadable'] == 1

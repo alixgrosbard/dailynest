@@ -244,11 +244,13 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1}}
+      "source_subject": str, "source_email_num": 1,
+      "source_quote": "5-12 words copied EXACTLY from that email"}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
+      "source_quote": "5-12 words copied EXACTLY from that email",
       "description": "one short context bullet or empty"}}
   ]{schema_extra}
 }}
@@ -287,7 +289,9 @@ Return STRICT JSON, nothing else, exactly this shape:
 7. Past events (before {today_iso}) are out unless there is still
    something to do.
 8. "source_email_num" is the EMAIL number (1, 2, 3...) that item came
-   from. "source_subject" is that email's subject line.
+   from. "source_subject" is that email's subject line. "source_quote"
+   is 5-12 words copied EXACTLY from that email's body -- it proves the
+   "See email" link, so copy, never paraphrase.
 9. Honor PREFERENCES exactly. Never re-include DISMISSED items. OPEN
    TO-DOS that are still true MUST appear in action_items. FUTURE STORED
    ITEMS are candidate facts — include one only if it is still true,

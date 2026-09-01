@@ -33515,6 +33515,15 @@ def admin_source_links():
       /admin/source-links?key=...&user=...&days=7&verify=1&max_ids=40
       /admin/source-links?key=...&user=...&days=30&repair=1
       /admin/source-links?key=...&user=...&days=30&repair=1&execute=1
+
+      CONTENT (&repair=1&content=1) -- the one that catches her case.
+      The subject repair above found 352 keep / 0 wrong on an account
+      whose letter was still wrong: a mis-attributed row gets the wrong
+      email's subject stamped too, so subject and id agree. This fetches
+      each linked email's TEXT and asks whether it contains the row's
+      distinctive words. Doesn't: clear the link (button becomes a
+      search). Same check the letter now applies at send time. Dry run
+      unless &execute=1; max_ids=200 to cover a whole account.
     """
     admin_key = request.args.get('key', '')
     expected_key = os.environ.get('ADMIN_KEY', '')
@@ -33540,6 +33549,8 @@ def admin_source_links():
         max_ids = 40
     max_ids = max(1, min(max_ids, 200))
     repair = (request.args.get('repair') or '').strip() in ('1', 'true', 'yes')
+    content = (request.args.get('content') or '').strip() in ('1', 'true',
+                                                              'yes')
     execute = (request.args.get('execute') or '').strip() in ('1', 'true',
                                                               'yes')
     try:
@@ -33672,14 +33683,49 @@ def admin_source_links():
         import source_link_repair as _slr
         out['repair'] = _run_source_link_repair(
             _slr, db, user_id, rows, max_ids=max_ids,
-            max_searches=max_searches, execute=execute)
+            max_searches=max_searches, execute=execute, content=content)
 
     from flask import jsonify
     return jsonify(out)
 
 
+def _gmail_message_text(msg):
+    """Subject + plain-text body from a messages.get(format='full')
+    payload. text/plain parts only, recursively; falls back to the
+    snippet. Deliberately lighter than GmailClient._get_email_details
+    (no PDF / OCR / attachment work) -- this runs across every stored
+    link of a family in one admin request."""
+    import base64
+    payload = msg.get('payload') or {}
+    headers = payload.get('headers') or []
+    subject = next((h.get('value') for h in headers
+                    if (h.get('name') or '').lower() == 'subject'), '') or ''
+    chunks = []
+
+    def _walk(part):
+        if not isinstance(part, dict):
+            return
+        mime = (part.get('mimeType') or '').lower()
+        data = ((part.get('body') or {}).get('data') or '')
+        if mime.startswith('text/') and data:
+            try:
+                chunks.append(base64.urlsafe_b64decode(
+                    data + '=' * (-len(data) % 4)).decode('utf-8', 'replace'))
+            except Exception:
+                pass
+        for sub in part.get('parts') or []:
+            _walk(sub)
+
+    _walk(payload)
+    body = '\n'.join(chunks) if chunks else (msg.get('snippet') or '')
+    if '<' in body and '>' in body:
+        import re as _re
+        body = _re.sub(r'<[^>]+>', ' ', body)
+    return subject, body
+
+
 def _run_source_link_repair(_slr, db, user_id, rows, max_ids,
-                            max_searches, execute):
+                            max_searches, execute, content=False):
     """Gmail I/O for the repair. The decisions live in
     source_link_repair.plan_repairs, which takes these two closures, so
     the policy is testable without a mailbox and the dry run walks the
@@ -33734,13 +33780,27 @@ def _run_source_link_repair(_slr, db, user_id, rows, max_ids,
                 continue
         return out_ids
 
-    actions, stats = _slr.plan_repairs(
-        rows, _real_subject_for, _find_by_subject,
-        max_ids=max_ids, max_searches=max_searches)
+    if content:
+        # The 2026-09-01 audit proved the stored subject cannot catch a
+        # wrong link (352 keep / 0 disagreements against a letter that
+        # was still wrong). The email's TEXT can: does it contain what
+        # the row says? Same gate the letter now applies at send time,
+        # pointed at the store so those rows stop arriving wrong.
+        def _body_for(gid):
+            msg = service.users().messages().get(
+                userId='me', id=gid, format='full').execute()
+            return _gmail_message_text(msg)
+        actions, stats = _slr.plan_content_repairs(
+            rows, _body_for, max_ids=max_ids)
+    else:
+        actions, stats = _slr.plan_repairs(
+            rows, _real_subject_for, _find_by_subject,
+            max_ids=max_ids, max_searches=max_searches)
     applied = _slr.apply_repairs(db, user_id, actions, execute=execute)
     acting = [a for a in actions if a['verdict'] in _slr.ACTING_VERDICTS]
     return {
         'executed': bool(execute),
+        'mode': 'content' if content else 'subject',
         'stats': stats,
         'applied': applied,
         'would_change' if not execute else 'changed': len(acting),
@@ -45402,6 +45462,10 @@ _KNOWN_FLAGS = (
     #     delete the OFF branch once two clean weeks pass with nobody
     #     wanting the old behaviour back.
     ('SOURCE_LINK_PROOF', 'killsw', None),
+    #   SOURCE_LINK_CONTENT_GATE -- KILL SWITCH, unset = ON. A See email
+    #   link ships only when the email it points to contains the row's
+    #   distinctive words (the 1.0 guarantee, restored as a check).
+    ('SOURCE_LINK_CONTENT_GATE', 'killsw', None),
     #   CHECK_QUOTE_VERIFY — every acting check finding (relabel / undate
     #     / hide / fold) must carry a verbatim quote from that row's own
     #     evidence, and code verifies the quote actually appears in

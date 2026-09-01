@@ -282,105 +282,6 @@ def apply_repairs(db, user_id, actions, execute=False):
 
 
 # --------------------------------------------------------------------
-# The render-time half.
-#
-# The repair above cleans what is already stored. This stops a wrong id
-# reaching TOMORROW'S letter while that cleanup is still pending, and it
-# keeps working afterwards. It costs nothing: no Gmail call, no model
-# call, decided entirely from rows already in hand — which matters
-# because this runs on the one web worker that writes every morning's
-# letters (the 2026-08-26 outage).
-#
-# The discriminator is free. Writer prompt rule 9: "source_subject is
-# that email's subject line", copied verbatim. So four rows genuinely
-# minted from one newsletter all carry the SAME subject string, while
-# rows wrongly collapsed onto one id carry DIFFERENT ones — lcfreeman's
-# three shared the Wildwood enrichment id while claiming the enrichment
-# class, the library day, and Maddie's birthday party. One id cannot be
-# the source of three different subjects, so at most one of those rows
-# can be right, and the letter itself proves it.
-
-def resolve_render_conflicts(parsed, emails=None):
-    """Stop one email's id serving rows that name different emails.
-
-    Within a group of rows sharing a stored `gmail_id`:
-
-      * all claiming the SAME subject -> untouched. This is the ordinary
-        newsletter fanning into several rows, and it is the common case;
-        the guard must never cost it its links.
-
-      * claiming DIFFERENT subjects -> the id can be right for at most
-        one of them and the row's own words say which. When that message
-        is in today's window we know its real subject, so the row that
-        agrees KEEPS the id and the rest drop theirs. When it is not, no
-        row can be verified and every row carrying its own subject drops.
-
-    A dropped row keeps `source_subject`, so `_v2_source_url` renders a
-    Gmail search for that subject and the button lands in the right
-    conversation instead of opening a stranger's mail.
-
-    A row in a conflicted group with NO subject of its own keeps the id
-    and is logged: there is nothing to search on, so clearing it would
-    render no button at all, which is a worse answer than a link that
-    might be right.
-
-    Mutates and returns `parsed`.
-    """
-    parsed = parsed or {}
-    rows = [r for r in ((parsed.get('events') or [])
-                        + (parsed.get('action_items') or []))
-            if isinstance(r, dict)]
-
-    real_subject = {}
-    for em in (emails or []):
-        if not isinstance(em, dict):
-            continue
-        gid = (em.get('gmail_id') or em.get('id') or '').strip()
-        subj = (em.get('subject') or '').strip()
-        if gid and subj:
-            real_subject[gid] = subj
-
-    groups = {}
-    for row in rows:
-        gid = (row.get('gmail_id') or '').strip()
-        if gid:
-            groups.setdefault(gid, []).append(row)
-
-    dropped = conflicts = kept_blind = 0
-    for gid, members in groups.items():
-        claims = {normalize_subject(r.get('source_subject'))
-                  for r in members if (r.get('source_subject') or '').strip()}
-        real = real_subject.get(gid)
-        # Two ways a group is wrong, and the second catches a row sitting
-        # ALONE on an id: several rows naming different emails (one id
-        # cannot be all of them), or any row naming an email that is not
-        # the one this id actually is. The second needs today's window to
-        # know the id's real subject; without it only the first applies.
-        contradicted = bool(real) and any(
-            not subjects_agree(r.get('source_subject'), real)
-            for r in members if (r.get('source_subject') or '').strip())
-        if len(claims) < 2 and not contradicted:
-            continue                      # one newsletter, several rows
-        conflicts += 1
-        for row in members:
-            claimed = (row.get('source_subject') or '').strip()
-            if not claimed:
-                # Nothing to fall back to; a wrong-ish link beats none.
-                kept_blind += 1
-                continue
-            if real and subjects_agree(claimed, real):
-                continue                  # the rightful owner, proven
-            row['gmail_id'] = ''
-            dropped += 1
-
-    if conflicts:
-        print(f'[source-link] render conflicts={conflicts} '
-              f'links_dropped_to_subject_search={dropped} '
-              f'kept_without_a_subject={kept_blind}')
-    return parsed
-
-
-# --------------------------------------------------------------------
 # The 1.0 guarantee, restored as a check.
 #
 # 1.0 built a letter one email at a time and stamped gmail_id straight
@@ -399,9 +300,13 @@ def resolve_render_conflicts(parsed, emails=None):
 # So before a link ships, require the email to actually contain what the
 # row says. Free -- the bodies are already in memory.
 #
-# REPORT ONLY. This measures; it changes no letter. The numbers decide
-# whether it is allowed to act, because the last two things shipped on
-# this bug were built on an assumption that turned out to be false.
+# Built report-only on the evening of 2026-09-01 and promoted to the
+# acting gate the same night on the founder's call ("build it and deploy
+# during a quiet period"). It only ever REMOVES a link it cannot justify
+# -- the button degrades to a subject search -- so its worst false
+# positive costs one click and its worst false negative is today's
+# behaviour. SOURCE_LINK_CONTENT_GATE=0 restores the pre-gate letter
+# byte for byte.
 
 _STOPWORDS = frozenset("""
 a an and are as at be by for from has have if in into is it its of on or
@@ -523,3 +428,168 @@ def audit_link_support(parsed, emails=None, sample=12):
               % (ex['row'], ex['links_to_subject'],
                  ', '.join(ex['words_the_email_does_not_have'])))
     return out
+
+
+def content_gate_enabled():
+    """SOURCE_LINK_CONTENT_GATE (unset = ON, kill switch).
+
+    A "See email" link ships only when the email it points to actually
+    contains the row's distinctive words. The 1.0 guarantee, restored
+    as a check. Set to 0 to restore the pre-gate letter byte for byte.
+    SUNSET: permanent kill switch until two clean weeks with no wrong
+    link reported, then delete the flag and make the gate unconditional.
+    """
+    import os
+    raw = (os.environ.get('SOURCE_LINK_CONTENT_GATE') or '').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _normalize_text(value):
+    return ' '.join(re.findall(r"[a-z0-9']+", (value or '').lower()))
+
+
+MIN_QUOTE_WORDS = 3
+
+
+def find_by_quote(quote, emails):
+    """Emails whose text contains `quote` verbatim (case and whitespace
+    folded). The writer is asked for a short phrase copied EXACTLY from
+    the source email; a phrase it made up appears in no email and so
+    proves nothing, which is the failure mode we want."""
+    q = _normalize_text(quote)
+    if len(q.split()) < MIN_QUOTE_WORDS:
+        return []
+    hits = []
+    for em in (emails or []):
+        if not isinstance(em, dict):
+            continue
+        hay = _normalize_text('%s %s' % (em.get('subject') or '',
+                                         em.get('body') or ''))
+        if q and q in hay:
+            hits.append(em)
+    return hits
+
+
+def enforce_link_support(parsed, emails=None, act=True):
+    """The gate. Same walk as audit_link_support, and when `act` is
+    true an unsupported row loses its link (id blanked; subject kept so
+    the button becomes a search). Returns the stats.
+
+    A row whose linked email is not in this window is left alone: no
+    text to check against. Those are cleaned at the store by the repair
+    drawer, once, so they stop arriving here.
+    """
+    parsed = parsed or {}
+    rows = [r for r in ((parsed.get('events') or [])
+                        + (parsed.get('action_items') or []))
+            if isinstance(r, dict)]
+    by_id = {}
+    for em in (emails or []):
+        if isinstance(em, dict):
+            gid = (em.get('gmail_id') or em.get('id') or '').strip()
+            if gid:
+                by_id[gid] = em
+
+    out = {'rows': len(rows), 'linked': 0, 'supported': 0, 'unsupported': 0,
+           'insufficient': 0, 'email_not_in_window': 0, 'dropped': 0,
+           'examples': []}
+    for row in rows:
+        gid = (row.get('gmail_id') or '').strip()
+        if not gid:
+            continue
+        out['linked'] += 1
+        em = by_id.get(gid)
+        if em is None:
+            out['email_not_in_window'] += 1
+            continue
+        verdict, detail = link_support(row, em)
+        out[verdict] += 1
+        if verdict != 'unsupported':
+            continue
+        if len(out['examples']) < 12:
+            out['examples'].append({
+                'row': (row.get('title') or row.get('task') or '')[:80],
+                'links_to_subject': (em.get('subject') or '')[:80],
+                'words_the_email_does_not_have': [
+                    t for t in detail['distinctive']
+                    if t not in detail['found']][:8],
+            })
+        if act:
+            row['gmail_id'] = ''
+            out['dropped'] += 1
+
+    mode = 'GATE' if act else 'SHADOW'
+    print('[link-support] %s rows=%s linked=%s supported=%s unsupported=%s '
+          'insufficient=%s email_not_in_window=%s dropped=%s'
+          % (mode, out['rows'], out['linked'], out['supported'],
+             out['unsupported'], out['insufficient'],
+             out['email_not_in_window'], out['dropped']))
+    for ex in out['examples'][:5]:
+        print('[link-support] %s %r -> %r (missing: %s)'
+              % ('DROPPED' if act else 'WOULD DROP', ex['row'],
+                 ex['links_to_subject'],
+                 ', '.join(ex['words_the_email_does_not_have'])))
+    return out
+
+
+# --------------------------------------------------------------------
+# The store, cleaned once. Rows minted before the gate carry ids the
+# gate never saw. Fetch each linked email's text and ask the same
+# question; a row the email does not support loses its link.
+
+VERDICT_CONTENT_UNLINK = 'unlink'
+
+
+def plan_content_repairs(rows, body_for, max_ids=MAX_IDS_DEFAULT):
+    """Decide, for stored rows, which links the linked email does not
+    support. `body_for(gmail_id) -> (subject, body) or None`. Same
+    action shape as plan_repairs so apply_repairs writes both."""
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    ids = _distinct_ids(rows)[:max_ids]
+    in_scope = set(ids)
+    cache = {}
+
+    def _email(gid):
+        if gid not in cache:
+            try:
+                got = body_for(gid)
+            except Exception as e:                       # noqa: BLE001
+                print(f'[source-repair] body read failed {gid}: {e}')
+                got = None
+            cache[gid] = got
+        return cache[gid]
+
+    actions = []
+    stats = {'rows': len(rows), 'checked': 0, 'supported': 0,
+             'unsupported': 0, 'insufficient': 0, 'unreadable': 0,
+             'out_of_scope': 0, 'ids_read': 0}
+    for row in rows:
+        gid = (row.get('source_email_id') or '').strip()
+        if not gid:
+            continue
+        if gid not in in_scope:
+            stats['out_of_scope'] += 1
+            continue
+        got = _email(gid)
+        if not got:
+            stats['unreadable'] += 1
+            continue
+        subject, body = got
+        stats['checked'] += 1
+        verdict, detail = link_support(
+            {'title': row.get('label') or ''},
+            {'subject': subject, 'body': body})
+        stats[verdict] += 1
+        if verdict != 'unsupported':
+            continue
+        actions.append({
+            'kind': row.get('kind'), 'row_id': row.get('id'),
+            'label': row.get('label'), 'verdict': VERDICT_CONTENT_UNLINK,
+            'from_id': gid, 'to_id': '',
+            'claimed': row.get('source_subject') or '',
+            'opens': subject,
+            'why': 'the linked email does not contain: %s' % ', '.join(
+                t for t in detail['distinctive'] if t not in detail['found']),
+        })
+    stats['ids_read'] = len(cache)
+    return actions, stats

@@ -1085,12 +1085,12 @@ Return STRICT JSON, nothing else, exactly this shape:
     {{"title": str, "date": "YYYY-MM-DD or null", "time": "e.g. 3:30 PM or ''",
       "child": str, "location": str,
       "description": "one short bullet or empty",
-      "source_subject": str, "source_email_num": 1}}
+      "source_subject": str, "source_email_num": 1, "source_quote": str}}
   ],
   "action_items": [
     {{"task": str, "deadline": "YYYY-MM-DD or null", "child": str,
       "urgency": "low|medium|high", "source_subject": str, "source_email_num": 1,
-      "description": "one short context bullet or empty"}}
+      "source_quote": str, "description": "one short context bullet or empty"}}
   ]{schema_extra}
 }}
 
@@ -1174,7 +1174,8 @@ Rules:
    read in August is out of season — but an enrolled camp's end date, a
    first day, or a signup with a stated deadline is not; those stay.
 9. "source_email_num" is the EMAIL number (1, 2, 3...) that item came \
-from. "source_subject" is that email's subject line.
+from. "source_subject" is that email's subject line. "source_quote" is \
+5-12 words copied EXACTLY from its body -- it proves the link; never paraphrase.
 10. Honor PREFERENCES exactly. Do not re-include DISMISSED items.
 11. OPEN TO-DOS that are still true MUST appear in action_items. FUTURE
     STORED ITEMS are candidate facts — include a row if it is still true,
@@ -7512,38 +7513,23 @@ def conserve_open_items(parsed, open_actions=None, open_events=None,
     return parsed
 
 
-def _resolve_source_link_conflicts(parsed, emails=None):
-    """One email's id may not serve rows that name different emails.
+def _gate_source_links(parsed, emails=None):
+    """A "See email" link ships only when the email it points to actually
+    contains the row's distinctive words -- the 1.0 guarantee, restored
+    as a check (source_link_repair.enforce_link_support). Kill switch
+    SOURCE_LINK_CONTENT_GATE=0 turns it back into a log line.
 
-    Thin wrapper so a failure here can never cost a family their letter:
-    the guard only ever REMOVES a link it cannot justify, so falling
-    open leaves exactly today's behaviour. See
-    source_link_repair.resolve_render_conflicts for the reasoning.
+    Fail-open: the gate only ever REMOVES a link it cannot justify, so an
+    exception leaves exactly the pre-gate letter and can never cost a
+    family their letter.
     """
     try:
-        from source_link_repair import resolve_render_conflicts
-        return resolve_render_conflicts(parsed, emails)
+        from source_link_repair import (enforce_link_support,
+                                        content_gate_enabled)
+        enforce_link_support(parsed, emails, act=content_gate_enabled())
     except Exception as e:                                # noqa: BLE001
-        print(f'[source-link] conflict guard skipped (fail-open): {e}')
-        return parsed
-
-
-def _audit_source_link_support(parsed, emails=None):
-    """REPORT ONLY. Logs what a content check WOULD do to this letter.
-
-    Changes nothing and returns nothing. It exists because the two
-    fixes shipped on 2026-09-01 were both built on the assumption that
-    a wrong link contradicts its own stored subject, and the audit of
-    lcfreeman's real account that evening proved it does not: 352 rows
-    agreed with their stored subject while her delivered letter still
-    had a birthday party opening an enrichment newsletter. This measures
-    the replacement idea on real letters before it is allowed to act.
-    """
-    try:
-        from source_link_repair import audit_link_support
-        audit_link_support(parsed, emails)
-    except Exception as e:                                # noqa: BLE001
-        print(f'[link-support] shadow skipped: {e}')
+        print(f'[link-support] gate skipped (fail-open): {e}')
+    return parsed
 
 
 def attach_source_from_emails(parsed, emails, require_subject_proof=False,
@@ -7667,9 +7653,23 @@ def attach_source_from_emails(parsed, emails, require_subject_proof=False,
         return _unique_substring(subj)
 
     def _proven(item):
-        """Index HINT plus subject PROOF, else a UNIQUE exact subject,
-        else a UNIQUE long-substring subject. Never an index alone, and
-        never a subject two emails share."""
+        """A verbatim QUOTE found in exactly one email, else index HINT
+        plus subject PROOF, else a UNIQUE exact subject, else a UNIQUE
+        long-substring subject. Never an index alone, and never a
+        subject two emails share.
+
+        The quote goes first because it is the only proof that does not
+        depend on the model naming the right email: a phrase copied from
+        the invitation is in the invitation and nowhere else. A phrase
+        the model made up is in no email and proves nothing, which is
+        the failure mode we want (2026-09-01)."""
+        try:
+            from source_link_repair import find_by_quote
+            hits = find_by_quote(item.get('source_quote'), emails)
+            if len(hits) == 1:
+                return hits[0]
+        except Exception as e:                            # noqa: BLE001
+            print(f'[source-link] quote arm skipped: {e}')
         em = _source_email_for(item, emails)
         if em:
             return em
@@ -8799,7 +8799,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
             # this never selects, hides, or injects a customer-visible row.
             parsed = attach_source_from_store(
                 parsed, open_events, open_actions, require_exact=True)
-            parsed = _resolve_source_link_conflicts(parsed, emails)
+            parsed = _gate_source_links(parsed, emails)
             parsed = finalize_one_brain_letter(
                 parsed, children, today_iso=today_iso)
             if persist:
@@ -8839,8 +8839,7 @@ def run_oneshot_digest(db, user_id, days=2, model=None, client=None,
         # three different subjects; the ones it cannot be drop to a
         # search on their own subject. Free — no Gmail call, no model
         # call, decided from rows already in hand.
-        parsed = _resolve_source_link_conflicts(parsed, emails)
-        _audit_source_link_support(parsed, emails)
+        parsed = _gate_source_links(parsed, emails)
         try:
             from missing_dates import recover_missing_dates as _recover_dates
             parsed = _recover_dates(
