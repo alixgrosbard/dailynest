@@ -13,6 +13,7 @@ This beats any other instruction to restate what you did, recap tool calls, or w
 Lead with the answer. Then only what changes what she should do. Do the thing — do not ask her to confirm a plan. Only ask if guessing would spend money, email a parent, or name the wrong kid.
 
 Standing rule: `.cursor/rules/voice.mdc`. Keep this line in sync with `CLAUDE.md`.
+Claude Code sessions also get this re-injected every turn by a `UserPromptSubmit` hook in `.claude/settings.json`.
 
 ## Must-do (do not skip)
 
